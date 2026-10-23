@@ -52,9 +52,9 @@ public record HeaderFacts(
    *
    * <p>This is a JDK-only projection of the canonical era registry ({@link
    * com.zw3rk.bean.network.protocols.era.Era}), not a second source of truth (A-ERA): each
-   * constant names a registry era, and its telescope index, block arm and header family (via
-   * {@link ConsensusProtocol#forEra}) are read from there. A constant without a registry
-   * counterpart fails class initialisation.
+   * constant names a registry era, and its telescope index, block arm and header family (via {@link
+   * ConsensusProtocol#forEra}) are read from there. A constant without a registry counterpart fails
+   * class initialisation.
    */
   public enum Era {
     SHELLEY,
@@ -160,10 +160,17 @@ public record HeaderFacts(
     headerHash = exactBytes(headerHash, 32, "header hash");
     blockBodyHash = exactBytes(blockBodyHash, 32, "block body hash");
     issuerPoolId = exactBytes(issuerPoolId, 28, "issuer pool id");
-    if (protocolMajor < 0 || protocolMinor < 0) {
-      throw new IllegalArgumentException("protocol version must be non-negative");
+    // CON13-2: protocolMinor is the unsigned Word32 bit pattern (values in
+    // 0x8000_0000..0xFFFF_FFFF read as negative ints); only the major is signed-checked.
+    if (protocolMajor < 0) {
+      throw new IllegalArgumentException("protocol major version must be non-negative");
     }
     praosCrypto = Objects.requireNonNull(praosCrypto, "praosCrypto");
+  }
+
+  /** The protocol minor as the unsigned {@code Word32} value, 0 .. 2<sup>32</sup>-1 (CON13-2). */
+  public long protocolMinorWord32() {
+    return Integer.toUnsignedLong(protocolMinor);
   }
 
   /**

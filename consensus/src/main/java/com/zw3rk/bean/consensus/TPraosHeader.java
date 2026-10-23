@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.Optional;
 
@@ -73,24 +74,33 @@ public record TPraosHeader(
     }
   }
 
+  /**
+   * The protocol minor as the unsigned {@code Word32} value, 0 .. 2<sup>32</sup>-1 (CON13-2, like
+   * {@link PraosHeader#protocolMinorWord32()}).
+   */
+  public long protocolMinorWord32() {
+    return Integer.toUnsignedLong(protocolMinor);
+  }
+
   /** Number of fields in a TPraos {@code header_body} (vs Praos's 10). */
   public static final int HEADER_BODY_FIELDS = 15;
 
   /**
    * Decode a TPraos header from its CBOR bytes ({@code [header_body(15), kes_signature]}).
    *
+   * <p>CON13-1: both records accept the definite- <em>and</em> indefinite-length forms, mirroring
+   * {@code decodeRecordNamed} (the outer and {@code header_body} arrays may each be {@code 9f ...
+   * ff}). CON13-2: {@code protocolMinor} is the unsigned {@code Word32} bit pattern (values up to
+   * {@code 0xFFFF_FFFF} decode; {@link #protocolMinorWord32()} is its value).
+   *
    * @throws IllegalArgumentException if the bytes are not a 15-field TPraos header
    */
   public static TPraosHeader decode(byte[] headerCbor) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(headerCbor));
-      if (r.readArrayHeader() != 2) {
-        throw new IllegalArgumentException("TPraos header is [header_body, kes_signature]");
-      }
-      if (r.readArrayHeader() != HEADER_BODY_FIELDS) {
-        throw new IllegalArgumentException(
-            "TPraos header_body must have " + HEADER_BODY_FIELDS + " fields (Praos has 10)");
-      }
+      StrictCborReader s = new StrictCborReader(r);
+      boolean outerIndef = s.readRecordHeader(2);
+      boolean bodyIndef = s.readRecordHeader(HEADER_BODY_FIELDS);
       long blockNo = r.readUInt();
       long slot = r.readUInt();
       Optional<byte[]> prevHash =
@@ -107,9 +117,18 @@ public record TPraosHeader(
       long ocertN = r.readUInt();
       long ocertKesPeriod = r.readUInt();
       byte[] ocertSigma = bytes(r);
-      int protocolMajor = Math.toIntExact(r.readUInt());
-      int protocolMinor = Math.toIntExact(r.readUInt());
+      // CON13-2: the Word32 domain (0 .. 2^32-1); the minor keeps its 32-bit pattern so values
+      // in 0x8000_0000..0xFFFF_FFFF survive (BaseTypes.hs:212,244).
+      long major = s.readUInt32Exact();
+      long minor = s.readUInt32Exact();
+      int protocolMajor = Math.toIntExact(major);
+      int protocolMinor = (int) minor;
+      s.readRecordEnd(bodyIndef);
       byte[] kesSignature = bytes(r);
+      s.readRecordEnd(outerIndef);
+      if (r.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after TPraos header");
+      }
       return new TPraosHeader(
           blockNo,
           slot,
