@@ -918,6 +918,9 @@ public final class HeaderMonitor {
     // upstream `tickChainDepState` ticks on the boolean `isNewEpoch` transition, not once per
     // skipped epoch number (see the same fix in `PeerHeaderValidator` and `GenesisVrfReplay`).
     long epoch = epochs.epochOf(slot);
+    // LEADOFF-1 pinned oracle (Regression_z_leadoff T+2): same virgin synthetic-seed arm as
+    // `PeerHeaderValidator.tickTo` — real from-genesis seeds are all-NEUTRAL, so live paths
+    // take the single transition in the `else if` below.
     if (lastFoldedSlot < 0
         && nonces.lab().equals(Nonce.NEUTRAL)
         && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {

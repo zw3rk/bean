@@ -1106,6 +1106,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * most one boundary (all real traffic).
    */
   private void tickTo(long epoch) {
+    // LEADOFF-1 pinned oracle (Regression_z_leadoff T+2): a virgin engine seeded with a
+    // synthetic neutral-lab nonce (lab NEUTRAL, lastEpochBlock set, nothing folded yet) keeps
+    // the legacy per-epoch tick so the deferred T+2 VRF binding still resolves. Real
+    // from-genesis seeds are all-NEUTRAL and snapshot seeds have folded history, so neither
+    // takes this arm; every live path gets the single transition below.
     if (lastFoldedSlot < 0
         && nonces.lab().equals(Nonce.NEUTRAL)
         && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
