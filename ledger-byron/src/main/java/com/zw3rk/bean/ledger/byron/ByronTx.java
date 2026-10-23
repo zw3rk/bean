@@ -74,7 +74,10 @@ public record ByronTx(
    *     boundary (tag 0) and main (tag 1) arms exist, so any other tag is corruption — returning an
    *     empty list for it would make a corrupted block a silent no-op in the UTxO fold, i.e. a
    *     block whose transactions are dropped rather than rejected. Also thrown for a transaction
-   *     input whose tag is not 0, or whose tx id is not 32 bytes.
+   *     input whose tag is not 0, or whose tx id is not 32 bytes; for a transaction that is not a
+   *     3-element array or has empty inputs or outputs; and for a witness whose tag is not 0 or 2,
+   *     whose payload is not a 2-element {@code [key, sig]} array, or whose key/sig lengths are
+   *     wrong (64-byte XPub / 32-byte redeem key, 64-byte signature).
    */
   public static List<ByronTx> decodeBlockTxs(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
@@ -116,18 +119,31 @@ public record ByronTx(
         () -> {
           wr.readArrayHeader(); // [tag, payload]
           long tag = wr.readUInt();
-          if (tag == 0 || tag == 2) {
-            // readCborInCbor enforces the #6.24 tag; reading the tag and discarding its value would
-            // accept any tag at all on the witness envelope.
-            CborReader ir =
-                new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
-            ir.readArrayHeader(); // [key, sig]
-            byte[] key = CborSegments.bytes(ir.readByteString());
-            byte[] sig = CborSegments.bytes(ir.readByteString());
-            witnesses.add(new ByronWitness(tag == 2, key, sig));
-          } else {
-            wr.readRawItem(); // script/unknown witness forms (not on the real chain) — skip
+          if (tag != 0 && tag != 2) {
+            throw new CborException(
+                "Unsupported Byron TxInWitness tag: " + Long.toUnsignedString(tag));
           }
+          // readCborInCbor enforces the #6.24 tag; reading the tag and discarding its value would
+          // accept any tag at all on the witness envelope.
+          CborReader ir =
+              new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
+          long pairLen = ir.readArrayHeader(); // [key, sig]
+          if (pairLen != 2) {
+            throw new CborException(
+                "Byron witness payload must be a 2-element array, got "
+                    + Long.toUnsignedString(pairLen));
+          }
+          byte[] key = CborSegments.bytes(ir.readByteString());
+          byte[] sig = CborSegments.bytes(ir.readByteString());
+          if (ir.hasRemaining()) {
+            throw new CborException("Trailing bytes in Byron witness payload");
+          }
+          int expectedKeyLen = (tag == 2) ? 32 : 64;
+          if (key.length != expectedKeyLen || sig.length != 64) {
+            throw new CborException(
+                "Invalid Byron witness key/sig length: key " + key.length + ", sig " + sig.length);
+          }
+          witnesses.add(new ByronWitness(tag == 2, key, sig));
         });
     return witnesses;
   }
@@ -136,7 +152,11 @@ public record ByronTx(
   private static ByronTx decodeTx(byte[] txBytes, List<ByronWitness> witnesses) {
     byte[] txId = Blake2b.hash256(txBytes);
     CborReader tr = new CborReader(MemorySegment.ofArray(txBytes));
-    tr.readArrayHeader(); // [inputs, outputs, attrs]
+    long txLen = tr.readArrayHeader(); // [inputs, outputs, attrs]
+    if (txLen != 3) {
+      throw new CborException(
+          "Byron Tx must be a 3-element array, got " + Long.toUnsignedString(txLen));
+    }
 
     List<Input> inputs = new ArrayList<>();
     forEach(
@@ -172,6 +192,9 @@ public record ByronTx(
             throw new CborException("Byron TxIn: unknown tag " + Long.toUnsignedString(tag));
           }
         });
+    if (inputs.isEmpty()) {
+      throw new CborException("Byron Tx inputs must not be empty");
+    }
 
     List<Output> outputs = new ArrayList<>();
     forEach(
@@ -189,6 +212,10 @@ public record ByronTx(
           }
           outputs.add(new Output(address, coin));
         });
+    if (outputs.isEmpty()) {
+      throw new CborException("Byron Tx outputs must not be empty");
+    }
+    tr.skipValue(); // attributes
 
     return new ByronTx(txId, inputs, outputs, witnesses);
   }

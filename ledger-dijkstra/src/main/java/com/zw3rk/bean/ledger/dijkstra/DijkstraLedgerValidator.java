@@ -1950,7 +1950,9 @@ public final class DijkstraLedgerValidator {
    * ENTITIES' batch bound: per registered account, the withdrawals of {@code levels} together are
    * at most its balance before the transaction ({@code WithdrawalAmountsExceedingOriginalBalance},
    * cardano-ledger {@code d93c6546}, {@code Rules/Entities.hs:341-385}). Summed unbounded, as
-   * {@code Coin} is; an account that is not registered is left to the membership rules.
+   * {@code Coin} is; an account that is not registered before the transaction is rejected ({@code
+   * WithdrawalAccountsMissingFromOriginal}, {@code Rules/Entities.hs:341-375}) even when a
+   * sub-transaction registered it mid-batch.
    */
   private static void requireBatchWithinOriginalBalances(
       List<Transaction> levels, RewardAccountView.AccountFacts original, Transaction parentConway) {
@@ -1967,7 +1969,10 @@ public final class DijkstraLedgerValidator {
     }
     for (Map.Entry<com.zw3rk.bean.ledger.conway.Credential, BigInteger> e : sums.entrySet()) {
       if (!original.isRegistered(e.getKey())) {
-        continue;
+        throw new ValidationException(
+            "withdrawal from an unregistered reward account (WithdrawalAccountsMissingFromOriginal)"
+                + " in tx "
+                + idHex(parentConway.txId()));
       }
       BigInteger balance = ValueConservation.u64(original.balanceOf(e.getKey()));
       if (e.getValue().compareTo(balance) > 0) {

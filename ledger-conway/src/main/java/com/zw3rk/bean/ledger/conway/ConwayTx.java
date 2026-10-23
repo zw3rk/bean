@@ -147,7 +147,7 @@ public final class ConwayTx {
       int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
     // The auxiliary-data slot is judged at the tip's major: unknown #6.259 keys are refused at
     // every version, key 5 (plutus_v4_scripts) needs PV 12, and from PV 12 no key repeats.
-    requireValidMetadata(envelope.auxiliaryData(), protocolMajor);
+    requireValidMetadata(envelope.auxiliaryData(), rulesVersion);
     return new DecodedTransaction(
         decodeBody(
             envelope.body(),

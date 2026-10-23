@@ -4912,6 +4912,7 @@ public final class Mempool {
       Transaction levelTx = levels.get(0).conway();
       try {
         validator.requireValidityInterval(levelTx, now);
+        validator.requirePoolRetirementEpoch(levelTx, now);
       } catch (ValidationException expired) {
         return expired.getMessage();
       }
@@ -4944,6 +4945,7 @@ public final class Mempool {
           validator.setGovState(levelGov);
           try {
             validator.requireValidityInterval(levelTx, now);
+            validator.requirePoolRetirementEpoch(levelTx, now);
           } catch (ValidationException expired) {
             return expired.getMessage();
           }
@@ -5073,7 +5075,10 @@ public final class Mempool {
     }
     for (Map.Entry<Credential, java.math.BigInteger> e : sums.entrySet()) {
       if (!original.isRegistered(e.getKey())) {
-        continue;
+        throw new ValidationException(
+            "withdrawal from an unregistered reward account (WithdrawalAccountsMissingFromOriginal)"
+                + " in tx "
+                + HEX.formatHex(levels.get(levels.size() - 1).txId()));
       }
       java.math.BigInteger balance = ValueConservation.u64(original.balanceOf(e.getKey()));
       if (e.getValue().compareTo(balance) > 0) {
