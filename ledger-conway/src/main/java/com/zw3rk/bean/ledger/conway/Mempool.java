@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -33,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
@@ -923,6 +926,29 @@ public final class Mempool {
    * that serves all three roles. The key is {@code HEX.formatHex(txId)}.
    */
   private final LinkedHashMap<String, Tx> accepted = new LinkedHashMap<>();
+
+  /**
+   * NET-11: raw-payload SHA-256 hex to tx-id for payloads this mempool has decoded. A local client
+   * resubmitting the same bytes paid full CBOR decode plus witness pre-verification on every
+   * message before reaching the duplicate check; a hit here answers from the held set after one
+   * hash. Bounded — entries are dropped wholesale at the cap — and purely an optimization: a miss,
+   * a stale entry (tx since evicted), or a cleared cache takes the normal decode path, and the
+   * tx-id mapping itself is era-independent (hash of the body).
+   */
+  private static final int MAX_DUPLICATE_CACHE = 8192;
+
+  private final ConcurrentHashMap<String, byte[]> duplicateTxIds = new ConcurrentHashMap<>();
+
+  /**
+   * NET-11 test seam: how often {@link #admit} ran the expensive pre-decode (CBOR decode plus
+   * witness pre-verification). A duplicate resubmission must not move this counter.
+   */
+  private final AtomicLong preDecodeAttempts = new AtomicLong();
+
+  /** NET-11 test seam (package-private, for tests). */
+  long preDecodeAttempts() {
+    return preDecodeAttempts.get();
+  }
 
   /**
    * M-HASTX: a lock-free mirror of {@link #accepted}'s key set, for {@link #hasTxLockFree}.
@@ -2888,6 +2914,35 @@ public final class Mempool {
    */
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
     try {
+      // NET-11: duplicate resubmissions of an already-held transaction skip decode entirely.
+      // The tx-id is known from the raw-payload cache, so one hash replaces CBOR decode plus
+      // witness pre-verification. The outcome is exactly the idempotent path below: the
+      // quarantine and size gates still apply, membership is re-checked under the monitor
+      // (the entry may have been evicted since), and a miss falls through to the normal path.
+      if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
+          && standaloneTxCbor.length <= MAX_TX_BYTES) {
+        byte[] duplicateTxId = duplicateTxIdOf(standaloneTxCbor);
+        if (duplicateTxId != null && hasTxLockFree(duplicateTxId)) {
+          synchronized (this) {
+            String idHex = HEX.formatHex(duplicateTxId);
+            if (accepted.containsKey(idHex)) {
+              if (localOrigin && localOriginIds.add(idHex)) {
+                contentVersion++; // L-01: invalidate the paired lock-free origin snapshot
+                bumpChangeVersion(); // eligibility changed — wake TxSubmission2 waiters
+              }
+              // The normal path republishes the lock-free forge/origin snapshot in its
+              // finally; the fast path returns before that, so republish here — otherwise
+              // a local-origin upgrade would stay invisible to lock-free readers.
+              refreshForgeSnapshot();
+              return observed(
+                  standaloneTxCbor,
+                  duplicateTxId,
+                  new Accepted(duplicateTxId),
+                  TxObserver.Verdict.ACCEPTED);
+            }
+          }
+        }
+      }
       // T22: each monitor section runs the admission decision, then republishes the lock-free forge
       // snapshot exactly once (guarded so a rejection, which does not mutate `accepted`, is a
       // no-op).
@@ -2906,6 +2961,7 @@ public final class Mempool {
       Witnessing.Preverified preverified = null;
       if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
           && standaloneTxCbor.length <= MAX_TX_BYTES) {
+        preDecodeAttempts.incrementAndGet();
         sampledDijkstra = dijkstraTip.getAsBoolean();
         sampledStrictWire = strictWireEnforce;
         sampledMajor = sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
@@ -3119,6 +3175,7 @@ public final class Mempool {
     // re-check time.
     tx = tx.withWithdrawalRule(withdrawalRuleFor(tx));
     byte[] txId = tx.transaction().txId();
+    rememberDuplicate(standaloneTxCbor, txId);
     if (accepted.containsKey(HEX.formatHex(txId))) {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
       // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
@@ -4019,6 +4076,32 @@ public final class Mempool {
   /** Whether a transaction with this id (Blake2b-256 of the body) is already held. */
   public synchronized boolean hasTx(byte[] txId) {
     return accepted.containsKey(HEX.formatHex(txId));
+  }
+
+  /**
+   * NET-11: the tx-id of a previously decoded raw payload, or null when this payload has not been
+   * seen (or the cache dropped it). One SHA-256 over the raw bytes — far cheaper than CBOR decode
+   * plus witness pre-verification, which is what every duplicate resubmission paid.
+   */
+  private byte[] duplicateTxIdOf(byte[] rawTx) {
+    byte[] found = duplicateTxIds.get(HEX.formatHex(sha256(rawTx)));
+    return found == null ? null : found.clone();
+  }
+
+  /** NET-11: record a decoded raw-payload to tx-id mapping; drops the cache at the cap. */
+  private void rememberDuplicate(byte[] rawTx, byte[] txId) {
+    if (duplicateTxIds.size() >= MAX_DUPLICATE_CACHE) {
+      duplicateTxIds.clear();
+    }
+    duplicateTxIds.put(HEX.formatHex(sha256(rawTx)), txId.clone());
+  }
+
+  private static byte[] sha256(byte[] value) {
+    try {
+      return MessageDigest.getInstance("SHA-256").digest(value);
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
   }
 
   /**

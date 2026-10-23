@@ -230,7 +230,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET-11. [low] [security] LocalTxSubmission duplicate resubmission pays full decode before idempotency check**
+- [x] **NET-11. [low] [security] LocalTxSubmission duplicate resubmission pays full decode before idempotency check**
   - Status: Confirmed
   - Shard: `ledger-conway`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3122`
@@ -242,9 +242,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:3013-3129`: In `Mempool.admitInternal` (`Mempool.java:3013-3129`), after the `maxTxSize` byte-length check (`:3016-3022`), the method immediately decodes the full transaction via `Tx.decode` (`:3025-3027`) and only checks `if (hasTx(tx.txId()))` at `:3122` after acquiring the monitor at `:3105`.
   - Reason: Because the transaction ID is derived during `Tx.decode` and no raw-payload hash cache or N2C submission rate limit precedes `Tx.decode`, duplicate local submissions pay full decode cost on every call.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **NET-12. [low] [security] LocalTxMonitor linear `HasTx` scan, unthrottled `Acquire` warning, and pre-dispatch `ReplyGetMeasures` allocation**
   - Status: Confirmed
