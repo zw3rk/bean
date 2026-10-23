@@ -79,6 +79,9 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
    * @param protocolMagic the network protocol magic (mainnet 764824073, preprod 1, preview 2)
    */
   public boolean verifySignature(byte[] txId, long protocolMagic) {
+    if (key == null || sig == null || sig.length != 64 || key.length != (redeem ? 32 : 64)) {
+      return false;
+    }
     byte[] message =
         concat(
             new byte[] {(byte) (redeem ? 0x02 : 0x01)},
