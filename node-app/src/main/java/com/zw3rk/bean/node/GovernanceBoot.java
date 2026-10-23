@@ -812,6 +812,9 @@ final class GovernanceBoot {
       // behaves identically to one with no pulser at all.
       gc.snapshotEpoch()
           .ifPresent(epoch -> governanceTracker.seedSnapshotPulser(epoch, gc.snapshotPulserRaw()));
+      // CON11-1: the resumed tracker's first fold attributes its pre-tick EB closure to this
+      // seeded parent point's epoch, not the incoming child block's epoch.
+      governanceTracker.seedPoint(ledgerResume.get().settledPoint());
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -1870,8 +1873,8 @@ final class GovernanceBoot {
    * Bind the live ledger + governance state into the N2C query states: the serialized
    * LedgerReadGate over the staking tracker (network id, and on the snapshot path
    * MAX_LOVELACE_SUPPLY, set BEFORE the bind), then the vote-delegation (tag 28) and
-   * snapshot-proposals (tag 31) binds from the GovernanceTracker. {@code chainMaxLovelaceSupply}
-   * is the shelley-genesis supply for the from-genesis GetStakeDistribution2 denominator.
+   * snapshot-proposals (tag 31) binds from the GovernanceTracker. {@code chainMaxLovelaceSupply} is
+   * the shelley-genesis supply for the from-genesis GetStakeDistribution2 denominator.
    */
   static void bindLiveLedgerIntoQueries(
       SnapshotNodeQueryState snapshotQueryState,

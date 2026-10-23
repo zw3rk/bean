@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
@@ -54,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
@@ -135,6 +137,10 @@ public final class GenesisStakingReplay {
   // tablingEpoch + govActionLifetime (a RATIFY best-effort input, #48). Pruned to the live tabled
   // set so it stays bounded over a long replay.
   private final Map<GovActionId, Long> tablingEpoch = new HashMap<>();
+  // The expiry recorded for each currently-tabled proposal at tabling time (tabling epoch + the
+  // then-current govActionLifetime), so a later lifetime change does not retroactively move the
+  // expiry of already-tabled proposals. Pruned alongside tablingEpoch. First-seen wins.
+  private final Map<GovActionId, Long> proposalExpiresAfter = new HashMap<>();
 
   // Recurring-enactment tracking (#42, the flip's behavior): when enabled, every epoch boundary
   // runs RATIFY and APPLIES the result, threading the served pparams + the per-purpose enacted-id
@@ -397,8 +403,17 @@ public final class GenesisStakingReplay {
     if (block.blockArm() >= 7) {
       return; // Conway+: the `update` mechanism is gone (replaced by governance actions)
     }
-    for (byte[] body : block.transactionBodies()) {
-      PreConwayPParamUpdate.decode(body)
+    // Phase-2-invalid transactions never ran their scripts, so the ledger drops them before the
+    // PPUP rule ever sees them — their `update` proposals must not join the quorum tally.
+    List<byte[]> segments = block.segments();
+    Set<Integer> invalid =
+        segments.size() > 3 ? ConwayTx.decodeInvalidTransactions(segments.get(3)) : Set.of();
+    List<byte[]> bodies = block.transactionBodies();
+    for (int i = 0; i < bodies.size(); i++) {
+      if (invalid.contains(i)) {
+        continue;
+      }
+      PreConwayPParamUpdate.decode(bodies.get(i))
           .ifPresent(
               p ->
                   pendingPreConwayUpdates
@@ -481,18 +496,37 @@ public final class GenesisStakingReplay {
       return;
     }
     long epoch = epochs.epochOf(slot);
+    // Freeze each newly-tabled proposal's expiry under the lifetime in force NOW: a later
+    // ParameterChange must not retroactively move it (upstream's Gov.addAction reads the current
+    // pp at tabling time).
+    long lifetime = ratifyExpiryLifetime();
     var tabled = governance.govState().tabledProposals().keySet();
     for (GovActionId id : tabled) {
       tablingEpoch.putIfAbsent(id, epoch);
+      if (lifetime > 0) {
+        proposalExpiresAfter.putIfAbsent(id, epoch + lifetime);
+      }
     }
     tablingEpoch.keySet().retainAll(tabled);
+    proposalExpiresAfter.keySet().retainAll(tabled);
   }
 
   /**
-   * The epoch after which proposal {@code id} expires unenacted: {@code tablingEpoch +
-   * govActionLifetime} (the RATIFY {@code expiresAfter} best-effort input). 0 for an unknown id.
+   * The epoch after which proposal {@code id} expires unenacted (the RATIFY {@code expiresAfter}
+   * best-effort input). The ledger's tracked deposit expiry wins when the ledger knows the
+   * proposal; otherwise the expiry frozen at tabling time; otherwise {@code tablingEpoch +
+   * govActionLifetime} (preserving the pre-freeze behaviour while no lifetime was ever in force). 0
+   * for an unknown id.
    */
   public long expiresAfter(GovActionId id, long govActionLifetime) {
+    var deposit = ledgerState.proposalDeposits().get(id);
+    if (deposit != null) {
+      return deposit.expiresAfter();
+    }
+    Long recorded = proposalExpiresAfter.get(id);
+    if (recorded != null) {
+      return recorded;
+    }
     Long tabledAt = tablingEpoch.get(id);
     return tabledAt == null ? 0L : tabledAt + govActionLifetime;
   }
@@ -1121,7 +1155,28 @@ public final class GenesisStakingReplay {
       governance.govState().proposal(id).map(p -> p.action()).ifPresent(enacted::add);
     }
     enacted.forEach(this::foldIfUpdateCommittee);
-    settleEnacted(outcome.enactedIds(), enacted);
+    // Drop what this boundary removed from the tabled set — the enacted ids plus the expired
+    // ones and the siblings/descendants upstream's enactment drops with them — from the live
+    // tracker (so nothing removed is ever ratified twice) and from the tabling/expiry maps (so
+    // they stay bounded), and return every removed proposal's deposit, not just the enacted ones'.
+    Set<GovActionId> removed =
+        governance.govState().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+    if (!removed.isEmpty()) {
+      long pruneSlot =
+          epochs != null
+              ? epochs.firstSlotOf(epoch)
+              : (governance.currentPoint() != null ? governance.currentPoint().slot() : epoch);
+      if (governance.currentPoint() != null && pruneSlot <= governance.currentPoint().slot()) {
+        pruneSlot = governance.currentPoint().slot();
+      }
+      governance.pruneRatified(
+          new LedgerPoint(pruneSlot, new byte[32]), outcome.enactedIds(), outcome.expiredIds());
+      tablingEpoch.keySet().removeAll(removed);
+      proposalExpiresAfter.keySet().removeAll(removed);
+    }
+    List<GovActionId> depositRefundIds =
+        removed.isEmpty() ? outcome.enactedIds() : new ArrayList<>(removed);
+    settleEnacted(depositRefundIds, enacted);
   }
 
   /**

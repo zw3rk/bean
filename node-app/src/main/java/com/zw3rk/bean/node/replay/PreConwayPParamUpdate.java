@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -24,8 +25,11 @@ import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -146,13 +150,16 @@ public final class PreConwayPParamUpdate {
 
   /**
    * The {@code protocol_param_update} that ≥ {@code quorum} genesis keys proposed identically (the
-   * UPEC winner), or empty if none reaches quorum. Grouped by the verbatim update bytes.
+   * UPEC winner), or empty if none reaches quorum. Grouped by the <em>canonical</em> update bytes:
+   * two genesis keys proposing the same parameter map with different CBOR key orders (or integer
+   * encodings) still vote for the same update. The returned bytes are the first-seen verbatim
+   * encoding of the winning update.
    */
   public static Optional<byte[]> quorumWinner(Proposals proposals, long quorum) {
     Map<String, Long> votes = new LinkedHashMap<>();
     Map<String, byte[]> byHex = new LinkedHashMap<>();
     for (byte[] ppupdate : proposals.byGenesisKey().values()) {
-      String hex = HEX.formatHex(ppupdate);
+      String hex = HEX.formatHex(canonicalizeCbor(ppupdate));
       votes.merge(hex, 1L, Long::sum);
       byHex.putIfAbsent(hex, ppupdate);
     }
@@ -160,6 +167,93 @@ public final class PreConwayPParamUpdate {
         .filter(e -> e.getValue() >= quorum)
         .map(e -> byHex.get(e.getKey()))
         .findFirst();
+  }
+
+  /**
+   * The canonical CBOR of {@code raw}: definite-length arrays, maps with entries sorted by
+   * canonical key bytes (unsigned lexicographic), minimal integer encodings, definite-length byte
+   * and text strings. Tags are preserved with canonically encoded content; floats, booleans, null
+   * and other simple values are copied verbatim. Falls back to {@code raw} when malformed (or with
+   * trailing bytes), so a corrupt proposal groups by its verbatim bytes instead of vanishing.
+   */
+  static byte[] canonicalizeCbor(byte[] raw) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(raw));
+      CborWriter w = new CborWriter();
+      writeCanonical(r, w);
+      if (r.hasRemaining()) {
+        return raw;
+      }
+      return w.toByteArray();
+    } catch (RuntimeException e) {
+      return raw;
+    }
+  }
+
+  /** Encode one CBOR item from {@code r} into {@code w} in canonical form. */
+  private static void writeCanonical(CborReader r, CborWriter w) {
+    switch (r.peekMajorType()) {
+      case 0 -> w.writeUInt(r.readUInt());
+      case 1 -> w.writeInt(r.readInt());
+      case 2 -> w.writeBytes(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      case 3 -> w.writeText(r.readTextString());
+      case 4 -> {
+        long n = r.readArrayHeader();
+        if (n < 0) {
+          List<byte[]> items = new ArrayList<>();
+          while (!r.tryReadBreak()) {
+            CborWriter iw = new CborWriter();
+            writeCanonical(r, iw);
+            items.add(iw.toByteArray());
+          }
+          w.writeArrayHeader(items.size());
+          for (byte[] item : items) {
+            w.writeEncoded(item);
+          }
+        } else {
+          w.writeArrayHeader(n);
+          for (long i = 0; i < n; i++) {
+            writeCanonical(r, w);
+          }
+        }
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        List<byte[][]> entries = new ArrayList<>();
+        if (n < 0) {
+          while (!r.tryReadBreak()) {
+            entries.add(readCanonicalEntry(r));
+          }
+        } else {
+          for (long i = 0; i < n; i++) {
+            entries.add(readCanonicalEntry(r));
+          }
+        }
+        entries.sort((a, b) -> Arrays.compareUnsigned(a[0], b[0]));
+        w.writeMapHeader(entries.size());
+        for (byte[][] e : entries) {
+          w.writeEncoded(e[0]);
+          w.writeEncoded(e[1]);
+        }
+      }
+      case 6 -> {
+        long tag = r.readTag();
+        CborWriter cw = new CborWriter();
+        writeCanonical(r, cw);
+        w.writeTag(tag);
+        w.writeEncoded(cw.toByteArray());
+      }
+      default -> w.writeEncoded(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+  }
+
+  /** Decode one map entry into its canonical key and value encodings. */
+  private static byte[][] readCanonicalEntry(CborReader r) {
+    CborWriter kw = new CborWriter();
+    writeCanonical(r, kw);
+    CborWriter vw = new CborWriter();
+    writeCanonical(r, vw);
+    return new byte[][] {kw.toByteArray(), vw.toByteArray()};
   }
 
   /**

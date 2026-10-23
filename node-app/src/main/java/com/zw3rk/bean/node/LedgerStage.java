@@ -176,6 +176,9 @@ final class LedgerStage {
               gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
       gc.snapshotEpoch()
           .ifPresent(epoch -> settled.seedSnapshotPulser(epoch, gc.snapshotPulserRaw()));
+      // CON11-1: as the live tracker above — attribute the settled tracker's first fold to the
+      // seeded parent point's epoch.
+      settled.seedPoint(resume.get().settledPoint());
       return settled;
     } else if (govSeed != null) {
       GovernanceTracker settled =

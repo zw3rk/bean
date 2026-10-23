@@ -113,6 +113,11 @@ public final class GovernanceTracker implements BlockSink {
       java.util.Map<Credential, Boolean> priorRegistered,
       java.util.Map<Credential, Set<Credential>> priorDrepDelegs,
       java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot,
+      // WS48 L2: the committee credentials folded by the ranking block AFTER the tick (the
+      // post-tick side), as of this checkpoint. Only these are exempt from the epoch-boundary
+      // committee prune: a pre-tick EB-closure authorization for a non-member must not shield
+      // the key. The undo map above keeps the pre-block values for rollback.
+      java.util.Set<Credential> postTickCommitteeHot,
       // L-GOVPRUNE: the whole GovState immediately before a boundary prune at this point, or null.
       // The deltas above restore every pruned id's CONTENT; this restores its POSITION. GovState is
       // insertion-ordered and RATIFY breaks priority ties by tabling order, so a pruned proposal
@@ -184,6 +189,17 @@ public final class GovernanceTracker implements BlockSink {
 
   private java.util.Map<Credential, java.util.Optional<Credential>> pendingCommitteeHot =
       new java.util.LinkedHashMap<>();
+
+  /**
+   * WS48 L2: the committee credentials the open window folded AFTER the tick (the ranking-block
+   * side). Committed into each {@link Checkpoint} as {@code postTickCommitteeHot}; the
+   * epoch-boundary prune exempts only these. Pre-tick EB-closure touches (folded with {@link
+   * #inPreTickClosure} set) are recorded in {@link #pendingCommitteeHot} for rollback but NOT here.
+   */
+  private java.util.Set<Credential> pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
+
+  /** WS48 L2: whether the open window is currently folding the pre-tick EB closure. */
+  private boolean inPreTickClosure = false;
 
   /** The major before this window's first {@link #setProtocolMajor} changed it, or null. */
   private Integer pendingMajor;
@@ -407,6 +423,14 @@ public final class GovernanceTracker implements BlockSink {
   private GovState govState;
   private VoteDelegationState delegationState;
   private LedgerPoint currentPoint;
+
+  /**
+   * The TRUST-resume seed point (the checkpoint's settled point) this tracker was seeded from, or
+   * null. Before the first fold ({@code currentPoint == null}) the pre-tick EB closure's epoch is
+   * attributed to this seeded parent epoch instead of the incoming child block's epoch (a slot
+   * below 0 counts as origin — no seeded parent).
+   */
+  private LedgerPoint seedPoint;
 
   /**
    * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
@@ -703,25 +727,40 @@ public final class GovernanceTracker implements BlockSink {
     java.util.List<DRepVoteCleanup> cleanups = new java.util.ArrayList<>();
     if (endorserBlockTxBodies != null && !endorserBlockTxBodies.isEmpty()) {
       // WS94/WS95: the closure before the tick, in the PARENT's epoch (this tracker's current
-      // point; with none yet — the first fold after a seed — the block's own epoch stands in).
-      long parentSlot = currentPoint != null ? currentPoint.slot() : point.slot();
+      // point; with none yet — the first fold after a seed — the seeded parent point's epoch, the
+      // seeded snapshot-pulser epoch, or the block's own epoch, in that order).
       long ebLifetime = govActionLifetime.getAsLong();
       long ebDRepActivity = dRepActivity.getAsLong();
+      long closureMetaEpoch;
+      long closureActivityEpoch;
+      if (currentPoint != null) {
+        closureMetaEpoch = metaEpoch(currentPoint.slot(), ebLifetime);
+        closureActivityEpoch = activityEpoch(currentPoint.slot());
+      } else if (seedPoint != null && seedPoint.slot() >= 0) {
+        closureMetaEpoch = metaEpoch(seedPoint.slot(), ebLifetime);
+        closureActivityEpoch = activityEpoch(seedPoint.slot());
+      } else if (snapshotPulserEpoch >= 0) {
+        closureMetaEpoch = (slotToEpoch != null && ebLifetime >= 0) ? snapshotPulserEpoch : -1L;
+        closureActivityEpoch = slotToEpoch != null ? snapshotPulserEpoch : -1L;
+      } else {
+        closureMetaEpoch = metaEpoch(point.slot(), ebLifetime);
+        closureActivityEpoch = activityEpoch(point.slot());
+      }
       if (decisionLog != null) {
         // WS95: the settled governance folds the same closure under the same lifetime (and the
         // same dRepActivity).
         decisionLog.govClosure(point, endorserBlockTxBodies, ebLifetime, ebDRepActivity);
       }
-      collectClosure(
-          govs,
-          dels,
-          acts,
-          cleanups,
-          point,
-          endorserBlockTxBodies,
-          metaEpoch(parentSlot, ebLifetime),
-          ebLifetime);
-      foldPending(govs, dels, acts, cleanups, activityEpoch(parentSlot), ebDRepActivity);
+      // WS48 L2: the closure runs pre-tick — its committee touches must not count as
+      // ranking-block touches for the epoch-boundary prune below.
+      inPreTickClosure = true;
+      try {
+        collectClosure(
+            govs, dels, acts, cleanups, point, endorserBlockTxBodies, closureMetaEpoch, ebLifetime);
+        foldPending(govs, dels, acts, cleanups, closureActivityEpoch, ebDRepActivity);
+      } finally {
+        inPreTickClosure = false;
+      }
       govs.clear();
       dels.clear();
       acts.clear();
@@ -793,6 +832,7 @@ public final class GovernanceTracker implements BlockSink {
         && pendingRegistered.isEmpty()
         && pendingDrepDelegs.isEmpty()
         && pendingCommitteeHot.isEmpty()
+        && pendingPostTickCommitteeHot.isEmpty()
         && pendingMajor == null
         && pendingDRepActivity == null) {
       return;
@@ -822,6 +862,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     activityHole = false;
@@ -1248,6 +1289,7 @@ public final class GovernanceTracker implements BlockSink {
             pendingRegistered,
             pendingDrepDelegs,
             pendingCommitteeHot,
+            pendingPostTickCommitteeHot,
             prePrune,
             pendingMajor,
             pendingDRepActivity));
@@ -1261,6 +1303,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     currentPoint = point;
@@ -1344,6 +1387,10 @@ public final class GovernanceTracker implements BlockSink {
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       pendingCommitteeHot.computeIfAbsent(
           c.cold(), cold -> java.util.Optional.ofNullable(committeeHotKeys.get(cold)));
+      if (!inPreTickClosure) {
+        // Post-tick ranking-block touch: the epoch-boundary prune exempts exactly these.
+        pendingPostTickCommitteeHot.add(c.cold());
+      }
     }
   }
 
@@ -1429,6 +1476,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorRegistered(),
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
+              newest.postTickCommitteeHot(),
               newest.prePrune() != null ? newest.prePrune() : before,
               newest.priorMajor(),
               newest.priorDRepActivity()));
@@ -1485,10 +1533,11 @@ public final class GovernanceTracker implements BlockSink {
     Checkpoint newest = atNewestCheckpoint ? history.peekLast() : null;
     java.util.Map<Credential, java.util.Optional<Credential>> undo =
         newest != null ? newest.priorCommitteeHot() : pendingCommitteeHot;
-    // The credentials the crossing block's own certificates wrote. With no newest checkpoint the
-    // block was not folded here, so nothing is exempt.
+    // The credentials the crossing block's own post-tick certificates wrote. With no newest
+    // checkpoint the block was not folded here, so nothing is exempt. Pre-tick EB-closure touches
+    // are deliberately NOT exempt: upstream prunes them with every other non-member key.
     java.util.Set<Credential> crossingBlock =
-        newest != null ? java.util.Set.copyOf(undo.keySet()) : java.util.Set.of();
+        newest != null ? java.util.Set.copyOf(newest.postTickCommitteeHot()) : java.util.Set.of();
     java.util.Set<Credential> removed = new java.util.LinkedHashSet<>();
     for (java.util.Map.Entry<Credential, Credential> e : committeeHotKeys.entrySet()) {
       Credential cold = e.getKey();
@@ -1753,6 +1802,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     activityHole = false;
@@ -1896,6 +1946,20 @@ public final class GovernanceTracker implements BlockSink {
     return govState;
   }
 
+  /** The point of the newest committed checkpoint, or null before the first folded block. */
+  public synchronized LedgerPoint currentPoint() {
+    return currentPoint;
+  }
+
+  /**
+   * Seed the point this tracker resumes from (the TRUST checkpoint's settled point), so the first
+   * fold after the seed attributes its pre-tick EB closure to the seeded parent epoch. Call before
+   * the first {@link #applyBlock}: this is a seed, not a fold, so it takes no undo delta.
+   */
+  public synchronized void seedPoint(LedgerPoint point) {
+    this.seedPoint = point;
+  }
+
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */
   public synchronized VoteDelegationState delegationState() {
     return delegationState;
@@ -2024,6 +2088,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorRegistered(),
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
+              newest.postTickCommitteeHot(),
               newest.prePrune(),
               priorMajor,
               newest.priorDRepActivity()));
