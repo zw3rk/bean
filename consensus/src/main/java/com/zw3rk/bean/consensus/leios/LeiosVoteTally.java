@@ -90,6 +90,45 @@ public final class LeiosVoteTally {
   private int invalidVotes;
 
   /**
+   * CON-3: fingerprints of signatures that resolved INVALID on this tally — no committee key
+   * verifies them, so re-checking is pure waste. A junk replay (the same forged vote offered again,
+   * for any {@code voterId}) is dropped on lookup without spending a pairing. The verdict is stable
+   * within a tally (fixed preimage + fixed committee) and the map is bounded ({@link
+   * #REJECTED_CACHE_SIZE}, eldest evicted), so a random-signature flood cannot grow it: distinct
+   * junk still pays the keyring-amortized check once each, replays pay nothing further. Confined
+   * like the rest of the tally (the owner serializes {@link #offer}).
+   */
+  private final java.util.LinkedHashMap<RejectedSignature, Boolean> rejectedSignatures =
+      new java.util.LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(
+            java.util.Map.Entry<RejectedSignature, Boolean> eldest) {
+          return size() > REJECTED_CACHE_SIZE;
+        }
+      };
+
+  /** Bound on {@link #rejectedSignatures}: ~25 KiB of fingerprints per tally, worst case. */
+  static final int REJECTED_CACHE_SIZE = 512;
+
+  /** A rejected signature's fingerprint (defensive copy — the wire buffer is not retained). */
+  private record RejectedSignature(byte[] signature) {
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof RejectedSignature that && Arrays.equals(signature, that.signature);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(signature);
+    }
+  }
+
+  /** Defensive copy of a vote's wire signature bytes for the rejected set (never retained). */
+  private static byte[] copySignature(byte[] signature) {
+    return signature == null ? null : signature.clone();
+  }
+
+  /**
    * WP16-instr: votes that reached signer-identity resolution at all — the DENOMINATOR for {@link
    * #recoveredCount}, {@link #unrecoverableCount} and {@link #invalidCount}. Without it the three
    * are bare counts on the 🌿 status line and a reader cannot tell "3 invalid out of 4" from "3 out
@@ -224,6 +263,14 @@ public final class LeiosVoteTally {
     if (signatures.containsKey(voterId)) {
       return false; // AlreadyKnown — one vote per network seat
     }
+    if (rejectedSignatures.containsKey(new RejectedSignature(copySignature(vote.signature())))) {
+      // CON-3: this exact signature already resolved INVALID on this tally (fixed preimage +
+      // fixed committee, so the verdict cannot change) — drop the replay without spending a
+      // pairing. Counted exactly like a fresh INVALID so the status-line rate stays truthful.
+      resolvedVotes++;
+      logInvalid(voterId, ++invalidVotes);
+      return false;
+    }
     resolvedVotes++;
     Resolution resolution = resolveSignerSeat(voterId, vote.signature());
     int signerSeat = resolution.seat();
@@ -233,6 +280,7 @@ public final class LeiosVoteTally {
       // the set difference the drift analysis can only bound from below, and it used to be
       // counted and thrown away. Naming the claimed seat here is what turns "bean is short some
       // pools" into "bean is short THESE pools" (throttled — see logInvalid).
+      rejectedSignatures.put(new RejectedSignature(copySignature(vote.signature())), Boolean.TRUE);
       logInvalid(voterId, ++invalidVotes);
       return false; // no committee key verifies it (forged, wrong message, or a foreign RB's vote)
     }
@@ -284,10 +332,11 @@ public final class LeiosVoteTally {
    * vote — never folded into a cert); {@link #RESOLVE_INVALID} when no committee key verifies at
    * all. BLS makes the verifying key unique.
    *
-   * <p><b>Bounded recovery.</b> A σ-drift permutation only ever reorders pools of <em>near-equal
+   * <p><b>No tolerance check.</b> A σ-drift permutation only ever reorders pools of <em>near-equal
    * weight</em> (the reward drift that permutes them is a fraction of a percent; live magic-164
-   * gaps were &lt; 0.15%). So a recovered seat is accepted only when its stake is within {@link
-   * #DRIFT_STAKE_TOLERANCE_PPM} of the claimed seat's stake.
+   * gaps were &lt; 0.15%), but L-VOTEID fails closed on the CLAIM regardless: the voter_id is not
+   * signed, so a vote that verifies only under another seat is dropped whether the weights are near
+   * or far. There is deliberately no stake comparison here (CON-23).
    */
   private Resolution resolveSignerSeat(int voterId, byte[] signature) {
     signatureChecks++;
@@ -304,10 +353,8 @@ public final class LeiosVoteTally {
     if (prepared.isEmpty()) {
       return new Resolution(RESOLVE_INVALID, -1); // not a signature point: no key verifies it
     }
-    long claimedStake = committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L);
     for (int seat = 0; seat < committeeKeys.size(); seat++) {
       if (seat != voterId && verifiesUnder(prepared.get(), seat)) {
-        long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
         // L-VOTEID: fail closed on the CLAIM. The voter_id is not signed (upstream signLeiosVote
         // signs the RB hash only), so a signature that verifies only under ANOTHER seat is never
         // accepted for the claimed one — upstream validateLeiosVote checks the claimed seat's key
@@ -346,16 +393,6 @@ public final class LeiosVoteTally {
     return prepared.verifiesUnder(seat);
   }
 
-  /** Max relative stake gap a σ-drift permutation can span (parts-per-million of the stake). */
-  private static final long DRIFT_STAKE_TOLERANCE_PPM = 10_000; // 1%
-
-  /** Whether two seats' stakes are close enough to be a plausible σ-drift permutation. */
-  private static boolean withinDriftTolerance(long claimedStake, long signerStake) {
-    long gap = Math.abs(signerStake - claimedStake);
-    long bound = Math.max(claimedStake, signerStake) / 1_000_000L * DRIFT_STAKE_TOLERANCE_PPM;
-    return gap <= bound;
-  }
-
   /**
    * WP16-instr: one line per recovery decision — {@code voterId=N seat[N]=poolX → verified as poolY
    * (seat M, weight w)} — so a live log discriminates "recovery is firing" from "recovery isn't
@@ -382,10 +419,10 @@ public final class LeiosVoteTally {
 
   /**
    * WP16-instr: the distant-weight drop, now naming <b>both</b> ends. The claimed seat says what
-   * bean expected; the resolved signer says which pool actually signed and at what weight — the
-   * pair is what identifies a σ-drift permutation that jumped further than {@link
-   * #DRIFT_STAKE_TOLERANCE_PPM} allows. The earlier line printed only the claimed end, so the
-   * signer had to be inferred from the surrounding seat table (see {@link Resolution}).
+   * bean expected; the resolved signer says which pool actually signed and at what weight. The
+   * earlier line printed only the claimed end, so the signer had to be inferred from the
+   * surrounding seat table (see {@link Resolution}). CON-23: no tolerance is applied — any
+   * cross-seat verification fails closed (L-VOTEID) — so the line no longer names one.
    */
   private void logUnrecoverable(int voterId, int signerSeat) {
     if (!LOG_RECOVERY) {
@@ -396,8 +433,8 @@ public final class LeiosVoteTally {
         System.Logger.Level.INFO,
         String.format(
             "🔎 vote UNRECOVERABLE: rb=%s voterId=%d seat[%d]=%s (weight %d) → signed by %s"
-                + " (seat %d, weight %d) — a committee member signed but at a weight-distant seat"
-                + " (beyond the %d ppm σ-drift tolerance); dropped",
+                + " (seat %d, weight %d) — a committee member signed but at another seat;"
+                + " dropped (fail closed: the voter_id is not signed)",
             shortHex(rbHash),
             voterId,
             voterId,
@@ -405,8 +442,7 @@ public final class LeiosVoteTally {
             committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L),
             shortHex(signer.poolId()),
             signerSeat,
-            signer.stake(),
-            DRIFT_STAKE_TOLERANCE_PPM));
+            signer.stake()));
   }
 
   /**
@@ -512,6 +548,14 @@ public final class LeiosVoteTally {
   /** WP16-instr: votes no committee key verified (forged / wrong message / a foreign RB's vote). */
   public int invalidCount() {
     return invalidVotes;
+  }
+
+  /**
+   * CON-3: distinct signatures currently remembered as INVALID on this tally — never above {@link
+   * #REJECTED_CACHE_SIZE}.
+   */
+  int rejectedCacheSize() {
+    return rejectedSignatures.size();
   }
 
   /**

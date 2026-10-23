@@ -58,6 +58,29 @@ public final class LeiosCertVerifier {
     return verify(certBytes, parentAnnounceHash, committee, committeeKeys, tauNum, tauDen);
   }
 
+  /**
+   * CON-18: verify with a caller-supplied expected election id. The arity-5 certificate binds its
+   * own {@code election_id} into the aggregate BLS signature, but that self-statement cannot prove
+   * which election the network is running — so the composite verifier must NOT substitute the
+   * certificate's own id as the expectation (that made {@code EbCertVerifier}'s check 1 a
+   * tautology). A caller that independently knows the election (the producer side, which chose it)
+   * passes it here; a caller that does not (the follow path, which observes votes but keeps no
+   * election schedule) passes {@code null} and gets internal-consistency mode, where the
+   * independently-checked {@code parentAnnounceHash} binding and the quorum aggregate carry the
+   * authentication. The distinction is explicit at the call site instead of hidden inside this
+   * method.
+   */
+  public boolean verify(byte[] certBytes, byte[] parentAnnounceHash, byte[] expectedElectionId) {
+    return verify(
+        certBytes,
+        parentAnnounceHash,
+        committee,
+        committeeKeys,
+        tauNum,
+        tauDen,
+        expectedElectionId);
+  }
+
   public static boolean verify(
       byte[] certBytes,
       byte[] parentAnnounceHash,
@@ -65,6 +88,24 @@ public final class LeiosCertVerifier {
       List<byte[]> committeeKeys,
       long tauNum,
       long tauDen) {
+    return verify(
+        certBytes,
+        parentAnnounceHash,
+        committee,
+        committeeKeys,
+        tauNum,
+        tauDen,
+        /* expectedElectionId= */ null);
+  }
+
+  public static boolean verify(
+      byte[] certBytes,
+      byte[] parentAnnounceHash,
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      long tauNum,
+      long tauDen,
+      byte[] expectedElectionId) {
     if (certBytes == null
         || parentAnnounceHash == null
         || committee == null
@@ -83,14 +124,9 @@ public final class LeiosCertVerifier {
             committee, committeeKeys, parentAnnounceHash, cert, tauNum, tauDen);
       } else if (arity == 5) {
         LeiosCertificate cert = LeiosCertificate.decode(certBytes);
+        byte[] expected = expectedElectionId != null ? expectedElectionId : cert.electionId();
         return EbCertVerifier.verify(
-                committee,
-                committeeKeys,
-                cert,
-                parentAnnounceHash,
-                cert.electionId(),
-                tauNum,
-                tauDen)
+                committee, committeeKeys, cert, parentAnnounceHash, expected, tauNum, tauDen)
             .valid();
       }
       return false;
@@ -105,6 +141,22 @@ public final class LeiosCertVerifier {
       LeiosRegistry registry,
       long tauNum,
       long tauDen) {
+    return verifyFa(
+        certBytes, parentAnnounceHash, registry, tauNum, tauDen, /* expectedElectionId= */ null);
+  }
+
+  /**
+   * As {@link #verify(byte[], byte[], byte[])} for the mixed Fait-Accompli committee: the arity-5
+   * check binds against the caller-supplied expected election id, never silently against the
+   * certificate's own (CON-18).
+   */
+  public static boolean verifyFa(
+      byte[] certBytes,
+      byte[] parentAnnounceHash,
+      LeiosRegistry registry,
+      long tauNum,
+      long tauDen,
+      byte[] expectedElectionId) {
     if (certBytes == null || parentAnnounceHash == null || registry == null) {
       return false;
     }
@@ -116,8 +168,8 @@ public final class LeiosCertVerifier {
       long arity = r.readArrayHeader();
       if (arity == 5) {
         LeiosCertificate cert = LeiosCertificate.decode(certBytes);
-        return EbCertVerifier.verifyFa(
-                registry, cert, parentAnnounceHash, cert.electionId(), tauNum, tauDen)
+        byte[] expected = expectedElectionId != null ? expectedElectionId : cert.electionId();
+        return EbCertVerifier.verifyFa(registry, cert, parentAnnounceHash, expected, tauNum, tauDen)
             .valid();
       }
       return false;
