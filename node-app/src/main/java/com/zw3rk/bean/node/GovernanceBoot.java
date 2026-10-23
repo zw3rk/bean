@@ -32,7 +32,9 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -47,6 +49,7 @@ import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -950,6 +953,26 @@ final class GovernanceBoot {
     // would count votes cast during the snapshot epoch. If RatifyState does not decode, tally
     // psProposals and say so — still not the live set, and not the first followed block.
     if (govEnactor != null && snapshotStateBytes != null && governanceTracker != null) {
+      // Each non-voting pool falls back to what its reward account delegates to (upstream
+      // defaultStakePoolVote, Conway/Rules/Ratify.hs:216-224), read from the snapshot's pool
+      // registrations against the live vote-delegation state. Best-effort: unreadable pool
+      // parameters leave the enactor on its NO-for-every-pool default, which can only
+      // under-ratify, never wrongly accept.
+      try {
+        Map<String, PoolParameters> snapshotPools =
+            SnapshotLoader.loadCurrentPoolParameters(snapshotStateBytes);
+        VoteDelegationState delegationState = governanceTracker.delegationState();
+        govEnactor.withPoolDefaultVote(
+            pool ->
+                LiveRatifyInputs.defaultVote(
+                    Optional.ofNullable(snapshotPools.get(HexFormat.of().formatHex(pool.hash())))
+                        .map(PoolParameters::rewardAccount)
+                        .flatMap(delegationState::delegationOf)));
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "snapshot pool default votes unavailable (pools default to NO): " + e);
+      }
       byte[] rawGov = SnapshotLoader.rawConwayGovState(snapshotStateBytes);
       try {
         SnapshotGovStateLoader.DecodedRatifyState ratify =
@@ -1610,7 +1633,7 @@ final class GovernanceBoot {
           new LiveCommittee(
               seed.seed().committeeMembers(),
               seed.seed().committeeThreshold(),
-              !seed.seed().committeeMembers().isEmpty());
+              seed.seed().committeeElected());
       final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
           proposedIn;
       final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());

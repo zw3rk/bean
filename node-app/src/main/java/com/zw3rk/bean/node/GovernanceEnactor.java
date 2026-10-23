@@ -28,11 +28,13 @@ import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
+import com.zw3rk.bean.ledger.conway.VoteTally;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -103,6 +105,15 @@ public final class GovernanceEnactor implements BlockSink {
 
   /** L-RAT: the live treasury pot RATIFY bounds treasury withdrawals against. */
   private final java.util.function.LongSupplier treasury;
+
+  /**
+   * Each pool's default vote when it does not vote (upstream {@code defaultStakePoolVote}): derived
+   * from what the pool's reward account delegates to. Defaults to {@code NO} for every pool (exact
+   * for a {@code HardForkInitiation}, conservative otherwise); the snapshot boot wires the live
+   * delegation-derived resolver. Set before any block via {@link #withPoolDefaultVote}.
+   */
+  private volatile Function<Credential, VoteTally.DefaultVote> poolDefaultVote =
+      pool -> VoteTally.DefaultVote.NO;
 
   /** Every consumer of the outcome, or only the snapshot-restored ones after {@link #resumeAt}. */
   private BiConsumer<Long, byte[]> enact;
@@ -296,6 +307,16 @@ public final class GovernanceEnactor implements BlockSink {
   }
 
   /**
+   * Resolve each pool's default vote from its reward-account DRep delegation (upstream {@code
+   * defaultStakePoolVote}) instead of the {@code NO}-for-every-pool default. Call before any block;
+   * a {@code null} vote for a pool falls back to {@code NO}.
+   */
+  public synchronized void withPoolDefaultVote(
+      Function<Credential, VoteTally.DefaultVote> poolDefaultVote) {
+    this.poolDefaultVote = java.util.Objects.requireNonNull(poolDefaultVote, "poolDefaultVote");
+  }
+
+  /**
    * WS46 (a): a TRUST resume. Call before any block, with the checkpoint's settled point.
    *
    * <p>When {@code settledPoint} is already in the boundary's epoch or later, the writing run
@@ -386,6 +407,7 @@ public final class GovernanceEnactor implements BlockSink {
           SnapshotGovStateLoader.buildInputs(
               seed,
               committeeHotAuthorizations,
+              poolDefaultVote,
               targetEpoch,
               committeeMinSize,
               treasury.getAsLong());

@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 
@@ -202,10 +203,10 @@ public final class SnapshotGovStateLoader {
 
   /**
    * The pulser's {@code psProposals}: the proposals and votes frozen at the boundary into the
-   * snapshot's epoch. RATIFY at the next boundary consumes this set, not idx 0. Idx 0 is a
-   * superset — it also holds proposals and votes added during the snapshot epoch, which upstream
-   * does not enact until the boundary after that ({@code Epoch.hs} at {@code a8202cd7f3}, the
-   * comment above {@code proposalsApplyEnactment}).
+   * snapshot's epoch. RATIFY at the next boundary consumes this set, not idx 0. Idx 0 is a superset
+   * — it also holds proposals and votes added during the snapshot epoch, which upstream does not
+   * enact until the boundary after that ({@code Epoch.hs} at {@code a8202cd7f3}, the comment above
+   * {@code proposalsApplyEnactment}).
    */
   public static GovState decodePulsingProposals(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
@@ -225,12 +226,12 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
-   * The snapshot pulser's forced answer. {@code EncCBOR DRepPulsingState} at cardano-ledger
-   * {@code a8202cd7f3} writes {@code DRComplete} (snapshot, {@code RatifyState}), and {@code
-   * RatifyState} is {@code [EnactState, rsEnacted, rsExpired, rsDelayed]} ({@code
-   * Governance/Internal.hs:664-671}). {@code rsEnactState.ensCurPParams} is the protocol
-   * parameters after those enactments; {@code rsEnacted} / {@code rsExpired} are the actions the
-   * boundary into the next epoch removes. The one-shot applies this record. It does not re-tally.
+   * The snapshot pulser's forced answer. {@code EncCBOR DRepPulsingState} at cardano-ledger {@code
+   * a8202cd7f3} writes {@code DRComplete} (snapshot, {@code RatifyState}), and {@code RatifyState}
+   * is {@code [EnactState, rsEnacted, rsExpired, rsDelayed]} ({@code
+   * Governance/Internal.hs:664-671}). {@code rsEnactState.ensCurPParams} is the protocol parameters
+   * after those enactments; {@code rsEnacted} / {@code rsExpired} are the actions the boundary into
+   * the next epoch removes. The one-shot applies this record. It does not re-tally.
    */
   public record DecodedRatifyState(
       byte[] curPParams,
@@ -252,7 +253,9 @@ public final class SnapshotGovStateLoader {
     }
   }
 
-  /** @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState */
+  /**
+   * @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState
+   */
   public static DecodedRatifyState decodeRatifyState(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
     r.readArrayHeader(); // ConwayGovState
@@ -726,11 +729,12 @@ public final class SnapshotGovStateLoader {
    *       an unknown credential is treated as expired/ignored, matching its {@code Nothing} case).
    *   <li>SPO stake is the per-pool active stake ({@code psPoolDistr}); the total active stake is
    *       its sum (upstream's {@code PoolDistr} total equals the sum of the per-pool stakes). Each
-   *       pool's default vote is {@code NO} — exact for a {@code HardForkInitiation} (where a
-   *       non-voting pool always counts as No regardless of its delegation) and the conservative
-   *       choice otherwise (it can only lower the SPO ratio, never wrongly accept an action). The
-   *       per-pool default vote derived from each pool's reward-account DRep delegation is a
-   *       follow-up for full {@code ParameterChange} fidelity.
+   *       pool's default vote comes from {@code poolDefaultVote} — upstream's {@code
+   *       defaultStakePoolVote} ({@code Conway/Rules/Ratify.hs:216-224}): what the pool's
+   *       reward-account DRep delegation falls back to when the pool does not vote. The 5-arg
+   *       overload keeps {@code NO} for every pool — exact for a {@code HardForkInitiation} (where
+   *       a non-voting pool always counts as No regardless of its delegation) and the conservative
+   *       choice otherwise (it can only lower the SPO ratio, never wrongly accept an action).
    *   <li>The committee is active iff its term has not expired ({@code ratifyEpoch <= term}) and it
    *       holds a hot credential and has not resigned; the committee is "healthy" iff the count of
    *       such active members is at least {@code committeeMinSize} (upstream {@code
@@ -743,6 +747,27 @@ public final class SnapshotGovStateLoader {
   public static Inputs buildInputs(
       SnapshotGovState seed,
       Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      long enteringEpoch,
+      long committeeMinSize,
+      long treasury) {
+    return buildInputs(
+        seed,
+        committeeHotAuthorizations,
+        pool -> VoteTally.DefaultVote.NO,
+        enteringEpoch,
+        committeeMinSize,
+        treasury);
+  }
+
+  /**
+   * As above, deriving each pool's default vote via {@code poolDefaultVote} (upstream {@code
+   * defaultStakePoolVote}, {@code Conway/Rules/Ratify.hs:216-224}). A {@code null} vote for a pool
+   * falls back to {@code NO}, so a resolver that knows only some pools is safe.
+   */
+  public static Inputs buildInputs(
+      SnapshotGovState seed,
+      Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      Function<Credential, VoteTally.DefaultVote> poolDefaultVote,
       long enteringEpoch,
       long committeeMinSize,
       long treasury) {
@@ -762,7 +787,13 @@ public final class SnapshotGovStateLoader {
     List<SpoStake> spoStakes = new ArrayList<>(seed.poolStakes().size());
     long totalActiveStake = 0;
     for (Map.Entry<Credential, Long> e : seed.poolStakes().entrySet()) {
-      spoStakes.add(new SpoStake(e.getKey(), e.getValue(), VoteTally.DefaultVote.NO));
+      VoteTally.DefaultVote defaultVote =
+          poolDefaultVote == null ? null : poolDefaultVote.apply(e.getKey());
+      spoStakes.add(
+          new SpoStake(
+              e.getKey(),
+              e.getValue(),
+              defaultVote == null ? VoteTally.DefaultVote.NO : defaultVote));
       totalActiveStake += e.getValue();
     }
 
@@ -778,8 +809,8 @@ public final class SnapshotGovStateLoader {
       }
       members.add(new CommitteeMember(hot, active));
     }
-    boolean elected = !seed.committeeMembers().isEmpty();
-    boolean healthy = elected && activeCount >= committeeMinSize;
+    boolean elected = seed.committeeElected();
+    boolean healthy = elected && Long.compareUnsigned(activeCount, committeeMinSize) >= 0;
     GovernanceEnactment.CommitteeState committee =
         new GovernanceEnactment.CommitteeState(
             members, seed.committeeThreshold(), elected, healthy);
