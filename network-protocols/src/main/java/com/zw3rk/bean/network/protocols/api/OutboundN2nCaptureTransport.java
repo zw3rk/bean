@@ -1036,7 +1036,9 @@ public final class OutboundN2nCaptureTransport
       com.zw3rk.bean.network.protocols.Point start = peerTip(client).point();
       if (!(client.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
         start = peerTip(client).point();
-        client.findIntersect(List.of(start));
+        if (!(client.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
+          throw new ProtocolException("peer refused tip intersection twice");
+        }
       }
       boolean positioned = false;
       while (alive.get()) {
