@@ -65,13 +65,40 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
   /** Attempts per chunk for a transient 5xx. */
   static final int MAX_ATTEMPTS = 3;
 
+  /**
+   * Default per-entry budget for CDN chunk archives (STO2-2): one immutable {@code .chunk} is a few
+   * MiB on mainnet, so 256 MiB clears any legitimate chunk/index file while keeping an extracted
+   * entry allocatable as a {@code byte[]} — the 16 GiB generic default cannot be held in memory and
+   * {@code Files.readAllBytes} on it dies with {@code OutOfMemoryError} instead of a clean {@code
+   * IOException}.
+   */
+  public static final long CDN_MAX_ENTRY_BYTES = 256L * 1024 * 1024;
+
   private final Duration retryBackoff;
   private final String urlTemplate;
   private final HttpClient http;
   private final MithrilArchive.ExtractLimits limits;
 
+  /**
+   * Default limits for CDN chunk-archive extraction: {@link
+   * MithrilArchive.ExtractLimits#defaults()} with the per-entry budget capped at {@link
+   * #CDN_MAX_ENTRY_BYTES} (an explicit operator override below the cap is honoured).
+   */
+  static MithrilArchive.ExtractLimits cdnDefaults() {
+    MithrilArchive.ExtractLimits defaults = MithrilArchive.ExtractLimits.defaults();
+    if (defaults.maxEntryBytes() <= CDN_MAX_ENTRY_BYTES) {
+      return defaults;
+    }
+    return new MithrilArchive.ExtractLimits(
+        defaults.maxTotalBytes(),
+        CDN_MAX_ENTRY_BYTES,
+        defaults.maxEntries(),
+        defaults.maxRatio(),
+        defaults.ratioFloorBytes());
+  }
+
   public MithrilCdnClient(String urlTemplate) {
-    this(urlTemplate, MithrilArchive.ExtractLimits.defaults());
+    this(urlTemplate, cdnDefaults());
   }
 
   public MithrilCdnClient(String urlTemplate, MithrilArchive.ExtractLimits limits) {
@@ -168,9 +195,13 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
     }
   }
 
-  /** Find the one extracted entry ending in {@code suffix} and read it. */
-  private static byte[] readBySuffix(Path scratch, List<String> entries, String suffix)
-      throws IOException {
+  /**
+   * Find the one extracted entry ending in {@code suffix} and read it. The on-disk size is checked
+   * against the per-entry budget before {@code readAllBytes} (STO2-2): without the check an
+   * oversized entry dies with {@code OutOfMemoryError} inside the allocation instead of failing
+   * cleanly with an {@code IOException}.
+   */
+  byte[] readBySuffix(Path scratch, List<String> entries, String suffix) throws IOException {
     List<String> matches = entries.stream().filter(e -> e.endsWith(suffix)).toList();
     if (matches.size() != 1) {
       throw new IOException(
@@ -181,7 +212,20 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
               + ": "
               + matches);
     }
-    return Files.readAllBytes(scratch.resolve(matches.get(0)));
+    Path p = scratch.resolve(matches.get(0));
+    long size = Files.size(p);
+    if (size > limits.maxEntryBytes()) {
+      throw new IOException(
+          "extracted *"
+              + suffix
+              + " entry exceeds the per-entry budget ("
+              + limits.maxEntryBytes()
+              + " bytes): "
+              + size
+              + " bytes on disk: "
+              + p);
+    }
+    return Files.readAllBytes(p);
   }
 
   private static void deleteRecursively(Path dir) {

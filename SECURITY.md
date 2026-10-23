@@ -972,7 +972,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **STO2-2. [low] [security] `MithrilCdnClient.fetch` uses the 16 GiB default `maxEntryBytes` limit before calling `Files.readAllBytes`**
+- [x] **STO2-2. [low] [security] `MithrilCdnClient.fetch` uses the 16 GiB default `maxEntryBytes` limit before calling `Files.readAllBytes`**
   - Status: Confirmed
   - Shard: `node-mithril`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/history/MithrilCdnClient.java:73-75,111-115,172-185`
@@ -984,6 +984,6 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/history/MithrilCdnClient.java:73-75,111-115,172-185`: Confirmed `MithrilCdnClient` uses `MithrilArchive.ExtractLimits.defaults()` and calls `Files.readAllBytes(p)` in `readBySuffix` (`:184`) without a per-file size cap suitable for in-memory `byte[]` allocation.
   - Reason: Bounding `MithrilCdnClient`'s default `ExtractLimits.maxEntryBytes` (e.g. 256 MiB per immutable chunk/index file) and checking `Files.size(p)` before `Files.readAllBytes(p)` ensures oversized entries fail cleanly with `IOException`.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
