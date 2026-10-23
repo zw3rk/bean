@@ -1267,7 +1267,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
+- [x] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:223-246`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosBootWiring.java:668-699`, `consensus/src/main/java/com/zw3rk/bean/consensus/LedgerStateTracker.java:1320-1323`
@@ -1280,8 +1280,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Narrowing synchronization in `LeiosLedgerCertVerifier` so `committeeFor(long epoch)` checks `cachedEpoch == epoch` under `synchronized (this)`, invokes `committeeProvider.apply(epoch)` outside `synchronized (this)` on a cache miss, and stores the computed `LeiosSortitionCommittee` under `synchronized (this)` breaks the `verifier -> tracker` lock edge completely.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
   - Status: Open — Confirmed
