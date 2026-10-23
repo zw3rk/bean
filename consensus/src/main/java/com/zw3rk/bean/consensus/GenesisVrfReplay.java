@@ -315,15 +315,24 @@ public final class GenesisVrfReplay {
   }
 
   /**
-   * Advance the maintained nonce across any epoch boundaries before {@code slot} — the new epoch
-   * nonce is the previous epoch's frozen {@code candidate ⭒ lastEpochBlock} ({@link
+   * Advance the maintained nonce across the epoch boundary before {@code slot}, if any — the new
+   * epoch nonce is the previous epoch's frozen {@code candidate ⭒ lastEpochBlock} ({@link
    * PraosNonces#tickEpoch}).
+   *
+   * <p>CON-13: exactly ONE transition per block, however many epoch numbers the slot jumps —
+   * upstream {@code tickChainDepState} (ouroboros-consensus {@code Protocol/Praos.hs}) ticks on the
+   * boolean {@code isNewEpoch} transition, not once per skipped epoch number. Iterating {@code
+   * tickEpoch()} per skipped epoch diverges whenever an entire epoch contains zero blocks: on the
+   * second iteration {@code lastEpochBlock} is already the ticked {@code lab}, so the {@code
+   * evolving/epoch} nonces are computed from the wrong preimage and the node permanently splits
+   * from {@code cardano-node} after the empty epoch. A single arrival-side transition is identical
+   * for every chain without a multi-epoch empty gap (all real traffic).
    */
   private void tickTo(long slot) {
     long epoch = epochs.epochOf(slot);
-    while (currentEpoch < epoch) {
+    if (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
-      currentEpoch++;
+      currentEpoch = epoch;
       candidateFrozen = false; // #137: the new epoch's candidate resumes evolving from here
     }
   }

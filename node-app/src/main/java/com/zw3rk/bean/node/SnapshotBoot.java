@@ -752,8 +752,7 @@ final class SnapshotBoot {
     // A respun Musashi (--network leios, or an unnamed create-testnet-data net) takes its clock,
     // epoch length and forecast-horizon era parameters from the loaded genesis. Named public
     // networks keep the per-magic table, Byron prefix included.
-    boolean genesisClock =
-        shelleyGenesis.isPresent() && genesisClockOverridesNamedTable(network);
+    boolean genesisClock = shelleyGenesis.isPresent() && genesisClockOverridesNamedTable(network);
     SlotTime slotTime =
         genesisClock ? slotTimeFromGenesis(shelleyGenesis.get()) : SlotTime.forNetwork(network);
     // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
@@ -836,8 +835,7 @@ final class SnapshotBoot {
             ? networkSystemStart(target.magic(), shelleyGenesis)
             : networkSystemStart(target.magic());
     if (systemStart.isPresent()) {
-      long slotSeconds =
-          genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
+      long slotSeconds = genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
       SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(slotSeconds));
       mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
     }
@@ -869,6 +867,15 @@ final class SnapshotBoot {
         // Praos verify or an opcert-counter violation), rather than only logging the divergence.
         headerMonitor.setEnforce(enforceValidation);
         headerMonitor.setVrfKeyBinding(vrfKeyBinding); // #202: resolved once at boot
+        // CON-2: the same wall-clock ceiling the multi-peer validators enforce — a pre-mined
+        // future chain is counted (and refused in enforce mode) before it can evolve η.
+        // Networks without a system start keep the unwired fail-open ceiling, as before.
+        if (systemStart.isPresent()) {
+          long clockSlotSeconds = genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
+          SlotClock headerClock =
+              new SlotClock(systemStart.get(), Duration.ofSeconds(clockSlotSeconds));
+          headerMonitor.setWallClockSlot(() -> headerClock.currentSlot(Clock.systemUTC()));
+        }
         if (leiosParamsForEpoch != null) {
           headerMonitor.setLeiosParams(leiosParamsForEpoch);
         }

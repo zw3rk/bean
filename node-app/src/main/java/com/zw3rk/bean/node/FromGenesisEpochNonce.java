@@ -29,6 +29,7 @@ import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.TreeMap;
@@ -82,8 +83,7 @@ import java.util.function.LongSupplier;
  */
 public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
-  private static final System.Logger LOG =
-      System.getLogger(FromGenesisEpochNonce.class.getName());
+  private static final System.Logger LOG = System.getLogger(FromGenesisEpochNonce.class.getName());
 
   private final GenesisVrfReplay replay; // the proven η-fold engine, seeded at η₀
   private final LongSupplier tipSlot; // the live chain-tip absolute slot (< 0 ⇒ no block yet)
@@ -134,16 +134,37 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    * #maxHistory} — reorgs are ≤ k <b>blocks</b> deep (the {@code ChainDb.switchToFork} bound), so
    * 2k+16 steps is ample; each step is a handful of references (PraosNonces is immutable/shared).
    */
-  private record Step(long slot, GenesisVrfReplay.State prev, long prevLastFoldedSlot) {}
+  private record Step(
+      long slot, byte[] blockHash, GenesisVrfReplay.State prev, long prevLastFoldedSlot) {
+    Step {
+      blockHash = blockHash == null ? null : blockHash.clone();
+    }
+  }
+
+  /**
+   * CON-16: the block hash folded at each slot in the undo window, so the idempotency guard can
+   * tell an idempotent re-delivery (same hash) from a conflicting block at an already-folded slot
+   * without a rollback (different hash). Bounded exactly like {@link #steps} (pruned together,
+   * cleared on refold/rollback past the point).
+   */
+  private final TreeMap<Long, byte[]> foldedHashes = new TreeMap<>();
+
+  /** CON-16: conflicting blocks seen at already-folded slots without a rollback (alarm count). */
+  private long divergentBlocks;
+
+  /** CON-16: how many conflicting same-or-earlier-slot blocks arrived without a rollback. */
+  public synchronized long divergentBlocks() {
+    return divergentBlocks;
+  }
 
   private final java.util.ArrayDeque<Step> steps = new java.util.ArrayDeque<>();
   private final int maxHistory;
 
   /**
    * The local chain store, captured by {@link #rebuild} — the deep-rollback fallback (#198): a
-   * rollback below the undo-log's floor (only the operator-trusted LF-2 re-anchor exceeds k) refolds
-   * the whole (already-switched) chain from here. Null until rebuild; then a too-deep rollback goes
-   * loud and the η is served unchanged (never silently corrupted).
+   * rollback below the undo-log's floor (only the operator-trusted LF-2 re-anchor exceeds k)
+   * refolds the whole (already-switched) chain from here. Null until rebuild; then a too-deep
+   * rollback goes loud and the η is served unchanged (never silently corrupted).
    */
   private ChainDb chainDbForRefold;
 
@@ -198,12 +219,41 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   // ---- BlockSink (stays current with the live follow) -----------------------------------------
 
+  /**
+   * CON-16: whether {@code point} needs no fold because it is already folded. A re-delivered block
+   * is idempotent only when its hash matches the hash folded at its slot; a conflicting block at an
+   * already-folded slot without an intervening {@link #rollbackTo} is a divergence alarm (counted +
+   * logged), never folded — folding it would double-count a VRF contribution into the
+   * evolving/candidate nonce and corrupt η, while silently ignoring it (the old slot-only guard)
+   * hides the conflict.
+   *
+   * @return true when the block must be skipped (idempotent or divergent)
+   */
+  private boolean alreadyFolded(LedgerPoint point) {
+    if (point.slot() > lastFoldedSlot) {
+      return false;
+    }
+    byte[] known = foldedHashes.get(point.slot());
+    if (known != null && Arrays.equals(known, point.hash())) {
+      return true; // idempotent re-delivery of the folded block
+    }
+    divergentBlocks++;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠ from-genesis η: conflicting block at already-folded slot %d without a rollback"
+                + " — not folded (η keeps the adopted block's contribution); %d divergence(s)"
+                + " (CON-16)",
+            point.slot(), divergentBlocks));
+    return true;
+  }
+
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     // Idempotency: the follow can re-deliver an already-folded block (catch-up→live overlap, batch
     // re-fetch). Re-folding would double-count its VRF contribution into the evolving/candidate
-    // nonce. Skip anything at or before the last folded slot — it was folded on first delivery.
-    if (point.slot() <= lastFoldedSlot) {
+    // nonce. Skip anything already folded — same slot AND same hash (CON-16).
+    if (alreadyFolded(point)) {
       return;
     }
     if (healPending && !bulkFolding && chainDbForRefold != null) {
@@ -211,7 +261,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       // block is committed, and its STORED bytes may fold where the delivered bytes did not.
       healPending = false;
       healFromStore();
-      if (point.slot() <= lastFoldedSlot) {
+      if (alreadyFolded(point)) {
         return; // the refold already folded this block from the store
       }
     }
@@ -250,9 +300,11 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       GenesisVrfReplay.State prev = replay.state();
       long prevLastFolded = lastFoldedSlot;
       replay.advanceTrustedPraos(block.eraIndex(), h.slot(), h.prevHash(), h.vrfOutput());
-      steps.addLast(new Step(point.slot(), prev, prevLastFolded));
+      steps.addLast(new Step(point.slot(), point.hash(), prev, prevLastFolded));
+      foldedHashes.put(point.slot(), point.hash() == null ? null : point.hash().clone());
       while (steps.size() > maxHistory) {
-        steps.removeFirst(); // drop the oldest; reorgs never roll back past k blocks
+        Step dropped = steps.removeFirst(); // drop the oldest; reorgs never roll back past k blocks
+        foldedHashes.remove(dropped.slot());
       }
       lastFoldedSlot = point.slot();
       foldedBlocks++;
@@ -348,6 +400,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // incident): losing contributions stayed folded, overlapping-slot winners were guard-skipped.
     long target = point.slot();
     holes.tailMap(target, false).clear(); // K-ETASWALLOW: those blocks are rolled away
+    foldedHashes.tailMap(target, false).clear(); // CON-16: re-apply re-folds (and re-records)
     if (lastFoldedSlot <= target) {
       return; // at/behind the rollback point already — nothing folded above it
     }
@@ -387,6 +440,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     lastFoldedSlot = Long.MIN_VALUE;
     foldedBlocks = 0L;
     steps.clear();
+    foldedHashes.clear();
     holes.clear(); // re-recorded by the refold if a stored block still cannot fold
     boolean outer = bulkFolding;
     bulkFolding = true;
@@ -473,9 +527,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
                   + " canonical chain and every forge this epoch would have been rejected."
                   + " Corrected from the store in %dms (%d → %d block(s)). live η=%s store η=%s |"
                   + " live next-η=%s store next-η=%s (#198b)",
-              cur, millis, beforeFolded, foldedBlocks,
-              describe(beforeEta), describe(afterEta),
-              describe(beforeNext), describe(afterNext)));
+              cur,
+              millis,
+              beforeFolded,
+              foldedBlocks,
+              describe(beforeEta),
+              describe(afterEta),
+              describe(beforeNext),
+              describe(afterNext)));
     } else {
       LOG.log(
           System.Logger.Level.INFO,
@@ -514,6 +573,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     if (total == 0) {
       return 0L;
     }
+    // CON-16: reset the fold cursor before the bulk walk so every stored block folds (and
+    // re-records its hash) — on a fresh engine this is a no-op; without it a re-rebuild would
+    // guard-skip the already-folded prefix and serve an η missing those contributions.
+    replay.restore(initialState);
+    lastFoldedSlot = Long.MIN_VALUE;
+    foldedBlocks = 0L;
+    steps.clear();
+    foldedHashes.clear();
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -607,8 +674,8 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    * <p>A hole in epoch {@code e} changes η of {@code e+1} only when its VRF would have entered the
    * candidate, {@code hole + window < firstSlot(e+1)} — the same test as {@code
    * PraosNonces.applyContribution}. The window is the era's: {@code ceil(3k/f)} for Shelley through
-   * Babbage, {@code ceil(4k/f)} for Conway and Dijkstra. An unknown arm vetoes; it is not treated as
-   * Conway. A hole that is the last folded or adopted block of {@code e} also vetoes, because
+   * Babbage, {@code ceil(4k/f)} for Conway and Dijkstra. An unknown arm vetoes; it is not treated
+   * as Conway. A hole that is the last folded or adopted block of {@code e} also vetoes, because
    * {@code tickEpoch} publishes {@code lab} as {@code lastEpochBlock}. Every later epoch stays
    * vetoed: {@code tickEpoch} carries {@code evolving}.
    */

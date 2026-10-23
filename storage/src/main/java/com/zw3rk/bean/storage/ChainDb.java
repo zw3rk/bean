@@ -55,11 +55,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p><b>The consistency hinge — APPEND-THEN-REMOVE.</b> A settling block leaves the volatile maps
  * <em>only after</em> it is durable in the {@link ImmutableDb}. So every on-chain block is always
  * findable: in the {@link VolatileFragment} until durable, then in {@code immutable} (briefly in
- * <em>both</em>).
- * The unified reads place the durability frontier at {@link ImmutableDb#tipNumber()} — a block at
- * or below it is served from the settled store, strictly above it from the volatile fragment — so
- * the overlap block is served from exactly one side and the cross-store walk never gaps nor
- * duplicates (see {@link #atNumber} and {@link #size}).
+ * <em>both</em>). The unified reads place the durability frontier at {@link
+ * ImmutableDb#tipNumber()} — a block at or below it is served from the settled store, strictly
+ * above it from the volatile fragment — so the overlap block is served from exactly one side and
+ * the cross-store walk never gaps nor duplicates (see {@link #atNumber} and {@link #size}).
  *
  * <p><b>Settling is invisible to consensus.</b> The beyond-{@code k} backlog (blocks not yet on
  * disk) is treated as already-immutable: rollback/reorg refusal is purely <em>depth</em>-based
@@ -568,9 +567,7 @@ public final class ChainDb implements AutoCloseable {
   private boolean addBlockLocked(Block block) {
     StoredBlock currentTip = fragment.liveTip();
     ChainExtension.Parent parent =
-        currentTip != null
-            ? parentOf(currentTip)
-            : immutable.tipParent().orElse(bootstrapParent);
+        currentTip != null ? parentOf(currentTip) : immutable.tipParent().orElse(bootstrapParent);
     if (parent != null
         && !ChainExtension.isExtension(
             parent,
@@ -817,7 +814,9 @@ public final class ChainDb implements AutoCloseable {
         // keep draining until the fragment is back to <= k
       }
     } catch (RuntimeException settleFailed) {
-      LOG.log(System.Logger.Level.WARNING, "chaindb-settler: close-drain settle failed: " + settleFailed);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "chaindb-settler: close-drain settle failed: " + settleFailed);
     }
   }
 
@@ -1196,8 +1195,8 @@ public final class ChainDb implements AutoCloseable {
    * Whether rolling the chain back to {@code targetBlockNo} would drop more than {@code k} blocks —
    * i.e. exceed the Ouroboros common-prefix bound. Depth is measured from the VOLATILE tip ({@code
    * VolatileFragment.View#tip()}, or the immutable tip when the fragment is empty), so it is
-   * independent of
-   * how far the async settler has drained the fragment to disk. Caller holds {@code this}.
+   * independent of how far the async settler has drained the fragment to disk. Caller holds {@code
+   * this}.
    */
   private boolean rollbackDepthExceedsK(long targetBlockNo) {
     StoredBlock volatileTip = fragment.liveTip();
@@ -1355,14 +1354,17 @@ public final class ChainDb implements AutoCloseable {
       return false;
     }
     for (Block b : newBlocks) {
+      // CON-7: exact succession wherever the parent is positioned (in particular the first
+      // block off a positioned bootstrap/snapshot parent), so an inflated `blockNo` adopted from
+      // a peer branch can neither win fork choice nor commit. Single-header appends
+      // (`addBlockLocked`) deliberately keep the owner-gated legacy posture pinned by ADR-03
+      // (`defaultOffPreservesLegacyHeightAcceptance`); the null-parent shape (no bootstrap
+      // configured) keeps its prevHash-chaining check below, unchanged.
+      boolean requireExact =
+          enforceExactChainExtensions || (expectedParent != null && expectedParent.positioned());
       if (expectedParent != null
           && !ChainExtension.isExtension(
-              expectedParent,
-              b.blockNo(),
-              b.slotNo(),
-              b.prevHash(),
-              true,
-              enforceExactChainExtensions)) {
+              expectedParent, b.blockNo(), b.slotNo(), b.prevHash(), true, requireExact)) {
         return false;
       }
       if (expectedParent == null && !java.util.Arrays.equals(b.prevHash(), commonAncestorHash)) {
@@ -1538,13 +1540,13 @@ public final class ChainDb implements AutoCloseable {
   /**
    * The stored body size of the block with header hash {@code hash}, resolved from the in-memory
    * indices alone — the volatile fragment (already resident) then the settled store's heap index
-   * ({@link ImmutableDb#bodySize}) — <b>without reading any block body from disk</b> (N-BFPRE,
-   * the same index-only discipline as {@link #blockNumberOf}).
+   * ({@link ImmutableDb#bodySize}) — <b>without reading any block body from disk</b> (N-BFPRE, the
+   * same index-only discipline as {@link #blockNumberOf}).
    *
-   * <p>Same recent-first membership as {@link #get}, so it agrees with {@code
-   * get(hash).map(b -> b.body().length)} on which block a hash names, at zero I/O. This is what
-   * lets BlockFetch's range preflight charge a batch against its byte budget without materialising
-   * every body an unauthenticated peer named.
+   * <p>Same recent-first membership as {@link #get}, so it agrees with {@code get(hash).map(b ->
+   * b.body().length)} on which block a hash names, at zero I/O. This is what lets BlockFetch's
+   * range preflight charge a batch against its byte budget without materialising every body an
+   * unauthenticated peer named.
    */
   public java.util.OptionalLong bodySize(byte[] hash) {
     StoredBlock v;
@@ -1624,10 +1626,10 @@ public final class ChainDb implements AutoCloseable {
 
   /**
    * The chain number of the block with header hash {@code hash}, resolved from the in-memory
-   * indices alone — the volatile fragment's by-hash index then the settled store's heap
-   * index ({@link ImmutableDb#blockNo}) — <em>without</em> reading any block body from disk
-   * (PERF-6). Same recent-first membership as {@link #get}, so it agrees with {@code
-   * get(hash).map(blockNo)} on which block a hash names, at zero I/O.
+   * indices alone — the volatile fragment's by-hash index then the settled store's heap index
+   * ({@link ImmutableDb#blockNo}) — <em>without</em> reading any block body from disk (PERF-6).
+   * Same recent-first membership as {@link #get}, so it agrees with {@code get(hash).map(blockNo)}
+   * on which block a hash names, at zero I/O.
    */
   private java.util.OptionalLong blockNumberOf(byte[] hash) {
     StoredBlock v;
@@ -1847,10 +1849,10 @@ public final class ChainDb implements AutoCloseable {
   // -----------------------------------
 
   /**
-   * Reload the persisted ≤{@code k} volatile fragment into the {@link VolatileFragment} on open,
-   * so a restart
-   * resumes at the VOLATILE (pre-restart) tip and the follow re-fetches only blocks minted during
-   * downtime. Called once, single-threaded, from the constructor before the settler/syncer start.
+   * Reload the persisted ≤{@code k} volatile fragment into the {@link VolatileFragment} on open, so
+   * a restart resumes at the VOLATILE (pre-restart) tip and the follow re-fetches only blocks
+   * minted during downtime. Called once, single-threaded, from the constructor before the
+   * settler/syncer start.
    *
    * <p><b>Fail-safe.</b> The fragment is grafted onto the settled chain <em>only</em> when it is
    * self-consistent AND anchors exactly onto the current settled tip, or onto the verified
@@ -1866,12 +1868,12 @@ public final class ChainDb implements AutoCloseable {
    *   <li>the fragment must be ≤{@code k} (the settler never leaves more than {@code k} volatile).
    * </ul>
    *
-   * On any failure the fragment is left empty — the node degrades to the prior network re-follow
-   * of the last-{@code k} window (a slower restart, never a wrong chain). A reorg that happened
-   * during downtime is NOT reconciled here; the follow's findIntersect + reorg reconciliation heals
-   * it from the reloaded tip exactly as it would from any resumed tip (the settled tip stays the
-   * reorg floor). The sidecar is intentionally left on disk: a bad read is idempotently ignored,
-   * and the next clean close rewrites it.
+   * On any failure the fragment is left empty — the node degrades to the prior network re-follow of
+   * the last-{@code k} window (a slower restart, never a wrong chain). A reorg that happened during
+   * downtime is NOT reconciled here; the follow's findIntersect + reorg reconciliation heals it
+   * from the reloaded tip exactly as it would from any resumed tip (the settled tip stays the reorg
+   * floor). The sidecar is intentionally left on disk: a bad read is idempotently ignored, and the
+   * next clean close rewrites it.
    */
   private void reloadVolatileFragment() {
     if (volatileFragmentFile == null) {
@@ -2013,5 +2015,4 @@ public final class ChainDb implements AutoCloseable {
   boolean isSettlerAlive() {
     return settler.isAlive();
   }
-
 }

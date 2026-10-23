@@ -89,6 +89,15 @@ public final class LedgerStateTracker
   private final long slotCoeffInverse;
   private final long epochLength;
   private final long maxSupply;
+
+  /**
+   * CON-15: this network's Ouroboros security parameter k, for the leadership-settlement window
+   * {@code ceil(3k/f)}. Wired by the composition root via {@link #setSecurityParamK}; negative (the
+   * default) means unknown, in which case the settlement frontier falls back to the legacy {@code
+   * 3/10 · epochLength} approximation (exact on every {@code epochLength == 10k/f} network).
+   */
+  private long securityParamK = -1;
+
   private LedgerPoint currentPoint;
 
   /**
@@ -363,6 +372,18 @@ public final class LedgerStateTracker
       LongFunction<Collection<Governance.GovActionId>> source) {
     this.enactedIdsForEpoch = source;
     this.governanceInputs |= source != null;
+  }
+
+  /**
+   * CON-15: wire this network's Ouroboros security parameter k so the leadership-settlement
+   * frontier is computed as {@code ceil(3k/f)} from the genesis Praos parameters instead of the
+   * legacy {@code 3/10 · epochLength} identity (which assumes {@code epochLength == 10k/f} and
+   * under-estimates the settlement window on custom devnets). A non-positive value clears the
+   * wiring (legacy approximation). The composition root passes the same k it bounded {@code
+   * ChainDb} with.
+   */
+  public synchronized void setSecurityParamK(long k) {
+    this.securityParamK = k > 0 ? k : -1;
   }
 
   /**
@@ -1220,6 +1241,15 @@ public final class LedgerStateTracker
               + slot
               + " — the slot bound should have rejected this upstream");
     }
+    // Ledger EPOCH transitions apply per boundary crossed, in one call — the pinned contract
+    // (`advancesEpochAtBoundaries`, `advanceEpochToRejectsAnImplausibleSlotGap`, the A14
+    // governance-outcome tests): each crossed boundary owes its EPOCH transition (reward update,
+    // snapshot rotation, enacted returns, governance outcomes), and a legitimate multi-epoch
+    // advance completes in one call. CON-13's upstream single-transition rule governs the Praos
+    // NONCE folds — see `GenesisVrfReplay.tickTo`, `PeerHeaderValidator.tickTo`,
+    // `HeaderMonitor`'s tick and `BlockProducer` — not the ledger EPOCH rule (upstream's own
+    // NEWEPOCH no-ops on multi-epoch jumps rather than single-stepping, so single-stepping here
+    // would not be upstream-exact either).
     while (ledgerState.currentEpoch() < target) {
       // Compute the epoch's reward update from the pre-tick state (go snapshot + nesBprev + pots),
       // then tick — applying it, freezing the new mark (now reflecting credited rewards) and
@@ -1591,7 +1621,13 @@ public final class LedgerStateTracker
     if (c < 0 || epochs == null || currentPoint == null || epochLength <= 0) {
       return settledEpoch(c, -1, 0, 0); // not seeded / no fold position
     }
-    return settledEpoch(c, currentPoint.slot(), epochs.firstSlotOf(c), epochLength);
+    return settledEpoch(
+        c,
+        currentPoint.slot(),
+        epochs.firstSlotOf(c),
+        epochLength,
+        securityParamK,
+        slotCoeffInverse);
   }
 
   /**
@@ -1607,16 +1643,45 @@ public final class LedgerStateTracker
    */
   static long settledEpoch(
       long currentEpoch, long foldedSlot, long firstSlotOfCurrent, long epochLength) {
+    return settledEpoch(currentEpoch, foldedSlot, firstSlotOfCurrent, epochLength, -1, 0);
+  }
+
+  /**
+   * CON-15: as {@link #settledEpoch(long, long, long, long)}, with the stability window computed as
+   * {@code ceil(3k/f)} from the genesis Praos parameters whenever {@code securityParamK > 0} and
+   * {@code slotCoeffInverse = 1/f > 0} are known. Otherwise (and on every {@code epochLength ==
+   * 10k/f} network, where the two formulas agree exactly) the legacy {@code 3/10 · epochLength}
+   * approximation applies, so callers without genesis parameters keep byte-identical behaviour.
+   */
+  static long settledEpoch(
+      long currentEpoch,
+      long foldedSlot,
+      long firstSlotOfCurrent,
+      long epochLength,
+      long securityParamK,
+      long slotCoeffInverse) {
     if (currentEpoch < 0) {
       return Long.MIN_VALUE;
     }
     if (epochLength <= 0 || foldedSlot < firstSlotOfCurrent) {
       return currentEpoch;
     }
-    long stabilityWindowSlots = 3 * epochLength / 10; // 3k/f
+    long stabilityWindowSlots = stabilityWindowSlots(epochLength, securityParamK, slotCoeffInverse);
     return (foldedSlot - firstSlotOfCurrent) >= stabilityWindowSlots
         ? currentEpoch + 1
         : currentEpoch;
+  }
+
+  /**
+   * CON-15: the leadership-settlement window in slots — {@code ceil(3k/f)} from the genesis Praos
+   * parameters when known, else the legacy {@code 3/10 · epochLength} identity (exact when {@code
+   * epochLength == 10k/f}).
+   */
+  static long stabilityWindowSlots(long epochLength, long securityParamK, long slotCoeffInverse) {
+    if (securityParamK > 0 && slotCoeffInverse > 0) {
+      return (long) Math.ceil(3.0 * securityParamK * slotCoeffInverse);
+    }
+    return 3 * epochLength / 10;
   }
 
   /**

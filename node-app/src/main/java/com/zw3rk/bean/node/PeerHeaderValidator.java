@@ -413,6 +413,44 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.violations = violations;
   }
 
+  // CON-2: the current wall-clock slot, for the future-header ceiling. Unwired (null) means
+  // unknown — the ceiling fails open and only the per-hop `HeaderSlotBound.plausible` bound
+  // applies. Wired by the composition root to the same 1-second `SlotClock` the follow's
+  // fork-lock escape reads.
+  private java.util.function.LongSupplier wallClockSlot;
+  private boolean loggedFutureSlot;
+
+  /**
+   * CON-2: wire the current wall-clock slot source. A {@code null} source (the default) means
+   * "unknown" — the future-header ceiling fails open rather than refusing honest headers on a
+   * clockless wiring.
+   */
+  public void setWallClockSlot(java.util.function.LongSupplier wallClockSlot) {
+    this.wallClockSlot = wallClockSlot;
+  }
+
+  /** Headers refused by the CON-2 future-slot ceiling (never folded, never verified). */
+  private final java.util.concurrent.atomic.AtomicLong futureSlotCount =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** How many headers the CON-2 future-slot ceiling refused — the count the test asserts. */
+  long futureSlotCount() {
+    return futureSlotCount.get();
+  }
+
+  /** The wall-clock slot, or {@code < 0} when unknown (CON-2 fails open). */
+  private long wallClockSlot() {
+    java.util.function.LongSupplier source = wallClockSlot;
+    if (source == null) {
+      return Long.MIN_VALUE;
+    }
+    try {
+      return source.getAsLong();
+    } catch (RuntimeException unavailable) {
+      return Long.MIN_VALUE;
+    }
+  }
+
   PeerHeaderValidator(
       PraosNonces seedNonces,
       long seedEpoch,
@@ -573,6 +611,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       return false;
     }
 
+    // CON-2: refuse a header from beyond the wall-clock ceiling before the epoch tick below —
+    // a pre-mined future chain must never enter the fragment (it would win selection over the
+    // real-time canonical chain) nor evolve this validator's nonce. This is not a peer
+    // violation: it may be our own clock that disagrees, so it is counted and logged, never
+    // recorded as HEADER_CRYPTO (which would ban the peer).
+    if (!HeaderSlotBound.timely(slot, wallClockSlot())) {
+      futureSlotCount.incrementAndGet();
+      if (!loggedFutureSlot) {
+        loggedFutureSlot = true;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] refusing header at slot %d beyond the wall-clock ceiling"
+                    + " (wall-clock slot %d + %d skew) without examining it — no conforming"
+                    + " peer can produce it yet (CON-2); logged once, counted thereafter",
+                slot, wallClockSlot(), HeaderSlotBound.MAX_FUTURE_SLOT_SKEW));
+      }
+      return false;
+    }
+
     // K-OBSOLETE: upstream's ObsoleteNode envelope check, before any state changes. It judges the
     // ENACTED major (a header may signal a higher one; that is normal, CONS-10).
     long enactedMajor = HeaderMonitor.enactedMajorOrUnknown(enactedProtocolMajor);
@@ -660,7 +718,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // CONS-5: the operational-cert counter must satisfy m ≤ n ≤ m+1 against this issuer's last
     // counter (a smaller n is a replayed/rotated-out KES key; a larger one skips ahead).
     Long m = opcertCounters.get(issuerHex);
-    boolean opcertOk = m == null || (counter >= m && counter <= m + 1);
+    // CON-12: the counter is a word64 on the wire. `m + 1` in signed `long` arithmetic overflows
+    // at `Long.MAX_VALUE` (and signed `<` mishandles counters with bit 63 set), so the rule is
+    // stated as membership in `{m, m + 1 mod 2^64}` — exact for every word64 value, since Java
+    // `long` addition wraps exactly like word64 addition and equality is representation equality.
+    boolean opcertOk = m == null || counter == m || counter == m + 1;
 
     // Leadership (σ): prefer the live per-epoch distribution (maintained past the snapshot epoch,
     // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or
@@ -718,14 +780,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // the boot-epoch stakeByPoolId map when stake is null — past the boot epoch that map holds the
     // boot epoch's VRF hash and false-rejects any pool that rotated its VRF key since.
     byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHash() : null;
+    // CON-11: the opcert-counter verdict is already known here — a header it refuses must not
+    // cost full Ed25519 + KES + VRF verification first. Skip the crypto chain; the shared reject
+    // block below restores the tick, records the violation and attributes the cheap failure
+    // exactly as before (only the crypto verdict is absent). Issuer absence is deliberately NOT
+    // skipped: the C26/A2 contract pins that refusal to flow through the crypto chain itself
+    // (`HeaderValidator.verify` refuses before the VRF proof when told `issuerAbsent`, and the
+    // threshold must actually be asserted with sigma = 0 for the absent issuer).
+    boolean cryptoSkipped = !opcertOk;
     boolean cryptoOk =
-        crypto.verify(
-            header.rawHeader(),
-            nonces.epoch().value(),
-            sigma,
-            checkLeadership,
-            registeredVrfKeyHash,
-            refuseAbsentIssuer);
+        !cryptoSkipped
+            && crypto.verify(
+                header.rawHeader(),
+                nonces.epoch().value(),
+                sigma,
+                checkLeadership,
+                registeredVrfKeyHash,
+                refuseAbsentIssuer);
 
     // #156 Gate 2: MONITOR evaluates exactly what ENFORCE would have decided — a second call with
     // checkLeadership=true through the SAME crypto chain, so the would-be verdict is bit-identical
@@ -763,10 +834,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
             (opcertOk ? "" : "opcert-counter + ")
                 + "the stake distribution lookup (issuer absent, VRFKeyUnknown)";
       } else {
-        failed =
-            !opcertOk && !cryptoOk
-                ? "opcert-counter + crypto-chain"
-                : !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
+        // CON-11: when the crypto chain was skipped its verdict is absent, so name only the
+        // cheap failure. (`!opcertOk` always skips, so the old "opcert-counter + crypto-chain"
+        // shape is unreachable now.)
+        failed = !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
       }
       violations.record(
           new ProtocolViolation(
@@ -1026,11 +1097,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     return true;
   }
 
-  /** Advance the maintained nonce across any epoch boundaries up to {@code epoch}. */
+  /**
+   * Advance the maintained nonce to {@code epoch}, if newer — exactly ONE transition per header,
+   * however many epoch numbers are crossed (CON-13). Upstream {@code tickChainDepState}
+   * (ouroboros-consensus {@code Protocol/Praos.hs}) ticks on the boolean {@code isNewEpoch}
+   * transition, not once per skipped epoch number; iterating per skipped epoch diverges from
+   * upstream whenever an entire epoch contains zero blocks. Identical for every header crossing at
+   * most one boundary (all real traffic).
+   */
   private void tickTo(long epoch) {
-    while (currentEpoch < epoch) {
+    if (currentEpoch < epoch) {
       nonces = nonces.tickEpoch();
-      currentEpoch++;
+      currentEpoch = epoch;
     }
   }
 

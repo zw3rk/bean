@@ -20,7 +20,10 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Drives a reorg across the chain store and the derived state together (Stage B2 of {@code
@@ -136,6 +139,14 @@ public final class ReorgCoordinator {
   /** What {@link #reorgReporting} did: switched, refused by the store, or one block rejected. */
   public record SwitchResult(boolean switched, RejectedBlock rejected) {}
 
+  /**
+   * CON-17: what {@link #reorgReportingGuarded} did — the switch result, the displaced suffix
+   * snapshotted atomically with the switch, and whether the commit guard aborted before anything
+   * mutated (in which case {@code result} is {@code (false, null)} and {@code displaced} is empty).
+   */
+  public record GuardedSwitch(
+      SwitchResult result, List<StoredBlock> displaced, boolean guardAborted) {}
+
   /** Carries a {@link RejectedBlock} out of the apply loop; never leaves this class. */
   private static final class BranchBlockRejected extends RuntimeException {
     private final transient RejectedBlock block;
@@ -158,6 +169,44 @@ public final class ReorgCoordinator {
    * the others ({@code ouroboros-consensus Storage/ChainDB/Impl/ChainSel.hs:1160-1183, :1313-1344}
    * at {@code release-ouroboros-consensus-4.2.0.0}); only storage failures are node-wide.
    */
+  /**
+   * CON-17: as {@link #reorgReporting(byte[], LedgerPoint, List, boolean)}, but the FOLLOW-5 commit
+   * guard is re-checked and the displaced suffix is snapshotted atomically with the store switch —
+   * under this coordinator's monitor <em>and</em> the chain store's monitor together. A locally
+   * forged block appends to the {@link ChainDb} under the store monitor only, so it lands either
+   * strictly before the guard re-check (the re-check sees the new tip and aborts to a benign keep,
+   * with nothing mutated) or strictly after the switch (on the new branch, like any post-commit
+   * arrival) — never in the window where the old two-step sequence ({@code commitGuard} → {@code
+   * displacedAbove} → {@code switchToFork} across separate acquisitions) rolled the fresh forge off
+   * without the equal-height VRF tie-break or omitted it from {@code displaced} so {@code
+   * restoreDisplaced} dropped it.
+   *
+   * <p>Lock order is coordinator → store, the same order every existing {@code reorg} already takes
+   * (the forge path takes the store monitor only), so no new nesting is introduced.
+   *
+   * @param commitGuard re-reads the live tip and asserts the candidate is still preferred; false
+   *     aborts with {@code guardAborted == true} and no mutation
+   * @param displacedProbe snapshots our chain strictly above the ancestor (the blocks a switch
+   *     would displace); evaluated inside the atomic section so it cannot miss a racing forge
+   */
+  public synchronized GuardedSwitch reorgReportingGuarded(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      BooleanSupplier commitGuard,
+      Supplier<List<StoredBlock>> displacedProbe) {
+    synchronized (chainDb) {
+      if (!commitGuard.getAsBoolean()) {
+        return new GuardedSwitch(new SwitchResult(false, null), List.of(), true);
+      }
+      List<StoredBlock> displaced = displacedProbe.get();
+      SwitchResult result =
+          reorgReporting(commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback);
+      return new GuardedSwitch(result, displaced, false);
+    }
+  }
+
   public synchronized SwitchResult reorgReporting(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
