@@ -659,6 +659,10 @@ final class LedgerAccountingGenesisSeed {
 
     LedgerState ledger = new LedgerState();
     seed(ledger, shelley, genesisUtxoLovelace);
+    // LED13-2: a pre-Conway genesis resolves pointer-address stake (Stake.hs:134,158).
+    if (!preConway.arrayIsConway()) {
+      ledger.setPointerStakeActive(true);
+    }
     return new Seeded(ledger, configuration, era, rawProtocol, liveUtxo, preConway);
   }
 
