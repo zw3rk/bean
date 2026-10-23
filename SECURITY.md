@@ -1346,3 +1346,279 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Confirm the cited lines still match the current source
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
+
+---
+
+## Round 5 Audit Findings (2026-10-23, Codex Sol & Astra `xhigh` + Kimi K2.6)
+
+- [ ] **PLT5-1. [high] [security] W42 protocol parameter keys `49–56` missing from `PParamGroups.modifiedGroups` and `Enact.arrayIndexForUpdateKey` when `LeiosPrototype.W42` is armed**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamGroups.java:62-65,135-150`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Enact.java:87-88,123-131,149`
+  - Symbol: `PParamGroups.modifiedGroups`, `Enact.arrayIndexForUpdateKey`
+  - Confirming reads: 2
+  - Failure: When `LeiosPrototype.arm(W42)` is active, `PParamUpdateGrammar.useWiderUpdateKeys(true)` permits Dijkstra Peras and reference-input-cost protocol parameter update keys `49..56` (`maxKey = 56`). Upstream `cardano-ledger-505fa722` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:229-299,1008-1121`) classifies keys `49..54` (`dppPerasRoundLength`, `dppPerasC`, `dppPerasK`, `dppPerasL`, `dppPerasTau`, `dppPerasQuorumThresholdSafetyMargin`) as `(NetworkGroup, SecurityGroup)` and keys `55..56` (`dppRefInputsCostPerMultiAssetPolicy`, `dppRefInputsCostPerDatumByte`) as `(EconomicGroup, SecurityGroup)`, mapping them to 54-element protocol-parameter array indices `46..53` (`updateKey - 3`). In `cardano-bean`, `PParamGroups.modifiedGroups` (`PParamGroups.java:135-150`) stops at key `48` and `Enact.arrayIndexForUpdateKey` (`Enact.java:123-131`) returns `-1` for keys `49..56` even when `LeiosPrototype.active().atLeast(LeiosPrototype.W42)`.
+  - Impact: On a W42 Dijkstra network, a `ParameterChange` proposal touching only keys `49..56` has an empty `modifiedGroups` set (failing SPO `SECURITY` group threshold classification in `Ratify`), and an enacted `ParameterChange` touching keys `49..56` fails to update indices `46..53` of the 54-element `PParams` array in `Enact.applyPParamUpdatesToArray`.
+  - Hunter evidence: Source trace of `PParamGroups.java:62-65,135-150`, `Enact.java:87-88,123-131,149`, and `Cardano/Ledger/Dijkstra/PParams.hs:229-299,1008-1121` confirmed keys `49..56` are accepted by `PParamUpdateGrammar` under W42 (`maxKey = 56`) but omitted from `PParamGroups` and `Enact`.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/PParamGroups.java:62-65,135-150` and `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Enact.java:87-88,123-131,149`: Confirmed `PParamGroups.modifiedGroups` and `Enact.arrayIndexForUpdateKey` only handle keys up to `48`, while `DijkstraLeiosPParamKeysTest.java:109-173` and `EnactTest.java:176` assert that when `LeiosPrototype.active() == NONE`, keys `49..56` produce empty `modifiedGroups` and `arrayIndexForUpdateKey == -1`.
+  - Reason: Gating keys `49..56` on `LeiosPrototype.active().atLeast(LeiosPrototype.W42)` in `PParamGroups.modifiedGroups` (`49..54` -> `NETWORK` + `SECURITY`, `55..56` -> `ECONOMIC` + `SECURITY`) and in `Enact.arrayIndexForUpdateKey` (`49..56` -> `updateKey - 3`, i.e. indices `46..53`, while `Enact.applyPParamUpdatesToArray` applies indices `< result.size()`) aligns W42 `Ratify`/`Enact` with `cardano-ledger-505fa722` while preserving all W41/`NONE` assertions in `DijkstraLeiosPParamKeysTest` and `EnactTest`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-2. [high] [security] `ExMemory` and `BuiltinCostModel` use Variant D–G UTF-8 byte-length measure for Variant A/B/C string builtins**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExMemory.java:102-107`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCostModel.java:92-98,145-154`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/CostModel.java:247-252`
+  - Symbol: `ExMemory.ofValue`, `BuiltinCostModel.cost`, `CostModel.addBuiltinCost`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Default/Builtins.hs:1519-1605` and `PlutusCore/Evaluation/Machine/ExMemoryUsage.hs`) introduced `TextCostedByByteLength` (`utf8ByteLength / 4`, min `1`) only in `BuiltinVersion >= D` (`VARIANT_D..VARIANT_G`, PV 11+); in `VARIANT_A..VARIANT_C` (Alonzo, Vasil, Valentine, and Conway PV 9/10), `appendString`, `equalsString`, and `encodeUtf8` use `ExMemoryUsage Text` = `s.codePointCount(0, s.length())` (number of Unicode characters / `T.length`). In `cardano-bean`, `ExMemory.ofValue(Value.StringValue)` (`ExMemory.java:102-107`) unconditionally computes `(utf8.length - 1) / 8 + 1` or `Math.max(1L, utf8.length / 4)` without inspecting `SemanticsVariant`.
+  - Impact: Phase-2 ExUnits consensus divergence on any Plutus V1/V2/V3 script evaluated under `VARIANT_A`, `VARIANT_B`, or `VARIANT_C` that passes non-empty strings to `appendString`, `equalsString`, or `encodeUtf8`, under-charging CPU and memory by ~4x on ASCII strings compared to the Haskell CEK machine.
+  - Hunter evidence: Live JDK 25 probe (`StringCostProbe.java` -> `string-cost.log`) confirmed `encodeUtf8("abcdefgh")` under `VARIANT_B` charges `argSize = 2` (`8 / 4`) in `cardano-bean` (`cpu = 22,000, mem = 8`) instead of `argSize = 8` (`codePointCount = 8`, `cpu = 28,000, mem = 32`).
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExMemory.java:102-107` and `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCostModel.java:92-98,145-154`: Confirmed `ExMemory.ofValue(StringValue)` unconditionally returns `Math.max(1L, utf8.length / 4)` (`TextCostedByByteLength`) and `BuiltinCostModel.cost` does not receive `SemanticsVariant`.
+  - Reason: Threading `SemanticsVariant` from `CostModel.addBuiltinCost` into `BuiltinCostModel.cost(DefaultFun, Term[], SemanticsVariant)` -> `argSize(DefaultFun, Term, SemanticsVariant)` (preserving the 2-arg `BuiltinCostModel.cost(DefaultFun, Term[])` overload as delegating to `SemanticsVariant.VARIANT_D`) so `StringValue` uses `s.codePointCount(0, s.length())` for `VARIANT_A`, `VARIANT_B`, and `VARIANT_C` and `Math.max(1L, utf8.length / 4)` for `VARIANT_D` and above restores exact parity with `PlutusCore/Default/Builtins.hs:1519-1605`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-3. [high] [security] `BuiltinValue.valueData` omits `plutus-core` `valueDataMaxSize = 40_000` total-asset-count limit**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinValue.java:168-187`
+  - Symbol: `BuiltinValue.valueData`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Value.hs:585-598`) defines `valueDataMaxSize = 40_000` and rejects `valueData v` with `EvaluationFailure` whenever `totalSize v > valueDataMaxSize` (`totalSize` is the total number of `(currency, token, quantity)` entries across all inner maps of `Value`). In `cardano-bean`, `BuiltinValue.valueData` (`BuiltinValue.java:168-187`) constructs the nested `MapData` unconditionally without checking the total token count against `40_000`.
+  - Impact: Phase-2 consensus split and memory amplification: a script constructing a `Value` with `> 40,000` token entries (for example via `unionValue` or `insertCoin`) and calling `valueData` succeeds in `cardano-bean` while failing with `EvaluationFailure` in the Haskell CEK machine.
+  - Hunter evidence: Live JDK 25 probe (`ValueDataMaxSizeProbe.java` -> `value-data-max-size.log`) confirmed `BuiltinValue.valueData` succeeds on a `ValueValue` containing `40,001` distinct token entries.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinValue.java:168-187`: Confirmed `BuiltinValue.valueData` iterates over `v.value().entrySet()` without enforcing `totalSize <= 40_000`.
+  - Reason: Summing `inner.size()` across `v.value().values()` in `BuiltinValue.valueData` and throwing `new CekException("valueData: total size exceeds 40000")` when the total exceeds `40_000` matches `PlutusCore/Value.hs:585-598`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-4. [high] [security] `BuiltinBitwise.expModInteger` omits `plutus-core` `2^8191 - 1` bounds on base, exponent, and modulus**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBitwise.java:276-289`
+  - Symbol: `BuiltinBitwise.expModInteger`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Crypto/ExpMod.hs:17-50`) defines `sizeLimit = 2 ^ (8191 :: Int) - 1` (`1024` bytes minus 1 bit) and enforces in order: (1) if `m <= 0 || m > sizeLimit` -> fail (` ModulusOutOfBounds`); (2) if `m == 1` -> return `0`; (3) if `b == 0 && e < 0` -> fail (`NegativeExponentZeroBase`); (4) if `b < negate (sizeLimit + 1) || b > sizeLimit` -> fail (`BaseOutOfBounds`); (5) if `e < negate (sizeLimit + 1) || e > sizeLimit` -> fail (`ExponentOutOfBounds`); (6) compute `expModInteger`. In `cardano-bean`, `BuiltinBitwise.expModInteger` (`BuiltinBitwise.java:276-289`) checks only `m.signum() <= 0`, enforcing no upper/lower magnitude bounds on `b`, `e`, or `m`.
+  - Impact: Phase-2 consensus split and CPU DoS: a Plutus script invoking `expModInteger` with a base, exponent, or modulus outside `[-2^8191, 2^8191 - 1]` (or `m > 2^8191 - 1`) succeeds in `cardano-bean` (and can trigger expensive `BigInteger.modPow` on multi-megabit integers) while failing immediately in the Haskell CEK machine.
+  - Hunter evidence: Live JDK 25 probe (`ExpModBoundsProbe.java` -> `expmod-bounds.log`) confirmed `expModInteger(2^8191, 1, 5)`, `expModInteger(2, 2^8191, 5)`, and `expModInteger(2, 1, 2^8191)` all succeed in `cardano-bean` instead of throwing `CekException`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBitwise.java:276-289`: Confirmed `expModInteger` only checks `m.signum() <= 0` and `m.equals(BigInteger.ONE)` without any `8191`-bit bound checks on `m`, `b`, or `e`.
+  - Reason: Enforcing the exact `PlutusCore/Crypto/ExpMod.hs:17-50` bounds and ordering (`m <= 0 || m > EXP_MOD_MAX` -> throw `CekException`; `m == 1` -> return `0`; `b == 0 && e < 0` -> throw `CekException`; `b < EXP_MOD_MIN || b > EXP_MOD_MAX` -> throw `CekException`; `e < EXP_MOD_MIN || e > EXP_MOD_MAX` -> throw `CekException`, where `EXP_MOD_MAX = (1 << 8191) - 1` and `EXP_MOD_MIN = -(1 << 8191)`) aligns `BuiltinBitwise.expModInteger` with `plutus-core`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-5. [high] [security] `BuiltinCrypto.verifyEcdsaSecp256k1Signature` returns `false` on out-of-range or high-S signature before validating compressed public key**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCrypto.java:140-165`
+  - Symbol: `BuiltinCrypto.verifyEcdsaSecp256k1Signature`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Crypto/Secp256k1.hs:53-62`) parses and validates the 33-byte compressed secp256k1 public key first (`secp256k1_ec_pubkey_parse`, returning `EvaluationFailure` if the 33-byte key has an invalid prefix or is not a valid curve point), and only afterwards parses the 64-byte signature (`r`, `s`) and returns `False` on high-S or verification failure. In `BuiltinCrypto.verifyEcdsaSecp256k1Signature` (`BuiltinCrypto.java:140-165`), lines 151–156 check `r`/`s` bounds and `s.compareTo(SECP256K1_HALF_N) > 0` and return `new Value.BoolValue(false)` *before* calling `Secp256k1.ecdsaVerify` (which validates the public key point).
+  - Impact: Phase-2 consensus split: when `verifyEcdsaSecp256k1Signature` is called with an invalid 33-byte public key (for example `0x02` followed by an x-coordinate not on secp256k1, or `0x00` * 33) and a signature with `r == 0`, `s == 0`, or `s > n/2`, `cardano-bean` returns `BoolValue(false)` whereas the Haskell CEK machine aborts with `EvaluationFailure`.
+  - Hunter evidence: Live JDK 25 probe (`SecpOrderProbe.java` -> `secp-order.log`) confirmed `verifyEcdsaSecp256k1Signature(new byte[33], new byte[32], new byte[64])` returns `BoolValue(false)` in `cardano-bean` instead of throwing `CekException`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCrypto.java:140-165`: Confirmed `r`/`s` range checks and `s.compareTo(SECP256K1_HALF_N) > 0` return `BoolValue(false)` at lines 153–156 before `Secp256k1.ecdsaVerify(vk, msg, sig)` validates the compressed public key at line 159.
+  - Reason: Validating the 33-byte compressed secp256k1 public key point first (throwing `CekException` if the prefix is not `0x02`/`0x03` or the x-coordinate does not decompress to a valid curve point) before returning `BoolValue(false)` on out-of-range `r`/`s` or `s > SECP256K1_HALF_N` matches `PlutusCore/Crypto/Secp256k1.hs:53-62`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-6. [high] [security] `ScriptContextBuilder` and `ScriptDataBuilder` encode unsigned 64-bit coins and epochs (`>= 2^63`) as negative `Data` integers in V1/V2/V3 script contexts**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptContextBuilder.java:1039,1160,1296,1314,1374,1383,1395,1463-1468,1502`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:219-221,419`
+  - Symbol: `ScriptContextBuilder.txInfoV3`, `ScriptContextBuilder.txCertV3`, `ScriptContextBuilder.withdrawalsV1`, `ScriptContextBuilder.withdrawalsV2`, `ScriptContextBuilder.withdrawalsV3`, `ScriptDataBuilder.value`
+  - Confirming reads: 2
+  - Failure: `CborReader.readUInt()` decodes CBOR major-type-0 unsigned 64-bit integers (`Word64` / `Coin` / `EpochNo`) into a Java `long`, where values in `[2^63, 2^64 - 1]` have a negative signed `long` representation. While `V4TxInfoBuilder` and `ScriptContextBuilder.treasuryWithdrawalsMap` / `currentTreasuryValue` convert unsigned `long` fields via `ValueConservation.u64(...)`, `ScriptContextBuilder` passes signed `long` directly to `i(long)` (`BigInteger.valueOf(long)`) in `txInfoV3` (`tx.fee()` at `:1039`, `tx.donation()` at `:1160`), `dcertV1V2` (`PoolRetire.epoch` at `:1296`), `txCertV3` (`maybeDeposit` at `:1395`, `RegDeleg.deposit` at `:1374`, `RegDRep.deposit` at `:1383`, `UnRegDRep.refund` at `:1385`, `PoolRetire.epoch` at `:1314`), `withdrawalsV1`/`V2`/`V3` (`e.getValue()` at `:1463-1468`), `proposalProcedure` (`p.deposit()` at `:1474`), and `addedMembersMap` (`m.epoch()` at `:1502`), and `ScriptDataBuilder.value(long, MultiAsset, boolean)` (`ScriptDataBuilder.java:219-221,419`) passes `BigInteger.valueOf(coin)` instead of `ValueConservation.u64(coin)` and checks `coin != 0` instead of unsigned non-zero.
+  - Impact: Phase-2 `ScriptContext` divergence: any transaction or governance action containing an unsigned 64-bit coin or epoch value with bit 63 set (`>= 2^63`, e.g., an `is_valid = false` transaction or withdrawal/proposal/retirement epoch) receives a negative integer in its Plutus V1/V2/V3 `ScriptContext` in `cardano-bean`, whereas `cardano-ledger` encodes the positive `Word64` magnitude `[2^63, 2^64 - 1]`.
+  - Hunter evidence: Source trace of `ScriptContextBuilder.java:1039,1160,1296,1314,1374,1383,1395,1463-1468,1502` and `ScriptDataBuilder.java:219-221,419` confirmed these sites call `i(long)` / `BigInteger.valueOf(long)` instead of `iBig(ValueConservation.u64(...))` / `ValueConservation.u64(...)`.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptContextBuilder.java:1039,1160,1296,1314,1374,1383,1395,1463-1468,1502` and `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:219-221,419`: Confirmed `treasuryWithdrawalsMap` (`:1525`) and `currentTreasuryValue` (`:1532`) already use `iBig(ValueConservation.u64(...))`, while the remaining V1/V2/V3 coin and epoch sites in `ScriptContextBuilder` and `ScriptDataBuilder.value` use signed `BigInteger.valueOf(long)`.
+  - Reason: Converting all unsigned 64-bit coin and epoch fields in `ScriptContextBuilder` (`tx.fee()`, `tx.donation()`, `PoolRetire.epoch`, certificate deposits/refunds, withdrawal amounts, `p.deposit()`, `m.epoch()`, `constitutionGovAction`, `parameterChangeGovAction`) via `iBig(ValueConservation.u64(...))` and using `ValueConservation.u64(coin)` in `ScriptDataBuilder.value` ensures unsigned `Word64` values in `[2^63, 2^64 - 1]` are encoded as positive `Data.I` integers across all Plutus versions.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-7. [high] [security] `DijkstraTxAdmission.claims(Mempool.Tx)` retains previous transaction's `CachedDecode.decoded()` on cache miss**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraTxAdmission.java:155-165,454-467`
+  - Symbol: `DijkstraTxAdmission.claims`, `DijkstraTxAdmission.decodeFromTx`
+  - Confirming reads: 2
+  - Failure: When `DijkstraTxAdmission.claims(Mempool.Tx tx)` (`DijkstraTxAdmission.java:155-165`) misses the per-thread `CACHED_DECODE` cache for a new transaction `tx`, line 164 constructs `new CachedDecode(rawBody, rawWitnessSet, null, tx.transaction(), tx.witnessSet(), gen, claimed, cached != null && cached.generation() == gen ? cached.decoded() : null)`. Because `cached` belongs to the *previous* transaction evaluated on that thread while `tx.transaction()` and `tx.witnessSet()` belong to the *new* transaction `tx`, the new `CachedDecode` binds the previous transaction's `DecodedTransaction` (`cached.decoded()`) to the new transaction's `tx.transaction()` and `tx.witnessSet()` identity! Subsequent calls to `decodeFromTx(tx, gen)` (`hasPlutus`, `evaluatePhase2`, `validatePhase1`, `withdrawalRuleFor`) match `cached.parsedTx() == tx.transaction() && cached.parsedWitness() == tx.witnessSet()` at lines 456–465 and return the previous transaction's `DecodedTransaction`.
+  - Impact: During mempool admission, rollback re-admission (`Mempool.java:5969-5986`), or held-transaction capture (`Mempool.java:6568-6571`), a Dijkstra transaction evaluated after an earlier Dijkstra transaction on the same thread reuses the earlier transaction's `DecodedTransaction`, misclassifying Plutus usage or running Phase-1/Phase-2 validation against the wrong transaction model.
+  - Hunter evidence: Live JDK 25 probe (`codex-round5-trackC-consensus-reproduce.py` -> `codex-round5-trackC-consensus-results.log`) confirmed that after `decodeFromTx(A)` and `claims(B)` on distinct Dijkstra transactions `A` (`fee=0`, no Plutus) and `B` (`fee=1`, Plutus), `decodeFromTx(B)` returns `A`'s `txId` and `fee=0`, and `hasPlutus(B)` returns `false` instead of `true`.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraTxAdmission.java:155-165,454-467`: Confirmed line 164 preserves `cached.decoded()` whenever `cached != null && cached.generation() == gen`, even though line 159–162 only reached line 164 because `cached` did NOT match `tx`.
+  - Reason: Preserving `cached.decoded()` in `claims(Mempool.Tx)` only when `cached` actually matches the same transaction (`cached != null && cached.generation() == gen && cached.rawBody() == rawBody && cached.rawWitnessSet() == rawWitnessSet`, otherwise `null`) prevents cross-transaction cache pollution.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-8. [medium] [security] `DijkstraLedgerValidator.validateRequiredTopLevelGuardDatums` omits provided native-script and Plutus-script guard datum checks**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:946,1336-1350,1438,3146-3163`, `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/RequiredTopLevelGuards.java:84-92`
+  - Symbol: `DijkstraLedgerValidator.validateRequiredTopLevelGuardDatums`, `RequiredTopLevelGuards`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:461-495` and `SubUtxow.hs:269`) defines `validateGuardDatums`: for every `(cred, mDatum)` in `required_top_level_guards` (body key 24), (1) a `KeyHashObj` must have `SNothing` (`isWellFormed = isNothing mDatum`); (2) a `ScriptHashObj sh` resolved in `ScriptsProvided` as `TimelockScript _ ` (native script) must have `SNothing` (`isWellFormed = isNothing mDatum`); and (3) a `ScriptHashObj sh` resolved in `ScriptsProvided` as `PlutusScript _` must have `SJust _` (`isWellFormed = isJust mDatum`, while a script hash absent from `ScriptsProvided` is ignored by `validateGuardDatums` so `MissingScriptWitnesses` handles it). In `cardano-bean`, `validateRequiredTopLevelGuardDatums` (`DijkstraLedgerValidator.java:3146-3163`) calls `RequiredTopLevelGuards.malformedKeyHashGuardDatums()`, which skips all script credentials (`if (entry.isScript()) continue;` at `RequiredTopLevelGuards.java:86`).
+  - Impact: A Dijkstra top-level or sub-transaction body carrying a `required_top_level_guards` entry for a provided native script with a non-null `Data` payload (or a provided Plutus script with a null `Option<Data>` payload on a path that does not fail later in `Phase2ScriptPlan`) bypasses `MalformedGuardDatums` / `SubMalformedGuardDatums`.
+  - Hunter evidence: Live JDK 25 probe (`codex-round5-trackC-consensus-reproduce.py` -> `codex-round5-trackC-consensus-results.log`) and source trace against `Utxow.hs:461-495` confirmed `validateRequiredTopLevelGuardDatums` accepts a script guard credential with a non-null datum even when the script is a native script.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:946,1336-1350,1438,3146-3163` and `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/RequiredTopLevelGuards.java:84-92`: Confirmed `validateRequiredTopLevelGuardDatums` only checks key-hash entries and never consults `nativeScriptHashes` or `plutusScriptHashes` from `ScriptsProvided`.
+  - Reason: Collecting the hierarchy-wide `ScriptsProvided` native-script and Plutus-script hash sets (`nativeScriptHashes` and `plutusScriptHashes`) in `DijkstraLedgerValidator` and checking in `validateRequiredTopLevelGuardDatums` (for both top-level and sub-transaction bodies) that (a) key-hash entries have `!entry.hasDatum()`, (b) script-hash entries present in `nativeScriptHashes` have `!entry.hasDatum()`, and (c) script-hash entries present in `plutusScriptHashes` have `entry.hasDatum()` aligns `validateRequiredTopLevelGuardDatums` with `Utxow.hs:461-495`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-9. [medium] [security] `DijkstraLedgerValidator` skips account registration and balance checks on `account_balance_intervals` (key 26) and `starting_account_balance_intervals` (key 27) when account state is wired**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:927,1047,1435,1701-1750,3039-3086`, `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/AccountBalanceIntervals.java:165-173`
+  - Symbol: `DijkstraLedgerValidator.validateAccountIntervals`, `AccountBalanceIntervals.Interval.contains`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:287-288,462-517` and `SubEntities.hs:260`) validates `account_balance_intervals` (body key 26) at each sub-transaction level and at the top level against that level's current pre-withdrawal/pre-cert/pre-deposit `Accounts` state (emitting `MissingAccountsInAccountBalanceIntervals` when an account is unregistered and `BalancesOutsideAccountBalanceIntervals` when its balance is outside `[start, end]`), and validates `starting_account_balance_intervals` (body key 27) at the top level against `originalAccounts` captured before any sub-transactions (`Ledger.hs:397-415`, emitting `MissingAccountsInStartingAccountBalanceIntervals` / `BalancesOutsideStartingAccountBalanceIntervals`). In `cardano-bean`, `validateAccountIntervals` (`DijkstraLedgerValidator.java:3039-3086`) checks only `requireIntervalNetwork`, skipping account membership and balance interval checks even when `pinnedAccounts != null || rewardAccounts != null`. Additionally, `AccountBalanceIntervals.Interval.contains(long)` (`AccountBalanceIntervals.java:165-173`) uses signed `<` / `>` instead of `Long.compareUnsigned`.
+  - Impact: When account state is wired (in `BlockValidator`/`BlockHierarchyJudge` and `Mempool`/`DijkstraTxAdmission`), a Dijkstra W36+ transaction carrying `account_balance_intervals` (key 26) or `starting_account_balance_intervals` (key 27) for an unregistered account or an account whose balance falls outside the declared interval is accepted by `DijkstraLedgerValidator` while rejected by `cardano-ledger-505fa722`.
+  - Hunter evidence: Live JDK 25 probe (`codex-round5-trackC-consensus-reproduce.py` -> `codex-round5-trackC-consensus-results.log`) confirmed `validateAccountIntervals` performs zero account lookups when `pinnedAccounts` / `rewardAccounts` are wired and accepts unregistered accounts and out-of-range balances.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:927,1047,1435,1701-1750,3039-3086` and `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/AccountBalanceIntervals.java:165-173`: Confirmed `validateAccountIntervals` only checks `requireIntervalNetwork`, while bare unit tests (`DijkstraDeferredSetTest`, `Regression_c13_*`, `Regression_q21_*`) invoke `DijkstraLedgerValidator` with `pinnedAccounts == null && rewardAccounts == null` (mirroring `requireDirectDepositAccounts` at `:1701-1750`).
+  - Reason: Updating `AccountBalanceIntervals.Interval.contains(long)` to use `Long.compareUnsigned`, and in `DijkstraLedgerValidator` — when `phase2Valid && body.prototype().atLeast(LeiosPrototype.W36) && (pinnedAccounts != null || rewardAccounts != null)` (so unit tests without a wired account view remain unaffected, matching `requireDirectDepositAccounts`) — resolving any key-26/key-27 credentials and enforcing account registration and `interval.contains(balance)` for key 26 at each sub-transaction level (before applying that level's account effects) and at the top level (against current accounts before top-level effects), and for key 27 at the top level against the original pre-sub-transaction accounts, aligns `DijkstraLedgerValidator` with `Entities.hs:287-288,462-517` and `SubEntities.hs:260`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT5-10. [medium] [security] `ExBudget.addSaturating` saturates negative overflow to `+Long.MAX_VALUE` instead of `-Long.MAX_VALUE`**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExBudget.java:30-44`
+  - Symbol: `ExBudget.addSaturating`
+  - Confirming reads: 2
+  - Failure: `ExBudget.addSaturating(long a, long b)` (`ExBudget.java:38-44`) checks `if (((a ^ sum) & (b ^ sum)) < 0) return Long.MAX_VALUE;`. When both `a < 0` and `b < 0` overflow in the negative direction (for example `a = -Long.MAX_VALUE`, `b = -10`), `((a ^ sum) & (b ^ sum)) < 0` is true and `addSaturating` returns `+Long.MAX_VALUE` instead of saturating at `-Long.MAX_VALUE` (`CostingFun.SAT_INT_MIN`).
+  - Impact: If a cost function or budget accumulator adds two large negative values that underflow `long`, `ExBudget.addSaturating` flips the sign to `+Long.MAX_VALUE` instead of clamping at `CostingFun.SAT_INT_MIN` (`-Long.MAX_VALUE`).
+  - Hunter evidence: Source trace of `ExBudget.java:30-44` vs `CostingFun.java:43-61` confirmed `ExBudget.addSaturating` unconditionally returns `Long.MAX_VALUE` on any signed overflow regardless of sign.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/ExBudget.java:30-44`: Confirmed line 41 returns `Long.MAX_VALUE` even when `a < 0 && b < 0`.
+  - Reason: Delegating `ExBudget.addSaturating(a, b)` to `CostingFun.satAdd(a, b)` (which saturates positive overflow to `Long.MAX_VALUE` and negative overflow / `Long.MIN_VALUE` to `-Long.MAX_VALUE`) makes `ExBudget` saturation symmetric and consistent with `CostingFun`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON5-1. [high] [security] `GovernanceTracker` leaves uncommitted pre-tick EB closure mutations applied when `fold` fails before `commitCheckpoint` or `rollbackTo(currentPoint)` runs**
+  - Status: Open — Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:679-705,752-753,1570-1680`
+  - Symbol: `GovernanceTracker.fold`, `GovernanceTracker.rollbackTo`
+  - Confirming reads: 2
+  - Failure: In `GovernanceTracker.fold` (`GovernanceTracker.java:679-755`), line 699 folds the pre-tick EB closure (`foldPending`, which mutates `govState`, `delegationState`, and `committeeHotKeys` while recording undo entries into `pending*` maps/sets), and line 705 runs `atTick.run()` *before* `commitCheckpoint(point)` at line 753 updates `currentPoint = point` and moves `pending*` into `undoLog`. If `atTick.run()` or body folding throws an exception before `commitCheckpoint(point)`, `currentPoint` still equals the parent point `pp`. When `CompositeBlockSink.fold` compensates by calling `rollbackTo(pp)` (`CompositeBlockSink.java:93-102`), `GovernanceTracker.rollbackTo` (`:1575`) sees `point.slot() >= currentPoint.slot()` and returns immediately without undoing the uncommitted `pending*` mutations! Even on a deeper rollback (`point.slot() < currentPoint.slot()`), lines 1602–1679 clear `pending*` without first applying their undo overrides.
+  - Impact: Any exception during `atTick.run()` or block-body folding in `GovernanceTracker.fold` leaves the failed block's pre-tick EB governance proposals, votes, or delegation changes permanently mutated in `GovernanceTracker` even after `CompositeBlockSink` rolls back to the parent point.
+  - Hunter evidence: Live JDK 25 probe (`GovernanceRollbackProbe.java` -> `run.log`) confirmed that when `atTick.run()` throws after a pre-tick EB closure tables a governance proposal, `CompositeBlockSink` rolls back to the parent point (`pointStillParent=true`), yet `govState().hasProposal(...)` remains `true` (`afterCompensation.present=true`).
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:679-705,752-753,1570-1680`: Confirmed `fold` has no `try`/`catch` around lines 696–753 to unwind uncommitted `pending*` mutations on failure, and `rollbackTo` returns early at line 1575 when `point.slot() >= currentPoint.slot()` and clears `pending*` at lines 1672–1679 without applying the uncommitted `pending*` undo overrides.
+  - Reason: Adding a helper `unwindPendingChanges()` in `GovernanceTracker` that applies the uncommitted `pending*` undo overrides (restoring `govState`, `delegationState`, `committeeHotKeys`, `pendingEnactments`, `enactedParamUpdates`, `lastObservedMajorVersion`, and `lastEnactedMajorVersion` to their pre-block state and clearing `pending*`), invoking `unwindPendingChanges()` in a `catch (Throwable t)` block in `fold` if an exception occurs before `commitCheckpoint(point)` completes, and invoking `unwindPendingChanges()` at the start of `rollbackTo` before the `point.slot() >= currentPoint.slot()` early return guarantees atomic rollback of uncommitted governance mutations.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET5-1. [medium] [security] `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` narrow 64-bit CBOR message tags to `int` before dispatch**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:151-152,195-196`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetch.java:90-91,106-107`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxsubmission/LocalTxSubmission.java:52-53`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitor.java:142-143`
+  - Symbol: `ChainSync.decodeClientMessage`, `ChainSync.decodeServerMessage`, `BlockFetch.decodeClientMessage`, `BlockFetch.decodeServerMessage`, `LocalTxSubmission.decodeClientMessage`, `LocalTxMonitor.decodeRequest`
+  - Confirming reads: 2
+  - Failure: `ChainSync.decodeClientMessage` (`ChainSync.java:151-152`), `ChainSync.decodeServerMessage` (`:195-196`), `BlockFetch.decodeClientMessage` (`BlockFetch.java:90-91`), `BlockFetch.decodeServerMessage` (`:106-107`), `LocalTxSubmission.decodeClientMessage` (`LocalTxSubmission.java:52-53`), and `LocalTxMonitor.decodeRequest` (`LocalTxMonitor.java:142-143`) read the CBOR message tag via `long tag = r.readUInt()` and immediately dispatch on `switch ((int) tag)` without checking that `tag` fits in the valid small unsigned tag range (`0 <= tag <= 7`).
+  - Impact: Malformed CBOR mini-protocol frames carrying 64-bit unsigned tags (`>= 2^32`) whose low 32 bits match a valid message tag (for example `0x1_0000_0000L` -> `0`) are silently truncated modulo $2^{32}$ and accepted as valid protocol messages instead of raising `ProtocolException`.
+  - Hunter evidence: Live JDK 25 probe (`ProtocolProbe.java` -> `protocol-probe.log`) confirmed `ChainSync.decodeClientMessage` and `LocalTxMonitor.decodeRequest` accept CBOR tag `0x1_0000_0000L` (`4294967296`) as tag `0` instead of throwing `ProtocolException`.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/ChainSync.java:151-152,195-196`, `BlockFetch.java:90-91,106-107`, `LocalTxSubmission.java:52-53`, and `LocalTxMonitor.java:142-143`: Confirmed all six decode methods cast `long tag = r.readUInt()` to `(int) tag` before range validation.
+  - Reason: Checking `if (tag < 0 || tag > Integer.MAX_VALUE)` (or the exact protocol tag range) before narrowing `tag` to `int` in `ChainSync`, `BlockFetch`, `LocalTxSubmission`, and `LocalTxMonitor` rejects 64-bit truncated message tags with `ProtocolException`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET5-2. [medium] [security] `MempoolTxMonitor.snapshot()` captures transactions and byte size non-atomically and `LocalTxMonitorServer` omits `StIdle`/`StAcquired` state guards**
+  - Status: Open — Confirmed
+  - Shard: `node-localclient`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/MempoolTxMonitor.java:56-98`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6079-6110`, `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:65-103`
+  - Symbol: `MempoolTxMonitor.snapshot`, `LocalTxMonitorServer.serve`
+  - Confirming reads: 2
+  - Failure: First, `MempoolTxMonitor.snapshot()` (`MempoolTxMonitor.java:56-75`) calls `mempool.snapshotWithCapacity()` (which acquires and releases `synchronized (mempool)`) and then separately calls `mempool.totalBytes()` (a second lock acquisition). If transactions are added or removed between the two calls, the captured `MempoolSnapshot` pairs a transaction list from one mempool state with `sizeOfMempool` (`totalBytes`) from another. Second, in `ouroboros-network` (`Ouroboros/Network/Protocol/LocalTxMonitor/Type.hs`), `MsgDone` is valid only in `StIdle` (`acquired == false`), while `MsgRelease`, `MsgNextTx`, `MsgHasTx`, `MsgGetSizes`, and `MsgGetMeasures` are valid only in `StAcquired` (`acquired == true`). In `LocalTxMonitorServer.serve` (`LocalTxMonitorServer.java:65-103`), `MsgDone` is accepted even while `StAcquired`, and `MsgRelease` is accepted even in `StIdle` (`snapshot == null`).
+  - Impact: Concurrent mempool updates during `MsgAcquire` can produce an inconsistent `LocalTxMonitor` snapshot where `MsgGetSizes` (`sizeInBytes`) and `MsgGetMeasures` (`transaction_bytes`) disagree with the sum of the snapshot's transactions, and an N2C client can send `MsgRelease` in `StIdle` or `MsgDone` in `StAcquired` without raising `ProtocolException`.
+  - Hunter evidence: Live JDK 25 probe (`ProtocolProbe.java` -> `protocol-probe.log`) and source trace of `MempoolTxMonitor.java:56-98` confirmed `LocalTxMonitorServer` accepts `MsgRelease` in `StIdle` and `MsgDone` in `StAcquired`, and `MempoolTxMonitor.snapshot()` reads `snapshotWithCapacity()` and `totalBytes()` under separate lock acquisitions.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/MempoolTxMonitor.java:56-98` and `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitorServer.java:65-103`: Confirmed `Mempool.SnapshotWithCapacity` (`Mempool.java:6085-6110`) does not include `totalBytes` (or `MempoolTxMonitor.snapshot()` does not sum `raw.length` from `snap.txs()`), and `LocalTxMonitorServer.serve` does not track `boolean acquired` to reject `MsgDone` when `acquired` or `MsgRelease` when `!acquired`.
+  - Reason: Computing `usedBytes` directly from the atomically captured `snap.txs()` (or including `totalBytes` inside `Mempool.SnapshotWithCapacity` under the single `synchronized (this)` lock in `Mempool.snapshotWithCapacity()`) and tracking `boolean acquired` in `LocalTxMonitorServer.serve` so `MsgDone` requires `!acquired` and `MsgRelease`/queries require `acquired` (throwing `ProtocolException` otherwise) fixes both defects.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET5-3. [medium] [security] `Mux.noteDrained` and `Mux.ingressLoop` compute `bufferedIngressBytes()` outside `sharedLock`, allowing stale drain snapshots to overwrite `MuxIngressBudget`**
+  - Status: Open — Confirmed
+  - Shard: `network-mux`
+  - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:408-418,809-818`
+  - Symbol: `Mux.noteDrained`, `Mux.ingressLoop`
+  - Confirming reads: 2
+  - Failure: In `Mux.noteDrained(int bytes)` (`Mux.java:408-418`), `long buffered = bufferedIngressBytes();` is computed at line 412 *outside* `synchronized (sharedLock)` (lines 413–416), and in `Mux.ingressLoop()` (`:809-818`), `long buffered = bufferedIngressBytes();` is computed at line 809 *outside* `synchronized (sharedLock)` (lines 813–816). If a mini-protocol consumer thread calls `noteDrained` and computes `buffered = 0` at line 412 just before the mux reader thread enqueues a 64 KiB frame and updates `sharedReported = 65536` under `sharedLock`, the consumer thread then enters `synchronized (sharedLock)` with its stale `buffered = 0`, calls `shared.report(65536, 0)`, and sets `sharedReported = 0`, erasing the newly arrived 64 KiB from the node-wide `MuxIngressBudget` while the frame remains buffered in the channel queue.
+  - Impact: Concurrent frame arrival and channel drain on the same `Mux` can drift `sharedReported` and the node-wide `MuxIngressBudget` below the true buffered bytes, weakening the node-wide ingress memory cap.
+  - Hunter evidence: Source trace of `Mux.java:408-418,809-818` confirmed `bufferedIngressBytes()` is evaluated before acquiring `sharedLock` in both `noteDrained` and `ingressLoop`.
+  - Verifier `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:408-418,809-818`: Confirmed `bufferedIngressBytes()` iterates over `channels.values()` (`ch.bufferedBytes()`) outside `synchronized (sharedLock)` at lines 412 and 809.
+  - Reason: Computing `long buffered = bufferedIngressBytes();` *inside* `synchronized (sharedLock)` in both `Mux.noteDrained` and `Mux.ingressLoop` makes the per-connection buffered byte snapshot and `shared.report(sharedReported, buffered)` update mutually atomic.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET5-4. [medium] [security] `BlockFetchServer.serveRange` bypasses `paceFor` on `CapExceeded`/`NotOnChain` after walking up to 4,096 headers and emits unthrottled `INFO` logs**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:233-316`
+  - Symbol: `BlockFetchServer.serveRange`, `BlockFetchServer.preflight`
+  - Confirming reads: 2
+  - Failure: When a peer sends `MsgRequestRange(from, to)`, `BlockFetchServer.preflight(from, to)` (`BlockFetchServer.java:233-316`) walks the chain cursor header-by-header up to `maxRangeBlocks` (4,096 blocks) or until `totalBytes > maxRangeBytes` (64 MiB). When `preflight` returns `CapExceeded` or `NotOnChain`, `serveRange` (`:192-214`) immediately sends `MsgNoBlocks` without charging any work to `paceFor(...)` (`:225`, which only paces delivered block bytes) and logs `LOG.info(...)` on every `CapExceeded` request (`:194-199`).
+  - Impact: A peer can pipeline back-to-back `MsgRequestRange` messages that walk up to 4,096 headers each before failing with `CapExceeded` or `NotOnChain`, paying zero `paceFor` delay and flooding the node logs with unthrottled `INFO` messages.
+  - Hunter evidence: Source trace of `BlockFetchServer.java:187-316` confirmed `paceFor` is only invoked in the ` Batch` streaming loop (`:225`) and `CapExceeded` logs at `INFO` on every refused request.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockFetchServer.java:187-316`: Confirmed `CapExceeded` and `NotOnChain` return `MsgNoBlocks` with zero `paceFor` charge regardless of how many headers `preflight` walked, and `CapExceeded` logs unconditionally at `INFO`.
+  - Reason: Recording the number of headers inspected in `NotOnChain` and `CapExceeded`, charging a synthetic byte cost (`Math.max(1024L, headersWalked * 1024L)`) to `paceFor(...)` when `preflight` returns `NotOnChain` or `CapExceeded`, and rate-limiting repeated `CapExceeded` `INFO` logs per `BlockFetchServer` instance closes the unpaced preflight walk and log amplification.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **STO5-1. [medium] [security] `SnapshotNodeQueryState.poolState` serves current `poolDeposit` protocol parameter instead of historical paid deposit from `LedgerState.poolDepositOf`**
+  - Status: Open — Confirmed
+  - Shard: `node-localclient`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:449-450,484-494`
+  - Symbol: `SnapshotNodeQueryState.poolState`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:502-523`, `Cardano/Ledger/State/StakePool.hs:220-234`) returns each registered pool's stored registration deposit (`spsDeposit`). While `W42LedgerQueries.java:125` reads `ls.poolDepositOf(hex)` from `LedgerState`, `SnapshotNodeQueryState.poolState(Set<byte[]> filter)` (`SnapshotNodeQueryState.java:449-450,484-494`) reads the current protocol parameter `long poolDeposit = currentPoolDeposit()` and writes `deposits.put(p.poolId(), poolDeposit)` for every pool in the `deposits` map, ignoring `ls.poolDepositOf(hex)`.
+  - Impact: After a governance change to `poolDeposit` (key 6), N2C `GetPoolState` queries handled via `SnapshotNodeQueryState.poolState` report the new protocol parameter instead of the actual deposit paid by each pre-existing stake pool, disagreeing with both `cardano-ledger` and `W42LedgerQueries`.
+  - Hunter evidence: Live JDK 25 probe (`QueryProbe.java` -> `verified-result.log`) confirmed that on a `LedgerState` where a pool registered with `500_000_000` lovelace and `poolDeposit` was later updated to `700_000_000`, `ls.poolDepositOf(hex)` is `500_000_000` while `SnapshotNodeQueryState.poolState` reports `700_000_000`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:449-450,484-494`: Confirmed line 492 unconditionally stores `deposits.put(p.poolId(), poolDeposit)` instead of consulting `ls.poolDepositOf(hex)` with `poolDeposit` as fallback.
+  - Reason: Querying `long paid = ls.poolDepositOf(hex); deposits.put(p.poolId(), paid >= 0 ? paid : poolDeposit);` inside the `ledgerGate.read` block in `SnapshotNodeQueryState.poolState` returns each pool's actual recorded deposit while preserving `poolDeposit` fallback when `poolDeposits` is unseeded.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
+  - Status: Open — Confirmed
+  - Shard: `storage`
+  - Location: `storage/src/main/java/com/zw3rk/bean/storage/MultiForkUtxo.java:149-157,176-233`, `storage/src/main/java/com/zw3rk/bean/storage/LedgerHandle.java:99-137,180-198`
+  - Symbol: `MultiForkUtxo.foldThrough`, `MultiForkUtxo.minCommonSettledSlot`, `LedgerHandle.foldThrough`, `LedgerHandle.reanchorAbove`
+  - Confirming reads: 2
+  - Failure: `MultiForkUtxo.minCommonSettledSlot()` (`MultiForkUtxo.java:176-212`) determines the highest common settled slot across all tracked forks by comparing `OverlayLayer` object references (`s.get(i) != layer` at line 206). However, when `MultiForkUtxo.foldThrough(long settledSlot)` (`:149-157`) partially settles a prefix (for example settling slot 1 while slots 2 and 3 remain in the shared prefix of two forks), `selected.foldThrough(settledSlot)` (`LedgerHandle.java:132-135`) and `h.reanchorAbove(settledSlot, selected.settled())` (`LedgerHandle.java:193-196`) each construct fresh `new OverlayLayer(...)` instances for every surviving layer above `settledSlot`. Because each fork receives distinct `OverlayLayer` object instances for the surviving common prefix (slots 2 and 3), subsequent calls to `minCommonSettledSlot()` and `settleTo(...)` find zero shared `OverlayLayer` references above slot 1 and permanently refuse to advance settlement past slot 1 while both forks remain live.
+  - Impact: After any partial settlement (`settleTo` / `foldThrough`) while multiple forks share uncommitted common-prefix layers above `settledSlot`, `MultiForkUtxo.minCommonSettledSlot()` loses track of the shared prefix and `settleTo` stays wedged at the first partial settlement slot.
+  - Hunter evidence: Live JDK 25 probe (`ForkProbe.java` -> `verified-result.log`) confirmed that with two forks sharing slots `1..3`, `minCommonSettledSlot()` is initially `3`, but after `settleTo(1)`, `minCommonSettledSlot()` drops to `1` and `settleTo(3)` remains stuck at `1` (`remaining depth = 2`).
+  - Verifier `storage/src/main/java/com/zw3rk/bean/storage/MultiForkUtxo.java:149-157,176-233` and `storage/src/main/java/com/zw3rk/bean/storage/LedgerHandle.java:99-137,180-198`: Confirmed `LedgerHandle.foldThrough` and `LedgerHandle.reanchorAbove` allocate new `OverlayLayer` instances per handle without sharing rebuilt layers that originated from the same pre-reanchor `OverlayLayer` instance.
+  - Reason: Sharing rebuilt `OverlayLayer` instances across `selected` and all sibling forks in `MultiForkUtxo.foldThrough(long settledSlot)` via a shared `IdentityHashMap<OverlayLayer, OverlayLayer>` (mapping each surviving old `OverlayLayer` reference to a single rebuilt `OverlayLayer` chain) preserves `==` reference identity across forks for all surviving shared-prefix layers.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
