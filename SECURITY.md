@@ -876,7 +876,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [ ] Fix the defect
     - [ ] Add a failing test and a passing test
 
-- [ ] **CON2-1. [low] [security] `FromGenesisEpochNonce.nextEpochNonce()` returns an unfrozen or hole-vetoed η to the `--leadership-ical` emitter**
+- [x] **CON2-1. [low] [security] `FromGenesisEpochNonce.nextEpochNonce()` returns an unfrozen or hole-vetoed η to the `--leadership-ical` emitter**
   - Status: Confirmed
   - Shard: `node-app`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/FromGenesisEpochNonce.java:571-602,690-692`
@@ -888,9 +888,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `node-app/src/main/java/com/zw3rk/bean/node/FromGenesisEpochNonce.java:571-602,690-692`: Confirmed that `forEpoch(cur + 1)` checks `if (holeVetoes(epoch)) return null;` (`:571-579`) and `if (!replay.nextEpochNonceFrozen()) return null;` (`:595-600`), whereas `nextEpochNonce()` (`:690-692`) returns `replay.nextEpochNonce().value()` unconditionally.
   - Reason: Gating `FromGenesisEpochNonce.nextEpochNonce()` on `!holeVetoes(replay.currentEpoch() + 1) && replay.nextEpochNonceFrozen()` matches `forEpoch(cur + 1)` and `LiveEpochNonce.nextEpochNonce()`.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON2-2. [low] [security] `LeiosProducerService.demoClosureCountedSlots` and `selfForgedAnnounceSlots` grow without bound over process lifetime**
   - Status: Confirmed

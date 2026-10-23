@@ -753,8 +753,19 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     return last;
   }
 
+  /**
+   * The projected η of the epoch after {@link #currentEpoch} for the {@code --leadership-ical}
+   * emitter. CON2-1: gated on the same two predicates as {@link #forEpoch(long)} for {@code cur +
+   * 1} — {@code null} across an unverified chain gap ({@link #holeVetoes}) or while the candidate
+   * has not frozen yet — matching {@link LiveEpochNonce#nextEpochNonce()}. The emitter latches on
+   * the first non-null value, so serving a provisional or hole-vetoed η here would freeze a wrong
+   * next-epoch schedule in place.
+   */
   @Override
   public synchronized byte[] nextEpochNonce() {
+    if (holeVetoes(replay.currentEpoch() + 1) || !replay.nextEpochNonceFrozen()) {
+      return null;
+    }
     return replay.nextEpochNonce().value();
   }
 
