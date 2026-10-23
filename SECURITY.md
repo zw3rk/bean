@@ -1607,7 +1607,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
+- [x] **STO5-2. [medium] [security] `MultiForkUtxo.foldThrough` rebuilds separate `OverlayLayer` chains per fork, breaking `minCommonSettledSlot` object-identity sharing after partial `settleTo`**
   - Status: Open — Confirmed
   - Shard: `storage`
   - Location: `storage/src/main/java/com/zw3rk/bean/storage/MultiForkUtxo.java:149-157,176-233`, `storage/src/main/java/com/zw3rk/bean/storage/LedgerHandle.java:99-137,180-198`
@@ -1620,5 +1620,5 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Sharing rebuilt `OverlayLayer` instances across `selected` and all sibling forks in `MultiForkUtxo.foldThrough(long settledSlot)` via a shared `IdentityHashMap<OverlayLayer, OverlayLayer>` (mapping each surviving old `OverlayLayer` reference to a single rebuilt `OverlayLayer` chain) preserves `==` reference identity across forks for all surviving shared-prefix layers.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
