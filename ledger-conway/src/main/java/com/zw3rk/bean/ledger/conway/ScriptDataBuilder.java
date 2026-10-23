@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.plutus.uplc.Builtins;
@@ -536,22 +537,33 @@ public final class ScriptDataBuilder {
    * {@code ex_unit_prices = [mem_price, step_price]} (two ratios) → {@code List [ratio, ratio]}.
    */
   private static byte[] pricesData(CborReader r) {
-    r.readArrayHeader(); // [mem_price, step_price]
-    return list(List.of(ratioListData(r), ratioListData(r)));
+    long n = r.readArrayHeader(); // [mem_price, step_price]
+    byte[] result = list(List.of(ratioListData(r), ratioListData(r)));
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
+    }
+    return result;
   }
 
   /** {@code ex_units = [mem, steps]} → {@code List [I mem, I steps]}. */
   private static byte[] exUnitsData(CborReader r) {
-    r.readArrayHeader();
-    return list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+    long n = r.readArrayHeader();
+    byte[] result = list(List.of(iBig(r.readBigInteger()), iBig(r.readBigInteger())));
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
+    }
+    return result;
   }
 
   /** A fixed-length array of {@code unit_interval} → {@code List [ratio…]}. */
   private static byte[] thresholdsData(CborReader r, int count) {
-    r.readArrayHeader();
+    long n = r.readArrayHeader();
     List<byte[]> out = new ArrayList<>(count);
     for (int k = 0; k < count; k++) {
       out.add(ratioListData(r));
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("Expected break at end of indefinite array");
     }
     return list(out);
   }
