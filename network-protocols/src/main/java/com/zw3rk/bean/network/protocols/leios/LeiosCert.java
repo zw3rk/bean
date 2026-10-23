@@ -36,11 +36,11 @@ import java.util.List;
  *                       , aggregated_signature : bytes .size 48 ]
  * </pre>
  *
- * <p><b>signers bitfield.</b> Exactly {@code ⌈committeeSize/8⌉} bytes, MSB-first: voter {@code i}
- * ↔ bit {@code 7-(i mod 8)} of byte {@code i div 8}. Any other length is a {@code
- * MalformedSigners} reject on verification ({@link #bitfieldSizedFor}); set bits at padding
- * positions (≥ committeeSize inside the last byte) name no voter and are ignored on read (the
- * upstream {@code bitFieldMembers} filter).
+ * <p><b>signers bitfield.</b> Exactly {@code ⌈committeeSize/8⌉} bytes, MSB-first: voter {@code i} ↔
+ * bit {@code 7-(i mod 8)} of byte {@code i div 8}. Any other length is a {@code MalformedSigners}
+ * reject on verification ({@link #bitfieldSizedFor}); set bits at padding positions (≥
+ * committeeSize inside the last byte) name no voter and are ignored on read (the upstream {@code
+ * bitFieldMembers} filter).
  *
  * <p><b>aggregated_signature.</b> The plain G1 point-sum of the signers' 48-byte vote signatures
  * (all over the same 34-byte {@code 0x58 0x20 ‖ announcing_rb_hash} preimage); verification
@@ -55,13 +55,28 @@ public record LeiosCert(byte[] signers, byte[] aggregatedSignature) {
   /** The aggregate signature is a compressed G1 point — exactly 48 bytes. */
   public static final int SIGNATURE_SIZE = 48;
 
+  /**
+   * The on-chain cap on the signers bitfield ({@code dijkstra.cddl:937, maxLeiosCertSignersBytes =
+   * 8192}).
+   */
+  public static final int MAX_SIGNERS_BYTES = 8192;
+
   public LeiosCert {
     if (signers.length == 0) {
       throw new IllegalArgumentException("signers bitfield must not be empty");
     }
+    if (signers.length > MAX_SIGNERS_BYTES) {
+      throw new IllegalArgumentException(
+          "LeiosCert.signers length must be <= "
+              + MAX_SIGNERS_BYTES
+              + " bytes, got "
+              + signers.length);
+    }
     if (aggregatedSignature.length != SIGNATURE_SIZE) {
       throw new IllegalArgumentException(
-          "aggregated_signature must be " + SIGNATURE_SIZE + " bytes, got "
+          "aggregated_signature must be "
+              + SIGNATURE_SIZE
+              + " bytes, got "
               + aggregatedSignature.length);
     }
     signers = signers.clone();
@@ -147,12 +162,19 @@ public record LeiosCert(byte[] signers, byte[] aggregatedSignature) {
   /** Decode from an open reader (so the cert can be parsed out of an RB body). */
   public static LeiosCert decode(CborReader r) {
     long n = r.readArrayHeader();
-    if (n != 2) {
+    if (n != 2 && n != -1) {
       throw new CborException("leios_certificate must have 2 elements, found " + n);
     }
     byte[] signers = CborSegments.bytes(r.readByteString());
     byte[] aggregate = CborSegments.bytes(r.readByteString());
-    return new LeiosCert(signers, aggregate);
+    if (n == -1 && !r.tryReadBreak()) {
+      throw new CborException("leios_certificate expected 2-element array, missing break");
+    }
+    try {
+      return new LeiosCert(signers, aggregate);
+    } catch (IllegalArgumentException bad) {
+      throw new CborException(bad.getMessage(), bad);
+    }
   }
 
   @Override
