@@ -1007,7 +1007,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **PLT3-2. [high] [security] `BuiltinData` and `BuiltinCbor` constant-cost `Data` constructors eagerly copy child CBOR bytes (`O(2^n)` heap OOM and `int` overflow)**
+- [x] **PLT3-2. [high] [security] `BuiltinData` and `BuiltinCbor` constant-cost `Data` constructors eagerly copy child CBOR bytes (`O(2^n)` heap OOM and `int` overflow)**
   - Status: Open — Confirmed
   - Shard: `plutus-uplc`
   - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinData.java:81-144`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:182-289`
@@ -1020,8 +1020,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Enforcing checked length arithmetic and a hard per-`DataValue` serialized CBOR size ceiling in `BuiltinCbor.encodeCborConstr` / `encodeCborMap` / `encodeCborList` (throwing `CekMachine.CekException` when exceeded, e.g. `MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024`) prevents unbudgeted `O(2^n)` heap exhaustion and `NegativeArraySizeException` while preserving valid script execution.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **PLT3-3. [medium] [security] `ScriptDataBuilder.thresholdsData`, `pricesData`, and `exUnitsData` fail to consume closing `0xff` break byte on indefinite-length CBOR arrays**
   - Status: Open — Confirmed

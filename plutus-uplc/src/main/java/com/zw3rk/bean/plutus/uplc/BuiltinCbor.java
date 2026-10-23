@@ -57,6 +57,31 @@ final class BuiltinCbor {
   private static final BigInteger ONE_TWENTY_EIGHT = BigInteger.valueOf(128);
 
   /**
+   * Hard per-{@code DataValue} ceiling on the serialized CBOR produced by {@code constrData},
+   * {@code mapData} and {@code listData}. Those builtins cost a constant ~32 {@code ExMemory} words
+   * upstream, so without a bound each call doubles the heap: 24 doublings allocate &gt;512&nbsp;MiB
+   * for ~0.27% of the memory budget ({@code OutOfMemoryError}), and 31 doublings overflow the
+   * unchecked {@code int} total ({@code NegativeArraySizeException}). Exceeding the ceiling fails
+   * the script with {@link CekMachine.CekException} instead.
+   */
+  static final int MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024;
+
+  private static int addExactCek(int a, int b, String what) {
+    try {
+      return Math.addExact(a, b);
+    } catch (ArithmeticException e) {
+      throw new CekMachine.CekException(what + ": encoded Data size overflows a 32-bit length");
+    }
+  }
+
+  private static void requireFits(int totalLen, String what) {
+    if (totalLen > MAX_ENCODED_DATA_BYTES) {
+      throw new CekMachine.CekException(
+          what + ": encoded Data exceeds " + MAX_ENCODED_DATA_BYTES + " bytes, got " + totalLen);
+    }
+  }
+
+  /**
    * Generous {@code Data} nesting backstop. The phase-2 eval runs on a large stack (DeepStack), so
    * realistic-deep Data (a ~8 000-deep redeemer) is handled like cardano-node; this cap only fails
    * closed on a truly-pathological depth, keeping the worker stack from overflowing (U-2).
@@ -192,17 +217,22 @@ final class BuiltinCbor {
     // "soft failure" in the same comment — so `serialiseData` output of such a Constr is
     // deliberately not re-readable, on either side.)
 
-    // Calculate total size
+    // Calculate total size with checked arithmetic: an unchecked `+=` wraps negative at 31
+    // doublings and a bare `new byte[total]` exhausts the heap at 24 doublings, both for
+    // constant-cost builtins. Fail the script instead.
     int argsCborLen = 0;
     for (var arg : args.elements()) {
-      argsCborLen += ((UplcAst.Const.DataValue) arg).cbor().length;
+      argsCborLen =
+          addExactCek(argsCborLen, ((UplcAst.Const.DataValue) arg).cbor().length, "constrData");
     }
 
     if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
       // Compact: tag 121+t, then array of args. 0 <= t < 7, so the int cast is safe.
       int t = tag.intValueExact();
       int arrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor = new byte[2 + arrayHeaderSize + argsCborLen];
+      int totalLen = addExactCek(2 + arrayHeaderSize, argsCborLen, "constrData");
+      requireFits(totalLen, "constrData");
+      byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
       cbor[pos++] = (byte) (121 + t); // tag 121+n
@@ -214,7 +244,9 @@ final class BuiltinCbor {
       int t = tag.intValueExact();
       int cborTag = 1280 + (t - 7);
       int arrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor = new byte[3 + arrayHeaderSize + argsCborLen];
+      int totalLen = addExactCek(3 + arrayHeaderSize, argsCborLen, "constrData");
+      requireFits(totalLen, "constrData");
+      byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD9; // CBOR tag (2-byte argument)
       cbor[pos++] = (byte) (cborTag >> 8);
@@ -227,8 +259,16 @@ final class BuiltinCbor {
       byte[] tagCbor = encodeCborInteger(tag);
       int arrayOf2HeaderSize = 1; // 0x82
       int argsArrayHeaderSize = headerSize(args.elements().size());
-      byte[] cbor =
-          new byte[2 + arrayOf2HeaderSize + tagCbor.length + argsArrayHeaderSize + argsCborLen];
+      int totalLen =
+          addExactCek(
+              addExactCek(
+                  addExactCek(2 + arrayOf2HeaderSize, tagCbor.length, "constrData"),
+                  argsArrayHeaderSize,
+                  "constrData"),
+              argsCborLen,
+              "constrData");
+      requireFits(totalLen, "constrData");
+      byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag
       cbor[pos++] = (byte) 102; // tag 102
@@ -253,11 +293,15 @@ final class BuiltinCbor {
     // Map is CBOR major type 5
     int totalLen = 0;
     for (var pair : pairs) {
-      totalLen += ((UplcAst.Const.DataValue) pair.fst()).cbor().length;
-      totalLen += ((UplcAst.Const.DataValue) pair.snd()).cbor().length;
+      totalLen =
+          addExactCek(totalLen, ((UplcAst.Const.DataValue) pair.fst()).cbor().length, "mapData");
+      totalLen =
+          addExactCek(totalLen, ((UplcAst.Const.DataValue) pair.snd()).cbor().length, "mapData");
     }
     int headerSz = headerSize(pairs.size());
-    byte[] cbor = new byte[headerSz + totalLen];
+    totalLen = addExactCek(headerSz, totalLen, "mapData");
+    requireFits(totalLen, "mapData");
+    byte[] cbor = new byte[totalLen];
     int pos = encodeCborHeader(cbor, 0, 5, pairs.size());
     for (var pair : pairs) {
       byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
@@ -274,9 +318,11 @@ final class BuiltinCbor {
     // List data uses indefinite-length array: 0x9f ... 0xff
     int totalLen = 0;
     for (var elem : list.elements()) {
-      totalLen += ((UplcAst.Const.DataValue) elem).cbor().length;
+      totalLen = addExactCek(totalLen, ((UplcAst.Const.DataValue) elem).cbor().length, "listData");
     }
-    byte[] cbor = new byte[1 + totalLen + 1]; // 0x9f + items + 0xff
+    totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
+    requireFits(totalLen, "listData");
+    byte[] cbor = new byte[totalLen];
     int pos = 0;
     cbor[pos++] = (byte) 0x9f; // indefinite array
     for (var elem : list.elements()) {
@@ -401,8 +447,7 @@ final class BuiltinCbor {
   private static byte[] decodeCborByteString(byte[] cbor, int[] posRef, int depth) {
     // PLT-8: bound the chunk-nesting depth — every nested indefinite chunk recurses.
     if (depth > MAX_DATA_DEPTH) {
-      throw new IllegalArgumentException(
-          "CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
+      throw new IllegalArgumentException("CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
     }
     int pos = posRef[0];
     if (pos >= cbor.length) {
@@ -914,8 +959,7 @@ final class BuiltinCbor {
           // PLT-7: an indefinite string that ends without its break is truncated CBOR,
           // not an empty tail: fail closed instead of silently stopping.
           if (pos >= data.length) {
-            throw new IllegalArgumentException(
-                "skipCborValue: truncated indefinite-length string");
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length string");
           }
           pos++; // skip break
           posRef[0] = pos;
@@ -945,8 +989,7 @@ final class BuiltinCbor {
           }
           // PLT-7: a missing break is truncated CBOR, not a complete array.
           if (pos >= data.length) {
-            throw new IllegalArgumentException(
-                "skipCborValue: truncated indefinite-length array");
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length array");
           }
           pos++; // skip break
           posRef[0] = pos;
@@ -977,8 +1020,7 @@ final class BuiltinCbor {
           }
           // PLT-7: a missing break is truncated CBOR, not a complete map.
           if (pos >= data.length) {
-            throw new IllegalArgumentException(
-                "skipCborValue: truncated indefinite-length map");
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length map");
           }
           pos++; // skip break
           posRef[0] = pos;
