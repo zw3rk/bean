@@ -221,8 +221,7 @@ public final class LedgerValidator implements AdmissionRules {
     }
     scriptPlanJudged++;
     try {
-      ScriptPurposePlan.build(
-          tx, witnesses, utxo, protocolMajor, Set.of(), guards, orderedGuards);
+      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor, Set.of(), guards, orderedGuards);
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -780,10 +779,10 @@ public final class LedgerValidator implements AdmissionRules {
   private List<Credential> orderedGuards = List.of();
 
   /**
-   * PLT-3: the same guards as {@link #setGuards}, in credential order (key-hash guards counted),
-   * so {@link ScriptPurposePlan} can index GUARD script needs — and GUARD redeemers — the way
-   * {@code dijkstraRedeemerPointerInverse} does. Unset, the plan covers no guarding needs, as for
-   * every Conway transaction.
+   * PLT-3: the same guards as {@link #setGuards}, in credential order (key-hash guards counted), so
+   * {@link ScriptPurposePlan} can index GUARD script needs — and GUARD redeemers — the way {@code
+   * dijkstraRedeemerPointerInverse} does. Unset, the plan covers no guarding needs, as for every
+   * Conway transaction.
    */
   public void setOrderedGuards(List<Credential> orderedGuards) {
     this.orderedGuards = orderedGuards == null ? List.of() : List.copyOf(orderedGuards);
@@ -3818,7 +3817,12 @@ public final class LedgerValidator implements AdmissionRules {
     }
     long at = slot.getAsLong();
     Transaction.ValidityInterval interval = tx.validityInterval();
-    if (interval.start().isPresent() && at < interval.start().getAsLong()) {
+    // PLT2-1: SlotNo is an unsigned Word64 — invalid_hereafter (and, defensively,
+    // invalid_before) in [2^63, 2^64-1] arrives as a negative long. Signed comparisons
+    // would read every representable slot as expired against such a bound; unsigned
+    // comparison keeps the tx inside its interval exactly as upstream computes it.
+    if (interval.start().isPresent()
+        && Long.compareUnsigned(at, interval.start().getAsLong()) < 0) {
       // OutsideValidityIntervalUTxO (UTXO Sum 2): the tx's ValidityInterval + the current slot
       // (#102).
       throw new ValidationException(
@@ -3830,7 +3834,7 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.OutsideValidityInterval(interval.start(), interval.end(), at));
     }
-    if (interval.end().isPresent() && at >= interval.end().getAsLong()) {
+    if (interval.end().isPresent() && Long.compareUnsigned(at, interval.end().getAsLong()) >= 0) {
       throw new ValidationException(
           "tx expired (slot "
               + at
@@ -3975,8 +3979,8 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * PLT-2: the read-only phase-1 checks the mempool runs BEFORE any phase-2 CEK evaluation: UTxO
    * input presence ({@code BadInputsUTxO}/{@code InputSetEmptyUTxO}), output and withdrawal
-   * network, and the UTXOW witness rule (required-witness presence, signature validity against
-   * the preverified cache, native-script satisfaction). Pure reads over the transaction and this
+   * network, and the UTXOW witness rule (required-witness presence, signature validity against the
+   * preverified cache, native-script satisfaction). Pure reads over the transaction and this
    * validator's UTxO view — no overlay mutation — so running these here and again inside {@link
    * #applyTransaction} changes no verdict, only its cost order.
    */

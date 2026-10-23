@@ -844,7 +844,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **PLT2-1. [medium] [security] `ConwayTx.decodeBody` drops `invalid_hereafter >= 2^63` to `OptionalLong.empty()`, bypassing `ForecastHorizon` (`TimeTranslationPastHorizon`) on Plutus txs and breaking `NativeScript.InvalidHereafter`**
+- [x] **PLT2-1. [medium] [security] `ConwayTx.decodeBody` drops `invalid_hereafter >= 2^63` to `OptionalLong.empty()`, bypassing `ForecastHorizon` (`TimeTranslationPastHorizon`) on Plutus txs and breaking `NativeScript.InvalidHereafter`**
   - Status: Confirmed
   - Shard: `ledger-conway`, `ledger-dijkstra`
   - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java:599,639-645,794-803`
@@ -856,11 +856,11 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java:599,645,794-803`: `long[] validityEnd = {-1};` (`:599`), `case 3 -> validityEnd[0] = r.readUInt();` (`:645`), and `validityEnd[0] < 0 ? OptionalLong.empty() : OptionalLong.of(validityEnd[0])` (`:801-803`) conflate absent `key 3` with negative two's-complement `uint64` values (`>= 2^63`). `ForecastHorizon.isWithinHorizon(long slot)` (`ForecastHorizon.java:400-402`: `return slot >= 0L && slot < endSlot;`) already rejects negative `long` slots once `vi.end()` is preserved, while `LedgerValidator.requireValidityInterval` (`LedgerValidator.java:3821,3833`) needs `Long.compareUnsigned`.
   - Reason: Tracking presence with an explicit boolean (`validityEndPresent`) in `ConwayTx.decodeBody` and using unsigned slot comparison in `LedgerValidator.requireValidityInterval` preserves the full `uint64` domain for `ForecastHorizon` and `NativeScript.InvalidHereafter`.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CBOR2-1. [low] [security] `TxEnvelope.read` wraps `CborUnderflowException` at the `auxiliary_data` slot into `Malformed(Defect.AUX_NOT_DATA)`**
+- [x] **CBOR2-1. [low] [security] `TxEnvelope.read` wraps `CborUnderflowException` at the `auxiliary_data` slot into `Malformed(Defect.AUX_NOT_DATA)`**
   - Status: Confirmed
   - Shard: `cbor`
   - Location: `cbor/src/main/java/com/zw3rk/bean/cbor/TxEnvelope.java:203-211`
@@ -872,9 +872,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `cbor/src/main/java/com/zw3rk/bean/cbor/TxEnvelope.java:203-211`: `CborUnderflowException extends CborException`, and lines 204–211 catch `CborException notAuxData` directly and throw `new Malformed(Defect.AUX_NOT_DATA, notAuxData.getMessage(), notAuxData)`.
   - Reason: Rethrowing `CborUnderflowException` before `catch (CborException notAuxData)` preserves the incomplete-input contract across all four transaction envelope slots.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **CON2-1. [low] [security] `FromGenesisEpochNonce.nextEpochNonce()` returns an unfrozen or hole-vetoed η to the `--leadership-ical` emitter**
   - Status: Confirmed

@@ -7330,7 +7330,10 @@ public final class Mempool {
     }
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       Transaction.ValidityInterval interval = level.conway().validityInterval();
-      if (interval.end().isPresent()) {
+      // PLT2-1: a declared invalid_hereafter in [2^63, 2^64-1] arrives as a negative long.
+      // The signed TreeMap would order it before every real slot and evict a live tx at the
+      // next sweep; such a bound never expires on any representable chain, so it is not bucketed.
+      if (interval.end().isPresent() && interval.end().getAsLong() >= 0) {
         bump(expiryBuckets, interval.end().getAsLong());
       }
       if (interval.start().isPresent()) {
@@ -7352,7 +7355,8 @@ public final class Mempool {
     }
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       Transaction.ValidityInterval interval = level.conway().validityInterval();
-      if (interval.end().isPresent()) {
+      // PLT2-1: mirrors indexHeld — a negative (unsigned-huge) bound was never bucketed.
+      if (interval.end().isPresent() && interval.end().getAsLong() >= 0) {
         drop(expiryBuckets, interval.end().getAsLong());
       }
       if (interval.start().isPresent()) {

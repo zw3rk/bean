@@ -407,11 +407,13 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
    * :675} relays; {@code Qry.hs:408-418}).
    */
   public String pastHorizonDetail(long slot) {
+    // PLT2-1: the slot is an unsigned Word64 — a bound in [2^63, 2^64-1] arrives as a
+    // negative long and must render as its unsigned value, not as a negative number.
     StringBuilder sb =
         new StringBuilder("PastHorizon {slot = ")
-            .append(slot)
+            .append(Long.toUnsignedString(slot))
             .append(", horizonEndSlot = ")
-            .append(endSlot);
+            .append(Long.toUnsignedString(endSlot));
     if (endEpoch.isPresent()) {
       sb.append(", horizonEndEpoch = ").append(endEpoch.getAsLong());
     }
