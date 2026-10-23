@@ -1182,3 +1182,167 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Confirm the cited lines still match the current source
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
+
+---
+
+## Round 4 Audit Findings (2026-10-23, Codex Sol & Astra `xhigh`)
+
+- [ ] **PLT4-1. [medium] [security] Dijkstra `Rewards.optimalRewardExact`, `RewardParams`, `SnapshotLoader`, and `EnactedParamUpdate` ignore `maxPledgeLeverage` (CIP-50, key 38)**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Rewards.java:200-210`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardsCalculator.java:239-241`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardParams.java:29`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/SnapshotLoader.java:375-384`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/EnactedParamUpdate.java:46-52,76-87`
+  - Symbol: `Rewards.optimalRewardExact`, `RewardParams`, `SnapshotLoader.rewardParamsFromArray`, `EnactedParamUpdate`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger` (`Cardano/Ledger/State/SnapShots.hs:141-166`, `Cardano/Ledger/Shelley/Rewards.hs:361,385`) threads `pp ^. ppMaxPledgeLeverageL` (protocol parameter key 38 in Dijkstra) into `maxPool'`, capping `sigma'` at `min(sigma, z0, maxPledgeLeverage * pR)` when `maxPledgeLeverage` is `SJust l`. In `cardano-bean`, `RewardParams`, `SnapshotLoader.rewardParamsFromArray`, `EnactedParamUpdate`, and `Rewards.optimalRewardExact` omit `maxPledgeLeverage` and always compute `sigma' = min(sigma, z0)`.
+  - Impact: On any Dijkstra network where `maxPledgeLeverage` (key 38) is set and a pool's relative stake exceeds `maxPledgeLeverage * pR`, `cardano-bean` over-pays the pool's optimal reward compared to the Haskell reference ledger, diverging on epoch-boundary reward snapshots and treasury residuals.
+  - Hunter evidence: Live JDK 25 probe (`R4PledgeLeverageProbe.java` -> `r4-pledge-leverage-result.log`) confirmed `Rewards.optimalReward` ignores `maxPledgeLeverage = 10` (`sigma=0.05, pR=0.001, z0=0.01`, returning `10,101,009` instead of the CIP-50 `maxPledgeLeverage`-capped `10,000,999`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Rewards.java:200-210`: Confirmed `optimalRewardExact` only caps `sigmaPrime` by `z0` (`1 / k`), and neither `RewardParams`, `SnapshotLoader.rewardParamsFromArray`, nor `EnactedParamUpdate` extracts key 38 (`maxPledgeLeverage`).
+  - Reason: Adding an optional `Ratio maxPledgeLeverage` (`null` when unset/Conway, preserving existing constructors as delegating overloads) to `RewardParams`, parsing key 38 in `EnactedParamUpdate` and `SnapshotLoader.rewardParamsFromArray`, capping `sigmaPrime` by `min(sigmaPrime, maxPledgeLeverage * pR)` in `Rewards.optimalRewardExact` when `maxPledgeLeverage != null`, and clamping the resulting reward at `Math.max(0L, ...)` (so `cardano-bean` is also immune to `UPSTREAM-LEDGER-1` when `maxPledgeLeverage < 1`) aligns Dijkstra reward calculation with `cardano-ledger`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT4-2. [medium] [security] `EnactedParamUpdate` and `LedgerState.applyEnactedParameterUpdates` ignore enacted `poolDeposit` (key 6) updates**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/EnactedParamUpdate.java:46-52,119-138`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java:1195-1201,1515-1524,2922-2952`
+  - Symbol: `EnactedParamUpdate`, `LedgerState.applyEnactedParameterUpdates`
+  - Confirming reads: 2
+  - Failure: When a governance action updates protocol parameter key `6` (`poolDeposit`), `LedgerState.applyEnactedParameterUpdates` (`LedgerState.java:2922-2952`) merges the raw CBOR map into `currentPParamsBytes` (so `BlockValidator`'s `PParams` sees the new `poolDeposit`), but `EnactedParamUpdate` does not extract key `6` and `LedgerState.poolDeposit` (`:1519`) is never updated from its bootstrap value (`500_000_000L`). When a brand-new stake pool registers after the enactment, `LedgerState.rememberPoolDeposit` (`:1197-1198`) records the stale `this.poolDeposit` into `poolDeposits`.
+  - Impact: Any new pool registered after a governance change to `poolDeposit` is recorded with the pre-enactment deposit in `LedgerState.poolDeposits`, causing `POOLREAP` on pool retirement to refund the wrong deposit amount and corrupt `utxoDeposited` / reward account balances.
+  - Hunter evidence: Live JDK 25 probe (`R4PoolDepositChangeProbe.java` -> `r4-pool-deposit-change-result.log`) confirmed that after enacting `{6: 400_000_000}` and registering a new pool, `LedgerState.poolDeposit(poolId)` still records `500_000_000L`.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/EnactedParamUpdate.java:46-52,119-138` and `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java:1195-1201,1515-1524,2922-2952`: Confirmed `EnactedParamUpdate` extracts `keyDeposit` (key 5), `govActionDeposit` (key 29), and `drepDeposit` (key 30), but omits `poolDeposit` (key 6), and `LedgerState.applyEnactedParameterUpdates` never updates `this.poolDeposit`.
+  - Reason: Adding `OptionalLong poolDeposit` to `EnactedParamUpdate` (extracted from key `6` in `fromMapBytes` and index `6` in `fromServedPParamsArray`, with a delegating constructor for backwards compatibility) and updating `this.poolDeposit = u.poolDeposit().getAsLong()` in `LedgerState.applyEnactedParameterUpdates` keeps `LedgerState.poolDeposit` in sync with enacted protocol parameters.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT4-3. [high] [security] `BuiltinBls.blsG1MultiScalarMul` and `blsG2MultiScalarMul` omit 4096-bit scalar bounds check on unpaired scalar suffixes**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBls.java:249-288`
+  - Symbol: `BuiltinBls.blsG1MultiScalarMul`, `BuiltinBls.blsG2MultiScalarMul`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Crypto/BLS12_381/G1.hs:191-194` and `G2.hs`) evaluates `if any msmScalarOutOfBounds ss then Left ScalarOutOfBounds else Right $ foldl' ... (zip ss points)`, checking the 4096-bit signed scalar bound on every element of `scalars` before zipping with `points`. In `BuiltinBls.blsG1MultiScalarMul` (`BuiltinBls.java:256-263`) and `blsG2MultiScalarMul` (`:276-283`), `int n = Math.min(scalars.elements().size(), points.elements().size())` is computed first and `checkMsmScalarBound` is only run for `i < n`.
+  - Impact: Phase-2 consensus split: when `scalars.size() > points.size()` and an unpaired trailing scalar is outside `[-2^4095, 2^4095 - 1]` (for example `scalars = [2^4096], points = []`), `cardano-bean` succeeds and returns the identity point while the Haskell CEK machine fails with `ScalarOutOfBounds`.
+  - Hunter evidence: Live JDK 25 probe (`MsmListConformance.java` -> `msm-list.log`) confirmed `bls12_381_G1_multiScalarMul([2^4096], [])` and `bls12_381_G2_multiScalarMul([2^4096], [])` succeed in `cardano-bean` instead of throwing `CekException`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinBls.java:249-288`: Confirmed both `blsG1MultiScalarMul` and `blsG2MultiScalarMul` bound the loop at `n = Math.min(scalars.elements().size(), points.elements().size())`, skipping `constInteger` and `checkMsmScalarBound` for all elements of `scalars.elements()` at index `>= n`.
+  - Reason: Validating `constInteger` and `checkMsmScalarBound` across all elements of `scalars.elements()` (and `constBlsG1`/`constBlsG2` across `points.elements()`) before truncating to `n = Math.min(scalars.elements().size(), points.elements().size())` aligns `BuiltinBls` with `plutus-core`'s eager list conversion and `any msmScalarOutOfBounds ss` check.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
+  - Status: Open — Confirmed
+  - Shard: `node-leios`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:994-1002,1268-1272`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosCertObservation.java:42-68`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:154-163,180-184`
+  - Symbol: `EbFoldingBlockSink.observeCertificate`, `EbFoldingBlockSink.rollbackTo`, `LeiosCertObservation`
+  - Confirming reads: 2
+  - Failure: `EbFoldingBlockSink.observeCertificate` (`EbFoldingBlockSink.java:1268-1272`) invokes `certVerifier.verify(...)` inside the memoized supplier passed to `certObservation.observe(...)`. As a side effect of `verify`, `LeiosLedgerCertVerifier` records signer seat evidence into `LeiosSeatEvidenceBook` (`:154-163`). On rollback, `EbFoldingBlockSink.rollbackTo` (`:994-1002`) calls `seatEvidenceBook.rollbackAbove(slot)` to remove seat evidence from rolled-back slots, but `LeiosCertObservation` retains its 512-entry `(slot, blockHash, ebHash)` cache. If the same `CertRB` is re-applied after rollback, `certObservation.observe` returns the cached `VALID` entry without running `certVerifier.verify`, leaving `LeiosSeatEvidenceBook` missing that block's seat evidence.
+  - Impact: Subsequent Leios certificates or local producer quorum tallies that rely on persistent seat evidence from the re-adopted `CertRB` fail verification or cannot assemble a compact certificate.
+  - Hunter evidence: Source trace of `EbFoldingBlockSink.java:994-1002,1268-1272`, `LeiosCertObservation.java:42-68`, and `LeiosLedgerCertVerifier.java:154-163,180-184` confirmed `seatEvidenceBook.rollbackAbove` is called on rollback without invalidating `certObservation` entries above the rollback slot.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:994-1002,1268-1272` and `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosCertObservation.java:42-68`: Confirmed `LeiosCertObservation` has no rollback invalidation method, so re-observing a rolled-back `CertRB` hits the cache and skips `seatEvidence.recordCertRb`.
+  - Reason: Adding `rollbackAbove(long slot)` (and `clear()` on `GenesisPoint`) to `LeiosCertObservation` to evict cached entries with `key.slot() > slot` and calling it from `EbFoldingBlockSink.rollbackTo` ensures re-adopted `CertRB` blocks re-run `certVerifier.verify` and restore their `LeiosSeatEvidenceBook` entries.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
+  - Status: Open — Confirmed
+  - Shard: `node-leios`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:1297-1301,1365-1377,1404-1444`
+  - Symbol: `LeiosProducerService.RbContext.certifyFor`
+  - Confirming reads: 2
+  - Failure: `RbContext.finalizeIfQuorum(true)` (`LeiosProducerService.java:1404-1434`) calls `tally.certificate(evidence)` only when a new vote is added in `addVote` or `seedTally`. `LeiosProducerWiring.immutableSeatEvidence` filters `LeiosSeatEvidenceBook` to `CertRB`s at or below the current `immutableTipSlot`. If quorum votes using a persistent seat index arrive while the evidence `CertRB` is still volatile (`ev.rbSlot() > immutableTipSlot`), `tally.certificate(evidence)` returns `Optional.empty()`. When the immutable tip later advances past `ev.rbSlot()` without any new vote arriving, `RbContext.certifyFor` (`:1436-1444`) simply returns `Optional.ofNullable(cert)` (`null`) without re-invoking `finalizeIfQuorum(true)`.
+  - Impact: A Leios producer that reaches vote quorum before the referenced seat-evidence `CertRB` settles into the immutable prefix permanently misses assembling the certificate for that EB unless an extra post-quorum vote happens to arrive later.
+  - Hunter evidence: Source trace of `LeiosProducerService.java:1297-1301,1365-1377,1404-1444` and `LeiosProducerWiring.java:463-489` confirmed `finalizeIfQuorum(true)` is never retried in `certifyFor` once `tally.hasQuorum()` is true and `cert == null`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:1404-1444`: Confirmed `certifyFor` only checks `cert == null` and returns `Optional.empty()` instead of retrying `finalizeIfQuorum(true)` when `cert == null && tally != null && tally.hasQuorum()`.
+  - Reason: Retrying `finalizeIfQuorum(true)` inside `RbContext.certifyFor` whenever `cert == null && tally != null && tally.hasQuorum()` allows newly settled immutable seat evidence to complete certificate assembly on demand at forge time.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
+  - Status: Open — Confirmed
+  - Shard: `node-leios`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:223-246`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosBootWiring.java:668-699`, `consensus/src/main/java/com/zw3rk/bean/consensus/LedgerStateTracker.java:1320-1323`
+  - Symbol: `LeiosLedgerCertVerifier.committeeFor`, `LeiosLedgerCertVerifier.currentEpochSeatCount`
+  - Confirming reads: 2
+  - Failure: `LeiosLedgerCertVerifier.committeeFor(long epoch)` (`LeiosLedgerCertVerifier.java:223`) is `synchronized` on the `LeiosLedgerCertVerifier` monitor and calls `committeeProvider.apply(epoch)` (`:228`), which in `LeiosBootWiring` (`:668-693`) calls `ledgerTracker.poolStakeDistributionForEpoch(epoch)` / `vrfKeyHashByPoolForEpoch(epoch)` (`synchronized` on `LedgerStateTracker`), establishing lock order `LeiosLedgerCertVerifier -> LedgerStateTracker` (invoked on the `mem-report` thread via `FoldSinkStage.java:446` -> `EbFoldingBlockSink.certCacheCurrentEpochSize` -> `LeiosLedgerCertVerifier.currentEpochSeatCount`). Conversely, when `LedgerStateTracker.applyBlock` crosses an epoch boundary while holding the `LedgerStateTracker` monitor, it invokes the registered epoch observer (`LedgerStateTracker.java:1320-1323` -> `LeiosBootWiring.java:696-699`), which calls `v.warm(enteredEpoch)` -> `committeeFor(epoch)`, acquiring `LeiosLedgerCertVerifier` while holding `LedgerStateTracker` (`LedgerStateTracker -> LeiosLedgerCertVerifier`).
+  - Impact: Concurrent execution of `mem-report` (or any caller of `LeiosLedgerCertVerifier.committeeFor` on a cache miss) with an epoch-boundary block application in `LedgerStateTracker` can deadlock both threads in an AB/BA monitor cycle, wedging block folding and consensus progression.
+  - Hunter evidence: Source trace of `LeiosLedgerCertVerifier.java:223-246`, `LeiosBootWiring.java:668-699`, `FoldSinkStage.java:446`, and `LedgerStateTracker.java:1320-1323` confirmed the opposite lock acquisition orders `verifier -> tracker` and `tracker -> verifier`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:223-246`: Confirmed `committeeFor` and `currentEpochSeatCount` are `synchronized` instance methods and `committeeFor` calls `committeeProvider.apply(epoch)` while holding `this`.
+  - Reason: Narrowing synchronization in `LeiosLedgerCertVerifier` so `committeeFor(long epoch)` checks `cachedEpoch == epoch` under `synchronized (this)`, invokes `committeeProvider.apply(epoch)` outside `synchronized (this)` on a cache miss, and stores the computed `LeiosSortitionCommittee` under `synchronized (this)` breaks the `verifier -> tracker` lock edge completely.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
+  - Status: Open — Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/BlockHierarchyJudge.java:439-463`, `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:1671-1673`
+  - Symbol: `BlockHierarchyJudge.validatorFor`
+  - Confirming reads: 2
+  - Failure: `DijkstraLedgerValidator` (`:365-367, 614, 2456`) calls `levelValidator.requirePoolRetirementEpoch(level, slot)`, which in `LedgerValidator.requirePoolRetirementEpoch` (`:4398-4404`) immediately returns without checking `retireEpoch <= currentEpoch` or `retireEpoch > currentEpoch + eMax` when `epochOfSlot == null`. While `BlockValidator.openLeg` (`BlockValidator.java:1671-1673`) wires `validator.setEpochOfSlot(epochOfSlot)` on its Conway `LedgerValidator`, `BlockHierarchyJudge.validatorFor` (`BlockHierarchyJudge.java:439-463`) constructs a fresh `LedgerValidator` and `DijkstraLedgerValidator` without setting `epochOfSlot`.
+  - Impact: On the Dijkstra block-hierarchy validation path (`BlockHierarchyJudge`), `PoolRetirement` certificates with invalid retirement epochs (`<= currentEpoch` or `> currentEpoch + eMax`) bypass `requirePoolRetirementEpoch` when `enforceRegistrationRules` is active.
+  - Hunter evidence: Source trace of `BlockHierarchyJudge.java:439-463`, `DijkstraLedgerValidator.java:365-367,614,2456`, and `LedgerValidator.java:4398-4404` confirmed `BlockHierarchyJudge` never wires `epochOfSlot` into `LedgerValidator` or `DijkstraLedgerValidator`.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/BlockHierarchyJudge.java:439-463`: Confirmed `BlockHierarchyJudge` has no `epochOfSlot` field and `validatorFor` leaves `epochOfSlot` null on both `validator` and `dijkstra`.
+  - Reason: Threading `LongUnaryOperator epochOfSlot` into `BlockHierarchyJudge` (preserving existing constructors by delegating with `null` and wiring `epochOfSlot` from `BlockValidator`) and calling `validator.setEpochOfSlot(epochOfSlot)` and `dijkstra.setEpochOfSlot(epochOfSlot)` in `BlockHierarchyJudge.validatorFor` restores `PoolRetirement` epoch-bound validation on the Dijkstra hierarchy block path.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET4-1. [medium] [security] `Handshake` 32-bit integer narrowing on tag, version, refuse code, and `peerSharing`**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/handshake/Handshake.java:286-348`
+  - Symbol: `Handshake.decodeResponse`, `Handshake.decodeVersionData`, `Handshake.decodeRefuseReason`
+  - Confirming reads: 2
+  - Failure: `Handshake.decodeResponse` (`Handshake.java:286-318`) narrows `long tag = r.readUInt()` via `switch ((int) tag)` (`:289`) and `int version = (int) r.readUInt()` (`:292`); `decodeVersionData` (`:324-334`) narrows `peerSharing = (int) r.readUInt()` (`:330`) without checking `0 <= peerSharing <= 1`; and `decodeRefuseReason` (`:339-364`) narrows `long code = r.readUInt()` via `switch ((int) code)` (`:342`) and `(int) v.readUInt()` (`:347`). Any 64-bit CBOR `uint` whose low 32 bits match `0..2` (or version `14..15`, or `peerSharing` `0..1`) is silently truncated modulo $2^{32}$ instead of being rejected as a malformed handshake payload.
+  - Impact: Non-conformant or adversarial CBOR `MsgAcceptVersion` / `MsgRefuse` / `MsgQueryReply` frames with 64-bit integers (`>= 2^32`) are accepted as valid N2N/N2C handshakes in violation of the `ouroboros-network` CDDL schema.
+  - Hunter evidence: Live JDK 25 probe (`NetworkProbe.java` -> `network-probe.log`) confirmed `Handshake.decodeResponse` accepts `[0x1_0000_0001, 0x1_0000_000e, [764824073, false, 0x1_0000_0001, false]]` as `Accepted(version=14, peerSharing=1)` and `HandshakeClient.validateAccepted` accepts it.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/handshake/Handshake.java:286-348`: Confirmed `tag`, `version`, `peerSharing`, and refuse `code` / `versions` are cast from `long` (`r.readUInt()`) to `int` without range checks.
+  - Reason: Validating `long` bounds before narrowing to `int` in `Handshake.decodeResponse` (`tag` in `0..2`, `version` fitting in positive `int`), `decodeVersionData` (`peerSharing` in `0..1` on N2N), and `decodeRefuseReason` (`code` in `0..2`, version numbers fitting in `int`) and throwing `HandshakeException` on out-of-range values prevents silent 32-bit truncation.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET4-2. [medium] [security] `TxSubmission2Client` allows repeated `MsgRequestTxs` for already-served unacknowledged TxIds and unannounced TxIds**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:233-238,289-295,324-352`
+  - Symbol: `TxSubmission2Client.serve`
+  - Confirming reads: 2
+  - Failure: In `ouroboros-network` (`Ouroboros.Network.Protocol.TxSubmission2.Direct`), each announced `txId` in the server's unacknowledged window transitions from `announced` to `requested` at most once when requested in `MsgRequestTxs`, and requesting an unknown or already-requested `txId` is a protocol violation (`ProtocolErrorTxIdsNotRequested`). In `TxSubmission2Client.serve` (`TxSubmission2Client.java:324-352`), `outstanding` keeps all announced `Entry` values until acknowledged in a future `MsgRequestTxIds(ackNo)` (`:233-238`), and `serve` neither verifies that every `txId` in `MsgRequestTxs` belongs to the currently announced-and-unrequested set nor marks served entries as already requested.
+  - Impact: A remote peer can send `MsgRequestTxs` for unannounced `txIds` without triggering a `ProtocolException`, or repeatedly send `MsgRequestTxs` for the same announced `txIds` without acknowledging them, forcing the node to re-serialize and re-transmit full transaction bodies indefinitely.
+  - Hunter evidence: Live JDK 25 probe (`NetworkProbe.java` -> `network-probe.log`) confirmed a server can send two consecutive `MsgRequestTxs([tx0])` with `ack=0` and receive the full 256-byte transaction twice (512 bytes served from 1 announced tx), and can send `MsgRequestTxs([unannounced])` without raising `ProtocolException`.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/txsubmission2/TxSubmission2Client.java:233-238,289-295,324-352`: Confirmed `serve` simply looks up `outstanding.get(hexKey(id))` without checking whether the `id` was announced and unrequested or removing/marking it once requested.
+  - Reason: Tracking announced-and-unrequested multiplicity per `txId` alongside `outstanding` / `outstandingOrder`, throwing `ProtocolException` (and closing the mux) if `MsgRequestTxs` requests a `txId` with zero unrequested announcements or duplicates a `txId` beyond its unrequested count, and decrementing the unrequested count when served enforces the `TxSubmission2` state-machine contract.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **STO4-1. [medium] [security] `LsmUtxoStore.scanLive` re-emits already-visited keys after mid-scan compaction and swallows visitor `IllegalStateException`**
+  - Status: Open — Confirmed
+  - Shard: `storage`
+  - Location: `storage/src/main/java/com/zw3rk/bean/storage/LsmUtxoStore.java:476-522`
+  - Symbol: `LsmUtxoStore.scanLive`
+  - Confirming reads: 2
+  - Failure: `LsmUtxoStore.scanLive` (`LsmUtxoStore.java:476-522`) iterates over the memtable and current `UtxoRun` list in ascending key order, catching `IllegalStateException` when a concurrent compaction closes and unmaps a `UtxoRun` mid-scan and retrying up to 16 times (`:478-520`). Because the retry loop restarts the k-way merge from the first key without tracking the last emitted key, any retry re-invokes `visitor.accept(key, value)` for every live key that was already emitted prior to the compaction exception. Furthermore, `visitor.accept(key, p.value())` (`:509`) runs inside the `try` block, so an `IllegalStateException` thrown by the caller's visitor is mistakenly treated as a reclaimed-run race and retried 16 times.
+  - Impact: A compaction occurring during `SnapshotUtxoLsm.wholeCbor` or `byAddress` causes `scanLive` to emit duplicate UTxOs (or double-count byte budgets), and any visitor `IllegalStateException` triggers 16 redundant full scans before propagating.
+  - Hunter evidence: Live JDK 25 probe (`LsmScanProbe.java` -> `lsm-scan-probe.log`) confirmed that triggering `compactNow()` after the first key in `scanLive` causes the visitor to receive `[1, 1, 2, 3, 4]` (5 callbacks for 4 live keys), and a visitor throwing `IllegalStateException` is invoked 17 times.
+  - Verifier `storage/src/main/java/com/zw3rk/bean/storage/LsmUtxoStore.java:476-522`: Confirmed `scanLive` does not track `lastEmittedKey` across retries and wraps `visitor.accept(key, p.value())` inside the `catch (IllegalStateException reclaimed)` block.
+  - Reason: Tracking `byte[] lastEmittedKey = null` across retry attempts in `scanLive`, skipping any merged key with `lastEmittedKey != null && UtxoRun.compareKey(key, lastEmittedKey) <= 0`, and invoking `visitor.accept(key, p.value())` outside the run-reclaimed `catch (IllegalStateException)` block (or rethrowing visitor exceptions immediately) guarantees at-most-once ascending key emission and immediate propagation of visitor exceptions.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
