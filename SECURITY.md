@@ -987,3 +987,198 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Confirm the cited lines still match the current source
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
+
+
+### Round 3 Security Audit Additions (2026-10-23, `Codex Sol + Astra`)
+
+- [ ] **PLT3-1. [high] [security] `UplcFlatDecoder.decodeBuiltinIndex` non-canonical `tag == 127` natural escape overflows signed 64-bit `long` and resolves to valid builtin indices**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcFlatDecoder.java:342-352,769-786`
+  - Symbol: `UplcFlatDecoder.decodeBuiltinIndex`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus-core` (`PlutusCore/Flat/Instances.hs:16-30`, `builtinTagWidth = 7`, `decodeBuiltin = dBEBits8 builtinTagWidth >>= go`) decodes a fixed 7-bit builtin tag (`0..126`, rejecting `127`). `UplcFlatDecoder.decodeBuiltinIndex` (`UplcFlatDecoder.java:771-784`) instead evaluates `long wide = tag < 127 ? tag : 127 + r.readNaturalLong();` and checks only `if (wide > Integer.MAX_VALUE)`. Because `readNaturalLong()` (`:342-352`) accepts any natural with `n.bitLength() <= 63`, a 63-bit natural `N = 2^63 - 127 + k` (`0 <= k <= 126`) overflows signed 64-bit addition `127 + N` to `Long.MIN_VALUE + k < 0`, bypasses `wide > Integer.MAX_VALUE`, and narrows `(int) wide` to `k` (`0..126`), returning a valid `BuiltinFunction.byIndex(k)`.
+  - Impact: Phase-1/Phase-2 consensus split: a transaction carrying a malformed UPLC flat builtin tag `127` with a 63-bit natural continuation is rejected at Phase-1 deserialization by `cardano-node` (`Builtins.fromFlat` failure) or fails in `BuiltinFunction.byIndex`, whereas `cardano-bean` decodes and executes it as a valid builtin `0..126`.
+  - Hunter evidence: Live JDK 25 probe (`InitialCandidateProbe.java` -> `initial.log`) confirmed that `UplcFlatDecoder.decode(HexFormat.of().parseHex("0100007ff03fffffffffffffefe1"))` returns `Program[version=1.0.0, body=Builtin[index=0]]` (`addInteger`).
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcFlatDecoder.java:342-352,769-786`: Confirmed `decodeBuiltinIndex` (`:773`) computes `127 + r.readNaturalLong()` in signed `long` and checks only `wide > Integer.MAX_VALUE` (`:774`) before casting `(int) wide` (`:779`), whereas upstream `plutus-core` uses a fixed 7-bit tag (`dBEBits8 7`) with no variable-length natural continuation.
+  - Reason: Removing the non-canonical `tag == 127` natural escape in `decodeBuiltinIndex` (reading only the 7-bit tag `r.readBits(7)` and rejecting any unknown index via `BuiltinFunction.byIndex(tag)`) matches upstream `plutus-core` and eliminates both the non-canonical encoding acceptance and the signed `long` overflow.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT3-2. [high] [security] `BuiltinData` and `BuiltinCbor` constant-cost `Data` constructors eagerly copy child CBOR bytes (`O(2^n)` heap OOM and `int` overflow)**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinData.java:81-144`, `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:182-289`
+  - Symbol: `BuiltinData.constrData`, `BuiltinData.mapData`, `BuiltinData.listData`, `BuiltinCbor.encodeCborConstr`, `BuiltinCbor.encodeCborMap`, `BuiltinCbor.encodeCborList`
+  - Confirming reads: 2
+  - Failure: Plutus costs `constrData`, `mapData`, and `listData` as constant-cost `O(1)` operations (~32 `ExMemory` words per call) because Haskell's `Data` AST shares child pointers without serializing. `cardano-bean` represents `UplcAst.Const.DataValue` as an eagerly flattened `byte[] cbor` array and copies every element's CBOR bytes on each constructor call (`BuiltinCbor.java:182-289`), accumulating `int totalLen` with unchecked signed 32-bit `+=`.
+  - Impact: A script performing 24 doublings of `listData(mkCons(x, mkCons(x, nil)))` allocates >512 MiB of `byte[]` arrays and crashes with `OutOfMemoryError: Java heap space` after charging only `38,704` memory units (`0.27%` of `14,000,000`) and `10,093,924` CPU steps (`0.1%` of `10,000,000,000`); at 31 doublings, `int totalLen` overflows negative and throws `NegativeArraySizeException`.
+  - Hunter evidence: Live JDK 25 probe (`InitialCandidateProbe.java` -> `data20.log`, `data24.log`) confirmed `depth=20` allocates a `33,554,431`-byte CBOR array for `32,304` `ExMemory` and `depth=24` throws `OutOfMemoryError` inside `CekMachine.evaluateWithinBudget` with `spent=ExUnits[mem=38704, steps=10093924]`.
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/BuiltinCbor.java:182-289`: Confirmed `encodeCborConstr`, `encodeCborMap`, and `encodeCborList` sum child `byte[].length` in unchecked `int totalLen` and allocate a fresh flattened `byte[totalLen]` on every `constrData` / `mapData` / `listData` call.
+  - Reason: Enforcing checked length arithmetic and a hard per-`DataValue` serialized CBOR size ceiling in `BuiltinCbor.encodeCborConstr` / `encodeCborMap` / `encodeCborList` (throwing `CekMachine.CekException` when exceeded, e.g. `MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024`) prevents unbudgeted `O(2^n)` heap exhaustion and `NegativeArraySizeException` while preserving valid script execution.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT3-3. [medium] [security] `ScriptDataBuilder.thresholdsData`, `pricesData`, and `exUnitsData` fail to consume closing `0xff` break byte on indefinite-length CBOR arrays**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-455,538-557,574-585`
+  - Symbol: `ScriptDataBuilder.thresholdsData`, `ScriptDataBuilder.pricesData`, `ScriptDataBuilder.exUnitsData`
+  - Confirming reads: 2
+  - Failure: `PParamUpdateGrammar.thresholds` (`PParamUpdateGrammar.java:334-346`) permits indefinite-length CBOR arrays (`0x9f ... 0xff`) for `pool_voting_thresholds` (key 25) and `drep_voting_thresholds` (key 26) without normalizing them into definite arrays. `ScriptDataBuilder.thresholdsData` (`ScriptDataBuilder.java:574-585`), `pricesData` (`:538-545`), and `exUnitsData` (`:548-557`) call `r.readArrayHeader()` and read the fixed elements without consuming the closing `0xff` break byte when the array header is indefinite (`< 0`), leaving `0xff` in the stream for `changedParameters` (`:444-455`).
+  - Impact: A governance proposal updating key 25 or key 26 (or key 47 `leiosMempoolMaxExUnits` / unnormalized `prices` or `ex_units`) with a legal indefinite-length CBOR array either crashes `ScriptContextBuilder` with `CborException` (on a definite parameter map) or silently truncates all subsequent parameter updates from the Plutus V3 `ChangedParameters` script context (on an indefinite parameter map).
+  - Hunter evidence: Live JDK 25 probe (`InitialCandidateProbe.java` -> `initial.log`) confirmed `ScriptDataBuilder.changedParameters` throws `CborException: Expected unsigned int or negative int, got major type 7 (ai=31)` on a definite map and silently drops trailing key `0` on an indefinite map (`bf1819...0001ff`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-455,538-557,574-585`: Confirmed `pricesData`, `exUnitsData`, and `thresholdsData` discard the return value of `r.readArrayHeader()` and never call `r.tryReadBreak()` when the array is indefinite (`n < 0`).
+  - Reason: Checking `long n = r.readArrayHeader();` in `pricesData`, `exUnitsData`, and `thresholdsData` and consuming the closing break (`if (n < 0 && !r.tryReadBreak()) throw new CborException(...);`) matches `PParamUpdateGrammar` and prevents stream desynchronization or map truncation.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT3-4. [medium] [security] `ScriptDataBuilder.changedParameters` and `costModelsData` preserve wire key order and `paramValue` omits Peras keys 50, 53, 54**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-503,560-571`
+  - Symbol: `ScriptDataBuilder.changedParameters`, `ScriptDataBuilder.paramValue`, `ScriptDataBuilder.costModelsData`
+  - Confirming reads: 2
+  - Failure: First, `PParamUpdateGrammar` accepts parameter update keys and `cost_models` language keys in any wire order, whereas upstream `cardano-ledger` (`Cardano/Ledger/Conway/PParams.hs:193-199,806-840`) emits `ChangedParameters` in fixed ascending `eraPParams` parameter-tag order and `CostModels` (`Map Language CostModel`) in ascending `Language` key order; `ScriptDataBuilder.changedParameters` (`:444-460`) and `costModelsData` (`:560-571`) preserve wire order. Second, `ScriptDataBuilder.paramValue` (`:462-503`) has no cases for Peras non-integer keys `50` (`perasHealingFactor`, `PositiveInterval` ratio), `53` (`perasBootstrapRound`, `StrictMaybe Word32` nullable uint), or `54` (`perasQuorumThresholdSafetyMargin`, `UnitInterval` ratio), falling into `default -> iBig(r.readBigInteger())` and throwing `CborException`.
+  - Impact: Phase-2 script evaluation divergence on governance parameter-update proposals whose wire map keys are not sorted ascending or that update Peras parameters 50, 53, or 54.
+  - Hunter evidence: Live JDK 25 probe (`InitialCandidateProbe.java` -> `initial.log`) confirmed `changedParameters` preserves `[1, 0]` wire order and throws `CborException: Expected integer or bignum, got major type 6 (ai=30)` on Peras key 50.
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ScriptDataBuilder.java:444-503,560-571`: Confirmed `entries` in `changedParameters` and `langs` in `costModelsData` are encoded in wire iteration order without sorting by key, and `paramValue` lacks cases for keys `50`, `53`, and `54`.
+  - Reason: Sorting `entries` by ascending parameter tag in `changedParameters`, sorting `langs` by ascending language key in `costModelsData`, and handling keys `50` and `54` via `ratioListData(r)` and key `53` (`null` -> `Constr 1 []` / `None` or `uint` -> `iBig` as appropriate for `StrictMaybe Word32` `ToData`) aligns `ScriptDataBuilder` with `cardano-ledger`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT3-5. [high] [security] `DijkstraLedgerValidator.requireAggregateConservation` skips exact ADA conservation when any sub-transaction registers a pool**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2095-2156`
+  - Symbol: `DijkstraLedgerValidator.requireAggregateConservation`
+  - Confirming reads: 2
+  - Failure: In `DijkstraLedgerValidator.requireAggregateConservation` (`DijkstraLedgerValidator.java:2095-2156`), line 2099 sets `boolean poolDepositsPriced = !subPoolRegistration && certState != null && pparams != null;`, and line 2131 branches on `if ((parentPoolRegistration || subPoolRegistration) && !poolDepositsPriced)` to enforce only `consumed.compareTo(produced) >= 0` (`:2132`) and return early (`:2148`). Even when `certState` and `pparams` are wired, any `PoolRegister` certificate inside a sub-transaction forces `poolDepositsPriced = false`, skipping `newPoolDeposits` pricing for sub-transactions and bypassing the exact `consumed.equals(produced)` check (`:2150`).
+  - Impact: Phase-1 consensus split: a Dijkstra transaction whose sub-transaction carries a `PoolRegister` certificate is accepted by `cardano-bean` without paying the 500 ADA `poolDeposit` (for a new pool) or when burning arbitrary excess ADA (`consumed > produced`), whereas `cardano-node` (`Cardano/Ledger/Dijkstra/Rules/Utxo.hs:381`, `Cardano/Ledger/Dijkstra/UTxO.hs:166-195` `produced`) prices pool deposits across the top transaction and all sub-transactions and enforces `consumedValue == producedValue`.
+  - Hunter evidence: Live JDK 25 probe (`SubPoolDepositProbe.java` -> `sub-pool-result.log`) confirmed `DijkstraLedgerValidator` accepts sub-transaction `PoolRegister` with `paid=0`, `paid=499999999`, `paid=500000000`, and `paid=500000001` under both W36 and W42 with `certState` and `pparams` configured.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:2095-2156`: Confirmed `poolDepositsPriced` is negated by `!subPoolRegistration` (`:2099`) and `newPoolDeposits` (`:2102`) is computed only on `parent`, causing `:2131-2148` to check only `consumed >= produced` without sub-tx pool deposits.
+  - Reason: Computing `newPoolDeposits` across `allLevels(parent, subs)` sequentially (tracking newly registered pool hashes across levels so a pool first registered in an earlier level is treated as a re-registration in a later level, matching `produced` in `Cardano/Ledger/Dijkstra/UTxO.hs:166-195`) and setting `poolDepositsPriced = certState != null && pparams != null` enforces exact `consumed.equals(produced)` conservation across all levels.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **PLT3-6. [high] [security] `DijkstraLedgerValidator` omits `requireCollateralInputsResolve` when neither parent nor sub-transactions carry redeemers**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:985-1007,1408-1410,2480-2482`
+  - Symbol: `DijkstraLedgerValidator.validate`, `DijkstraLedgerValidator.validateWithSubTransactions`, `DijkstraLedgerValidator.requireLevelAdmissionRules`
+  - Confirming reads: 2
+  - Failure: Upstream `dijkstraUtxoTransition` (`Cardano/Ledger/Dijkstra/Rules/Utxo.hs:354-360`) unconditionally runs `Shelley.validateBadInputsUTxO originalUtxo allInputs` where `allInputs` includes `CollInputsOf txTop`. On the single-level `phase2Valid = true` path, `LedgerValidator.applyTransaction` (`LedgerValidator.java:3894-3899`) covers this when `redeemers` is empty via `requireCollateralInputsResolve(tx)` (`L-COLW`). However, `DijkstraLedgerValidator.requireLevelAdmissionRules` (`:2480-2482`) and `validateWithSubTransactions` (`:1408-1410`) only call `requireCollateralRules` when `parentWits` or a sub-transaction has redeemers, omitting `requireCollateralInputsResolve(parentConway)` when no level has redeemers (and on the single-level `!phase2Valid` path when `redeemers` is empty).
+  - Impact: Phase-1 consensus split: a multi-level Dijkstra transaction (or single-level `!phase2Valid` Dijkstra transaction) with no redeemers that declares a nonexistent `collateral_inputs` (key 13) entry is accepted by `cardano-bean` but rejected by `cardano-node` with `BadInputsUTxO`.
+  - Hunter evidence: Source trace of `DijkstraLedgerValidator.java:985-1007,1408-1410,2480-2482` against `Cardano/Ledger/Dijkstra/Rules/Utxo.hs:354-360` and `LedgerValidator.java:3894-3899` confirmed `requireCollateralInputsResolve` is never reached when `redeemers` is empty on those paths.
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraLedgerValidator.java:985-1007,1408-1410,2480-2482`: Confirmed `resolveInputs` (`:3336-3338`) silently skips missing collateral inputs and neither `requireCollateralRules` nor `requireCollateralInputsResolve` is called when `parentWits.redeemers().isEmpty()` and `!anySubTransactionHasRedeemers(subs)` (or on `:985-994` when `witnessSet.redeemers().isEmpty()`).
+  - Reason: Exposing `requireCollateralInputsResolve` on `LedgerValidator` and invoking it in `DijkstraLedgerValidator` whenever `topLevel` does not run `requireCollateralRules` (i.e. on the single-level `!phase2Valid` path when `witnessSet.redeemers().isEmpty()`, and in `validateWithSubTransactions` when `parentWits.redeemers().isEmpty() && !anySubTransactionHasRedeemers(subs)`) closes the `BadInputsUTxO` gap without changing precedence when `requireCollateralRules` runs.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON3-1. [high] [security] `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` reject valid indefinite-length 3/4-element CBOR block bodies**
+  - Status: Open — Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/NonSegregatedBlockBody.java:53-112`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:638-675`
+  - Symbol: `NonSegregatedBlockBody.decode`, `ConwayBlockBody.decodeNonSegregated`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger` (`Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:266-277`) decodes a Dijkstra `BlockBody` via `decodeRecordNamed "BlockBody" (const 3)`, which in `cardano-ledger-binary` accepts both definite-length (`0x83`) and indefinite-length (`0x9f ... 0xff`) 3-element CBOR arrays (and `FetchedBlockVerifier.verify` accepts `9f80f6f6ff`). However, `NonSegregatedBlockBody.decode` (`NonSegregatedBlockBody.java:58-68`) and `ConwayBlockBody.decodeNonSegregated` (`ConwayBlockBody.java:646-656`) require `arity == 3 || arity == 4` and reject `arity < 0` (`got an indefinite-length array`).
+  - Impact: Consensus availability / block-adoption split: a peer block in the Dijkstra era encoded with a legal indefinite-length outer `block_body` array passes `FetchedBlockVerifier` (`block_body_hash` matches) but is rejected by `BlockValidator` with `ConwayBlockBody.DecodeException: Dijkstra block_body must be a definite 3-element ... got an indefinite-length array`.
+  - Hunter evidence: Live JDK 25 probe (`IndefiniteBodyProbe.java` -> `indefinite-body-result.txt`) confirmed `FetchedBlockVerifier.verify` accepts a Dijkstra block with body `9f80f6f6ff`, while `ConwayBlockBody.decodeDijkstra` and `BlockValidator.validate` reject it across W36, W41, and W42.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/NonSegregatedBlockBody.java:53-112` and `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:638-675`: Confirmed both methods check `if (arity != 3 && arity != 4)` after `r.readArrayHeader()` and throw when `arity < 0` (`indefinite-length array`), instead of reading 3 (or 4) elements and consuming the closing `0xff` break byte.
+  - Reason: Accepting indefinite-length outer `block_body` arrays (`arity < 0`) in both `NonSegregatedBlockBody.decode` and `ConwayBlockBody.decodeNonSegregated` when they contain 3 or 4 valid elements followed by a closing break (`r.tryReadBreak()`) aligns `cardano-bean` with `decodeRecordNamed` in `cardano-ledger-binary` and `FetchedBlockVerifier`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
+  - Status: Open — Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/BlockPacker.java:44-71,197-205`
+  - Symbol: `BlockPacker.Limits`, `BlockPacker.hasExUnitLimit`, `BlockPacker.exceedsExUnits`
+  - Confirming reads: 2
+  - Failure: `BlockPacker.Limits.from(ProtocolParams)` (`BlockPacker.java:65-71`) copies `pp.maxBlockExUnitsMem()` and `pp.maxBlockExUnitsSteps()` directly (`0` when governance enacts `0`), while `Limits.UNBOUNDED` (`:49`) uses `0` as the sentinel for "no limit" and `hasExUnitLimit` (`:197-199`) / `exceedsExUnits` (`:201-205`) check `limits.maxBlockExUnitsMem() != 0` and `limits.maxBlockExUnitsSteps() != 0`.
+  - Impact: When protocol parameters set `maxBlockExUnitsMem == 0` or `maxBlockExUnitsSteps == 0`, `BlockPacker.pack` treats that dimension as unbounded and packs Plutus transactions with positive declared `exUnits`, causing the producer to forge invalid blocks that peers reject (`TooManyExUnits`).
+  - Hunter evidence: Live JDK 25 probe (`ZeroBlockBudgetProbe.java` -> `zero-block-budget.log`) confirmed `BlockPacker.pack` selects a transaction with `exUnits=(1, 1)` under `Limits(100000, 0, 0)`, `Limits(100000, 0, 10)`, and `Limits(100000, 10, 0)`.
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/BlockPacker.java:44-71,197-205`: Confirmed `Limits.UNBOUNDED` uses `(0, 0, 0)` and `exceedsExUnits` checks `!= 0`, whereas `LedgerValidator` and `BlockValidator` enforce `maxBlockExUnits >= 0` (`0` means zero execution units allowed, and `< 0` means unbounded).
+  - Reason: Using `-1L` (`< 0`) as the unbounded sentinel in `BlockPacker.Limits.UNBOUNDED` (while clamping negative explicit constructor arguments to `-1L` and keeping `>= 0` as an active limit in `hasExUnitLimit` / `exceedsExUnits`, with `new Limits(maxBodyBytes, 0, 0)` in the 1-arg constructor using `-1L` for exUnits so legacy size-only callers remain unbounded on exUnits) ensures enacted `0` block execution unit budgets from `Limits.from(ProtocolParams)` or explicit 3-arg `Limits` reject positive-exUnit transactions.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
+  - Status: Open — Confirmed
+  - Shard: `node-validation`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:740-747`
+  - Symbol: `PeerHeaderValidator.verifyAndApply`
+  - Confirming reads: 2
+  - Failure: In `PeerHeaderValidator.verifyAndApply` (`PeerHeaderValidator.java:740-747`), `boolean distributionInForce = !livePd.get().pools().isEmpty();` conflates an unavailable `PoolDistribution` (`livePd.get() == null` or `livePd.get() == PoolDistribution.EMPTY` sentinel when not yet seeded) with a settled `PoolDistribution` whose `pools()` map is legitimately empty (`totalActiveStake == 0` / no active stake pools). When `pools().isEmpty()`, `distributionInForce` is `false`, so both `issuerAbsent` (`VRFKeyUnknown`, `:771`) and `checkLeaderValue` (`:786`) are skipped.
+  - Impact: In an epoch where the settled mark/set/go stake snapshot has zero active pools, `PeerHeaderValidator` skips `VRFKeyUnknown` and TPraos/Praos leadership verification instead of rejecting headers forged by unregistered pools.
+  - Hunter evidence: Source trace of `PeerHeaderValidator.java:740-795` confirmed `distributionInForce` is false whenever `livePd.get().pools().isEmpty()`, bypassing `issuerAbsent` (`:771`) and `checkLeaderValue` (`:786`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:740-795`: Confirmed `PeerHeaderValidator` initializes `livePd` to `PoolDistribution.EMPTY` (`:427`) when no distribution is supplied, and `:747` checks `!livePd.get().pools().isEmpty()` instead of distinguishing the unconfigured `PoolDistribution.EMPTY` reference from a supplied/settled distribution (`pd != null && pd != PoolDistribution.EMPTY`, or an explicit `distributionConfigured` / `settled` check).
+  - Reason: Distinguishing an unconfigured `PoolDistribution.EMPTY` sentinel (`pd != PoolDistribution.EMPTY`) or settled epoch distribution from an actually supplied empty `new PoolDistribution(Map.of(), BigInteger.ZERO)` ensures `distributionInForce` remains `true` when an empty pool distribution is explicitly supplied/settled while keeping unseeded tests (`PoolDistribution.EMPTY`) working.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
+  - Status: Open — Confirmed
+  - Shard: `network-mux`
+  - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:788-806`, `network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java:827-857`
+  - Symbol: `Mux.ingressLoop`, `MuxChannel.compact`
+  - Confirming reads: 2
+  - Failure: `Mux.ingressLoop` (`Mux.java:788-806`) updates the connection's reservation in the node-wide `MuxIngressBudget` (`sharedIngress.update(sharedReported, total)`, `:795`) only when an inbound SDU frame arrives (and releases `sharedReported` in `close()`). When a mini-protocol thread drains buffered bytes from a `MuxChannel`, `MuxChannel.compact()` (`MuxChannel.java:827-857`) decrements channel-local `bufferedBytes` (`:850`) without notifying `Mux` or updating `sharedIngress`.
+  - Impact: Remote peers that send a single burst of ingress data, let the local protocol threads drain it completely (`bufferedBytes == 0`), and then remain idle keep their peak `sharedReported` bytes pinned in `MuxIngressBudget` indefinitely; across idle connections this exhausts the 256 MiB node-wide budget and causes `Mux.ingressLoop` to tear down healthy active connections with `Mux node-wide ingress buffer limit exceeded`.
+  - Hunter evidence: Source trace of `Mux.java:788-806` and `MuxChannel.java:827-857` confirmed `sharedIngress.update` is only called inside `Mux.ingressLoop` upon new SDU arrival, never when `MuxChannel.compact()` drains `bufferedBytes`.
+  - Verifier `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:788-806` and `network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java:827-857`: Confirmed `MuxChannel.compact()` has no callback to `Mux` to release drained bytes from `sharedIngress`.
+  - Reason: Wiring a drain callback from `MuxChannel.compact()` to `Mux` (synchronized with `sharedIngress` / `sharedReported` updates so drained bytes immediately reduce the connection's reservation in `MuxIngressBudget`) ensures idle connections with empty channel buffers hold `0` bytes in `MuxIngressBudget`.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryServer.java:82-163`, `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:901-942`
+  - Symbol: `LocalStateQueryServer.run`, `LocalStateQueryDispatcher.acquire`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-consensus` (`Ouroboros/Consensus/MiniProtocol/LocalStateQuery/Server.hs:47-81`) acquires a point-pinned `ReadOnlyForker` on `MsgAcquire` / `MsgReAcquire` and answers every `MsgQuery` in the `Acquired` state against that pinned view until `MsgReAcquire` or `MsgRelease`. In `cardano-bean`, `LocalStateQueryServer.run` (`LocalStateQueryServer.java:82-163`) stores only `boolean acquired = true` and `LocalStateQueryDispatcher.acquire` (`LocalStateQueryDispatcher.java:901-926`) only checks whether `point` matches `state.tip()` at `Acquire` time; every subsequent `MsgQuery` reads live mutable `state` as the node advances or rolls back.
+  - Impact: An N2C client that acquires a specific point (or volatile/immutable tip) and issues multiple queries in one `Acquired` session receives answers (`GetChainPoint`, `GetCBOR`/`GetLedgerConfig`, `GetUTxOByAddress`, etc.) from different ledger states if a block is adopted or rolled back between queries.
+  - Hunter evidence: Live JDK 25 probe (`LsqAcquireProbe.java` -> `lsq-result.txt`) confirmed that after `Acquire(slot=100)` -> `Acquired`, three `GetChainPoint` queries within the same session return `slot=100`, `slot=101`, and `slot=99` as the live tip changes without any `ReAcquire`.
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryServer.java:82-163` and `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:901-942`: Confirmed neither `LocalStateQueryServer` nor `LocalStateQueryDispatcher` pins or snapshots the acquired `NodeQueryState` across `MsgQuery` calls between `Acquire`/`ReAcquire` and `Release`.
+  - Reason: Capturing a per-session pinned `NodeQueryState` snapshot (or session-scoped `LocalStateQueryDispatcher` / `QueryHandler` bound at `Acquire` and refreshed only on `ReAcquire`, cleared on `Release`/`Done`,including when `AcquireVolatileTip` / `AcquireImmutableTip` is used) ensures all queries within a single `Acquired` session observe a consistent point and ledger view.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
+  - Status: Open — Confirmed
+  - Shard: `node-mithril`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/PinnedHttpsTransport.java:251-264,475-488`
+  - Symbol: `PinnedHttpsTransport.readHead`, `PinnedHttpsTransport.ChunkedInput.nextChunk`
+  - Confirming reads: 2
+  - Failure: In `PinnedHttpsTransport.readHead` (`PinnedHttpsTransport.java:251-264`), the `while (true)` loop over `1xx` interim responses resets `headerBytes = 0` and `headerLines = 0` on every iteration with no cap on the number of `1xx` interim responses or aggregate header bytes across the response head. Furthermore, in `ChunkedInput.nextChunk` (`:475-488`), after the `0`-length terminating chunk, the trailer loop `while (!readLine(in, MAX_LINE_BYTES).isEmpty())` reads an unbounded number of trailer lines without a line-count or aggregate byte cap.
+  - Impact: A hostile or compromised Mithril aggregator/CDN endpoint can hold a bootstrap/download thread indefinitely or force unbounded header parsing by streaming endless `100 Continue` / `103 Early Hints` responses or endless chunked trailer lines.
+  - Hunter evidence: Source trace of `PinnedHttpsTransport.java:251-264,475-488` confirmed `readHead` loops on `status >= 100 && status < 200` with fresh per-block counters and `ChunkedInput.nextChunk` loops over trailer lines with only a per-line `MAX_LINE_BYTES` check.
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/mithril/PinnedHttpsTransport.java:251-264,475-488`: Confirmed `readHead` has no cap on interim `1xx` responses or cumulative header bytes/lines across interim blocks, and `ChunkedInput.nextChunk` has no cap on trailer lines or trailer bytes.
+  - Reason: Bounding `readHead` by cumulative `headerBytes <= MAX_HEADER_BYTES` and `headerLines <= MAX_HEADER_LINES` across all `1xx` interim responses (plus a small `MAX_INTERIM_RESPONSES` cap, e.g. 8) and enforcing `MAX_HEADER_LINES` and `MAX_HEADER_BYTES` on chunked trailers in `ChunkedInput.nextChunk` closes both unbounded header-parsing loops.
+  - Work:
+    - [x] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
