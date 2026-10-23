@@ -2258,6 +2258,18 @@ Independent double-verified findings from the Round 8 `GPT-6-Astra` (`xhigh`) 3-
   - **Impact**: Any Dijkstra transaction carrying an empty `guards` set (`14: []` or `14: #6.258([])`) that enters `DijkstraTxAdmission` (mempool admission) or `DijkstraTxLevels.requireEraDecodes` (any Dijkstra block transaction with keys `23..27` or sub-transactions carrying `14: []`) throws `IllegalStateException` and is rejected instead of decoded as an empty guard credential list.
   - **Remediation**: Remove the `if (credentials.isEmpty())` throw in `DijkstraGuards.decode` (`DijkstraGuards.java:144-146`) and update its Javadoc (`DijkstraGuards.java:83-85`) to cite `CDL-06` (`Cardano/Ledger/Dijkstra/TxBody.hs:399-401`), returning `new DijkstraGuards(credentials)` with an empty list when `14: []` is decoded.
 
+---
+
+## 19. Round 21 Findings (`kimi` K3-256k Conformance & Defensive Security Pass — 2026-10-24)
+
+- [ ] `MTH21-1` (**LOW** / `node-app`): `SnapshotDownloader.signedLedgerDir` (`SnapshotDownloader.java:172-179`) reads `dbRoot.resolve("ancillary_manifest.json")` using unbounded `Files.readAllBytes(...)` after `MithrilArchive.extractTarZst` extracts the ancillary archive under `ExtractLimits.defaults()` (`maxEntryBytes = 16 GiB`), whereas `MithrilSnapshotVerification.verify` (`MithrilSnapshotVerification.java:154-156`) bounds the manifest read via `MithrilArchive.readBoundedRegularFile(manifestFile, maxMetadataBytes(), MANIFEST)`.
+  - **Impact**: A compromised or malicious Mithril aggregator/CDN serving an ancillary archive with an oversize `ancillary_manifest.json` causes `SnapshotDownloader.signedLedgerDir` to allocate an unbounded byte array (or throw `OutOfMemoryError` at `>= 2 GiB`) instead of failing fast at the 64 MiB `maxMetadataBytes()` ceiling.
+  - **Remediation**: In `SnapshotDownloader.signedLedgerDir` (`SnapshotDownloader.java:173-175`), replace `Files.readAllBytes(dbRoot.resolve("ancillary_manifest.json"))` with `MithrilArchive.readBoundedRegularFile(dbRoot.resolve("ancillary_manifest.json"), MithrilSnapshotVerification.maxMetadataBytes(), "ancillary_manifest.json")`.
+- [ ] `MTH21-2` (**LOW** / `node-app` & `node-diagnostics`): `AncillaryManifest.decodeProtocolKeyHex` (`AncillaryManifest.java:199-206`) and `MithrilCertificateChain.decodeProtocolKeyHex` (`MithrilCertificateChain.java:238-246`) convert JSON array elements via `((Number) ...).intValue()`, which silently truncates fractional `BigDecimal` numbers (`5.9 -> 5`) and throws `ClassCastException` on non-numeric JSON elements, diverging from upstream `mithril-common` serde `Vec<u8>` deserialization and `MithrilStmVerifier.bytesOf` (`MithrilStmVerifier.java:262-273`).
+  - **Impact**: Malformed JSON-hex protocol keys or signatures containing fractional numbers or non-numeric elements are either silently truncated to integers or throw `ClassCastException` instead of `IllegalArgumentException`.
+  - **Remediation**: In both `AncillaryManifest.decodeProtocolKeyHex` and `MithrilCertificateChain.decodeProtocolKeyHex`, verify `elem instanceof Long || elem instanceof Integer` before extracting the integral value and checking `0..255`, throwing `IllegalArgumentException` otherwise.
+
+
 
 
 
