@@ -21,17 +21,22 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -113,6 +118,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * 1_000}.
    */
   private final Long shelleySlotLengthMs;
+
+  /**
+   * The loaded {@code shelley-genesis.json}, when the caller has one — {@code null} for the named
+   * public networks (and for callers with no genesis to offer), where the {@code
+   * GenesisConfigConstants} table stays authoritative for {@code GetGenesisConfig}.
+   */
+  private final ShelleyGenesis shelleyGenesis;
 
   /**
    * The Leios generation of the network, read only for a parameter array whose shape exists in one
@@ -201,7 +213,34 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         epochScheduleOverride,
         LeiosPrototype::active,
         safeFromTipSlots,
-        shelleySlotLengthMs);
+        shelleySlotLengthMs,
+        null);
+  }
+
+  /**
+   * As above, with the loaded {@code shelley-genesis.json} so {@code GetGenesisConfig} answers the
+   * network's real genesis constants instead of the {@code GenesisConfigConstants} table. {@code
+   * null} keeps the table (the named public networks).
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs,
+      ShelleyGenesis shelleyGenesis) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        LeiosPrototype::active,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        shelleyGenesis);
   }
 
   /**
@@ -223,6 +262,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         epochScheduleOverride,
         generation,
         null,
+        null,
         null);
   }
 
@@ -234,7 +274,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       EpochSchedule epochScheduleOverride,
       Supplier<LeiosPrototype> generation,
       Long safeFromTipSlots,
-      Long shelleySlotLengthMs) {
+      Long shelleySlotLengthMs,
+      ShelleyGenesis shelleyGenesis) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
@@ -243,6 +284,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     this.generation = generation;
     this.safeFromTipSlots = safeFromTipSlots;
     this.shelleySlotLengthMs = shelleySlotLengthMs;
+    this.shelleyGenesis = shelleyGenesis;
   }
 
   /**
@@ -265,7 +307,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         epochScheduleOverride,
         generation,
         safeFromTipSlots,
-        shelleySlotLengthMs);
+        shelleySlotLengthMs,
+        shelleyGenesis);
   }
 
   /**
@@ -803,6 +846,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * blocks (identical on all three save {@code protocolVersion.major}).
    */
   private byte[] genesisConfig() {
+    if (shelleyGenesis != null) {
+      return genesisConfigFromShelleyGenesis(shelleyGenesis);
+    }
     GenesisConfigConstants.Network net = GenesisConfigConstants.forMagic(networkMagic);
     CborWriter w = new CborWriter();
     w.writeArrayHeader(15);
@@ -822,6 +868,81 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeMapHeader(0); // initialFunds = {}
     w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
     return w.toByteArray();
+  }
+
+  /**
+   * {@code GetGenesisConfig} from the loaded {@code shelley-genesis.json}: the same 15-field
+   * {@code CompactGenesis} shape as the {@code GenesisConfigConstants} table above (including the
+   * nested 17-field Shelley {@code sgProtocolParams} and the sorted {@code genDelegs} map), with
+   * every genesis-carried constant taken from the file: the {@code systemStart} instant, the
+   * network magic/id, the exact {@code activeSlotsCoeff} (tag-30 {@code [num, den]}), {@code
+   * securityParam}, {@code epochLength}, {@code slotsPerKESPeriod}, {@code maxKESEvolutions}, the
+   * slot length in microseconds, {@code updateQuorum}, {@code maxLovelaceSupply}, the genesis-time
+   * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
+   * staking} stay empty, exactly as the table answers.
+   */
+  private static byte[] genesisConfigFromShelleyGenesis(ShelleyGenesis genesis) {
+    ShelleyGenesis.InitialPParams pp = genesis.initialPParams();
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(15);
+    w.writeEncoded(systemStartBytes(genesis.systemStartEpochMillis()));
+    w.writeUInt(genesis.networkMagic());
+    w.writeUInt("Mainnet".equalsIgnoreCase(genesis.networkId()) ? 1 : 0);
+    writeRatio(w, genesis.activeSlotCoeffRatio());
+    w.writeUInt(genesis.securityParam());
+    w.writeUInt(genesis.epochLength());
+    w.writeUInt(genesis.slotsPerKesPeriod());
+    w.writeUInt(genesis.maxKesEvolutions());
+    w.writeUInt(genesis.slotLengthMicros());
+    w.writeUInt(genesis.updateQuorum());
+    w.writeUInt(genesis.maxLovelaceSupply());
+    shelleyGenesisPParamsFrom(w, pp);
+    writeGenDelegs(w, genDelegsOf(genesis));
+    w.writeMapHeader(0); // initialFunds = {}
+    w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
+    return w.toByteArray();
+  }
+
+  /** A {@code BoundedRatio}-shaped field — CBOR tag 30 {@code [num, den]}. */
+  private static void writeRatio(CborWriter w, Ratio r) {
+    w.writeTag(30).writeArrayHeader(2).writeInteger(r.numerator()).writeInteger(r.denominator());
+  }
+
+  /** The loaded genesis's federated delegates as {@code sgGenDelegs} entries. */
+  private static List<GenesisConfigConstants.GenDelegate> genDelegsOf(ShelleyGenesis genesis) {
+    HexFormat hex = HexFormat.of();
+    List<GenesisConfigConstants.GenDelegate> out = new ArrayList<>();
+    for (java.util.Map.Entry<String, ShelleyGenesis.GenDelegate> e
+        : genesis.genDelegs().entrySet()) {
+      out.add(
+          new GenesisConfigConstants.GenDelegate(
+              hex.parseHex(e.getKey()),
+              hex.parseHex(e.getValue().delegateKeyHash()),
+              hex.parseHex(e.getValue().vrfKeyHash())));
+    }
+    return out;
+  }
+
+  /** {@code sgProtocolParams} from the loaded genesis's genesis-time Shelley pparams. */
+  private static void shelleyGenesisPParamsFrom(CborWriter w, ShelleyGenesis.InitialPParams pp) {
+    w.writeArrayHeader(17);
+    w.writeUInt(pp.minFeeA());
+    w.writeUInt(pp.minFeeB());
+    w.writeUInt(pp.maxBlockBodySize());
+    w.writeUInt(pp.maxTxSize());
+    w.writeUInt(pp.maxBlockHeaderSize());
+    w.writeUInt(pp.keyDeposit());
+    w.writeUInt(pp.poolDeposit());
+    w.writeUInt(pp.eMax());
+    w.writeUInt(pp.nOpt());
+    writeRatio(w, pp.a0());
+    writeRatio(w, pp.rho());
+    writeRatio(w, pp.tau());
+    writeRatio(w, pp.decentralisation());
+    w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
+    w.writeArrayHeader(2).writeUInt(pp.protocolMajor()).writeUInt(pp.protocolMinor());
+    w.writeUInt(pp.minUTxOValue());
+    w.writeUInt(pp.minPoolCost());
   }
 
   /**
@@ -991,12 +1112,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * Byron prefix, so it is unaffected. See {@code Regression_n2c_syncprogress_byron_prefix}.
    */
   private byte[] systemStart() {
-    ZonedDateTime start =
-        Instant.ofEpochMilli(
-                systemStartMs != null
-                    ? systemStartMs
-                    : SlotTime.forNetwork(EpochSchedule.networkName(networkMagic)).systemStartMs())
-            .atZone(ZoneOffset.UTC);
+    return systemStartBytes(
+        systemStartMs != null
+            ? systemStartMs
+            : SlotTime.forNetwork(EpochSchedule.networkName(networkMagic)).systemStartMs());
+  }
+
+  /** The {@code [year, dayOfYear, picosecondsOfDay]} encoding of a genesis instant. */
+  private static byte[] systemStartBytes(long systemStartMs) {
+    ZonedDateTime start = Instant.ofEpochMilli(systemStartMs).atZone(ZoneOffset.UTC);
     // picosecondsOfDay: exact for a millisecond-precision instant (ns are a multiple of 1e6, so the
     // ns→ps multiply below never loses precision).
     long picosecondsOfDay = start.toLocalTime().toNanoOfDay() * 1_000L;
