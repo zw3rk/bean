@@ -154,10 +154,23 @@ public final class LeiosFollow {
    * Mempool.awaitChange} ({@code 6ca149ab4}).
    */
   static final class OfferQueue {
+    /**
+     * NET-2: the follow path drains one EB per fetch round-trip while the announce/notify streams
+     * feed at wire speed, so a hostile upstream announcing distinct EB hashes faster than fetch RTT
+     * grew this map without bound. The cap keeps at most this many distinct offers; beyond it the
+     * incoming offer is dropped (drop-newest: the queued set the worker is draining is never
+     * displaced by the flood) and counted in {@link #droppedOfferCount}. 1024 distinct EBs far
+     * exceeds any honest announce→certify window while bounding the retained bytes to ~64 KiB of
+     * hashes plus offer records.
+     */
+    static final int MAX_OFFERS = 1024;
+
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition offered = lock.newCondition();
     private final Map<String, Offer> byHash = new HashMap<>();
     private final BooleanSupplier running;
+    private final java.util.concurrent.atomic.AtomicLong droppedOffers =
+        new java.util.concurrent.atomic.AtomicLong();
 
     OfferQueue(BooleanSupplier running) {
       this.running = running;
@@ -166,11 +179,35 @@ public final class LeiosFollow {
     void add(Offer offer) {
       lock.lock();
       try {
-        byHash.merge(
-            HexFormat.of().formatHex(offer.ebHash()),
-            offer,
-            (existing, incoming) -> incoming.ebSize() > existing.ebSize() ? incoming : existing);
+        String key = HexFormat.of().formatHex(offer.ebHash());
+        Offer prev =
+            byHash.merge(
+                key,
+                offer,
+                (existing, incoming) ->
+                    incoming.ebSize() > existing.ebSize() ? incoming : existing);
+        if (prev == offer && byHash.size() > MAX_OFFERS) {
+          // A genuinely new entry past the cap: drop it (drop-newest) rather than growing.
+          byHash.remove(key, offer);
+          droppedOffers.incrementAndGet();
+          return;
+        }
         offered.signalAll();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    /** Offers dropped by the {@link #MAX_OFFERS} cap — 0 in every honest run. */
+    long droppedOfferCount() {
+      return droppedOffers.get();
+    }
+
+    /** Queued distinct offers — never above {@link #MAX_OFFERS}. */
+    int queuedOfferCount() {
+      lock.lock();
+      try {
+        return byHash.size();
       } finally {
         lock.unlock();
       }
