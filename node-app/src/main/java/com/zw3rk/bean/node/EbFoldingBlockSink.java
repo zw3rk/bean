@@ -1235,6 +1235,19 @@ public final class EbFoldingBlockSink implements BlockSink {
         applyBlock(pre.point(), pre.rawBlock());
         return;
       }
+    } else {
+      // CON-4: a non-empty pre-decoded list is honoured as genuinely pre-resolved — the closure
+      // is NOT re-resolved or re-validated here — but the certificate still gets its verdict.
+      // Without this, a cert block arriving with pre-resolved bodies folded with no certificate
+      // verdict at all: not even counted under MONITOR, and not rejected under ENFORCE — the one
+      // path where the enforce switch did not act. Under MONITOR this only counts (the fold is
+      // unchanged); under ENFORCE an INVALID/UNVERIFIABLE certificate rejects the block, exactly
+      // as on the gating path.
+      LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
+      if (facts != null
+          && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
+        observeCertificate(pre.point(), facts);
+      }
     }
     delegate.applyDecoded(pre);
   }
