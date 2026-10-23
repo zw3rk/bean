@@ -39,7 +39,9 @@ import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HexFormat;
 import java.util.concurrent.Semaphore;
@@ -85,6 +87,20 @@ public final class NodeToClientServer implements AutoCloseable {
    * SocketChannel}-derived streams don't honour {@code setSoTimeout}, so a watchdog enforces it.
    */
   private volatile int handshakeTimeoutMillis = 10_000;
+
+  /**
+   * Steady-state idle timeout (ms) with no traffic in either direction (NET-6): a local client that
+   * goes silent after the handshake is evicted instead of holding one of the {@link
+   * #MAX_CONNECTIONS} slots forever. Unix-socket streams ignore socket timeouts, so the mux
+   * enforces it. 300 s matches the N2N relay's steady-state read timeout; activity in either
+   * direction (a query or its reply) resets it, so only fully-silent holders are evicted.
+   */
+  private volatile long idleTimeoutMillis = 300_000;
+
+  /** Shorten the steady-state idle timeout (ms) — package-private, for tests. */
+  void idleTimeoutMillis(long ms) {
+    this.idleTimeoutMillis = ms;
+  }
 
   /** Monotonic per-connection ordinal — the identity in a unix socket's mux peer label. */
   private final AtomicLong sessions = new AtomicLong();
@@ -134,10 +150,33 @@ public final class NodeToClientServer implements AutoCloseable {
     this.mempool = mempool;
     this.queryHandler = queryHandler;
     this.chainReader = chainReader;
-    Files.deleteIfExists(socketPath); // a stale socket from a previous run would block the bind
+    removeStaleSocket(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
     restrictSocketPermissions(socketPath);
+  }
+
+  /**
+   * Unlink a stale socket left by a previous run — and ONLY a socket. The old code ran an
+   * unconditional delete-if-exists, so a regular file (or symlink) an operator placed at the socket
+   * path was silently unlinked; fail closed instead so a misconfiguration or a planted path
+   * surfaces loudly rather than deleting user data.
+   */
+  private static void removeStaleSocket(Path socketPath) throws IOException {
+    if (!Files.exists(socketPath, LinkOption.NOFOLLOW_LINKS)) {
+      return; // nothing there — the bind below creates the socket
+    }
+    BasicFileAttributes attrs =
+        Files.readAttributes(socketPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    // A Unix socket reports isOther(); anything else (regular file, directory, symlink, ...)
+    // is not ours to remove.
+    if (!attrs.isOther()) {
+      throw new IOException(
+          "n2c: refusing to unlink non-socket file at "
+              + socketPath
+              + " (stale socket cleanup only removes Unix sockets)");
+    }
+    Files.delete(socketPath);
   }
 
   /**
@@ -188,6 +227,14 @@ public final class NodeToClientServer implements AutoCloseable {
         .start(this::acceptLoop);
   }
 
+  /**
+   * NET-15: sleep between re-accepts after an accept failure. Package-private for tests: a
+   * persistent failure must cost ~100 ms per cycle, not a hot spin.
+   */
+  static void backoffOnAcceptFailure() throws InterruptedException {
+    Thread.sleep(100);
+  }
+
   private void acceptLoop() {
     while (running) {
       SocketChannel channel;
@@ -197,7 +244,16 @@ public final class NodeToClientServer implements AutoCloseable {
         if (!running || !serverChannel.isOpen()) {
           return; // intentional shutdown
         }
-        LOG.log(System.Logger.Level.WARNING, "n2c: accept failed, continuing to listen: " + e);
+        LOG.log(System.Logger.Level.WARNING, "n2c: accept failed, backing off: " + e);
+        // NET-15: back off before re-accepting. A persistent failure (EMFILE/ENFILE
+        // descriptor exhaustion) otherwise spins this virtual thread at full tilt in
+        // a tight accept/throw loop. Mirrors the relay accept path's 100 ms backoff.
+        try {
+          backoffOnAcceptFailure();
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          return; // interrupted while backing off — treat as shutdown
+        }
         continue;
       }
       // STOR-5: bound concurrent connections; refuse (close) beyond the cap.
@@ -236,6 +292,11 @@ public final class NodeToClientServer implements AutoCloseable {
       // attributed to a client at all. A unix socket has no useful remote address, so the ordinal
       // IS the identity: it correlates the accept, the session, and the termination line.
       mux.peerLabel("n2c#" + sessions.incrementAndGet()).localClient();
+      // NET-6: this side runs responders only — an inbound SDU with M=1 would land in an
+      // initiator-direction channel nobody here reads (a pure sink up to the per-bearer cap),
+      // so refuse it at the framing layer like the N2N relay does. Plus the steady-state
+      // idle eviction above: Unix sockets ignore read timeouts.
+      mux.servedRole(Mux.ServedRole.RESPONDER).idleTimeoutMillis(idleTimeoutMillis);
       mux.start();
       // HS-1: bound the handshake — a watchdog closes the channel if the client does not complete
       // it

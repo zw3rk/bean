@@ -117,10 +117,29 @@ public final class LocalTxMonitor {
     return w.toByteArray();
   }
 
-  /** Decode one message. */
+  /** Decode one message (either agency — the client side uses this for server replies). */
   public static LocalTxMonitorMessage decode(CborReader r) {
     long len = r.readArrayHeader();
     long tag = r.readUInt();
+    return decodeRest(r, len, tag);
+  }
+
+  /**
+   * Decode one client-agency message for the responder side. Server-agency tags (2, 6, 8, 10, 12)
+   * are rejected BEFORE any payload is decoded: a local client must never send them, and decoding a
+   * client-sent {@code ReplyGetMeasures} first would allocate an attacker-sized {@code ArrayList}
+   * (up to the N2C channel cap) only for dispatch to reject it afterwards.
+   */
+  public static LocalTxMonitorMessage decodeClientAgency(CborReader r) {
+    long len = r.readArrayHeader();
+    long tag = r.readUInt();
+    if (tag == 2 || tag == 6 || tag == 8 || tag == 10 || tag == 12) {
+      throw new ProtocolException("LocalTxMonitor: client must not send server-agency tag " + tag);
+    }
+    return decodeRest(r, len, tag);
+  }
+
+  private static LocalTxMonitorMessage decodeRest(CborReader r, long len, long tag) {
     return switch ((int) tag) {
       case 0 -> {
         if (len != 1) throw new ProtocolException("Done expected arity 1, got " + len);

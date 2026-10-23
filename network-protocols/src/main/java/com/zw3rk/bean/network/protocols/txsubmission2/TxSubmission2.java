@@ -182,7 +182,11 @@ public final class TxSubmission2 {
                 r,
                 MAX_REPLY_TX_ID_LIST_ITEMS,
                 rr -> {
-                  rr.readArrayHeader(); // [txId, size]
+                  long innerArity = rr.readArrayHeader(); // [txId, size]
+                  if (innerArity != 2) {
+                    throw new ProtocolException(
+                        "ReplyTxIds entry: expected arity 2, got " + innerArity);
+                  }
                   byte[] txId = readTxId(rr);
                   return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt());
                 }));
@@ -202,7 +206,11 @@ public final class TxSubmission2 {
                 r,
                 MAX_TX_LIST_ITEMS,
                 rr -> {
-                  rr.readArrayHeader();
+                  long innerArity = rr.readArrayHeader();
+                  if (innerArity != 2) {
+                    throw new ProtocolException(
+                        "ReplyTxs entry: expected arity 2, got " + innerArity);
+                  }
                   long era = rr.readUInt();
                   requireDecodableEra(era, "tx");
                   eras.add((int) era);
@@ -218,7 +226,10 @@ public final class TxSubmission2 {
 
   /** Read the 32-byte txid out of its {@code [eraIndex, bstr32]} era arm. */
   private static byte[] readTxId(CborReader r) {
-    r.readArrayHeader();
+    long innerArity = r.readArrayHeader();
+    if (innerArity != 2) {
+      throw new ProtocolException("txid arm: expected arity 2, got " + innerArity);
+    }
     long era = r.readUInt();
     requireDecodableEra(era, "txid");
     byte[] txId = CborSegments.bytes(r.readByteString());

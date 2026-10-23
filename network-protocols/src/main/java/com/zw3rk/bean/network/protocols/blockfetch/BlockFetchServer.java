@@ -56,12 +56,37 @@ public final class BlockFetchServer {
    */
   public static final long DEFAULT_MAX_RANGE_BYTES = 8L * 1024L * 1024L;
 
+  /**
+   * NET-16: sustained per-peer serve rate (bytes/s). Back-to-back 8 MiB batches at line rate let
+   * one unauthenticated peer drive unbounded disk reads and egress; pacing bounds that while
+   * keeping honest catch-up functional (two full batches burst immediately, then this rate). Retune
+   * with {@code -Dcardano.bean.blockfetch.maxBytesPerSec=<n>}; the constructor overload takes
+   * precedence for tests.
+   */
+  public static final long DEFAULT_MAX_SERVE_BYTES_PER_SEC = 8L * 1024L * 1024L;
+
+  /**
+   * NET-16: per-peer burst budget (bytes) before pacing applies. Two full batches, so a short
+   * catch-up exchanges at line rate and only a sustained bulk pull is paced. Retune with {@code
+   * -Dcardano.bean.blockfetch.maxBurstBytes=<n>}.
+   */
+  public static final long DEFAULT_MAX_BURST_BYTES = 2L * DEFAULT_MAX_RANGE_BYTES;
+
+  private static long sysLong(String key, long fallback) {
+    try {
+      return Long.getLong(key, fallback);
+    } catch (SecurityException e) {
+      return fallback;
+    }
+  }
+
   private final MuxChannel channel;
   private final ChainReader reader;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
   private final int maxRangeBlocks;
   private final long maxRangeBytes;
+  private final ByteRateLimiter rateLimiter;
 
   public BlockFetchServer(MuxChannel channel, ChainReader reader) {
     this(channel, reader, "?", ProtocolViolationLog.shared());
@@ -99,12 +124,44 @@ public final class BlockFetchServer {
     if (maxRangeBytes < 1) {
       throw new IllegalArgumentException("maxRangeBytes must be positive");
     }
+    this(
+        channel,
+        reader,
+        peer,
+        violations,
+        maxRangeBlocks,
+        maxRangeBytes,
+        new ByteRateLimiter(
+            sysLong("cardano.bean.blockfetch.maxBurstBytes", DEFAULT_MAX_BURST_BYTES),
+            sysLong("cardano.bean.blockfetch.maxBytesPerSec", DEFAULT_MAX_SERVE_BYTES_PER_SEC),
+            System::nanoTime));
+  }
+
+  /**
+   * As above with an explicit serve-rate limiter (one instance paces one connection). Tests inject
+   * a limiter over a manual clock to assert pacing without real sleeping.
+   */
+  BlockFetchServer(
+      MuxChannel channel,
+      ChainReader reader,
+      String peer,
+      ProtocolViolationLog violations,
+      int maxRangeBlocks,
+      long maxRangeBytes,
+      ByteRateLimiter rateLimiter) {
+    if (maxRangeBlocks < 1) {
+      throw new IllegalArgumentException("maxRangeBlocks must be positive");
+    }
+    if (maxRangeBytes < 1) {
+      throw new IllegalArgumentException("maxRangeBytes must be positive");
+    }
     this.channel = channel;
     this.reader = reader;
     this.peer = peer;
     this.violations = violations;
     this.maxRangeBlocks = maxRangeBlocks;
     this.maxRangeBytes = maxRangeBytes;
+    this.rateLimiter = rateLimiter;
   }
 
   /** Serve range requests until the peer is done or the channel closes. */
@@ -147,6 +204,32 @@ public final class BlockFetchServer {
     }
   }
 
+  /**
+   * NET-16: sleep the bucket's required wait for this batch's bytes. Interrupt ends the responder
+   * (the peer went away mid-pace); anything else propagates to the violation path.
+   */
+  private void paceFor(long bodyBytes) {
+    long waitNanos = rateLimiter.reserve(bodyBytes);
+    if (waitNanos <= 0) {
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.DEBUG,
+        "block-fetch: pacing "
+            + peer
+            + " for "
+            + (waitNanos / 1_000_000L)
+            + " ms ("
+            + bodyBytes
+            + " bytes over the per-peer serve rate)");
+    try {
+      Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new MuxException("block-fetch pace interrupted for " + peer);
+    }
+  }
+
   private void serveRange(BlockFetchRequest.RequestRange range) {
     switch (preflight(range)) {
       case RangePreflight.NotOnChain ignored -> channel.send(BlockFetch.noBlocks());
@@ -167,6 +250,10 @@ public final class BlockFetchServer {
         channel.send(BlockFetch.noBlocks());
       }
       case RangePreflight.Serve serve -> {
+        // NET-16: pace sustained bulk serving per peer. A ~70-byte RequestRange must not elicit
+        // unbounded 8 MiB batches at line rate; pacing (sleeping) rather than refusing keeps
+        // honest catch-up correct — the client still gets every block, just at the bounded rate.
+        paceFor(serve.bodyBytes());
         channel.send(BlockFetch.startBatch());
         for (Point point : serve.points()) {
           byte[] block =
@@ -222,12 +309,14 @@ public final class BlockFetchServer {
       }
       cursor = next.get().point();
       if (cursor.slotNo() > range.to().slotNo()) {
-        return new RangePreflight.NotOnChain(); // walked past `to`: it is not a descendant of `from`
+        return new RangePreflight
+            .NotOnChain(); // walked past `to`: it is not a descendant of `from`
       }
       points.add(cursor);
     }
     // N-BFPRE, phase 2 — the byte budget over INDEX PROBES, not body reads. blockSize answers "do
-    // we hold it, and how big is it" from the store's heap index at zero I/O (ChainReader#blockSize),
+    // we hold it, and how big is it" from the store's heap index at zero I/O
+    // (ChainReader#blockSize),
     // so an in-cap range is sized without reading a single body that serveRange is about to read
     // anyway. The probe stops at the first point that busts the budget.
     long bodyBytes = 0;
@@ -246,7 +335,7 @@ public final class BlockFetchServer {
                 + "B batch byte budget");
       }
     }
-    return new RangePreflight.Serve(List.copyOf(points));
+    return new RangePreflight.Serve(List.copyOf(points), bodyBytes);
   }
 
   /**
@@ -255,8 +344,11 @@ public final class BlockFetchServer {
    * logged distinctly (we hold the blocks; the range is merely too big for one batch).
    */
   sealed interface RangePreflight {
-    /** The full contiguous range is held and within caps — stream these points. */
-    record Serve(List<Point> points) implements RangePreflight {}
+    /**
+     * The full contiguous range is held and within caps — stream these points, whose bodies total
+     * {@code bodyBytes} (summed from index probes during preflight, no body read).
+     */
+    record Serve(List<Point> points, long bodyBytes) implements RangePreflight {}
 
     /** The range (or a body within it) is not on our chain — a genuine MsgNoBlocks. */
     record NotOnChain() implements RangePreflight {}

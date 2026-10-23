@@ -19,7 +19,9 @@ package com.zw3rk.bean.network.protocols.localtxmonitor;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.util.Arrays;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * The responder (node) side of LocalTxMonitor. On {@code Acquire} we take a mempool snapshot and
@@ -29,8 +31,7 @@ import java.util.Arrays;
  */
 public final class LocalTxMonitorServer {
 
-  private static final System.Logger LOG =
-      System.getLogger(LocalTxMonitorServer.class.getName());
+  private static final System.Logger LOG = System.getLogger(LocalTxMonitorServer.class.getName());
 
   private final MuxChannel channel;
   private final LocalTxMonitorHandler handler;
@@ -58,12 +59,14 @@ public final class LocalTxMonitorServer {
 
   private void serve() {
     LocalTxMonitorHandler.Snapshot snapshot = null;
+    Set<ByteBuffer> txIdIndex = null;
     int cursor = 0;
     while (true) {
-      LocalTxMonitorMessage message = channel.receive(LocalTxMonitor::decode);
+      LocalTxMonitorMessage message = channel.receive(LocalTxMonitor::decodeClientAgency);
       switch (message) {
         case LocalTxMonitorMessage.Acquire ignored -> {
           snapshot = handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
+          txIdIndex = indexTxIds(snapshot);
           cursor = 0;
           channel.send(LocalTxMonitor.acquired(snapshot.slotNo()));
         }
@@ -76,7 +79,8 @@ public final class LocalTxMonitorServer {
         }
         case LocalTxMonitorMessage.HasTx hasTx -> {
           requireAcquired(snapshot);
-          channel.send(LocalTxMonitor.replyHasTx(contains(snapshot, hasTx.txIdCbor())));
+          channel.send(
+              LocalTxMonitor.replyHasTx(txIdIndex.contains(ByteBuffer.wrap(hasTx.txIdCbor()))));
         }
         case LocalTxMonitorMessage.GetSizes ignored -> {
           requireAcquired(snapshot);
@@ -90,6 +94,7 @@ public final class LocalTxMonitorServer {
         }
         case LocalTxMonitorMessage.Release ignored -> {
           snapshot = null; // back to idle
+          txIdIndex = null;
           cursor = 0;
         }
         case LocalTxMonitorMessage.Done ignored -> {
@@ -106,7 +111,16 @@ public final class LocalTxMonitorServer {
     }
   }
 
-  private static boolean contains(LocalTxMonitorHandler.Snapshot snapshot, byte[] txIdCbor) {
-    return snapshot.txIds().stream().anyMatch(id -> Arrays.equals(id, txIdCbor));
+  /**
+   * Index a snapshot's GenTxIds for O(1) {@code HasTx} answers. The responder previously scanned
+   * the list linearly per query, so a local client could force O(n) byte-comparisons per message;
+   * the index is built once per Acquire and dropped on Release.
+   */
+  private static Set<ByteBuffer> indexTxIds(LocalTxMonitorHandler.Snapshot snapshot) {
+    Set<ByteBuffer> index = new HashSet<>(Math.max(16, snapshot.txIds().size() * 2));
+    for (byte[] txId : snapshot.txIds()) {
+      index.add(ByteBuffer.wrap(txId));
+    }
+    return index;
   }
 }
