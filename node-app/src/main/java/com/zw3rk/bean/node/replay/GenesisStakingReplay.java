@@ -137,6 +137,10 @@ public final class GenesisStakingReplay {
   // tablingEpoch + govActionLifetime (a RATIFY best-effort input, #48). Pruned to the live tabled
   // set so it stays bounded over a long replay.
   private final Map<GovActionId, Long> tablingEpoch = new HashMap<>();
+  // The expiry recorded for each currently-tabled proposal at tabling time (tabling epoch + the
+  // then-current govActionLifetime), so a later lifetime change does not retroactively move the
+  // expiry of already-tabled proposals. Pruned alongside tablingEpoch. First-seen wins.
+  private final Map<GovActionId, Long> proposalExpiresAfter = new HashMap<>();
 
   // Recurring-enactment tracking (#42, the flip's behavior): when enabled, every epoch boundary
   // runs RATIFY and APPLIES the result, threading the served pparams + the per-purpose enacted-id
@@ -492,18 +496,37 @@ public final class GenesisStakingReplay {
       return;
     }
     long epoch = epochs.epochOf(slot);
+    // Freeze each newly-tabled proposal's expiry under the lifetime in force NOW: a later
+    // ParameterChange must not retroactively move it (upstream's Gov.addAction reads the current
+    // pp at tabling time).
+    long lifetime = ratifyExpiryLifetime();
     var tabled = governance.govState().tabledProposals().keySet();
     for (GovActionId id : tabled) {
       tablingEpoch.putIfAbsent(id, epoch);
+      if (lifetime > 0) {
+        proposalExpiresAfter.putIfAbsent(id, epoch + lifetime);
+      }
     }
     tablingEpoch.keySet().retainAll(tabled);
+    proposalExpiresAfter.keySet().retainAll(tabled);
   }
 
   /**
-   * The epoch after which proposal {@code id} expires unenacted: {@code tablingEpoch +
-   * govActionLifetime} (the RATIFY {@code expiresAfter} best-effort input). 0 for an unknown id.
+   * The epoch after which proposal {@code id} expires unenacted (the RATIFY {@code expiresAfter}
+   * best-effort input). The ledger's tracked deposit expiry wins when the ledger knows the
+   * proposal; otherwise the expiry frozen at tabling time; otherwise {@code tablingEpoch +
+   * govActionLifetime} (preserving the pre-freeze behaviour while no lifetime was ever in force). 0
+   * for an unknown id.
    */
   public long expiresAfter(GovActionId id, long govActionLifetime) {
+    var deposit = ledgerState.proposalDeposits().get(id);
+    if (deposit != null) {
+      return deposit.expiresAfter();
+    }
+    Long recorded = proposalExpiresAfter.get(id);
+    if (recorded != null) {
+      return recorded;
+    }
     Long tabledAt = tablingEpoch.get(id);
     return tabledAt == null ? 0L : tabledAt + govActionLifetime;
   }
