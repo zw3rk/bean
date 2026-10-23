@@ -161,7 +161,12 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             tx.witnessSet(),
             gen,
             claimed,
-            cached != null && cached.generation() == gen ? cached.decoded() : null));
+            cached != null
+                    && cached.generation() == gen
+                    && cached.rawBody() == rawBody
+                    && cached.rawWitnessSet() == rawWitnessSet
+                ? cached.decoded()
+                : null));
     return claimed;
   }
 
