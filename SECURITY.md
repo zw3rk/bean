@@ -1796,3 +1796,323 @@ Independent double-verified findings from the Round 8 `GPT-6-Astra` (`xhigh`) 3-
   - **Hunter evidence**: Codex Round 8 (`GPT-6-Astra`) `NM8-4` — compared `MithrilStmVerifier.java:262-281` and `MithrilCertificate.java:147-193` against `mithril-stm` Rust `serde::Deserialize` types (`u8`, `u64`, `usize`).
   - **Verifier `MithrilStmVerifier.java:262-281`, `MithrilCertificate.java:149,165-168,188-193`**: Confirmed on `master @ 38abb7076`. Requiring `n instanceof Long l` in `MithrilStmVerifier.asLong`, checking `0 <= v && v <= 255` in `MithrilStmVerifier.bytesOf`, and requiring `Long` (with `Math.toIntExact` in `intOf`) for `epoch`, `immutable_file_number`, `k`, and `m` in `MithrilCertificate` rejects non-integral and out-of-domain JSON numbers cleanly.
 
+
+## Round 9 Audit Findings (Codex GPT-6-Astra Conformance & Security Pass — 2026-10-23)
+
+### Ledger, Governance & Mempool (`LED9-1`–`LED9-3`, `MEM9-1`)
+
+- [ ] **LED9-1. [high] [security] `GovStateChecks.malformedParameterChange` checks only `govActionLifetime == 0` and `nOpt == 0`, omitting the empty-update check and the remaining 11 `ppuWellFormed` non-zero clauses**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/GovStateChecks.java:259-278`
+  - Symbol: `GovStateChecks.malformedParameterChange`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:936-955`, `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:1149-1166`, invoked by `Rules/Gov.hs:393-399, 501-502`) defines `ppuWellFormed pv ppu` as the conjunction of: (a) `ppu /= emptyPParamsUpdate` (non-empty map), (b) ten ungated `/= 0` checks (`maxBBSize` key `2`, `maxTxSize` key `3`, `maxBHSize` key `4`, `maxValSize` key `22`, `collateralPercentage` key `23`, `committeeMaxTermLength` key `28`, `govActionLifetime` key `29`, `poolDeposit` key `6`, `govActionDeposit` key `30`, `drepDeposit` key `31`), (c) `coinsPerUTxOByte /= 0` (key `17`) outside Conway bootstrap (`protocolMajor != 9`), (d) `nOpt /= 0` (key `8`) from `protocolMajor >= 11`, and (e) in Dijkstra (`protocolMajor >= 12`), `eMax /= 0` (key `7`). `GovStateChecks.malformedParameterChange` (`GovStateChecks.java:259-278`) decodes via `EnactedParamUpdate.decode` and checks only `govActionLifetime == 0` (key `29`) and `protocolMajor >= 11 && nOpt == 0` (key `8`), accepting empty `{}`/`bf ff` `ParameterChange` maps and zero values for the other 11 required non-zero fields.
+  - Impact: Both mempool admission (`LedgerValidator.applyTransaction`) and block validation (`LedgerValidator.applyBlockTransaction`) accept `ParameterChange` governance proposals that upstream `cardano-ledger` rejects in Phase 1 with `MalformedProposal` (`ConwayGovPredFailure` tag 1).
+  - Hunter evidence: Source differential against `Conway/PParams.hs:936-955` and `Dijkstra/PParams.hs:1149-1166` (`codex-round9-astra-conformance.md` `R9-L1`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/GovStateChecks.java:259-278`: Confirmed lines 269–277 check only `govActionLifetime` and `nOpt` while lines 251–252 note that the remaining `ppuWellFormed` clauses were not yet implemented.
+  - Reason: Reading `change.protocolParamUpdate()` with `PParamUpdateGrammar.read(new CborReader(MemorySegment.ofArray(raw)), PParamUpdateGrammar.storedRules(), sink)` in `GovStateChecks.malformedParameterChange`, rejecting an empty map (`len == 0` or `len < 0 && head.tryReadBreak()`), and rejecting `value == 0` in `sink.word(key, value)` for keys `2, 3, 4, 6, 22, 23, 28, 29, 30, 31`, key `17` when `protocolMajor != 9`, key `8` when `protocolMajor >= 11`, and key `7` when `protocolMajor >= 12` enforces the complete Conway and Dijkstra `ppuWellFormed` predicate.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **LED9-2. [high] [security] `LedgerValidator.readsDRepRegistrations`, `drepCredentials`, and `requireDRepRegistrations` omit `Cert.UpdateDRep` membership checks against `vsDReps`**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java:1065-1074,1105-1113,5284-5326`
+  - Symbol: `LedgerValidator.readsDRepRegistrations`, `LedgerValidator.drepCredentials`, `LedgerValidator.requireDRepRegistrations`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:255-258`, delegated by `Dijkstra/Rules/GovCert.hs:116`) requires `Map.member cred (certState ^. certVStateL . vsDRepsL) ?! ConwayDRepNotRegistered cred` for `ConwayUpdateDRep cred mAnchor` (certificate tag 18). In `LedgerValidator.java`, `readsDRepRegistrations` (`:1071`), `drepCredentials` (`:1106-1112`), and `requireDRepRegistrations` (`:5298-5325`) handle `Cert.RegDRep` and `Cert.UnRegDRep` but ignore `Cert.UpdateDRep`.
+  - Impact: An armed validator (`enforceRegistrationRules`) accepts a transaction containing `Cert.UpdateDRep` for an unregistered DRep (or for a DRep deregistered by an earlier `UnRegDRep` certificate in the same transaction), whereas `cardano-ledger` rejects it with `ConwayDRepNotRegistered`.
+  - Hunter evidence: Source differential against `Conway/Rules/GovCert.hs:255-258` (`codex-round9-astra-conformance.md` `R9-L2`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java:1065-1074,1105-1113,5284-5326`: Confirmed `readsDRepRegistrations`, `drepCredentials`, and `requireDRepRegistrations` only match `Cert.RegDRep` and `Cert.UnRegDRep`.
+  - Reason: Including `Cert.UpdateDRep` in `readsDRepRegistrations` (`:1071`) and `drepCredentials` (`:1109`), and adding a `case Cert.UpdateDRep u ->` branch in `requireDRepRegistrations` (`:5321`) that checks `Boolean inTx = registeredInTx.get(u.drep()); if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep())))` and throws `ValidationException` with `new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep()))` (without mutating `registeredInTx`) aligns DRep update validation with `GovCert.hs:255-258`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **LED9-3. [medium] [security] `ProtocolParams.minUtxo` and `LedgerValidator.requireMinUtxo` use signed 64-bit arithmetic and comparison instead of unsigned `Word64` / `BigInteger`**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ProtocolParams.java:658-661`, `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java:2982-3013`
+  - Symbol: `ProtocolParams.minUtxo`, `LedgerValidator.requireMinUtxo`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:678-686`, `Babbage/Rules/Utxo.hs:318-337`) computes the minimum UTxO coin as `Coin ((160 + sizedSize txOut) * unCoin (unCoinPerByte coinsPerUTxOByte))` over arbitrary-precision `Integer` and compares against the unsigned `Word64` output coin. In `cardano-bean`, `LedgerValidator.requireMinUtxo` (`LedgerValidator.java:2983`) skips the check when `pparams.coinsPerUtxoByte() <= 0` (treating unsigned `Word64` values with bit 63 set as disabled), `ProtocolParams.minUtxo(long)` (`ProtocolParams.java:659-661`) multiplies `(MIN_UTXO_OVERHEAD + serializedSize) * coinsPerUtxoByte` in signed 64-bit `long` (which can overflow), and `LedgerValidator.java:2997` compares `output.value().coin() < minCoin` as signed `long`.
+  - Impact: Large unsigned `Word64` values of `coinsPerUtxoByte` or `output.value().coin()` either bypass `requireMinUtxo`, overflow the `minUtxo` product, or miscompare high-bit output coins as negative.
+  - Hunter evidence: Source differential against `Babbage/TxOut.hs:678-686` and `Babbage/Rules/Utxo.hs:318-337` (`codex-round9-astra-conformance.md` `R9-L3`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ProtocolParams.java:658-661` and `LedgerValidator.java:2982-3013`: Confirmed signed `<= 0` guard, signed `long` multiplication, and signed `<` coin comparison.
+  - Reason: Adding `ProtocolParams.minUtxoExact(long serializedSize)` returning the exact `BigInteger` product of `160 + serializedSize` and the unsigned `Word64` magnitude of `coinsPerUtxoByte`, changing the guard at `LedgerValidator.java:2983` to `pparams.coinsPerUtxoByte() == 0`, and comparing the unsigned `Word64` magnitude of `output.value().coin()` against `minUtxoExact` eliminates signed overflow and signed comparison mismatches.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **MEM9-1. [low] [security] `Mempool.measures` computes `reference_scripts_bytes` against the post-replay `this.working` UTxO view after spending inputs have already been removed**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:6119-6123`
+  - Symbol: `Mempool.measures`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-consensus-5cc95f4c` (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:772-776`, `Ouroboros/Consensus/Mempool/Update.hs:355,438`) computes each mempool transaction's `reference_scripts_bytes` measure (`txNonDistinctRefScriptsSize` over `inputs ∪ referenceInputs`) against the UTxO state *before* the transaction's inputs are consumed, and sums the stored per-tx measures for `LocalTxMonitor` `MsgReplyGetMeasures`. In `Mempool.measures(Collection<Tx> txs)` (`Mempool.java:6119-6123`), `validator.referenceScriptsSize(level.conway())` queries `this.working`, from which every accepted transaction's spending inputs (`tx.inputs()`) have already been removed by `applyDelta` / `spendAndProduce` (`Mempool.java:4755, 5229`).
+  - Impact: Reference scripts carried on spending inputs of held mempool transactions (or on reference inputs consumed as spending inputs by later held transactions) are omitted from `reference_scripts_bytes.size` reported by `Mempool.measures` / `LocalTxMonitor`.
+  - Hunter evidence: Source differential against `Shelley/Ledger/Mempool.hs:772-776` and `Mempool/Update.hs:355` (`codex-round9-astra-conformance.md` `R9-NET-1`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:4731-4756,5227-5235,6105-6136`: Confirmed `this.working` removes `tx.inputs()` on admission and revalidation, so `validator.referenceScriptsSize(level.conway())` in `measures(Collection<Tx>)` sees `null` for any spent input.
+  - Reason: Evaluating `referenceScriptsSize` in `Mempool.measures(Collection<Tx> txs)` over a progressive `OverlayUtxoMap` rooted at `validationBase != null ? validationBase : base` (falling back to `working.get(in)` if an ancestor is not in `txs`) and calling `applyDeltaTo(measureUtxo, level.conway())` after measuring each transaction preserves each transaction's pre-spend input and reference-input scripts.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+### Consensus & Network Protocols (`CON9-1`, `NET9-1`, `NET9-2`)
+
+- [ ] **CON9-1. [low] [security] `LeiosCert` enforces no upper bound on `signers` bitfield byte length (`maxLeiosCertSignersBytes = 8192`) and rejects indefinite-length 2-element CBOR arrays**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosCert.java:58-69,148-156`
+  - Symbol: `LeiosCert.<init>`, `LeiosCert.decode`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:715-728`, `eras/dijkstra/impl/cddl/data/dijkstra.cddl:937`) decodes `LeiosCert` via `decodeRecordNamed "LeiosCert" (const 2)` (which accepts both definite 2-element arrays and indefinite arrays closed by a break after 2 elements) and caps the `signers` bitfield at `maxLeiosCertSignersBytes = 8192` bytes. `LeiosCert.java:58-69, 148-156` enforces no `<= 8192` upper bound on `signers.length` and rejects `n == CborReader.INDEFINITE` (`-1`) in `LeiosCert.decode(CborReader)`.
+  - Impact: `LeiosCert.decode` accepts arbitrarily large `signers` byte strings up to the enclosing frame limit while rejecting valid indefinite-length 2-element `LeiosCert` CBOR records accepted by `cardano-ledger`.
+  - Hunter evidence: Source differential against `DecCBOR.hs:715-728` and `dijkstra.cddl:937` (`codex-round9-astra-conformance.md` `R9-CON-2`).
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosCert.java:58-69,148-156`: Confirmed `LeiosCert` has no `MAX_SIGNERS_BYTES = 8192` check and `decode(CborReader)` requires `n == 2`.
+  - Reason: Enforcing `signers.length <= MAX_SIGNERS_BYTES` (`8192`) in `LeiosCert` (while preserving the existing `signers.length == 0` rejection tested by `LeiosCertTest`) and accepting `n == 2 || n == CborReader.INDEFINITE` (requiring `r.tryReadBreak()` after the 2 elements when indefinite) in `LeiosCert.decode(CborReader)` aligns `LeiosCert` with `DecCBOR.hs:715-728`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **NET9-1. [low] [security] `Mux.readSdu` accepts inbound 0-length SDU frames (`sdu.length() == 0`) that `ouroboros-network` rejects as `SDUDecodeError "short SDU"`**
+  - Status: Open — Confirmed
+  - Shard: `network-mux`
+  - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:968-981`
+  - Symbol: `Mux.readSdu`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-network-96ee6e0e` (`network-mux/src/Network/Mux/Codec.hs:61-72`) requires `mhLength > 0` in `decodeMuxSDUHeader` and fails with `SDUDecodeError "short SDU"` when an inbound SDU header advertises `mhLength == 0`. In `Mux.readSdu` (`Mux.java:968-981`), only `sdu.length() > sduCap` is rejected; when `sdu.length() == 0`, `readSdu` allocates `new byte[0]`, skips `bearer.readFully`, and returns an empty `Sdu`.
+  - Impact: A remote peer can send 8-byte zero-length SDU headers that `ouroboros-network` immediately rejects at the mux framing layer, causing `Mux.readLoop` to allocate and dispatch empty SDU payloads without advancing mini-protocol CBOR decoding.
+  - Hunter evidence: Source differential against `Network/Mux/Codec.hs:61-72` (`codex-round9-astra-conformance.md` `R9-NET-2`).
+  - Verifier `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:968-981`: Confirmed `Mux.readSdu` permits `sdu.length() == 0` and skips `bearer.readFully` when `sdu.length() == 0`.
+  - Reason: Rejecting `sdu.length() == 0` with `throw new MuxException("short SDU: SDU length must be > 0 for mini-protocol " + protocolId);` in `Mux.readSdu` before payload allocation matches `Network/Mux/Codec.hs:61-72` while keeping `SduHeader` unit tests unchanged.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **NET9-2. [low] [security] `LocalTxMonitor.decodeRest` ignores nested CBOR tuple arities in `ReplyGetSizes` and `ReplyGetMeasures` and does not bound `Word32` size/count fields**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitor.java:190-211`
+  - Symbol: `LocalTxMonitor.decodeRest`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-network-96ee6e0e` (`cardano-diffusion/protocols/cddl/specs/local-tx-monitor.cddl:33,35` and `ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxMonitor/Codec.hs:99-106,158-166`) defines `msgReplyGetSizes = [10, [word32, word32, word32]]` (3-element tuple of `Word32` values) and `msgReplyGetMeasures = [12, word32, { * text => [integer, integer] }]` (`Word32` `txCount` and 2-element `[size, capacity]` tuples). In `LocalTxMonitor.decodeRest` (`LocalTxMonitor.java:190-211`), `case 10` calls `r.readArrayHeader()` without checking that the inner tuple length is `3` and reads `capacity`, `size`, and `numberOfTxs` via unchecked 64-bit `r.readUInt()`, and `case 12` reads `txCount` via unchecked 64-bit `r.readUInt()` and calls `r.readArrayHeader()` on each measure entry without checking that the inner pair length is `2`.
+  - Impact: `LocalTxMonitor.decode` accepts malformed nested tuple arities (`!= 3` in `ReplyGetSizes`, `!= 2` in `ReplyGetMeasures`) and out-of-range `Word32` size/count values (`< 0 || > 0xFFFF_FFFFL`) that violate `local-tx-monitor.cddl:33,35` and `LocalTxMonitor/Codec.hs:159-166`.
+  - Hunter evidence: Source differential against `local-tx-monitor.cddl:33,35` and `LocalTxMonitor/Codec.hs:99-106,158-166,204-215` (`codex-round9-astra-conformance.md` `R9-NET-3` and `R9-UP-NET-1`).
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localtxmonitor/LocalTxMonitor.java:190-211`: Confirmed lines 192 and 207 discard the return value of `r.readArrayHeader()`, and lines 193 and 201 read `Word32` fields via `r.readUInt()` without a `0..0xFFFF_FFFFL` check.
+  - Reason: Checking `tupleLen == 3` in `case 10`, `pairLen == 2` in `case 12`, and enforcing `0 <= v && v <= 0xFFFF_FFFFL` (throwing `ProtocolException`) on the four `Word32` fields (`capacity`, `size`, `numberOfTxs` in `case 10` and `txCount` in `case 12`) enforces the `LocalTxMonitor` CDDL and `Word32` bounds.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+---
+
+## Round 10 Audit Findings (Codex GPT-6-Astra Conformance & Security Pass — 2026-10-23)
+
+### Plutus, Phase-2 & Ledger Queries (`PLT10-1`, `PLT10-2`, `NET10-1`, `LED10-1`)
+
+- [ ] **PLT10-1. [medium] [security] `UplcFlatDecoder.FlatReader.readNaturalWord64` checks only `n.bitLength() > 64` after an unbounded `readNatural()`, accepting >10-chunk overlong `Word64` constructor tags that `PlutusCore.Flat` `dWord64` rejects**
+  - Status: Open — Confirmed
+  - Shard: `plutus-uplc`
+  - Location: `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcFlatDecoder.java:334-340,459-471`
+  - Symbol: `UplcFlatDecoder.FlatReader.readNaturalWord64`
+  - Confirming reads: 2
+  - Failure: Upstream `plutus 1.71.0.0` (`plutus-core/untyped-plutus-core/src/UntypedPlutusCore/Core/Type.hs:100-101`, `UntypedPlutusCore/Core/Instance/Flat.hs:167-180`, `plutus-core/flat/src/PlutusCore/Flat/Instances/Base.hs:399-402`, `PlutusCore/Flat/Decoder/Strict.hs:165-184,227-239`) decodes the UPLC `Constr` tag (`Word64`) with fixed-width `dWord64`, which executes at most 9 `wordStep`s (`shl = 0, 7, ..., 56`) followed by a terminal `lastStep 63` that rejects any continuation bit (`tw /= w`) or payload `> 1` (`countLeadingZeros w < 63`) on the 10th 8-bit group. In `UplcFlatDecoder.java:334-340`, `readNaturalWord64()` delegates to the unbounded `readNatural()` (`:295-325`) and checks only `n.bitLength() > 64`, accepting constructor tags encoded with 11 or more 8-bit continuation groups (e.g. trailing zero chunks) whose numeric value still fits in 64 bits.
+  - Impact: `UplcFlatDecoder` accepts non-conformant Flat-encoded PlutusV3/V4 scripts with >10-group `Constr` tags that upstream `PlutusCore.Flat` `dWord64` rejects during script deserialization.
+  - Hunter evidence: Source differential against `PlutusCore/Flat/Decoder/Strict.hs:165-184,227-239` (`codex-round10-astra-conformance.md` `R10-PLT-1`).
+  - Verifier `plutus-uplc/src/main/java/com/zw3rk/bean/plutus/uplc/UplcFlatDecoder.java:295-340,459-471`: Confirmed `readNaturalWord64()` calls `readNatural()` and checks only `n.bitLength() > 64`, discarding the chunk count `n`.
+  - Reason: Implementing `readNaturalWord64()` with a bounded 10-step loop matching `dWord64` (up to 9 `wordStep`s at shifts `0..56`, plus a 10th terminal step at shift `63` that throws `IllegalArgumentException("flat: natural too large for an unsigned 64-bit field")` if `more` is set or the 7-bit payload exceeds `1`) enforces the exact `dWord64` wire-width and magnitude constraints while preserving non-minimal ≤10-group encodings accepted upstream.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **PLT10-2. [low] [security] `DijkstraPhase2.collectLevel` continues evaluating `hasCostModel` and `context.arguments` for subsequent same-level scripts after a collection error has already occurred**
+  - Status: Open — Confirmed
+  - Shard: `ledger-dijkstra`
+  - Location: `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraPhase2.java:483-544`
+  - Symbol: `DijkstraPhase2.collectLevel`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:165-166,213-217`, `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:139-182`) collects each level's scripts via `merge apply (map getScriptWithRedeemer (ltiScriptsUsed lti)) (Right [])`. Once the accumulator `zs` is `Left cs` (any `NoRedeemer`, `NoCostModel`, or `BadTranslation` has occurred in that level), `gg (Right _) (Left cs) = Left cs` (`Evaluate.hs:180`) skips `apply` (cost-model lookup and `mkPlutusWithContext` translation) for all subsequent scripts in that level that have redeemers, while `gg (Left a) (Left cs) = Left $ NonEmpty.cons a cs` (`:181`) still records subsequent `NoRedeemer` failures. In `DijkstraPhase2.collectLevel` (`DijkstraPhase2.java:483-544`), the loop continues running `hasCostModel` and `context.arguments(script, redeemer)` for every subsequent script in the level, which can append extra `NO_COST_MODEL` or `BAD_TRANSLATION` errors and cause `DijkstraTxAdmission.structuredCollectError` (`DijkstraTxAdmission.java:500-514`) to report a later `BadTranslation` after an earlier `NoRedeemer` or `NoCostModel` in the same level.
+  - Impact: When a level's earlier script fails with `NO_REDEEMER` or `NO_COST_MODEL` and a later script in the same level has a context-translation error, `DijkstraPhase2` and `DijkstraTxAdmission` compute and surface a `BadTranslation` diagnostic that upstream `cardano-ledger` never evaluates.
+  - Hunter evidence: Source differential against `Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:139-182` (`codex-round10-astra-conformance.md` `R10-PLT-2`).
+  - Verifier `ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraPhase2.java:483-544`: Confirmed `collectLevel` runs `hasCostModel` and `context.arguments` for every script with a redeemer even when `errors` is already non-empty for that level.
+  - Reason: Tracking `boolean levelFailed = false` inside `DijkstraPhase2.collectLevel` (set to `true` whenever `errors.add(...)` is called in that level) and skipping `hasCostModel` and `context.arguments` once `levelFailed` is `true` (while still recording `NO_REDEEMER` when `redeemer == null`) matches `Evaluate.hs:175-182`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **NET10-1. [medium] [security] `LocalStateQuery` omits `MsgAcquireImmutableTip` (`[10]`) and `MsgReAcquireImmutableTip` (`[11]`) required by Node-to-Client versions 16–23**
+  - Status: Open — Confirmed
+  - Shard: `network-protocols`
+  - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQuery.java:29-126`, `LocalStateQueryMessage.java:41-77`, `LocalStateQueryHandler.java:58-68`, `LocalStateQueryServer.java:86-99,128-129`, `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:1031-1058`
+  - Symbol: `LocalStateQuery.decode`, `LocalStateQueryMessage.Acquire`, `LocalStateQueryMessage.ReAcquire`, `LocalStateQueryHandler.acquireImmutableTip`, `LocalStateQueryDispatcher.acquireImmutableTip`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-network-96ee6e0e` (`ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalStateQuery/Codec.hs:61,89-96,130-137,159-160,187-188`, `cardano-diffusion/protocols/cddl/specs/local-state-query.cddl:24-34`) defines `msgAcquire = [0, point] / [8] / [10]` (`[10]` = `MsgAcquire ImmutableTip`) and `msgReAcquire = [6, point] / [9] / [11]` (`[11]` = `MsgReAcquire ImmutableTip`) for all N2C versions `>= 16` (`LocalStateQuery_V2`). `NodeToClientHandshake.java:54-59` advertises N2C versions `16..23`, but `LocalStateQuery.decode` (`LocalStateQuery.java:80-125`) handles only tags `0, 8` and `6, 9`, throwing `ProtocolException("unknown LocalStateQuery message tag 10")` (or `11`) and tearing down the N2C connection whenever a client sends `MsgAcquire ImmutableTip` or `MsgReAcquire ImmutableTip`.
+  - Impact: Any N2C v16+ client that sends `[10]` (`Acquire ImmutableTip`) or `[11]` (`ReAcquire ImmutableTip`) suffers an immediate fatal protocol exception and connection disconnect instead of receiving a valid `MsgAcquired` / `MsgFailure` response.
+  - Hunter evidence: Source differential against `Ouroboros/Network/Protocol/LocalStateQuery/Codec.hs:61,89-96,130-137,159-160,187-188` and `local-state-query.cddl:24-34` (`codex-round10-astra-conformance.md` `R10-QN-1`).
+  - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQuery.java:29-126` and `LocalStateQueryDispatcher.java:1031-1058`: Confirmed tags `10` and `11` are missing from `LocalStateQuery`, `LocalStateQueryMessage`, `LocalStateQueryHandler`, `LocalStateQueryServer`, and `LocalStateQueryDispatcher`.
+  - Reason: Adding `acquireImmutableTip()` (`[10]`) and `reAcquireImmutableTip()` (`[11]`) to `LocalStateQuery`, `boolean immutableTip` (with `Acquire.immutableTip()` / `ReAcquire.immutableTip()` and backward-compatible 1-arg constructors) to `LocalStateQueryMessage`, `default AcquireOutcome acquireImmutableTip()` to `LocalStateQueryHandler`, routing `immutableTip` in `LocalStateQueryServer`, and implementing `LocalStateQueryDispatcher.acquireImmutableTip()` (returning `ACQUIRED` when `state.tip().isEmpty()` at origin where immutable tip == volatile tip, and `POINT_TOO_OLD` when the chain has advanced past origin since the dispatcher retains only the volatile tip's state) brings `LocalStateQuery` into full N2C v16+ conformance.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **LED10-1. [medium] [security] `SnapshotNodeQueryState.stakeSnapshots` ignores protocol version (`pvMajor < 11` vs `pvMajor >= 11`) when filtering zero-stake and explicitly requested absent pools**
+  - Status: Open — Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:534-590`
+  - Symbol: `SnapshotNodeQueryState.stakeSnapshots`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:724-766`) defines `queryStakeSnapshots` with protocol-version-dependent pool membership: (a) for `version < 11`, when an explicit filter `Just ids` is supplied, the output domain is `ids` (including requested pools absent from `mark`/`set`/`go` with `[0, 0, 0]` stake), and when `Nothing` is supplied, the domain is pools with `spssNumDelegators > 0` across `mark`/`set`/`go`; (b) for `version >= 11`, `mkStakeSnapshotMaybe` retains only pools with positive stake in at least one of the three snapshots (`fold [markPoolStake, setPoolStake, goPoolStake] > Just mempty`). `SnapshotNodeQueryState.stakeSnapshots` (`SnapshotNodeQueryState.java:557-590`) always takes `union(mark.keySet(), set.keySet(), go.keySet())` intersected with `filter`, omitting explicitly requested absent pools when `protocolMajor < 11` and retaining zero-stake `(0, 0, 0)` delegated pools when `protocolMajor >= 11`.
+  - Impact: `GetStakeSnapshots` (query tag 20) omits requested zero-stake/absent pools prior to protocol version 11 and includes zero-stake `(0, 0, 0)` pools at protocol version 11+.
+  - Hunter evidence: Source differential against `Cardano/Ledger/Api/State/Query.hs:724-766` and probe `Round10QueryProbe.java` (`codex-round10-astra-conformance.md` `R10-QN-3`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/localclient/SnapshotNodeQueryState.java:534-590`: Confirmed `stakeSnapshots` ignores `protocolMajor` (available from `rawPParams` via `SnapshotLoader.protocolParamsFromArray(rawPParams).protocolMajor()`), drops `filter` entries absent from `mark`/`set`/`go` before PV 11, and keeps `(0, 0, 0)` entries at PV >= 11.
+  - Reason: Resolving `int protocolMajor` from `rawPParams` (defaulting to `10` when `rawPParams == null` or `protocolMajor() <= 0`) and in `stakeSnapshots`: when `protocolMajor < 11`, using `filter` directly as the pool set when `filter != null` (else `mark ∪ set ∪ go`); when `protocolMajor >= 11`, filtering out rows where `markStake == 0 && setStake == 0 && goStake == 0` while keeping `markTotal`, `setTotal`, and `goTotal` over the full snapshots matches `Query.hs:724-766` (and preserves the 2-arg `stakeSnapshots(LedgerState, Set<String>)` helper for existing reflective callers).
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+### From-Genesis Replay Conformance (`CON10-1`–`CON10-4`)
+
+- [ ] **CON10-1. [low] [security] `GenesisStakingReplay.foldPreConwayUpdates` folds `update` proposals from phase-2-invalid (`is_valid = false`) Alonzo/Babbage transactions**
+  - Status: Open — Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:392-408`
+  - Symbol: `GenesisStakingReplay.foldPreConwayUpdates`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:159,220,229-245`) runs `PPUP` only on the `isValid == True` branch and leaves `pup` unchanged when a transaction is phase-2-invalid (`isValid == False`). In `GenesisStakingReplay.foldPreConwayUpdates` (`GenesisStakingReplay.java:392-408`), every transaction body in `block.transactionBodies()` (segment 0) is decoded for key 6 (`update`) without skipping the block's invalid transaction indices in segment 3 (`ConwayTx.decodeInvalidTransactions(segments.get(3))`, which `MultiEraStakingReplay.java:258-260` already uses).
+  - Impact: During from-genesis replay of Alonzo/Babbage blocks, a phase-2-invalid transaction carrying a protocol-parameter update proposal is erroneously counted toward the genesis quorum (or overwrites a valid proposal from the same genesis key).
+  - Hunter evidence: Source differential against `Cardano/Ledger/Alonzo/Rules/Utxos.hs:159,220,229-245` (`codex-round10-astra-conformance.md` `R10-CON-1`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:392-408`: Confirmed `foldPreConwayUpdates` iterates `block.transactionBodies()` without checking `block.segments().get(3)`.
+  - Reason: Decoding `Set<Integer> invalid = segments.size() > 3 ? ConwayTx.decodeInvalidTransactions(segments.get(3)) : Set.of();` in `foldPreConwayUpdates` and skipping `if (invalid.contains(i)) continue;` matches `MultiEraStakingReplay.java:258-268` and `Alonzo/Rules/Utxos.hs:229-245`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **CON10-2. [low] [security] `PreConwayPParamUpdate.quorumWinner` groups genesis parameter-update votes by raw CBOR wire bytes instead of canonical semantic parameter-map values**
+  - Status: Open — Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/replay/PreConwayPParamUpdate.java:151-163`
+  - Symbol: `PreConwayPParamUpdate.quorumWinner`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-227`, `libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:230-239,264-299`) decodes each genesis key's proposal into a typed `PParamsUpdate era` value and groups votes by value equality (`Map.elems pup`), which is independent of CBOR map-key order or non-canonical integer widths. `PreConwayPParamUpdate.quorumWinner` (`PreConwayPParamUpdate.java:151-163`) groups proposals by `HEX.formatHex(ppupdate)` (the raw CBOR bytes), splitting a valid quorum whenever two genesis keys propose the same parameter map with different CBOR key orderings (e.g. `{0: 1, 1: 2}` vs `{1: 2, 0: 1}`).
+  - Impact: Equivalent pre-Conway parameter-update proposals with different CBOR map key orders or integer encodings fail to reach quorum in `PreConwayPParamUpdate.quorumWinner`.
+  - Hunter evidence: Source differential against `Shelley/Rules/Ppup.hs:214-227` and probe `EquivalentPpupProbe.java` (`codex-round10-astra-conformance.md` `R10-CON-2`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/replay/PreConwayPParamUpdate.java:151-163`: Confirmed `quorumWinner` keys `votes` and `byHex` on `HEX.formatHex(ppupdate)` without canonicalizing CBOR maps or values.
+  - Reason: Canonicalizing each `ppupdate` CBOR value recursively (sorting map entries by canonicalized key bytes and re-encoding integers, tags, arrays, and maps in canonical deterministic CBOR) to form the grouping key in `PreConwayPParamUpdate.quorumWinner` (while returning the first-seen representative `byte[] ppupdate`) ensures semantically identical parameter updates count toward the same quorum.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **CON10-3. [low] [security] `GenesisStakingReplay.runEnactment` does not prune enacted/expired proposals from `governance` or return deposits for expired/sibling-removed proposals**
+  - Status: Open — Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:1106-1155`
+  - Symbol: `GenesisStakingReplay.runEnactment`, `GenesisStakingReplay.settleEnacted`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:318-333`) calls `proposalsApplyEnactment` at each epoch boundary to remove enacted proposals, expired proposals, and competing sibling subtrees from `Proposals`, and returns deposits for the entire removed set (`enacted ∪ expired ∪ removedDueToEnactment`). In `GenesisStakingReplay.runEnactment` (`GenesisStakingReplay.java:1106-1125`), `outcome = GovernanceEnactment.enactForEpoch(...)` is computed, but `governance` is never pruned via `governance.pruneRatified(...)` and `settleEnacted` (`:1143-1145`) returns deposits only for `outcome.enactedIds()`, leaving enacted `TreasuryWithdrawals` (which have no `GovRelation` prev-action pointer) and sibling-removed proposals tabled in `governance.govState()` across subsequent boundaries.
+  - Impact: In from-genesis replay, enacted `TreasuryWithdrawals` remain tabled in `governance.govState()` and can be re-enacted at subsequent epoch boundaries, and sibling proposals removed due to enactment do not have their deposits settled immediately.
+  - Hunter evidence: Source differential against `Cardano/Ledger/Conway/Rules/Epoch.hs:318-333` (`codex-round10-astra-conformance.md` `R10-CON-3`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:1106-1155`: Confirmed `runEnactment` never calls `governance.pruneRatified` or removes `idsRemovedByEnactment` from `governance`, and `settleEnacted` passes only `enactedIds` to `ledgerState.returnEnactedProposalDeposits`.
+  - Reason: Computing `Set<GovActionId> removed = governance.govState().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds())` in `runEnactment` after reading `enacted` actions, pruning `governance` (and `tablingEpoch` / `proposalExpiresAfter`) for `removed`, and settling proposal deposits in `ledgerState.returnEnactedProposalDeposits` for all `removed` IDs (`removed.isEmpty() ? outcome.enactedIds() : new ArrayList<>(removed)`) aligns replay boundary enactment with `Conway/Rules/Epoch.hs:318-333`.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+
+
+- [ ] **CON10-4. [low] [security] `GenesisStakingReplay.expiresAfter` recomputes existing proposals' expiry using the current `govActionLifetime` instead of the lifetime in force at admission**
+  - Status: Open — Confirmed
+  - Shard: `node-app`
+  - Location: `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:479-498,1037-1040,1058`
+  - Symbol: `GenesisStakingReplay.recordProposalTabling`, `GenesisStakingReplay.expiresAfter`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:409-417,562`) computes `gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL)` once when a proposal is admitted (`govAddProposal`) and stores that fixed expiry epoch in `GovActionState`. In `GenesisStakingReplay.java`, `recordProposalTabling` (`:479-489`) stores only `tablingEpoch`, and `runEnactment` (`:1058`) calls `bestEffortInputs(ratifyExpiryLifetime(), ...)` which evaluates `expiresAfter(id, govActionLifetime)` (`:495-498`) as `tabledAt + govActionLifetime` using the *current* enacted `ratifyExpiryLifetime()`, retroactively lengthening or shortening the expiry of proposals tabled before a `govActionLifetime` parameter change.
+  - Impact: Enacting a `ParameterChange` that modifies `govActionLifetime` (key 29) retroactively alters the expiry epoch of already-tabled governance proposals in `GenesisStakingReplay`.
+  - Hunter evidence: Source differential against `Cardano/Ledger/Conway/Rules/Gov.hs:409-417,562` (`codex-round10-astra-conformance.md` `R10-CON-4`).
+  - Verifier `node-app/src/main/java/com/zw3rk/bean/node/replay/GenesisStakingReplay.java:479-498,1037-1058`: Confirmed `recordProposalTabling` records only `tablingEpoch` and `expiresAfter` adds the caller-supplied `govActionLifetime` on every query.
+  - Reason: Recording each proposal's admission-time expiry in `proposalExpiresAfter.putIfAbsent(id, epoch + lifetimeAtTabling)` inside `recordProposalTabling` whenever `long lifetimeAtTabling = ratifyExpiryLifetime(); lifetimeAtTabling > 0` (and consulting `ledgerState.proposalDeposits().get(id)` / `proposalExpiresAfter.get(id)` in `expiresAfter(id, govActionLifetime)` before falling back to `tabledAt + govActionLifetime` when unseeded) freezes existing proposals' expiry at admission while applying enacted `govActionLifetime` changes to newly tabled proposals.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+---
+
+## Round 11 Audit Findings (Codex GPT-6-Astra Conformance & Security Pass — 2026-10-23)
+
+### Byron Bootstrap Address Decoding & Governance Tracker Boundary Handling (`LED11-1`, `CON11-1`)
+
+- [ ] **LED11-1. [medium] [security] `Addresses.bootstrapNetworkId` and `bootstrapAttributesSize` accept Byron bootstrap addresses whose key-1 `HDAddressPayload` attribute is not a canonical single byte string**
+  - Status: Open — Confirmed
+  - Shard: `ledger-conway`
+  - Location: `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Addresses.java:278,295-314,365-390`
+  - Symbol: `Addresses.bootstrapNetworkId`, `Addresses.derivationPathPayloadLength`
+  - Confirming reads: 2
+  - Failure: Upstream `cardano-ledger-505fa722` (`libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:655-660,695-703`, `eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:172-179`, `eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs:121-138,178-179`) decodes every Byron bootstrap address with `decodeFull' byronProtVer`, which requires attribute key `1` (`aaVKDerivationPath`) to decode via `fromCBOR :: Decoder s HDAddressPayload` = `HDAddressPayload <$> decodeBytesCanonical` consuming the entire attribute value. In `Addresses.java`, `bootstrapNetworkId` (`:295-314`) validates the inner CBOR of attribute key `2` (`NetworkMagic`) but performs no inner validation of attribute key `1`, and `derivationPathPayloadLength` (`:378-390`) falls back to `return value.length;` when key `1` is not a single byte string, allowing a Byron output address with a non-bytestring or non-canonical key-1 payload (`<= 64` bytes) to pass both `outputAddressViolation` and `bootstrapAttributesSize`.
+  - Impact: `LedgerValidator.requireOutputAddresses` accepts transaction outputs and collateral returns paying to Byron addresses with malformed or non-canonical key-1 derivation-path attributes that upstream `cardano-ledger` rejects during address deserialization.
+  - Hunter evidence: Source differential against `Cardano/Chain/Common/AddrAttributes.hs:121-138,178-179` (`codex-round11-astra-conformance.md` `R11-LED-1`).
+  - Verifier `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Addresses.java:278,295-314,365-390`: Confirmed `bootstrapNetworkId` validates only `key == 2` and ignores `key == 1`, while `derivationPathPayloadLength` catches `RuntimeException` and falls back to `value.length`.
+  - Reason: Validating `key == 1` inside `Addresses.bootstrapNetworkId` as a single canonical definite-length CBOR byte string (`decodeBytesCanonical` with no trailing bytes, throwing `IllegalStateException("invalid bootstrap derivation-path attribute")` otherwise) ensures `decodeBootstrapAddress` returns `PaymentAddress.Malformed` and `outputAddressViolation` rejects any Byron output address with a malformed or non-canonical key-1 attribute.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
+
+- [ ] **CON11-1. [low] [security] `GovernanceTracker` exempts pre-tick EB closure committee authorizations from epoch-boundary pruning and lacks the seeded parent epoch for the first post-seed EB closure**
+  - Status: Open — Confirmed
+  - Shard: `consensus`
+  - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:489-503,704-730,1240-1267,1344-1347,1485-1505`, `node-app/src/main/java/com/zw3rk/bean/node/GovernanceBoot.java:802-815`, `node-app/src/main/java/com/zw3rk/bean/node/LedgerStage.java:172-180`
+  - Symbol: `GovernanceTracker.foldChecked`, `GovernanceTracker.pruneCommitteeHotKeys`, `GovernanceTracker.seedPoint`
+  - Confirming reads: 2
+  - Failure: Upstream `ouroboros-consensus-5cc95f4c` (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Leios.hs:178-205`) and `cardano-ledger-505fa722` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Epoch.hs:203-207`, `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:423-427`) apply a ranking block's certified EB closure to the parent's unticked state (at the parent's tip slot/epoch) *before* running the `EPOCH` transition (`updateCommitteeState = Map.intersection creds members`), and then apply the ranking block's own transactions after `EPOCH`. In `GovernanceTracker.java`: (1) `foldChecked` (`:715-730`) records pre-tick EB closure committee touches into the same `pendingCommitteeHot` undo map as post-tick ranking-block touches, so `pruneCommitteeHotKeys` (`:1485-1496`) treats `newest.priorCommitteeHot().keySet()` as post-tick touches and exempts pre-tick EB closure authorizations for non-members from epoch-boundary pruning; and (2) right after seeding (`currentPoint == null`), `foldChecked` (`:707`) substitutes the incoming block's `point.slot()` for `parentSlot` instead of using the seeded parent checkpoint/snapshot epoch when folding a boundary-crossing first EB closure.
+  - Impact: On a boundary-crossing ranking block with an EB closure (historical W36 mode), pre-tick EB committee authorizations for non-members survive the epoch-boundary committee prune, and on the first block after a seed, the closure's `gasProposedIn`/`gasExpiresAfter` metadata and DRep activity epoch use the child block's epoch instead of the seeded parent epoch.
+  - Hunter evidence: Source differential against `Ouroboros/Consensus/Shelley/Ledger/Leios.hs:178-205` and `Conway/Rules/Epoch.hs:423-427` (`codex-round11-astra-conformance.md` `R11-CS-1`, `R11-CS-2`).
+  - Verifier `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/GovernanceTracker.java:704-730,1240-1267,1344-1347,1485-1505`: Confirmed `pendingCommitteeHot` does not separate pre-tick closure touches from post-tick ranking-block touches, and `foldChecked` uses `point.slot()` when `currentPoint == null`.
+  - Reason: Recording post-tick ranking-block committee touches in a separate `postTickCommitteeHot` set on `Checkpoint` (used as `crossingBlock` in `pruneCommitteeHotKeys` while keeping the full `priorCommitteeHot` map for rollback) and resolving the pre-tick closure's parent epoch from `currentPoint`, `seedPoint` (wired from `ledgerResume.get().settledPoint()` in `GovernanceBoot` and `LedgerStage`), or `snapshotPulserEpoch` before falling back to `point.slot()` fixes both boundary-closure discrepancies.
+  - Work:
+    - [ ] Confirm the cited lines still match the current source
+    - [ ] Fix the defect
+    - [ ] Add a failing test and a passing test
