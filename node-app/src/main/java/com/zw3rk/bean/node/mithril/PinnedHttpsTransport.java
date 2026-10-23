@@ -68,6 +68,14 @@ public final class PinnedHttpsTransport implements PinnedTransport {
   /** At most 100 header lines (CON-21). */
   static final int MAX_HEAD_LINES = 100;
 
+  /**
+   * STO3-1: at most 8 {@code 1xx} interim responses per response head. Without a cap a hostile
+   * endpoint streams endless {@code 100 Continue} / {@code 103 Early Hints} blocks and holds the
+   * bootstrap/download thread in {@link #readHead} forever, each block resetting the per-block
+   * budget.
+   */
+  static final int MAX_INTERIM_RESPONSES = 8;
+
   private final SSLSocketFactory sslSockets;
 
   /** Production: the default TLS trust (the JVM's CA set). */
@@ -246,20 +254,42 @@ public final class PinnedHttpsTransport implements PinnedTransport {
 
   /**
    * Read the status line + headers (1xx interim responses skipped), bounded by {@link
-   * #MAX_HEAD_BYTES} / {@link #MAX_HEAD_LINES}. Returns with the stream positioned at the body.
+   * #MAX_HEAD_BYTES} / {@link #MAX_HEAD_LINES} per block. STO3-1: the interim blocks additionally
+   * share one cumulative byte/line budget and at most {@link #MAX_INTERIM_RESPONSES} of them are
+   * skipped — otherwise each interim resets the per-block counters and a hostile endpoint parses
+   * headers without bound. The final response keeps its own fresh per-block budget, so legitimate
+   * traffic is unaffected. Returns with the stream positioned at the body.
    */
   static RawResponse readHead(InputStream in) throws IOException {
+    int interimResponses = 0;
+    int interimBytes = 0;
+    int interimLines = 0;
     while (true) {
       String statusLine = readLine(in, MAX_HEAD_BYTES);
       if (statusLine == null) {
         throw new EOFException("Mithril response ended before a status line");
       }
       int status = parseStatus(statusLine);
-      Map<String, List<String>> headers = readHeaders(in);
+      CountedHeaders headers = readHeadersCounted(in);
       if (status >= 100 && status <= 199) {
+        interimResponses++;
+        interimBytes += statusLine.length() + 2 + headers.bytes();
+        interimLines += 1 + headers.lines();
+        if (interimResponses > MAX_INTERIM_RESPONSES
+            || interimBytes > MAX_HEAD_BYTES
+            || interimLines > MAX_HEAD_LINES) {
+          throw new IOException(
+              "Mithril interim responses exceed the head budget ("
+                  + interimResponses
+                  + " interim, "
+                  + interimBytes
+                  + " bytes, "
+                  + interimLines
+                  + " lines) — refusing");
+        }
         continue; // interim: skip to the final response
       }
-      return new RawResponse(status, headers);
+      return new RawResponse(status, headers.headers());
     }
   }
 
@@ -281,6 +311,13 @@ public final class PinnedHttpsTransport implements PinnedTransport {
   }
 
   static Map<String, List<String>> readHeaders(InputStream in) throws IOException {
+    return readHeadersCounted(in).headers();
+  }
+
+  /** A parsed header block with its wire size, so callers can budget across blocks (STO3-1). */
+  record CountedHeaders(Map<String, List<String>> headers, int bytes, int lines) {}
+
+  static CountedHeaders readHeadersCounted(InputStream in) throws IOException {
     Map<String, List<String>> headers = new LinkedHashMap<>();
     int totalBytes = 0;
     int lines = 0;
@@ -294,7 +331,7 @@ public final class PinnedHttpsTransport implements PinnedTransport {
         throw new IOException("Mithril response headers exceed the head budget — refusing");
       }
       if (line.isEmpty()) {
-        return headers;
+        return new CountedHeaders(headers, totalBytes, lines);
       }
       int colon = line.indexOf(':');
       if (colon <= 0) {
@@ -473,11 +510,19 @@ public final class PinnedHttpsTransport implements PinnedTransport {
         throw new IOException("negative Mithril chunk size '" + sizeLine + "'");
       }
       if (size == 0) {
-        // Trailers (if any) run to the first blank line; then the body is done.
+        // Trailers (if any) run to the first blank line; then the body is done. STO3-1: the
+        // trailer block shares the head byte/line budget — previously only each line's length
+        // was capped, so endless trailer lines parsed without bound.
+        int trailerBytes = 0;
+        int trailerLines = 0;
         while (true) {
           String trailer = readLine(in, MAX_HEAD_BYTES);
           if (trailer == null) {
             throw new EOFException("Mithril chunked response ended in trailers");
+          }
+          trailerBytes += trailer.length() + 2;
+          if (trailerBytes > MAX_HEAD_BYTES || ++trailerLines > MAX_HEAD_LINES) {
+            throw new IOException("Mithril chunked trailers exceed the head budget — refusing");
           }
           if (trailer.isEmpty()) {
             break;

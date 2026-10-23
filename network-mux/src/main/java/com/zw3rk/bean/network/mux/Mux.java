@@ -397,6 +397,27 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
+   * NET3-1 — a channel drained buffered bytes without a new inbound SDU arriving (a mini-protocol
+   * thread consumed messages via {@code MuxChannel.compact()}, which has no SDU to report on). Fold
+   * the new bearer total into the node-wide {@link MuxIngressBudget} now, so an idle-but-drained
+   * connection holds ~0 instead of pinning its peak burst until the next frame (or forever, when
+   * the peer goes quiet). Without this, drained idle connections exhaust the node-wide budget and
+   * the loop tears down healthy active connections. A no-op without a shared budget. Never throws:
+   * draining only lowers this bearer's contribution.
+   */
+  void noteDrained() {
+    MuxIngressBudget shared = sharedIngress;
+    if (shared == null) {
+      return;
+    }
+    long buffered = bufferedIngressBytes();
+    synchronized (sharedLock) {
+      shared.report(sharedReported, buffered);
+      sharedReported = buffered;
+    }
+  }
+
+  /**
    * N-SDU — override the per-SDU read deadline (ms; see {@link #DEFAULT_SDU_READ_TIMEOUT_MILLIS}).
    * A non-positive value disables it. Set it before {@link #start()}.
    */

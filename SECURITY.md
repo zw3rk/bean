@@ -1135,7 +1135,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
+- [x] **NET3-1. [high] [security] `Mux` node-wide `MuxIngressBudget` never releases bytes when `MuxChannel.compact()` drains a channel without a new inbound SDU**
   - Status: Open — Confirmed
   - Shard: `network-mux`
   - Location: `network-mux/src/main/java/com/zw3rk/bean/network/mux/Mux.java:788-806`, `network-mux/src/main/java/com/zw3rk/bean/network/mux/MuxChannel.java:827-857`
@@ -1148,10 +1148,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Wiring a drain callback from `MuxChannel.compact()` to `Mux` (synchronized with `sharedIngress` / `sharedReported` updates so drained bytes immediately reduce the connection's reservation in `MuxIngressBudget`) ensures idle connections with empty channel buffers hold `0` bytes in `MuxIngressBudget`.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
+- [x] **NET3-2. [medium] [security] `LocalStateQueryServer` and `LocalStateQueryDispatcher` do not retain an acquired ledger snapshot across queries**
   - Status: Open — Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryServer.java:82-163`, `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:901-942`
@@ -1164,10 +1164,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Capturing a per-session pinned `NodeQueryState` snapshot (or session-scoped `LocalStateQueryDispatcher` / `QueryHandler` bound at `Acquire` and refreshed only on `ReAcquire`, cleared on `Release`/`Done`,including when `AcquireVolatileTip` / `AcquireImmutableTip` is used) ensures all queries within a single `Acquired` session observe a consistent point and ledger view.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
+- [x] **STO3-1. [medium] [security] `PinnedHttpsTransport` allows unbounded `1xx` interim responses and unbounded chunked trailer headers**
   - Status: Open — Confirmed
   - Shard: `node-mithril`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/mithril/PinnedHttpsTransport.java:251-264,475-488`
@@ -1180,5 +1180,5 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Bounding `readHead` by cumulative `headerBytes <= MAX_HEADER_BYTES` and `headerLines <= MAX_HEADER_LINES` across all `1xx` interim responses (plus a small `MAX_INTERIM_RESPONSES` cap, e.g. 8) and enforcing `MAX_HEADER_LINES` and `MAX_HEADER_BYTES` on chunked trailers in `ChunkedInput.nextChunk` closes both unbounded header-parsing loops.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test

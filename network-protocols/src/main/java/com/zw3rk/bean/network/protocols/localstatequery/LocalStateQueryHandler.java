@@ -17,18 +17,18 @@
 package com.zw3rk.bean.network.protocols.localstatequery;
 
 /**
- * Answers a LocalStateQuery query: opaque query CBOR in, opaque result CBOR out. The protocol server
- * ({@link LocalStateQueryServer}) stays generic over the (HardFork/era-specific) query encodings;
- * the node supplies an implementation that decodes the query and produces the result from genesis,
- * the chain tip and (where loaded) the ledger state.
+ * Answers a LocalStateQuery query: opaque query CBOR in, opaque result CBOR out. The protocol
+ * server ({@link LocalStateQueryServer}) stays generic over the (HardFork/era-specific) query
+ * encodings; the node supplies an implementation that decodes the query and produces the result
+ * from genesis, the chain tip and (where loaded) the ledger state.
  */
 @FunctionalInterface
 public interface LocalStateQueryHandler {
 
   /**
-   * Answer {@code queryCbor}, returning the result as one CBOR item (spliced verbatim into
-   * {@code [4, result]}). Implementations should throw for a query they cannot serve; the server
-   * turns that into a protocol error (tearing down just this connection).
+   * Answer {@code queryCbor}, returning the result as one CBOR item (spliced verbatim into {@code
+   * [4, result]}). Implementations should throw for a query they cannot serve; the server turns
+   * that into a protocol error (tearing down just this connection).
    */
   byte[] answer(byte[] queryCbor);
 
@@ -36,7 +36,9 @@ public interface LocalStateQueryHandler {
   enum AcquireOutcome {
     /** The point is the state this handler serves. */
     ACQUIRED(-1),
-    /** The point is older than the state this handler serves ({@code AcquireFailurePointTooOld}). */
+    /**
+     * The point is older than the state this handler serves ({@code AcquireFailurePointTooOld}).
+     */
     POINT_TOO_OLD(0),
     /** The point is not on the served chain ({@code AcquireFailurePointNotOnChain}). */
     POINT_NOT_ON_CHAIN(1);
@@ -63,5 +65,18 @@ public interface LocalStateQueryHandler {
    */
   default AcquireOutcome acquire(byte[] pointCbor) {
     return AcquireOutcome.ACQUIRED;
+  }
+
+  /**
+   * Capture the session-pinned view for an {@code Acquire}/{@code ReAcquire} the server just
+   * accepted (NET3-2): the server answers every {@code MsgQuery} of that session from the returned
+   * handler — refreshed on the next {@code ReAcquire}, dropped on {@code Release}/{@code Done} — so
+   * all queries in one {@code Acquired} session observe one ledger view even as the node adopts
+   * blocks or rolls back between calls. The default returns {@code this} (a handler with no
+   * retained live state, such as a test double); a handler reading mutable node state must return a
+   * view frozen at this call.
+   */
+  default LocalStateQueryHandler snapshotForSession() {
+    return this;
   }
 }

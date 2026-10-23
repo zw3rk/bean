@@ -35,8 +35,13 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  * <p>We keep only the current state: the volatile-tip acquire succeeds with {@code MsgAcquired},
  * and an acquire of a specific point succeeds only if {@link LocalStateQueryHandler#acquire}
  * accepts it, else it is answered with {@code MsgFailure} (point too old / not on chain) so no
- * query is ever answered from a state the client did not ask for. A client such as {@code cardano-cli query}
- * runs Acquire, one or more Query/Result rounds, then Release and Done.
+ * query is ever answered from a state the client did not ask for. A client such as {@code
+ * cardano-cli query} runs Acquire, one or more Query/Result rounds, then Release and Done.
+ *
+ * <p>NET3-2: an accepted (Re)Acquire binds a point-pinned snapshot ({@link
+ * LocalStateQueryHandler#snapshotForSession}) and every Query of the session is answered from it,
+ * so the replies stay mutually consistent while the node advances or rolls back; ReAcquire
+ * refreshes it, Release/Done (or a failed re-acquire) drops it.
  *
  * <p><b>A query bean cannot serve is a fatal protocol event, not a business error (fixes the
  * kes-period-info regression).</b> An earlier version of this class answered an unserved {@code
@@ -45,23 +50,22 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  * Ouroboros.Network.Protocol.LocalStateQuery} state machine, {@code MsgFailure} is a valid reply
  * only to {@code MsgAcquire}/{@code MsgReAcquire} ({@code StAcquiring &rarr; StIdle}); after {@code
  * MsgQuery} the peer is in {@code StQuerying}, where the <em>only</em> legal reply is {@code
- * MsgResult}. A real {@code cardano-cli} in {@code SingQuerying} rejects the out-of-turn {@code
- * [2, 2]} outright with a codec {@code DeserialiseFailure}: {@code codecLocalStateQuery
- * (SingQuerying) unexpected key (2, 2)} — the exact failure {@code query kes-period-info} hit
- * against bean (bean does not yet serve {@code GetGenesisConfig}/{@code GetProtocolState}, so its
- * dispatcher's {@code UnsupportedOperationException} landed here). There is no legal in-band way
- * to say "I cannot answer this query" partway through an acquired session, so we do what a real
- * peer's decode failure does: end the whole N2C connection (every mini-protocol shares one mux —
- * see {@link MuxChannel#mux()} — so ending only this responder's loop would leave the others
- * silently unanswered forever if the client never drives them, which is the common case: a {@code
+ * MsgResult}. A real {@code cardano-cli} in {@code SingQuerying} rejects the out-of-turn {@code [2,
+ * 2]} outright with a codec {@code DeserialiseFailure}: {@code codecLocalStateQuery (SingQuerying)
+ * unexpected key (2, 2)} — the exact failure {@code query kes-period-info} hit against bean (bean
+ * does not yet serve {@code GetGenesisConfig}/{@code GetProtocolState}, so its dispatcher's {@code
+ * UnsupportedOperationException} landed here). There is no legal in-band way to say "I cannot
+ * answer this query" partway through an acquired session, so we do what a real peer's decode
+ * failure does: end the whole N2C connection (every mini-protocol shares one mux — see {@link
+ * MuxChannel#mux()} — so ending only this responder's loop would leave the others silently
+ * unanswered forever if the client never drives them, which is the common case: a {@code
  * cardano-cli} invocation typically speaks exactly one N2C mini-protocol per connection). The
- * client's blocked {@code receive()} then fails fast with a clear "connection closed", never a
- * hang and never a wire-format lie.
+ * client's blocked {@code receive()} then fails fast with a clear "connection closed", never a hang
+ * and never a wire-format lie.
  */
 public final class LocalStateQueryServer {
 
-  private static final System.Logger LOG =
-      System.getLogger(LocalStateQueryServer.class.getName());
+  private static final System.Logger LOG = System.getLogger(LocalStateQueryServer.class.getName());
 
   private final MuxChannel channel;
   private final LocalStateQueryHandler handler;
@@ -77,24 +81,26 @@ public final class LocalStateQueryServer {
    * client in the state the pinned protocol prescribes ({@code StAcquiring -> StAcquired} or {@code
    * StIdle}); a failed ReAcquire releases the earlier acquisition.
    *
-   * @return whether a state is now acquired
+   * @return the session-pinned handler for an accepted acquisition, else {@code null}
    */
-  private boolean acquire(byte[] pointCbor) {
+  private LocalStateQueryHandler acquire(byte[] pointCbor) {
     LocalStateQueryHandler.AcquireOutcome outcome =
         pointCbor == null
             ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
             : handler.acquire(pointCbor);
     if (outcome == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
       channel.send(LocalStateQuery.acquired());
-      return true;
+      // NET3-2: bind the point-pinned view for this session (also for a volatile-tip acquire):
+      // every MsgQuery below is answered from this snapshot, not from the live tip.
+      return handler.snapshotForSession();
     }
     channel.send(LocalStateQuery.failure(outcome.failureCode()));
-    return false;
+    return null;
   }
 
   /** Serve queries until the client sends {@code MsgDone} or the channel closes. */
   public void run() {
-    boolean acquired = false;
+    LocalStateQueryHandler pinned = null;
     while (true) {
       LocalStateQueryMessage message;
       try {
@@ -117,15 +123,17 @@ public final class LocalStateQueryServer {
       }
       try {
         switch (message) {
-          case LocalStateQueryMessage.Acquire a -> acquired = acquire(a.pointCbor());
-          case LocalStateQueryMessage.ReAcquire a -> acquired = acquire(a.pointCbor());
+          // NET3-2: (Re)Acquire (re)binds the session snapshot; a failed ReAcquire releases the
+          // earlier acquisition (acquire returns null), per the state machine.
+          case LocalStateQueryMessage.Acquire a -> pinned = acquire(a.pointCbor());
+          case LocalStateQueryMessage.ReAcquire a -> pinned = acquire(a.pointCbor());
           case LocalStateQueryMessage.Query q -> {
-            if (!acquired) {
+            if (pinned == null) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
             byte[] result;
             try {
-              result = handler.answer(q.queryCbor());
+              result = pinned.answer(q.queryCbor());
             } catch (RuntimeException unsupported) {
               // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
@@ -141,8 +149,11 @@ public final class LocalStateQueryServer {
             }
             channel.send(LocalStateQuery.result(result));
           }
-          case LocalStateQueryMessage.Release ignored -> acquired = false;
+          // NET3-2: leaving the Acquired state drops the snapshot; the next Acquire binds a
+          // fresh one. (Done ends the run, so clearing there is belt-and-braces.)
+          case LocalStateQueryMessage.Release ignored -> pinned = null;
           case LocalStateQueryMessage.Done ignored -> {
+            pinned = null;
             return;
           }
           case LocalStateQueryMessage.Acquired ignored ->
