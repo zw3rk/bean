@@ -1103,7 +1103,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
+- [x] **CON3-2. [medium] [security] `BlockPacker` treats enacted zero `maxBlockExUnitsMem` or `maxBlockExUnitsSteps` as unbounded**
   - Status: Open — Confirmed
   - Shard: `consensus`
   - Location: `consensus/src/main/java/com/zw3rk/bean/consensus/BlockPacker.java:44-71,197-205`
@@ -1116,8 +1116,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Using `-1L` (`< 0`) as the unbounded sentinel in `BlockPacker.Limits.UNBOUNDED` (while clamping negative explicit constructor arguments to `-1L` and keeping `>= 0` as an active limit in `hasExUnitLimit` / `exceedsExUnits`, with `new Limits(maxBodyBytes, 0, 0)` in the 1-arg constructor using `-1L` for exUnits so legacy size-only callers remain unbounded on exUnits) ensures enacted `0` block execution unit budgets from `Limits.from(ProtocolParams)` or explicit 3-arg `Limits` reject positive-exUnit transactions.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **CON3-3. [medium] [security] `PeerHeaderValidator.verifyAndApply` treats a settled empty `PoolDistribution` as unavailable**
   - Status: Open — Confirmed

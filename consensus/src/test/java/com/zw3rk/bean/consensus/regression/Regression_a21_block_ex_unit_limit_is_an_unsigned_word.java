@@ -92,9 +92,11 @@ final class Regression_a21_block_ex_unit_limit_is_an_unsigned_word {
     RawTx overLimit = tx(2, 7);
     RawTx later = tx(3, 3);
 
+    // CON3-2: an explicit 0 is now a zero budget, so the "steps unbounded" half of this case is
+    // spelled with the -1L sentinel — the packing verdicts below are unchanged.
     BlockPacker.Packed<RawTx> limited =
         BlockPacker.packRaw(
-            List.of(first, overLimit, later), new BlockPacker.Limits(1_000_000, 8, 0));
+            List.of(first, overLimit, later), new BlockPacker.Limits(1_000_000, 8, -1L));
     assertEquals(List.of(first, later), limited.selected());
     assertEquals(7, limited.exUnitsMem());
     assertEquals(1, limited.droppedForExUnits());
