@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongUnaryOperator;
 
 /**
  * P8: the block-path judge of a Dijkstra {@code sub_transactions} hierarchy (top-level body key
@@ -137,6 +138,13 @@ public final class BlockHierarchyJudge {
   private final boolean govStateRequired;
 
   /**
+   * The slot → epoch map the pool-retirement bound needs (CON4-4), as the leg's Conway validator is
+   * wired (see {@code BlockValidator.openLeg}). Null when unwired: the bound stays inert, as
+   * before.
+   */
+  private final LongUnaryOperator epochOfSlot;
+
+  /**
    * The generation a hierarchy is decoded under: the armed one in production; a test may judge a
    * leg under {@link LeiosPrototype#W41}, which cannot be armed yet (J4).
    */
@@ -169,6 +177,40 @@ public final class BlockHierarchyJudge {
       CertState certState,
       GovState govState,
       LeiosPrototype generation) {
+    this(
+        levels,
+        view,
+        params,
+        networkId,
+        accounts,
+        accountsPass,
+        vrf,
+        certStateRequired,
+        govStateRequired,
+        certState,
+        govState,
+        generation,
+        null);
+  }
+
+  /**
+   * @param epochOfSlot the slot → epoch map the pool-retirement bound needs (CON4-4), or null to
+   *     leave the bound inert
+   */
+  BlockHierarchyJudge(
+      TxLevelProjection levels,
+      Map<Transaction.Input, UtxoEntry> view,
+      ProtocolParams params,
+      int networkId,
+      RewardAccountView accounts,
+      RewardAccountView.Overlay accountsPass,
+      LedgerValidator.PoolVrfKeyHashSource vrf,
+      boolean certStateRequired,
+      boolean govStateRequired,
+      CertState certState,
+      GovState govState,
+      LeiosPrototype generation,
+      LongUnaryOperator epochOfSlot) {
     this.levels = levels;
     this.view = view;
     this.params = params;
@@ -181,6 +223,7 @@ public final class BlockHierarchyJudge {
     this.certState = certState;
     this.govState = govState;
     this.generation = generation;
+    this.epochOfSlot = epochOfSlot;
   }
 
   /**
@@ -443,6 +486,8 @@ public final class BlockHierarchyJudge {
     validator.setCertState(certState);
     validator.setGovState(govState);
     validator.setPoolVrfKeyHashSource(vrf);
+    // CON4-4: without this the pool-retirement epoch bound is a no-op on the hierarchy path.
+    validator.setEpochOfSlot(epochOfSlot);
     if (certStateRequired) {
       validator.requireCertState();
     }

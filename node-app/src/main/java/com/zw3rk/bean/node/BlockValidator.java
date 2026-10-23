@@ -1747,7 +1747,10 @@ public final class BlockValidator {
             govStateRequired,
             legCertState,
             gov,
-            judgedGeneration());
+            judgedGeneration(),
+            // CON4-4: the same map the leg's own validator gets (see openLeg above), so
+            // PoolRetirement epoch bounds bind on the hierarchy path too.
+            epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
     return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 

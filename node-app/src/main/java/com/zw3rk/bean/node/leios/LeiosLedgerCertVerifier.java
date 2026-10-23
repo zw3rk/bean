@@ -220,29 +220,48 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     committeeFor(epoch);
   }
 
-  private synchronized Optional<EpochCommittee> committeeFor(long epoch) {
-    EpochCommittee cached = cache.get(epoch);
-    if (cached != null) {
-      return Optional.of(cached);
+  /**
+   * Build and cache the committee of {@code epoch} if it can be built now.
+   *
+   * <p>CON4-3: the cache read and the cache store run under this monitor, but the {@code
+   * committeeForEpoch} provider runs OUTSIDE it. The provider locks {@code LedgerStateTracker} (see
+   * {@code LeiosBootWiring}), while the tracker's epoch-boundary observer calls back into {@link
+   * #warm} holding that same tracker monitor — invoking the provider under this monitor would
+   * establish the {@code verifier → tracker} edge of an AB/BA deadlock. Breaking that edge here
+   * leaves only {@code tracker → verifier}, which cannot cycle.
+   */
+  private Optional<EpochCommittee> committeeFor(long epoch) {
+    synchronized (this) {
+      EpochCommittee cached = cache.get(epoch);
+      if (cached != null) {
+        return Optional.of(cached);
+      }
     }
     Optional<EpochCommittee> built = committeeForEpoch.apply(epoch);
-    built.ifPresent(
-        c -> {
-          cache.put(epoch, c);
-          LeiosCertJournal j = journal;
-          if (j != null) {
-            j.committee(epoch, c);
-          }
-          while (cache.size() > CACHE_EPOCHS) {
-            cache.remove(cache.keySet().iterator().next());
-          }
-          LOG.log(
-              System.Logger.Level.INFO,
-              String.format(
-                  "🌿 Leios cert: committee for epoch %d built from the ledger — %d seat(s),"
-                      + " τ=%d/%d",
-                  epoch, c.committee().size(), c.tauNum(), c.tauDen()));
-        });
+    if (built.isEmpty()) {
+      return built;
+    }
+    synchronized (this) {
+      EpochCommittee raced = cache.get(epoch);
+      if (raced != null) {
+        return Optional.of(raced);
+      }
+      EpochCommittee c = built.get();
+      cache.put(epoch, c);
+      LeiosCertJournal j = journal;
+      if (j != null) {
+        j.committee(epoch, c);
+      }
+      while (cache.size() > CACHE_EPOCHS) {
+        cache.remove(cache.keySet().iterator().next());
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌿 Leios cert: committee for epoch %d built from the ledger — %d seat(s),"
+                  + " τ=%d/%d",
+              epoch, c.committee().size(), c.tauNum(), c.tauDen()));
+    }
     return built;
   }
 

@@ -487,10 +487,11 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * The sink this folder folds into. Not final: the collateral recorder is interposed here at
    * wiring time, because a certified closure is applied to this delegate and a wrapper around the
-   * folder never sees it. Volatile so the follow thread observes that one replacement. Boot does
-   * it before the follow loop starts, and a second call leaves the recorder in place.
+   * folder never sees it. Volatile so the follow thread observes that one replacement. Boot does it
+   * before the follow loop starts, and a second call leaves the recorder in place.
    */
   private volatile BlockSink delegate;
+
   private final ClosureResolver ebClosure;
   private final Function<byte[], Optional<Announced>> parentAnnouncementFallback;
   private final long closureWaitMillis;
@@ -994,6 +995,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     CertVerdict verdict =
         certObservation.observe(
             blockHex,
+            point.slot(),
             () -> {
               if (certJournal != null) {
                 certJournal.certBlock(point.hash(), point.slot(), parentHash);
@@ -1269,6 +1271,14 @@ public final class EbFoldingBlockSink implements BlockSink {
     unwind(point);
     // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
     certVerifier.rollbackTo(point.slot());
+    // CON4-1: the observation cache skips re-verification, which would also skip re-recording
+    // that evidence when a rolled-back CertRB is re-adopted — evict entries above the point
+    // (a rollback to genesis clears the cache outright).
+    if (point.slot() <= 0) {
+      certObservation.clear();
+    } else {
+      certObservation.rollbackAbove(point.slot());
+    }
     delegate.rollbackTo(point);
   }
 

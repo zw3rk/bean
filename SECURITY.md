@@ -1235,7 +1235,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
+- [x] **CON4-1. [medium] [security] `EbFoldingBlockSink.observeCertificate` does not restore `LeiosSeatEvidenceBook` when a rolled-back `CertRB` is re-adopted within the `LeiosCertObservation` cache**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:994-1002,1268-1272`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosCertObservation.java:42-68`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:154-163,180-184`
@@ -1248,10 +1248,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Adding `rollbackAbove(long slot)` (and `clear()` on `GenesisPoint`) to `LeiosCertObservation` to evict cached entries with `key.slot() > slot` and calling it from `EbFoldingBlockSink.rollbackTo` ensures re-adopted `CertRB` blocks re-run `certVerifier.verify` and restore their `LeiosSeatEvidenceBook` entries.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
+- [x] **CON4-2. [medium] [security] `LeiosProducerService.RbContext` does not retry certificate assembly when immutable seat evidence advances after quorum votes arrive**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java:1297-1301,1365-1377,1404-1444`
@@ -1264,10 +1264,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Retrying `finalizeIfQuorum(true)` inside `RbContext.certifyFor` whenever `cert == null && tally != null && tally.hasQuorum()` allows newly settled immutable seat evidence to complete certificate assembly on demand at forge time.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
+- [x] **CON4-3. [high] [security] AB/BA lock-order inversion between `LeiosLedgerCertVerifier.committeeFor` and `LedgerStateTracker` epoch-boundary observer**
   - Status: Open — Confirmed
   - Shard: `node-leios`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosLedgerCertVerifier.java:223-246`, `node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosBootWiring.java:668-699`, `consensus/src/main/java/com/zw3rk/bean/consensus/LedgerStateTracker.java:1320-1323`
@@ -1280,10 +1280,10 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Narrowing synchronization in `LeiosLedgerCertVerifier` so `committeeFor(long epoch)` checks `cachedEpoch == epoch` under `synchronized (this)`, invokes `committeeProvider.apply(epoch)` outside `synchronized (this)` on a cache miss, and stores the computed `LeiosSortitionCommittee` under `synchronized (this)` breaks the `verifier -> tracker` lock edge completely.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
-- [ ] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
+- [x] **CON4-4. [medium] [security] `BlockHierarchyJudge.validatorFor` drops `epochOfSlot` context required for `PoolRetirement` epoch-bound validation**
   - Status: Open — Confirmed
   - Shard: `node-validation`
   - Location: `node-app/src/main/java/com/zw3rk/bean/node/BlockHierarchyJudge.java:439-463`, `node-app/src/main/java/com/zw3rk/bean/node/BlockValidator.java:1671-1673`
@@ -1296,8 +1296,8 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Reason: Threading `LongUnaryOperator epochOfSlot` into `BlockHierarchyJudge` (preserving existing constructors by delegating with `null` and wiring `epochOfSlot` from `BlockValidator`) and calling `validator.setEpochOfSlot(epochOfSlot)` and `dijkstra.setEpochOfSlot(epochOfSlot)` in `BlockHierarchyJudge.validatorFor` restores `PoolRetirement` epoch-bound validation on the Dijkstra hierarchy block path.
   - Work:
     - [x] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [x] **NET4-1. [medium] [security] `Handshake` 32-bit integer narrowing on tag, version, refuse code, and `peerSharing`**
   - Status: Open — Confirmed
