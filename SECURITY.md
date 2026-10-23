@@ -908,7 +908,7 @@ A confirmed item was checked against the cited source by an independent reader. 
     - [x] Fix the defect
     - [x] Add a failing test and a passing test
 
-- [ ] **CON2-3. [low] [security] `LeiosProducerStore.ebs` retains every forged Endorser Block and its cloned transaction bodies without eviction**
+- [x] **CON2-3. [low] [security] `LeiosProducerStore.ebs` retains every forged Endorser Block and its cloned transaction bodies without eviction**
   - Status: Confirmed
   - Shard: `network-protocols`
   - Location: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosProducerStore.java:64,91-106`
@@ -920,9 +920,9 @@ A confirmed item was checked against the cited source by an independent reader. 
   - Verifier `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/LeiosProducerStore.java:64,91-106`: Confirmed `ebs` is never pruned or bounded in `LeiosProducerStore.java`.
   - Reason: Bounding `ebs` with FIFO eviction (matching the bounded retention discipline of `votesBySlot`) prevents unbounded heap growth on CIP-wire Leios producers.
   - Work:
-    - [ ] Confirm the cited lines still match the current source
-    - [ ] Fix the defect
-    - [ ] Add a failing test and a passing test
+    - [x] Confirm the cited lines still match the current source
+    - [x] Fix the defect
+    - [x] Add a failing test and a passing test
 
 - [ ] **NET2-1. [low] [security] `PeerSharingDiscovery.recordFailure` is never wired in production, causing the discovery pool to saturate at `maxPool` and halt new peer discovery**
   - Status: Confirmed

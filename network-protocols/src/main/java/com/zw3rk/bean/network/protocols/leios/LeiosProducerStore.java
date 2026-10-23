@@ -63,6 +63,22 @@ public final class LeiosProducerStore
   /** EB hash (hex) → its body + referenced transactions, served by LeiosFetch. */
   private final Map<String, LeiosFetch.Block> ebs = new ConcurrentHashMap<>();
 
+  /**
+   * CON2-3 retention bound: at most this many forged EBs (with their cloned transaction bodies) are
+   * held, evicting oldest-published first. 8,192 matches the demo-wire {@code
+   * LeiosRelayStore.MAX_RETAINED_EBS} convention — far above the announce→certify + closure-fetch
+   * working set, so a still-needed EB is never dropped on an honest net, while a long-running
+   * producer's heap stays flat. An evicted EB degrades exactly like never having been offered it.
+   */
+  static final int MAX_RETAINED_EBS = 8_192;
+
+  /**
+   * EB hashes (hex) in publication order — the FIFO eviction order for {@link #ebs}. Guarded by
+   * {@link #lock}, mutated atomically with {@link #ebs} and {@link #offerQueue} in {@link
+   * #publishEb}.
+   */
+  private final Deque<String> ebOrder = new ArrayDeque<>();
+
   /** Guards {@link #offerQueue}, {@link #voteQueue} and {@link #complete}. */
   private final ReentrantLock lock = new ReentrantLock();
 
@@ -94,10 +110,18 @@ public final class LeiosProducerStore
       txs.add(t.clone());
     }
     byte[] ebHash = eb.id();
-    ebs.put(HEX.formatHex(ebHash), new LeiosFetch.Block(eb, txs));
+    String key = HEX.formatHex(ebHash);
+    LeiosFetch.Block block = new LeiosFetch.Block(eb, txs);
     LeiosBlockNotify offer = new LeiosBlockNotify.BlockOffer(slot, ebHash, eb.encode().length);
     lock.lock();
     try {
+      if (!ebs.containsKey(key)) {
+        ebOrder.addLast(key);
+      }
+      ebs.put(key, block);
+      while (ebOrder.size() > MAX_RETAINED_EBS) {
+        ebs.remove(ebOrder.removeFirst());
+      }
       offerQueue.addLast(offer);
       offerReady.signalAll(); // wake a server blocked in awaitNext()
     } finally {
