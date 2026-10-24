@@ -27,8 +27,10 @@
  *       stake_deregistration}) — the deposit-free reg/dereg removed in Dijkstra (Conway still
  *       accepts them);
  *   <li>decode-and-preserve the new body keys <b>14</b> {@code guards}, <b>23</b> {@code
- *       sub_transactions}, <b>25</b> {@code direct_deposits}, <b>26</b> {@code
- *       account_balance_intervals} (full sub-tx / guard validation is a later increment).
+ *       sub_transactions}, <b>24</b> {@code required_top_level_guards}, <b>25</b> {@code
+ *       direct_deposits}, <b>26</b> {@code account_balance_intervals} and <b>27</b> {@code
+ *       starting_account_balance_intervals} (key 27 top-level only; full sub-tx / guard validation
+ *       is a later increment).
  * </ul>
  *
  * <p><b>CDDL pinned:</b> {@value PinnedCddl#COMMIT} — {@code input-output-hk/cardano-ledger

@@ -4167,6 +4167,9 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+    // PERF-DS-R5-01: one cursor for the whole proposal loop, so the prev-action fold advances
+    // through 0..index at most once per transaction instead of refolding every prefix.
+    GovTxRules.PrevActionCursor prevCursor = new GovTxRules.PrevActionCursor();
     for (int proposalIndex = 0; proposalIndex < proposals.size(); proposalIndex++) {
       Governance.ProposalProcedure proposal = proposals.get(proposalIndex);
       if (pparams != null
@@ -4302,7 +4305,7 @@ public final class LedgerValidator implements AdmissionRules {
               settle(
                   MonitoredRule.GOV_PREV_ACTION,
                   GovTxRules.prevActionChains(
-                      tx, index, govState, enactedGovView, govStateRequired)));
+                      tx, index, govState, enactedGovView, govStateRequired, prevCursor)));
     }
   }
 

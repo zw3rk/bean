@@ -136,13 +136,15 @@ public record DijkstraTransaction(
   }
 
   /**
-   * The typed {@code required_top_level_guards} (sub_transaction_body key 24), decoded from the
-   * preserved raw CBOR — {@link Optional#empty()} when the body carries none (it is present only in
-   * a {@code sub_transaction_body}). A non-empty map from a {@code credential} to a {@code
-   * plutus_data} or {@code nil}. The validator enforces the {@code SubMalformedGuardDatums} subset
-   * bean can decide with no state — a key-hash credential must carry a nil datum (see {@link
-   * RequiredTopLevelGuards} + {@link DijkstraLedgerValidator}). Decoded on demand (the body's id is
-   * over the raw bytes).
+   * The typed {@code required_top_level_guards} (body key 24), decoded from the preserved raw CBOR
+   * — {@link Optional#empty()} when the body carries none. A sub-transaction-body-only key under
+   * {@code prototype-2026w35}, legal at both levels from {@code prototype-2026w36} on. A non-empty
+   * map from a {@code credential} to a {@code plutus_data} or {@code nil}. The validator enforces
+   * both branches of {@code validateGuardDatums} against the hierarchy-wide provided scripts — a
+   * key-hash or native-script credential must carry nil, a Plutus-script credential a datum —
+   * failing {@code MalformedGuardDatums} at the top level and {@code SubMalformedGuardDatums} in a
+   * sub-transaction (see {@link RequiredTopLevelGuards} + {@link DijkstraLedgerValidator}). Decoded
+   * on demand (the body's id is over the raw bytes).
    */
   public Optional<RequiredTopLevelGuards> requiredTopLevelGuardsDecoded() {
     return requiredTopLevelGuards.map(RequiredTopLevelGuards::decode);
@@ -151,10 +153,11 @@ public record DijkstraTransaction(
   /**
    * The typed {@code direct_deposits} (body key 25), decoded from the preserved raw CBOR — {@link
    * Optional#empty()} when the body carries none. A non-empty map from a 29-byte {@code
-   * reward_account} to a {@code coin}. The validator enforces the reward-account network-id check
-   * ({@code WrongNetworkInDirectDeposit}); {@code direct_deposits} is <em>not</em> a
-   * value-conservation term (confirmed against Dijkstra {@code UTxO.hs} — see {@link
-   * DirectDeposits}). Decoded on demand (the body's id is over the raw bytes, never this).
+   * reward_account} to a {@code coin}. Under {@code W42} it is produced value of its level,
+   * credited to the target reward accounts after the level's certificates, and checked for the
+   * reward-account network ({@code WrongNetworkInDirectDeposit}) and for unregistered targets
+   * ({@code DirectDepositAccountsMissing}) — see {@link DirectDeposits} + {@link
+   * DijkstraLedgerValidator}. Decoded on demand (the body's id is over the raw bytes, never this).
    */
   public Optional<DirectDeposits> directDepositsDecoded() {
     return directDeposits.map(DirectDeposits::decode);
@@ -174,12 +177,16 @@ public record DijkstraTransaction(
   }
 
   /**
-   * The typed {@code starting_account_balance_intervals} ({@code prototype-2026w36} body key 27),
-   * decoded from the preserved raw CBOR — {@link Optional#empty()} when the body carries none, as
-   * it always does under {@code prototype-2026w35}, which has no such key. Same grammar as key 26
-   * (a non-empty {@code reward_account} map); upstream admits it at the TOP level only ({@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:454-461}, guarded {@code | STopTx <-
-   * sTxLevel}). Decoded on demand (the body's id is over the raw bytes, never this).
+   * The typed {@code starting_account_balance_intervals} (body key 27), decoded from the preserved
+   * raw CBOR — {@link Optional#empty()} when the body carries none, as it always does under {@code
+   * prototype-2026w35}, which has no such key. The key exists from {@code prototype-2026w36} on, at
+   * the top level only ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:454-461},
+   * guarded {@code | STopTx <- sTxLevel}); {@link DijkstraTx} refuses it below that generation and
+   * in any sub-transaction body. Same grammar as key 26 (a non-empty {@code reward_account} map).
+   * Under {@code W42} the validator enforces it structurally at decode and for the reward-account
+   * network ({@code WrongNetworkInStartingAccountBalanceIntervals}), and — when account state is
+   * wired — resolves the named accounts and checks the balance bounds ({@link
+   * DijkstraLedgerValidator}). Decoded on demand (the body's id is over the raw bytes, never this).
    */
   public Optional<AccountBalanceIntervals> startingAccountBalanceIntervalsDecoded() {
     return startingAccountBalanceIntervals.map(

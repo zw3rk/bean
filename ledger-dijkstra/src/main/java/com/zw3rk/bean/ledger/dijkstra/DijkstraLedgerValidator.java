@@ -126,35 +126,31 @@ import java.util.Set;
  * checked for every phase-1 rule bean can enforce — see {@link
  * #validateDirectDepositsAndIntervals}. In short: {@code direct_deposits} gets the reward-account
  * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}); from {@code prototype-2026w36} on
- * it is also produced value of its level and is paid into the account after the level's
- * certificates (E17, {@link #appliedDirectDeposits}). {@code account_balance_intervals} gets its
- * <b>structural</b> check (well-formed interval, both bounds not nil) and its reward-account
- * <b>network-id check</b> here ({@link #requireIntervalNetwork}), while the state-dependent
- * balance-bound ({@code lower <= resultingBalance < upper}) is enforced by {@link
- * #requireAccountBalanceIntervals} when account state is available (on the phase-2-valid arm for
- * hierarchies). Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule
- * does.
+ * (under {@code W42}) it is also produced value of its level, credited to the target reward
+ * accounts after the level's certificates (E17, {@link #appliedDirectDeposits}), and every target
+ * must be a registered account ({@code DirectDepositAccountsMissing}, Q22, {@link
+ * #requireDirectDepositAccounts}). {@code account_balance_intervals} gets its <b>structural</b>
+ * check (well-formed interval, both bounds not nil) and its reward-account <b>network-id check</b>
+ * here ({@link #requireIntervalNetwork}), while the state-dependent balance-bound ({@code lower <=
+ * resultingBalance < upper}) is enforced by {@link #requireAccountBalanceIntervals} when account
+ * state is available (on the phase-2-valid arm for hierarchies). Neither is a false-reject risk:
+ * bean accepts exactly what the reference UTXO rule does.
  *
  * <h2>Deferred Dijkstra-only features</h2>
  *
- * Ref-script fee-tier protocol parameters (34-37) remain out of scope. Phase 2 (Plutus evaluation,
- * V4 and guarding scripts included) is not this validator's: under rc-2026w41 the block path runs
- * {@link DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type
- * defers the whole transaction (below), except under rc-2026w41 a guarding redeemer or PlutusV4
- * witness scripts, which are judged.
- *
- * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
- * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
- * refScriptCostMultiplier) affect the min-fee only when set to non-default values; at the pinned
- * commit ({@link PinnedCddl#COMMIT}) bean reuses Conway's {@link ProtocolParams} (which does not
- * model 34-37), so the min-fee path treats them as their defaults. When a Dijkstra
- * protocol-parameter type lands, thread 34-37 into the ref-script min-fee tiering. (No
- * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
- * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds
- * no surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
- * accepted.) Key 35 alone is now modelled (RUL-81): {@link ProtocolParams#maxRefScriptSizePerTx} is
- * decoded from a Dijkstra-shaped served array and bounds the batch-scoped reference-script size;
- * 34, 36 and 37 remain at their defaults.
+ * The ref-script fee-tier protocol parameters (34 {@code maxRefScriptSizePerBlock}, 35 {@code
+ * maxRefScriptSizePerTx}, 36 {@code refScriptCostStride}, 37 {@code refScriptCostMultiplier}) are
+ * decoded from a Dijkstra-shaped served array into {@link ProtocolParams} and wired into the {@link
+ * LedgerValidator} min-fee tiering ({@code minFeeExact} prices the tiered reference-script
+ * surcharge by the set's effective stride and multiplier; the per-tx and per-block size caps bound
+ * {@code validateAllRefScriptSize}, RUL-81). At the pinned commit ({@link PinnedCddl#COMMIT}) a
+ * Conway-shaped array carries none of them, so the min-fee path treats them as their defaults
+ * (pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds no surcharge for a tx with
+ * no reference scripts, and a tx validated with protocol parameters is accepted). Phase 2 (Plutus
+ * evaluation, V4 and guarding scripts included) is not this validator's: under rc-2026w41 the block
+ * path runs {@link DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot
+ * type defers the whole transaction (below), except under rc-2026w41 a guarding redeemer or
+ * PlutusV4 witness scripts, which are judged.
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, from rc-2026w41, the Plutus V4 witness-set key 8 — makes the typed
@@ -2367,15 +2363,11 @@ public final class DijkstraLedgerValidator {
    *
    * <p>Native-asset conservation is unaffected either way.
    */
-  private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
-    requireAggregateConservation(parent, subs, Set.of(), true);
-  }
-
   /**
-   * {@link #requireAggregateConservation(Transaction, List)} with {@code registeredBeside}, pool
-   * ids that count as registered beside those of the wired {@link CertState}: none for the
-   * aggregate, the sub levels' registrations for the legacy-mode balance of the parent alone (Q6,
-   * {@link #requireLegacyModeConservation}).
+   * The aggregate conservation with {@code registeredBeside}, pool ids that count as registered
+   * beside those of the wired {@link CertState}: none for the aggregate, the sub levels'
+   * registrations for the legacy-mode balance of the parent alone (Q6, {@link
+   * #requireLegacyModeConservation}).
    */
   private void requireAggregateConservation(
       Transaction parent,
@@ -3404,30 +3396,24 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Validate a body's {@code required_top_level_guards} (key 24) — the subset of {@code
-   * validateGuardDatums} bean can decide with no external state. The reference runs the one
-   * function at both levels (cardano-ledger {@code a8202cd7f3}, {@code
+   * Validate a body's {@code required_top_level_guards} (key 24). The key is a
+   * sub-transaction-body-only key under {@code prototype-2026w35} and is allowed on top-level and
+   * sub-transaction bodies from {@code prototype-2026w36} on ({@link DijkstraTx#decodeBody}); the
+   * relays' {@code cardano-ledger-conway-1.22.1.0} reads it in a sub-transaction body alone ({@code
+   * Dijkstra/TxBody.hs:408-414}), so there a top-level body that carries it does not decode,
+   * whatever its datums (P17). The reference runs the one function at both levels (cardano-ledger
+   * {@code a8202cd7f3}, {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:461-490}): UTXOW on the top-level
    * body, failing {@code MalformedGuardDatums} ({@code :317}), and SUBUTXOW on each sub-transaction
    * body, failing {@code SubMalformedGuardDatums} ({@code Rules/SubUtxow.hs:269}). {@code topLevel}
    * says which of the two this call is.
    *
-   * <p>The top-level body carries the key under {@code prototype-2026w36} only ({@link
-   * DijkstraTx#decodeBody}); the relays' {@code cardano-ledger-conway-1.22.1.0} reads it in a
-   * sub-transaction body alone ({@code Dijkstra/TxBody.hs:408-414}), so there a top-level body that
-   * carries it does not decode, whatever its datums (P17).
-   *
    * <p>{@code validateGuardDatums} requires a key-hash <em>or</em> native-script guard credential
-   * to carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Distinguishing
-   * native-script from Plutus-script needs the provided-scripts map (a Plutus guard path bean
-   * already <em>defers</em> via the witness-set novelty recognition), so bean enforces only the one
-   * branch decidable from the body alone: a <b>key-hash</b> guard credential must carry a nil
-   * datum. A key-hash entry with a non-nil datum is rejected here, at either level. The
-   * script-credential branch (native-vs-Plutus) stays with the deferred Plutus guard path.
-   *
-   * <p>// CLAUDE: adapt on CDDL freeze — when the provided-scripts / Plutus guard path lands,
-   * extend this to the full {@code validateGuardDatums} (native-script ⇒ nil, Plutus-script ⇒
-   * datum) by resolving each script-hash credential's language from the provided scripts.
+   * to carry <b>no</b> datum, and a Plutus-script guard credential to carry one. Both branches are
+   * enforced here against the hierarchy-wide provided scripts ({@code nativeScriptHashes} / {@code
+   * plutusScriptHashes}): a key-hash entry with a non-nil datum is rejected, as is a native-script
+   * entry with a datum or a Plutus-script entry without one. A script hash in neither set is
+   * undecidable without the providing witness and stays deferred.
    */
   private void validateRequiredTopLevelGuardDatums(
       DijkstraTransaction body,

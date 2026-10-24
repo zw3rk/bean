@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 
 /**
@@ -54,6 +55,19 @@ public record Credential(boolean isScript, byte[] hash) {
   public int compareHashUnsigned(Credential other) {
     return Arrays.compareUnsigned(this.hash, other.hash);
   }
+
+  /**
+   * The ledger's derived {@code Ord Credential}: a {@code ScriptHashObj} before a {@code
+   * KeyHashObj}, then the hash bytes ascending — the order of a {@code Set} or {@code Map} of
+   * credentials. Zero-clone: compares the internal arrays directly, never {@link #hash()}.
+   */
+  public int compareTo(Credential other) {
+    int script = Integer.compare(isScript ? 0 : 1, other.isScript ? 0 : 1);
+    return script != 0 ? script : Arrays.compareUnsigned(hash, other.hash);
+  }
+
+  /** {@link #compareTo} as a comparator: the shared ledger credential order. */
+  public static final Comparator<Credential> LEDGER_ORDER = Credential::compareTo;
 
   @Override
   public boolean equals(Object o) {

@@ -34,8 +34,8 @@ import org.junit.jupiter.api.Test;
 /**
  * W2a — round-trip tests for the {@link LedgerState} checkpoint serializer ({@link
  * LedgerState#snapshot()} / {@link LedgerState#restore} + {@link LedgerStateCheckpointCodec}). A
- * restart on a persistent index backend restores the ledger-accounting state from this
- * checkpoint instead of re-folding from genesis, so the CBOR round-trip must reproduce every
+ * restart on a persistent index backend restores the ledger-accounting state from this checkpoint
+ * instead of re-folding from genesis, so the CBOR round-trip must reproduce every
  * non-UTxO-derivable accounting field and be byte-identical.
  *
  * <p>The captured surface is the whole {@link LedgerState.Snapshot}: the σ query surfaces (frozen
@@ -283,9 +283,9 @@ final class LedgerStateCheckpointCodecTest {
    * {@link #BOUNDARY_EPOCH} — the same boundary that reaps the retiring pool. A gov action is
    * removed at the boundary entering {@code expiresAfter + 2}, not {@code + 1}: the removal test is
    * {@code gasExpiresAfter < reCurrentEpoch} (cardano-ledger {@code 9edd1c66}, {@code
-   * Conway/Rules/Ratify.hs:357}) and {@code reCurrentEpoch} is the epoch that just <em>completed</em>
-   * ({@code Conway/Rules/Epoch.hs:372} creates the pulser at the boundary into {@code eNo}; {@code
-   * Governance/DRepPulser.hs:404} consumes it one boundary later).
+   * Conway/Rules/Ratify.hs:357}) and {@code reCurrentEpoch} is the epoch that just
+   * <em>completed</em> ({@code Conway/Rules/Epoch.hs:372} creates the pulser at the boundary into
+   * {@code eNo}; {@code Governance/DRepPulser.hs:404} consumes it one boundary later).
    */
   private static final long GOV_EXPIRES_AFTER = BOUNDARY_EPOCH - 2L;
 
@@ -427,6 +427,98 @@ final class LedgerStateCheckpointCodecTest {
   }
 
   @Test
+  void pointerStakeSurvivesTheCheckpointRoundTrip() {
+    // SEC-B-3. The certificate registration pointers (Ptr(slot, txIx, certIx) -> credential) and
+    // the flag that counts their coin toward the frozen stake snapshots must travel with the
+    // checkpoint once pointer stake is active, or a resume resolves pointer-address UTxO
+    // differently from the fold. The flag (not the map) gates the v15 layout, so an inactive
+    // state keeps its exact v8–v14 bytes.
+    Credential c1 = key(0x11);
+    Credential c2 = script(0x22);
+    LedgerState orig = new LedgerState();
+    orig.setPointerStakeActive(true);
+    orig.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(),
+            List.of(),
+            List.of(
+                new StakeDelegationCerts.StakeRegistration(
+                    c1, java.util.OptionalLong.of(2_000_000L), 1),
+                new StakeDelegationCerts.StakeRegistration(
+                    c2, java.util.OptionalLong.of(2_000_000L), 0))),
+        100L,
+        3);
+    LedgerState.Snapshot snap = orig.snapshot();
+    assertTrue(snap.pointerStakeActive(), "precondition: the flag is set");
+    assertEquals(
+        Map.of(
+            new Addresses.StakePointer(100L, 3, 1), c1,
+            new Addresses.StakePointer(100L, 3, 0), c2),
+        snap.stakePointers(),
+        "precondition: both registration pointers are recorded");
+
+    byte[] cbor = LedgerStateCheckpointCodec.encode(snap);
+    assertEquals(
+        LedgerStateCheckpointCodec.FORMAT_VERSION_V15,
+        checkpointVersion(cbor),
+        "an active pointer-stake state writes v15");
+
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(cbor);
+    assertTrue(decoded.pointerStakeActive(), "the flag must travel with the checkpoint");
+    assertEquals(
+        snap.stakePointers(), decoded.stakePointers(), "the pointer table must round-trip");
+
+    // The encoding is deterministic: a decode/re-encode cycle is byte-identical.
+    assertArrayEquals(
+        cbor,
+        LedgerStateCheckpointCodec.encode(decoded),
+        "the v15 encoding must be byte-deterministic");
+
+    LedgerState restored = new LedgerState();
+    restored.restore(decoded);
+    assertTrue(restored.pointerStakeActive(), "restore() must reinstate the flag");
+    assertEquals(
+        snap.stakePointers(),
+        restored.snapshot().stakePointers(),
+        "restore() must reinstate the pointer table");
+
+    // An inactive state — even the same pointers recorded — keeps its pre-v15 bytes.
+    LedgerState plain = new LedgerState();
+    plain.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            Map.of(),
+            List.of(),
+            List.of(
+                new StakeDelegationCerts.StakeRegistration(
+                    c1, java.util.OptionalLong.of(2_000_000L), 1))),
+        100L,
+        3);
+    assertTrue(
+        checkpointVersion(LedgerStateCheckpointCodec.encode(plain.snapshot()))
+            < LedgerStateCheckpointCodec.FORMAT_VERSION_V15,
+        "pointerStakeActive == false must not emit v15");
+  }
+
+  /** The version word of a checkpoint stream: {@code [arity, magic, version, ...]}. */
+  private static int checkpointVersion(byte[] cbor) {
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(cbor));
+    r.readArrayHeader();
+    r.readTextString();
+    return Math.toIntExact(r.readUInt());
+  }
+
+  @Test
   void pendingTreasuryDonationSurvivesTheCheckpointRoundTrip() {
     // T21 / F12. A treasury_donation (tx body key 22) accrues in the UTxO rule and only reaches the
     // treasury at the EPOCH boundary. The checkpoint did not carry the accumulator, so a mid-epoch
@@ -437,13 +529,7 @@ final class LedgerStateCheckpointCodecTest {
     orig.seedPots(new Pots(100L, 1_000L, 50L));
     Transaction donating =
         new Transaction(
-            filled(32, 0x5A),
-            List.of(),
-            List.of(),
-            170_000L,
-            0L,
-            7_000_000L,
-            Certificates.NONE);
+            filled(32, 0x5A), List.of(), List.of(), 170_000L, 0L, 7_000_000L, Certificates.NONE);
     orig.accrueTreasuryDonation(donating);
     assertEquals(7_000_000L, orig.pendingTreasuryDonation(), "precondition: the donation accrued");
 

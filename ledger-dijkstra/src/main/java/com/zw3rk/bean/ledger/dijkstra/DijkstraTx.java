@@ -48,8 +48,9 @@ import java.util.function.LongPredicate;
  *
  * <p>The body keys 0-22 are byte-identical to Conway. This decoder therefore <em>reuses</em> the
  * Conway body decode rather than copying it: it splits the Dijkstra-specific keys (14 {@code
- * guards}, 23 {@code sub_transactions}, 25 {@code direct_deposits}, 26 {@code
- * account_balance_intervals}) off the body, hands the Conway-shaped remainder to {@link
+ * guards}, 23 {@code sub_transactions}, 24 {@code required_top_level_guards}, 25 {@code
+ * direct_deposits}, 26 {@code account_balance_intervals}, 27 {@code
+ * starting_account_balance_intervals}) off the body, hands the Conway-shaped remainder to {@link
  * ConwayTx#decodeBody(byte[])}, and preserves the Dijkstra keys as raw CBOR (full sub-tx / guard
  * validation is a later increment). The Dijkstra phase-1 delta this decoder enforces is the
  * <em>removal</em> of certificate tags 0/1: it rejects them before delegating (Conway still accepts
@@ -62,7 +63,7 @@ public final class DijkstraTx {
   private DijkstraTx() {}
 
   // Dijkstra-specific transaction_body keys (absent from / re-purposed vs Conway). Conway's strict
-  // body decoder rejects 23/24/25/26 as unknown and reads 14 as `required_signers`; this decoder
+  // body decoder rejects 23/24/25/26/27 as unknown and reads 14 as `required_signers`; this decoder
   // owns them and hands Conway only the keys it shares (0-22 minus 14).
   //
   // The Dijkstra body decode is LEVEL-AWARE (cardano-ledger Dijkstra/TxBody.hs @ PinnedCddl#COMMIT:

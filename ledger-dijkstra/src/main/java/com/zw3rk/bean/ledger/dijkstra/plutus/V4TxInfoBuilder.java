@@ -111,15 +111,17 @@ import java.util.Set;
  * 24} {@code ScriptHashNotFoundForPurpose} (a redeemer whose purpose has no Plutus script, {@code
  * :972-975}), and {@code 16} for the Conway errors it wraps ({@code TranslationLogicMissingInput},
  * {@code ByronTxOutInContext}, {@code RedeemerPointerPointsToNothing}, {@code
- * ReferenceInputsNotDisjointFromInputs}). {@code TimeTranslationPastHorizon} is not modelled:
- * bean's {@link SlotTime} is a fixed schedule, as for the V1-V3 contexts.
+ * ReferenceInputsNotDisjointFromInputs}). {@code TimeTranslationPastHorizon} (tag 16) is raised
+ * when the {@link SlotTime} carries a {@link ForecastHorizon} and a validity-interval bound lies
+ * past that horizon ({@link #validRange}); with no horizon attached the schedule is unbounded, as
+ * for the V1-V3 contexts.
  *
  * <p><b>Generation.</b> This is a rule of {@link LeiosPrototype#W42} (plutus 1.71); the live
  * testnet's {@code d93c6546} has no V4 script on chain ({@code eraMaxLanguage = PlutusV3}) and an
  * older {@code PV4.TxInfo} shape. A level decoded under an earlier generation is refused.
  *
- * <p>No production caller yet: the {@code TopTxInfo} of a top-level guard ({@link
- * V4TopTxInfoBuilder}, L4) and Dijkstra phase 2 (L5) build on it.
+ * <p>The {@code TopTxInfo} of a top-level guard ({@link V4TopTxInfoBuilder}, L4) and Dijkstra phase
+ * 2 (L5) build on it.
  */
 public final class V4TxInfoBuilder {
 
@@ -764,14 +766,9 @@ public final class V4TxInfoBuilder {
     }
   }
 
-  /** The ledger's {@code Ord Credential}: a script hash first, then the hash bytes ascending. */
-  static final Comparator<Credential> CREDENTIAL_ORDER =
-      Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
-
   static final Comparator<Account> ACCOUNT_ORDER =
       Comparator.comparingInt(Account::network)
-          .thenComparing(Account::credential, CREDENTIAL_ORDER);
+          .thenComparing(Account::credential, Credential.LEDGER_ORDER);
 
   /** The withdrawals in the ledger's {@code Map AccountAddress} order. */
   static List<Account> withdrawals(Transaction tx) {
@@ -902,7 +899,8 @@ public final class V4TxInfoBuilder {
             body.requiredTopLevelGuardsDecoded()
                 .map(RequiredTopLevelGuards::entries)
                 .orElse(List.of()));
-    entries.sort(Comparator.comparing(RequiredTopLevelGuards.Entry::credential, CREDENTIAL_ORDER));
+    entries.sort(
+        Comparator.comparing(RequiredTopLevelGuards.Entry::credential, Credential.LEDGER_ORDER));
     List<byte[][]> out = new ArrayList<>(entries.size());
     for (RequiredTopLevelGuards.Entry e : entries) {
       out.add(
@@ -1030,14 +1028,15 @@ public final class V4TxInfoBuilder {
           PlutusV4Data.noConfidence(prev(nc.prevActionId()));
       case Governance.GovAction.UpdateCommittee uc -> {
         List<Credential> removed = new ArrayList<>(uc.removed());
-        removed.sort(CREDENTIAL_ORDER);
+        removed.sort(Credential.LEDGER_ORDER);
         List<byte[]> removedData = new ArrayList<>(removed.size());
         for (Credential c : removed) {
           removedData.add(credential(c));
         }
         List<Governance.CommitteeMember> added = new ArrayList<>(uc.added());
         added.sort(
-            Comparator.comparing(Governance.CommitteeMember::coldCredential, CREDENTIAL_ORDER));
+            Comparator.comparing(
+                Governance.CommitteeMember::coldCredential, Credential.LEDGER_ORDER));
         List<byte[][]> addedData = new ArrayList<>(added.size());
         for (Governance.CommitteeMember m : added) {
           addedData.add(new byte[][] {credential(m.coldCredential()), iBig(u64(m.epoch()))});

@@ -1241,10 +1241,14 @@ public final class SnapshotLoader {
    * Navigates the cert state's refactored {@code PState} (verified against the real snapshot,
    * cardano-ledger {@code State/StakePool.hs}): {@code NewEpochState → EpochState →
    * LedgerState[0]=CertState → [1]=PState → [1]=psStakePools = {poolId => StakePoolState}}
-   * (PState[0] is {@code psVRFKeyHashes}, skipped). {@code StakePoolState} is an 8-field record;
-   * {@code spsRelays} is index 6 (a {@code [* relay]} the cert-relay decoder reads). Peer-discovery
-   * only — a mis-decode yields unreachable peers (dropped), never a consensus effect. Keyed by the
-   * pool id's hex.
+   * (PState[0] is {@code psVRFKeyHashes}, skipped). {@code StakePoolState} rows come in three
+   * layouts: the classic 8 fields ({@code [spsVrf(0), spsPledge(1), spsCost(2), spsMargin(3),
+   * spsAccountId(4), spsOwners(5), spsRelays(6), spsMetadata(7)]}), the 10-field Dijkstra row (plus
+   * the {@code spsDeposit} uint and a trailing field), and the 11-field row (which inserts the
+   * {@code spsBlsKey} byte string at index 1 — {@link #skipSpsBlsKeyIfPresent} skips it, so {@code
+   * spsRelays} reads at index 6, or 7 past the key, as the {@code [* relay]} list the cert-relay
+   * decoder reads). Peer-discovery only — a mis-decode yields unreachable peers (dropped), never a
+   * consensus effect. Keyed by the pool id's hex.
    */
   public static Map<String, List<Relay>> loadStakePoolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -1664,12 +1668,14 @@ public final class SnapshotLoader {
    * {@code a8202cd7f3} refunds {@code spsDeposit} ({@code PoolReap.hs} {@code poolReapTransition}),
    * not the {@code poolDeposit} protocol parameter in force at the boundary.
    *
-   * <p>The mainnet epoch-652 snapshot encodes {@code StakePoolState} as ten fields with no BLS
-   * slot: index 1 is the pledge. {@code spsDeposit} is the uint at index 8, after the eight-field
-   * prefix. A shorter array does not carry a deposit (the reap then uses the protocol parameter).
-   * Index 1 is not read as a BLS key: on these bytes it is an unsigned integer, and treating it as
-   * a key would shift the pledge. A newer eleven-field encoding whose index 8 is metadata rather
-   * than a uint contributes no deposit here.
+   * <p>{@code StakePoolState} rows come in three layouts. The mainnet epoch-652 snapshot encodes
+   * them as ten fields with no BLS slot: index 1 is the pledge, and {@code spsDeposit} is the uint
+   * at index 8, after the eight-field prefix. An eleven-field row inserts the {@code spsBlsKey}
+   * byte string at index 1 ({@link #skipSpsBlsKeyIfPresent} skips it only there, told apart from
+   * the pledge by its byte-string major type), shifting {@code spsDeposit} to index 9. A shorter
+   * array does not carry a deposit (the reap then uses the protocol parameter). Index 1 is not read
+   * as a BLS key on a ten-field row: on these bytes it is an unsigned integer, and treating it as a
+   * key would shift the pledge. A row whose deposit slot is not a uint contributes no deposit here.
    */
   public static Map<String, Long> loadPoolDeposits(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -1788,10 +1794,13 @@ public final class SnapshotLoader {
    *
    * <p>Each {@code StakePoolState} is {@code [spsVrf(0), spsPledge(1), spsCost(2), spsMargin(3),
    * spsRewardAccount(4) = Credential [credKind, hash], spsOwners(5) = 258(set<keyhash>),
-   * spsRelays(6), spsMetadata(7), …]} (the trailing fields — a deposit + a future-params set — are
-   * skipped). The verbatim {@code spsRelays}/{@code spsMetadata} sub-CBOR is attached via {@link
-   * PoolParameters#withRawWire} so the relays + metadata reply fields are byte-identical too. Keyed
-   * by pool-id hex.
+   * spsRelays(6), spsMetadata(7), …]} — or the same with the {@code spsBlsKey} byte string inserted
+   * at index 1 on an eleven-field row ({@link #skipSpsBlsKeyIfPresent}), so {@code spsRelays} reads
+   * at index 6 or 7 and {@code spsMetadata} at index 7 or 8. The trailing fields past {@code
+   * spsMetadata} — the {@code spsDeposit} uint at index 8 (9 past the key) plus a future-params set
+   * — are skipped. The verbatim {@code spsRelays}/{@code spsMetadata} sub-CBOR is attached via
+   * {@link PoolParameters#withRawWire} so the relays + metadata reply fields are byte-identical
+   * too. Keyed by pool-id hex.
    */
   public static Map<String, PoolParameters> loadCurrentPoolParameters(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));

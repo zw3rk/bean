@@ -109,8 +109,7 @@ import java.util.TreeSet;
  * GuardingScript ix Nothing}, "TODO TopTxInfo should be set"), and the latter runs no V4 script. A
  * top level decoded under an earlier generation is refused.
  *
- * <p>No production caller yet: Dijkstra phase 2 (L5) builds a top-level guard's {@code
- * ScriptContext} with it.
+ * <p>Dijkstra phase 2 (L5) builds a top-level guard's {@code ScriptContext} with it.
  */
 public final class V4TopTxInfoBuilder {
 
@@ -258,14 +257,57 @@ public final class V4TopTxInfoBuilder {
     return buildBatch(top, topTxInfo, subTransactions, utxo, slotTime);
   }
 
-  private static CachedBatch buildBatch(
+  /**
+   * As {@link #cachedBatch(LevelInfo, PlutusV4Data.TxInfo, List, Map, SlotTime)}, but reusing the
+   * sub-transactions' already-translated {@code TxInfo}s (from {@link #subTxInfos}) instead of
+   * translating them again — for a caller that had to judge the sub-transactions before the top
+   * level's own {@code TxInfo}.
+   */
+  public static CachedBatch cachedBatch(
       LevelInfo top,
       PlutusV4Data.TxInfo topTxInfo,
       List<LevelInfo> subTransactions,
+      List<PlutusV4Data.TxInfo> subInfos,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    Objects.requireNonNull(slotTime, "slotTime");
     DijkstraTransaction topBody = top.level().body();
+    if (!topBody.prototype().atLeast(LeiosPrototype.W42)) {
+      throw new IllegalStateException(
+          "the Plutus V4 TopTxInfo is a prototype-2026w41 rule (plutus 1.71); this level was"
+              + " decoded under "
+              + topBody.prototype());
+    }
+    if (top.level().subTxIx().isPresent()
+        || topTxInfo.subTxIx().isPresent()
+        || !Arrays.equals(topTxInfo.id(), topBody.txId())) {
+      throw new IllegalArgumentException("the top level and its TxInfo must be the top's");
+    }
+    for (int i = 0; i < subTransactions.size(); i++) {
+      if (!subTransactions.get(i).level().subTxIx().equals(OptionalLong.of(i))) {
+        throw new IllegalArgumentException(
+            "sub-transaction " + i + " must be the level with subTxIx " + i);
+      }
+    }
+    if (subInfos.size() != subTransactions.size()) {
+      throw new IllegalArgumentException(
+          "the pre-translated sub-transaction TxInfos must match the sub-transactions in order");
+    }
+    return buildBatch(top, topTxInfo, subTransactions, subInfos, utxo, slotTime);
+  }
 
+  /**
+   * Each sub-transaction's V4 {@code TxInfo} in {@code sub_transactions} order, translated against
+   * the transaction's original UTxO. The first sub-transaction that does not translate fails the
+   * whole translation with {@code SubTxContextError txId err} ({@code TxInfo.hs:844-856}).
+   *
+   * <p>Public so a top-level guard's {@code toPlutusV4Args} can translate the sub-transactions
+   * <em>before</em> the top level's own {@code TxInfo}: {@code transGuardingTopTxInfo} judges the
+   * sub-transactions first, so a {@code SubTxContextError} takes precedence over a top-level {@code
+   * TxInfo} error.
+   */
+  public static List<PlutusV4Data.TxInfo> subTxInfos(
+      List<LevelInfo> subTransactions, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
     // topTxInfoSubTransactions (TxInfo.hs:844-856): in order, the first failure is the result.
     List<PlutusV4Data.TxInfo> subInfos = new ArrayList<>(subTransactions.size());
     for (LevelInfo sub : subTransactions) {
@@ -275,6 +317,32 @@ public final class V4TopTxInfoBuilder {
         throw new ContextError(sub.level().body().txId(), err);
       }
     }
+    return subInfos;
+  }
+
+  private static CachedBatch buildBatch(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    return buildBatch(
+        top,
+        topTxInfo,
+        subTransactions,
+        subTxInfos(subTransactions, utxo, slotTime),
+        utxo,
+        slotTime);
+  }
+
+  private static CachedBatch buildBatch(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      List<PlutusV4Data.TxInfo> subInfos,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    DijkstraTransaction topBody = top.level().body();
 
     // The batch: the sub-transactions in order, then the top (foldMapBatch, :868-873).
     List<LevelInfo> batch = new ArrayList<>(subTransactions);
@@ -384,7 +452,7 @@ public final class V4TopTxInfoBuilder {
     List<List<Account>> directDeposits = new ArrayList<>();
     OptionalLong lower = OptionalLong.empty();
     OptionalLong upper = OptionalLong.empty();
-    TreeSet<Credential> requiredGuards = new TreeSet<>(V4TxInfoBuilder.CREDENTIAL_ORDER);
+    TreeSet<Credential> requiredGuards = new TreeSet<>(Credential.LEDGER_ORDER);
     TreeSet<byte[]> redeemerHashes = new TreeSet<>(Arrays::compareUnsigned);
     List<byte[]> datums = new ArrayList<>();
     Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes = new HashMap<>();

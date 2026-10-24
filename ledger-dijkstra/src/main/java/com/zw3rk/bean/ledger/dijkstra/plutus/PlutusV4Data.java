@@ -82,9 +82,9 @@ import java.util.OptionalLong;
  * list order ({@code PlutusTx/AssocMap.hs:101-102}), so the ledger's order is the caller's job (as
  * in {@code ScriptContextBuilder}).
  *
- * <p>No production caller yet: Plutus V4 step L2 of the w41 work (J4). The level {@code TxInfo}
- * ({@link V4TxInfoBuilder}, L3), the {@code TopTxInfo} of a top-level guard (L4) and Dijkstra phase
- * 2 (L5) build on it, all gated on {@code LeiosPrototype.W42}.
+ * <p>Plutus V4 step L2 of the w41 work (J4). The level {@code TxInfo} ({@link V4TxInfoBuilder},
+ * L3), the {@code TopTxInfo} of a top-level guard (L4) and Dijkstra phase 2 (L5) build on it, all
+ * gated on {@code LeiosPrototype.W42}.
  */
 public final class PlutusV4Data {
 

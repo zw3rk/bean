@@ -123,7 +123,8 @@ public record SubTransaction(
       SubTransaction sub = decodeOne(rawSubTransaction, prototype);
       byte[] txId = sub.body().txId();
       if (!seenTxIds.add(ByteBuffer.wrap(txId))) {
-        throw new CborException("duplicate sub_transaction txId in key 25: " + HEX.formatHex(txId));
+        throw new CborException(
+            "duplicate sub_transaction txId in body key 23: " + HEX.formatHex(txId));
       }
       subs.add(sub);
     }
