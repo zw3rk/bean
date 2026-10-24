@@ -59,10 +59,9 @@ final class N2cWiring {
    * query utxo} from the same live {@code snapshotUtxo} overlay the follow loop populates, with
    * tip/era chain-derived. The served era follows the chain tip (Dijkstra after the Conway→Dijkstra
    * fork) so a cardano-cli builds its tx in the current era the post-fork ledger accepts.
-   */
-  /**
-   * As below, resolving {@code GetSystemStart} from the {@code SlotTime} magic table — correct for
-   * the named public networks, and the historical behaviour for every other magic.
+   *
+   * <p>As below, resolving {@code GetSystemStart} from the {@code SlotTime} magic table — correct
+   * for the named public networks, and the historical behaviour for every other magic.
    */
   static QueryDispatch buildQueryDispatch(
       byte[] snapshotStateBytes,

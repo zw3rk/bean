@@ -1413,8 +1413,7 @@ public final class LeiosProducerService {
     /**
      * The outcome of applying a reserved own vote: whether its generation is still the one in force
      * (a {@code false} disowns the batch), and whether it newly finalized a certificate.
-     */
-    /**
+     *
      * @param afterCert this vote reached the tally AFTER the certificate had already been
      *     finalized, so it cannot appear in that certificate's bitfield however valid it is.
      */
@@ -1988,15 +1987,20 @@ public final class LeiosProducerService {
   }
 
   /**
-   * The REPORTING half of a refresh: turn {@link RefreshDecision} into the operator-facing lines
-   * and into {@link #refreshCommittee}'s {@code boolean}.
-   *
-   * <p>Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind, so
-   * this half runs with no lock held at all.
-   *
-   * @return the contract of {@link #refreshCommittee}: whether the committee was EFFECTIVELY
-   *     replaced
+   * Run {@code body} holding the ordering write lock — the positive half of {@link
+   * #underRefreshOrderingLock}'s own regression, so that guard is pinned as gating on LOCK
+   * OWNERSHIP rather than on some accident that would refuse the correct path too. Test-only: no
+   * production caller, and it grants nothing a caller could not already do by refreshing.
    */
+  boolean withOrderingWriteLockForTest(java.util.function.BooleanSupplier body) {
+    committeeLifecycle.writeLock().lock();
+    try {
+      return body.getAsBoolean();
+    } finally {
+      committeeLifecycle.writeLock().unlock();
+    }
+  }
+
   /**
    * Assert that a refresh's voting-state transition is being applied while THIS thread still holds
    * the ordering write lock — the invariant that makes the transition ordered, not merely decided
@@ -2014,21 +2018,6 @@ public final class LeiosProducerService {
    * THROWS rather than {@code assert}s: assertions are disabled by default in production, and an
    * unordered transition is precisely the fault that only appears under real concurrency.
    */
-  /**
-   * Run {@code body} holding the ordering write lock — the positive half of {@link
-   * #underRefreshOrderingLock}'s own regression, so that guard is pinned as gating on LOCK
-   * OWNERSHIP rather than on some accident that would refuse the correct path too. Test-only: no
-   * production caller, and it grants nothing a caller could not already do by refreshing.
-   */
-  boolean withOrderingWriteLockForTest(java.util.function.BooleanSupplier body) {
-    committeeLifecycle.writeLock().lock();
-    try {
-      return body.getAsBoolean();
-    } finally {
-      committeeLifecycle.writeLock().unlock();
-    }
-  }
-
   boolean underRefreshOrderingLock(String transition) {
     if (!committeeLifecycle.isWriteLockedByCurrentThread()) {
       throw new IllegalStateException(
@@ -2041,6 +2030,16 @@ public final class LeiosProducerService {
     return true;
   }
 
+  /**
+   * The REPORTING half of a refresh: turn {@link RefreshDecision} into the operator-facing lines
+   * and into {@link #refreshCommittee}'s {@code boolean}.
+   *
+   * <p>Logging is I/O and belongs outside a FAIR write lock that every voter is queued behind, so
+   * this half runs with no lock held at all.
+   *
+   * @return the contract of {@link #refreshCommittee}: whether the committee was EFFECTIVELY
+   *     replaced
+   */
   boolean reportRefresh(RefreshDecision decision) {
     if (decision.superseded()) {
       LOG.log(
@@ -3146,11 +3145,6 @@ public final class LeiosProducerService {
   /** WP14: unactionable catch-up/backlog windows (already long past when first classifiable). */
   public long voteSkipExpiredBacklog() {
     return skipExpiredBacklog.get();
-  }
-
-  /** Received votes naming an announcing RB bean never observed. */
-  public long votesForUnknownRbObserved() {
-    return votesForUnknownRb.get();
   }
 
   /**

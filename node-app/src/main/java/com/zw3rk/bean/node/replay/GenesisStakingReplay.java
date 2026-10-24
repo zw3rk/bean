@@ -686,31 +686,6 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Apply the pre-Conway pparam updates that take effect entering {@code epoch} — i.e. those the
-   * chain adopted at the boundary just crossed: the genesis-quorum winner among the proposals that
-   * voted in {@code epoch - 1} (≥ {@link #updateQuorum} genesis keys submitting an identical {@code
-   * protocol_param_update}), folded as a scalar delta into {@link #preConwayScalarUpdates}
-   * (last-write-wins across epochs). The seed picks these up at the first recurring-enactment
-   * boundary ({@link #runEnactment}).
-   *
-   * <p>Drains everything due at <em>or before</em> {@code epoch}, oldest first, so the map stays
-   * bounded even if a chain were to carry a proposal whose effective epoch has already passed
-   * (which upstream's {@code PPUpdateWrongEpoch} check makes impossible on a valid chain) and so a
-   * later adoption always wins over an earlier one.
-   *
-   * <p>Applied <b>after</b> the snapshot rotation in {@link #advanceEpochTo}, matching upstream
-   * {@code Shelley.Rules.Epoch}: SNAP runs with the pre-adoption {@code pp} ({@code SnapEnv ls pp})
-   * and only then does UPEC install {@code pp'}, so the boundary's snapshot never sees the new
-   * values.
-   */
-  /**
-   * BEAN-AR-20260818-30 — record the hard fork the first time a Conway-era block is folded.
-   *
-   * <p>The era is carried by the block itself ({@code SegwitBlock.era()}), so this needs no
-   * configuration and cannot be confused with an operator's arming choice. Cheap: only consulted
-   * until the first Conway block is seen.
-   */
-  /**
    * Whether {@code rawBlock}, about to cross an epoch boundary on a W36 network, is a Dijkstra
    * block. Decoded only there (elsewhere the answer cannot change the order); an undecodable block
    * answers {@code true}, the generation-only choice of before.
@@ -728,6 +703,13 @@ public final class GenesisStakingReplay {
     }
   }
 
+  /**
+   * BEAN-AR-20260818-30 — record the hard fork the first time a Conway-era block is folded.
+   *
+   * <p>The era is carried by the block itself ({@code SegwitBlock.era()}), so this needs no
+   * configuration and cannot be confused with an operator's arming choice. Cheap: only consulted
+   * until the first Conway block is seen.
+   */
   private void observeEraTransitions(LedgerPoint point, byte[] rawBlock) {
     if (conwayFirstEpoch != Long.MAX_VALUE || epochs == null) {
       return; // Conway seen: Babbage, which precedes it, was recorded no later than then
@@ -835,6 +817,24 @@ public final class GenesisStakingReplay {
     delta.decentralisation().ifPresent(d -> decentralisationFrom.put(epochInForce, d));
   }
 
+  /**
+   * Apply the pre-Conway pparam updates that take effect entering {@code epoch} — i.e. those the
+   * chain adopted at the boundary just crossed: the genesis-quorum winner among the proposals that
+   * voted in {@code epoch - 1} (≥ {@link #updateQuorum} genesis keys submitting an identical {@code
+   * protocol_param_update}), folded as a scalar delta into {@link #preConwayScalarUpdates}
+   * (last-write-wins across epochs). The seed picks these up at the first recurring-enactment
+   * boundary ({@link #runEnactment}).
+   *
+   * <p>Drains everything due at <em>or before</em> {@code epoch}, oldest first, so the map stays
+   * bounded even if a chain were to carry a proposal whose effective epoch has already passed
+   * (which upstream's {@code PPUpdateWrongEpoch} check makes impossible on a valid chain) and so a
+   * later adoption always wins over an earlier one.
+   *
+   * <p>Applied <b>after</b> the snapshot rotation in {@link #advanceEpochTo}, matching upstream
+   * {@code Shelley.Rules.Epoch}: SNAP runs with the pre-adoption {@code pp} ({@code SnapEnv ls pp})
+   * and only then does UPEC install {@code pp'}, so the boundary's snapshot never sees the new
+   * values.
+   */
   private void applyPreConwayUpdatesAt(long epoch) {
     NavigableMap<Long, Map<String, byte[]>> due = pendingPreConwayUpdates.headMap(epoch, true);
     while (!due.isEmpty()) {
@@ -1073,11 +1073,6 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Run RATIFY for {@code epoch} on the live state and apply it: assemble the inputs (live DRep/SPO
-   * distributions + best-effort committee/expiry), enact, then thread the new served pparams + the
-   * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
-   */
-  /**
    * The {@code govActionLifetime} the RATIFY expiry inputs use (X32): the one in force in the
    * ledger, which follows an enacted {@code ParameterChange}, else the seeded one. Package-visible
    * as a test seam.
@@ -1087,6 +1082,11 @@ public final class GenesisStakingReplay {
     return inForce >= 0 ? inForce : ratifyGovActionLifetime;
   }
 
+  /**
+   * Run RATIFY for {@code epoch} on the live state and apply it: assemble the inputs (live DRep/SPO
+   * distributions + best-effort committee/expiry), enact, then thread the new served pparams + the
+   * enacted-id chain forward. Recorded as {@link #lastCandidate} for the oracle comparison.
+   */
   private void runEnactment(long epoch) {
     // Finalize the self-contained seed at the first recurring-enactment boundary: re-derive the
     // served pparams as the genesis-derived base PLUS the pre-Conway updates folded over the whole

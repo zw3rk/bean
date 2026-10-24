@@ -79,20 +79,6 @@ public final class LeiosCertificateAggregator {
   }
 
   /**
-   * An aggregator over a mixed Fait-Accompli {@link LeiosRegistry} (the full CIP-0164 §5 path) —
-   * admits both persistent and non-persistent (sortition) voters.
-   */
-  public static LeiosCertificateAggregator forRegistry(
-      LeiosRegistry registry, byte[] electionId, byte[] ebHash, long tauNum, long tauDen) {
-    FaEbCertifier certifier = new FaEbCertifier(registry, electionId, ebHash, tauNum, tauDen);
-    return new LeiosCertificateAggregator(
-        certifier::addVote,
-        certifier::hasQuorum,
-        certifier::certificate,
-        certifier::collectedCount);
-  }
-
-  /**
    * Offer a received vote. Returns {@code true} if it was accepted (right target, a committee member,
    * valid signature(s), first from that voter), {@code false} otherwise.
    */

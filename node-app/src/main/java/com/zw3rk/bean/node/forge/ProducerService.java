@@ -683,24 +683,6 @@ public final class ProducerService {
   }
 
   /**
-   * Start the producer thread. {@code seedNonces}/{@code seedEpoch} come from the snapshot (the
-   * producer evolves them as it forges); {@code sigmaForEpoch} yields this pool's σ for an epoch
-   * (the live ledger tracker on a real network; a fixed value on a sole-pool devnet); {@code
-   * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint). {@code
-   * pendingTxs} supplies each block's body (drawn from the mempool — empty list ⇒ empty block);
-   * {@code onForged} (nullable) runs after each forged block, e.g. to drain the mempool of the txs
-   * it carried so they are not re-forged. {@code mayForge} (nullable, checked each slot before
-   * forging) gates production on the tip being forgeable — it returns false when bean's header
-   * validation rejected the current tip (G3 enforce-prep), so the producer never builds on a tip
-   * bean considers illegitimately produced; null ⇒ always forge.
-   *
-   * <p>{@code network} (preview/preprod/mainnet) scopes the forge-metrics CSV by default —
-   * forge-metrics-&lt;network&gt;.csv — so co-hosted producers don't intermix; {@code
-   * -Dbean.forge.csv} still overrides verbatim.
-   *
-   * @return the producer thread (already started)
-   */
-  /**
    * Parameter object for {@link #start}. Its components are {@code start}'s former positional
    * parameters, in the same order; {@code start} destructures them straight back into identically
    * named locals at the top of the method, so its body is byte-for-byte unchanged.
@@ -730,6 +712,24 @@ public final class ProducerService {
       com.zw3rk.bean.node.LatencyStats latency,
       BooleanSupplier running) {}
 
+  /**
+   * Start the producer thread. {@code seedNonces}/{@code seedEpoch} come from the snapshot (the
+   * producer evolves them as it forges); {@code sigmaForEpoch} yields this pool's σ for an epoch
+   * (the live ledger tracker on a real network; a fixed value on a sole-pool devnet); {@code
+   * protocolMajor} is the chain's enacted major (the minor is the bean fingerprint). {@code
+   * pendingTxs} supplies each block's body (drawn from the mempool — empty list ⇒ empty block);
+   * {@code onForged} (nullable) runs after each forged block, e.g. to drain the mempool of the txs
+   * it carried so they are not re-forged. {@code mayForge} (nullable, checked each slot before
+   * forging) gates production on the tip being forgeable — it returns false when bean's header
+   * validation rejected the current tip (G3 enforce-prep), so the producer never builds on a tip
+   * bean considers illegitimately produced; null ⇒ always forge.
+   *
+   * <p>{@code network} (preview/preprod/mainnet) scopes the forge-metrics CSV by default —
+   * forge-metrics-&lt;network&gt;.csv — so co-hosted producers don't intermix; {@code
+   * -Dbean.forge.csv} still overrides verbatim.
+   *
+   * @return the producer thread (already started)
+   */
   public static Thread start(StartSpec spec) {
     var network = spec.network();
     var chainDb = spec.chainDb();
@@ -840,14 +840,6 @@ public final class ProducerService {
       Boolean eligibleLed) {}
 
   /**
-   * Build one pool's forge state — everything {@link #start} does <em>except</em> spawning the
-   * runner thread: the {@link ForgeLoop} (with the leader-only forgeable gate installed if any),
-   * the {@link ForgeService} (built with leap-logging OFF — the consolidated runner logs leaps
-   * once), the σ-lookup telemetry wrapper, the {@link BlockProducer}, and the off-path KES warm-up.
-   * The result is handed to {@link #runConsolidated}, which drives any number of pools from ONE
-   * shared platform thread (#104).
-   */
-  /**
    * Parameter object for {@link #buildPoolProducer}. Its components are {@code buildPoolProducer}'s
    * former positional parameters, in the same order (their per-component comments carried
    * verbatim); {@code buildPoolProducer} destructures them straight back into identically named
@@ -880,6 +872,14 @@ public final class ProducerService {
       // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {}
 
+  /**
+   * Build one pool's forge state — everything {@link #start} does <em>except</em> spawning the
+   * runner thread: the {@link ForgeLoop} (with the leader-only forgeable gate installed if any),
+   * the {@link ForgeService} (built with leap-logging OFF — the consolidated runner logs leaps
+   * once), the σ-lookup telemetry wrapper, the {@link BlockProducer}, and the off-path KES warm-up.
+   * The result is handed to {@link #runConsolidated}, which drives any number of pools from ONE
+   * shared platform thread (#104).
+   */
   public static PoolProducer buildPoolProducer(PoolProducerSpec spec) {
     var chainDb = spec.chainDb();
     var keys = spec.keys();

@@ -93,7 +93,7 @@ final class MithrilAvk {
    */
   static Comparator<Party> canonicalOrder() {
     return Comparator.<Party>comparingLong(Party::stake)
-        .thenComparing(p -> p.vk96(), MithrilAvk::compareUnsigned);
+        .thenComparing(p -> p.vk96(), Arrays::compareUnsigned);
   }
 
   /** Build the AVK over {@code parties} (any order in; sorted canonically inside). */
@@ -179,17 +179,5 @@ final class MithrilAvk {
   private static int nextPowerOfTwo(int n) {
     int p = Integer.highestOneBit(n);
     return p == n ? n : p << 1;
-  }
-
-  /** Unsigned lexicographic byte comparison (blst's compressed key ordering). */
-  private static int compareUnsigned(byte[] a, byte[] b) {
-    int len = Math.min(a.length, b.length);
-    for (int i = 0; i < len; i++) {
-      int cmp = Integer.compare(a[i] & 0xFF, b[i] & 0xFF);
-      if (cmp != 0) {
-        return cmp;
-      }
-    }
-    return Integer.compare(a.length, b.length);
   }
 }

@@ -1942,39 +1942,6 @@ final class GovernanceBoot {
   }
 
   /**
-   * The recurring monitor's best-effort RATIFY inputs, one shape for both seeds (L-RATFRZ). The
-   * three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the live
-   * ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
-   * committee}, {@code expiresAfter}, {@code treasury} and {@code dRepYesProof} back out of this
-   * base. {@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch}.
-   *
-   * <p><b>The electorate is live, like the distribution it is tallied against.</b> The DRep stake
-   * distribution is computed from the live delegations and registrations; the electorate used to be
-   * the snapshot's frozen {@code psDRepState}, which called every DRep registered after the
-   * snapshot expired (dropping its Yes AND its No) and never saw a DRep renew. The committee used
-   * the snapshot's frozen hot keys and the boot membership. Now:
-   *
-   * <ul>
-   *   <li><b>committee</b> — the membership as the monitor's enacted chain has evolved it ({@link
-   *       LiveCommittee}), each member's hot key from the live fold ({@code
-   *       GovernanceTracker.committeeHotAuthorizations}, seeded from the snapshot VState), term
-   *       checked against {@code reCurrentEpoch};
-   *   <li><b>DRep expiry</b> — the FALLBACK for a governance state that tracks no {@code
-   *       drepExpiry} ({@code DRepActivity.UNTRACKED}; a tracked state's expiries replace this pair
-   *       in {@code RatifyMonitor.assemble}). No registered DRep is called expired, and instead
-   *       each <em>Yes</em> must be PROVEN to come from an unexpired DRep: upstream's RATIFY reads
-   *       the stored {@code drepExpiry}, which a DRep's vote sets to {@code voteEpoch +
-   *       dRepActivity} (the dormant counter is 0 while any proposal is active, because submitting
-   *       one resets it and an active one stops it growing). A vote is cast no earlier than the
-   *       action's {@code gasProposedIn}, and the expiry only grows afterwards, so a Yes is
-   *       provably live when {@code reCurrentEpoch <= proposedIn + dRepActivity}. A Yes that is not
-   *       provable is ignored; a No or a non-vote from a DRep that is really expired stays in the
-   *       total. Both errors only LOWER the ratio: this tally may under-ratify, it cannot
-   *       over-ratify. {@code dRepActivity} is the smaller of the seed's and the current value, so
-   *       a later increase cannot widen the proof.
-   * </ul>
-   */
-  /**
    * WS49: the committee's {@code CommitteeState} (seats + quorum + status) from its cold-credential
    * membership and a separate cold → hot map, extracted out of {@link #recurringRatifyInputs} so
    * {@code RatifyMonitor.postEnact} can combine a FRESH (post-enactment) {@code membership} with a
@@ -2009,6 +1976,39 @@ final class GovernanceBoot {
         seats, membership.quorum(), elected, elected && active >= committeeMinSize);
   }
 
+  /**
+   * The recurring monitor's best-effort RATIFY inputs, one shape for both seeds (L-RATFRZ). The
+   * three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the live
+   * ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
+   * committee}, {@code expiresAfter}, {@code treasury} and {@code dRepYesProof} back out of this
+   * base. {@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch}.
+   *
+   * <p><b>The electorate is live, like the distribution it is tallied against.</b> The DRep stake
+   * distribution is computed from the live delegations and registrations; the electorate used to be
+   * the snapshot's frozen {@code psDRepState}, which called every DRep registered after the
+   * snapshot expired (dropping its Yes AND its No) and never saw a DRep renew. The committee used
+   * the snapshot's frozen hot keys and the boot membership. Now:
+   *
+   * <ul>
+   *   <li><b>committee</b> — the membership as the monitor's enacted chain has evolved it ({@link
+   *       LiveCommittee}), each member's hot key from the live fold ({@code
+   *       GovernanceTracker.committeeHotAuthorizations}, seeded from the snapshot VState), term
+   *       checked against {@code reCurrentEpoch};
+   *   <li><b>DRep expiry</b> — the FALLBACK for a governance state that tracks no {@code
+   *       drepExpiry} ({@code DRepActivity.UNTRACKED}; a tracked state's expiries replace this pair
+   *       in {@code RatifyMonitor.assemble}). No registered DRep is called expired, and instead
+   *       each <em>Yes</em> must be PROVEN to come from an unexpired DRep: upstream's RATIFY reads
+   *       the stored {@code drepExpiry}, which a DRep's vote sets to {@code voteEpoch +
+   *       dRepActivity} (the dormant counter is 0 while any proposal is active, because submitting
+   *       one resets it and an active one stops it growing). A vote is cast no earlier than the
+   *       action's {@code gasProposedIn}, and the expiry only grows afterwards, so a Yes is
+   *       provably live when {@code reCurrentEpoch <= proposedIn + dRepActivity}. A Yes that is not
+   *       provable is ignored; a No or a non-vote from a DRep that is really expired stays in the
+   *       total. Both errors only LOWER the ratio: this tally may under-ratify, it cannot
+   *       over-ratify. {@code dRepActivity} is the smaller of the seed's and the current value, so
+   *       a later increase cannot widen the proof.
+   * </ul>
+   */
   static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs recurringRatifyInputs(
       LiveCommittee committee,
       GovernanceTracker governanceTracker,

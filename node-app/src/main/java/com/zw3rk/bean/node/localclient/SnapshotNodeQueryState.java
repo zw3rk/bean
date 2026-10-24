@@ -112,10 +112,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // change after tabling). Set once at bootstrap.
   private volatile Map<GovActionId, byte[]> snapshotProposalsRaw;
 
-  // A supplier of the gov-action ids still live-tabled. WS80: no longer read — the pulser decides
-  // which proposals GetProposals serves.
-  private volatile Supplier<Set<GovActionId>> liveTabledIdsSource;
-
   // A supplier of the live GovState — the source of proposals tabled by a FOLLOWED block after the
   // snapshot, which carry byte-exact GovActionState meta (gasProposedIn/gasExpiresAfter + the
   // verbatim procedure). GetProposals appends these after the snapshot proposals, byte-exact —
@@ -284,7 +280,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       Supplier<Set<GovActionId>> liveTabledIds,
       Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovState) {
     this.snapshotProposalsRaw = snapshotProposalsRaw;
-    this.liveTabledIdsSource = liveTabledIds;
     this.liveGovStateSource = liveGovState;
   }
 
@@ -531,6 +526,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   private record StakeSnapshotsView(
       Map<byte[], long[]> perPool, long markTotal, long setTotal, long goTotal) {}
 
+  /**
+   * The {@code GetStakeSnapshots} (20) projection. The mark / set / go triple MUST be read inside
+   * one hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
+   * thread-safe") and {@code rotate()} at an epoch boundary shifts mark→set→go, so three unlocked
+   * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
+   * Encoding happens after the monitor is released (Z-FOLDLOCK).
+   */
   @Override
   public byte[] stakeSnapshotsCbor(byte[] maybePoolIdSetCbor) {
     LedgerReadGate gate = ledgerGate;
@@ -549,13 +551,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return StakingQueryCodec.wrapCbor(inner);
   }
 
-  /**
-   * The {@code GetStakeSnapshots} (20) projection. The mark / set / go triple MUST be read inside
-   * one hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
-   * thread-safe") and {@code rotate()} at an epoch boundary shifts mark→set→go, so three unlocked
-   * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
-   * Encoding happens after the monitor is released (Z-FOLDLOCK).
-   */
   /**
    * The served protocol major for {@link #stakeSnapshotsCbor}: the major of the currently-served
    * PParams array, falling back to {@code 10} when no pparams are served or the array does not

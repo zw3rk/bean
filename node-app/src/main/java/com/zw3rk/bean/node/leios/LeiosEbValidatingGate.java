@@ -186,10 +186,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * either way it recomputes rather than being served a stale answer. Memoizing them instead
    * created the cascade's ratchet: a PARK computed against one base was served for up to {@link
    * #MEMO_RETENTION_SLOTS} slots, including after a reorg onto a fork where the EB WOULD validate.
-   */
-  /**
-   * <b>BEAN-AR-20260818-32 — a precondition on flipping {@link Mode#ENFORCE}, recorded here because
-   * this is the field that carries the hazard.</b>
+   *
+   * <p><b>BEAN-AR-20260818-32 — a precondition on flipping {@link Mode#ENFORCE}, recorded here
+   * because this is the field that carries the hazard.</b>
    *
    * <p>The key is the EB hash alone; nothing binds a verdict to the UTxO base it was computed
    * against, and the only eviction is slot age. So a rollback and re-advance that re-presents the
