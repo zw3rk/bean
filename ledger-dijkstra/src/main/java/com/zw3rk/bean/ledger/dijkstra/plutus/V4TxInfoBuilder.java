@@ -218,6 +218,72 @@ public final class V4TxInfoBuilder {
     }
   }
 
+  /**
+   * One transaction level's pre-sorted views: the sorted inputs, mint policies, withdrawals and
+   * voters, and the decoded guard credentials. Built once per level and shared by every redeemer of
+   * that level, so {@link #scriptPurpose} and {@link #scriptInfo} neither re-sort nor re-decode
+   * CBOR per redeemer. All lists are read-only and owned by the cache.
+   */
+  public static final class LevelCache {
+    private final DijkstraTransaction body;
+    private final List<Transaction.Input> sortedInputs;
+    private final List<byte[]> sortedMintPolicies;
+    private final List<Account> withdrawals;
+    private final List<Governance.Voter> sortedVoters;
+    private final List<Credential> guardCredentials;
+
+    private LevelCache(
+        DijkstraTransaction body,
+        List<Transaction.Input> sortedInputs,
+        List<byte[]> sortedMintPolicies,
+        List<Account> withdrawals,
+        List<Governance.Voter> sortedVoters,
+        List<Credential> guardCredentials) {
+      this.body = body;
+      this.sortedInputs = sortedInputs;
+      this.sortedMintPolicies = sortedMintPolicies;
+      this.withdrawals = withdrawals;
+      this.sortedVoters = sortedVoters;
+      this.guardCredentials = guardCredentials;
+    }
+
+    /** The pre-sorted views of {@code body}, each computed once. */
+    public static LevelCache of(DijkstraTransaction body) {
+      Transaction tx = body.conway();
+      return new LevelCache(
+          body,
+          ScriptContextBuilder.sortedInputs(tx.inputs()),
+          ScriptContextBuilder.sortedMintPolicies(tx),
+          V4TxInfoBuilder.withdrawals(tx),
+          ScriptContextBuilder.sortedVoters(tx),
+          V4TxInfoBuilder.guardCredentials(body));
+    }
+
+    public DijkstraTransaction body() {
+      return body;
+    }
+
+    public List<Transaction.Input> sortedInputs() {
+      return sortedInputs;
+    }
+
+    public List<byte[]> sortedMintPolicies() {
+      return sortedMintPolicies;
+    }
+
+    public List<Account> withdrawals() {
+      return withdrawals;
+    }
+
+    public List<Governance.Voter> sortedVoters() {
+      return sortedVoters;
+    }
+
+    public List<Credential> guardCredentials() {
+      return guardCredentials;
+    }
+  }
+
   // ---- context errors -------------------------------------------------------
 
   /**
@@ -364,9 +430,10 @@ public final class V4TxInfoBuilder {
     }
     Objects.requireNonNull(slotTime, "slotTime");
     Transaction tx = body.conway();
+    LevelCache cache = LevelCache.of(body);
     // The order toPlutusTxInfo binds its Either steps (TxInfo.hs:584-597): the first Left wins.
     byte[] validRange = validRange(tx.validityInterval(), slotTime);
-    List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+    List<Transaction.Input> inputs = cache.sortedInputs();
     List<Transaction.Input> referenceInputs =
         ScriptContextBuilder.sortedInputs(tx.referenceInputs());
     List<byte[]> inputInfos = txInInfos(inputs, utxo);
@@ -380,7 +447,7 @@ public final class V4TxInfoBuilder {
     for (Cert cert : tx.certificates().certs()) {
       txCerts.add(txCert(cert));
     }
-    List<byte[][]> redeemers = redeemers(level, scriptHashesUsed);
+    List<byte[][]> redeemers = redeemers(level, cache, scriptHashesUsed);
     return new PlutusV4Data.TxInfo(
         body.txId(),
         level.subTxIx(),
@@ -389,7 +456,7 @@ public final class V4TxInfoBuilder {
         outputs,
         ScriptDataBuilder.mintValueV3(tx.mint()),
         txCerts,
-        accountAmounts(withdrawals(tx)),
+        accountAmounts(cache.withdrawals()),
         accountAmounts(directDeposits(body)),
         accountBalanceIntervals(body),
         validRange,
@@ -397,7 +464,7 @@ public final class V4TxInfoBuilder {
         requiredTopLevelGuards(body),
         redeemers,
         ScriptContextBuilder.datumMap(level.witnessDatums()),
-        votes(tx),
+        votes(tx, cache.sortedVoters()),
         proposals(tx),
         tx.currentTreasuryValuePresent()
             ? Optional.of(u64(tx.currentTreasuryValue()))
@@ -419,8 +486,17 @@ public final class V4TxInfoBuilder {
    */
   public static byte[] scriptPurpose(
       Pointer pointer, DijkstraTransaction body, Map<Pointer, byte[]> scriptHashesUsed) {
+    return scriptPurpose(pointer, LevelCache.of(body), scriptHashesUsed);
+  }
+
+  /**
+   * {@link #scriptPurpose(Pointer, DijkstraTransaction, Map)} over a pre-sorted {@link LevelCache},
+   * so every redeemer of the same level shares one round of sorting and guard decoding.
+   */
+  public static byte[] scriptPurpose(
+      Pointer pointer, LevelCache level, Map<Pointer, byte[]> scriptHashesUsed) {
     int ix = indexOf(pointer);
-    Object item = item(pointer, body);
+    Object item = item(pointer, level);
     byte[] sh = scriptHashesUsed.get(pointer);
     if (sh == null) {
       throw new ContextError(
@@ -458,8 +534,21 @@ public final class V4TxInfoBuilder {
       DijkstraTransaction body,
       Optional<byte[]> spendingDatum,
       Optional<byte[]> topTxInfo) {
+    return scriptInfo(pointer, LevelCache.of(body), spendingDatum, topTxInfo);
+  }
+
+  /**
+   * {@link #scriptInfo(Pointer, DijkstraTransaction, Optional, Optional)} over a pre-sorted {@link
+   * LevelCache}, so every redeemer of the same level shares one round of sorting and guard
+   * decoding.
+   */
+  public static byte[] scriptInfo(
+      Pointer pointer,
+      LevelCache level,
+      Optional<byte[]> spendingDatum,
+      Optional<byte[]> topTxInfo) {
     int ix = indexOf(pointer);
-    Object item = item(pointer, body);
+    Object item = item(pointer, level);
     return switch (pointer.tag()) {
       case SPENDING ->
           PlutusV4Data.spendingScript(txOutRef((Transaction.Input) item), spendingDatum);
@@ -483,21 +572,21 @@ public final class V4TxInfoBuilder {
    *     {@code TxInfo.hs:206-210}); a guarding pointer at a key-hash guard is one ({@code
    *     GuardsScriptHashView}, {@code TxBody.hs:1261-1273})
    */
-  private static Object item(Pointer pointer, DijkstraTransaction body) {
-    Transaction tx = body.conway();
+  private static Object item(Pointer pointer, LevelCache level) {
+    Transaction tx = level.body().conway();
     int ix = indexOf(pointer);
     // redeemerPointerInverse: SNothing -> RedeemerPointerPointsToNothing (Babbage
     // TxInfo.hs:206-210)
     Object item =
         switch (pointer.tag()) {
-          case SPENDING -> at(ScriptContextBuilder.sortedInputs(tx.inputs()), ix);
-          case MINTING -> at(ScriptContextBuilder.sortedMintPolicies(tx), ix);
+          case SPENDING -> at(level.sortedInputs(), ix);
+          case MINTING -> at(level.sortedMintPolicies(), ix);
           case CERTIFYING -> at(tx.certificates().certs(), ix);
-          case WITHDRAWING -> at(withdrawals(tx), ix);
-          case VOTING -> at(ScriptContextBuilder.sortedVoters(tx), ix);
+          case WITHDRAWING -> at(level.withdrawals(), ix);
+          case VOTING -> at(level.sortedVoters(), ix);
           case PROPOSING -> at(tx.governanceProposals(), ix);
           case GUARDING -> {
-            Credential guard = at(guardCredentials(body), ix);
+            Credential guard = at(level.guardCredentials(), ix);
             yield guard != null && guard.isScript() ? guard : null;
           }
         };
@@ -828,12 +917,13 @@ public final class V4TxInfoBuilder {
   // ---- redeemers ----------------------------------------------------------------
 
   /** {@code Babbage.transTxRedeemers}: every redeemer of the level, in {@code Map} order. */
-  private static List<byte[][]> redeemers(Level level, Map<Pointer, byte[]> scriptHashesUsed) {
+  private static List<byte[][]> redeemers(
+      Level level, LevelCache cache, Map<Pointer, byte[]> scriptHashesUsed) {
     List<Redeemer> sorted = new ArrayList<>(level.redeemers());
     sorted.sort(Comparator.comparing(Redeemer::pointer));
     List<byte[][]> out = new ArrayList<>(sorted.size());
     for (Redeemer r : sorted) {
-      out.add(new byte[][] {scriptPurpose(r.pointer(), level.body(), scriptHashesUsed), r.data()});
+      out.add(new byte[][] {scriptPurpose(r.pointer(), cache, scriptHashesUsed), r.data()});
     }
     return out;
   }
@@ -858,6 +948,11 @@ public final class V4TxInfoBuilder {
    */
   private static List<byte[][]> votes(Transaction tx) {
     return votes(tx.governance().votes(), ScriptContextBuilder.sortedVoters(tx));
+  }
+
+  /** {@link #votes(Transaction)} over a pre-sorted voter list. */
+  private static List<byte[][]> votes(Transaction tx, List<Governance.Voter> sortedVoters) {
+    return votes(tx.governance().votes(), sortedVoters);
   }
 
   /** {@link #votes(Transaction)} of a votes map whose voters are given in the ledger's order. */

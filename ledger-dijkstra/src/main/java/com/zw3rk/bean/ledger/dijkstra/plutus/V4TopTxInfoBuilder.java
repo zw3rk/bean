@@ -201,6 +201,7 @@ public final class V4TopTxInfoBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       byte[] guardingScriptHash) {
+    Objects.requireNonNull(slotTime, "slotTime");
     DijkstraTransaction topBody = top.level().body();
     if (!topBody.prototype().atLeast(LeiosPrototype.W42)) {
       throw new IllegalStateException(
@@ -220,6 +221,50 @@ public final class V4TopTxInfoBuilder {
             "sub-transaction " + i + " must be the level with subTxIx " + i);
       }
     }
+    return buildBatch(top, topTxInfo, subTransactions, utxo, slotTime).assemble(guardingScriptHash);
+  }
+
+  /**
+   * The guard-hash-independent parts of a {@link #topTxInfo}: the sub-transactions' {@code TxInfo}s
+   * (built at most once per transaction), the batch and its {@code TxInfo}s, and the simplified and
+   * starting-interval fields. Built once per transaction and shared by every top-level guarding
+   * script; {@link CachedBatch#assemble} adds only the guard's datums.
+   */
+  public static CachedBatch cachedBatch(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    Objects.requireNonNull(slotTime, "slotTime");
+    DijkstraTransaction topBody = top.level().body();
+    if (!topBody.prototype().atLeast(LeiosPrototype.W42)) {
+      throw new IllegalStateException(
+          "the Plutus V4 TopTxInfo is a prototype-2026w41 rule (plutus 1.71); this level was"
+              + " decoded under "
+              + topBody.prototype());
+    }
+    if (top.level().subTxIx().isPresent()
+        || topTxInfo.subTxIx().isPresent()
+        || !Arrays.equals(topTxInfo.id(), topBody.txId())) {
+      throw new IllegalArgumentException("the top level and its TxInfo must be the top's");
+    }
+    for (int i = 0; i < subTransactions.size(); i++) {
+      if (!subTransactions.get(i).level().subTxIx().equals(OptionalLong.of(i))) {
+        throw new IllegalArgumentException(
+            "sub-transaction " + i + " must be the level with subTxIx " + i);
+      }
+    }
+    return buildBatch(top, topTxInfo, subTransactions, utxo, slotTime);
+  }
+
+  private static CachedBatch buildBatch(
+      LevelInfo top,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    DijkstraTransaction topBody = top.level().body();
 
     // topTxInfoSubTransactions (TxInfo.hs:844-856): in order, the first failure is the result.
     List<PlutusV4Data.TxInfo> subInfos = new ArrayList<>(subTransactions.size());
@@ -237,11 +282,44 @@ public final class V4TopTxInfoBuilder {
     List<PlutusV4Data.TxInfo> batchInfos = new ArrayList<>(subInfos);
     batchInfos.add(topTxInfo);
 
-    return new TopTxInfo(
+    return new CachedBatch(
+        batch,
         subInfos,
-        guardDatums(batch, guardingScriptHash),
-        V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()),
-        simplified(batch, batchInfos, slotTime));
+        simplified(batch, batchInfos, slotTime),
+        V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()));
+  }
+
+  /**
+   * A transaction's {@code TopTxInfo} inputs that do not depend on the guarding script's hash: the
+   * sub-transactions' {@code TxInfo}s with the batch's simplified and starting-interval fields.
+   * {@link #assemble} adds the guard's datums for one guarding script hash.
+   */
+  public static final class CachedBatch {
+    private final List<LevelInfo> batch;
+    private final List<PlutusV4Data.TxInfo> subInfos;
+    private final PlutusV4Data.TopTxInfoSimplified simplified;
+    private final List<byte[][]> startingAccountBalanceIntervals;
+
+    private CachedBatch(
+        List<LevelInfo> batch,
+        List<PlutusV4Data.TxInfo> subInfos,
+        PlutusV4Data.TopTxInfoSimplified simplified,
+        List<byte[][]> startingAccountBalanceIntervals) {
+      this.batch = batch;
+      this.subInfos = subInfos;
+      this.simplified = simplified;
+      this.startingAccountBalanceIntervals = startingAccountBalanceIntervals;
+    }
+
+    /** The {@code TopTxInfo} for the guard {@code guardingScriptHash}. */
+    public TopTxInfo assemble(byte[] guardingScriptHash) {
+      Objects.requireNonNull(guardingScriptHash, "guardingScriptHash");
+      return new TopTxInfo(
+          subInfos,
+          guardDatums(batch, guardingScriptHash),
+          startingAccountBalanceIntervals,
+          simplified);
+    }
   }
 
   // ---- topTxInfoDatums ----------------------------------------------------------------------

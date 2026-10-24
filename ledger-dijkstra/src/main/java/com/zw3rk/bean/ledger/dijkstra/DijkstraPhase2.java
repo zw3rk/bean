@@ -40,6 +40,7 @@ import com.zw3rk.bean.ledger.dijkstra.plutus.V4TopTxInfoBuilder;
 import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -627,8 +628,9 @@ public final class DijkstraPhase2 {
         subWitnesses.add(Witnesses.of(sub.rawWitnessSet(), generation));
       }
       // getDijkstraScriptsProvided: the top's, then each sub-transaction's (Map.unions keeps the
-      // first; one hash names one script, so the order changes nothing).
-      Map<String, WitnessSet.PlutusScript> provided = new LinkedHashMap<>();
+      // first; one hash names one script, so the order changes nothing). Keyed by the binary
+      // script hash: equal exactly when the old hex keys were equal.
+      Map<ByteBuffer, WitnessSet.PlutusScript> provided = new LinkedHashMap<>();
       addProvided(provided, top.conway(), topWitnesses, utxo);
       for (int i = 0; i < subs.size(); i++) {
         addProvided(provided, subs.get(i).body().conway(), subWitnesses.get(i), utxo);
@@ -648,7 +650,7 @@ public final class DijkstraPhase2 {
    * no phase 2): the reference scripts of its inputs and reference inputs, and its witness scripts.
    */
   private static void addProvided(
-      Map<String, WitnessSet.PlutusScript> provided,
+      Map<ByteBuffer, WitnessSet.PlutusScript> provided,
       Transaction level,
       Witnesses witnesses,
       Map<Transaction.Input, UtxoEntry> utxo) {
@@ -656,11 +658,11 @@ public final class DijkstraPhase2 {
       UtxoEntry entry = utxo.get(in);
       if (entry != null && entry.referenceScript() != null) {
         provided.putIfAbsent(
-            HEX.formatHex(entry.referenceScript().scriptHash()), entry.referenceScript());
+            ByteBuffer.wrap(entry.referenceScript().scriptHash()), entry.referenceScript());
       }
     }
     for (WitnessSet.PlutusScript script : witnesses.plutusScripts()) {
-      provided.putIfAbsent(HEX.formatHex(script.scriptHash()), script);
+      provided.putIfAbsent(ByteBuffer.wrap(script.scriptHash()), script);
     }
   }
 
@@ -671,10 +673,10 @@ public final class DijkstraPhase2 {
   private static List<Used> used(
       DijkstraTransaction body,
       Map<Transaction.Input, UtxoEntry> utxo,
-      Map<String, WitnessSet.PlutusScript> provided) {
+      Map<ByteBuffer, WitnessSet.PlutusScript> provided) {
     List<Used> out = new ArrayList<>();
     for (ScriptPurposePlan.ScriptNeed need : ScriptPurposePlan.scriptsNeeded(body.conway(), utxo)) {
-      WitnessSet.PlutusScript script = provided.get(HEX.formatHex(need.hash()));
+      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(need.hash()));
       if (script != null) {
         out.add(new Used(need.tag(), need.index(), need.hash(), script));
       }
@@ -686,7 +688,7 @@ public final class DijkstraPhase2 {
       if (!guard.isScript()) {
         continue; // a key-hash guard is a required signer, not a script need
       }
-      WitnessSet.PlutusScript script = provided.get(HEX.formatHex(guard.hash()));
+      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(guard.hash()));
       if (script != null) {
         out.add(new Used(WitnessSet.Redeemer.Tag.GUARD, ix, guard.hash(), script));
       }
@@ -745,6 +747,11 @@ public final class DijkstraPhase2 {
     private byte[] v4TxInfoData;
     private V4TxInfoBuilder.ContextError v4TxInfoError;
     private Transaction legacyTransaction;
+    private V4TxInfoBuilder.Level cachedTopLevel;
+    private V4TxInfoBuilder.LevelCache topCache;
+    private V4TopTxInfoBuilder.LevelInfo cachedTopLevelInfo;
+    private List<V4TopTxInfoBuilder.LevelInfo> cachedSubLevelInfos;
+    private V4TopTxInfoBuilder.CachedBatch cachedBatch;
 
     TopContext(
         DijkstraTx.DecodedTransaction transaction,
@@ -796,11 +803,33 @@ public final class DijkstraPhase2 {
           Math.max(protocolMajor, 12));
     }
 
-    /** The top level's V4 {@code Level}: its body, redeemers and witness datums, no index. */
+    /**
+     * The top level's V4 {@code Level}: its body, redeemers and witness datums, no index — built
+     * once and shared by every script of the transaction, with its pre-sorted views.
+     */
     private V4TxInfoBuilder.Level topLevel() {
-      WitnessSet typed = batch.topWitnesses().typed();
-      return new V4TxInfoBuilder.Level(
-          transaction.body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.empty());
+      if (cachedTopLevel == null) {
+        WitnessSet typed = batch.topWitnesses().typed();
+        cachedTopLevel =
+            new V4TxInfoBuilder.Level(
+                transaction.body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.empty());
+        topCache = V4TxInfoBuilder.LevelCache.of(transaction.body());
+      }
+      return cachedTopLevel;
+    }
+
+    /** The top level's pre-sorted views, built once with {@link #topLevel()}. */
+    private V4TxInfoBuilder.LevelCache topCache() {
+      topLevel();
+      return topCache;
+    }
+
+    /** The top level's {@code LevelInfo}, built once and shared by every guarding script. */
+    private V4TopTxInfoBuilder.LevelInfo topLevelInfo() {
+      if (cachedTopLevelInfo == null) {
+        cachedTopLevelInfo = new V4TopTxInfoBuilder.LevelInfo(topLevel(), topHashesUsed);
+      }
+      return cachedTopLevelInfo;
     }
 
     /** The top level's V4 {@code TxInfo}, built once; its context error, if any, every time. */
@@ -829,25 +858,23 @@ public final class DijkstraPhase2 {
       PlutusV4Data.TxInfo txInfo = v4TxInfo();
       DijkstraTransaction top = transaction.body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
-      V4TxInfoBuilder.scriptPurpose(pointer, top, topHashesUsed);
+      V4TxInfoBuilder.scriptPurpose(pointer, topCache(), topHashesUsed);
       Optional<byte[]> datum =
           Optional.ofNullable(
               Phase2Validator.spendingDatum(
                   redeemer, top.conway(), utxo, batch.topWitnesses().typed()));
       Optional<byte[]> topTxInfo = Optional.empty();
       if (used.tag() == WitnessSet.Redeemer.Tag.GUARD) {
-        topTxInfo =
-            Optional.of(
-                V4TopTxInfoBuilder.topTxInfo(
-                        new V4TopTxInfoBuilder.LevelInfo(topLevel(), topHashesUsed),
-                        txInfo,
-                        subLevelInfos(),
-                        utxo,
-                        slotTime,
-                        used.hash())
-                    .toData());
+        // The sub-level TxInfos and the guard-hash-independent TopTxInfo parts are built at
+        // most once per transaction; each guard adds only its own datums.
+        if (cachedBatch == null) {
+          cachedBatch =
+              V4TopTxInfoBuilder.cachedBatch(
+                  topLevelInfo(), txInfo, subLevelInfos(), utxo, slotTime);
+        }
+        topTxInfo = Optional.of(cachedBatch.assemble(used.hash()).toData());
       }
-      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, top, datum, topTxInfo);
+      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
               ? redeemer.redeemerCbor()
@@ -855,19 +882,28 @@ public final class DijkstraPhase2 {
       return PlutusV4Data.scriptContext(v4TxInfoData, redeemerData, scriptInfo, used.hash());
     }
 
-    /** Each sub-transaction's level, {@code Just i}, with its own script hashes used. */
+    /**
+     * Each sub-transaction's level, {@code Just i}, with its own script hashes used — built once
+     * and shared by every guarding script.
+     */
     private List<V4TopTxInfoBuilder.LevelInfo> subLevelInfos() {
-      List<V4TopTxInfoBuilder.LevelInfo> out = new ArrayList<>(batch.subs().size());
-      for (int i = 0; i < batch.subs().size(); i++) {
-        SubLevel sub = batch.subs().get(i);
-        WitnessSet typed = sub.witnesses().typed();
-        out.add(
-            new V4TopTxInfoBuilder.LevelInfo(
-                new V4TxInfoBuilder.Level(
-                    sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(i)),
-                hashesUsed(sub.used())));
+      if (cachedSubLevelInfos == null) {
+        List<V4TopTxInfoBuilder.LevelInfo> out = new ArrayList<>(batch.subs().size());
+        for (int i = 0; i < batch.subs().size(); i++) {
+          SubLevel sub = batch.subs().get(i);
+          WitnessSet typed = sub.witnesses().typed();
+          out.add(
+              new V4TopTxInfoBuilder.LevelInfo(
+                  new V4TxInfoBuilder.Level(
+                      sub.sub().body(),
+                      v4Redeemers(typed),
+                      typed.plutusDatums(),
+                      OptionalLong.of(i)),
+                  hashesUsed(sub.used())));
+        }
+        cachedSubLevelInfos = out;
       }
-      return out;
+      return cachedSubLevelInfos;
     }
 
     @Override
@@ -902,6 +938,7 @@ public final class DijkstraPhase2 {
     private final Map<Transaction.Input, UtxoEntry> utxo;
     private final SlotTime slotTime;
     private final V4TxInfoBuilder.Level level;
+    private final V4TxInfoBuilder.LevelCache cache;
     private final Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
 
     private PlutusV4Data.TxInfo v4TxInfo;
@@ -916,6 +953,7 @@ public final class DijkstraPhase2 {
       this.level =
           new V4TxInfoBuilder.Level(
               sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(index));
+      this.cache = V4TxInfoBuilder.LevelCache.of(sub.sub().body());
       this.hashes = hashesUsed(sub.used());
     }
 
@@ -933,12 +971,12 @@ public final class DijkstraPhase2 {
       v4TxInfo();
       DijkstraTransaction body = sub.sub().body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
-      V4TxInfoBuilder.scriptPurpose(pointer, body, hashes);
+      V4TxInfoBuilder.scriptPurpose(pointer, cache, hashes);
       Optional<byte[]> datum =
           Optional.ofNullable(
               Phase2Validator.spendingDatum(
                   redeemer, body.conway(), utxo, sub.witnesses().typed()));
-      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, body, datum, Optional.empty());
+      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, cache, datum, Optional.empty());
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
               ? redeemer.redeemerCbor()

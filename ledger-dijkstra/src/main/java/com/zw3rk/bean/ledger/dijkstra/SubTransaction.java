@@ -22,6 +22,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -102,26 +103,27 @@ public record SubTransaction(
     // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet
     // uses
     // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the
-    // body).
-    Set<String> seen = new HashSet<>();
+    // body). The keys are binary: equal exactly when the old hex keys were equal, with hex
+    // formatted only for the error message.
+    Set<ByteBuffer> seen = new HashSet<>();
     // PLT6-2: the transaction id is a hash of the body alone, so two elements can share it while
     // differing in their witness set or auxiliary data — and would then be validated (and
     // double-counted in the aggregate balance) twice. The network's OSet admits no such pair, so
     // neither does this decoder.
-    Set<String> seenTxIds = new HashSet<>();
+    Set<ByteBuffer> seenTxIds = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       byte[] rawSubTransaction = CborSegments.bytes(r.readRawItem());
-      if (!seen.add(HEX.formatHex(rawSubTransaction))) {
+      if (!seen.add(ByteBuffer.wrap(rawSubTransaction))) {
         throw new IllegalStateException(
             "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
                 + " sub_transaction must be distinct");
       }
       SubTransaction sub = decodeOne(rawSubTransaction, prototype);
-      String txIdHex = HEX.formatHex(sub.body().txId());
-      if (!seenTxIds.add(txIdHex)) {
-        throw new CborException("duplicate sub_transaction txId in key 25: " + txIdHex);
+      byte[] txId = sub.body().txId();
+      if (!seenTxIds.add(ByteBuffer.wrap(txId))) {
+        throw new CborException("duplicate sub_transaction txId in key 25: " + HEX.formatHex(txId));
       }
       subs.add(sub);
     }

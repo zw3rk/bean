@@ -17,7 +17,6 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AdmissionRules;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Cert;
@@ -1059,21 +1058,28 @@ public final class DijkstraLedgerValidator {
       // P7: the top transaction's own key 24 (prototype-2026w36) names guards it must carry too.
       requireRequiredTopLevelGuardsAreGuards(body, List.of());
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
-      requireLevelScriptIntegrity(
-          conway,
-          decoded.rawBody(),
-          decoded.rawWitnessSet(),
-          resolved,
+      // The V4 scripts of the one witness set, parsed once and reused by every rule below.
+      List<WitnessSet.PlutusScript> v4Scripts =
+          DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype());
+      Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts =
           dijkstraProvidedPlutusScripts(
-              decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved));
+              body.prototype(),
+              conway,
+              witnessSet,
+              v4Scripts,
+              resolved,
+              List.of(),
+              List.of(),
+              List.of(),
+              resolved);
+      requireLevelScriptIntegrity(
+          conway, decoded.rawBody(), decoded.rawWitnessSet(), resolved, providedPlutusScripts);
       // PLT5-8: the single-level hierarchy provides exactly its own scripts.
       validateRequiredTopLevelGuardDatums(
           body,
           true,
           LedgerValidator.providedNativeScripts(conway, witnessSet, resolved).keySet(),
-          dijkstraProvidedPlutusScripts(
-                  decoded, conway, witnessSet, resolved, List.of(), List.of(), List.of(), resolved)
-              .keySet());
+          providedPlutusScripts.keySet());
       if (!phase2Valid) {
         // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
         // CERTS, direct deposits), GOV, and account/cert/gov state folds are gated on `tx ^.
@@ -1082,8 +1088,7 @@ public final class DijkstraLedgerValidator {
         // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
         conwayValidator.setGuards(guardCredentials(body)); // T14
-        conwayValidator.setPlutusV4WitnessScripts(
-            DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
+        conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
         // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
         conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
         conwayValidator.requireValidityInterval(conway, slot);
@@ -1127,8 +1132,7 @@ public final class DijkstraLedgerValidator {
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
       conwayValidator.setGuards(guardCredentials(body)); // T14
       // J4: the PlutusV4 witness scripts of key 8 (rc-2026w41; none before), for TX-10.
-      conwayValidator.setPlutusV4WitnessScripts(
-          DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
+      conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
       // NDC-5 O1 (00055-00057): LEDGER's validateAllRefScriptSize (Dijkstra Ledger.hs:423,
@@ -1191,17 +1195,13 @@ public final class DijkstraLedgerValidator {
    * DijkstraStrictDecodeTest#bothMempoolArityFormsAreChargedTheSameSizeBase}.
    */
   private static long canonicalStandaloneSize(DijkstraTx.DecodedTransaction decoded) {
-    CborWriter writer =
-        new CborWriter()
-            .writeArrayHeader(3)
-            .writeEncoded(decoded.rawBody())
-            .writeEncoded(decoded.rawWitnessSet());
-    if (decoded.rawAuxiliaryData() == null) {
-      writer.writeNull();
-    } else {
-      writer.writeEncoded(decoded.rawAuxiliaryData());
-    }
-    return writer.toByteArray().length;
+    // A fixed 3-element [body, wits, aux/null]: the 1-byte array head, the verbatim component
+    // bytes, and a 1-byte null when there is no auxiliary data — no writer or copy is needed.
+    byte[] aux = decoded.rawAuxiliaryData();
+    return 1L
+        + decoded.rawBody().length
+        + decoded.rawWitnessSet().length
+        + (aux == null ? 1L : aux.length);
   }
 
   /**
@@ -1437,28 +1437,39 @@ public final class DijkstraLedgerValidator {
     // below resolves. Each sub-transaction's witness set is typed here, ahead of the per-level
     // rules: a deferred novelty keeps its precedence over a rule verdict.
     List<WitnessSet> subWitnessSets = new ArrayList<>(subs.size());
+    List<Map<Transaction.Input, UtxoEntry>> subResolvedList = new ArrayList<>(subs.size());
     Map<Transaction.Input, UtxoEntry> hierarchyResolved = new HashMap<>(parentResolved);
     Map<String, NativeScript> hierarchyScripts =
         new HashMap<>(
             LedgerValidator.providedNativeScripts(parentConway, parentWits, parentResolved));
-    for (SubTransaction sub : subs) {
+    for (int i = 0; i < subs.size(); i++) {
+      SubTransaction sub = subs.get(i);
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
-      Transaction subConway = withGuards(sub.body());
+      Transaction subConway = subLevels.get(i);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
+      subResolvedList.add(subResolved);
       hierarchyResolved.putAll(subResolved);
       LedgerValidator.providedNativeScripts(subConway, subWits, subResolved)
           .forEach(hierarchyScripts::putIfAbsent);
       subWitnessSets.add(subWits);
     }
+    // The V4 scripts of every witness set, parsed once and reused by every rule below.
+    List<WitnessSet.PlutusScript> parentV4 =
+        DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype());
+    List<List<WitnessSet.PlutusScript>> subV4 = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      subV4.add(DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
+    }
     Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts =
         dijkstraProvidedPlutusScripts(
-            decoded,
+            parent.prototype(),
             parentConway,
             parentWits,
+            parentV4,
             parentResolved,
-            subs,
             subLevels,
             subWitnessSets,
+            subV4,
             hierarchyResolved);
     requireLevelScriptIntegrity(
         parentConway,
@@ -1477,8 +1488,7 @@ public final class DijkstraLedgerValidator {
     parentValidator.setOrderedGuards(orderedGuardCredentials(parent));
     // NDC-2: the parent's PlutusV4 witness scripts are scripts of its UTXOW (well-formedness only;
     // the hierarchy's TX-10 rules are not given them here).
-    parentValidator.setPlutusV4ScriptsForWellFormedness(
-        DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype()));
+    parentValidator.setPlutusV4ScriptsForWellFormedness(parentV4);
     // Utxow.hs:277 (the aggregate missing / extraneous test) precedes :301 (well-formedness): the
     // top transaction's own test runs after requireHierarchyScriptWitnesses below.
     parentValidator.setScriptWellFormedDeferred(true);
@@ -1511,8 +1521,12 @@ public final class DijkstraLedgerValidator {
     // 505fa722); in legacy mode UTXOW drops the sub-transactions first, which is the w36 rule.
     if (parent.prototype().atLeast(LeiosPrototype.W42)
         && !LedgerValidator.plutusLegacyMode(
-            parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
-      parentValidator.setHierarchySupplementalDatumHashes(subSupplementalDatumHashes(subLevels));
+            parentConway,
+            parentWits,
+            parentResolved,
+            providedScriptsOf(subLevels, subWitnessSets, subResolvedList))) {
+      parentValidator.setHierarchySupplementalDatumHashes(
+          subSupplementalDatumHashes(subLevels, subResolvedList));
     }
     parentValidator.requireInputsAndWitnesses(
         phase2Valid ? parentConway : withoutCertificateDepositChecks(parentConway), parentWits);
@@ -1570,20 +1584,18 @@ public final class DijkstraLedgerValidator {
       if (phase2Valid) {
         requireState(subConway, subState.gov());
       }
-      Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
+      Map<Transaction.Input, UtxoEntry> subResolved = subResolvedList.get(i);
       requireLevelScriptIntegrity(
           subConway, sub.rawBody(), sub.rawWitnessSet(), subResolved, providedPlutusScripts);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
       // J4/PLT6-1: the sub level's own key-8 PlutusV4 witness scripts, like the top level's.
-      subValidator.setPlutusV4WitnessScripts(
-          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
+      subValidator.setPlutusV4WitnessScripts(subV4.get(i));
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       subValidator.setOrderedGuards(orderedGuardCredentials(sub.body()));
       // NDC-2: SUBUTXOW judges the sub level's own witness scripts, V4 of key 8 included.
-      subValidator.setPlutusV4ScriptsForWellFormedness(
-          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
+      subValidator.setPlutusV4ScriptsForWellFormedness(subV4.get(i));
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
       // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
@@ -1629,12 +1641,8 @@ public final class DijkstraLedgerValidator {
     scriptWitnessSets.addAll(subWitnessSets);
     // J4: with every level's PlutusV4 witness scripts of key 8 (rc-2026w41; none before).
     List<List<WitnessSet.PlutusScript>> scriptPlutusV4 = new ArrayList<>(subs.size() + 1);
-    scriptPlutusV4.add(
-        DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype()));
-    for (SubTransaction sub : subs) {
-      scriptPlutusV4.add(
-          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
-    }
+    scriptPlutusV4.add(parentV4);
+    scriptPlutusV4.addAll(subV4);
     LedgerValidator.requireHierarchyScriptWitnesses(
         scriptLevels, scriptWitnessSets, scriptPlutusV4, hierarchyResolved);
     parentValidator.requireDeferredScriptsWellFormed(parentConway, parentWits);
@@ -1683,7 +1691,7 @@ public final class DijkstraLedgerValidator {
           parentConway,
           parentWits,
           parentResolved,
-          subs,
+          providedScriptsOf(subLevels, subWitnessSets, subResolvedList),
           phase2Valid ? subConways : List.of(),
           phase2Valid);
     }
@@ -2178,6 +2186,27 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * {@link #providedScriptsOf(List)} over already-resolved levels: the sub-transaction bodies
+   * projected once ({@code subLevels}) with their typed witness sets and resolved inputs, so a
+   * judged hierarchy never resolves the same level twice. The witness sets are the required typed
+   * ones, which coincide with the judged ones wherever this runs (a novelty would already have
+   * thrown).
+   */
+  private List<LedgerValidator.ProvidedScripts> providedScriptsOf(
+      List<Transaction> subLevels,
+      List<WitnessSet> subWitnessSets,
+      List<Map<Transaction.Input, UtxoEntry>> subResolvedList) {
+    List<LedgerValidator.ProvidedScripts> levels = new ArrayList<>(subLevels.size());
+    for (int i = 0; i < subLevels.size(); i++) {
+      Transaction subConway = subLevels.get(i);
+      levels.add(
+          new LedgerValidator.ProvidedScripts(
+              subWitnessSets.get(i), subConway.readInputs(), subResolvedList.get(i)));
+    }
+    return List.copyOf(levels);
+  }
+
+  /**
    * {@code ValueNotConservedInLegacyMode} (Q6): a top transaction in Plutus legacy mode conserves
    * value <em>on its own</em>, with its sub-transactions cleared, as well as in the aggregate.
    *
@@ -2214,14 +2243,14 @@ public final class DijkstraLedgerValidator {
       Transaction parentConway,
       WitnessSet parentWits,
       Map<Transaction.Input, UtxoEntry> parentResolved,
-      List<SubTransaction> subs,
+      List<LedgerValidator.ProvidedScripts> subProvided,
       List<Transaction> subConways,
       boolean phase2Valid) {
     // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
     // phase-2-valid transaction; the caller gates that (validateWithSubTransactions, LF4).
     if (!prototype.atLeast(LeiosPrototype.W42)
         || !LedgerValidator.plutusLegacyMode(
-            parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
+            parentConway, parentWits, parentResolved, subProvided)) {
       return;
     }
     try {
@@ -2243,9 +2272,11 @@ public final class DijkstraLedgerValidator {
    * of each output its reference inputs name in the original UTxO ({@code
    * eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:74-84}). Lowercase hex.
    */
-  private Set<String> subSupplementalDatumHashes(List<Transaction> subLevels) {
+  private Set<String> subSupplementalDatumHashes(
+      List<Transaction> subLevels, List<Map<Transaction.Input, UtxoEntry>> subResolvedList) {
     Set<String> hashes = new HashSet<>();
-    for (Transaction sub : subLevels) {
+    for (int i = 0; i < subLevels.size(); i++) {
+      Transaction sub = subLevels.get(i);
       List<Transaction.Output> outputs = new ArrayList<>(sub.outputs());
       if (sub.collateral() != null && sub.collateral().returnOutput() != null) {
         outputs.add(sub.collateral().returnOutput());
@@ -2253,7 +2284,7 @@ public final class DijkstraLedgerValidator {
       for (Transaction.Output output : outputs) {
         addDatumHash(hashes, output.datum());
       }
-      Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(sub);
+      Map<Transaction.Input, UtxoEntry> resolved = subResolvedList.get(i);
       for (Transaction.Input reference : sub.referenceInputs()) {
         UtxoEntry entry = resolved.get(reference);
         addDatumHash(hashes, entry == null ? null : entry.datum());
@@ -2351,7 +2382,8 @@ public final class DijkstraLedgerValidator {
       List<Transaction> subs,
       Set<String> registeredBeside,
       boolean phase2Valid) {
-    requireAggregateAssetConservation(parent, subs);
+    List<Transaction> levels = allLevels(parent, subs);
+    requireAggregateAssetConservation(levels);
 
     long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
     boolean parentPoolRegistration = parent.certificates().poolRegistration();
@@ -2361,7 +2393,7 @@ public final class DijkstraLedgerValidator {
     }
     BigInteger consumed = BigInteger.ZERO;
     BigInteger produced = BigInteger.ZERO;
-    for (Transaction level : allLevels(parent, subs)) {
+    for (Transaction level : levels) {
       BigInteger resolvedInputCoin = BigInteger.ZERO;
       for (Transaction.Input input : level.inputs()) {
         resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(coinOf(input)));
@@ -2391,9 +2423,8 @@ public final class DijkstraLedgerValidator {
     boolean poolDepositsPriced = certState != null && pparams != null;
     if (poolDepositsPriced) {
       Set<String> priced = new HashSet<>(registeredBeside);
-      for (Transaction level : allLevels(parent, subs)) {
+      for (Transaction level : levels) {
         produced = produced.add(newPoolDeposits(level, priced));
-        priced.addAll(poolsRegisteredBy(List.of(level)));
       }
     }
     if ((parentPoolRegistration || subPoolRegistration) && !poolDepositsPriced) {
@@ -2525,19 +2556,22 @@ public final class DijkstraLedgerValidator {
    * numNewRegPoolCerts <×> ppPoolDeposit} of {@code shelleyTotalDepositsTxCerts} (cardano-ledger
    * {@code a8202cd7f3}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:618-630};
    * {@code cardano-ledger-conway-1.22.1.0}, {@code :614-626}), and the same count Conway's
-   * single-level path makes in {@link LedgerValidator}. A pool id in {@code registeredBeside}
-   * counts as registered too. Requires {@code certState} and {@code pparams}.
+   * single-level path makes in {@link LedgerValidator}. A pool id in {@code priced} counts as
+   * registered too, and the level's newly seen pool ids are added to it, so the caller pricing the
+   * levels in sequence needs no second walk over the level's certificates. Requires {@code
+   * certState} and {@code pparams}.
    */
-  private BigInteger newPoolDeposits(Transaction level, Set<String> registeredBeside) {
+  private BigInteger newPoolDeposits(Transaction level, Set<String> priced) {
     Set<String> newPools = new HashSet<>();
     for (Cert cert : level.certificates().certs()) {
       if (cert instanceof Cert.PoolRegister registration) {
         String poolId = HexFormat.of().formatHex(registration.poolId());
-        if (!certState.isPoolRegistered(poolId) && !registeredBeside.contains(poolId)) {
+        if (!certState.isPoolRegistered(poolId) && !priced.contains(poolId)) {
           newPools.add(poolId);
         }
       }
     }
+    priced.addAll(newPools);
     return ValueConservation.u64(pparams.poolDeposit())
         .multiply(BigInteger.valueOf(newPools.size()));
   }
@@ -2547,9 +2581,9 @@ public final class DijkstraLedgerValidator {
    * quantity == Σ mint quantity}, computed as a single net map that must be all-zero. Mirrors
    * Conway's per-tx {@code requireAssetConservation}, summed over the parent and all sub-txs.
    */
-  private void requireAggregateAssetConservation(Transaction parent, List<Transaction> subs) {
+  private void requireAggregateAssetConservation(List<Transaction> levels) {
     Map<AssetId, BigInteger> net = new HashMap<>();
-    for (Transaction level : allLevels(parent, subs)) {
+    for (Transaction level : levels) {
       for (Transaction.Output output : level.outputs()) {
         output.value().multiAsset().addInto(net, +1); // produced
       }
@@ -2887,27 +2921,20 @@ public final class DijkstraLedgerValidator {
   }
 
   private static Map<String, WitnessSet.PlutusScript.Language> dijkstraProvidedPlutusScripts(
-      DijkstraTx.DecodedTransaction decoded,
+      LeiosPrototype prototype,
       Transaction parentConway,
       WitnessSet parentWits,
+      List<WitnessSet.PlutusScript> parentV4,
       Map<Transaction.Input, UtxoEntry> parentResolved,
-      List<SubTransaction> subs,
       List<Transaction> subLevels,
       List<WitnessSet> subWitnessSets,
+      List<List<WitnessSet.PlutusScript>> subV4,
       Map<Transaction.Input, UtxoEntry> hierarchyResolved) {
     Map<String, WitnessSet.PlutusScript.Language> out = new HashMap<>();
-    LeiosPrototype prototype = decoded.body().prototype();
-    addProvidedPlutusScripts(
-        out, parentConway, parentWits, decoded.rawWitnessSet(), prototype, parentResolved);
-    for (int i = 0; i < subs.size(); i++) {
-      SubTransaction sub = subs.get(i);
+    addProvidedPlutusScripts(out, parentConway, parentWits, parentV4, parentResolved);
+    for (int i = 0; i < subLevels.size(); i++) {
       addProvidedPlutusScripts(
-          out,
-          subLevels.get(i),
-          subWitnessSets.get(i),
-          sub.rawWitnessSet(),
-          prototype,
-          hierarchyResolved);
+          out, subLevels.get(i), subWitnessSets.get(i), subV4.get(i), hierarchyResolved);
     }
     return out;
   }
@@ -2916,8 +2943,7 @@ public final class DijkstraLedgerValidator {
       Map<String, WitnessSet.PlutusScript.Language> out,
       Transaction tx,
       WitnessSet wits,
-      byte[] rawWitnessSet,
-      LeiosPrototype prototype,
+      List<WitnessSet.PlutusScript> v4Scripts,
       Map<Transaction.Input, UtxoEntry> resolved) {
     for (WitnessSet.PlutusScript ps : wits.plutusV1Scripts()) {
       out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
@@ -2928,8 +2954,7 @@ public final class DijkstraLedgerValidator {
     for (WitnessSet.PlutusScript ps : wits.plutusV3Scripts()) {
       out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
     }
-    for (WitnessSet.PlutusScript ps :
-        DijkstraWitnessSet.plutusV4Scripts(rawWitnessSet, prototype)) {
+    for (WitnessSet.PlutusScript ps : v4Scripts) {
       out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
     }
     for (Transaction.Input in : tx.readInputs()) {

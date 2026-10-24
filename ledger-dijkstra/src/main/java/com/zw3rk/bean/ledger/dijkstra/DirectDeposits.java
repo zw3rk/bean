@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -167,13 +168,14 @@ public record DirectDeposits(List<Entry> entries) {
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
-    Set<String> seen = new HashSet<>();
+    // Binary dedup keys: equal exactly when the old hex keys were equal.
+    Set<ByteBuffer> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
       byte[] rewardAccount = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
       requireAccountAddress(rewardAccount);
-      if (!seen.add(HEX.formatHex(rewardAccount))) {
+      if (!seen.add(ByteBuffer.wrap(rewardAccount))) {
         throw new IllegalStateException(
             "duplicate reward_account key in direct_deposits (body key 25)");
       }
