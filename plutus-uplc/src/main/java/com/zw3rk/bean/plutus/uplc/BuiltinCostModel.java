@@ -33,6 +33,9 @@ public final class BuiltinCostModel {
 
   private static final System.Logger LOG = System.getLogger(BuiltinCostModel.class.getName());
 
+  /** RCA-only diagnostic flag, read once: dumping per-call sizes must not cost a system lookup. */
+  private static final boolean RCA_BSDUMP = Boolean.getBoolean("cardano.bean.rca.bsdump");
+
   /**
    * A builtin's two cost functions plus {@code argMask} — the union of the argument indices the two
    * of them read. See {@link CostingFun.Model}: an argument whose size neither function reads must
@@ -196,7 +199,7 @@ public final class BuiltinCostModel {
     long s2 = n > 2 ? sizeOf(fn, args, 2, argMask, textByBytes) : 0;
     // RCA-only diagnostic (work/classA-rca): same condition and same values as argSizes below,
     // formatted exactly as Arrays.toString would render the measured sizes.
-    if (Boolean.getBoolean("cardano.bean.rca.bsdump")
+    if (RCA_BSDUMP
         && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
             || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
       StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
@@ -237,35 +240,47 @@ public final class BuiltinCostModel {
       return 0;
     }
     UplcAst.Const a = args.get(i);
+    // The per-builtin special measures first: when one matches, the default ExMemory.memUsage
+    // walk (an O(bytes x depth) Data re-decode charged nothing by constant-cost functions) never
+    // runs.
+    switch (fn) {
+      case INTEGER_TO_BYTE_STRING -> {
+        if (i == 1 && a instanceof UplcAst.Const.IntegerValue(var w)) {
+          return ExMemory.numBytesAsWords(w);
+        }
+      }
+      case REPLICATE_BYTE -> {
+        if (i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)) {
+          return ExMemory.numBytesAsWords(w);
+        }
+      }
+      case LOOKUP_COIN -> {
+        if (i == 2 && a instanceof UplcAst.Const.ValueValue(var v)) {
+          return ExMemory.valueMaxDepth(v);
+        }
+      }
+      case INSERT_COIN -> {
+        if (i == 3 && a instanceof UplcAst.Const.ValueValue(var v)) {
+          return ExMemory.valueMaxDepth(v);
+        }
+      }
+      case UN_VALUE_DATA -> {
+        if (i == 0 && a instanceof UplcAst.Const.DataValue(var cbor)) {
+          return ExMemory.dataNodeCount(cbor);
+        }
+      }
+      case DROP_LIST -> {
+        if (i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)) {
+          return ExMemory.integerLiterally(w);
+        }
+      }
+      default -> {}
+    }
     // NDC-1: a Text argument is measured per semantics variant (characters under A-C,
     // UTF-8 bytes quot 4 under D-G); every other constant has one measure.
-    long s =
-        !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
-            ? ExMemory.textCharacters(text)
-            : ExMemory.memUsage(a);
-    return switch (fn) {
-      case INTEGER_TO_BYTE_STRING ->
-          i == 1 && a instanceof UplcAst.Const.IntegerValue(var w)
-              ? ExMemory.numBytesAsWords(w)
-              : s;
-      case REPLICATE_BYTE ->
-          i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)
-              ? ExMemory.numBytesAsWords(w)
-              : s;
-      case LOOKUP_COIN ->
-          i == 2 && a instanceof UplcAst.Const.ValueValue(var v) ? ExMemory.valueMaxDepth(v) : s;
-      case INSERT_COIN ->
-          i == 3 && a instanceof UplcAst.Const.ValueValue(var v) ? ExMemory.valueMaxDepth(v) : s;
-      case UN_VALUE_DATA ->
-          i == 0 && a instanceof UplcAst.Const.DataValue(var cbor)
-              ? ExMemory.dataNodeCount(cbor)
-              : s;
-      case DROP_LIST ->
-          i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)
-              ? ExMemory.integerLiterally(w)
-              : s;
-      default -> s;
-    };
+    return !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
+        ? ExMemory.textCharacters(text)
+        : ExMemory.memUsage(a);
   }
 
   /**
@@ -293,19 +308,11 @@ public final class BuiltinCostModel {
       return sizes; // no cost function reads any size: measure nothing at all
     }
     for (int i = 0; i < args.size(); i++) {
-      if ((argMask & (1 << i)) != 0) {
-        UplcAst.Const a = args.get(i);
-        // NDC-1: a Text argument is measured per semantics variant (characters under A-C,
-        // UTF-8 bytes quot 4 under D-G); every other constant has one measure.
-        sizes[i] =
-            !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
-                ? ExMemory.textCharacters(text)
-                : ExMemory.memUsage(a);
-      }
+      sizes[i] = sizeOf(fn, args, i, argMask, textByBytes);
     }
     // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the
     // bytestring-comparison builtins so a cost divergence can be reconciled to the exact call.
-    if (Boolean.getBoolean("cardano.bean.rca.bsdump")
+    if (RCA_BSDUMP
         && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
             || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
       StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
@@ -317,59 +324,7 @@ public final class BuiltinCostModel {
       dbg.append("sizes=").append(java.util.Arrays.toString(sizes));
       LOG.log(System.Logger.Level.WARNING, dbg);
     }
-    switch (fn) {
-      case INTEGER_TO_BYTE_STRING -> {
-        // arg1 (the width) is NumBytesCostedAsNumWords.
-        if (reads(argMask, 1)
-            && sizes.length > 1
-            && args.get(1) instanceof UplcAst.Const.IntegerValue(var w)) {
-          sizes[1] = ExMemory.numBytesAsWords(w);
-        }
-      }
-      case REPLICATE_BYTE -> {
-        // arg0 (the count) is NumBytesCostedAsNumWords.
-        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
-          sizes[0] = ExMemory.numBytesAsWords(n);
-        }
-      }
-      case LOOKUP_COIN -> {
-        // arg2 (the Value) is ValueMaxDepth.
-        if (reads(argMask, 2)
-            && sizes.length > 2
-            && args.get(2) instanceof UplcAst.Const.ValueValue(var v)) {
-          sizes[2] = ExMemory.valueMaxDepth(v);
-        }
-      }
-      case INSERT_COIN -> {
-        // arg3 (the Value) is ValueMaxDepth.
-        if (reads(argMask, 3)
-            && sizes.length > 3
-            && args.get(3) instanceof UplcAst.Const.ValueValue(var v)) {
-          sizes[3] = ExMemory.valueMaxDepth(v);
-        }
-      }
-      case UN_VALUE_DATA -> {
-        // arg0 (the Data) is costed by its node count.
-        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.DataValue(var cbor)) {
-          sizes[0] = ExMemory.dataNodeCount(cbor);
-        }
-      }
-      case DROP_LIST -> {
-        // arg0 (the drop count) is IntegerCostedLiterally (|n|).
-        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
-          sizes[0] = ExMemory.integerLiterally(n);
-        }
-      }
-      default -> {
-        /* default measures already computed */
-      }
-    }
     return sizes;
-  }
-
-  /** Whether argument {@code i}'s size is read by either cost function (see {@code argMask}). */
-  private static boolean reads(int argMask, int i) {
-    return (argMask & (1 << i)) != 0;
   }
 
   private static String readResource(String resource) {

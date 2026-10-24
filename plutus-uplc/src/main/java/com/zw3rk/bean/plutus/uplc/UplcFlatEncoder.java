@@ -18,7 +18,7 @@ package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -36,9 +36,27 @@ public final class UplcFlatEncoder {
   // ---- Write buffer ---------------------------------------------------------
 
   private static final class Writer {
-    final List<Byte> bytes = new ArrayList<>();
+    private byte[] buf = new byte[256];
+    private int len = 0;
     int bitBuf = 0;
     int bitCount = 0;
+
+    private void appendByte(int b) {
+      if (len == buf.length) {
+        buf = Arrays.copyOf(buf, len * 2);
+      }
+      buf[len++] = (byte) b;
+    }
+
+    private void ensureCapacity(int additional) {
+      if ((long) len + additional > buf.length) {
+        int cap = buf.length;
+        while ((long) cap < (long) len + additional) {
+          cap *= 2;
+        }
+        buf = Arrays.copyOf(buf, cap);
+      }
+    }
 
     void writeBit(int b) {
       bitBuf = (bitBuf << 1) | (b & 1);
@@ -54,26 +72,42 @@ public final class UplcFlatEncoder {
       writeNaturalRaw(n);
     }
 
+    /**
+     * Primitive 7-bit-group encoding for {@code n >= 0}, least-significant group first — the exact
+     * bitstream the {@link BigInteger} path produces, without the allocation.
+     */
     void writeNatural(long n) {
-      writeNaturalRaw(BigInteger.valueOf(n));
+      if (n < 0) {
+        writeNaturalRaw(BigInteger.valueOf(n));
+        return;
+      }
+      while ((n & ~0x7FL) != 0) {
+        writeBit(1);
+        writeBits((int) (n & 0x7F), 7);
+        n >>>= 7;
+      }
+      writeBit(0);
+      writeBits((int) (n & 0x7F), 7);
     }
 
     private void writeNaturalRaw(BigInteger n) {
-      if (n.signum() == 0) {
-        writeBit(0); // cont=0
-        writeBits(0, 7);
+      if (n.signum() < 0) {
+        return; // unreachable via writeZigzag/natural callers; the old loop also emitted nothing
+      }
+      if (n.bitLength() <= 62) {
+        writeNatural(n.longValue());
         return;
       }
-      List<Byte> chunks = new ArrayList<>();
-      BigInteger mask = BigInteger.valueOf(127);
-      while (n.signum() > 0) {
-        chunks.add((byte) n.and(mask).intValue());
+      int count = (n.bitLength() + 6) / 7;
+      byte[] chunks = new byte[count];
+      for (int i = 0; i < count; i++) {
+        chunks[i] = (byte) (n.intValue() & 0x7F);
         n = n.shiftRight(7);
       }
-      for (int i = 0; i < chunks.size(); i++) {
-        boolean more = i < chunks.size() - 1;
+      for (int i = 0; i < count; i++) {
+        boolean more = i < count - 1;
         writeBit(more ? 1 : 0);
-        writeBits(chunks.get(i) & 0x7f, 7);
+        writeBits(chunks[i] & 0x7f, 7);
       }
     }
 
@@ -88,7 +122,7 @@ public final class UplcFlatEncoder {
     void flush() {
       if (bitCount > 0) {
         int padding = 8 - bitCount;
-        bytes.add((byte) ((bitBuf << padding) & 0xff));
+        appendByte((bitBuf << padding) & 0xff);
         bitCount = 0;
         bitBuf = 0;
       }
@@ -115,18 +149,18 @@ public final class UplcFlatEncoder {
       int off = 0;
       while (off < data.length) {
         int chunk = Math.min(255, data.length - off);
-        bytes.add((byte) chunk);
-        for (int i = 0; i < chunk; i++) bytes.add(data[off + i]);
+        ensureCapacity(1 + chunk);
+        appendByte(chunk);
+        System.arraycopy(data, off, buf, len, chunk);
+        len += chunk;
         off += chunk;
       }
-      bytes.add((byte) 0); // terminating zero-length block
+      appendByte(0); // terminating zero-length block
     }
 
     byte[] toByteArray() {
       flush();
-      byte[] result = new byte[bytes.size()];
-      for (int i = 0; i < bytes.size(); i++) result[i] = bytes.get(i);
-      return result;
+      return Arrays.copyOf(buf, len);
     }
   }
 
@@ -194,11 +228,11 @@ public final class UplcFlatEncoder {
         // their list order is the constr-tag order (constrTag = index, as decoded/parsed).
         w.writeBits(9, 4);
         encodeTerm(w, scrutinee);
-        List<UplcAst.Term> bodies = new java.util.ArrayList<>(branches.size());
-        for (var branch : branches) {
-          bodies.add(branch.body());
+        for (int i = 0, n = branches.size(); i < n; i++) {
+          w.writeBit(1);
+          encodeTerm(w, branches.get(i).body());
         }
-        encodeTermList(w, bodies);
+        w.writeBit(0);
       }
     }
     ;
@@ -232,64 +266,66 @@ public final class UplcFlatEncoder {
   }
 
   private static void encodeConstType(Writer w, UplcAst.Const c) {
-    List<Integer> tags = new ArrayList<>();
-    buildTypeTags(c, tags);
-    for (int t : tags) {
-      w.writeBit(1);
-      w.writeBits(t, 4);
-    }
+    collectTypeTags(w, c);
     w.writeBit(0); // end of type list
   }
 
-  private static void buildTypeTags(UplcAst.Const c, List<Integer> tags) {
+  /** Stream one 4-bit constant-type tag to {@code w}. */
+  private static void writeTypeTag(Writer w, int tag) {
+    w.writeBit(1);
+    w.writeBits(tag, 4);
+  }
+
+  private static void collectTypeTags(Writer w, UplcAst.Const c) {
     switch (c) {
-      case UplcAst.Const.IntegerValue ignored -> tags.add(0);
-      case UplcAst.Const.ByteStringValue ignored -> tags.add(1);
-      case UplcAst.Const.StringValue ignored -> tags.add(2);
-      case UplcAst.Const.UnitValue ignored -> tags.add(3);
-      case UplcAst.Const.BoolValue ignored -> tags.add(4);
-      case UplcAst.Const.DataValue ignored -> tags.add(8);
-      case UplcAst.Const.Bls12_381_G1_Element ignored -> tags.add(9);
-      case UplcAst.Const.Bls12_381_G2_Element ignored -> tags.add(10);
-      case UplcAst.Const.Bls12_381_MlResult ignored -> tags.add(11);
-      case UplcAst.Const.ValueValue ignored -> tags.add(13);
+      case UplcAst.Const.IntegerValue ignored -> writeTypeTag(w, 0);
+      case UplcAst.Const.ByteStringValue ignored -> writeTypeTag(w, 1);
+      case UplcAst.Const.StringValue ignored -> writeTypeTag(w, 2);
+      case UplcAst.Const.UnitValue ignored -> writeTypeTag(w, 3);
+      case UplcAst.Const.BoolValue ignored -> writeTypeTag(w, 4);
+      case UplcAst.Const.DataValue ignored -> writeTypeTag(w, 8);
+      case UplcAst.Const.Bls12_381_G1_Element ignored -> writeTypeTag(w, 9);
+      case UplcAst.Const.Bls12_381_G2_Element ignored -> writeTypeTag(w, 10);
+      case UplcAst.Const.Bls12_381_MlResult ignored -> writeTypeTag(w, 11);
+      case UplcAst.Const.ValueValue ignored -> writeTypeTag(w, 13);
       case UplcAst.Const.ProtoList(var elementType, var elems) -> {
-        tags.add(7);
-        tags.add(5);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 5);
         // The list's own element type, which an empty list has too: written as a list of
         // integers, `(con (list data) [])` would come back from flat as another type. Only a list
         // built without one falls back to its first element.
         if (elementType != null) {
-          typeTags(elementType, tags);
+          typeTags(w, elementType);
         } else {
-          buildTypeTags(elementOf(elems), tags);
+          collectTypeTags(w, elementOf(elems));
         }
       }
       case UplcAst.Const.ProtoArray(var elementType, var elems) -> {
-        tags.add(7);
-        tags.add(12);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 12);
         // As for a list: the array's own element type, which an empty array has too.
         if (elementType != null) {
-          typeTags(elementType, tags);
+          typeTags(w, elementType);
         } else {
-          buildTypeTags(elementOf(elems), tags);
+          collectTypeTags(w, elementOf(elems));
         }
       }
       case UplcAst.Const.ProtoPair(var fst, var snd) -> {
-        tags.add(7);
-        tags.add(7);
-        tags.add(6);
-        buildTypeTags(fst, tags);
-        buildTypeTags(snd, tags);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 6);
+        collectTypeTags(w, fst);
+        collectTypeTags(w, snd);
       }
     }
   }
 
   /** The tags of a constant type: the inverse of {@link UplcFlatDecoder}'s type decoding. */
-  private static void typeTags(UplcAst.Type type, List<Integer> tags) {
+  private static void typeTags(Writer w, UplcAst.Type type) {
     switch (type) {
       case UplcAst.Type.Ground ground ->
-          tags.add(
+          writeTypeTag(
+              w,
               switch (ground) {
                 case INTEGER -> 0;
                 case BYTESTRING -> 1;
@@ -303,21 +339,21 @@ public final class UplcFlatEncoder {
                 case VALUE -> 13;
               });
       case UplcAst.Type.ListOf(var element) -> {
-        tags.add(7);
-        tags.add(5);
-        typeTags(element, tags);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 5);
+        typeTags(w, element);
       }
       case UplcAst.Type.ArrayOf(var element) -> {
-        tags.add(7);
-        tags.add(12);
-        typeTags(element, tags);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 12);
+        typeTags(w, element);
       }
       case UplcAst.Type.PairOf(var first, var second) -> {
-        tags.add(7);
-        tags.add(7);
-        tags.add(6);
-        typeTags(first, tags);
-        typeTags(second, tags);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 7);
+        writeTypeTag(w, 6);
+        typeTags(w, first);
+        typeTags(w, second);
       }
     }
   }

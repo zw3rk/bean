@@ -314,8 +314,11 @@ public final class Bls12381 {
       int n = Math.min(scalars.length, points.length); // doc contract: truncate to the shorter
       MemorySegment term = n > 0 ? arena.allocate(P1) : null;
       MemorySegment next = n > 0 ? arena.allocate(P1) : null;
+      MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
       for (int i = 0; i < n; i++) {
-        P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
+        scalarSeg.fill((byte) 0);
+        writeScalarLE(scalarSeg, scalars[i]);
+        P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarSeg, 255L);
         P1_ADD.invokeExact(next, acc, term);
         MemorySegment tmp = acc;
         acc = next;
@@ -459,8 +462,11 @@ public final class Bls12381 {
       int n = Math.min(scalars.length, points.length); // doc contract: truncate to the shorter
       MemorySegment term = n > 0 ? arena.allocate(P2) : null;
       MemorySegment next = n > 0 ? arena.allocate(P2) : null;
+      MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
       for (int i = 0; i < n; i++) {
-        P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
+        scalarSeg.fill((byte) 0);
+        writeScalarLE(scalarSeg, scalars[i]);
+        P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarSeg, 255L);
         P2_ADD.invokeExact(next, acc, term);
         MemorySegment tmp = acc;
         acc = next;
@@ -783,14 +789,23 @@ public final class Bls12381 {
    * since the subgroup has order r, so negative or oversize scalars are handled uniformly.
    */
   private static MemorySegment scalarLE(Arena arena, BigInteger s) {
-    BigInteger m = s.mod(R); // BigInteger.mod is always non-negative, in [0, r)
-    byte[] be = m.toByteArray(); // big-endian, possibly with a leading sign byte
-    byte[] le = new byte[32];
-    int n = Math.min(be.length, 32);
-    for (int i = 0; i < n; i++) le[i] = be[be.length - 1 - i]; // reverse to little-endian
-    MemorySegment seg = arena.allocate(32);
-    MemorySegment.copy(le, 0, seg, ValueLayout.JAVA_BYTE, 0, 32);
+    MemorySegment seg = arena.allocate(32); // zeroed
+    writeScalarLE(seg, s);
     return seg;
+  }
+
+  /**
+   * Write {@code s} mod r into {@code seg} as a non-negative little-endian 32-byte scalar. The
+   * segment must already be zeroed (a fresh {@link Arena} allocation is); only the significant
+   * bytes are written. A canonical scalar (already in {@code [0, r)}) skips the {@code mod} copy.
+   */
+  private static void writeScalarLE(MemorySegment seg, BigInteger s) {
+    BigInteger m = (s.signum() >= 0 && s.compareTo(R) < 0) ? s : s.mod(R);
+    byte[] be = m.toByteArray(); // big-endian, possibly with a leading sign byte
+    int n = Math.min(be.length, 32);
+    for (int i = 0; i < n; i++) {
+      seg.set(ValueLayout.JAVA_BYTE, i, be[be.length - 1 - i]); // reverse to little-endian
+    }
   }
 
   private static MemorySegment bytesIn(Arena arena, byte[] bytes, int expected, String which) {

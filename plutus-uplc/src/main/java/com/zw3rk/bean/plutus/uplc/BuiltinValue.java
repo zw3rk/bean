@@ -90,6 +90,14 @@ final class BuiltinValue {
     BigInteger q = Builtins.getInteger(args, 2, "insertCoin");
     var v = getValue(args, 3, "insertCoin");
     String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
+    if (q.signum() == 0) {
+      // Removing a policy/token that is not there changes nothing: return the value untouched
+      // instead of copying its whole outer map.
+      SortedMap<String, BigInteger> existingInner = v.assets().get(csHex);
+      if (existingInner == null || !existingInner.containsKey(tnHex)) {
+        return v;
+      }
+    }
     var assets = UplcAst.Const.ValueValue.newOwnedOuter(v.assets());
     if (q.signum() == 0) {
       SortedMap<String, BigInteger> oldInner = assets.get(csHex);

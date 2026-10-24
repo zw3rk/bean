@@ -528,9 +528,27 @@ final class BuiltinCbor {
           throw new IllegalArgumentException(
               "nested indefinite-length byte-string chunk at offset " + pos);
         }
-        int[] chunkRef = {pos};
-        out.writeBytes(decodeCborByteString(cbor, chunkRef, depth + 1)); // each chunk is definite
-        pos = chunkRef[0];
+        // Each chunk is definite: decode its header inline (the same header, length and bounds
+        // checks the recursive call performed — same messages, same order) and append the slice
+        // directly, without a per-chunk temporary array.
+        if (depth + 1 > MAX_DATA_DEPTH) {
+          throw new IllegalArgumentException("CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
+        }
+        int chunkInitial = cbor[pos] & 0xFF;
+        int chunkMajor = chunkInitial >> 5;
+        int chunkAdditional = chunkInitial & 0x1F;
+        if (chunkMajor != 2) {
+          throw new IllegalArgumentException(
+              "expected CBOR bytestring (major type 2), got " + chunkMajor);
+        }
+        int[] chunkLenRef = {pos + 1};
+        long chunkLen = decodeCborLength(cbor, chunkLenRef, chunkAdditional);
+        int chunkPos = chunkLenRef[0];
+        if (chunkLen < 0 || Long.compareUnsigned(chunkLen, cbor.length - chunkPos) > 0) {
+          throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + chunkLen);
+        }
+        out.write(cbor, chunkPos, (int) chunkLen);
+        pos = chunkPos + (int) chunkLen;
       }
       // PLT-8: running out of bytes without the break is truncated CBOR, not a
       // complete string: fail closed instead of returning the partial bytes.
@@ -542,9 +560,9 @@ final class BuiltinCbor {
       return out.toByteArray();
     }
 
-    int[] lenRef = {pos};
-    long len = decodeCborLength(cbor, lenRef, additional);
-    pos = lenRef[0];
+    posRef[0] = pos;
+    long len = decodeCborLength(cbor, posRef, additional);
+    pos = posRef[0];
 
     // The CBOR length is UNSIGNED-64. decodeCborLength returns it as a signed long, so a header
     // with
@@ -1435,6 +1453,30 @@ final class BuiltinCbor {
     return equalAt(a, new int[] {0}, b, new int[] {0}, 0);
   }
 
+  /**
+   * In-place equality of two <em>definite-length</em> CBOR byte strings: each side's length is
+   * decoded and bounds-validated left-then-right with the exact checks and messages of {@link
+   * #decodeCborByteString}'s definite path, the cursors are advanced past the payloads, and the
+   * slices are compared without allocating either copy.
+   */
+  private static boolean equalDefiniteByteStrings(byte[] a, int[] pa, byte[] b, int[] pb) {
+    int[] refA = {pa[0] + 1};
+    long lenA = decodeCborLength(a, refA, a[pa[0]] & 0x1F);
+    int posA = refA[0];
+    if (lenA < 0 || Long.compareUnsigned(lenA, a.length - posA) > 0) {
+      throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + lenA);
+    }
+    pa[0] = posA + (int) lenA;
+    int[] refB = {pb[0] + 1};
+    long lenB = decodeCborLength(b, refB, b[pb[0]] & 0x1F);
+    int posB = refB[0];
+    if (lenB < 0 || Long.compareUnsigned(lenB, b.length - posB) > 0) {
+      throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + lenB);
+    }
+    pb[0] = posB + (int) lenB;
+    return Arrays.equals(a, posA, posA + (int) lenA, b, posB, posB + (int) lenB);
+  }
+
   private static boolean equalAt(byte[] a, int[] pa, byte[] b, int[] pb, int depth) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
@@ -1446,7 +1488,15 @@ final class BuiltinCbor {
     }
     return switch (kind) {
       case 4 -> decodeCborInteger(a, pa).equals(decodeCborInteger(b, pb));
-      case 5 -> Arrays.equals(decodeCborByteString(a, pa), decodeCborByteString(b, pb));
+      case 5 -> {
+        // Both sides are byte strings (major type 2, established by classifyAt). When both are
+        // definite-length, compare the payload slices in place — no per-side copy. Either side
+        // indefinite falls back to the decoding comparison, exactly as before.
+        if ((a[pa[0]] & 0x1F) != 31 && (b[pb[0]] & 0x1F) != 31) {
+          yield equalDefiniteByteStrings(a, pa, b, pb);
+        }
+        yield Arrays.equals(decodeCborByteString(a, pa), decodeCborByteString(b, pb));
+      }
       case 1 -> {
         boolean[] wa = new boolean[1];
         boolean[] wb = new boolean[1];
