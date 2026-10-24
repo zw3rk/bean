@@ -18,8 +18,12 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
@@ -104,13 +108,32 @@ public final class LeiosEbReuseSet {
    */
   public static final long RETENTION_SLOTS = 4_320;
 
-  /** CertRB slot → the reference hashes that CertRB's fold applied. Ordered for O(log n) rollback. */
+  /**
+   * CertRB slot → the reference hashes that CertRB's fold applied. Ordered for O(log n) rollback.
+   */
   private final NavigableMap<Long, Set<Key>> byCertRbSlot = new TreeMap<>();
 
+  /**
+   * PERF-DS-4-1: how many live buckets hold each reference — {@link #seen} is one map probe. A hash
+   * marked by two CertRBs counts twice; expiry/rollback decrements back to removal.
+   */
+  private final Map<Key, Integer> activeCounts = new HashMap<>();
+
   /** A reference hash by value (a {@code byte[]} has identity equality). */
-  private record Key(String hex) {
+  private record Key(byte[] bytes, int hash) {
     static Key of(byte[] hash) {
-      return new Key(java.util.HexFormat.of().formatHex(hash));
+      byte[] copy = hash.clone();
+      return new Key(copy, Arrays.hashCode(copy));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Key k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
     }
   }
 
@@ -156,10 +179,13 @@ public final class LeiosEbReuseSet {
     if (!referenceHashes.isEmpty()) {
       Set<Key> bucket = byCertRbSlot.computeIfAbsent(certRbSlot, s -> new HashSet<>());
       for (byte[] hash : referenceHashes) {
-        bucket.add(Key.of(hash));
+        Key key = Key.of(hash);
+        if (bucket.add(key)) {
+          activeCounts.merge(key, 1, Integer::sum);
+        }
       }
     }
-    byCertRbSlot.headMap(certRbSlot - RETENTION_SLOTS, false).clear();
+    dropBuckets(byCertRbSlot.headMap(certRbSlot - RETENTION_SLOTS, false).entrySet().iterator());
   }
 
   /**
@@ -168,7 +194,17 @@ public final class LeiosEbReuseSet {
    * them.
    */
   public void rollbackTo(long slot) {
-    byCertRbSlot.tailMap(slot, false).clear();
+    dropBuckets(byCertRbSlot.tailMap(slot, false).entrySet().iterator());
+  }
+
+  /** Remove every bucket from the iterator, decrementing {@link #activeCounts} past each key. */
+  private void dropBuckets(Iterator<Map.Entry<Long, Set<Key>>> buckets) {
+    while (buckets.hasNext()) {
+      for (Key key : buckets.next().getValue()) {
+        activeCounts.computeIfPresent(key, (k, count) -> count > 1 ? count - 1 : null);
+      }
+      buckets.remove();
+    }
   }
 
   /**
@@ -181,7 +217,13 @@ public final class LeiosEbReuseSet {
     LeiosEbReuseSet copy = new LeiosEbReuseSet();
     byCertRbSlot
         .headMap(slot, true)
-        .forEach((certRbSlot, bucket) -> copy.byCertRbSlot.put(certRbSlot, new HashSet<>(bucket)));
+        .forEach(
+            (certRbSlot, bucket) -> {
+              copy.byCertRbSlot.put(certRbSlot, new HashSet<>(bucket));
+              for (Key key : bucket) {
+                copy.activeCounts.merge(key, 1, Integer::sum);
+              }
+            });
     return copy;
   }
 
@@ -195,11 +237,6 @@ public final class LeiosEbReuseSet {
   }
 
   private boolean seen(Key key) {
-    for (Set<Key> bucket : byCertRbSlot.values()) {
-      if (bucket.contains(key)) {
-        return true;
-      }
-    }
-    return false;
+    return activeCounts.containsKey(key);
   }
 }
