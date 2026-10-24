@@ -270,6 +270,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       new ConcurrentHashMap<>();
   // Live resources retained so close() can tear down and join the complete responder tree.
   private final Set<Mux> activeMuxes = ConcurrentHashMap.newKeySet();
+  // The same live muxes by inbound label, so eviction resolves its victim in O(1) instead of
+  // scanning the set per parked entry. Maintained alongside activeMuxes (register after
+  // peerLabel, remove in the same finally).
+  private final ConcurrentHashMap<String, Mux> activeMuxesByLabel = new ConcurrentHashMap<>();
   private final Set<Socket> activeSockets = ConcurrentHashMap.newKeySet();
   // Sockets that hold a connection slot but whose mux is not registered yet (PROXY header read,
   // mux construction). shedExcess must close these too, or it under-sheds in that window.
@@ -1095,26 +1099,30 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * synced peers answering KeepAlive hold every inbound slot forever.
    */
   int evictLongestParkedAtTip() {
-    ArrayList<Map.Entry<String, Long>> parked = new ArrayList<>(parkedAtTip.entrySet());
-    parked.sort(Map.Entry.comparingByValue());
-    for (Map.Entry<String, Long> entry : parked) {
-      Mux victim = null;
-      for (Mux m : activeMuxes) {
-        if (entry.getKey().equals(m.peerLabel())) {
-          victim = m;
-          break;
-        }
-      }
-      if (victim == null) {
+    // Single allocation-free pass: prune entries whose connection is already gone, and remember
+    // the oldest live one. Ties keep the first encountered, as the old sort did.
+    String oldestKey = null;
+    long oldestTime = Long.MAX_VALUE;
+    for (Map.Entry<String, Long> entry : parkedAtTip.entrySet()) {
+      if (activeMuxesByLabel.get(entry.getKey()) == null) {
         parkedAtTip.remove(entry.getKey(), entry.getValue());
-        continue;
+      } else if (entry.getValue() < oldestTime) {
+        oldestTime = entry.getValue();
+        oldestKey = entry.getKey();
       }
-      victim.close();
-      parkedAtTip.remove(entry.getKey(), entry.getValue());
-      parkedEvictions.incrementAndGet();
-      return 1;
     }
-    return 0;
+    if (oldestKey == null) {
+      return 0;
+    }
+    Mux victim = activeMuxesByLabel.get(oldestKey);
+    if (victim == null) {
+      parkedAtTip.remove(oldestKey, oldestTime);
+      return 0;
+    }
+    victim.close();
+    parkedAtTip.remove(oldestKey, oldestTime);
+    parkedEvictions.incrementAndGet();
+    return 1;
   }
 
   /** NET-3: how many tip-parked connections were evicted to admit newcomers. */
@@ -1506,6 +1514,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         return; // close() raced us; serve()'s finally unregisters + closes this mux
       }
       mux.peerLabel(muxInboundLabel(peer));
+      activeMuxesByLabel.put(mux.peerLabel(), mux);
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
@@ -1806,6 +1815,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       try {
         if (mux != null) {
           activeMuxes.remove(mux);
+          activeMuxesByLabel.remove(mux.peerLabel(), mux);
           mux.close();
         }
         closeQuietly(socket);

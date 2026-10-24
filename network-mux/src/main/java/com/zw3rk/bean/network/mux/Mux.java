@@ -790,14 +790,12 @@ public final class Mux implements AutoCloseable {
     armIdleTimeout(); // a peer that connects and sends nothing is idle from now
     try {
       while (running) {
-        Sdu in = readSdu(header);
+        byte[] payload = readSdu(header);
         noteActivity();
-        SduHeader sdu = in.header();
-        int protocolId = sdu.protocolId();
-        boolean fromResponder = sdu.responder();
-        byte[] payload = in.payload();
+        int protocolId = inboundProtocolId;
+        boolean fromResponder = inboundFromResponder;
         sdus++;
-        bytes += SduHeader.SIZE + sdu.length();
+        bytes += SduHeader.SIZE + payload.length;
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
         MuxChannel target = channelFor(protocolId, !fromResponder);
         // MUX-5: a deliver failure is a framing-integrity violation — most notably the per-channel
@@ -920,8 +918,14 @@ public final class Mux implements AutoCloseable {
     }
   }
 
-  /** One inbound SDU: its decoded header and its payload. */
-  private record Sdu(SduHeader header, byte[] payload) {}
+  /**
+   * The last SDU's decoded header fields ({@link #readSdu} return value). Confined to the single
+   * ingress thread: {@link #readSdu} sets them while decoding, {@link #ingressLoop} reads them
+   * right after — the inline decode avoids the per-SDU {@code Sdu}/{@code SduHeader} allocations.
+   */
+  private int inboundProtocolId;
+
+  private boolean inboundFromResponder;
 
   /**
    * Read and admit one SDU (N-SDU). The wait for its first header byte has no deadline; from that
@@ -929,8 +933,11 @@ public final class Mux implements AutoCloseable {
    * deadline, as in ouroboros-network's socket bearer. When the deadline expires a watchdog closes
    * the bearer, which interrupts the blocked read. The framing checks (MUX-1/MUX-A2, N-SINK,
    * MUX-A1) run in between, before the payload is allocated.
+   *
+   * @return the SDU payload; its header fields are left in {@link #inboundProtocolId} and {@link
+   *     #inboundFromResponder} for the ingress thread
    */
-  private Sdu readSdu(byte[] header) {
+  private byte[] readSdu(byte[] header) {
     int got = bearer.readSome(header, 0, SduHeader.SIZE);
     int timeoutMillis = sduReadTimeoutMillis;
     // Same race as writeWithDeadline: cancel(false) does not stop a task that has already been
@@ -954,8 +961,13 @@ public final class Mux implements AutoCloseable {
       if (got < SduHeader.SIZE) {
         bearer.readFully(header, got, SduHeader.SIZE - got);
       }
-      SduHeader sdu = SduHeader.decode(header, 0);
-      int protocolId = sdu.protocolId();
+      // Inline SduHeader.decode(header, 0): the range checks of its compact constructor cannot
+      // fail (the masks below admit only in-range values), and the 8-byte length check holds by
+      // construction — the header array is always SduHeader.SIZE.
+      int conv = ((header[4] & 0xFF) << 8) | (header[5] & 0xFF);
+      int protocolId = conv & 0x7FFF;
+      boolean fromResponder = (conv & 0x8000) != 0;
+      int length = ((header[6] & 0xFF) << 8) | (header[7] & 0xFF);
       // MUX-1 / MUX-A2: refuse an SDU naming a mini-protocol that is not valid on THIS bearer —
       // an unassigned id, or (when the bearer's id set is known) an id for the other direction
       // (e.g. an N2C protocol on an N2N bearer). A peer could otherwise force a per-id channel
@@ -978,7 +990,6 @@ public final class Mux implements AutoCloseable {
       // connection across the admitted ids. Checked BEFORE the channel is created and before the
       // payload is allocated, and fatal like any other framing violation.
       ServedRole role = servedRole;
-      boolean fromResponder = sdu.responder();
       if ((role == ServedRole.RESPONDER && fromResponder)
           || (role == ServedRole.INITIATOR && !fromResponder)) {
         throw new MuxException(
@@ -992,27 +1003,24 @@ public final class Mux implements AutoCloseable {
       }
       // NET9-1: a zero-length SDU carries no mini-protocol message — ouroboros-network
       // rejects mhLength == 0 as an SDUDecodeError ("short SDU"). Refuse it before allocating.
-      if (sdu.length() == 0) {
+      if (length == 0) {
         throw new MuxException("short SDU: SDU length must be > 0 for mini-protocol " + protocolId);
       }
       // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
       // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
       // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
       int sduCap = MuxChannel.ingressCapFor(protocolId);
-      if (sdu.length() > sduCap) {
+      if (length > sduCap) {
         throw new MuxException(
-            "SDU length "
-                + sdu.length()
-                + " for mini-protocol "
-                + protocolId
-                + " exceeds cap "
-                + sduCap);
+            "SDU length " + length + " for mini-protocol " + protocolId + " exceeds cap " + sduCap);
       }
-      byte[] payload = new byte[sdu.length()];
-      if (sdu.length() > 0) {
-        bearer.readFully(payload, 0, sdu.length());
+      byte[] payload = new byte[length];
+      if (length > 0) {
+        bearer.readFully(payload, 0, length);
       }
-      return new Sdu(sdu, payload);
+      inboundProtocolId = protocolId;
+      inboundFromResponder = fromResponder;
+      return payload;
     } catch (MuxException e) {
       if (sduTimedOut) {
         throw new MuxException(

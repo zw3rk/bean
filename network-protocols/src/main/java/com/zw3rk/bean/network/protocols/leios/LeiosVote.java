@@ -61,9 +61,14 @@ public sealed interface LeiosVote permits LeiosVote.Persistent, LeiosVote.NonPer
 
   /** Encode as a standalone CBOR item. */
   default byte[] encode() {
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter(encodedSizeHint());
     encode(w);
     return w.toByteArray();
+  }
+
+  /** Pre-sized writer capacity for one standalone vote encoding. */
+  default int encodedSizeHint() {
+    return this instanceof Persistent ? 104 : 180;
   }
 
   int ELECTION_ID_SIZE = 8;

@@ -261,6 +261,23 @@ public final class PraosHeaderCodec {
    * @throws CborException on any byte sequence the Haskell decoder of that generation refuses
    */
   public static Header read(CborReader source, int eraIndex, Rules headerRules) {
+    return read(source, eraIndex, headerRules, false);
+  }
+
+  /**
+   * Read one header for a {@link BlockHeader} summary: identical parsing and validation to {@link
+   * #read}, but without retaining the {@code bodyBytes} and {@code announcementRaw} copies (a
+   * summary names the body by hash, never by bytes).
+   *
+   * @param eraIndex {@link BlockHeader#CONWAY_ERA} or {@link BlockHeader#DIJKSTRA_ERA}
+   * @throws CborException on any byte sequence the Haskell decoder of this process's generation
+   *     refuses
+   */
+  static Header readForSummary(CborReader source, int eraIndex) {
+    return read(source, eraIndex, rules, true);
+  }
+
+  private static Header read(CborReader source, int eraIndex, Rules headerRules, boolean summary) {
     boolean dijkstra = eraIndex == Era.DIJKSTRA.telescopeIndex();
     boolean w41 = headerRules == Rules.W41;
     // Under w41 a Dijkstra header is the ledger's Leios.Header (Leios/BlockHeader.hs:308-344 at
@@ -385,11 +402,11 @@ public final class PraosHeaderCodec {
           announcedHash = CborSegments.bytes(source.readByteStringDefinite());
           announcedSize = s.readUInt32Exact();
         }
-        announcementRaw = source.copyBytes(annStart, source.position());
+        announcementRaw = summary ? null : source.copyBytes(annStart, source.position());
       }
     }
     s.readRecordEnd(bodyIndefinite);
-    byte[] bodyBytes = source.copyBytes(bodyStart, source.position());
+    byte[] bodyBytes = summary ? null : source.copyBytes(bodyStart, source.position());
 
     byte[] signature = s.readFixedBytes(Sum6Kes.SIGNATURE_SIZE, v, "body_signature");
     s.readRecordEnd(headerIndefinite);

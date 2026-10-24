@@ -45,6 +45,24 @@ public final class LeaderElection {
   /** {@code certNatMax = 2^256} — the leader value ranges over a Blake2b-256 hash. */
   public static final BigInteger CERT_NAT_MAX = BigInteger.TWO.pow(256);
 
+  /** Memoized {@code ln(1 - f)}: the VRF leadership check recomputes it per slot per pool. */
+  private record CachedLnOneMinusF(Ratio f, FixedPoint c) {}
+
+  private static volatile CachedLnOneMinusF cachedLnOneMinusF;
+
+  /** {@code ln(1 - f)}, memoized on the exact rational (active-slot coefficients repeat). */
+  private static FixedPoint lnOneMinusF(Ratio f) {
+    CachedLnOneMinusF cached = cachedLnOneMinusF;
+    if (cached != null && cached.f().equals(f)) {
+      return cached.c();
+    }
+    FixedPoint c =
+        NonIntegral.ln(
+            FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    cachedLnOneMinusF = new CachedLnOneMinusF(f, c);
+    return c;
+  }
+
   /** {@code taylorExpCmp}'s error-bound multiplier (cardano-ledger uses 3). */
   private static final FixedPoint TAYLOR_BOUND = FixedPoint.ofInteger(3);
 
@@ -98,9 +116,7 @@ public final class LeaderElection {
     // product is floored first and negated second. Negating σ first floors a positive product
     // instead and lands one unit in the last place lower whenever σ·c is not a multiple of
     // 10^-34, which refuses leader values the ledger accepts (defect C15).
-    FixedPoint c =
-        NonIntegral.ln(
-            FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    FixedPoint c = lnOneMinusF(f);
     FixedPoint x =
         FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).multiply(c).negate();
     FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
@@ -127,9 +143,7 @@ public final class LeaderElection {
     if (sigma.compareTo(Ratio.ZERO) <= 0) {
       return FixedPoint.ZERO;
     }
-    FixedPoint lnOneMinusF =
-        NonIntegral.ln(
-            FixedPoint.ONE.subtract(FixedPoint.ofRational(f.numerator(), f.denominator())));
+    FixedPoint lnOneMinusF = lnOneMinusF(f);
     FixedPoint sigmaFp = FixedPoint.ofRational(sigma.numerator(), sigma.denominator());
     FixedPoint oneMinusFPowSigma = NonIntegral.exp(sigmaFp.multiply(lnOneMinusF));
     return FixedPoint.ONE.subtract(oneMinusFPowSigma);

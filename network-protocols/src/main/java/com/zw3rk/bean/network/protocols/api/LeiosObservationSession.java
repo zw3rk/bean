@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.api;
 
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxException;
@@ -420,14 +421,17 @@ public final class LeiosObservationSession implements AutoCloseable {
       java.util.function.Consumer<Observation> sink) {
     List<OfferFetch> unresolved = new ArrayList<>(requests);
     for (LeiosFetch.Block block : blocks) {
-      byte[] actualHash = block.eb().id();
+      byte[] ebCbor = block.eb().encode();
+      byte[] actualHash = Blake2b.hash256(ebCbor);
       OfferFetch requested =
           unresolved.stream()
               .filter(offer -> Arrays.equals(offer.objectId(), actualHash))
               .findFirst()
               .orElseThrow(() -> new CborException("fetch returned an unrequested endorser block"));
       unresolved.remove(requested);
-      blockObservations(requested.observedSlot(), actualHash, block).forEach(sink);
+      blockObservationsWithEncoded(
+              requested.observedSlot(), requested.objectId(), block, actualHash, ebCbor)
+          .forEach(sink);
     }
     return unresolved;
   }
@@ -440,8 +444,22 @@ public final class LeiosObservationSession implements AutoCloseable {
   /** An empty slot stays empty: a fetch triggered by a slot-less offer has no announce slot. */
   static List<Observation> blockObservations(
       OptionalLong slot, byte[] expectedHash, LeiosFetch.Block block) {
+    byte[] ebCbor = block.eb().encode();
+    return blockObservationsWithEncoded(slot, expectedHash, block, Blake2b.hash256(ebCbor), ebCbor);
+  }
+
+  /**
+   * {@link #blockObservations(OptionalLong, byte[], LeiosFetch.Block)} over one already-computed
+   * encoding and hash, so a block the caller already encoded (to match it to its offer) is not
+   * encoded twice and hashed twice.
+   */
+  private static List<Observation> blockObservationsWithEncoded(
+      OptionalLong slot,
+      byte[] expectedHash,
+      LeiosFetch.Block block,
+      byte[] actualHash,
+      byte[] ebCbor) {
     EndorserBlock endorserBlock = block.eb();
-    byte[] actualHash = endorserBlock.id();
     if (!Arrays.equals(expectedHash, actualHash)) {
       throw new CborException("fetched endorser-block hash does not match its offer");
     }
@@ -457,7 +475,7 @@ public final class LeiosObservationSession implements AutoCloseable {
             actualHash,
             Encoding.CANONICAL_REENCODED,
             OptionalInt.of(transactions.size()),
-            endorserBlock.encode()));
+            ebCbor));
     for (int index = 0; index < Math.min(references.size(), transactions.size()); index++) {
       observations.add(
           observation(
