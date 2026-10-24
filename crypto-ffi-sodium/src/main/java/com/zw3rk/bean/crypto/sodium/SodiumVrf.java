@@ -125,6 +125,37 @@ public final class SodiumVrf {
 
   private SodiumVrf() {}
 
+  /**
+   * Per-thread native scratch for the allocation-light path — the exact {@code
+   * ThreadLocal<Scratch>} pattern from {@code SodiumEd25519}: pre-allocated {@code output}/{@code
+   * pk}/{@code proof} segments in one automatic arena, plus a growable {@code msg} buffer in its
+   * own automatic arena (so a grown buffer does not pin the ones it superseded for the thread's
+   * life).
+   *
+   * <p>Used only on platform threads (the bounded pools); per-connection <em>virtual</em> threads
+   * allocate a fresh confined arena per call so churning short-lived connections cannot accumulate
+   * native scratch. Both paths run the identical copies + downcall, so results are byte-identical.
+   */
+  static final class Scratch {
+    final Arena arena = Arena.ofAuto();
+    final MemorySegment output = arena.allocate(OUTPUT_SIZE);
+    final MemorySegment pk = arena.allocate(PUBLIC_KEY_SIZE);
+    final MemorySegment proof = arena.allocate(PROOF_SIZE);
+    MemorySegment msg = Arena.ofAuto().allocate(64);
+    long msgCapacity = 64;
+
+    MemorySegment message(int length) {
+      int need = Math.max(1, length); // a valid pointer even for an empty message
+      if (need > msgCapacity) {
+        msg = Arena.ofAuto().allocate(need);
+        msgCapacity = need;
+      }
+      return msg;
+    }
+  }
+
+  private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
   /** Deterministically derive a VRF key pair from a 32-byte seed. */
   public static Vrf.KeyPair keypairFromSeed(byte[] seed) {
     Objects.requireNonNull(seed, "seed must not be null");
@@ -194,13 +225,25 @@ public final class SodiumVrf {
     if (verificationKey.length != PUBLIC_KEY_SIZE || proof.length != PROOF_SIZE) {
       return Optional.empty();
     }
-    try (Arena arena = Arena.ofConfined()) {
-      MemorySegment output = arena.allocate(OUTPUT_SIZE);
-      MemorySegment pk = copyIn(arena, verificationKey);
-      MemorySegment proofSeg = copyIn(arena, proof);
-      MemorySegment msg = copyIn(arena, message);
-      int rc = (int) VERIFY.invoke(output, pk, proofSeg, msg, (long) message.length);
-      return rc == 0 ? Optional.of(output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
+    try {
+      if (Thread.currentThread().isVirtual()) {
+        try (Arena arena = Arena.ofConfined()) {
+          MemorySegment output = arena.allocate(OUTPUT_SIZE);
+          MemorySegment pk = copyIn(arena, verificationKey);
+          MemorySegment proofSeg = copyIn(arena, proof);
+          MemorySegment msg = copyIn(arena, message);
+          int rc = (int) VERIFY.invoke(output, pk, proofSeg, msg, (long) message.length);
+          return rc == 0 ? Optional.of(output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
+        }
+      }
+      Scratch s = SCRATCH.get();
+      MemorySegment msgSeg = s.message(message.length);
+      MemorySegment.copy(
+          verificationKey, 0, s.pk, ValueLayout.JAVA_BYTE, 0, verificationKey.length);
+      MemorySegment.copy(proof, 0, s.proof, ValueLayout.JAVA_BYTE, 0, proof.length);
+      MemorySegment.copy(message, 0, msgSeg, ValueLayout.JAVA_BYTE, 0, message.length);
+      int rc = (int) VERIFY.invoke(s.output, s.pk, s.proof, msgSeg, (long) message.length);
+      return rc == 0 ? Optional.of(s.output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
     } catch (Throwable t) {
       return Optional.empty();
     }
@@ -210,14 +253,25 @@ public final class SodiumVrf {
   public static byte[] proofToHash(byte[] proof) {
     Objects.requireNonNull(proof, "proof must not be null");
     require(proof.length == PROOF_SIZE, "proof must be " + PROOF_SIZE + " bytes");
-    try (Arena arena = Arena.ofConfined()) {
-      MemorySegment output = arena.allocate(OUTPUT_SIZE);
-      MemorySegment proofSeg = copyIn(arena, proof);
-      int rc = (int) PROOF_TO_HASH.invoke(output, proofSeg);
+    try {
+      if (Thread.currentThread().isVirtual()) {
+        try (Arena arena = Arena.ofConfined()) {
+          MemorySegment output = arena.allocate(OUTPUT_SIZE);
+          MemorySegment proofSeg = copyIn(arena, proof);
+          int rc = (int) PROOF_TO_HASH.invoke(output, proofSeg);
+          if (rc != 0) {
+            throw new IllegalStateException("VRF proof_to_hash failed: " + rc);
+          }
+          return output.toArray(ValueLayout.JAVA_BYTE);
+        }
+      }
+      Scratch s = SCRATCH.get();
+      MemorySegment.copy(proof, 0, s.proof, ValueLayout.JAVA_BYTE, 0, proof.length);
+      int rc = (int) PROOF_TO_HASH.invoke(s.output, s.proof);
       if (rc != 0) {
         throw new IllegalStateException("VRF proof_to_hash failed: " + rc);
       }
-      return output.toArray(ValueLayout.JAVA_BYTE);
+      return s.output.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw asUnchecked(t);
     }

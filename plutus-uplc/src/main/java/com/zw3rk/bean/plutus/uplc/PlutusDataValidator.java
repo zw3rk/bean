@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.util.ArrayDeque;
+import java.util.Arrays;
 
 /**
  * Validates that a byte sequence is a well-formed Plutus {@code Data} CBOR encoding — bean's
@@ -181,62 +181,111 @@ final class PlutusDataValidator {
   }
 
   /**
-   * One step of the iterative walk. {@code VALUE} is a single {@code Data} node. {@code SEQ} is a
-   * list or map still owing {@code remaining} entries ({@code -1} is not used; indefinite sequences
-   * set {@link #indefinite}). A break is legal only on an entry boundary ({@code slot == 0}),
-   * matching {@code decodeSequenceLenIndef}, which checks the break before each entry rather than
-   * between a map key and its value. {@code BREAK} is the tag-102 indefinite-array terminator,
-   * checked after the two elements.
+   * The iterative walk's stack as parallel primitive arrays grown by doubling (initial capacity
+   * 32): exactly the fields the old per-node {@code Step} objects carried, with zero allocations
+   * per node — one {@code WalkStack} per validation.
+   *
+   * <p>{@code VALUE} is a single {@code Data} node (carries {@code depth}). {@code SEQ} is a list
+   * or map still owing {@code remaining} entries (indefinite sequences set {@code indefinite}
+   * instead). A break is legal only on an entry boundary ({@code slot == 0}), matching {@code
+   * decodeSequenceLenIndef}, which checks the break before each entry rather than between a map key
+   * and its value. {@code BREAK} is the tag-102 indefinite-array terminator, checked after the two
+   * elements.
    */
-  private static final class Step {
+  private static final class WalkStack {
     static final int VALUE = 0;
     static final int SEQ = 1;
     static final int BREAK = 2;
 
-    final int kind;
-    final int depth;
-    final int childDepth;
-    final int itemsPerEntry;
-    final boolean indefinite;
-    long remaining;
-    int slot;
+    private int[] kind = new int[32];
+    private int[] depth = new int[32]; // VALUE depth; SEQ child depth
+    private int[] itemsPerEntry = new int[32];
+    private boolean[] indefinite = new boolean[32];
+    private long[] remaining = new long[32];
+    private int[] slot = new int[32];
+    private int size;
 
-    private Step(
-        int kind,
-        int depth,
-        int childDepth,
-        int itemsPerEntry,
-        boolean indefinite,
-        long remaining) {
-      this.kind = kind;
-      this.depth = depth;
-      this.childDepth = childDepth;
-      this.itemsPerEntry = itemsPerEntry;
-      this.indefinite = indefinite;
-      this.remaining = remaining;
+    boolean isEmpty() {
+      return size == 0;
     }
 
-    static Step value(int depth) {
-      return new Step(VALUE, depth, 0, 0, false, 0);
+    int peekKind() {
+      return kind[size - 1];
     }
 
-    static Step sequence(int childDepth, int itemsPerEntry, boolean indefinite, long remaining) {
-      return new Step(SEQ, 0, childDepth, itemsPerEntry, indefinite, remaining);
+    int valueDepth() {
+      return depth[size - 1];
     }
 
-    static Step expectBreak() {
-      return new Step(BREAK, 0, 0, 0, false, 0);
+    int seqChildDepth() {
+      return depth[size - 1];
+    }
+
+    int seqSlot() {
+      return slot[size - 1];
+    }
+
+    boolean seqIndefinite() {
+      return indefinite[size - 1];
+    }
+
+    long seqRemaining() {
+      return remaining[size - 1];
+    }
+
+    void seqDecrementRemaining() {
+      remaining[size - 1]--;
+    }
+
+    void seqAdvanceSlot() {
+      int next = slot[size - 1] + 1;
+      slot[size - 1] = next == itemsPerEntry[size - 1] ? 0 : next;
+    }
+
+    void pop() {
+      size--;
+    }
+
+    void pushValue(int valueDepth) {
+      push(VALUE, valueDepth, 0, false, 0);
+    }
+
+    void pushSequence(int childDepth, int entriesPerItem, boolean isIndefinite, long count) {
+      push(SEQ, childDepth, entriesPerItem, isIndefinite, count);
+    }
+
+    void pushBreak() {
+      push(BREAK, 0, 0, false, 0);
+    }
+
+    private void push(int k, int d, int entries, boolean indef, long count) {
+      if (size == kind.length) {
+        int next = kind.length * 2;
+        kind = Arrays.copyOf(kind, next);
+        depth = Arrays.copyOf(depth, next);
+        itemsPerEntry = Arrays.copyOf(itemsPerEntry, next);
+        indefinite = Arrays.copyOf(indefinite, next);
+        remaining = Arrays.copyOf(remaining, next);
+        slot = Arrays.copyOf(slot, next);
+      }
+      kind[size] = k;
+      depth[size] = d;
+      itemsPerEntry[size] = entries;
+      indefinite[size] = indef;
+      remaining[size] = count;
+      slot[size] = 0;
+      size++;
     }
   }
 
   /** Validate the Data value at offset 0 and return the offset just past it. */
   private static int validatePrefix(byte[] cbor) {
     int[] pos = {0};
-    ArrayDeque<Step> stack = new ArrayDeque<>();
-    stack.push(Step.value(0));
+    WalkStack stack = new WalkStack();
+    stack.pushValue(0);
     while (!stack.isEmpty()) {
-      Step step = stack.peek();
-      if (step.kind == Step.BREAK) {
+      int kind = stack.peekKind();
+      if (kind == WalkStack.BREAK) {
         stack.pop();
         int brk = readByte(cbor, pos, "general Constr break");
         if (brk != 0xFF) {
@@ -244,35 +293,36 @@ final class PlutusDataValidator {
         }
         continue;
       }
-      if (step.kind == Step.SEQ) {
-        if (step.indefinite) {
+      if (kind == WalkStack.SEQ) {
+        if (stack.seqIndefinite()) {
           if (pos[0] >= cbor.length) {
             throw new IllegalArgumentException(
                 "data: indefinite-length sequence is not terminated by a break");
           }
-          if (step.slot == 0 && (cbor[pos[0]] & 0xFF) == 0xFF) {
+          if (stack.seqSlot() == 0 && (cbor[pos[0]] & 0xFF) == 0xFF) {
             pos[0]++;
             stack.pop();
             continue;
           }
-        } else if (step.slot == 0) {
-          if (step.remaining == 0) {
+        } else if (stack.seqSlot() == 0) {
+          if (stack.seqRemaining() == 0) {
             stack.pop();
             continue;
           }
-          step.remaining--;
+          stack.seqDecrementRemaining();
         }
-        step.slot = step.slot + 1 == step.itemsPerEntry ? 0 : step.slot + 1;
-        stack.push(Step.value(step.childDepth));
+        stack.seqAdvanceSlot();
+        stack.pushValue(stack.seqChildDepth());
         continue;
       }
+      int depth = stack.valueDepth();
       stack.pop();
-      dispatchValue(cbor, pos, step.depth, stack);
+      dispatchValue(cbor, pos, depth, stack);
     }
     return pos[0];
   }
 
-  private static void dispatchValue(byte[] b, int[] pos, int depth, ArrayDeque<Step> stack) {
+  private static void dispatchValue(byte[] b, int[] pos, int depth, WalkStack stack) {
     if (depth > BuiltinCbor.MAX_DATA_DEPTH) {
       throw new IllegalArgumentException(
           "data: CBOR nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
@@ -296,16 +346,16 @@ final class PlutusDataValidator {
 
   /** A list ({@code itemsPerEntry == 1}) or map ({@code itemsPerEntry == 2}) of {@code Data}. */
   private static void pushSequence(
-      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry, ArrayDeque<Step> stack) {
+      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry, WalkStack stack) {
     if (additional == 31) {
-      stack.push(Step.sequence(depth + 1, itemsPerEntry, true, 0));
+      stack.pushSequence(depth + 1, itemsPerEntry, true, 0);
       return;
     }
     long n = definiteLength(b, pos, additional);
     if (n < 0) {
       throw new IllegalArgumentException("data: sequence length exceeds the signed 64-bit bound");
     }
-    stack.push(Step.sequence(depth + 1, itemsPerEntry, false, n));
+    stack.pushSequence(depth + 1, itemsPerEntry, false, n);
   }
 
   /** A definite-length bytestring (≤64 bytes) or an indefinite one whose chunks are each ≤64. */
@@ -340,8 +390,7 @@ final class PlutusDataValidator {
   }
 
   /** A CBOR tag: bignum (2/3) or a Constr tag (121-127, 1280-1400, 102). */
-  private static void dispatchTag(
-      byte[] b, int[] pos, int additional, int depth, ArrayDeque<Step> stack) {
+  private static void dispatchTag(byte[] b, int[] pos, int additional, int depth, WalkStack stack) {
     if (additional == 31) {
       throw new IllegalArgumentException("data: indefinite-length CBOR tag");
     }
@@ -393,7 +442,7 @@ final class PlutusDataValidator {
       }
       // The break is checked after the argument list, so it is pushed first.
       if (indefinite) {
-        stack.push(Step.expectBreak());
+        stack.pushBreak();
       }
       pushSequence(b, pos, argsHeader & 0x1F, depth, 1, stack);
       return;

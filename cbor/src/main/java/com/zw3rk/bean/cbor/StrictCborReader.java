@@ -586,6 +586,10 @@ public final class StrictCborReader {
    */
   public static void forEachByteKey(
       CborReader r, DuplicateKeyPolicy policy, Consumer<byte[]> handler) {
+    if (policy == DuplicateKeyPolicy.ALLOW) {
+      iterateMap(r, false, () -> handler.accept(CborSegments.bytes(r.readByteString())));
+      return;
+    }
     forEachKeyedEntry(
         r,
         () -> ByteBuffer.wrap(CborSegments.bytes(r.readByteString())),
