@@ -1135,6 +1135,9 @@ public final class TxPartGrammar {
             metadatum(); // metadata
           } else if (key == 1) {
             nativeScripts();
+          } else if (!any() && key >= 2 && key <= 5) {
+            // [PlutusBinary] (Alonzo/TxAuxData.hs:277-321), as the standalone aux reader reads it.
+            TxAuxDataGrammar.plutusScripts(r, version);
           } else {
             typed(); // Plutus script bytes
           }

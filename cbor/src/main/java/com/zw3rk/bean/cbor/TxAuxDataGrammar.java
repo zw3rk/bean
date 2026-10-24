@@ -282,8 +282,14 @@ final class TxAuxDataGrammar {
     return length;
   }
 
-  /** A list (definite or indefinite) of Plutus script byte strings. */
-  private static void plutusScripts(CborReader r, int version) {
+  /**
+   * A list (definite or indefinite) of Plutus script byte strings.
+   *
+   * <p>Package-visible: the transaction-part walk reads a block's tag-259 auxiliary-data Plutus
+   * script entries (keys 2..5) through it ({@link TxPartGrammar}), so the rule is the same on the
+   * wire and in a block, as {@link #nativeScripts} is for native scripts.
+   */
+  static void plutusScripts(CborReader r, int version) {
     long n = r.readArrayHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       bytes(r, version, "a Plutus script");
