@@ -706,14 +706,20 @@ public final class BlsVote {
    * bytes are blst's scalar, read <b>little-endian</b> by {@code blst_p{1,2}_mult}; we return its
    * integer value reduced {@code mod r}. Pure arithmetic — no curve operation, so no backend.
    */
-  public static BigInteger hashIndexScalar(int i, byte[] h) {
-    byte[] msg = new byte[h.length + 4];
-    System.arraycopy(h, 0, msg, 0, h.length);
-    msg[h.length] = (byte) i; // little-endian i32
-    msg[h.length + 1] = (byte) (i >>> 8);
-    msg[h.length + 2] = (byte) (i >>> 16);
-    msg[h.length + 3] = (byte) (i >>> 24);
-    byte[] out = newSha256().digest(msg);
+  private static final ThreadLocal<MessageDigest> SHA256 =
+      ThreadLocal.withInitial(BlsVote::newSha256);
+
+  public static BigInteger hashIndexScalar(int index, byte[] h) {
+    MessageDigest md = SHA256.get();
+    md.reset();
+    md.update(h, 0, h.length);
+    // The index is 4 bytes little-endian (i32::to_ne_bytes on x86_64/aarch64), matching the layout
+    // above: digest over h || index-le32.
+    byte[] idxBytes =
+        new byte[] {
+          (byte) index, (byte) (index >>> 8), (byte) (index >>> 16), (byte) (index >>> 24)
+        };
+    byte[] out = md.digest(idxBytes);
     // blst reads the 32 bytes little-endian; reverse to big-endian for BigInteger, then reduce.
     byte[] be = new byte[out.length];
     for (int k = 0; k < out.length; k++) {

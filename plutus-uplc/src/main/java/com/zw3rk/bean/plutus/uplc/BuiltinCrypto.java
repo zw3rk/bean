@@ -40,17 +40,34 @@ final class BuiltinCrypto {
 
   private BuiltinCrypto() {}
 
+  private static final ThreadLocal<MessageDigest> SHA256 =
+      ThreadLocal.withInitial(() -> newDigest("SHA-256"));
+  private static final ThreadLocal<MessageDigest> SHA3_256 =
+      ThreadLocal.withInitial(() -> newDigest("SHA3-256"));
+
+  private static MessageDigest newDigest(String algorithm) {
+    try {
+      return MessageDigest.getInstance(algorithm);
+    } catch (NoSuchAlgorithmException e) {
+      throw new UnsupportedOperationException("hash algorithm " + algorithm + " not available", e);
+    }
+  }
+
   static UplcAst.Const sha2_256(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("sha2_256"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "sha2_256");
-    byte[] hash = messageDigest("SHA-256", data);
+    MessageDigest md = SHA256.get();
+    md.reset();
+    byte[] hash = md.digest(data);
     return new UplcAst.Const.ByteStringValue(hash);
   }
 
   static UplcAst.Const sha3_256(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("sha3_256"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "sha3_256");
-    byte[] hash = messageDigest("SHA3-256", data);
+    MessageDigest md = SHA3_256.get();
+    md.reset();
+    byte[] hash = md.digest(data);
     return new UplcAst.Const.ByteStringValue(hash);
   }
 

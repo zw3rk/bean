@@ -893,7 +893,7 @@ public final class UplcFlatDecoder {
    * nested typed constant here, which neither reads upstream's bytes nor checks the Value.
    */
   private static UplcAst.Const decodeValue(FlatReader r) {
-    var assets = new java.util.TreeMap<String, java.util.SortedMap<String, BigInteger>>();
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
     byte[] previousCurrency = null;
     while (r.readBit() == 1) {
       byte[] currency = decodeValueKey(r);

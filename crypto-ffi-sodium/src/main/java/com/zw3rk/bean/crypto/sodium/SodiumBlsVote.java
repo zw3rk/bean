@@ -270,7 +270,11 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   @Override
   public byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
     byte[] h = hashSigs(sigmaEids);
-    byte[] sigmaTildeEid = transformedSumG1(sigmaEids, h);
+    BigInteger[] scalars = new BigInteger[sigmaEids.size()];
+    for (int i = 0; i < scalars.length; i++) {
+      scalars[i] = BlsVote.hashIndexScalar(i, h);
+    }
+    byte[] sigmaTildeEid = transformedSumG1(sigmaEids, scalars);
     byte[] sigmaTildeM = aggregateSignatures(sigmaMs);
     return new byte[][] {sigmaTildeEid, sigmaTildeM};
   }
@@ -290,8 +294,12 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     }
     try {
       byte[] h = hashSigs(nonPersistentSigmaEids);
-      byte[] sigmaTildeEid = transformedSumG1(nonPersistentSigmaEids, h);
-      byte[] pk1 = transformedSumG2(nonPersistentKeys, h);
+      BigInteger[] scalars = new BigInteger[nonPersistentKeys.size()];
+      for (int i = 0; i < scalars.length; i++) {
+        scalars[i] = BlsVote.hashIndexScalar(i, h);
+      }
+      byte[] sigmaTildeEid = transformedSumG1(nonPersistentSigmaEids, scalars);
+      byte[] pk1 = transformedSumG2(nonPersistentKeys, scalars);
       byte[] pk = aggregatePublicKeys(allPublicKeys);
       return verifyLeios(pk1, eid, EMPTY, sigmaTildeEid)
           && verifyLeios(pk, eid, ebHash, sigmaTildeM);
@@ -369,21 +377,21 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return out;
   }
 
-  /** {@code Σ hashIndex(i,h) · points[i]} in G1 — each point validated (subgroup) before use. */
-  private static byte[] transformedSumG1(List<byte[]> points, byte[] h) {
+  /** {@code Σ scalars[i] · points[i]} in G1 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG1(List<byte[]> points, BigInteger[] scalars) {
     byte[] acc = null;
     for (int i = 0; i < points.size(); i++) {
-      byte[] term = Bls12381.g1ScalarMul(validG1(points.get(i)), BlsVote.hashIndexScalar(i, h));
+      byte[] term = Bls12381.g1ScalarMul(validG1(points.get(i)), scalars[i]);
       acc = (acc == null) ? term : Bls12381.g1Add(acc, term);
     }
     return acc;
   }
 
-  /** {@code Σ hashIndex(i,h) · points[i]} in G2 — each point validated (subgroup) before use. */
-  private static byte[] transformedSumG2(List<byte[]> points, byte[] h) {
+  /** {@code Σ scalars[i] · points[i]} in G2 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG2(List<byte[]> points, BigInteger[] scalars) {
     byte[] acc = null;
     for (int i = 0; i < points.size(); i++) {
-      byte[] term = Bls12381.g2ScalarMul(validG2(points.get(i)), BlsVote.hashIndexScalar(i, h));
+      byte[] term = Bls12381.g2ScalarMul(validG2(points.get(i)), scalars[i]);
       acc = (acc == null) ? term : Bls12381.g2Add(acc, term);
     }
     return acc;

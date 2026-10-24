@@ -741,7 +741,9 @@ final class BuiltinCbor {
       }
     }
 
-    List<UplcAst.Const> pairList = new ArrayList<>();
+    List<UplcAst.Const> pairList =
+        new ArrayList<>(
+            additional == 31 ? 16 : (int) Math.min(numPairs, Math.max(0, cbor.length - pos) / 2));
     boolean sawBreak = false;
     for (long i = 0; i < numPairs; i++) {
       // AR2-24: running out of input mid-map is a DECODE FAILURE, not a short map. Upstream reads a
@@ -921,7 +923,8 @@ final class BuiltinCbor {
       throw new IllegalArgumentException("unConstrData: invalid array length encoding");
     }
 
-    List<UplcAst.Const> elems = new ArrayList<>();
+    List<UplcAst.Const> elems =
+        new ArrayList<>((int) Math.min(numElements, Math.max(0, cbor.length - pos)));
     int[] posRef = new int[] {pos};
     for (long i = 0; i < numElements; i++) {
       if (posRef[0] >= cbor.length) {
