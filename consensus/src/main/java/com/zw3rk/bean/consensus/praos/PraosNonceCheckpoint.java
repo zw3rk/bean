@@ -20,14 +20,13 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -170,9 +169,13 @@ public record PraosNonceCheckpoint(
       // exists to catch (#78 family). Mirrors EbTxStore/ImmutableDb: force the file, then fsync the
       // parent dir after the rename.
       try (FileChannel ch =
-          FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-        ch.write(java.nio.ByteBuffer.wrap(payload));
-        ch.write(java.nio.ByteBuffer.wrap(digest));
+          FileChannel.open(
+              tmp,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.WRITE,
+              StandardOpenOption.TRUNCATE_EXISTING)) {
+        writeFully(ch, java.nio.ByteBuffer.wrap(payload));
+        writeFully(ch, java.nio.ByteBuffer.wrap(digest));
         ch.force(true); // data + metadata durable before the publish
       }
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -187,6 +190,21 @@ public record PraosNonceCheckpoint(
       }
     } catch (IOException e) {
       throw new UncheckedIOException("writing Praos nonce checkpoint to " + file + " failed", e);
+    }
+  }
+
+  /**
+   * NONCE31-1: drain {@code buf} completely. A single {@code FileChannel.write} may transfer fewer
+   * bytes than remain (or none); publishing a partially written checkpoint would replace a valid
+   * one with a truncated file that fails strict resume on next boot.
+   */
+  static void writeFully(java.nio.channels.WritableByteChannel ch, java.nio.ByteBuffer buf)
+      throws IOException {
+    while (buf.hasRemaining()) {
+      int n = ch.write(buf);
+      if (n <= 0) {
+        throw new IOException("short write to PraosNonceCheckpoint");
+      }
     }
   }
 

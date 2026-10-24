@@ -277,6 +277,98 @@ final class PraosNonceCheckpointTest {
         PraosNonceCheckpoint.defaultPath(Path.of("/srv/bean/preprod")));
   }
 
+  /** NONCE31-1 (+): a channel that dribbles 7 bytes at a time is still drained completely. */
+  @Test
+  void writeFullyDrainsAChannelThatWritesSevenBytesAtATime() throws Exception {
+    byte[] payload = bytes(0x1b);
+    java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(payload.clone());
+    List<byte[]> chunks = new ArrayList<>();
+    java.nio.channels.WritableByteChannel dribble =
+        new java.nio.channels.WritableByteChannel() {
+          private boolean open = true;
+
+          @Override
+          public int write(java.nio.ByteBuffer src) {
+            int n = Math.min(7, src.remaining());
+            byte[] chunk = new byte[n];
+            src.get(chunk);
+            chunks.add(chunk);
+            return n;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return open;
+          }
+
+          @Override
+          public void close() {
+            open = false;
+          }
+        };
+
+    PraosNonceCheckpoint.writeFully(dribble, buf);
+
+    assertFalse(buf.hasRemaining(), "the buffer must be fully drained");
+    ByteArrayOutputStream joined = new ByteArrayOutputStream();
+    for (byte[] chunk : chunks) {
+      joined.write(chunk);
+    }
+    assertArrayEquals(payload, joined.toByteArray(), "every byte must reach the channel");
+  }
+
+  /** NONCE31-1 (-): a channel that makes zero progress fails loudly, not silently truncated. */
+  @Test
+  void writeFullyThrowsOnZeroProgress() {
+    java.nio.channels.WritableByteChannel stalled =
+        new java.nio.channels.WritableByteChannel() {
+          @Override
+          public int write(java.nio.ByteBuffer src) {
+            return 0;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return true;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    java.io.IOException failure =
+        assertThrows(
+            java.io.IOException.class,
+            () -> PraosNonceCheckpoint.writeFully(stalled, java.nio.ByteBuffer.wrap(bytes(9))));
+    assertTrue(failure.getMessage().contains("short write"), failure.getMessage());
+  }
+
+  /** NONCE31-1 (+): draining an already-empty buffer is a no-op that never touches the channel. */
+  @Test
+  void writeFullyOnAnEmptyBufferWritesNothing() throws Exception {
+    int[] calls = {0};
+    java.nio.channels.WritableByteChannel counting =
+        new java.nio.channels.WritableByteChannel() {
+          @Override
+          public int write(java.nio.ByteBuffer src) {
+            calls[0]++;
+            return src.remaining();
+          }
+
+          @Override
+          public boolean isOpen() {
+            return true;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    PraosNonceCheckpoint.writeFully(counting, java.nio.ByteBuffer.allocate(0));
+
+    assertEquals(0, calls[0], "an empty buffer must not issue any write");
+  }
+
   private static byte[] rawCheckpoint(
       long slot,
       byte[] hash,
