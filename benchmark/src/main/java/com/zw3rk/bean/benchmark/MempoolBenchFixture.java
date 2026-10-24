@@ -39,13 +39,12 @@ import java.util.Set;
  * Shared, deterministic fixture for the mempool scalability benchmarks ({@link
  * MempoolScalabilityBench}, {@link MempoolScalabilityMain}, {@link MempoolContentionMain}).
  *
- * <p>Everything here is synthetic ground truth: we mint every base UTxO and every held
- * transaction, so each admission outcome is known by construction and reproducible — no network, no
- * corpus, no cardano-node oracle. The base UTxO is a real off-heap {@link LsmUtxoStore} resolved
- * through {@link LedgerHandle#base} exactly as {@code SnapshotUtxoLsm.liveView()} does, so every
- * per-input resolution in the mempool goes through the memtable → bloom → mmap'd-run
- * decode-on-demand path — the prime suspect the profile must include, not fake out with an on-heap
- * map.
+ * <p>Everything here is synthetic ground truth: we mint every base UTxO and every held transaction,
+ * so each admission outcome is known by construction and reproducible — no network, no corpus, no
+ * cardano-node oracle. The base UTxO is a real off-heap {@link LsmUtxoStore} resolved through
+ * {@link LedgerHandle#base} exactly as {@code SnapshotUtxoLsm.liveView()} does, so every per-input
+ * resolution in the mempool goes through the memtable → bloom → mmap'd-run decode-on-demand path —
+ * the prime suspect the profile must include, not fake out with an on-heap map.
  *
  * <p>Layout: the store holds {@code loaded + spare} single-key-locked outputs. The first {@code
  * loaded} back the held transactions (each held tx spends output {@code i} and produces one fresh
@@ -196,7 +195,7 @@ final class MempoolBenchFixture {
 
   // ---- lookup-only TxIn -> UtxoEntry view over a LedgerHandle (the liveView shape) --------------
 
-  private static Map<Transaction.Input, UtxoEntry> viewOf(LedgerHandle handle) {
+  static Map<Transaction.Input, UtxoEntry> viewOf(LedgerHandle handle) {
     return new AbstractMap<>() {
       @Override
       public UtxoEntry get(Object key) {
@@ -225,7 +224,7 @@ final class MempoolBenchFixture {
   // ---- wire builders (mirrored from LedgerHandleTxApplierTest / MempoolRevalidationBench)
   // --------
 
-  private static byte[] conwayShapedBody(
+  static byte[] conwayShapedBody(
       byte[] inputTxId, long index, byte[] address, long coin, long fee) {
     return new CborWriter()
         .writeMapHeader(3)
@@ -247,7 +246,7 @@ final class MempoolBenchFixture {
         .toByteArray();
   }
 
-  private static byte[] txOut(byte[] address, long coin) {
+  static byte[] txOut(byte[] address, long coin) {
     return new CborWriter()
         .writeMapHeader(2)
         .writeUInt(0)
@@ -268,7 +267,7 @@ final class MempoolBenchFixture {
         .toByteArray();
   }
 
-  private static byte[] standaloneConwayTx(byte[] rawBody, byte[] rawWits) {
+  static byte[] standaloneConwayTx(byte[] rawBody, byte[] rawWits) {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(rawBody)
@@ -300,7 +299,7 @@ final class MempoolBenchFixture {
   }
 
   /** A 29-byte enterprise testnet address: header 0x60 (key-hash payment, no stake) ‖ hash. */
-  private static byte[] enterprise(byte[] paymentKeyHash) {
+  static byte[] enterprise(byte[] paymentKeyHash) {
     byte[] addr = new byte[29];
     addr[0] = 0x60;
     System.arraycopy(paymentKeyHash, 0, addr, 1, 28);
