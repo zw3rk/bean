@@ -988,8 +988,11 @@ public final class GovernanceTracker implements BlockSink {
       byte[] ebBody;
       boolean valid;
       try {
-        ebBody = StandaloneTxEnvelope.body(payload);
-        valid = ebBody != null && StandaloneTxEnvelope.isValid(payload);
+        // One envelope opening per pre-W42 EB entry: the tryOpen parse yields the body bytes and
+        // the is_valid flag together, replacing the body + isValid double parse.
+        StandaloneTxEnvelope.Opened opened = StandaloneTxEnvelope.tryOpen(payload);
+        ebBody = opened == null ? null : opened.rawBody();
+        valid = opened != null && opened.valid();
       } catch (RuntimeException e) {
         recordDrop("EB tx envelope", "slot " + point.slot(), e);
         continue;

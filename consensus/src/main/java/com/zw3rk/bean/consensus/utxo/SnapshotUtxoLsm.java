@@ -506,6 +506,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       if (tables != null) {
         scanTable(
             (input, value) -> {
+              // Filter on the address first: the tombstone lookups and the UtxoKey allocation
+              // below are skipped for every entry that pays no wanted address.
+              if (!wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+                return;
+              }
               if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
                 return;
               }
@@ -513,15 +518,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
                   instanceof UtxoLookup.Tombstone) {
                 return;
               }
-              if (wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
-                byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
-                accumulatedBytes[0] += 36L + outBytes.length;
-                if (accumulatedBytes[0] > maxBytes) {
-                  throw new UtxoQueryLimitExceededException(
-                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-                }
-                result.put(input, outBytes);
+              byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+              accumulatedBytes[0] += 36L + outBytes.length;
+              if (accumulatedBytes[0] > maxBytes) {
+                throw new UtxoQueryLimitExceededException(
+                    "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
               }
+              result.put(input, outBytes);
             });
       } else if (base != null) {
         // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap
@@ -531,21 +534,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
         base.forEach(
             (txId, ix, value) -> {
+              // Filter on the address first: the tombstone lookups and the UtxoKey/Input
+              // allocations below are skipped for every entry that pays no wanted address.
+              byte[] address = addressOfConway(value);
+              if (address == null || !wanted.contains(new AddrKey(address))) {
+                return;
+              }
               if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
                 return;
               }
               if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
                 return;
               }
-              byte[] address = addressOfConway(value);
-              if (address != null && wanted.contains(new AddrKey(address))) {
-                accumulatedBytes[0] += 36L + value.length;
-                if (accumulatedBytes[0] > maxBytes) {
-                  throw new UtxoQueryLimitExceededException(
-                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-                }
-                result.put(new Transaction.Input(txId, ix), value);
+              accumulatedBytes[0] += 36L + value.length;
+              if (accumulatedBytes[0] > maxBytes) {
+                throw new UtxoQueryLimitExceededException(
+                    "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
               }
+              result.put(new Transaction.Input(txId, ix), value);
             });
       }
       // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer
@@ -557,16 +563,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             if (accumulatedBytes[0] > maxBytes) {
               return;
             }
+            // Filter on the address first: the volatile-net lookup and the key copy below are
+            // skipped for every live entry that pays no wanted address.
+            byte[] address = addressOfConway(txOut);
+            if (address == null || !wanted.contains(new AddrKey(address))) {
+              return;
+            }
             if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
                 instanceof UtxoLookup.Tombstone) {
               return;
             }
-            byte[] address = addressOfConway(txOut);
-            if (address != null && wanted.contains(new AddrKey(address))) {
-              accumulatedBytes[0] += 36L + txOut.length;
-              if (accumulatedBytes[0] <= maxBytes) {
-                result.put(inputOfKey(key), txOut);
-              }
+            accumulatedBytes[0] += 36L + txOut.length;
+            if (accumulatedBytes[0] <= maxBytes) {
+              result.put(inputOfKey(key), txOut);
             }
           });
       if (accumulatedBytes[0] > maxBytes) {
@@ -682,29 +691,31 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
       base.forEach(
           (txId, ix, value) -> {
-            UtxoKey baseKey = new UtxoKey(txId, ix);
-            while (extraCursor.has() && extraCursor.key().compareTo(baseKey) < 0) {
-              emitUtxo(sink, extraCursor.key(), extraCursor.value());
+            while (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) < 0) {
+              UtxoKey extraKey = extraCursor.key();
+              emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
               extraCursor.advance();
             }
-            if (extraCursor.has() && extraCursor.key().compareTo(baseKey) == 0) {
+            if (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) == 0) {
               // The overlay/volatile layer's own (newer) value at this exact key. A base key that
               // is
               // merely spent never reaches `extra` (scanLive skips tombstones; only a resurrection
               // would land here, impossible under the UTxO insert-once invariant) — kept as a
               // defensive "newer layer wins" rule, not a case this can actually reach today.
-              emitUtxo(sink, extraCursor.key(), extraCursor.value());
+              UtxoKey extraKey = extraCursor.key();
+              emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
               extraCursor.advance();
               return;
             }
             if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
-                || net.get(baseKey) instanceof UtxoLookup.Tombstone) {
+                || net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
               return; // spent since the snapshot
             }
-            emitUtxo(sink, baseKey, value);
+            emitUtxo(sink, txId, ix, value);
           });
       while (extraCursor.has()) {
-        emitUtxo(sink, extraCursor.key(), extraCursor.value());
+        UtxoKey extraKey = extraCursor.key();
+        emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
         extraCursor.advance();
       }
       sink.finish();
@@ -714,12 +725,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
   }
 
+  /**
+   * Compare a merge-cursor key against a base entry without allocating a {@link UtxoKey} for the
+   * base side: the same unsigned-txId-then-numeric-ix order {@link UtxoKey#compareTo} implements.
+   */
+  private static int compareKey(UtxoKey a, byte[] txId, long ix) {
+    int c = Arrays.compareUnsigned(a.txId(), txId);
+    return c != 0 ? c : Long.compare(a.ix(), ix);
+  }
+
   /** One {@code { [txid, ix] => txOut }} entry, in the stock node's encoding (WS80/WS82). */
-  private static void emitUtxo(StreamedMapWriter sink, UtxoKey key, byte[] value) {
-    byte[] txId = key.txId();
-    int ix = Math.toIntExact(key.ix());
-    byte[] txOut = servedTxOut(new Transaction.Input(txId, ix), value);
-    sink.add(txId, ix, txOut);
+  private static void emitUtxo(StreamedMapWriter sink, byte[] txId, long ix, byte[] value) {
+    byte[] txOut = servedTxOut(txId, ix, value);
+    sink.add(txId, Math.toIntExact(ix), txOut);
   }
 
   /**
@@ -791,18 +809,42 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
      * the same value bytes, the same limit check.
      */
     void add(byte[] txId, int ix, byte[] txOut) {
+      if (headerWritten) {
+        // Past the buffering bound the key streams straight out: no CborWriter, no key array.
+        admit(keyEncodedLength(txId, ix) + txOut.length);
+        out.writeArrayHeader(2).writeBytes(txId).writeUInt(ix); // TxIn key
+        out.writeEncoded(txOut);
+        return;
+      }
       CborWriter key = new CborWriter(43);
       key.writeArrayHeader(2).writeBytes(txId).writeUInt(ix); // TxIn key
       byte[] keyBytes = key.toByteArray();
       admit(keyBytes.length + txOut.length);
-      if (headerWritten) {
-        out.writeEncoded(keyBytes);
-        out.writeEncoded(txOut);
-        return;
-      }
       byte[] entry = Arrays.copyOf(keyBytes, keyBytes.length + txOut.length);
       System.arraycopy(txOut, 0, entry, keyBytes.length, txOut.length);
       buffer(entry);
+    }
+
+    /**
+     * The encoded length of the {@code [txid, ix]} TxIn key {@link #add} writes, computed from the
+     * canonical shortest-form boundaries {@code CborWriter} implements (so the limit check in
+     * {@link #admit} decides exactly as if the key had been encoded).
+     */
+    private static int keyEncodedLength(byte[] txId, int ix) {
+      return 1 + uintLength(txId.length) + txId.length + uintLength(ix);
+    }
+
+    private static int uintLength(long v) {
+      if (Long.compareUnsigned(v, 24L) < 0) {
+        return 1;
+      }
+      if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+        return 2;
+      }
+      if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+        return 3;
+      }
+      return Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0 ? 5 : 9;
     }
 
     /** Count one entry of {@code entryLen} bytes, refusing the response past {@code maxBytes}. */
@@ -1879,7 +1921,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     for (Map.Entry<Transaction.Input, byte[]> e : ordered) {
       Transaction.Input in = e.getKey();
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
-      w.writeEncoded(servedTxOut(in, e.getValue())); // TxOut value, as a stock node encodes it
+      w.writeEncoded(
+          servedTxOut(
+              in.txId(), in.index(), e.getValue())); // TxOut value, as a stock node encodes it
     }
     if (indefinite) {
       w.writeBreak(); // … 0xff
@@ -1887,16 +1931,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return w.toByteArray();
   }
 
-  /** The stock node's encoding of the output held at {@code in} (WS80). */
-  private static byte[] servedTxOut(Transaction.Input in, byte[] held) {
+  /** The stock node's encoding of the output held at {@code txId#index} (WS80). */
+  private static byte[] servedTxOut(byte[] txId, long index, byte[] held) {
     try {
       return StockTxOut.encode(held);
     } catch (CborException e) {
       throw new IllegalStateException(
           "the UTxO entry "
-              + HexFormat.of().formatHex(in.txId())
+              + HexFormat.of().formatHex(txId)
               + "#"
-              + in.index()
+              + index
               + " does not decode as a transaction output, so it cannot be served: "
               + e.getMessage(),
           e);
