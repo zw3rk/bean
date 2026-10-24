@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -195,6 +196,10 @@ public final class RewardsCalculator {
     // L-PPFREEZE closed the matching gap on the numerator side: `pools` is now the snapshot's OWN
     // frozen ssPoolParams, so the per-pool loop below iterates the pools frozen at the freeze --
     // a pool reaped or re-registered since then is paid its frozen row, as upstream pays it.
+    // PERF-BYTES-1: each distinct pool id is hex-encoded once per compute (not once per
+    // delegator per loop). Delegation byte arrays are distinct instances per credential (the
+    // snapshot clones them), so the cache is keyed by content via BytesKey.
+    Map<BytesKey, String> poolHexes = new HashMap<>(Math.max(16, pools.size() * 2));
     Map<String, Long> poolStake = new HashMap<>();
     long activeStake = 0;
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
@@ -202,7 +207,7 @@ public final class RewardsCalculator {
       if (pool == null) {
         continue;
       }
-      poolStake.merge(hex.formatHex(pool), e.getValue(), Long::sum);
+      poolStake.merge(poolHex(pool, poolHexes, hex), e.getValue(), Long::sum);
       activeStake += e.getValue();
     }
 
@@ -227,7 +232,10 @@ public final class RewardsCalculator {
       String poolId = e.getKey();
       PoolParameters pp = e.getValue();
       long stake = poolStake.getOrDefault(poolId, 0L);
-      long ownerStake = ownerStake(pp, poolId, stakeDist, hex);
+      // PERF-BYTES-1: decode the pool id once per pool; ownerStake compares bytes directly
+      // instead of re-encoding every owner's delegation. Identical result: hex encoding is
+      // injective, so equal strings <=> equal bytes.
+      long ownerStake = ownerStake(pp, hex.parseHex(poolId), stakeDist);
       // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
       // the
       // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
@@ -263,7 +271,7 @@ public final class RewardsCalculator {
           continue; // T3: no leader reward; the pool's delegators are still paid from its pot
         }
         if (kept != null) {
-          keep(kept, pp.rewardAccount(), new Kept(true, poolId, leader));
+          keep(kept, pp.rewardAccount(), new Kept(true, poolId, hex.parseHex(poolId), leader));
           continue; // T4: paid below if it sorts first among the credential's rewards
         }
         rewards.merge(pp.rewardAccount(), leader, Long::sum);
@@ -278,11 +286,13 @@ public final class RewardsCalculator {
       if (pool == null) {
         continue;
       }
-      PoolParameters pp = pools.get(hex.formatHex(pool));
+      // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
+      // of formatting the same pool id twice per delegator.
+      String poolId = poolHex(pool, poolHexes, hex);
+      PoolParameters pp = pools.get(poolId);
       if (pp == null || (!cred.isScript() && containsOwner(pp, cred))) {
         continue; // owners earn leader rewards instead
       }
-      String poolId = hex.formatHex(pool);
       // Upstream's member pulser looks the pool up among the block-producing pools only
       // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
       // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
@@ -303,7 +313,7 @@ public final class RewardsCalculator {
           continue; // T3: no member reward
         }
         if (kept != null) {
-          keep(kept, cred, new Kept(false, poolId, member));
+          keep(kept, cred, new Kept(false, poolId, hex.parseHex(poolId), member));
           continue; // T4: paid below if it sorts first among the credential's rewards
         }
         rewards.merge(cred, member, Long::sum);
@@ -345,19 +355,23 @@ public final class RewardsCalculator {
   }
 
   /** One reward of a credential below Allegra: upstream's {@code Reward}. */
-  private record Kept(boolean leader, String poolId, long amount) {
+  private record Kept(boolean leader, String poolId, byte[] poolIdBytes, long amount) {
 
     /**
      * Whether this reward sorts before {@code other} in upstream's {@code Ord Reward}: a leader
      * reward before a member reward, then the smaller pool id, compared as unsigned bytes ({@code
      * KeyHash} orders by its hash bytes); the amount takes no part.
+     *
+     * <p>PERF-BYTES-1: compares the ids decoded once at construction instead of {@code parseHex} on
+     * every comparison (plus a fresh {@code HexFormat} per call). Identical order: hex encoding is
+     * order-preserving, so comparing the decoded bytes unsigned orders exactly like comparing the
+     * hex strings lexicographically.
      */
     boolean before(Kept other) {
       if (leader != other.leader) {
         return leader;
       }
-      HexFormat hex = HexFormat.of();
-      return Arrays.compareUnsigned(hex.parseHex(poolId), hex.parseHex(other.poolId)) < 0;
+      return Arrays.compareUnsigned(poolIdBytes, other.poolIdBytes) < 0;
     }
   }
 
@@ -382,16 +396,29 @@ public final class RewardsCalculator {
    * Decoding/Decoder.hs:942-952}), so the list is summed as the set it stands for. Adding an owner
    * once per entry put the operator's relative stake above the pool's and paid more than the pot.
    */
-  private static long ownerStake(
-      PoolParameters pp, String poolId, StakeSnapshot stakeDist, HexFormat hex) {
+  private static long ownerStake(PoolParameters pp, byte[] poolId, StakeSnapshot stakeDist) {
     long total = 0;
     for (Credential owner : new HashSet<>(pp.owners())) {
       byte[] pool = stakeDist.delegations().get(owner);
-      if (pool != null && hex.formatHex(pool).equals(poolId)) {
+      if (pool != null && Arrays.equals(pool, poolId)) {
         total += stakeDist.stake().getOrDefault(owner, 0L);
       }
     }
     return total;
+  }
+
+  /**
+   * Hex-encode {@code pool} via the per-compute {@code cache}, encoding each distinct pool id only
+   * once. Returns the same string {@code hex.formatHex(pool)} would.
+   */
+  private static String poolHex(byte[] pool, Map<BytesKey, String> cache, HexFormat hex) {
+    BytesKey key = BytesKey.of(pool);
+    String id = cache.get(key);
+    if (id == null) {
+      id = hex.formatHex(pool);
+      cache.put(key, id);
+    }
+    return id;
   }
 
   private static boolean containsOwner(PoolParameters pp, Credential cred) {
