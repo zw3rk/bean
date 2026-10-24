@@ -401,6 +401,15 @@ public final class CborReader {
   private static final int INITIAL_SKIP_STACK = 32;
 
   /**
+   * Reusable work-stack for {@link #skipValue()}. Allocated lazily, and only when an actual
+   * container/indefinite-length item is skipped — a tag-wrapped scalar takes the fast path in
+   * {@link #skipValue0} and never touches it. Reused across calls, reallocated only when a larger
+   * window needs a bigger budget (a push past the budget is end-of-input, not depth — see {@link
+   * SkipStack#push}).
+   */
+  private SkipStack skipStack;
+
+  /**
    * Peak frames of the latest {@link #skipValue()}. Read by {@link #skipStackHighWaterForTest()}.
    */
   private int skipStackHighWater;
@@ -500,11 +509,73 @@ public final class CborReader {
       skipStackCapacity = 0;
       throw new CborUnderflowException("unexpected end of CBOR input");
     }
+    // Scalar fast path: a tag-wrapped atomic scalar (major 0/1, definite-length 2/3, 7) never
+    // needs the work stack. Unwrap leading tags with the same reads — and hence the same
+    // errors — the container loop below performs; a container (major 4/5, or an
+    // indefinite-length 2/3) rewinds and takes the general loop over the whole item.
+    long itemStart = pos;
+    int head = readRawByte() & 0xFF;
+    while ((head >>> 5) == 6) {
+      readArgument(head & 0x1F); // the tag number itself is skipped, exactly as below
+      head = readRawByte() & 0xFF;
+    }
+    int headMajor = head >>> 5;
+    int headAi = head & 0x1F;
+    if (headMajor == 0 || headMajor == 1) {
+      readArgument(headAi); // integer: consume its argument bytes, no children
+      skipStackHighWater = 0;
+      skipStackCapacity = 0;
+      return;
+    }
+    if ((headMajor == 2 || headMajor == 3) && headAi != 31) {
+      advance(readArgument(headAi));
+      skipStackHighWater = 0;
+      skipStackCapacity = 0;
+      return;
+    }
+    if (headMajor == 7) { // simple value / float
+      switch (headAi) {
+        case 24 -> {
+          // A simple value in the following byte; RFC 8949 §3.3 requires values 0..31 to use
+          // the single initial byte, so 0xF8 followed by a byte < 32 is non-canonical (CBOR-6).
+          int simple = readRawByte() & 0xFF;
+          if (simple < 32) {
+            throw new CborException("non-canonical simple value " + simple + " (0xF8 prefix)");
+          }
+        }
+        case 25 -> advance(2);
+        case 26 -> advance(4);
+        case 27 -> advance(8);
+        case 28, 29, 30 ->
+            throw new CborException(
+                "reserved additional information " + headAi + " in major type 7");
+        case 31 ->
+            throw new CborException("unexpected break (0xFF) outside an indefinite-length item");
+        default -> {
+          /* ai < 24: false/true/null/undefined/simple value — no further bytes */
+        }
+      }
+      skipStackHighWater = 0;
+      skipStackCapacity = 0;
+      return;
+    }
+    if ((headMajor == 2 || headMajor == 3) && definiteStringsOnly) {
+      throw indefiniteStringRefused(headMajor);
+    }
+    // A container, or an indefinite-length string in the lenient mode: rewind over the unwrapped
+    // tags and run the general iterative loop over the whole item.
+    pos = itemStart;
     int budget = remaining > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) remaining;
     // counts[i] = items still to consume at level i; isMap[i] marks a map level (two items — key
     // then value — per remaining pair). counts[i] == -1 means an indefinite-length container,
     // terminated by a break (0xFF), which for a map may appear only at a key position.
-    SkipStack stack = new SkipStack(budget);
+    SkipStack stack = skipStack;
+    if (stack == null || stack.budget < budget) {
+      stack = new SkipStack(budget);
+      skipStack = stack;
+    } else {
+      stack.reset();
+    }
     try {
       stack.push(1, false); // a single top-level item to skip
       while (stack.sp > 0) {
@@ -627,6 +698,12 @@ public final class CborReader {
       int initial = Math.min(INITIAL_SKIP_STACK, budget);
       counts = new long[initial];
       isMap = new boolean[initial];
+    }
+
+    /** Reuse the stack for another item: drop every frame and forget the previous peak. */
+    void reset() {
+      sp = 0;
+      highWater = 0;
     }
 
     void push(long count, boolean map) {

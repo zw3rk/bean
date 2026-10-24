@@ -681,8 +681,12 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       return null;
     }
     long minSlot = highestFlushedSlot + 1;
+    // collectSettled walks the skiplist in UtxoKey order — already strictly ascending with
+    // unique keys (see UtxoKey) — so the sorted single-pass sink writes byte-identical runs
+    // without buffering an index record per key on the heap.
     UtxoRun run =
-        UtxoRun.build(providerDirectory, runName(nextRunSeq), settled.iterator(), bitsPerKey);
+        UtxoRun.buildSorted(
+            providerDirectory, runName(nextRunSeq), settled.iterator(), settled.size(), bitsPerKey);
     nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
     List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
     commitManifest(next, flushedSlot, run);
