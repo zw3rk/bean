@@ -47,6 +47,9 @@ public final class LocalTxMonitorServer {
       serve();
     } catch (MuxException closed) {
       return; // the client disconnected (the mux closed the channel)
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return;
     } catch (RuntimeException badMessage) {
       // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
       // THIS protocol — not the whole N2C connection (which would kill an in-flight submit/query on
@@ -57,7 +60,7 @@ public final class LocalTxMonitorServer {
     }
   }
 
-  private void serve() {
+  private void serve() throws InterruptedException {
     LocalTxMonitorHandler.Snapshot snapshot = null;
     Set<ByteBuffer> txIdIndex = null;
     int cursor = 0;
@@ -69,7 +72,10 @@ public final class LocalTxMonitorServer {
       LocalTxMonitorMessage message = channel.receive(LocalTxMonitor::decodeClientAgency);
       switch (message) {
         case LocalTxMonitorMessage.Acquire ignored -> {
-          snapshot = handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
+          snapshot =
+              acquired
+                  ? handler.awaitSnapshot(snapshot) // MsgAwaitAcquire: wait for a new snapshot
+                  : handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
           txIdIndex = indexTxIds(snapshot);
           cursor = 0;
           acquired = true;
