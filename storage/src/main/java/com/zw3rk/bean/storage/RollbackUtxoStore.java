@@ -185,7 +185,7 @@ public final class RollbackUtxoStore {
     return List.copyOf(values);
   }
 
-  private static byte[] fixedBytes(byte[] bytes, int expected, String label) {
+  static byte[] fixedBytes(byte[] bytes, int expected, String label) {
     byte[] copy = copyBytes(bytes, label);
     if (copy.length != expected) {
       throw new IllegalArgumentException(

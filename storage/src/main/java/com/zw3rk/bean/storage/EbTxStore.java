@@ -678,10 +678,6 @@ public final class EbTxStore implements AutoCloseable {
   }
 
   /**
-   * Parse a complete record (already validated during scan) into its tx bodies — v2 ({@code EBT2},
-   * with the EB hash) or a legacy v1 ({@code EBTX}) record.
-   */
-  /**
    * Whether the record in {@code buf} (positioned at its magic, limited at its last CRC byte) still
    * matches its stored CRC-32 — computed, as {@link #encode} does, over {@code slot} through the
    * last transaction byte. A6: the read path must not trust bytes it has not checked.
@@ -697,6 +693,10 @@ public final class EbTxStore implements AutoCloseable {
     return (int) crc.getValue() == buf.getInt(base + len - CRC_LEN);
   }
 
+  /**
+   * Parse a complete record (already validated during scan) into its tx bodies — v2 ({@code EBT2},
+   * with the EB hash) or a legacy v1 ({@code EBTX}) record.
+   */
   private static List<byte[]> decode(ByteBuffer buf, String expectedHashHex, long expectedSlot) {
     int magic = buf.getInt();
     long slot = buf.getLong();

@@ -42,13 +42,10 @@ import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -102,7 +99,6 @@ final class RollbackUtxoStoreSupport {
     TRANSITION_TEMP_FSYNC,
     TRANSITION_PUBLISH,
     TRANSITION_DIRECTORY_FSYNC,
-    BEFORE_LSM,
     AFTER_RUN_DATA_FSYNC,
     AFTER_RUN_INDEX_FSYNC,
     AFTER_RUN_BLOOM_FSYNC,
@@ -115,15 +111,6 @@ final class RollbackUtxoStoreSupport {
     AFTER_MANIFEST_WRITE,
     AFTER_OLD_RUN_DELETE,
     AFTER_OLD_RUNS_DIRECTORY_FSYNC,
-    BEFORE_COMPACTION,
-    AFTER_COMPACTION,
-    BEFORE_PROMOTION,
-    METADATA_TEMP_FSYNC,
-    METADATA_PUBLISH,
-    METADATA_DIRECTORY_FSYNC,
-    AFTER_PROMOTION,
-    AFTER_TRANSITION_DELETE,
-    FINAL_DIRECTORY_FSYNC,
     BEFORE_BOOTSTRAP_RECORD_WRITE,
     OPEN_AFTER_ROOT_CHECK,
     SECURE_WRITE_AFTER_FINAL_CHECK,
@@ -154,25 +141,6 @@ final class RollbackUtxoStoreSupport {
     // Fires immediately BEFORE a pruned segment's file is unlinked. Throwing here models an unlink
     // that fails (EACCES, EIO, a read-only remount) partway through a prune (S-PRUNE).
     IMMUTABLE_SEGMENT_UNLINK;
-
-    static List<FaultPoint> settlementPoints() {
-      return List.of(
-          TRANSITION_TEMP_FSYNC,
-          TRANSITION_PUBLISH,
-          TRANSITION_DIRECTORY_FSYNC,
-          BEFORE_LSM,
-          AFTER_RUN_WRITE,
-          AFTER_MANIFEST_WRITE,
-          BEFORE_COMPACTION,
-          AFTER_COMPACTION,
-          BEFORE_PROMOTION,
-          METADATA_TEMP_FSYNC,
-          METADATA_PUBLISH,
-          METADATA_DIRECTORY_FSYNC,
-          AFTER_PROMOTION,
-          AFTER_TRANSITION_DELETE,
-          FINAL_DIRECTORY_FSYNC);
-    }
 
     static List<FaultPoint> lsmFlushPublicationPoints() {
       return List.of(
@@ -393,36 +361,6 @@ final class RollbackUtxoStoreSupport {
       }
     }
 
-    void validateManifestFiles(Manifest manifest) {
-      requireRegular(LsmUtxoStore.LOCK_FILE);
-      requireRegular(Manifest.FILE);
-      requireRegular(METADATA_FILE);
-      for (Manifest.Entry run : manifest.runs()) {
-        requireRegular(run.name() + ".idx");
-        requireRegular(run.name() + ".dat");
-        requireRegular(run.name() + ".bloom");
-      }
-      requireOwned();
-    }
-
-    void refreshManifestFiles(Manifest manifest) {
-      validateManifestFiles(manifest);
-      Set<String> retained = new HashSet<>();
-      retained.add(LsmUtxoStore.LOCK_FILE);
-      retained.add(Manifest.FILE);
-      retained.add(METADATA_FILE);
-      for (Manifest.Entry run : manifest.runs()) {
-        retained.add(run.name() + ".idx");
-        retained.add(run.name() + ".dat");
-        retained.add(run.name() + ".bloom");
-      }
-      for (String tracked : List.copyOf(liveFileKeys.keySet())) {
-        if (!retained.contains(tracked) && !exists(tracked)) {
-          liveFileKeys.remove(tracked);
-        }
-      }
-    }
-
     void forceDirectory() {
       try {
         directoryChannel.force(true);
@@ -453,18 +391,6 @@ final class RollbackUtxoStoreSupport {
         throw new RollbackUtxoStore.CorruptStoreException(
             "provider file existence cannot be inspected: " + name, failure);
       }
-    }
-
-    void requireAbsent(String name) {
-      requireOwned();
-      if (exists(name)) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "unexpected provider temporary file is present: " + name);
-      }
-    }
-
-    byte[] readRegular(String name, long maximumBytes, String label) {
-      return readRegular(name, CHECKSUM_BYTES, maximumBytes, label);
     }
 
     byte[] readRegular(String name, long minimumBytes, long maximumBytes, String label) {
@@ -654,32 +580,6 @@ final class RollbackUtxoStoreSupport {
       requireRegular(name);
     }
 
-    void deleteRegular(String name, boolean injectFault) {
-      deleteRegular(name, true, injectFault);
-    }
-
-    void deleteRegular(String name, boolean forceDirectory, boolean injectFault) {
-      requireOwned();
-      requireRegular(name);
-      try {
-        directory.deleteFile(Path.of(name));
-        liveFileKeys.remove(name);
-        if (injectFault) {
-          fault(FaultPoint.AFTER_TRANSITION_DELETE);
-        }
-        if (forceDirectory) {
-          forceDirectory();
-        }
-        if (injectFault) {
-          fault(FaultPoint.FINAL_DIRECTORY_FSYNC);
-        }
-        requireOwned();
-      } catch (IOException failure) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "deleting provider transition through its directory handle failed", failure);
-      }
-    }
-
     void deleteIfExists(String name, boolean forceDirectory) throws IOException {
       requireOwned();
       if (!exists(name)) {
@@ -692,18 +592,6 @@ final class RollbackUtxoStoreSupport {
         forceDirectory();
       }
       requireOwned();
-    }
-
-    void moveTo(String sourceName, SecureDirectory targetDirectory, String targetName)
-        throws IOException {
-      requireOwned();
-      targetDirectory.requireOwned();
-      requireBasename(sourceName);
-      requireBasename(targetName);
-      directory.move(Path.of(sourceName), targetDirectory.directory, Path.of(targetName));
-      liveFileKeys.remove(sourceName);
-      targetDirectory.rebindRegular(targetName);
-      targetDirectory.forceDirectory();
     }
 
     void moveDirectory(String sourceName, String targetName, Object expectedFileKey)
@@ -853,7 +741,8 @@ final class RollbackUtxoStoreSupport {
       Objects.requireNonNull(chainIdentity, "chainIdentity");
       Objects.requireNonNull(basePoint, "basePoint");
       Objects.requireNonNull(settledPoint, "settledPoint");
-      settledDeltaFingerprint = fixedBytes(settledDeltaFingerprint, 32, "settledDeltaFingerprint");
+      settledDeltaFingerprint =
+          RollbackUtxoStore.fixedBytes(settledDeltaFingerprint, 32, "settledDeltaFingerprint");
       if (settledPoint instanceof RollbackUtxoStore.Origin
           && !(basePoint instanceof RollbackUtxoStore.Origin)) {
         throw new IllegalArgumentException("origin settled point cannot follow a non-origin base");
@@ -899,8 +788,10 @@ final class RollbackUtxoStoreSupport {
       Objects.requireNonNull(basePoint, "basePoint");
       Objects.requireNonNull(oldPoint, "oldPoint");
       Objects.requireNonNull(newPoint, "newPoint");
-      oldDeltaFingerprint = fixedBytes(oldDeltaFingerprint, 32, "oldDeltaFingerprint");
-      newDeltaFingerprint = fixedBytes(newDeltaFingerprint, 32, "newDeltaFingerprint");
+      oldDeltaFingerprint =
+          RollbackUtxoStore.fixedBytes(oldDeltaFingerprint, 32, "oldDeltaFingerprint");
+      newDeltaFingerprint =
+          RollbackUtxoStore.fixedBytes(newDeltaFingerprint, 32, "newDeltaFingerprint");
       if (newPoint.slot() <= slotOf(oldPoint)) {
         throw new IllegalArgumentException("transition new point must follow old point");
       }
@@ -951,19 +842,6 @@ final class RollbackUtxoStoreSupport {
         "provider metadata");
   }
 
-  static void writeMetadata(SecureDirectory root, ChainMetadata metadata) {
-    Objects.requireNonNull(root, "root");
-    Objects.requireNonNull(metadata, "metadata");
-    root.writeAtomic(
-        METADATA_FILE,
-        METADATA_TEMP_FILE,
-        encodeMetadata(metadata),
-        FaultPoint.METADATA_TEMP_FSYNC,
-        FaultPoint.METADATA_PUBLISH,
-        FaultPoint.METADATA_DIRECTORY_FSYNC,
-        "provider metadata");
-  }
-
   static ChainMetadata readMetadata(Path root) {
     Objects.requireNonNull(root, "root");
     Path file = root.resolve(METADATA_FILE);
@@ -988,12 +866,6 @@ final class RollbackUtxoStoreSupport {
     }
   }
 
-  static ChainMetadata readMetadata(SecureDirectory root) {
-    Objects.requireNonNull(root, "root");
-    return decodeMetadata(
-        root.readRegular(METADATA_FILE, MAXIMUM_METADATA_BYTES, "provider metadata"));
-  }
-
   static void writeTransitionForTest(Path root, Transition transition) {
     writeTransition(root, transition);
   }
@@ -1016,19 +888,6 @@ final class RollbackUtxoStoreSupport {
         "provider transition");
   }
 
-  static void writeTransition(SecureDirectory root, Transition transition) {
-    Objects.requireNonNull(root, "root");
-    Objects.requireNonNull(transition, "transition");
-    root.writeAtomic(
-        TRANSITION_FILE,
-        TRANSITION_TEMP_FILE,
-        encodeTransition(transition),
-        FaultPoint.TRANSITION_TEMP_FSYNC,
-        FaultPoint.TRANSITION_PUBLISH,
-        FaultPoint.TRANSITION_DIRECTORY_FSYNC,
-        "provider transition");
-  }
-
   static Transition readTransition(Path root) {
     Path file = root.resolve(TRANSITION_FILE);
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -1040,37 +899,6 @@ final class RollbackUtxoStoreSupport {
     } catch (IOException failure) {
       throw new RollbackUtxoStore.CorruptStoreException(
           "reading provider transition failed", failure);
-    }
-  }
-
-  static Transition readTransition(SecureDirectory root) {
-    Objects.requireNonNull(root, "root");
-    return decodeTransition(
-        root.readRegular(TRANSITION_FILE, MAXIMUM_TRANSITION_BYTES, "provider transition"));
-  }
-
-  static byte[] fingerprint(RollbackUtxoStore.BlockChanges changes) {
-    try {
-      MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      digest.update(longBytes(changes.point().slot()));
-      digest.update(changes.point().hash());
-      updatePoint(digest, changes.predecessor());
-      digest.update(longBytes(changes.spentOutputs().size()));
-      for (RollbackUtxoStore.OutputRef spent : changes.spentOutputs()) {
-        digest.update(spent.transactionId());
-        digest.update(longBytes(spent.index()));
-      }
-      digest.update(longBytes(changes.createdOutputs().size()));
-      for (RollbackUtxoStore.CreatedOutput created : changes.createdOutputs()) {
-        digest.update(created.reference().transactionId());
-        digest.update(longBytes(created.reference().index()));
-        byte[] value = created.txOutCbor();
-        digest.update(longBytes(value.length));
-        digest.update(value);
-      }
-      return digest.digest();
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("JDK has no SHA-256", impossible);
     }
   }
 
@@ -1253,11 +1081,6 @@ final class RollbackUtxoStoreSupport {
 
     Path stagingRootForTest() {
       return stagingRoot;
-    }
-
-    SecureDirectory secureDirectory() {
-      requireOwned();
-      return stagingDirectory;
     }
 
     Iterator<UtxoRun.Entry> sortedEntries() {
@@ -1817,17 +1640,6 @@ final class RollbackUtxoStoreSupport {
     };
   }
 
-  private static void updatePoint(MessageDigest digest, RollbackUtxoStore.ChainPoint point) {
-    switch (point) {
-      case RollbackUtxoStore.Origin ignored -> digest.update((byte) 0);
-      case RollbackUtxoStore.Point block -> {
-        digest.update((byte) 1);
-        digest.update(longBytes(block.slot()));
-        digest.update(block.hash());
-      }
-    }
-  }
-
   private static byte[] key(RollbackUtxoStore.OutputRef reference) {
     byte[] key = new byte[KEY_BYTES];
     System.arraycopy(reference.transactionId(), 0, key, 0, 32);
@@ -1866,20 +1678,7 @@ final class RollbackUtxoStoreSupport {
     }
   }
 
-  private static byte[] longBytes(long value) {
-    return java.nio.ByteBuffer.allocate(Long.BYTES).putLong(value).array();
-  }
-
   private static long slotOf(RollbackUtxoStore.ChainPoint point) {
     return point instanceof RollbackUtxoStore.Point block ? block.slot() : -1;
-  }
-
-  private static byte[] fixedBytes(byte[] bytes, int expected, String label) {
-    byte[] copy = Objects.requireNonNull(bytes, label).clone();
-    if (copy.length != expected) {
-      throw new IllegalArgumentException(
-          label + " must be " + expected + " bytes, got " + copy.length);
-    }
-    return copy;
   }
 }

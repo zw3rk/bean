@@ -435,7 +435,7 @@ public final class SettledBlockReader implements AutoCloseable {
         block.blockNo(), new Point(block.slotNo(), block.hash()), block.header(), block.body());
   }
 
-  private static byte[] fixedBytes(byte[] bytes, int expected, String label) {
+  static byte[] fixedBytes(byte[] bytes, int expected, String label) {
     byte[] copy = copyBytes(bytes, label);
     if (copy.length != expected) {
       throw new IllegalArgumentException(
@@ -444,7 +444,7 @@ public final class SettledBlockReader implements AutoCloseable {
     return copy;
   }
 
-  private static byte[] copyBytes(byte[] bytes, String label) {
+  static byte[] copyBytes(byte[] bytes, String label) {
     return Objects.requireNonNull(bytes, label).clone();
   }
 
