@@ -2234,7 +2234,7 @@ public final class LeiosEbFollower {
         }
         long batchStartNanos = System.nanoTime();
         fetch.send(
-            new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
+            new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch, wire))
                 .encode(wire));
         byte[] replyItem;
         try {
@@ -2303,7 +2303,8 @@ public final class LeiosEbFollower {
           store
               .replyShapes()
               .observe(fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
-          java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch);
+          java.util.List<DemoLeiosFetch.ChunkBitmap> sent =
+              DemoLeiosFetch.selectIndices(batch, wire);
           int accepted =
               checkBody(
                   point,
