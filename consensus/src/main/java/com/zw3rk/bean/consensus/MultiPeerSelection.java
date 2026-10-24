@@ -28,11 +28,12 @@ import java.util.TreeMap;
  * and folds candidates against the current chain; see lode/research/consensus/chain-selection.md
  * §6).
  *
- * <p>The strict order finds the best CANDIDATE among peers by the Praos {@link ChainOrder}, then
- * asks whether it beats our chain; the surviving incumbent is the chain to adopt. Because the Praos
- * order is non-transitive in the restricted-VRF window, the fold visits peers in a deterministic
- * (sorted) order so the winner is reproducible — and the strictly-longest candidate, the common
- * case, wins regardless of order.
+ * <p>The strict order first keeps only the candidates the Praos {@link ChainOrder} strictly prefers
+ * over our chain (the restricted VRF window gates this step), then ranks the eligible candidates
+ * against each other with the unrestricted VRF tiebreak; the winner is the chain to adopt. Because
+ * the Praos order is non-transitive in the restricted-VRF window, ranking eligible candidates with
+ * the unrestricted order keeps the winner deterministic regardless of peer iteration order — and
+ * the strictly-longest candidate, the common case, wins regardless.
  *
  * <p><b>#171 producer equal-height self-abandon.</b> On a <em>producing</em> multi-peer node that
  * cannot diffuse its own forge (a NAT'd edge producer with no diffusion relay — the leios/magic-164
@@ -76,6 +77,16 @@ public final class MultiPeerSelection {
   }
 
   /**
+   * CON36-1: candidate-vs-candidate ranking uses the unrestricted VRF tiebreak, so the winner is
+   * deterministic regardless of peer iteration order even when two equal-height candidates are more
+   * than {@code vrfTiebreakerMaxSlotDistance} slots apart (upstream {@code
+   * compareAnchoredFragments}; the restricted window applies only when comparing a candidate
+   * against our own chain).
+   */
+  private static final ChainOrder UNRESTRICTED_ORDER =
+      new ChainOrder(new VrfTiebreakerFlavor.Unrestricted());
+
+  /**
    * The Praos {@link ChainOrder} this selection folds. Exposed so a caller re-validates a decided
    * switch against the SAME order at commit time (FOLLOW-5) — never a re-invented comparator.
    */
@@ -108,17 +119,11 @@ public final class MultiPeerSelection {
    */
   public Optional<String> bestPeer(SelectView ourTip, Map<String, SelectView> candidateTips) {
     if (!abandonOwnForkAtEqualHeight) {
-      // The original strict fold — preserved exactly so existing paths are byte-identical. Sorted
-      // iteration ⇒ a deterministic winner under the non-transitive restricted-VRF order.
-      SelectView incumbent = ourTip;
-      String winner = null;
-      for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
-        if (order.preferCandidate(incumbent, e.getValue())) {
-          incumbent = e.getValue();
-          winner = e.getKey();
-        }
-      }
-      return Optional.ofNullable(winner);
+      // CON36-1: keep only the candidates the restricted order strictly prefers over our chain,
+      // then rank the eligible ones against each other with the unrestricted order — deterministic
+      // regardless of iteration order, and identical to the old fold wherever the old fold was
+      // already order-independent (strictly-longer wins, in-window VRF tiebreak).
+      return strictBestCandidate(ourTip, candidateTips);
     }
     // #171 producer abandon.
     // Phase 1 — the strict-best candidate among peers (ignores ours), candidate-vs-candidate only.
@@ -309,7 +314,32 @@ public final class MultiPeerSelection {
     String best = null;
     SelectView bestView = null;
     for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
-      if (bestView == null || order.preferCandidate(bestView, e.getValue())) {
+      // CON36-1: candidate-vs-candidate ranking is unrestricted (deterministic under any iteration
+      // order); the restricted window gates only comparisons against our own chain.
+      if (bestView == null || UNRESTRICTED_ORDER.preferCandidate(bestView, e.getValue())) {
+        bestView = e.getValue();
+        best = e.getKey();
+      }
+    }
+    return Optional.ofNullable(best);
+  }
+
+  /**
+   * CON36-1: the strict-best candidate among the peers that strictly beat {@code ourTip} — the
+   * eligible set is filtered with the restricted {@link #order} (upstream {@code
+   * preferAnchoredCandidate}), and the eligible candidates are ranked against each other with the
+   * unrestricted order (upstream {@code compareAnchoredFragments}). Empty when no candidate beats
+   * our chain.
+   */
+  public Optional<String> strictBestCandidate(
+      SelectView ourTip, Map<String, SelectView> candidateTips) {
+    String best = null;
+    SelectView bestView = null;
+    for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
+      if (!order.preferCandidate(ourTip, e.getValue())) {
+        continue; // not eligible: our chain stays preferred over this candidate
+      }
+      if (bestView == null || UNRESTRICTED_ORDER.preferCandidate(bestView, e.getValue())) {
         bestView = e.getValue();
         best = e.getKey();
       }
