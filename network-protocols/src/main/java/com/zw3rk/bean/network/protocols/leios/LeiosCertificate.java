@@ -103,9 +103,11 @@ public record LeiosCertificate(
       throw new IllegalArgumentException(
           "election_id must be " + LeiosVote.ELECTION_ID_SIZE + " bytes");
     }
-    if (ebHash.length != LeiosVote.EB_HASH_SIZE) {
-      throw new IllegalArgumentException(
-          "endorser_block_hash must be " + LeiosVote.EB_HASH_SIZE + " bytes");
+    LeiosCbor.requireHash32(ebHash, "endorser_block_hash");
+    for (int voterId : persistentVoters) {
+      if (voterId < 0 || voterId > LeiosVote.MAX_PERSISTENT_VOTER_ID) {
+        throw new IllegalArgumentException("persistent_voter_id must be a word16: " + voterId);
+      }
     }
     if (aggregatedVoteSig.length != LeiosVote.SIGNATURE_SIZE) {
       throw new IllegalArgumentException(
@@ -176,7 +178,8 @@ public record LeiosCertificate(
     long pCount = requireDeclaredCount(r.readArrayHeader(), "persistent_voters");
     List<Integer> persistent = new ArrayList<>((int) pCount);
     for (long i = 0; i < pCount; i++) {
-      persistent.add(Math.toIntExact(r.readUInt()));
+      persistent.add(
+          LeiosCbor.readBoundedUInt(r, LeiosVote.MAX_PERSISTENT_VOTER_ID, "persistent_voter_id"));
     }
     long npCount = requireDeclaredCount(r.readMapHeader(), "nonpersistent_voters");
     List<NonPersistentSigner> nonpersistent = new ArrayList<>((int) npCount);

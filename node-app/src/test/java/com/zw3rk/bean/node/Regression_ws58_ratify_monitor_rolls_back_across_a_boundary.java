@@ -32,11 +32,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * WS58 item 4. A rollback of at most k blocks can cross one epoch boundary (k = 108 on magic-164
- * against 1080-block epochs; 432 against 4320 on preview). Upstream the whole epoch state rolls
- * back with it: the committee, the current pparams and the enact state's previous-action ids are
- * fields of the state the boundary produced ({@code Conway/Rules/Epoch.hs:322-329}, cardano-ledger
- * {@code a8202cd7f3}), so the node at the rollback point holds the values from before that
- * boundary.
+ * against 21,600-slot epochs; 432 against 86,400 on preview; 2160 against 432,000 on preprod and
+ * mainnet). Upstream the whole epoch state rolls back with it: the committee, the current pparams
+ * and the enact state's previous-action ids are fields of the state the boundary produced ({@code
+ * Conway/Rules/Epoch.hs:322-329}, cardano-ledger {@code a8202cd7f3}), so the node at the rollback
+ * point holds the values from before that boundary.
  *
  * <p>The RATIFY monitor journaled none of the three it keeps outside its freezes: the committee
  * ({@code LiveCommittee}), the parameter array the from-genesis seed ratifies against (which the

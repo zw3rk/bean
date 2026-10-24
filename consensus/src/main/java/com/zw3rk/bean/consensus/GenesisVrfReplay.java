@@ -261,10 +261,10 @@ public final class GenesisVrfReplay {
    * header fields — the certified VRF output, slot, and prev-hash — instead of re-parsing the raw
    * header CBOR. For a caller that decoded the header with a <b>lenient</b> reader (the network
    * layer's {@code BlockHeader.readPraosFields}, which reads {@code header_body} fields
-   * positionally and does <em>not</em> assert exactly 10) so it tolerates the variable Dijkstra
+   * positionally and does <em>not</em> assert a fixed length) so it tolerates the variable Dijkstra
    * header: a Leios <b>EB-announcing ranking block</b> appends announcement fields after the
-   * standard 10, and the strict {@link PraosHeader#decode} (which requires exactly 10, else calls
-   * it TPraos-15) rejects it — yet the VRF output stays at field 5, so the nonce fold is
+   * standard 10, and {@link PraosHeader#decode} accepts 10- or 12-field Praos/Leios header bodies
+   * (rejecting 15-field TPraos headers) — yet the VRF output stays at field 5, so the nonce fold is
    * unaffected. The arm must be a Praos era (Babbage/Conway/Dijkstra); a TPraos arm is a
    * programming error here (use {@link #advanceTrusted(SegwitBlock)} — TPraos carries a separate
    * nonce VRF).

@@ -95,7 +95,12 @@ final class Regression_CON2_3_producer_store_ebs_bounded {
     // … the retained window holds exactly the cap …
     long present = ids.stream().filter(id -> store.block(id).isPresent()).count();
     assertEquals(BOUND, present, "exactly the cap-many newest EBs are retained");
-    // … and their offers were still announced in order.
-    assertEquals(total, store.poll(total).size(), "every published EB was still announced");
+    // … and their offers were still announced in order (bounded: only the retained window).
+    List<LeiosBlockNotify> polled = store.poll(total);
+    assertEquals(BOUND, polled.size(), "the retained window's offers were still announced");
+    assertArrayEquals(
+        ids.get(total - BOUND),
+        ((LeiosBlockNotify.BlockOffer) polled.get(0)).ebHash(),
+        "the oldest retained offer is in order");
   }
 }

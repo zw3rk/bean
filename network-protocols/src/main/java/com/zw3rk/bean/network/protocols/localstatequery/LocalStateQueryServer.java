@@ -100,6 +100,22 @@ public final class LocalStateQueryServer {
     return null;
   }
 
+  /**
+   * Fail a client protocol-state violation: end the whole mux (never an in-band lie) and throw so
+   * the run loop's handler closes out and returns.
+   */
+  private void failState(String message) {
+    closeMux();
+    throw new ProtocolException(message);
+  }
+
+  /** End the whole mux connection, tolerating a channel without a mux (tests). */
+  private void closeMux() {
+    if (channel.mux() != null) {
+      channel.mux().close();
+    }
+  }
+
   /** Serve queries until the client sends {@code MsgDone} or the channel closes. */
   public void run() {
     LocalStateQueryHandler pinned = null;
@@ -127,10 +143,18 @@ public final class LocalStateQueryServer {
         switch (message) {
           // NET3-2: (Re)Acquire (re)binds the session snapshot; a failed ReAcquire releases the
           // earlier acquisition (acquire returns null), per the state machine.
-          case LocalStateQueryMessage.Acquire a ->
-              pinned = acquire(a.pointCbor(), a.immutableTip());
-          case LocalStateQueryMessage.ReAcquire a ->
-              pinned = acquire(a.pointCbor(), a.immutableTip());
+          case LocalStateQueryMessage.Acquire a -> {
+            if (pinned != null) {
+              failState("LocalStateQuery: Acquire is not valid in StAcquired");
+            }
+            pinned = acquire(a.pointCbor(), a.immutableTip());
+          }
+          case LocalStateQueryMessage.ReAcquire a -> {
+            if (pinned == null) {
+              failState("LocalStateQuery: ReAcquire is not valid in StIdle");
+            }
+            pinned = acquire(a.pointCbor(), a.immutableTip());
+          }
           case LocalStateQueryMessage.Query q -> {
             if (pinned == null) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
@@ -155,8 +179,16 @@ public final class LocalStateQueryServer {
           }
           // NET3-2: leaving the Acquired state drops the snapshot; the next Acquire binds a
           // fresh one. (Done ends the run, so clearing there is belt-and-braces.)
-          case LocalStateQueryMessage.Release ignored -> pinned = null;
+          case LocalStateQueryMessage.Release ignored -> {
+            if (pinned == null) {
+              failState("LocalStateQuery: Release is not valid in StIdle");
+            }
+            pinned = null;
+          }
           case LocalStateQueryMessage.Done ignored -> {
+            if (pinned != null) {
+              failState("LocalStateQuery: Done is not valid in StAcquired");
+            }
             pinned = null;
             return;
           }
@@ -170,7 +202,7 @@ public final class LocalStateQueryServer {
       } catch (RuntimeException sendFailed) {
         // A send failure or a protocol-state violation by the client: fatal, per the class javadoc.
         LOG.log(System.Logger.Level.WARNING, "n2c lsq: closing the connection: " + sendFailed);
-        channel.mux().close();
+        closeMux();
         return;
       }
     }

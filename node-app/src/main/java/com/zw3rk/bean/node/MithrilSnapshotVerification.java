@@ -289,10 +289,29 @@ final class MithrilSnapshotVerification {
           policy);
       return;
     }
-    String recomputed =
-        CardanoDatabaseDigests.rootHex(
-            MithrilArchive.readBoundedRegularFile(
-                digestsFile.toRealPath(), maxMetadataBytes(), DIGESTS));
+    byte[] digestsBytes =
+        MithrilArchive.readBoundedRegularFile(
+            digestsFile.toRealPath(), maxMetadataBytes(), DIGESTS);
+    // SEC-F-1: bind the digests list to the tip certificate's Cardano-database beacon. The highest
+    // immutable file the list covers must equal the beacon's certified immutable-file number —
+    // otherwise a genuine (stake-certified) cert for a different beacon could be paired with these
+    // (IOG-signed) digests. Fail closed on mismatch or a list with no immutable number.
+    if (tip.cardanoDatabaseBeacon() != null) {
+      java.util.OptionalLong maxImmutable = CardanoDatabaseDigests.maxImmutableNumber(digestsBytes);
+      if (maxImmutable.isEmpty()
+          || maxImmutable.getAsLong() != tip.cardanoDatabaseBeacon().immutableFileNumber()) {
+        throw new MithrilVerificationException(
+            "cardano-database digests cover immutable file "
+                + (maxImmutable.isEmpty() ? "none" : maxImmutable.getAsLong())
+                + " but the tip certificate's beacon certifies immutable file "
+                + tip.cardanoDatabaseBeacon().immutableFileNumber()
+                + " — the digests list is not the certified one: "
+                + digestsFile
+                + ". "
+                + fetchHint(null));
+      }
+    }
+    String recomputed = CardanoDatabaseDigests.rootHex(digestsBytes);
     if (!recomputed.equals(certRoot.get())) {
       throw new MithrilVerificationException(
           "cardano-database Merkle root recomputed from the digests ("

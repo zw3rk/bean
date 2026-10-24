@@ -369,6 +369,12 @@ public final class CertifiedRoots {
         throw new IOException("aggregator has no certificate " + hash);
       }
       MithrilCertificate cert = entry.get().certificate();
+      // SEC-F-1: the fetched certificate must carry the requested hash — the walk keys every
+      // subsequent link off it, so a mismatched tip silently verifies the wrong chain.
+      if (!cert.hash().equals(hash)) {
+        throw new MithrilVerificationException(
+            "aggregator served certificate " + cert.hash() + " for requested certificate " + hash);
+      }
       chain.add(cert);
       if (cert.isGenesis()) {
         break;

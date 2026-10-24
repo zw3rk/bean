@@ -47,7 +47,7 @@ public sealed interface LeiosAnnounce {
   /** {@code [1, slot, eb_hash, height]} — producer announces an EB available for fetch. */
   record BlockAnnouncement(long slot, byte[] ebHash, long height) implements LeiosAnnounce {
     public BlockAnnouncement {
-      ebHash = ebHash.clone();
+      ebHash = LeiosCbor.requireHash32(ebHash, "endorser_block_hash").clone();
     }
 
     /** WARNING: returns the internal array by reference; do not mutate. */
@@ -83,7 +83,12 @@ public sealed interface LeiosAnnounce {
     long n = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 0 -> LeiosCbor.requireArity(n, 2, "LeiosAnnounce", new RequestNext((int) r.readUInt()));
+      case 0 ->
+          LeiosCbor.requireArity(
+              n,
+              2,
+              "LeiosAnnounce",
+              new RequestNext(LeiosCbor.readBoundedUInt(r, Integer.MAX_VALUE, "credit")));
       case 1 ->
           LeiosCbor.requireArity(
               n,

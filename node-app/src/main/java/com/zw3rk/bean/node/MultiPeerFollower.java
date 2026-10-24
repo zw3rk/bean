@@ -4045,10 +4045,32 @@ public final class MultiPeerFollower {
       intersectPoints.add(fallbackStart);
     }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
-    Point anchorPoint =
-        intersect instanceof ChainSyncMessage.IntersectFound found && !found.point().isOrigin()
-            ? found.point()
-            : null;
+    // SEC-F-3: fail closed on anchor loss. An IntersectNotFound is never an anchor — ban and
+    // refuse the fragment (the rollback path below re-opens from origin on reconnect). And the
+    // returned point must be one we OFFERED: the GENESIS/PROVENANCE gate below used to map an
+    // unoffered ORIGIN to the empty bootstrap anchor, adopting off an anchor the peer invented.
+    if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
+      registry.ban(peer);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s BANNED — no intersection found among the %d points we offered."
+                  + " Rejecting the fragment; no adopt.",
+              peer, intersectPoints.size()));
+      return null;
+    }
+    if (!intersectPoints.contains(found.point())) {
+      registry.ban(peer);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s BANNED — returned intersection %s is not one of the %d points"
+                  + " we offered (does not descend from our chain). Rejecting the fragment; no"
+                  + " adopt.",
+              peer, found.point(), intersectPoints.size()));
+      return null;
+    }
+    Point anchorPoint = found.point().isOrigin() ? null : found.point();
     // GENESIS / PROVENANCE GATE (incident #52). A peer can return ANY point as the ChainSync
     // intersection — it is NOT constrained to the points we offered. The cross-network adoption
     // that
@@ -4161,9 +4183,14 @@ public final class MultiPeerFollower {
    */
   static boolean fastForwardToAnchor(
       PeerHeaderValidator validator, ChainDb chainDb, Point fallbackStart, byte[] anchorHash) {
-    if (anchorHash.length == 0
-        || (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash()))) {
-      return true; // bootstrap from the empty / seed-point anchor: the seed state is already right
+    if (anchorHash.length == 0) {
+      // SEC-F-3: the empty (origin) anchor bootstraps ONLY from an empty store at the seed point —
+      // a non-empty store has real checkpoints to anchor on, and seeding it from origin would
+      // validate pre-snapshot history the validators were never seeded for.
+      return chainDb.tip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin());
+    }
+    if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
+      return true; // bootstrap from the seed-point anchor: the seed state is already right
     }
     Optional<StoredBlock> anchor = chainDb.get(anchorHash);
     if (anchor.isEmpty()) {

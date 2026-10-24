@@ -122,6 +122,17 @@ public final class MithrilStmVerifier {
     return configured > 0 ? configured : 1_000_000L;
   }
 
+  /**
+   * SEC-F-5: the maximum number of single signatures in one concatenation proof. An unbounded
+   * signers list is a CPU/memory vector (each costs pairings + a Merkle-batch leaf) inside the 64
+   * MiB input cap. 8,192 is orders above any legitimate committee, and is overridable with {@code
+   * -Dcardano.bean.mithril.stm.maxSigners} for an emergency.
+   */
+  static int maxSigners() {
+    int configured = Integer.getInteger("cardano.bean.mithril.stm.maxSigners", 8_192);
+    return configured > 0 ? configured : 8_192;
+  }
+
   private static boolean verifyChecked(MithrilCertificate cert) {
     VERIFY_CALLS.incrementAndGet();
     MithrilCertificate.Parameters params = cert.parameters();
@@ -138,6 +149,9 @@ public final class MithrilStmVerifier {
     ConcatProof proof = parseMultiSignature(cert.multiSignatureHex());
     if (proof.signatures().size() != proof.batchIndices().size()) {
       return false;
+    }
+    if (proof.signatures().size() > maxSigners()) {
+      return false; // SEC-F-5: bound the per-certificate signer work before any crypto
     }
 
     // msgp = the signed message bytes ‖ the AVK root (concatenate_with_message).
@@ -165,6 +179,9 @@ public final class MithrilStmVerifier {
       }
       if (s.stake() <= 0 || s.stake() > avk.totalStake()) {
         return false; // invalid signer stake
+      }
+      if (s.indexes().length == 0) {
+        return false; // SEC-F-5: a signature with no lottery index proves nothing
       }
       if (s.indexes().length > (long) params.m() + 1L) {
         return false; // more lottery indices than the [0..m] domain allows
@@ -236,6 +253,10 @@ public final class MithrilStmVerifier {
               indexes,
               bytesOf(regParty.get(0)),
               asLong(regParty.get(1))));
+    }
+    if (signatures.size() > maxSigners()) {
+      throw new IllegalArgumentException(
+          "too many single signatures: " + signatures.size() + " > " + maxSigners());
     }
     Map<String, Object> batch = (Map<String, Object>) obj.get("batch_proof");
     List<Object> rawValues = (List<Object>) batch.get("values");

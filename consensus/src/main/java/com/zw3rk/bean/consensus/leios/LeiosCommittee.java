@@ -301,7 +301,7 @@ public final class LeiosCommittee {
     return new LeiosCommittee(List.copyOf(seats), totalActiveStake, committeeStake);
   }
 
-  /** The committee members, in ascending-stake (voter_id) order. */
+  /** The committee members, in {@code voter_id} (configured seat) order. */
   public List<Member> members() {
     return members;
   }

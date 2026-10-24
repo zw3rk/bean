@@ -417,8 +417,8 @@ public final class RatifyMonitor implements BlockSink {
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
-   * at most one boundary on every network bean follows (k = 108 against 1080-block epochs on
-   * magic-164, 432 against 4320 on preview, 2160 against 21600 on preprod and mainnet), and the
+   * at most one boundary on every network bean follows (k = 108 against 21,600-slot epochs on
+   * magic-164, 432 against 86,400 on preview, 2160 against 432,000 on preprod and mainnet), and the
    * freezes this monitor keeps cover only two epochs anyway, so a few entries suffice.
    */
   private final java.util.ArrayDeque<BoundaryUndo> boundaryUndos = new java.util.ArrayDeque<>();
@@ -744,6 +744,24 @@ public final class RatifyMonitor implements BlockSink {
 
   /** WS58: undo every remembered boundary whose block is newer than {@code point}, newest first. */
   private void undoBoundariesAfter(LedgerPoint point) {
+    // SEC-F-2: fail closed BEFORE mutating any state. A rollback older than the oldest remembered
+    // boundary cannot be undone correctly — popping the undos first and only complaining after
+    // would leave the monitor half-reverted (committee, pparams, relation partially restored)
+    // while the caller believes the rollback completed.
+    if (point.slot() < evictedBoundarySlot) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "RATIFY-monitor: rollback to slot "
+              + point.slot()
+              + " is older than the oldest boundary it remembers; the committee, the parameters and"
+              + " the enacted relation keep later values");
+      throw new IllegalStateException(
+          "RATIFY-monitor: rollback to slot "
+              + point.slot()
+              + " precedes the oldest remembered boundary (slot "
+              + evictedBoundarySlot
+              + ") — refusing a partial undo");
+    }
     while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
       BoundaryUndo u = boundaryUndos.removeLast();
       guardrails = u.guardrails();
@@ -759,15 +777,6 @@ public final class RatifyMonitor implements BlockSink {
       }
       currentGovActionLifetime = u.priorGovActionLifetime();
       currentDRepActivity = u.priorDRepActivity();
-    }
-    if (point.slot() < evictedBoundarySlot) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "RATIFY-monitor: rollback to slot "
-              + point.slot()
-              + " is older than the oldest boundary it remembers; the committee, the parameters and"
-              + " the enacted relation keep later values");
-      evictedBoundarySlot = Long.MIN_VALUE;
     }
   }
 

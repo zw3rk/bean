@@ -848,7 +848,11 @@ public final class Mux implements AutoCloseable {
       // REFUSAL itself is still recorded in the ProtocolViolationLog (#53), so adversary
       // observability is unaffected — this only drops the redundant per-connection churn line.
       // Everything that DID converse (sdus > 1, or a peer-initiated drop) still logs the one-liner.
-      if (!quietTermination(sdus, closedLocally, localClient, idlePeerClose(terminated))) {
+      // SEC-E-3: rapid peer-termination loops (a flapping peer, a scanner) must not flood
+      // WARNING logs — the non-quiet drop line is rate-limited process-wide (first per interval
+      // immediate, the rest counted and summarised). quietTermination above is untouched.
+      if (!quietTermination(sdus, closedLocally, localClient, idlePeerClose(terminated))
+          && shouldLogPeerDrop()) {
         // who closed it (local churn vs peer reset/EOF) + a per-channel activity summary naming
         // which
         // mini-protocols were live (and which never spoke) when it dropped.
@@ -1040,6 +1044,54 @@ public final class Mux implements AutoCloseable {
    * boundary ({@link MuxException#idlePeerClose}). Walked rather than tested on the head because
    * the bearer wraps an {@link java.io.IOException} cause around some throws.
    */
+  // ---- SEC-E-3: process-wide bound on non-quiet peer-drop WARNING lines ----------------------
+  //
+  // The limiter is static: a per-mux window would be useless (each connection logs at most once),
+  // while the flood comes from connection churn — thousands of muxes. It holds no per-peer state,
+  // only one window, so it is bounded by construction. The first drop per interval logs
+  // immediately; the rest are counted and summarised when the next interval's first drop arrives.
+
+  /** How often a peer-drop summary may be emitted, once the first line has been logged. */
+  private static final long PEER_DROP_LOG_INTERVAL_NANOS = 60L * 1_000_000_000L;
+
+  private static final java.util.concurrent.atomic.AtomicLong lastPeerDropLogNanos =
+      new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
+  private static final java.util.concurrent.atomic.AtomicLong suppressedPeerDropLogs =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** How many peer-drop WARNING lines have actually been emitted (the SEC-E-3 bound, tests). */
+  private static final java.util.concurrent.atomic.AtomicLong peerDropLogLines =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Whether this peer drop may log: first per interval immediate, the rest counted. */
+  static boolean shouldLogPeerDrop() {
+    long now = System.nanoTime();
+    long last = lastPeerDropLogNanos.get();
+    boolean first = last == Long.MIN_VALUE;
+    if (!first && now - last < PEER_DROP_LOG_INTERVAL_NANOS) {
+      suppressedPeerDropLogs.incrementAndGet(); // counted, not logged — the flood path
+      return false;
+    }
+    if (!lastPeerDropLogNanos.compareAndSet(last, now)) {
+      suppressedPeerDropLogs.incrementAndGet(); // another thread is emitting this interval's line
+      return false;
+    }
+    long dropped = suppressedPeerDropLogs.getAndSet(0);
+    if (!first && dropped > 0) {
+      peerDropLogLines.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "mux: suppressed "
+              + dropped
+              + " further peer-drop line(s) in the last "
+              + (PEER_DROP_LOG_INTERVAL_NANOS / 1_000_000_000L)
+              + "s");
+    }
+    peerDropLogLines.incrementAndGet();
+    return true;
+  }
+
   private static boolean idlePeerClose(Throwable terminated) {
     for (Throwable c = terminated; c != null; c = c.getCause()) {
       if (c instanceof MuxException mux && mux.idlePeerClose()) {

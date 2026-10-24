@@ -67,7 +67,12 @@ public sealed interface LeiosVotes {
     long n = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 0 -> LeiosCbor.requireArity(n, 2, "LeiosVotes", new RequestNext((int) r.readUInt()));
+      case 0 ->
+          LeiosCbor.requireArity(
+              n,
+              2,
+              "LeiosVotes",
+              new RequestNext(LeiosCbor.readBoundedUInt(r, Integer.MAX_VALUE, "credit")));
       case 1 -> LeiosCbor.requireArity(n, 2, "LeiosVotes", new Vote(LeiosVote.decode(r)));
       case 2 -> LeiosCbor.requireArity(n, 1, "LeiosVotes", new Done());
       default -> throw new ProtocolException("unexpected LeiosVotes tag " + tag);

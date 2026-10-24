@@ -36,15 +36,15 @@ import java.util.List;
  * previous batch (FIFO), requests a fresh window of txids, requests the full transactions for any
  * we do not already hold, and hands them to the {@link TxConsumer}.
  *
- * <p>Policy: process-then-acknowledge. Each round acknowledges the whole previous batch, so no
- * more than {@code MAX_UNACKED} txids are ever outstanding and every request is blocking (nothing
- * remains outstanding once the ack is applied). By default the loop is serial — each batch is
- * fully handled before the next request is sent, one batch costing two round-trips. With {@code
- * -Dcardano.bean.txsub2.ingest.pipeline} the body request and the acknowledging next-window
- * request go out in one flight instead, halving the wire wait per batch while producing the
- * identical message sequence — see {@link #pullPipelined}. The provider answers a blocking request
- * with at least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link
- * #checkOfferedTxIds}; on Done we return. Run {@link #run} on its own (virtual) thread.
+ * <p>Policy: process-then-acknowledge. Each round acknowledges the whole previous batch, so no more
+ * than {@code MAX_UNACKED} txids are ever outstanding and every request is blocking (nothing
+ * remains outstanding once the ack is applied). By default the loop is serial — each batch is fully
+ * handled before the next request is sent, one batch costing two round-trips. With {@code
+ * -Dcardano.bean.txsub2.ingest.pipeline} the body request and the acknowledging next-window request
+ * go out in one flight instead, halving the wire wait per batch while producing the identical
+ * message sequence — see {@link #pullPipelined}. The provider answers a blocking request with at
+ * least one txid or {@link TxSubmission2Message.Done} — enforced, see {@link #checkOfferedTxIds};
+ * on Done we return. Run {@link #run} on its own (virtual) thread.
  *
  * <p><b>The ingest path cannot wedge forever.</b> Every inbound wait is bounded — see {@link
  * IdlePolicy} for how a peer that legitimately has nothing is told apart from a session that has
@@ -54,8 +54,7 @@ import java.util.List;
  */
 public final class TxSubmission2Server {
 
-  private static final System.Logger LOG =
-      System.getLogger(TxSubmission2Server.class.getName());
+  private static final System.Logger LOG = System.getLogger(TxSubmission2Server.class.getName());
 
   /**
    * Maximum unacknowledged txids in flight — matches cardano-node's {@code txSubmissionMaxUnacked}.
@@ -98,8 +97,8 @@ public final class TxSubmission2Server {
    *   <li>{@link #peerRelativeIdleNanos} bounds the <b>legitimately blocking</b> leg, but only
    *       together with positive evidence that the silence is anomalous: another live tx-ingest
    *       session was fed inside the very window we have been silent for ({@link
-   *       TxIngestActivity.Session#anotherSessionFedWithin(long)}). On a quiet network no session is
-   *       fed, so this never fires and a quiet network costs nothing.
+   *       TxIngestActivity.Session#anotherSessionFedWithin(long)}). On a quiet network no session
+   *       is fed, so this never fires and a quiet network costs nothing.
    *   <li>{@link #hardIdleNanos} is the last-resort backstop for the case the peer-relative rule
    *       cannot see: every session silent at once (or only one peer configured). It fires only for
    *       the idlest session, and at most once per {@code hardIdleNanos} process-wide ({@link
@@ -174,14 +173,14 @@ public final class TxSubmission2Server {
      * The forensic-capture policy: a live poll slice, and every idle verdict disabled —
      * BEAN-ADR-20260817-16. A capture session exists to RECORD what a peer sends, so it must never
      * conclude that a peer sending nothing is a fault; the standing directive is to capture all
-     * traffic and flag, never to terminate. Inheriting {@link #defaults()} meant a capture session on
-     * a peer that had pushed transactions and then went quiet tore its own capture responder down
-     * after ten minutes.
+     * traffic and flag, never to terminate. Inheriting {@link #defaults()} meant a capture session
+     * on a peer that had pushed transactions and then went quiet tore its own capture responder
+     * down after ten minutes.
      *
      * <p>{@link #responseNanos} is deliberately kept. It bounds only a reply the peer already owes
      * us, having just advertised those txids; disabling it would restore an unbounded park (see the
-     * compact constructor above for why that is never a good default here). A breach ends the capture
-     * session with a named, logged reason instead of parking it silently for hours.
+     * compact constructor above for why that is never a good default here). A breach ends the
+     * capture session with a named, logged reason instead of parking it silently for hours.
      */
     public static IdlePolicy observeOnly() {
       return new IdlePolicy(DEFAULT_RESPONSE_NANOS, 0L, 0L, DEFAULT_POLL_NANOS);
@@ -211,9 +210,9 @@ public final class TxSubmission2Server {
    * — and {@code startNonFatalResponder} deliberately contains no {@code mux.close()}.
    *
    * <p>Worse on OUTBOUND links: {@code N2nResponders} runs this bundle on connections we dialled,
-   * over the same mux as our own {@code ChainSyncClient} and {@code BlockFetchClient}, so a tx-ingest
-   * verdict destroyed our follow of that peer AND that peer's ability to pull our forged blocks. The
-   * log line even claimed "so the peer redials" — false when we are the dialler.
+   * over the same mux as our own {@code ChainSyncClient} and {@code BlockFetchClient}, so a
+   * tx-ingest verdict destroyed our follow of that peer AND that peer's ability to pull our forged
+   * blocks. The log line even claimed "so the peer redials" — false when we are the dialler.
    *
    * <p>So the responder no longer decides. Only a call site that knows the connection's role can
    * choose to collapse a bearer, and it opts in explicitly.
@@ -251,7 +250,14 @@ public final class TxSubmission2Server {
       String peer,
       ProtocolViolationLog violations,
       Runnable onDead) {
-    this(channel, consumer, peer, violations, TxIngestActivity.shared(), IdlePolicy.defaults(), onDead);
+    this(
+        channel,
+        consumer,
+        peer,
+        violations,
+        TxIngestActivity.shared(),
+        IdlePolicy.defaults(),
+        onDead);
   }
 
   /**
@@ -312,7 +318,9 @@ public final class TxSubmission2Server {
     this.pipeline = pipeline;
   }
 
-  /** Pull the peer's transactions until it is done, the channel closes, or the session goes dead. */
+  /**
+   * Pull the peer's transactions until it is done, the channel closes, or the session goes dead.
+   */
   public void run() {
     // The session keeps the full peer identity (with the ephemeral port) for the operator log and
     // for violation attribution, but is EXPORTED under stableLabel: a metric label that is unique
@@ -369,8 +377,10 @@ public final class TxSubmission2Server {
               + " peer.");
     } catch (RuntimeException violation) {
       // F1: a malformed message, or a window-violation we raised against the untrusted peer (the
-      // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly, instead of dying on a bare
-      // virtual thread with no uncaught-exception handler. Attribute the violation to the peer so it
+      // N2N-5 over-window / over-reply / wrong-type cases) — end cleanly, instead of dying on a
+      // bare
+      // virtual thread with no uncaught-exception handler. Attribute the violation to the peer so
+      // it
       // is logged + counted (peer de-peerable).
       //
       // This responder does NOT tear the bearer down, and neither does either production call site:
@@ -428,7 +438,8 @@ public final class TxSubmission2Server {
       return false;
     }
     // BEAN-AR2-20260818-13: claimPeerRelativeConviction LAST. The two tests before it are true
-    // simultaneously for every ever-fed quiet session the moment any one peer delivers — the trigger
+    // simultaneously for every ever-fed quiet session the moment any one peer delivers — the
+    // trigger
     // is a statement about the network, not about this peer — so without a process-wide claim a
     // single peer trickling valid transactions convicted every quiet session inside one poll slice.
     // On an inbound link that is permanent: the responder ends, the bearer survives, and a stock
@@ -459,17 +470,17 @@ public final class TxSubmission2Server {
    *
    * <p><b>Empty in reply to a blocking request</b> is rejected too — BEAN-ADR-20260817-04. This
    * class's contract already states that the provider answers a blocking request with at least one
-   * txid or {@code MsgDone}, so an empty answer is outside the protocol; and it was the single input
-   * that defeated the whole anti-wedge design. {@code noteOffer} refreshed the session's liveness
-   * clock on any answer, so a peer could reply {@code ReplyTxIds([])} forever: one round-trip per
-   * iteration with no backoff, zero transactions ingested, and an idle gauge reading healthy — the
-   * exact 50.5 h outcome this file exists to prevent, reached through the mechanism meant to detect
-   * it. It also poisoned the cross-session discriminator: that refreshed clock is the evidence
-   * {@link TxIngestActivity.Session#anotherSessionFedWithin(long)} reads, so one empty-spinning peer
-   * made every genuinely quiet, healthy session look convictable.
+   * txid or {@code MsgDone}, so an empty answer is outside the protocol; and it was the single
+   * input that defeated the whole anti-wedge design. {@code noteOffer} refreshed the session's
+   * liveness clock on any answer, so a peer could reply {@code ReplyTxIds([])} forever: one
+   * round-trip per iteration with no backoff, zero transactions ingested, and an idle gauge reading
+   * healthy — the exact 50.5 h outcome this file exists to prevent, reached through the mechanism
+   * meant to detect it. It also poisoned the cross-session discriminator: that refreshed clock is
+   * the evidence {@link TxIngestActivity.Session#anotherSessionFedWithin(long)} reads, so one
+   * empty-spinning peer made every genuinely quiet, healthy session look convictable.
    *
-   * <p>An empty reply to a <b>non-blocking</b> request stays legal — the peer has nothing new and is
-   * not obliged to wait for any — it is simply not counted as ingest liveness.
+   * <p>An empty reply to a <b>non-blocking</b> request stays legal — the peer has nothing new and
+   * is not obliged to wait for any — it is simply not counted as ingest liveness.
    *
    * <p>Both cases are peer faults, so both are {@link ProtocolException}: logged with the peer's
    * identity and counted, exactly as the over-window case already was.
@@ -534,25 +545,25 @@ public final class TxSubmission2Server {
    * the last announce and the acknowledging request for the next window go out in ONE flight, and
    * both replies are collected in order.
    *
-   * <p><b>Why.</b> Measured on the live magic-164 flood (2026-08-29, 15 concurrently fed
-   * sessions): a serial round is ~107 ms of which &le;10 ms is bean-side work — mempool admission
-   * itself streams at ~0.4 ms/tx — so ~95% of every round is wire wait, and the per-session ingest
-   * ceiling is {@code MAX_UNACKED / (2·RTT)}. Pipelining removes one of the two round-trips:
-   * {@code MAX_UNACKED / RTT}, and the admit work of a batch overlaps the provider preparing the
-   * next announce instead of extending the round.
+   * <p><b>Why.</b> Measured on the live magic-164 flood (2026-08-29, 15 concurrently fed sessions):
+   * a serial round is ~107 ms of which &le;10 ms is bean-side work — mempool admission itself
+   * streams at ~0.4 ms/tx — so ~95% of every round is wire wait, and the per-session ingest ceiling
+   * is {@code MAX_UNACKED / (2·RTT)}. Pipelining removes one of the two round-trips: {@code
+   * MAX_UNACKED / RTT}, and the admit work of a batch overlaps the provider preparing the next
+   * announce instead of extending the round.
    *
    * <p><b>Why it is safe.</b> The provider receives <em>exactly the message sequence the serial
    * loop produces</em>: … ReplyTxIds(batch k) → RequestTxs(k's unknowns) → RequestTxIds(ack k) → …
    * — fetch-before-ack, the ack always emptying the window so the request stays legally blocking.
-   * Only the SEND TIME differs (we no longer wait for ReplyTxs in between), and the bearer is a
-   * TCP stream, so a provider that processes messages in order cannot distinguish the two
-   * consumers. Verified against ouroboros-network (4b3ab76): {@code recvMsgRequestTxs} requires
-   * requested ids to still be unacknowledged (fetch-before-ack is mandatory — and preserved), the
-   * window rule is {@code unacked − ack + req ≤ maxUnacked} (10; our ack always empties it), and
-   * upstream's own {@code txSubmissionProtocolLimits} states the consumer "can pipeline both
-   * 'MsgRequestTxIds' and 'MsgRequestTx'" — its ingress queue is sized for exactly this. bean's own
-   * provider ({@code TxSubmission2Client}) holds announced entries until they are acked, so the
-   * early ack cannot un-serve a pipelined fetch there either.
+   * Only the SEND TIME differs (we no longer wait for ReplyTxs in between), and the bearer is a TCP
+   * stream, so a provider that processes messages in order cannot distinguish the two consumers.
+   * Verified against ouroboros-network (4b3ab76): {@code recvMsgRequestTxs} requires requested ids
+   * to still be unacknowledged (fetch-before-ack is mandatory — and preserved), the window rule is
+   * {@code unacked − ack + req ≤ maxUnacked} (10; our ack always empties it), and upstream's own
+   * {@code txSubmissionProtocolLimits} states the consumer "can pipeline both 'MsgRequestTxIds' and
+   * 'MsgRequestTx'" — its ingress queue is sized for exactly this. bean's own provider ({@code
+   * TxSubmission2Client}) holds announced entries until they are acked, so the early ack cannot
+   * un-serve a pipelined fetch there either.
    *
    * <p>{@code MAX_UNACKED} itself is NOT raised: upstream's provider throws {@code
    * ProtocolErrorRequestedTooManyTxids} past its {@code maxUnacknowledgedTxIds = 10}, so a larger
@@ -707,7 +718,7 @@ public final class TxSubmission2Server {
               "provider returned a tx body we did not request, already sent, or sent out of"
                   + " order");
         }
-        verifyReturnedTx(toRequest.get(found), tx, txs.eraOf(t));
+        verifyReturnedTx(toRequest.get(found), tx, returnedId);
         cursor = found + 1; // forward-only: ids at or before this are spent
       }
     }
@@ -725,9 +736,14 @@ public final class TxSubmission2Server {
    */
   private static final long ERA_ARM_OVERHEAD = 2L;
 
+  /**
+   * PERF-ALLOC-R5-01: the caller already computed {@code returnedId} (decoding the {@code
+   * TxEnvelope} and hashing the body) to route this batch — verify that identical digest instead of
+   * decoding + hashing a second time.
+   */
   private static void verifyReturnedTx(
-      TxSubmission2Message.TxIdAndSize requested, byte[] tx, int era) {
-    if (!Arrays.equals(txIdOf(tx, era), requested.txId())) {
+      TxSubmission2Message.TxIdAndSize requested, byte[] tx, byte[] returnedId) {
+    if (!Arrays.equals(returnedId, requested.txId())) {
       throw new ProtocolException("provider returned a tx body with the wrong txid");
     }
     long size = TxSubmission2.txWireSize(tx.length);

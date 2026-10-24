@@ -20,7 +20,9 @@ import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -45,6 +47,8 @@ import java.util.Map;
  * @param genesisSignatureHex the genesis signature over the AVK (non-empty only for the chain root)
  * @param parameters STM security parameters
  * @param cardanoDatabaseBeacon certified database beacon, or {@code null} for another entity type
+ * @param computedHash the {@code hash} recomputed from the fields ({@code try_compute_hash}), or
+ *     {@code null} when built programmatically (a programmatic record never matches)
  */
 public record MithrilCertificate(
     String hash,
@@ -56,7 +60,46 @@ public record MithrilCertificate(
     String multiSignatureHex,
     String genesisSignatureHex,
     Parameters parameters,
-    CardanoDatabaseBeacon cardanoDatabaseBeacon) {
+    CardanoDatabaseBeacon cardanoDatabaseBeacon,
+    String computedHash) {
+
+  /**
+   * Programmatic construction (tests, harnesses): no parsed JSON, so no recomputed hash — {@link
+   * #matchesComputedHash()} is false and chain verification rejects it, fail closed.
+   */
+  public MithrilCertificate(
+      String hash,
+      String previousHash,
+      long epoch,
+      ProtocolMessage protocolMessage,
+      String signedMessage,
+      String aggregateVerificationKeyHex,
+      String multiSignatureHex,
+      String genesisSignatureHex,
+      Parameters parameters,
+      CardanoDatabaseBeacon cardanoDatabaseBeacon) {
+    this(
+        hash,
+        previousHash,
+        epoch,
+        protocolMessage,
+        signedMessage,
+        aggregateVerificationKeyHex,
+        multiSignatureHex,
+        genesisSignatureHex,
+        parameters,
+        cardanoDatabaseBeacon,
+        null);
+  }
+
+  /**
+   * Whether the recorded {@code hash} reproduces from the certificate's own fields (upstream {@code
+   * Certificate::try_compute_hash}). A {@code null} {@link #computedHash} (programmatic
+   * construction) never matches.
+   */
+  public boolean matchesComputedHash() {
+    return computedHash != null && computedHash.equals(hash);
+  }
 
   /**
    * The Cardano-database beacon a cert attests ({@code signed_entity_type.CardanoDatabase}): the
@@ -143,17 +186,201 @@ public record MithrilCertificate(
             intOf(params.get("k"), "k"),
             intOf(params.get("m"), "m"),
             ((Number) params.get("phi_f")).doubleValue());
+    String hash = str(c.get("hash"), "hash");
+    String previousHash = str(c.get("previous_hash"), "previous_hash");
+    long epoch = longOf(c.get("epoch"), "epoch");
+    String signedMessage = str(c.get("signed_message"), "signed_message");
+    String avkHex = str(c.get("aggregate_verification_key"), "aggregate_verification_key");
+    String multiSigHex = str(c.get("multi_signature"), "multi_signature");
+    String genesisSig = c.get("genesis_signature") instanceof String g ? g : "";
+    String computedHash =
+        computeCertificateHash(
+            previousHash,
+            epoch,
+            metadataHash(metadata, parameters),
+            protocolMessage.computeHash(),
+            signedMessage,
+            avkHex,
+            multiSigHex,
+            genesisSig,
+            c.get("signed_entity_type"));
     return new MithrilCertificate(
-        str(c.get("hash"), "hash"),
-        str(c.get("previous_hash"), "previous_hash"),
-        longOf(c.get("epoch"), "epoch"),
+        hash,
+        previousHash,
+        epoch,
         protocolMessage,
-        str(c.get("signed_message"), "signed_message"),
-        str(c.get("aggregate_verification_key"), "aggregate_verification_key"),
-        str(c.get("multi_signature"), "multi_signature"),
-        c.get("genesis_signature") instanceof String g ? g : "",
+        signedMessage,
+        avkHex,
+        multiSigHex,
+        genesisSig,
         parameters,
-        cardanoDatabaseBeacon(c.get("signed_entity_type")));
+        cardanoDatabaseBeacon(c.get("signed_entity_type")),
+        computedHash);
+  }
+
+  /**
+   * Upstream Mithril ({@code 3f6cb73f}) {@code Certificate::try_compute_hash}: {@code
+   * sha256_hex(previous_hash ‖ be64(epoch) ‖ metadata_hash ‖ protocol_message_hash ‖ signed_message
+   * ‖ aggregate_verification_key ‖ (genesis_signature | signed_entity_type.feed_hash ‖
+   * multi_signature))} — every operand the ASCII bytes of the hex/string form, except the epoch
+   * (8-byte big-endian) and the entity feed (raw bytes).
+   */
+  private static String computeCertificateHash(
+      String previousHash,
+      long epoch,
+      String metadataHashHex,
+      String protocolMessageHashHex,
+      String signedMessage,
+      String avkHex,
+      String multiSigHex,
+      String genesisSig,
+      Object signedEntityType) {
+    MessageDigest md = sha256();
+    md.update(previousHash.getBytes(StandardCharsets.UTF_8));
+    md.update(beU64(epoch));
+    md.update(metadataHashHex.getBytes(StandardCharsets.UTF_8));
+    md.update(protocolMessageHashHex.getBytes(StandardCharsets.UTF_8));
+    md.update(signedMessage.getBytes(StandardCharsets.UTF_8));
+    md.update(avkHex.getBytes(StandardCharsets.UTF_8));
+    if (!genesisSig.isEmpty()) {
+      md.update(genesisSig.getBytes(StandardCharsets.UTF_8));
+    } else {
+      md.update(feedHash(signedEntityType));
+      md.update(multiSigHex.getBytes(StandardCharsets.UTF_8));
+    }
+    return HexFormat.of().formatHex(md.digest());
+  }
+
+  /**
+   * Upstream {@code CertificateMetadata::compute_hash}: {@code sha256_hex(network ‖ version ‖
+   * parameters_hash ‖ be64(initiated_at_nanos) ‖ be64(sealed_at_nanos) ‖ Σ party_hash)}.
+   */
+  private static String metadataHash(Map<String, Object> metadata, Parameters parameters) {
+    MessageDigest md = sha256();
+    md.update(str(metadata.get("network"), "metadata.network").getBytes(StandardCharsets.UTF_8));
+    md.update(str(metadata.get("version"), "metadata.version").getBytes(StandardCharsets.UTF_8));
+    md.update(parameters.computeHash().getBytes(StandardCharsets.UTF_8));
+    md.update(beI64(epochNanos(str(metadata.get("initiated_at"), "metadata.initiated_at"))));
+    md.update(beI64(epochNanos(str(metadata.get("sealed_at"), "metadata.sealed_at"))));
+    for (StakeDistributionParty party : signersOf(metadata.get("signers"))) {
+      md.update(party.computeHash().getBytes(StandardCharsets.UTF_8));
+    }
+    return HexFormat.of().formatHex(md.digest());
+  }
+
+  /** One metadata signer: upstream {@code StakeDistributionParty}. */
+  private record StakeDistributionParty(String partyId, long stake) {
+    /** Upstream {@code StakeDistributionParty::compute_hash}. */
+    String computeHash() {
+      MessageDigest md = sha256();
+      md.update(partyId.getBytes(StandardCharsets.UTF_8));
+      md.update(beU64(stake));
+      return HexFormat.of().formatHex(md.digest());
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static List<StakeDistributionParty> signersOf(Object signers) {
+    List<StakeDistributionParty> out = new ArrayList<>();
+    if (signers == null) {
+      return out;
+    }
+    if (!(signers instanceof List<?> list)) {
+      throw new IllegalArgumentException("certificate metadata.signers is not an array");
+    }
+    for (Object entry : list) {
+      if (!(entry instanceof Map<?, ?> m)) {
+        throw new IllegalArgumentException("certificate metadata.signers entry is not an object");
+      }
+      Map<String, Object> s = (Map<String, Object>) m;
+      out.add(
+          new StakeDistributionParty(
+              str(s.get("party_id"), "metadata.signers.party_id"),
+              longOf(s.get("stake"), "metadata.signers.stake")));
+    }
+    return out;
+  }
+
+  /**
+   * Upstream {@code SignedEntityType::feed_hash} (raw bytes fed into the certificate hash): the
+   * epoch (8B) for stake-distribution entities; epoch ‖ file number (16B) for database entities;
+   * epoch ‖ block number (16B) for transaction entities; {@code 3 ‖} epoch ‖ block number ‖ offset
+   * (32B) for blocks-transactions entities. Unknown shapes feed nothing — the surrounding fields
+   * still bind the certificate.
+   */
+  @SuppressWarnings("unchecked")
+  private static byte[] feedHash(Object signedEntityType) {
+    if (signedEntityType instanceof Map<?, ?> set && ((Map<?, ?>) set).size() == 1) {
+      Map.Entry<?, ?> entry = ((Map<?, ?>) set).entrySet().iterator().next();
+      if (entry.getKey() instanceof String kind) {
+        Object v = entry.getValue();
+        return switch (kind) {
+          case "MithrilStakeDistribution", "CardanoStakeDistribution" ->
+              beU64(longOf(v, "signed_entity_type epoch"));
+          case "CardanoDatabase", "CardanoImmutableFilesFull" -> {
+            Map<String, Object> b = (Map<String, Object>) v;
+            yield concat(
+                beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
+                beU64(longOf(b.get("immutable_file_number"), "signed_entity_type immutable")));
+          }
+          case "CardanoTransactions" -> {
+            Map<String, Object> b = (Map<String, Object>) v;
+            yield concat(
+                beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
+                beU64(longOf(b.get("block_number"), "signed_entity_type block_number")));
+          }
+          case "CardanoBlocksTransactions" -> {
+            Map<String, Object> b = (Map<String, Object>) v;
+            yield concat(
+                beU64(3L),
+                beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
+                beU64(longOf(b.get("block_number"), "signed_entity_type block_number")),
+                beU64(
+                    longOf(
+                        b.get("block_number_offset"), "signed_entity_type block_number_offset")));
+          }
+          default -> new byte[0];
+        };
+      }
+    }
+    return new byte[0];
+  }
+
+  /** The epoch nanoseconds of an RFC-3339 timestamp (upstream {@code timestamp_nanos_opt}). */
+  private static long epochNanos(String timestamp) {
+    try {
+      java.time.Instant instant = java.time.Instant.parse(timestamp);
+      return Math.addExact(
+          Math.multiplyExact(instant.getEpochSecond(), 1_000_000_000L), instant.getNano());
+    } catch (RuntimeException malformed) {
+      throw new IllegalArgumentException("certificate timestamp is not RFC-3339: " + timestamp);
+    }
+  }
+
+  private static byte[] beU64(long v) {
+    byte[] b = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      b[7 - i] = (byte) (v >>> (8 * i));
+    }
+    return b;
+  }
+
+  private static byte[] beI64(long v) {
+    return beU64(v);
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int total = 0;
+    for (byte[] p : parts) {
+      total += p.length;
+    }
+    byte[] out = new byte[total];
+    int at = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, at, p.length);
+      at += p.length;
+    }
+    return out;
   }
 
   /** Extract the {@code CardanoDatabase} beacon from {@code signed_entity_type}, if present. */

@@ -142,6 +142,9 @@ public final class LeiosProducerStore
         ebs.remove(ebOrder.removeFirst());
       }
       offerQueue.addLast(offer);
+      while (offerQueue.size() > MAX_RETAINED_EBS) {
+        offerQueue.removeFirst();
+      }
       offerReady.signalAll(); // wake a server blocked in awaitNext()
     } finally {
       lock.unlock();
