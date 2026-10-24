@@ -348,13 +348,14 @@ public final class MultiEraReplay {
       } else {
         TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion);
       }
-      MemorySegment item = seg.asSlice(start, r.position() - start);
+      // Slice only the segments the fold keeps (bodies, witness sets, invalid flags):
+      // header (0) and aux (3) are skipped without materialising a view.
       if (i == 1) {
-        bodies = item;
+        bodies = seg.asSlice(start, r.position() - start);
       } else if (i == 2) {
-        witnessSets = item;
+        witnessSets = seg.asSlice(start, r.position() - start);
       } else if (i == 4) {
-        invalid = item;
+        invalid = seg.asSlice(start, r.position() - start);
       }
     }
     if (n < 4 || bodies == null || witnessSets == null) {
@@ -454,7 +455,19 @@ public final class MultiEraReplay {
     // Phase 2 — one big parallel UTXOW witness verification across the whole batch (a vkey witness
     // signs the tx id = Blake2b256 of the body). Counted per batch: any invalid witness ⇒
     // violation.
-    List<Witnessing.TxWitnesses> batch = new ArrayList<>();
+    int totalTxs = 0;
+    for (Object block : decoded) {
+      if (block instanceof Segwit s) {
+        int invalidInRange = 0;
+        for (int i : s.invalid()) {
+          if (i >= 0 && i < s.txs().size()) {
+            invalidInRange++;
+          }
+        }
+        totalTxs += s.txs().size() - invalidInRange;
+      }
+    }
+    List<Witnessing.TxWitnesses> batch = new ArrayList<>(totalTxs);
     for (Object block : decoded) {
       if (block instanceof Segwit s) {
         for (int i = 0; i < s.txs().size(); i++) {
@@ -491,7 +504,13 @@ public final class MultiEraReplay {
       }
     }
     long t = phaseStart();
-    List<SpentBy> consumers = judgeWitnesses ? new ArrayList<>() : null;
+    int totalTxs = 0;
+    for (Object block : decoded) {
+      if (block instanceof Segwit s) {
+        totalTxs += s.txs().size();
+      }
+    }
+    List<SpentBy> consumers = judgeWitnesses ? new ArrayList<>(totalTxs) : null;
     List<ConsCheck> checks =
         (allSegwit && !forceSerialFold)
             ? shardParallelFold(decoded, consumers)
@@ -589,12 +608,33 @@ public final class MultiEraReplay {
    * unresolved input flags the tx out of the conservation check. The {@code vi} valid-tx index
    * advances identically on every thread, so the gather arrays line up.
    */
+  /**
+   * One shard's UTxO operation in chain order: an input (or collateral) removal when {@code in !=
+   * null}, an output production otherwise. {@code vi} is the valid-tx index ({@code -1} for a
+   * phase-2 failure's collateral); {@code txId} is the removed input's id (extracted once) or the
+   * produced outputs' tx id; {@code spent}/{@code credOffset} is the credential slot the removal
+   * reports into ({@code null} when the witness rule is off).
+   */
+  private record ShardOp(
+      Transaction tx, int vi, Transaction.Input in, byte[] txId, byte[] spent, int credOffset) {}
+
   private List<ConsCheck> shardParallelFold(List<Object> decoded, List<SpentBy> consumers) {
-    List<Transaction> validTxs = new ArrayList<>();
+    int total = 0;
+    for (Object block : decoded) {
+      total += ((Segwit) block).txs().size();
+    }
+    List<Transaction> validTxs = new ArrayList<>(total);
     // C7: where each shard thread leaves the credential of an input it removed, per transaction in
     // batch order (valid or not). One array per transaction, one fixed position per input, so two
     // threads never write the same bytes. Null when the witness rule is off.
-    List<byte[]> spentCredentials = consumers == null ? null : new ArrayList<>();
+    List<byte[]> spentCredentials = consumers == null ? null : new ArrayList<>(total);
+    // One chain-ordered op list per shard: each input is extracted (and hashed for its shard)
+    // once here instead of once per shard thread, and each thread then walks only its own ops.
+    @SuppressWarnings("unchecked")
+    List<ShardOp>[] shardOps = new List[ShardedCoinUtxoMap.SHARDS];
+    for (int s = 0; s < shardOps.length; s++) {
+      shardOps[s] = new ArrayList<>();
+    }
     for (Object block : decoded) {
       Segwit s = (Segwit) block;
       // PERF-BOX-R3-12: most blocks carry no invalid txs — skip the set probe per tx.
@@ -603,14 +643,40 @@ public final class MultiEraReplay {
       for (int i = 0; i < s.txs().size(); i++) {
         Transaction tx = s.txs().get(i);
         boolean invalidTx = hasInvalid && invalid.contains(i);
-        if (!invalidTx) {
-          validTxs.add(tx);
-        }
+        byte[] spent = null;
         if (consumers != null) {
-          byte[] credentials =
-              new byte[consumedInputs(tx, invalidTx).size() * CoinUtxoMap.CREDENTIAL_BYTES];
-          spentCredentials.add(credentials);
-          consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials));
+          spent = new byte[consumedInputs(tx, invalidTx).size() * CoinUtxoMap.CREDENTIAL_BYTES];
+          spentCredentials.add(spent);
+          consumers.add(new SpentBy(tx, s.witnessSets().get(i), spent));
+        }
+        if (invalidTx) {
+          List<Transaction.Input> collateral = tx.collateral().inputs();
+          for (int k = 0; k < collateral.size(); k++) {
+            Transaction.Input in = collateral.get(k);
+            byte[] inId = in.txId();
+            shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(
+                new ShardOp(tx, -1, in, inId, spent, k * CoinUtxoMap.CREDENTIAL_BYTES));
+          }
+          if (tx.collateral().returnOutput() != null) {
+            byte[] txId = tx.txId();
+            shardOps[ShardedCoinUtxoMap.shardOf(txId)].add(
+                new ShardOp(tx, -1, null, txId, null, 0));
+          }
+        } else {
+          int vi = validTxs.size();
+          validTxs.add(tx);
+          List<Transaction.Input> inputs = tx.inputs();
+          for (int k = 0; k < inputs.size(); k++) {
+            Transaction.Input in = inputs.get(k);
+            byte[] inId = in.txId();
+            shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(
+                new ShardOp(tx, vi, in, inId, spent, k * CoinUtxoMap.CREDENTIAL_BYTES));
+          }
+          if (!tx.outputs().isEmpty()) {
+            byte[] txId = tx.txId();
+            shardOps[ShardedCoinUtxoMap.shardOf(txId)].add(
+                new ShardOp(tx, vi, null, txId, null, 0));
+          }
         }
       }
     }
@@ -635,67 +701,48 @@ public final class MultiEraReplay {
             shardIdx -> {
               CoinUtxoMap shard = utxo.shard(shardIdx);
               byte[] produced = keep ? new byte[CoinUtxoMap.CREDENTIAL_BYTES] : null;
-              int vi = 0;
-              int ti = 0; // the transaction's position in the batch, valid or not
-              for (Object block : decoded) {
-                Segwit s = (Segwit) block;
-                // PERF-BOX-R3-12: most blocks carry no invalid txs — skip the set probe per tx.
-                Set<Integer> invalid = s.invalid();
-                boolean hasInvalid = !invalid.isEmpty();
-                for (int i = 0; i < s.txs().size(); i++, ti++) {
-                  Transaction tx = s.txs().get(i);
-                  byte[] spent = spentCredentials == null ? null : spentCredentials.get(ti);
-                  if (hasInvalid && invalid.contains(i)) {
-                    List<Transaction.Input> collateral = tx.collateral().inputs();
-                    for (int k = 0; k < collateral.size(); k++) {
-                      Transaction.Input in = collateral.get(k);
-                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
-                        long c =
-                            shard.remove(
-                                in.txId(), in.index(), spent, k * CoinUtxoMap.CREDENTIAL_BYTES);
-                        if (c == CoinUtxoMap.NOT_FOUND) {
-                          dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
-                          noteDangling(tx, in);
-                        } else {
-                          collateralTaken
-                              .computeIfAbsent(
-                                  tx, unused -> new java.util.concurrent.atomic.LongAdder())
-                              .add(c);
-                        }
-                      }
-                    }
-                    if (tx.collateral().returnOutput() != null
-                        && ShardedCoinUtxoMap.shardOf(tx.txId()) == shardIdx) {
-                      shard.put(
-                          tx.txId(),
-                          tx.outputs().size(),
-                          tx.collateral().returnOutput().value().coin(),
-                          credentialOf(tx.collateral().returnOutput(), produced));
+              // Only this shard's ops, still in exact chain order: the same removes, puts,
+              // resolved/unresolved marks, dangling counts and collateral sums as the full
+              // in-order pass, without re-testing every input's shard.
+              for (ShardOp op : shardOps[shardIdx]) {
+                if (op.vi() < 0) {
+                  // Phase-2 failure: collateral consumed, collateral return produced at TxIx =
+                  // number of outputs.
+                  if (op.in() != null) {
+                    long c = shard.remove(op.txId(), op.in().index(), op.spent(), op.credOffset());
+                    if (c == CoinUtxoMap.NOT_FOUND) {
+                      dangling.incrementAndGet(); // C7: collateral that is not in the UTxO
+                      noteDangling(op.tx(), op.in());
+                    } else {
+                      collateralTaken
+                          .computeIfAbsent(
+                              op.tx(), unused -> new java.util.concurrent.atomic.LongAdder())
+                          .add(c);
                     }
                   } else {
-                    List<Transaction.Input> inputs = tx.inputs();
-                    for (int k = 0; k < inputs.size(); k++) {
-                      Transaction.Input in = inputs.get(k);
-                      if (ShardedCoinUtxoMap.shardOf(in.txId()) == shardIdx) {
-                        long c =
-                            shard.remove(
-                                in.txId(), in.index(), spent, k * CoinUtxoMap.CREDENTIAL_BYTES);
-                        if (c == CoinUtxoMap.NOT_FOUND) {
-                          unresolved[vi] = true;
-                          dangling.incrementAndGet(); // A-MED-16 (mirrors the serial fold)
-                          noteDangling(tx, in);
-                        } else {
-                          resolved.addAndGet(vi, c);
-                        }
-                      }
+                    Transaction.Output back = op.tx().collateral().returnOutput();
+                    if (back != null) {
+                      shard.put(
+                          op.txId(),
+                          op.tx().outputs().size(),
+                          back.value().coin(),
+                          credentialOf(back, produced));
                     }
-                    if (ShardedCoinUtxoMap.shardOf(tx.txId()) == shardIdx) {
-                      for (int j = 0; j < tx.outputs().size(); j++) {
-                        Transaction.Output out = tx.outputs().get(j);
-                        shard.put(tx.txId(), j, out.value().coin(), credentialOf(out, produced));
-                      }
-                    }
-                    vi++;
+                  }
+                } else if (op.in() != null) {
+                  long c = shard.remove(op.txId(), op.in().index(), op.spent(), op.credOffset());
+                  if (c == CoinUtxoMap.NOT_FOUND) {
+                    unresolved[op.vi()] = true;
+                    dangling.incrementAndGet(); // A-MED-16 (mirrors the serial fold)
+                    noteDangling(op.tx(), op.in());
+                  } else {
+                    resolved.addAndGet(op.vi(), c);
+                  }
+                } else {
+                  Transaction tx = op.tx();
+                  for (int j = 0; j < tx.outputs().size(); j++) {
+                    Transaction.Output out = tx.outputs().get(j);
+                    shard.put(op.txId(), j, out.value().coin(), credentialOf(out, produced));
                   }
                 }
               }
@@ -712,7 +759,7 @@ public final class MultiEraReplay {
         }
       }
     }
-    List<ConsCheck> checks = new ArrayList<>();
+    List<ConsCheck> checks = new ArrayList<>(total);
     for (int vi = 0; vi < n; vi++) {
       Transaction tx = validTxs.get(vi);
       if (!unresolved[vi]) {

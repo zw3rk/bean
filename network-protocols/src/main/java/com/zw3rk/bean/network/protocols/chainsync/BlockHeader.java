@@ -306,7 +306,7 @@ public record BlockHeader(
    * bound, record arities). Review findings D-HDRARITY and CBD header-decoder-skips-fields.
    */
   private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
-    PraosHeaderCodec.Header header = PraosHeaderCodec.read(source, eraIndex);
+    PraosHeaderCodec.Header header = PraosHeaderCodec.readForSummary(source, eraIndex);
     if (source.hasRemaining()) {
       throw new CborException("trailing bytes after block header");
     }

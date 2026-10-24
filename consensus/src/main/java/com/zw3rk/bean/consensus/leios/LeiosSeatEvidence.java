@@ -18,7 +18,6 @@ package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BytesKey;
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -83,6 +82,15 @@ public final class LeiosSeatEvidence {
 
   /** No evidence yet about the committee whose seat keys are {@code committeeKeys}. */
   public static LeiosSeatEvidence none(List<byte[]> committeeKeys) {
+    return none(committeeKeys, fingerprint(committeeKeys));
+  }
+
+  /**
+   * No evidence yet about the committee with the precomputed {@code precomputedFingerprint} (see
+   * {@link #fingerprint(List)}): skips the re-hash when the caller already holds it for its cache
+   * check.
+   */
+  public static LeiosSeatEvidence none(List<byte[]> committeeKeys, byte[] precomputedFingerprint) {
     int n = committeeKeys.size();
     Map<BytesKey, Integer> counts = HashMap.newHashMap(n);
     for (byte[] k : committeeKeys) {
@@ -93,18 +101,26 @@ public final class LeiosSeatEvidence {
       unique[i] = counts.get(BytesKey.of(committeeKeys.get(i))) == 1;
     }
     return new LeiosSeatEvidence(
-        fingerprint(committeeKeys), n, new int[n], new boolean[n], unique, 0);
+        precomputedFingerprint.clone(), n, new int[n], new boolean[n], unique, 0);
   }
 
   /** The seat-ordered key fingerprint the evidence is about: Blake2b-256 over the keys in order. */
   public static byte[] fingerprint(List<byte[]> committeeKeys) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    out.writeBytes(Integer.toString(committeeKeys.size()).getBytes());
+    byte[] sizePrefix = Integer.toString(committeeKeys.size()).getBytes();
+    int total = sizePrefix.length + committeeKeys.size();
     for (byte[] k : committeeKeys) {
-      out.write(k.length);
-      out.writeBytes(k);
+      total += k.length;
     }
-    return Blake2b.hash256(out.toByteArray());
+    byte[] buf = new byte[total];
+    int pos = 0;
+    System.arraycopy(sizePrefix, 0, buf, pos, sizePrefix.length);
+    pos += sizePrefix.length;
+    for (byte[] k : committeeKeys) {
+      buf[pos++] = (byte) k.length;
+      System.arraycopy(k, 0, buf, pos, k.length);
+      pos += k.length;
+    }
+    return Blake2b.hash256(buf);
   }
 
   /** Whether this evidence is about exactly the committee whose seat keys are {@code keys}. */

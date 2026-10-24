@@ -147,6 +147,27 @@ public final class LeiosRelayStore implements LeiosServable {
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
 
   /**
+   * An (EB, closure) pair {@link #referencesMatch} already verified (see {@link #txsFor}): the fold
+   * asks for the same point's closure repeatedly, and re-hashing every body per call is the cost.
+   * Identity-compared: both maps replace (never mutate) their values, so a stored pair is current
+   * exactly while the maps hold those same instances.
+   */
+  private record VerifiedClosure(DemoLeiosFetch.Block eb, List<byte[]> txs) {}
+
+  /** Points whose held closure verified against their held EB body (see {@link #txsFor}). */
+  private final Map<DemoPoint, VerifiedClosure> verifiedClosures = new ConcurrentHashMap<>();
+
+  /**
+   * The two per-EB sizes an offer states, computed once when the body is deposited (see {@link
+   * #putEb}): the body's reference closure byte sum (W36 seed offers) and its encoded reference
+   * size (W41 offers, {@link LeiosOfferDiscipline#offeredSize}).
+   */
+  private record EbSizes(long totalTxBytes, long offeredSize) {}
+
+  /** Per-point offer sizes, populated by {@link #putEb} alongside {@link #ebOrder}. */
+  private final Map<DemoPoint, EbSizes> ebSizes = new ConcurrentHashMap<>();
+
+  /**
    * EB points in arrival order — seeds a new subscriber with offers for everything held. R3-S3-013:
    * a {@link java.util.LinkedHashSet} (insertion-ordered, duplicate-free) instead of a {@link
    * java.util.concurrent.CopyOnWriteArrayList}, so the working set copies no array on any arrival;
@@ -340,6 +361,8 @@ public final class LeiosRelayStore implements LeiosServable {
       ebs.remove(evicted);
       ebTxs.remove(evicted);
       haveTxs.remove(evicted);
+      verifiedClosures.remove(evicted);
+      ebSizes.remove(evicted);
     }
   }
 
@@ -455,12 +478,15 @@ public final class LeiosRelayStore implements LeiosServable {
         return; // already held — re-offering it tells no subscriber anything new
       }
       ebOrder.add(point);
+      EbSizes sizes = new EbSizes(eb.totalTxBytes(), LeiosOfferDiscipline.offeredSize(eb));
+      ebSizes.put(point, sizes);
+      verifiedClosures.remove(point);
       chargeRetention(point, weightOfEb(eb));
       evictOldestBeyondRetention();
       // Under the monitor, so the seed a new subscriber takes and the log position it starts from
       // are one snapshot: an EB is either in the seed or after the cursor, never both and never
       // neither. The APPEND itself needs no lock; it is here only for that snapshot.
-      append(new DemoLeiosNotify.BlockOffer(point, eb.totalTxBytes()), null);
+      append(new DemoLeiosNotify.BlockOffer(point, sizes.totalTxBytes()), null);
     }
     driveDelivery();
   }
@@ -478,6 +504,7 @@ public final class LeiosRelayStore implements LeiosServable {
     synchronized (this) {
       List<byte[]> previous = ebTxs.put(point, stored);
       haveTxs.add(point);
+      verifiedClosures.remove(point);
       // L-EBMEM: the closure is the dominant retained term and the one the peer sizes. A repeat
       // deposit REPLACES the stored list, so it must replace its weight too — charging the
       // difference, never the whole list again, or the running total would drift upward and start
@@ -908,13 +935,20 @@ public final class LeiosRelayStore implements LeiosServable {
       return Optional.empty();
     }
     DemoLeiosFetch.Block eb = ebs.get(point);
-    if (eb != null && !referencesMatch(eb, txs)) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "⚠️ LEIOS closure/EB reference mismatch for %s — refusing to serve it for the fold",
-              point));
-      return Optional.empty();
+    if (eb != null) {
+      VerifiedClosure verified = verifiedClosures.get(point);
+      if (verified == null || verified.eb() != eb || verified.txs() != txs) {
+        if (!referencesMatch(eb, txs)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚠️ LEIOS closure/EB reference mismatch for %s — refusing to serve it for the"
+                      + " fold",
+                  point));
+          return Optional.empty();
+        }
+        verifiedClosures.put(point, new VerifiedClosure(eb, txs));
+      }
     }
     return Optional.of(txs);
   }
@@ -1031,7 +1065,10 @@ public final class LeiosRelayStore implements LeiosServable {
       for (DemoPoint p : newestFirst.reversed()) {
         DemoLeiosFetch.Block eb = ebs.get(p);
         if (eb != null) {
-          seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
+          EbSizes sizes = ebSizes.get(p);
+          seed.add(
+              new DemoLeiosNotify.BlockOffer(
+                  p, sizes == null ? eb.totalTxBytes() : sizes.totalTxBytes()));
           if (haveTxs.contains(p)) {
             seed.add(new DemoLeiosNotify.BlockTxsOffer(p));
           }
@@ -1340,7 +1377,9 @@ public final class LeiosRelayStore implements LeiosServable {
         if (eb == null) {
           return null; // evicted since: an offer would promise a body this store cannot serve
         }
-        message = new DemoLeiosNotify.BlockOffer(point, LeiosOfferDiscipline.offeredSize(eb));
+        EbSizes sizes = ebSizes.get(point);
+        long offered = sizes == null ? LeiosOfferDiscipline.offeredSize(eb) : sizes.offeredSize();
+        message = new DemoLeiosNotify.BlockOffer(point, offered);
       } else {
         if (!haveTxs.contains(point)) {
           return null;

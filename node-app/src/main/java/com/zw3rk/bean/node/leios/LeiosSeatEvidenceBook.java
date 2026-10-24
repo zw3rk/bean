@@ -98,14 +98,14 @@ public final class LeiosSeatEvidenceBook {
    */
   public synchronized LeiosSeatEvidence evidenceFor(
       long epoch, List<byte[]> committeeKeys, long immutableSlot) {
-    LeiosSeatEvidence evidence = LeiosSeatEvidence.none(committeeKeys);
-    byte[] fingerprint = evidence.fingerprint();
+    byte[] fingerprint = LeiosSeatEvidence.fingerprint(committeeKeys);
     if (hasCache
         && cachedEpoch == epoch
         && cachedImmutableSlot == immutableSlot
         && Arrays.equals(cachedFingerprint, fingerprint)) {
       return cachedEvidence;
     }
+    LeiosSeatEvidence evidence = LeiosSeatEvidence.none(committeeKeys, fingerprint);
     List<Entry> usable = new ArrayList<>();
     for (Entry e : entries.values()) {
       if (e.epoch() == epoch

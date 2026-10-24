@@ -47,7 +47,7 @@ public sealed interface LeiosVotes {
   record Done() implements LeiosVotes {}
 
   default byte[] encode() {
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter(this instanceof Vote m ? 2 + m.vote().encodedSizeHint() : 16);
     switch (this) {
       case RequestNext m -> w.writeArrayHeader(2).writeUInt(0).writeUInt(m.credit());
       case Vote m -> {

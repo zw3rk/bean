@@ -34,9 +34,9 @@ public final class ChainSyncClient {
   /**
    * BEAN-AR-20260818-16 — how long a peer may take to send a reply it <b>already owes</b>.
    *
-   * <p>Applied only where the peer has no legitimate reason to wait: the reply to a
-   * {@code MsgFindIntersect}, and the first reply to a {@code MsgRequestNext}. It is deliberately
-   * NOT applied to the wait that follows a {@code MsgAwaitReply} — see {@link #requestNext()} — and
+   * <p>Applied only where the peer has no legitimate reason to wait: the reply to a {@code
+   * MsgFindIntersect}, and the first reply to a {@code MsgRequestNext}. It is deliberately NOT
+   * applied to the wait that follows a {@code MsgAwaitReply} — see {@link #requestNext()} — and
    * that distinction is the whole difficulty of this finding: a blanket deadline would tear down
    * healthy peers on a quiet chain, which is a worse failure than the one being fixed.
    *
@@ -78,8 +78,11 @@ public final class ChainSyncClient {
    * the intersection point — chain-sync positions the client's cursor that way. RollForward updates
    * follow on subsequent calls.
    */
+  /** One shared {@code MsgRequestNext} encoding: the message has no payload to vary. */
+  private static final byte[] REQUEST_NEXT_BYTES = ChainSync.requestNext();
+
   public ChainSyncMessage requestNext() {
-    channel.send(ChainSync.requestNext());
+    channel.send(REQUEST_NEXT_BYTES);
     // Owed immediately: the peer either has the next update or says it must wait (AwaitReply).
     ChainSyncMessage message = channel.receive(ChainSync::decode, agencyTimeoutNanos);
     if (message instanceof ChainSyncMessage.AwaitReply) {
@@ -115,7 +118,7 @@ public final class ChainSyncClient {
    * Send one {@code MsgRequestNext} without waiting — pipelined; pair with {@link #receiveNext()}.
    */
   public void sendRequestNext() {
-    channel.send(ChainSync.requestNext());
+    channel.send(REQUEST_NEXT_BYTES);
   }
 
   /**

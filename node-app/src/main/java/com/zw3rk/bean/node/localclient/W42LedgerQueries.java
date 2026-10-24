@@ -200,13 +200,15 @@ final class W42LedgerQueries {
    * dereferences both, and a missing schedule must not escape this query as an exception.
    */
   private static LeiosParams seatingParams(LongFunction<LeiosParams> paramsFor, long epoch) {
-    if (paramsFor.apply(epoch) == null) {
+    LeiosParams inForce = paramsFor.apply(epoch);
+    if (inForce == null) {
       return null;
     }
-    if (paramsFor.apply(Math.max(0L, epoch - 1L)) == null) {
+    LeiosParams captured = paramsFor.apply(Math.max(0L, epoch - 1L));
+    if (captured == null) {
       return null;
     }
-    return LeiosProducerService.seatingParamsFor(paramsFor, epoch);
+    return LeiosProducerService.seatingParamsFor(inForce, captured);
   }
 
   /** Sentinel: the pool has a Leios key and no registration epoch to put on it. */

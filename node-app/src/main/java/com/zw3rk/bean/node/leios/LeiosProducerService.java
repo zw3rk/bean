@@ -1545,8 +1545,18 @@ public final class LeiosProducerService {
   public static LeiosParams seatingParamsFor(
       java.util.function.LongFunction<LeiosParams> paramsFor, long epoch) {
     java.util.Objects.requireNonNull(paramsFor, "paramsFor");
-    LeiosParams inForce = paramsFor.apply(epoch);
-    long capturedSize = paramsFor.apply(Math.max(0L, epoch - 1L)).committeeSize();
+    return seatingParamsFor(paramsFor.apply(epoch), paramsFor.apply(Math.max(0L, epoch - 1L)));
+  }
+
+  /**
+   * {@link #seatingParamsFor(java.util.function.LongFunction, long)} over already-resolved
+   * parameters: the in-force parameters and the parameters that captured the committee size. A
+   * caller that already holds both (for its own null checks) evaluates each schedule lookup once.
+   */
+  public static LeiosParams seatingParamsFor(LeiosParams inForce, LeiosParams captured) {
+    java.util.Objects.requireNonNull(inForce, "inForce");
+    java.util.Objects.requireNonNull(captured, "captured");
+    long capturedSize = captured.committeeSize();
     if (inForce.committeeSize() == capturedSize) {
       return inForce;
     }
