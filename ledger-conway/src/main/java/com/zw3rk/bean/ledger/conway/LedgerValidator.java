@@ -3902,9 +3902,13 @@ public final class LedgerValidator implements AdmissionRules {
     }
     long maxMem = pparams == null ? 0L : pparams.maxTxExUnitsMem();
     long maxSteps = pparams == null ? 0L : pparams.maxTxExUnitsSteps();
-    boolean memOver = maxMem != 0 && (memBeyondWord || Long.compareUnsigned(mem, maxMem) > 0);
+    // LED36-1: a governed maxTxExUnits binds even when it is 0 (upstream ExUnitsTooBigUTxO
+    // enforces 0 limits); only a defaulted (presence-unset) cap skips the dimension.
+    boolean memEnforced = maxMem != 0 || (pparams != null && pparams.maxTxExUnitsPresent());
+    boolean stepsEnforced = maxSteps != 0 || (pparams != null && pparams.maxTxExUnitsPresent());
+    boolean memOver = memEnforced && (memBeyondWord || Long.compareUnsigned(mem, maxMem) > 0);
     boolean stepsOver =
-        maxSteps != 0 && (stepsBeyondWord || Long.compareUnsigned(steps, maxSteps) > 0);
+        stepsEnforced && (stepsBeyondWord || Long.compareUnsigned(steps, maxSteps) > 0);
     if (memOver || stepsOver) {
       long providedMem = memBeyondWord ? -1L : mem;
       long providedSteps = stepsBeyondWord ? -1L : steps;

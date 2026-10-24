@@ -381,7 +381,10 @@ public final class SnapshotLoader {
         maxRefScriptSizePerTx, // RUL-81
         maxRefScriptSizePerBlock, // FORGE-REFSCRIPT-BUDGET
         maxBlockHeaderSize, // HDR27-1
-        minPoolCost); // NDC-4 POOL
+        minPoolCost, // NDC-4 POOL
+        // LED36-1: fieldCount > 30 means the served array carries maxTxExUnits (index 17) —
+        // governed, even when it is 0.
+        fieldCount > 30);
   }
 
   /**

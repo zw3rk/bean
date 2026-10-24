@@ -65,7 +65,21 @@ public record ProtocolParams(
     long maxRefScriptSizePerTx,
     long maxRefScriptSizePerBlock,
     long maxBlockHeaderSize,
-    long minPoolCost) {
+    long minPoolCost,
+    boolean maxTxExUnitsPresent) {
+
+  /**
+   * LED36-1: whether the {@code maxTxExUnits} caps are governed (set) as opposed to defaulted.
+   * Convenience constructors that default {@code maxTxExUnitsMem}/{@code maxTxExUnitsSteps} to
+   * {@code 0} pass {@code false} (no check — the pre-LED36-1 posture); the compact constructor
+   * additionally treats explicitly supplied positive caps as present, and {@link SnapshotLoader}
+   * passes {@code true} whenever the served array carries the field ({@code fieldCount > 30}), even
+   * for a governed {@code 0} (which then rejects any positive execution budget, upstream {@code
+   * ExUnitsTooBigUTxO} verbatim).
+   */
+  public ProtocolParams {
+    maxTxExUnitsPresent = maxTxExUnitsPresent || maxTxExUnitsMem > 0 || maxTxExUnitsSteps > 0;
+  }
 
   /**
    * NDC-4 POOL: {@link #minPoolCost} when the served array carries none, a tool/test parameter set
@@ -162,7 +176,8 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         MAX_BLOCK_HEADER_SIZE_UNSET,
-        MIN_POOL_COST_UNSET);
+        MIN_POOL_COST_UNSET,
+        false);
   }
 
   /**
@@ -329,7 +344,8 @@ public record ProtocolParams(
         perTx,
         perBlock,
         maxBlockHeaderSize,
-        minPoolCost);
+        minPoolCost,
+        maxTxExUnitsPresent);
   }
 
   /**
@@ -363,7 +379,8 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         maxBlockHeaderSize,
-        minPoolCost);
+        minPoolCost,
+        maxTxExUnitsPresent);
   }
 
   /**
@@ -397,7 +414,44 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         maxBlockHeaderSize,
-        newMinPoolCost);
+        newMinPoolCost,
+        maxTxExUnitsPresent);
+  }
+
+  /**
+   * LED36-1: this parameter set with the {@code maxTxExUnits} presence flag replaced. {@link
+   * SnapshotLoader} sets it when the served array carries the {@code maxTxExUnits} field (index 17)
+   * — including a governed {@code 0}, which then rejects any positive execution budget. Tests use
+   * it to build a governed-zero (or defaulted-zero) parameter set without CBOR.
+   */
+  public ProtocolParams withMaxTxExUnitsPresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        true);
   }
 
   /**
