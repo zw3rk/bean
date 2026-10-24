@@ -350,11 +350,21 @@ public final class V4TopTxInfoBuilder {
     List<PlutusV4Data.TxInfo> batchInfos = new ArrayList<>(subInfos);
     batchInfos.add(topTxInfo);
 
+    // R5-S1-017: decode every level's required top-level guards once and share the result
+    // between the simplified fold and the guard-datum index below, instead of decoding twice.
+    // Every level's TxInfo already translated (the batchInfos above), so this decode cannot fail
+    // here — it decoded the same bytes already.
+    List<Optional<RequiredTopLevelGuards>> batchTopGuards = new ArrayList<>(batch.size());
+    for (LevelInfo l : batch) {
+      batchTopGuards.add(l.level().body().requiredTopLevelGuardsDecoded());
+    }
+
     return new CachedBatch(
         batch,
         subInfos,
-        simplified(batch, batchInfos, slotTime),
-        V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()));
+        simplified(batch, batchInfos, slotTime, batchTopGuards),
+        V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()),
+        batchTopGuards);
   }
 
   /**
@@ -375,12 +385,13 @@ public final class V4TopTxInfoBuilder {
         List<LevelInfo> batch,
         List<PlutusV4Data.TxInfo> subInfos,
         PlutusV4Data.TopTxInfoSimplified simplified,
-        List<byte[][]> startingAccountBalanceIntervals) {
+        List<byte[][]> startingAccountBalanceIntervals,
+        List<Optional<RequiredTopLevelGuards>> batchTopGuards) {
       this.batch = batch;
       this.subInfos = subInfos;
       this.simplified = simplified;
       this.startingAccountBalanceIntervals = startingAccountBalanceIntervals;
-      this.guardDatumsByCred = indexGuardDatums(batch);
+      this.guardDatumsByCred = indexGuardDatums(batch, batchTopGuards);
     }
 
     /** The {@code TopTxInfo} for the guard {@code guardingScriptHash}. */
@@ -438,14 +449,14 @@ public final class V4TopTxInfoBuilder {
    * list in {@code TxId} order. Indexing once per batch replaces the per-guard scan of every
    * level's guards.
    */
-  private static Map<Credential, List<byte[][]>> indexGuardDatums(List<LevelInfo> batch) {
+  private static Map<Credential, List<byte[][]>> indexGuardDatums(
+      List<LevelInfo> batch, List<Optional<RequiredTopLevelGuards>> batchTopGuards) {
     Map<Credential, List<byte[][]>> byCred = new HashMap<>();
-    for (LevelInfo l : batch) {
+    for (int i = 0; i < batch.size(); i++) {
+      LevelInfo l = batch.get(i);
       DijkstraTransaction body = l.level().body();
       for (RequiredTopLevelGuards.Entry e :
-          body.requiredTopLevelGuardsDecoded()
-              .map(RequiredTopLevelGuards::entries)
-              .orElse(List.of())) {
+          batchTopGuards.get(i).map(RequiredTopLevelGuards::entries).orElse(List.of())) {
         if (e.datum().isPresent()) {
           byCred
               .computeIfAbsent(e.credential(), k -> new ArrayList<>())
@@ -462,7 +473,10 @@ public final class V4TopTxInfoBuilder {
   // ---- topTxInfoSimplified ------------------------------------------------------------------
 
   private static PlutusV4Data.TopTxInfoSimplified simplified(
-      List<LevelInfo> batch, List<PlutusV4Data.TxInfo> batchInfos, SlotTime slotTime) {
+      List<LevelInfo> batch,
+      List<PlutusV4Data.TxInfo> batchInfos,
+      SlotTime slotTime,
+      List<Optional<RequiredTopLevelGuards>> batchTopGuards) {
     List<byte[]> ids = new ArrayList<>();
     List<byte[]> inputs = new ArrayList<>();
     List<byte[]> referenceInputs = new ArrayList<>();
@@ -496,7 +510,8 @@ public final class V4TopTxInfoBuilder {
     TreeSet<byte[]> redeemerHashes = new TreeSet<>(Arrays::compareUnsigned);
     List<byte[]> datums = new ArrayList<>();
     Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes = new HashMap<>();
-    for (LevelInfo l : batch) {
+    for (int i = 0; i < batch.size(); i++) {
+      LevelInfo l = batch.get(i);
       DijkstraTransaction body = l.level().body();
       Transaction tx = body.conway();
       // filterBatchMintsWith (> 0) and (< 0), then the MultiAsset sum (:880-882)
@@ -514,8 +529,13 @@ public final class V4TopTxInfoBuilder {
       directDeposits.add(V4TxInfoBuilder.directDeposits(body));
       lower = latest(lower, tx.validityInterval().start());
       upper = earliest(upper, tx.validityInterval().end());
-      body.requiredTopLevelGuardsDecoded()
-          .ifPresent(g -> g.entries().forEach(e -> requiredGuards.add(e.credential())));
+      // R5-S1-017: the batch's single decode (see buildBatch), not a fresh one per guard fold.
+      Optional<RequiredTopLevelGuards> topGuards = batchTopGuards.get(i);
+      if (topGuards.isPresent()) {
+        for (RequiredTopLevelGuards.Entry e : topGuards.get().entries()) {
+          requiredGuards.add(e.credential());
+        }
+      }
       for (Redeemer r : l.level().redeemers()) {
         byte[] sh = l.scriptHashesUsed().get(r.pointer());
         if (sh == null) {

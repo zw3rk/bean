@@ -633,15 +633,6 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * A Conway validator for the parent level, used for the pre-hierarchy withdrawal check
-   * (BEAN-AR-20260818-28). Built from the parent's own resolved inputs, exactly as the per-level
-   * validation below does.
-   */
-  private LedgerValidator parentValidatorFor(Transaction parentConway, LeiosPrototype prototype) {
-    return conwayValidator(resolveInputs(parentConway), prototype);
-  }
-
-  /**
    * A Conway delegate for one level, armed with the generation the DECODED BODY was read under.
    *
    * <p>Threading {@code prototype} rather than reading {@code LeiosPrototype.active()} here is the
@@ -1421,16 +1412,23 @@ public final class DijkstraLedgerValidator {
           .forEach(hierarchyScripts::putIfAbsent);
       subWitnessSets.add(subWits);
     }
+    // R5-S1-019: each sub-transaction's share of the recursive provided set, resolved once here
+    // and reused by the withdrawal, legacy-mode and conservation rules below — never re-resolved
+    // or re-projected per rule.
+    List<LedgerValidator.ProvidedScripts> subProvided =
+        providedScriptsOf(subLevels, subWitnessSets, subResolvedList);
     if (phase2Valid) {
       if (parent.prototype().atLeast(LeiosPrototype.W42)) {
         requireHierarchyWithdrawals(
-            parentConway, parentWits, subLevels, parentResolved, subWitnessSets, subResolvedList);
+            parentConway, parentWits, subLevels, parentResolved, subProvided);
       } else {
-        LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
+        // The pre-W42 withdrawal rule short-circuits to EXACT_DRAIN before consulting the
+        // provided set, so the shared list reads the same verdict the per-branch projection
+        // did; the validator is built from the same resolved inputs the per-level path uses.
+        LedgerValidator parentDrainValidator = conwayValidator(parentResolved, parent.prototype());
         parentDrainValidator.requireWithdrawals(
             parentConway,
-            parentDrainValidator.withdrawalRuleFor(
-                parentConway, parentWits, subProvidedScripts(parentConway, subs)));
+            parentDrainValidator.withdrawalRuleFor(parentConway, parentWits, subProvided));
         for (SubTransaction sub : subs) {
           requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
         }
@@ -1512,10 +1510,7 @@ public final class DijkstraLedgerValidator {
     // 505fa722); in legacy mode UTXOW drops the sub-transactions first, which is the w36 rule.
     if (parent.prototype().atLeast(LeiosPrototype.W42)
         && !LedgerValidator.plutusLegacyMode(
-            parentConway,
-            parentWits,
-            parentResolved,
-            providedScriptsOf(subLevels, subWitnessSets, subResolvedList))) {
+            parentConway, parentWits, parentResolved, subProvided)) {
       parentValidator.setHierarchySupplementalDatumHashes(
           subSupplementalDatumHashes(subLevels, subResolvedList));
     }
@@ -1685,7 +1680,7 @@ public final class DijkstraLedgerValidator {
           parentConway,
           parentWits,
           parentResolved,
-          providedScriptsOf(subLevels, subWitnessSets, subResolvedList),
+          subProvided,
           phase2Valid ? subConways : List.of(),
           phase2Valid);
     }
@@ -1780,8 +1775,7 @@ public final class DijkstraLedgerValidator {
       WitnessSet parentWits,
       List<Transaction> subLevels,
       Map<Transaction.Input, UtxoEntry> parentResolved,
-      List<WitnessSet> subWitnessSets,
-      List<Map<Transaction.Input, UtxoEntry>> subResolvedList) {
+      List<LedgerValidator.ProvidedScripts> subProvided) {
     boolean anyWithdrawal = !parentConway.withdrawalEntries().isEmpty();
     for (Transaction subConway : subLevels) {
       anyWithdrawal |= !subConway.withdrawalEntries().isEmpty();
@@ -1801,10 +1795,7 @@ public final class DijkstraLedgerValidator {
     boolean legacy =
         !parentConway.withdrawalEntries().isEmpty()
             && LedgerValidator.plutusLegacyMode(
-                parentConway,
-                parentWits,
-                parentResolved,
-                providedScriptsOf(subLevels, subWitnessSets, subResolvedList));
+                parentConway, parentWits, parentResolved, subProvided);
     LedgerValidator.requireWithdrawals(
         parentConway,
         current,
@@ -2151,45 +2142,11 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Each sub-transaction's share of upstream's recursive {@code getScriptsProvided} — the input to
-   * the parent's {@code plutusLegacyMode} (see the call site in {@link
-   * #validateWithSubTransactions} for why the provided set recurses while the needed set does not).
-   *
-   * <p>Empty when the parent withdraws nothing: the mode is then never consulted, so resolving
-   * every sub level's inputs for it would be work for a verdict nobody reads.
-   *
-   * <p>A sub whose witness set cannot be typed contributes its reference scripts only. That is
-   * sound rather than lenient: {@code requireTypedSubWitnessSet} defers the whole transaction a few
-   * rules below, so no verdict can rest on the scripts this skips.
-   */
-  private List<LedgerValidator.ProvidedScripts> subProvidedScripts(
-      Transaction parentConway, List<SubTransaction> subs) {
-    if (parentConway.withdrawalEntries().isEmpty()) {
-      return List.of();
-    }
-    return providedScriptsOf(subs);
-  }
-
-  /** Every sub-transaction's provided scripts, whatever the parent carries. */
-  private List<LedgerValidator.ProvidedScripts> providedScriptsOf(List<SubTransaction> subs) {
-    List<LedgerValidator.ProvidedScripts> levels = new ArrayList<>(subs.size());
-    for (SubTransaction sub : subs) {
-      Transaction subConway = withGuards(sub.body());
-      levels.add(
-          new LedgerValidator.ProvidedScripts(
-              judgedWitnessSet(sub).orElse(null),
-              subConway.readInputs(),
-              resolveInputs(subConway)));
-    }
-    return List.copyOf(levels);
-  }
-
-  /**
-   * {@link #providedScriptsOf(List)} over already-resolved levels: the sub-transaction bodies
-   * projected once ({@code subLevels}) with their typed witness sets and resolved inputs, so a
-   * judged hierarchy never resolves the same level twice. The witness sets are the required typed
-   * ones, which coincide with the judged ones wherever this runs (a novelty would already have
-   * thrown).
+   * Each sub-transaction's share of upstream's recursive {@code getScriptsProvided} over
+   * already-resolved levels: the sub-transaction bodies projected once ({@code subLevels}) with
+   * their typed witness sets and resolved inputs, so a judged hierarchy never resolves the same
+   * level twice. The witness sets are the required typed ones, which coincide with the judged ones
+   * wherever this runs (a novelty would already have thrown).
    */
   private List<LedgerValidator.ProvidedScripts> providedScriptsOf(
       List<Transaction> subLevels,
@@ -2747,9 +2704,12 @@ public final class DijkstraLedgerValidator {
     // collateral-return network, the structural address check and the body's network_id.
     levelValidator.requireOutputRules(phase2Valid ? level : withoutWithdrawals(level));
     if (!level.governanceProposals().isEmpty()) {
-      LedgerValidator proposalAccountsValidator = new LedgerValidator(Map.of());
-      proposalAccountsValidator.setProtocolMajor(9);
-      proposalAccountsValidator.requireLevelStateRules(onlyProposalReturnAccounts(level));
+      // R5-S1-018: the shape check reads only the transaction — no throwaway validator and no
+      // InfoAction projection. The projection's wider requireLevelStateRules fold reduced to
+      // exactly this check on an unarmed validator (pool/vote rules inert without certificates
+      // or votes; the proposal fold's deposit, network, membership and gate arms inert without
+      // parameters, network, state or arming), over the same reward accounts and tx id.
+      LedgerValidator.requireProposalReturnAccounts(level);
     }
     // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
     // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked —
@@ -2961,38 +2921,6 @@ public final class DijkstraLedgerValidator {
         out.putIfAbsent(HexFormat.of().formatHex(ref.scriptHash()), ref.language());
       }
     }
-  }
-
-  private static Transaction onlyProposalReturnAccounts(Transaction tx) {
-    List<Governance.ProposalProcedure> proposals =
-        tx.governanceProposals().stream()
-            .map(
-                p ->
-                    new Governance.ProposalProcedure(
-                        0L, p.rewardAccount(), new Governance.GovAction.InfoAction()))
-            .toList();
-    return new Transaction(
-        tx.txId(),
-        tx.inputs(),
-        tx.outputs(),
-        tx.fee(),
-        tx.withdrawals(),
-        tx.donation(),
-        com.zw3rk.bean.ledger.conway.Certificates.NONE,
-        tx.collateral(),
-        tx.requiredSigners(),
-        tx.validityInterval(),
-        tx.mint(),
-        tx.referenceInputs(),
-        tx.networkId(),
-        tx.currentTreasuryValue(),
-        tx.requiredKeyWitnesses(),
-        tx.withdrawalEntries(),
-        tx.requiredScriptWitnesses(),
-        true,
-        new Governance.TxGovernance(proposals, Map.of()),
-        tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
   }
 
   private static Transaction withoutSpendAndReferenceInputs(Transaction tx) {

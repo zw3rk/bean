@@ -331,7 +331,9 @@ public final class LedgerStateCheckpointCodec {
 
   /** Serialize a checkpoint to a self-describing, deterministically-ordered CBOR byte string. */
   public static byte[] encode(LedgerState.Snapshot s) {
-    CborWriter w = new CborWriter();
+    // R5-S1-011: start from an O(1) size estimate so a full checkpoint does not grow its way up
+    // from the default. The bytes are identical either way — this only sizes the first array.
+    CborWriter w = new CborWriter(estimatedCapacity(s));
     // v15 only when pointer stake is active: the flag (not the map) gates it, so a state with
     // pointerStakeActive == false keeps its exact v8–v14 bytes. v14 only when a live W42
     // voting-key stamp has to travel. v13 only when a known key deposit
@@ -420,6 +422,40 @@ public final class LedgerStateCheckpointCodec {
       w.writeBool(s.pointerStakeActive());
     }
     return w.toByteArray();
+  }
+
+  /**
+   * R5-S1-011: an O(1) starting size for {@link #encode} from the collection sizes alone. Each map
+   * entry is charged a coarse per-entry upper bound for its key, value and framing; the stake
+   * snapshots (whose entry count is not exposed O(1)) get a flat allowance. Undershooting only
+   * costs a grow — the encoded bytes are identical either way — so the total is clamped to {@code
+   * [256, 1 << 29]}.
+   */
+  private static int estimatedCapacity(LedgerState.Snapshot s) {
+    long est =
+        (1L << 20)
+            + 96L * s.rewardBalances().size()
+            + 256L * s.poolParams().size()
+            + 96L * s.registeredPools().size()
+            + 128L * s.delegations().size()
+            + 64L * s.registeredStake().size()
+            + 48L * s.blocksThisEpoch().size()
+            + 48L * s.blocksPrevEpoch().size()
+            + 48L * s.pendingRetirements().size()
+            + 96L * s.stakeDeposits().size()
+            + 96L * s.bootstrapStakeDeposits().size()
+            + 256L * s.currentPoolParams().size()
+            + 64L * s.proposalDeposits().size()
+            + 128L * s.poolLeiosKeys().size()
+            + 64L * s.stagedRewardParams().size()
+            + 96L * s.drepDeposits().size()
+            + 64L * s.poolRegistrationEpochs().size()
+            + 128L * s.drepDelegators().size()
+            + 256L * s.futureStakePools().size()
+            + 48L * s.poolDeposits().size()
+            + 128L * s.w42BlsStamps().size()
+            + 96L * s.stakePointers().size();
+    return (int) Math.min(1 << 29, Math.max(256L, est));
   }
 
   /**

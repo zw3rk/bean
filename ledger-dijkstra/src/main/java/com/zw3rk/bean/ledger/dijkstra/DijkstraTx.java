@@ -587,10 +587,12 @@ public final class DijkstraTx {
     // (cardano-ledger a8202cd7f3,
     // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:469-471).
     // A sub_transaction_body is forbidden the fee key by presence a few lines above, so it must not
-    // be held to it here either.
+    // be held to it here either. The re-projected bytes are materialised once and shared by every
+    // consumer of this body (no second toByteArray on the hot decode path).
+    byte[] conwayBodyBytes = conwayBody.toByteArray();
     Transaction conway =
         ConwayTx.decodeBody(
-            conwayBody.toByteArray(),
+            conwayBodyBytes,
             false,
             isSubTransactionBody
                 ? ConwayTx.BodyLevel.SUB_TRANSACTION

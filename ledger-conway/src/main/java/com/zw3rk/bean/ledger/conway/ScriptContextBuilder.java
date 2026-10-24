@@ -424,6 +424,7 @@ public final class ScriptContextBuilder {
     private List<Transaction.Input> sortedInputs;
     private List<Transaction.Input> sortedRefInputs;
     private Map<BytesKey, byte[]> datumByHash;
+    private List<DatumEntry> sortedDatums;
     private List<byte[]> sortedMintPolicies;
     private List<Credential> sortedWithdrawalCredentials;
     private List<Governance.Voter> sortedVoters;
@@ -463,13 +464,41 @@ public final class ScriptContextBuilder {
      * ScriptContextBuilder#resolveSpendingDatum} returns the first match.
      */
     byte[] datumByHash(byte[] hash) {
-      if (datumByHash == null) {
-        datumByHash = new HashMap<>();
-        for (byte[] d : ws.plutusDatums()) {
-          datumByHash.putIfAbsent(BytesKey.of(Blake2b.hash256(d)), d);
-        }
-      }
+      ensureDatums(ws);
       return hash == null ? null : datumByHash.get(BytesKey.of(hash));
+    }
+
+    /**
+     * R5-S1-010: hash every witness datum once, populating both the by-hash lookup and the
+     * hash-sorted datum list. A lone {@link #datumByHash} lookup used to hash the whole datum list,
+     * and every {@code txInfo} build hashed it again for the sorted view.
+     */
+    private void ensureDatums(WitnessSet ws) {
+      if (sortedDatums != null) {
+        return;
+      }
+      List<byte[]> datums = ws.plutusDatums();
+      Map<BytesKey, byte[]> hashes = HashMap.newHashMap(datums.size());
+      Map<BytesKey, DatumEntry> byHash = HashMap.newHashMap(datums.size());
+      for (byte[] d : datums) {
+        byte[] hash = Blake2b.hash256(d);
+        BytesKey key = BytesKey.of(hash);
+        hashes.putIfAbsent(key, d);
+        byHash.putIfAbsent(key, new DatumEntry(hash, d));
+      }
+      datumByHash = hashes;
+      List<DatumEntry> entries = new ArrayList<>(byHash.values());
+      entries.sort((x, y) -> Arrays.compareUnsigned(x.hash(), y.hash()));
+      sortedDatums = entries;
+    }
+
+    /**
+     * R5-S1-010: the witness datums deduplicated by hash and sorted by hash, hashed once per
+     * transaction and shared by the {@code txInfo} builds.
+     */
+    List<DatumEntry> sortedDatums(WitnessSet ws) {
+      ensureDatums(ws);
+      return sortedDatums;
     }
 
     List<byte[]> sortedMintPolicies() {
@@ -1546,7 +1575,11 @@ public final class ScriptContextBuilder {
             list(withdrawalsV1(tx)), // wdrl: [(StakingCredential, Integer)]
             validRange,
             list(signatories(tx)),
-            list(datumAssocList(ws)), // data assoc list
+            // R5-S1-010: the cache hashed the datums once; without one (the direct
+            // script-context path) hash them here as before.
+            list(
+                datumAssocList(
+                    cache != null ? cache.sortedDatums(ws) : sortedDatums(ws))), // data assoc list
             constr(0, List.of(b(tx.txId()))))); // id: V1 TxId = Constr 0 [B]
   }
 
@@ -1573,7 +1606,10 @@ public final class ScriptContextBuilder {
             validRange,
             list(signatories(tx)),
             map(redeemersV2(tx, ws, sortedInputs, cache)), // redeemers: Map ScriptPurpose Redeemer
-            map(datumMap(ws)), // data Map
+            // R5-S1-010: the cache hashed the datums once (see txInfoV1).
+            map(
+                datumMapEntries(
+                    cache != null ? cache.sortedDatums(ws) : sortedDatums(ws))), // data Map
             constr(0, List.of(b(tx.txId()))))); // id: V2 TxId = Constr 0 [B]
   }
 
@@ -1636,7 +1672,8 @@ public final class ScriptContextBuilder {
             map(
                 redeemersV3(
                     tx, ws, sortedInputs, protocolMajor, cache)), // redeemers: Map Purpose Redeemer
-            map(datumMap(ws)),
+            // R5-S1-010: the cache hashed the datums once (see txInfoV1).
+            map(datumMapEntries(cache != null ? cache.sortedDatums(ws) : sortedDatums(ws))),
             b(tx.txId()),
             map(votesV3(tx, cache)), // votes: Map Voter (Map GovActionId Vote)
             list(proposalsV3(tx)), // proposalProcedures (B5b)
@@ -2128,8 +2165,13 @@ public final class ScriptContextBuilder {
    * datum].
    */
   private static List<byte[]> datumAssocList(WitnessSet ws) {
+    return datumAssocList(sortedDatums(ws));
+  }
+
+  /** The {@code data} assoc list over an already-sorted datum list. */
+  private static List<byte[]> datumAssocList(List<DatumEntry> datums) {
     List<byte[]> out = new ArrayList<>();
-    for (DatumEntry e : sortedDatums(ws)) {
+    for (DatumEntry e : datums) {
       out.add(constr(0, List.of(b(e.hash()), e.datum())));
     }
     return out;
@@ -2146,8 +2188,13 @@ public final class ScriptContextBuilder {
    * transTxWitsDatums}), which PlutusV4 fills the same way.
    */
   public static List<byte[][]> datumMap(List<byte[]> plutusDatums) {
+    return datumMapEntries(sortedDatums(plutusDatums));
+  }
+
+  /** The {@code data} map over an already-sorted datum list. */
+  private static List<byte[][]> datumMapEntries(List<DatumEntry> datums) {
     List<byte[][]> out = new ArrayList<>();
-    for (DatumEntry e : sortedDatums(plutusDatums)) {
+    for (DatumEntry e : datums) {
       out.add(new byte[][] {b(e.hash()), e.datum()});
     }
     return out;

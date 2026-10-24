@@ -502,6 +502,12 @@ public final class Mempool {
     }
 
     private Tx withStandalone(byte[] envelope) {
+      Objects.requireNonNull(envelope, "envelope");
+      // R5-S1-009: the canonical shape usually re-encodes to the stored bytes — keep this
+      // instance instead of cloning every part into an equal one.
+      if (this.size == envelope.length && Arrays.equals(this.standalone, envelope)) {
+        return this;
+      }
       return new Tx(
           transaction,
           witnessSet,
@@ -4457,12 +4463,24 @@ public final class Mempool {
     duplicateTxIds.put(rawTxHashHex, txId.clone());
   }
 
+  /**
+   * R5-S1-007: one SHA-256 per admitting thread. The digest holds its 64-word working state, so
+   * sharing it would need synchronization; a fresh instance per call allocated it every time.
+   */
+  private static final ThreadLocal<MessageDigest> SHA256_DIGEST =
+      ThreadLocal.withInitial(
+          () -> {
+            try {
+              return MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException impossible) {
+              throw new IllegalStateException("SHA-256 unavailable", impossible);
+            }
+          });
+
   private static byte[] sha256(byte[] value) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(value);
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("SHA-256 unavailable", impossible);
-    }
+    MessageDigest digest = SHA256_DIGEST.get();
+    digest.reset();
+    return digest.digest(value);
   }
 
   /**
@@ -4911,7 +4929,8 @@ public final class Mempool {
       }
       return false;
     }
-    byte[] raw = tx.standalone();
+    // R5-S1-008: the field, not the defensive clone — decode only reads it.
+    byte[] raw = tx.standalone;
     if (raw != null) {
       try {
         Tx redecoded = Tx.decode(raw, effectiveProtocolMajor(), activeTxAdmissionSeam());
@@ -6526,8 +6545,7 @@ public final class Mempool {
       }
       // W42 getTotalExUnits adds every sub-transaction. A held body the seam cannot read fails
       // the measure; admission already refused that body.
-      for (WitnessSet.Redeemer r :
-          TxLevelProjection.active().subTransactionRedeemers(tx.rawBody())) {
+      for (WitnessSet.Redeemer r : TxLevelProjection.active().subTransactionRedeemers(tx.rawBody)) {
         exMem += r.exUnitsMem();
         exSteps += r.exUnitsSteps();
       }
@@ -7343,19 +7361,25 @@ public final class Mempool {
     // CPU at zero fee or collateral cost to the sender. Every check below is a pure read
     // (no overlay mutation), so running it here and again on the apply path changes no
     // verdict, only its cost order.
+    // R5-S1-005: the reference-script total, measured once per candidate and shared by the cap
+    // and fee rules in this group and in the phase-1/accounts passes below. Negative until
+    // measured; the passes measure it themselves on paths that skipped this group.
+    long refScriptsBytes = -1L;
     if (!seamClaimed && validator != null) {
       try {
         // NDC-5 O1: the declared caps precede the fee shortfall, so a fee-short over-cap
         // transaction reports the cap (RefScriptsSizeTooBig / ExecutionUnitsTooLarge), not the
         // fee. Pure reads like the checks below, so they stay in the cheap pre-CEK group.
-        validator.requireRefScriptSizeCap(tx.transaction());
+        refScriptsBytes = validator.referenceScriptsSize(tx.transaction());
+        validator.requireRefScriptSizeCap(tx.transaction(), refScriptsBytes);
         validator.requireExUnits(tx.transaction(), tx.witnessSet());
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
         validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
         validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
         if (tx.rawBody != null) {
           long minFeeSize = blockTransactionSize(tx.rawBody, tx.rawWitnessSet, tx.rawAuxiliaryData);
-          validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+          validator.requireFeeAndSize(
+              tx.transaction(), tx.witnessSet(), minFeeSize, refScriptsBytes);
         }
         // The UTxO/witness reads below touch the working view: run them only when phase-2
         // could execute at all (a declared redeemer exists), so redeemer-free transactions keep
@@ -7436,7 +7460,7 @@ public final class Mempool {
         seam = activeTxAdmissionSeam();
         seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
       }
-      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
       if (phase1.isPresent()) {
         return phase1;
       }
@@ -7477,7 +7501,7 @@ public final class Mempool {
     if (!phase1Done) {
       seam = activeTxAdmissionSeam();
       seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
       if (phase1.isPresent()) {
         return phase1;
       }
@@ -7503,12 +7527,13 @@ public final class Mempool {
               || LedgerValidator.readsStakeRegistrations(levelTx);
     }
     if (accountsPass != null || !(stateful || registrations)) {
-      return validateInAccountsPass(tx, seam, seamClaimed); // already inside a pass, or stateless
+      return validateInAccountsPass(
+          tx, seam, seamClaimed, refScriptsBytes); // already inside a pass, or stateless
     }
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.ACCOUNTS_PASS); // WS74-B: default-off probe
     beginAccountsPass(List.copyOf(accepted.values()), List.of(tx), stateful);
     try {
-      return validateInAccountsPass(tx, seam, seamClaimed);
+      return validateInAccountsPass(tx, seam, seamClaimed, refScriptsBytes);
     } finally {
       endAccountsPass();
     }
@@ -7522,7 +7547,7 @@ public final class Mempool {
    * Applies only under full validation, with a validator and no Dijkstra seam claim (the seam runs
    * its own per-level phase 1); otherwise empty.
    */
-  private Optional<Reject> requireUtxoPhase1(Tx tx, boolean seamClaimed) {
+  private Optional<Reject> requireUtxoPhase1(Tx tx, boolean seamClaimed, long refScriptsBytes) {
     if (!fullValidation || seamClaimed || validator == null) {
       return Optional.empty();
     }
@@ -7532,7 +7557,11 @@ public final class Mempool {
       // rule (interval :374, feesOK :386), so a reference-script total over the cap is reported as
       // RefScriptsSizeTooBig and not as the fee shortfall it also causes (the tiered ref-script
       // fee grows with the size). applyTransaction repeats it: one walk over the reference inputs.
-      validator.requireRefScriptSizeCap(tx.transaction());
+      // R5-S1-005: reuse the candidate's measured total; measure it here on paths that skipped
+      // the cheap pre-CEK group above.
+      long measured =
+          refScriptsBytes < 0 ? validator.referenceScriptsSize(tx.transaction()) : refScriptsBytes;
+      validator.requireRefScriptSizeCap(tx.transaction(), measured);
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
       // checks this against the wall-clock slot; otherwise we admit and diffuse
       // expired/not-yet-valid
@@ -7558,7 +7587,7 @@ public final class Mempool {
         // L-FEE: pass the witness set so the redeemers' execution units are priced into the
         // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
         // and diffuses it, and the producer packs it — the network charges the script fee.
-        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize, measured);
       }
     } catch (ValidationException rejected) {
       registrationRefusals.note(rejected);
@@ -7571,7 +7600,7 @@ public final class Mempool {
    * {@link #validate}'s phase-1 body, run with the pass overlay (if any) already open and pinned.
    */
   private Optional<Reject> validateInAccountsPass(
-      Tx tx, TxAdmissionSeam seam, boolean seamClaimed) {
+      Tx tx, TxAdmissionSeam seam, boolean seamClaimed, long refScriptsBytes) {
     if (seamClaimed) {
       TxAdmissionSeam.Phase1Outcome p1 =
           seam.validatePhase1(
@@ -7609,7 +7638,9 @@ public final class Mempool {
       return Optional.empty();
     }
     try {
-      validator.applyTransaction(tx.transaction(), tx.witnessSet());
+      // R5-S1-005: the measured total when validate or requireUtxoPhase1 walked the inputs (the
+      // overload measures it itself otherwise, so this stays exact on every path).
+      validator.applyTransaction(tx.transaction(), tx.witnessSet(), refScriptsBytes);
       return Optional.empty();
     } catch (ValidationException rejected) {
       registrationRefusals.note(rejected);
@@ -8164,7 +8195,8 @@ public final class Mempool {
    * re-wrap fired.
    */
   private static String shape(Tx tx) {
-    byte[] s = tx.standalone();
+    // R5-S1-008: the field, not the defensive clone — only the header byte is read.
+    byte[] s = tx.standalone;
     if (s == null || s.length == 0 || (s[0] & 0xe0) != 0x80) {
       return "n/a";
     }
