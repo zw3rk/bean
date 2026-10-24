@@ -218,7 +218,7 @@ public class MempoolRevalidationBench {
    * credential would keep that snapshot at one entry and hide it.
    */
   @Param({"pay", "delegate"})
-  public String shape;
+  public String shape = "pay";
 
   /** The one pool every {@code delegate} transaction targets. */
   private static final byte[] POOL = filled(28, 0x77);
