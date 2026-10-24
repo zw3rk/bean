@@ -16,9 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -258,13 +255,6 @@ public final class BuiltinCostModel {
   }
 
   private static String readResource(String resource) {
-    try (InputStream in = BuiltinCostModel.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("cost-model resource not found: " + resource);
-      }
-      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-    } catch (IOException ex) {
-      throw new IllegalStateException("failed to read cost-model resource " + resource, ex);
-    }
+    return CostModelResources.read(resource);
   }
 }
