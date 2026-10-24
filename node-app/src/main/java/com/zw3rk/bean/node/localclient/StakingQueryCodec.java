@@ -26,7 +26,6 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -372,7 +371,7 @@ final class StakingQueryCodec {
     writeMapHeader(w, sorted.size());
     for (StakePoolParam p : sorted) {
       w.writeBytes(p.poolId());
-      CborWriter held = new CborWriter();
+      CborWriter held = new CborWriter(256);
       writeStakePool(held, p);
       w.writeEncoded(
           com.zw3rk.bean.ledger.conway.StockCbor.reencode(
@@ -606,7 +605,9 @@ final class StakingQueryCodec {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
     long pdTotalActiveStake = 0;
-    CborWriter w = new CborWriter().writeArrayHeader(2);
+    CborWriter w =
+        new CborWriter((int) Math.min(1 << 20, 16L + (long) sorted.size() * 128L))
+            .writeArrayHeader(2);
     writeMapHeader(w, sorted.size());
     for (IndividualPoolStake p : sorted) {
       pdTotalActiveStake += p.activeStake();
@@ -782,14 +783,14 @@ final class StakingQueryCodec {
    */
   private static void writeVoteCredentialMap(
       CborWriter w, Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> votes) {
-    // PERF-BYTES-R2-02: sort hash-decorated entries — no per-step Credential.hash() clones.
-    List<DecoratedCredential<com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
-        DecoratedCredential.decorate(votes);
-    entries.sort(DecoratedCredential::compareCredentials);
+    // Zero-clone ledger order — same encoded bytes as the old hash-decorated sort.
+    List<Map.Entry<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
+        new ArrayList<>(votes.entrySet());
+    entries.sort(Map.Entry.comparingByKey(Credential.LEDGER_ORDER));
     writeMapHeader(w, entries.size());
     for (var e : entries) {
-      writeCredential(w, e.key());
-      w.writeUInt(voteCode(e.value()));
+      writeCredential(w, e.getKey());
+      w.writeUInt(voteCode(e.getValue()));
     }
     finishVarLen(w, entries.size());
   }
@@ -836,43 +837,20 @@ final class StakingQueryCodec {
    * writeValue} to each value. Uses the ledger's variable-length map convention (definite ≤ 23,
    * indefinite otherwise).
    *
-   * <p>PERF-BYTES-R2-02: each credential's hash is captured once into a {@link DecoratedCredential}
-   * before sorting — the {@code Credential::hash} accessor clones the 28-byte array, so sorting
-   * through {@code CREDENTIAL_ORD} cloned twice per comparator step.
+   * <p>Zero-clone: sorted by {@link Credential#LEDGER_ORDER}, which compares the backing hashes
+   * directly — the same order (and bytes) as sorting hash-decorated entries.
    */
   private static <V> void writeCredentialMap(
       CborWriter w, Map<Credential, V> map, ValueWriter<V> writeValue) {
-    List<DecoratedCredential<V>> entries = DecoratedCredential.decorate(map);
-    entries.sort(DecoratedCredential::compareCredentials);
+    // Zero-clone ledger order — same encoded bytes as the old hash-decorated sort.
+    List<Map.Entry<Credential, V>> entries = new ArrayList<>(map.entrySet());
+    entries.sort(Map.Entry.comparingByKey(Credential.LEDGER_ORDER));
     writeMapHeader(w, entries.size());
     for (var e : entries) {
-      writeCredential(w, e.key());
-      writeValue.write(w, e.value());
+      writeCredential(w, e.getKey());
+      writeValue.write(w, e.getValue());
     }
     finishVarLen(w, entries.size());
-  }
-
-  /**
-   * PERF-BYTES-R2-02: a credential map entry carrying its hash, captured once. Sorting these
-   * compares the held arrays directly instead of re-cloning through {@code Credential::hash} on
-   * every comparator step. The order matches {@link #CREDENTIAL_ORD} exactly (script before key,
-   * then unsigned hash bytes).
-   */
-  private record DecoratedCredential<V>(Credential key, byte[] hash, V value) {
-    static <V> List<DecoratedCredential<V>> decorate(Map<Credential, V> map) {
-      List<DecoratedCredential<V>> out = new ArrayList<>(map.size());
-      for (Map.Entry<Credential, V> e : map.entrySet()) {
-        out.add(new DecoratedCredential<>(e.getKey(), e.getKey().hash(), e.getValue()));
-      }
-      return out;
-    }
-
-    static int compareCredentials(DecoratedCredential<?> a, DecoratedCredential<?> b) {
-      if (a.key().isScript() != b.key().isScript()) {
-        return a.key().isScript() ? -1 : 1; // script (constructor 0) sorts first
-      }
-      return Arrays.compareUnsigned(a.hash(), b.hash());
-    }
   }
 
   /** A {@code (CborWriter, V) -> void} value-encoder, so int/byte[] values share the map writer. */

@@ -597,15 +597,18 @@ public final class MultiEraReplay {
     List<byte[]> spentCredentials = consumers == null ? null : new ArrayList<>();
     for (Object block : decoded) {
       Segwit s = (Segwit) block;
+      // PERF-BOX-R3-12: most blocks carry no invalid txs — skip the set probe per tx.
+      Set<Integer> invalid = s.invalid();
+      boolean hasInvalid = !invalid.isEmpty();
       for (int i = 0; i < s.txs().size(); i++) {
         Transaction tx = s.txs().get(i);
-        boolean invalid = s.invalid().contains(i);
-        if (!invalid) {
+        boolean invalidTx = hasInvalid && invalid.contains(i);
+        if (!invalidTx) {
           validTxs.add(tx);
         }
         if (consumers != null) {
           byte[] credentials =
-              new byte[consumedInputs(tx, invalid).size() * CoinUtxoMap.CREDENTIAL_BYTES];
+              new byte[consumedInputs(tx, invalidTx).size() * CoinUtxoMap.CREDENTIAL_BYTES];
           spentCredentials.add(credentials);
           consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials));
         }
@@ -636,10 +639,13 @@ public final class MultiEraReplay {
               int ti = 0; // the transaction's position in the batch, valid or not
               for (Object block : decoded) {
                 Segwit s = (Segwit) block;
+                // PERF-BOX-R3-12: most blocks carry no invalid txs — skip the set probe per tx.
+                Set<Integer> invalid = s.invalid();
+                boolean hasInvalid = !invalid.isEmpty();
                 for (int i = 0; i < s.txs().size(); i++, ti++) {
                   Transaction tx = s.txs().get(i);
                   byte[] spent = spentCredentials == null ? null : spentCredentials.get(ti);
-                  if (s.invalid().contains(i)) {
+                  if (hasInvalid && invalid.contains(i)) {
                     List<Transaction.Input> collateral = tx.collateral().inputs();
                     for (int k = 0; k < collateral.size(); k++) {
                       Transaction.Input in = collateral.get(k);

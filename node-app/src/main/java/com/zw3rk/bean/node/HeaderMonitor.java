@@ -1433,6 +1433,29 @@ public final class HeaderMonitor {
     history.addAll(snapshot.checkpoints());
   }
 
+  /**
+   * PERF-ALLOC-R3-01: O(1) single-header snapshot for {@link NodeFollower#checkHeaderThenAdopt}. A
+   * header check appends at most one checkpoint (and trims at most one), so saving the live
+   * endpoints is enough to undo it — no full-history copy. {@code prevLast}/{@code evictedFirst}
+   * are the deque ends before the check ({@code null} when the history was empty).
+   */
+  record SingleHeaderSnapshot(
+      ValidationState state, Checkpoint prevLast, Checkpoint evictedFirst) {}
+
+  synchronized SingleHeaderSnapshot snapshotSingleHeader() {
+    return new SingleHeaderSnapshot(validationState(), history.peekLast(), history.peekFirst());
+  }
+
+  synchronized void restoreSingleHeader(SingleHeaderSnapshot snap) {
+    restoreValidationState(snap.state());
+    if (!history.isEmpty() && !Objects.equals(history.peekLast(), snap.prevLast())) {
+      history.removeLast();
+    }
+    if (snap.evictedFirst() != null && !Objects.equals(history.peekFirst(), snap.evictedFirst())) {
+      history.addFirst(snap.evictedFirst());
+    }
+  }
+
   long epochOfSlot(long slot) {
     return epochs.epochOf(slot);
   }

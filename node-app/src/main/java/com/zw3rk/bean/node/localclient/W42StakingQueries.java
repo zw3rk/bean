@@ -244,7 +244,7 @@ final class W42StakingQueries {
   static byte[] encodeStakePoolState(List<StakePoolRow> rows) {
     List<StakePoolRow> sorted = new ArrayList<>(rows);
     sorted.sort((a, b) -> Arrays.compareUnsigned(a.poolId, b.poolId));
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter((int) Math.min(1 << 22, 16L + (long) sorted.size() * 256L));
     writeMapHeader(w, sorted.size());
     for (StakePoolRow row : sorted) {
       w.writeBytes(row.poolId);
