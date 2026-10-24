@@ -1118,7 +1118,7 @@ public final class DijkstraLedgerValidator {
                       conwayValidator.referenceScriptsSize(conway), conway));
         }
         if (!body.prototype().atLeast(LeiosPrototype.W42)) {
-          requireAggregateConservation(conway, List.of(), Set.of(), false);
+          requireAggregateConservation(conway, List.of(), Set.of(), false, resolved);
         }
         return;
       }
@@ -1397,24 +1397,11 @@ public final class DijkstraLedgerValidator {
     // in order against one account state — requireHierarchyWithdrawals. prototype-2026w35 (ledger
     // f3104f00) admits a sub-level withdrawal when delegated to a DRep (Rules/SubLedger.hs:257) and
     // never takes it from the account, so under w35 a sub-level withdrawal stays refused.
-    if (phase2Valid) {
-      if (parent.prototype().atLeast(LeiosPrototype.W42)) {
-        requireHierarchyWithdrawals(parentConway, parentWits, subs);
-      } else {
-        LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
-        parentDrainValidator.requireWithdrawals(
-            parentConway,
-            parentDrainValidator.withdrawalRuleFor(
-                parentConway, parentWits, subProvidedScripts(parentConway, subs)));
-        for (SubTransaction sub : subs) {
-          requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
-        }
-      }
-    }
-
     // Per-level UTXO + UTXOW for the parent (without single-tx conservation — that is aggregated).
     // Reference inputs are resolved too (the witness deferral reads them); collateral is absent in
     // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
+    // Resolved once here, ahead of the withdrawal rules, so requireHierarchyWithdrawals reuses
+    // these projections instead of re-running withGuards, resolveInputs and providedScriptsOf.
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
     // T15: each level is judged against the certificate and governance state the earlier levels
     // leave, sub levels in wire order and then the parent (levelStates). The last entry is the
@@ -1422,11 +1409,6 @@ public final class DijkstraLedgerValidator {
     List<Transaction> subLevels = new ArrayList<>(subs.size());
     for (SubTransaction sub : subs) {
       subLevels.add(withGuards(sub.body()));
-    }
-    List<LevelState> levelStates = levelStates(parentConway, subLevels, parent.prototype());
-    LevelState parentState = levelStates.get(subs.size());
-    if (phase2Valid) {
-      requireState(parentConway, parentState.gov());
     }
     // A19: the scripts the whole hierarchy provides, which every level's native scripts are
     // evaluated from, and the inputs of every level, which the one missing/extraneous-script test
@@ -1448,6 +1430,27 @@ public final class DijkstraLedgerValidator {
       LedgerValidator.providedNativeScripts(subConway, subWits, subResolved)
           .forEach(hierarchyScripts::putIfAbsent);
       subWitnessSets.add(subWits);
+    }
+    if (phase2Valid) {
+      if (parent.prototype().atLeast(LeiosPrototype.W42)) {
+        requireHierarchyWithdrawals(
+            parentConway, parentWits, subLevels, parentResolved, subWitnessSets, subResolvedList);
+      } else {
+        LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
+        parentDrainValidator.requireWithdrawals(
+            parentConway,
+            parentDrainValidator.withdrawalRuleFor(
+                parentConway, parentWits, subProvidedScripts(parentConway, subs)));
+        for (SubTransaction sub : subs) {
+          requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+        }
+      }
+    }
+
+    List<LevelState> levelStates = levelStates(parentConway, subLevels, parent.prototype());
+    LevelState parentState = levelStates.get(subs.size());
+    if (phase2Valid) {
+      requireState(parentConway, parentState.gov());
     }
     // The V4 scripts of every witness set, parsed once and reused by every rule below.
     List<WitnessSet.PlutusScript> parentV4 =
@@ -1680,7 +1683,8 @@ public final class DijkstraLedgerValidator {
     // (Rules/Utxo.hs:369-387 at 505fa722); every earlier generation judges them on both arms.
     if (phase2Valid || !parent.prototype().atLeast(LeiosPrototype.W42)) {
       // Aggregate value conservation across the parent and every sub-transaction.
-      requireAggregateConservation(parentConway, subConways, Set.of(), phase2Valid);
+      requireAggregateConservation(
+          parentConway, subConways, Set.of(), phase2Valid, hierarchyResolved);
       // Q6: in Plutus legacy mode the top transaction must also conserve on its own.
       requireLegacyModeConservation(
           parent.prototype(),
@@ -1778,21 +1782,23 @@ public final class DijkstraLedgerValidator {
    * era follows {@code d93c6546}.
    */
   private void requireHierarchyWithdrawals(
-      Transaction parentConway, WitnessSet parentWits, List<SubTransaction> subs) {
-    List<Transaction> subConways = new ArrayList<>(subs.size());
+      Transaction parentConway,
+      WitnessSet parentWits,
+      List<Transaction> subLevels,
+      Map<Transaction.Input, UtxoEntry> parentResolved,
+      List<WitnessSet> subWitnessSets,
+      List<Map<Transaction.Input, UtxoEntry>> subResolvedList) {
     boolean anyWithdrawal = !parentConway.withdrawalEntries().isEmpty();
-    for (SubTransaction sub : subs) {
-      Transaction subConway = withGuards(sub.body());
-      subConways.add(subConway);
+    for (Transaction subConway : subLevels) {
       anyWithdrawal |= !subConway.withdrawalEntries().isEmpty();
     }
     if (!anyWithdrawal) {
       return;
     }
-    RewardAccountView.AccountFacts original = originalAccounts(parentConway, subConways);
+    RewardAccountView.AccountFacts original = originalAccounts(parentConway, subLevels);
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(original);
     current.setWithdrawalPrototype(LeiosPrototype.W42);
-    for (Transaction sub : subConways) {
+    for (Transaction sub : subLevels) {
       requireSubLevelWithdrawalAccounts(sub, original, current, parentConway);
       // Withdrawals, then the level's certificates (SUBCERTS, T15), then its deposits: the
       // accounts the next level and the parent meet (Rules/SubEntities.hs:262-277).
@@ -1801,14 +1807,17 @@ public final class DijkstraLedgerValidator {
     boolean legacy =
         !parentConway.withdrawalEntries().isEmpty()
             && LedgerValidator.plutusLegacyMode(
-                parentConway, parentWits, resolveInputs(parentConway), providedScriptsOf(subs));
+                parentConway,
+                parentWits,
+                parentResolved,
+                providedScriptsOf(subLevels, subWitnessSets, subResolvedList));
     LedgerValidator.requireWithdrawals(
         parentConway,
         current,
         legacy
             ? LedgerValidator.WithdrawalRule.EXACT_DRAIN
             : LedgerValidator.WithdrawalRule.UP_TO_BALANCE);
-    List<Transaction> batch = new ArrayList<>(subConways);
+    List<Transaction> batch = new ArrayList<>(subLevels);
     if (!legacy) {
       batch.add(parentConway);
     }
@@ -2226,13 +2235,13 @@ public final class DijkstraLedgerValidator {
    * the whole hierarchy's provided ones, the predicate the withdrawal rule already uses; it exists
    * from {@code prototype-2026w36} only.
    *
-   * <p>The parent-only balance is {@link #requireAggregateConservation(Transaction, List, Set)}
-   * over the parent with no sub-transaction. Its pool deposits are priced against the pool set
-   * <em>the sub-transactions leave</em> ({@code postSubsPState}; {@code :412-415}: "if a
-   * sub-transaction registered a pool, then the top-transaction must not add to the produced value
-   * if it registers the same pool, since it will count as a re-registration"), where the aggregate
-   * is priced against the set before the transaction (C12). Without the registered-pool set or the
-   * deposit it takes the same carve-out as the aggregate.
+   * <p>The parent-only balance is {@link #requireAggregateConservation(Transaction, List, Set,
+   * boolean, Map)} over the parent with no sub-transaction. Its pool deposits are priced against
+   * the pool set <em>the sub-transactions leave</em> ({@code postSubsPState}; {@code :412-415}: "if
+   * a sub-transaction registered a pool, then the top-transaction must not add to the produced
+   * value if it registers the same pool, since it will count as a re-registration"), where the
+   * aggregate is priced against the set before the transaction (C12). Without the registered-pool
+   * set or the deposit it takes the same carve-out as the aggregate.
    */
   private void requireLegacyModeConservation(
       LeiosPrototype prototype,
@@ -2251,7 +2260,7 @@ public final class DijkstraLedgerValidator {
     }
     try {
       requireAggregateConservation(
-          parentConway, List.of(), poolsRegisteredBy(subConways), phase2Valid);
+          parentConway, List.of(), poolsRegisteredBy(subConways), phase2Valid, parentResolved);
     } catch (ValidationException notConserved) {
       throw new ValidationException(
           "top-level transaction in Plutus legacy mode does not conserve value on its own"
@@ -2373,9 +2382,10 @@ public final class DijkstraLedgerValidator {
       Transaction parent,
       List<Transaction> subs,
       Set<String> registeredBeside,
-      boolean phase2Valid) {
+      boolean phase2Valid,
+      Map<Transaction.Input, UtxoEntry> resolved) {
     List<Transaction> levels = allLevels(parent, subs);
-    requireAggregateAssetConservation(levels);
+    requireAggregateAssetConservation(levels, resolved);
 
     long keyDeposit = pparams == null ? -1 : pparams.keyDeposit();
     boolean parentPoolRegistration = parent.certificates().poolRegistration();
@@ -2388,7 +2398,7 @@ public final class DijkstraLedgerValidator {
     for (Transaction level : levels) {
       BigInteger resolvedInputCoin = BigInteger.ZERO;
       for (Transaction.Input input : level.inputs()) {
-        resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(coinOf(input)));
+        resolvedInputCoin = resolvedInputCoin.add(ValueConservation.u64(coinOf(resolved, input)));
       }
       consumed =
           consumed.add(
@@ -2573,14 +2583,15 @@ public final class DijkstraLedgerValidator {
    * quantity == Σ mint quantity}, computed as a single net map that must be all-zero. Mirrors
    * Conway's per-tx {@code requireAssetConservation}, summed over the parent and all sub-txs.
    */
-  private void requireAggregateAssetConservation(List<Transaction> levels) {
+  private void requireAggregateAssetConservation(
+      List<Transaction> levels, Map<Transaction.Input, UtxoEntry> resolved) {
     Map<AssetId, BigInteger> net = new HashMap<>();
     for (Transaction level : levels) {
       for (Transaction.Output output : level.outputs()) {
         output.value().multiAsset().addInto(net, +1); // produced
       }
       for (Transaction.Input input : level.inputs()) {
-        assetsOf(input).addInto(net, -1); // consumed
+        assetsOf(resolved, input).addInto(net, -1); // consumed
       }
       level.mint().addInto(net, -1); // produced - consumed must equal mint
     }
@@ -3099,13 +3110,29 @@ public final class DijkstraLedgerValidator {
     return all;
   }
 
-  /** The resolved coin of a spending input (every input resolved by the per-level UTXO check). */
-  private long coinOf(Transaction.Input input) {
+  /**
+   * The resolved coin of a spending input (every input resolved by the per-level UTXO check).
+   * Looked up in the already-resolved map first, falling back to the view for inputs no level
+   * resolved (which the UTXO rule reports as missing).
+   */
+  private long coinOf(Map<Transaction.Input, UtxoEntry> resolved, Transaction.Input input) {
+    UtxoEntry entry = resolved.get(input);
+    if (entry != null) {
+      return entry.coin();
+    }
     return view.resolve(input).map(UtxoEntry::coin).orElse(0L);
   }
 
-  /** The resolved native assets of a spending input (empty when unresolved). */
-  private com.zw3rk.bean.ledger.conway.MultiAsset assetsOf(Transaction.Input input) {
+  /**
+   * The resolved native assets of a spending input (empty when unresolved). Looked up in the
+   * already-resolved map first, falling back to the view.
+   */
+  private com.zw3rk.bean.ledger.conway.MultiAsset assetsOf(
+      Map<Transaction.Input, UtxoEntry> resolved, Transaction.Input input) {
+    UtxoEntry entry = resolved.get(input);
+    if (entry != null) {
+      return entry.assets();
+    }
     return view.resolve(input)
         .map(UtxoEntry::assets)
         .orElse(com.zw3rk.bean.ledger.conway.MultiAsset.EMPTY);

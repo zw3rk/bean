@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.ledger.conway.CertState;
@@ -33,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -493,10 +495,55 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
   private static boolean hasScriptGuard(byte[] rawBody, LeiosPrototype generation) {
     try {
+      if (!mayContainScriptGuard(rawBody)) {
+        return false;
+      }
       DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, generation);
       return body.guardsDecoded().map(g -> !g.scriptHashes().isEmpty()).orElse(false);
     } catch (RuntimeException e) {
       return false;
+    }
+  }
+
+  /**
+   * Fast pre-check before the full body decode in {@link #hasScriptGuard}: walks the top-level map
+   * keys of {@code rawBody}, skipping every value whose key is not 14. Returns {@code false} only
+   * when a full decode would find no script guard — key 14 absent, or every item of key 14
+   * (unwrapping the optional set tag 258) a bare key-hash byte string. Any other shape (a {@code
+   * [type, hash]} credential pair, or anything the scan cannot type) returns {@code true} so the
+   * full decode decides, exactly as before.
+   */
+  private static boolean mayContainScriptGuard(byte[] rawBody) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(rawBody));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        long key = r.readUInt();
+        if (key != 14) {
+          r.skipValue();
+          continue;
+        }
+        if (r.peekMajorType() == 6) {
+          r.readTag();
+        }
+        long m = r.readArrayHeader();
+        boolean arrIndef = m < 0;
+        long j = 0;
+        while (arrIndef ? !r.tryReadBreak() : j < m) {
+          j++;
+          if (r.peekMajorType() != 2) {
+            return true;
+          }
+          r.skipValue();
+        }
+        return false;
+      }
+      return false;
+    } catch (RuntimeException e) {
+      return true;
     }
   }
 
