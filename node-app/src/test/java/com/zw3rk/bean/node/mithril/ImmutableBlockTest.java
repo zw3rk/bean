@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.Arrays;
+import java.util.List;
 import java.util.zip.CRC32;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +32,9 @@ final class ImmutableBlockTest {
 
   // A Conway-shaped body [7, [header(4B), 0, 0, 0, 0]] ⇒ header at offset 3, size 4.
   private static final byte[] CONWAY_BODY =
-      new byte[] {(byte) 0x82, 0x07, (byte) 0x85, 0x43, (byte) 0xaa, (byte) 0xbb, (byte) 0xcc, 0, 0, 0, 0};
+      new byte[] {
+        (byte) 0x82, 0x07, (byte) 0x85, 0x43, (byte) 0xaa, (byte) 0xbb, (byte) 0xcc, 0, 0, 0, 0
+      };
   private static final byte[] H32 = fill(0x11);
 
   @Test
@@ -93,5 +98,85 @@ final class ImmutableBlockTest {
     byte[] a = new byte[32];
     Arrays.fill(a, (byte) b);
     return a;
+  }
+
+  // MTH37-1: the inner era block shared by the envelope variants below (CONWAY_BODY minus the
+  // canonical 2-byte [0x82, 0x07] outer prefix).
+  private static final byte[] ERA_BLOCK =
+      new byte[] {(byte) 0x85, 0x43, (byte) 0xaa, (byte) 0xbb, (byte) 0xcc, 0, 0, 0, 0};
+
+  private static final byte[] NON_MINIMAL_DEFINITE =
+      concat(new byte[] {(byte) 0x98, 0x02, 0x18, 0x07}, ERA_BLOCK);
+  private static final byte[] INDEFINITE_OUTER =
+      concat(new byte[] {(byte) 0x9f, 0x07}, ERA_BLOCK, new byte[] {(byte) 0xff});
+
+  private static byte[] concat(byte[]... parts) {
+    int total = 0;
+    for (byte[] p : parts) {
+      total += p.length;
+    }
+    byte[] out = new byte[total];
+    int pos = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, pos, p.length);
+      pos += p.length;
+    }
+    return out;
+  }
+
+  private static ImmutableBlock fromStored(byte[] body, boolean isEbb) {
+    return ImmutableBlock.fromStored(
+        new ImmutableDb.StoredBlock(1, 100L, H32, new byte[0], body), isEbb, 0);
+  }
+
+  /** MTH37-1 (+): an already-canonical envelope passes through byte-identical. */
+  @Test
+  void fromStoredKeepsACanonicalEnvelope() {
+    assertArrayEquals(CONWAY_BODY, fromStored(CONWAY_BODY, false).body());
+  }
+
+  /**
+   * MTH37-1 (−): a non-minimal definite outer envelope ({@code 0x98 0x02 0x18 0x07 ...}) is
+   * canonicalized, so its reconstructed {@code .chunk} bytes match the canonical form's.
+   */
+  @Test
+  void fromStoredCanonicalizesNonMinimalDefiniteEnvelope() {
+    ImmutableBlock canonical = fromStored(CONWAY_BODY, false);
+    ImmutableBlock fixed = fromStored(NON_MINIMAL_DEFINITE, false);
+    assertArrayEquals(CONWAY_BODY, fixed.body());
+    assertArrayEquals(
+        ImmutableFileReconstructor.chunkBytes(List.of(canonical)),
+        ImmutableFileReconstructor.chunkBytes(List.of(fixed)));
+  }
+
+  /**
+   * MTH37-1 (−): an indefinite outer envelope ({@code 0x9f 0x07 ... 0xff}) is canonicalized to the
+   * same bytes.
+   */
+  @Test
+  void fromStoredCanonicalizesIndefiniteEnvelope() {
+    ImmutableBlock canonical = fromStored(CONWAY_BODY, false);
+    ImmutableBlock fixed = fromStored(INDEFINITE_OUTER, false);
+    assertArrayEquals(CONWAY_BODY, fixed.body());
+    assertArrayEquals(
+        ImmutableFileReconstructor.chunkBytes(List.of(canonical)),
+        ImmutableFileReconstructor.chunkBytes(List.of(fixed)));
+  }
+
+  /**
+   * MTH37-1: envelopes outside the Shelley+ HFC range and non-HFC bodies are left untouched — as
+   * are EBBs, which never carry an HFC wrapper.
+   */
+  @Test
+  void fromStoredLeavesNonHfcAndEbbBodiesUntouched() {
+    byte[] eraOne = concat(new byte[] {(byte) 0x82, 0x01}, ERA_BLOCK); // eraIdx 1 < 2
+    byte[] indefiniteOne =
+        concat(new byte[] {(byte) 0x9f, 0x01}, ERA_BLOCK, new byte[] {(byte) 0xff});
+    byte[] notAnArray = new byte[] {0x43, (byte) 0xaa, (byte) 0xbb, (byte) 0xcc};
+    assertArrayEquals(eraOne, fromStored(eraOne, false).body());
+    assertArrayEquals(indefiniteOne, fromStored(indefiniteOne, false).body());
+    assertArrayEquals(notAnArray, fromStored(notAnArray, false).body());
+    assertArrayEquals(NON_MINIMAL_DEFINITE, fromStored(NON_MINIMAL_DEFINITE, true).body());
+    assertArrayEquals(INDEFINITE_OUTER, fromStored(INDEFINITE_OUTER, true).body());
   }
 }

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.handshake;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
@@ -307,15 +308,31 @@ public final class NodeToClientHandshake {
     return version >= MIN_VERSION && version <= MAX_VERSION ? (int) version : -1;
   }
 
-  /** Decode {@code MsgAcceptVersion} / {@code MsgRefuse} / {@code MsgQueryReply}. */
+  /**
+   * Decode {@code MsgAcceptVersion} / {@code MsgRefuse}. A {@code MsgQueryReply} (tag 3) is not a
+   * session response and fails closed here — a querying client reads the version table off the wire
+   * itself.
+   */
   public static Result decodeResponse(CborReader r) {
     long arity = r.readArrayHeader();
-    long tag = r.readUInt();
-    return switch ((int) tag) {
+    // N2C34-2: the tag is a 64-bit uint on the wire — bound it with an unsigned comparison before
+    // narrowing, so a 2^32+k tag can never alias a known response tag.
+    long tagRaw = r.readUInt();
+    if (Long.compareUnsigned(tagRaw, 2L) > 0) {
+      throw new CborException("unknown N2C handshake message tag " + tagRaw);
+    }
+    return switch ((int) tagRaw) {
       case 1 -> {
         if (arity != 3)
           throw new HandshakeException("MsgAcceptVersion: expected arity 3, got " + arity);
-        int version = (int) r.readUInt() & ~VERSION_FLAG;
+        // N2C34-2: the version is a 64-bit uint carrying bit 15 — require the flag set and no
+        // bits above 0xFFFF before masking it off, so an unflagged N2N version or a high-bits
+        // alias is never accepted as a valid N2C version.
+        long versionRaw = r.readUInt();
+        if ((versionRaw & ~0xFFFFL) != 0L || (versionRaw & VERSION_FLAG) == 0) {
+          throw new CborException("N2C handshake version out of range: " + versionRaw);
+        }
+        int version = (int) (versionRaw & ~VERSION_FLAG);
         long innerArity = r.readArrayHeader(); // [networkMagic, query]
         if (innerArity != 2)
           throw new HandshakeException("versionData: expected arity 2, got " + innerArity);
@@ -327,12 +344,7 @@ public final class NodeToClientHandshake {
         if (arity != 2) throw new HandshakeException("MsgRefuse: expected arity 2, got " + arity);
         yield Result.refused("peer refused the handshake");
       }
-      case 3 -> {
-        if (arity != 2)
-          throw new HandshakeException("MsgQueryReply: expected arity 2, got " + arity);
-        yield Result.refused("peer replied to a version query (msg 3)");
-      }
-      default -> throw new HandshakeException("unknown N2C handshake message tag " + tag);
+      default -> throw new HandshakeException("unknown N2C handshake message tag " + tagRaw);
     };
   }
 }

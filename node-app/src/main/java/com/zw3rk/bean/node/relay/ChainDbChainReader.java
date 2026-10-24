@@ -25,6 +25,7 @@ import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.ImmutableDb.StoredHeader;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -97,11 +98,22 @@ public final class ChainDbChainReader implements ChainReader {
 
   @Override
   public Optional<Point> findIntersect(List<Point> points) {
-    List<byte[]> hashes = points.stream().filter(p -> !p.isOrigin()).map(Point::hash).toList();
+    // STO40-1: a known hash paired with a wrong slot is not an intersection — only offered points
+    // whose (slotNo, hash) both match our chain are eligible, and the winner is remapped from our
+    // chain (never the peer's slot echoed back as an unoffered point).
+    List<byte[]> eligible = new ArrayList<>();
+    for (Point p : points) {
+      if (p.isOrigin()) {
+        continue;
+      }
+      if (chainDb.extensionParent(p.hash()).filter(e -> e.slotNo() == p.slotNo()).isPresent()) {
+        eligible.add(p.hash());
+      }
+    }
     Optional<Point> real =
         chainDb
-            .findIntersect(hashes)
-            .flatMap(h -> chainDb.getHeader(h).map(ChainDbChainReader::pointOf));
+            .findIntersect(eligible)
+            .flatMap(h -> chainDb.extensionParent(h).map(e -> Point.at(e.slotNo(), e.hash())));
     if (real.isPresent()) {
       return real;
     }

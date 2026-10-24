@@ -76,7 +76,9 @@ public record ImmutableBlock(
     return body.clone();
   }
 
-  /** The internal chunk-item reference (no copy) — for the reconstructor's hot concatenation path. */
+  /**
+   * The internal chunk-item reference (no copy) — for the reconstructor's hot concatenation path.
+   */
   byte[] bodyRef() {
     return body;
   }
@@ -107,7 +109,9 @@ public record ImmutableBlock(
     return isEbb ? epochNo : info.chunkNoOfSlot(slot);
   }
 
-  /** The IEEE CRC-32 of the whole chunk-item bytes — {@code System.FS.CRC = java.util.zip.CRC32}. */
+  /**
+   * The IEEE CRC-32 of the whole chunk-item bytes — {@code System.FS.CRC = java.util.zip.CRC32}.
+   */
   int crc32() {
     CRC32 crc = new CRC32();
     crc.update(body);
@@ -116,9 +120,9 @@ public record ImmutableBlock(
 
   /**
    * The header's byte offset within {@code body} — the {@code .secondary} {@code headerOffset}. For
-   * a Shelley-and-later block this is where the header item starts inside {@code [eraIdx,
-   * [header, …]]}: right after the outer array header, the era tag, and the inner block array
-   * header (e.g. {@code 82 07 85} ⇒ offset 3 for Conway), matching consensus's {@code
+   * a Shelley-and-later block this is where the header item starts inside {@code [eraIdx, [header,
+   * …]]}: right after the outer array header, the era tag, and the inner block array header (e.g.
+   * {@code 82 07 85} ⇒ offset 3 for Conway), matching consensus's {@code
    * shelleyBinaryBlockInfo.headerOffset (=1) + 2} (the two-byte {@code CardanoBlock} envelope,
    * {@code Cardano/Node.hs::getHfcBinaryBlockInfo}). Derived structurally rather than hard-coded so
    * it stays correct across eras (and any multi-byte era tag).
@@ -132,7 +136,10 @@ public record ImmutableBlock(
     return headerBounds()[1];
   }
 
-  /** {@code [headerOffset, headerSize]} of the first element of {@code eraBlock} within {@code body}. */
+  /**
+   * {@code [headerOffset, headerSize]} of the first element of {@code eraBlock} within {@code
+   * body}.
+   */
   private int[] headerBounds() {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     r.readArrayHeader(); // [eraIdx, eraBlock]
@@ -150,8 +157,65 @@ public record ImmutableBlock(
    * bean's snapshot-bootstrapped store holds — EBB classification of a deep Byron block needs the
    * Byron codec and is an S2 residual).
    */
-  public static ImmutableBlock fromStored(ImmutableDb.StoredBlock block, boolean isEbb, long epochNo) {
-    return new ImmutableBlock(block.slotNo(), isEbb, epochNo, block.hash(), block.body());
+  public static ImmutableBlock fromStored(
+      ImmutableDb.StoredBlock block, boolean isEbb, long epochNo) {
+    byte[] body = block.body();
+    if (!isEbb) {
+      byte[] canonical = canonicalizeHfcEnvelope(body);
+      if (canonical != null) {
+        body = canonical;
+      }
+    }
+    return new ImmutableBlock(block.slotNo(), isEbb, epochNo, block.hash(), body);
+  }
+
+  /**
+   * MTH37-1: canonicalize a non-minimal outer HFC {@code [eraIdx, eraBlock]} envelope to the
+   * canonical 2-byte {@code [0x82, eraIdx]} prefix followed by the verbatim {@code eraBlock} slice
+   * (upstream {@code Cardano/Consensus/Cardano/Node.hs}); only the outer wrapper is rewritten,
+   * never the era block itself. Returns the canonical bytes, or {@code null} when {@code body} is
+   * already canonical or is not a Shelley-and-later HFC envelope at all (an EBB, a non-array item,
+   * any other arity, or an {@code eraIdx} outside {@code 2..23}).
+   */
+  private static byte[] canonicalizeHfcEnvelope(byte[] body) {
+    if (body == null || body.length < 2) {
+      return null;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(body));
+      if (r.peekMajorType() != 4) {
+        return null;
+      }
+      long arity = r.readArrayHeader();
+      if (arity != 2 && arity != -1) {
+        return null; // some other array, indefinite or not — not the HFC pair
+      }
+      long eraIdx = r.readUInt();
+      if (eraIdx < 2 || eraIdx > 23) {
+        return null;
+      }
+      long headerEnd = r.position();
+      long eraBlockStart = headerEnd;
+      r.readRawItem(); // the eraBlock, verbatim (its own indefinite breaks stay untouched)
+      long eraBlockEnd = r.position();
+      boolean canonicalPrefix =
+          headerEnd == 2 && (body[0] & 0xFF) == 0x82 && (body[1] & 0xFF) == eraIdx;
+      if (canonicalPrefix && eraBlockEnd == body.length) {
+        return null; // already canonical
+      }
+      boolean trailingBreak =
+          eraBlockEnd + 1 == body.length && (body[(int) eraBlockEnd] & 0xFF) == 0xFF;
+      if (eraBlockEnd != body.length && !trailingBreak) {
+        return null; // trailing bytes past the break — not a recognized envelope, leave it
+      }
+      byte[] out = new byte[2 + (int) (eraBlockEnd - eraBlockStart)];
+      out[0] = (byte) 0x82;
+      out[1] = (byte) eraIdx;
+      System.arraycopy(body, (int) eraBlockStart, out, 2, (int) (eraBlockEnd - eraBlockStart));
+      return out;
+    } catch (RuntimeException malformed) {
+      return null; // not decodable as an envelope — leave the bytes untouched
+    }
   }
 
   /** A regular (non-EBB) Shelley-and-later block — the common case for bean's settled store. */

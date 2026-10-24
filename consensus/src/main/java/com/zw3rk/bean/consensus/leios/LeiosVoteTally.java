@@ -689,8 +689,11 @@ public final class LeiosVoteTally {
     for (Accepted a : bits.values()) {
       sigs.add(a.signature());
     }
-    byte[] aggregate = BlsVote.aggregateSignatures(sigs);
-    return Optional.of(new LeiosCert(bitfield, aggregate));
+    byte[] aggSig = BlsVote.aggregateSignatures(sigs);
+    if (aggSig == null) {
+      return Optional.empty(); // CRY33-1: the votes cancelled to the identity — no certificate
+    }
+    return Optional.of(new LeiosCert(bitfield, aggSig));
   }
 
   /**
@@ -761,10 +764,11 @@ public final class LeiosVoteTally {
     for (Accepted a : bits.values()) {
       sigs.add(a.signature());
     }
-    return Optional.of(
-        new LeiosCert(
-            LeiosCert.bitfield(committee.size(), bits.keySet()),
-            BlsVote.aggregateSignatures(sigs)));
+    byte[] aggSig = BlsVote.aggregateSignatures(sigs);
+    if (aggSig == null) {
+      return Optional.empty(); // CRY33-1: the votes cancelled to the identity — no certificate
+    }
+    return Optional.of(new LeiosCert(LeiosCert.bitfield(committee.size(), bits.keySet()), aggSig));
   }
 
   /**

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -152,6 +153,72 @@ final class MultiPeerSelectionTest {
         Optional.of("forkLo"),
         producer.bestPeer(ours, tips),
         "abandon to the strict-best competing branch, deterministically");
+  }
+
+  // ================================================= CON36-1 order-independent candidate ranking
+
+  /**
+   * CON36-1 (−): ours at slot 100; {@code candA} is in-window with a better VRF (eligible), {@code
+   * candB} has an even lower VRF but sits more than {@code vrfTiebreakerMaxSlotDistance} (5) slots
+   * from ours (ineligible — the restricted window gates comparisons against our chain). The old
+   * incumbent fold picked {@code candB} when it visited {@code candA} first ({@code candB} is
+   * in-window against {@code candA}, just not against ours); the fix picks {@code candA} under both
+   * iteration orders.
+   */
+  @Test
+  void bestPeerIsOrderIndependentAcrossVrfWindows() {
+    SelectView ours = view(100, 100, 0xA0, 0x80);
+    SelectView candA = view(100, 103, 0xB0, 0x10); // gap 3: eligible, better VRF
+    SelectView candB = view(100, 108, 0xC0, 0x01); // gap 8: ineligible despite the lowest VRF
+    Map<String, SelectView> ab = new LinkedHashMap<>();
+    ab.put("candA", candA);
+    ab.put("candB", candB);
+    Map<String, SelectView> ba = new LinkedHashMap<>();
+    ba.put("candB", candB);
+    ba.put("candA", candA);
+    assertEquals(Optional.of("candA"), selection.bestPeer(ours, ab));
+    assertEquals(
+        Optional.of("candA"),
+        selection.bestPeer(ours, ba),
+        "the winner must not depend on peer iteration order");
+    assertEquals(Optional.of("candA"), selection.strictBestCandidate(ours, ab));
+    assertEquals(Optional.of("candA"), selection.strictBestCandidate(ours, ba));
+  }
+
+  /**
+   * CON36-1 (+): a lower-VRF candidate beyond the window never beats our chain on its own, while an
+   * eligible candidate still wins alongside it — the restricted window still gates eligibility.
+   */
+  @Test
+  void outOfWindowCandidatesNeverBeatOurChain() {
+    SelectView ours = view(100, 100, 0xA0, 0x80);
+    SelectView far = view(100, 108, 0xC0, 0x01); // lower VRF but 8 slots away (> 5)
+    SelectView near = view(100, 103, 0xB0, 0x10); // in-window with a better VRF
+    assertTrue(
+        selection.bestPeer(ours, Map.of("far", far)).isEmpty(),
+        "an out-of-window candidate does not beat our chain");
+    assertTrue(
+        selection.strictBestCandidate(ours, Map.of("far", far)).isEmpty(),
+        "an out-of-window candidate is not eligible");
+    assertEquals(Optional.of("near"), selection.bestPeer(ours, Map.of("far", far, "near", near)));
+  }
+
+  /**
+   * CON36-1 (+): the ourTip-less fold ranks candidates against each other with the unrestricted
+   * order, so the lowest VRF wins deterministically under both iteration orders.
+   */
+  @Test
+  void strictBestCandidateWithoutOurTipRanksUnrestricted() {
+    SelectView candA = view(100, 103, 0xB0, 0x10);
+    SelectView candB = view(100, 108, 0xC0, 0x01);
+    Map<String, SelectView> ab = new LinkedHashMap<>();
+    ab.put("candA", candA);
+    ab.put("candB", candB);
+    Map<String, SelectView> ba = new LinkedHashMap<>();
+    ba.put("candB", candB);
+    ba.put("candA", candA);
+    assertEquals(Optional.of("candB"), selection.strictBestCandidate(ab));
+    assertEquals(Optional.of("candB"), selection.strictBestCandidate(ba));
   }
 
   @Test

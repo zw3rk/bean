@@ -150,12 +150,12 @@ public final class SodiumBlsVote implements BlsVote.Backend {
    * The equivalence with {@code finalVerify} does NOT hold for arbitrary Fp12 input — {@code
    * finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0), finalExp(0))} is true — and
    * {@code validG1} is load-bearing on both paths: without it a cofactor-malleated {@code sig +
-   * T1}, or identity points, pair like genuine ones. A {@code pk + T2} key does not (the ate
-   * Miller loop is not bilinear off G2), so {@code validG2} is defence in depth here, as it is in
-   * {@code verifyUnderDst}; it becomes attacker-facing if committee keys ever come from on-chain
-   * registration. Keep both guards.
-   * {@code DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails when
-   * {@code validG1} is dropped; no verdict-level test can observe {@code validG2} alone.
+   * T1}, or identity points, pair like genuine ones. A {@code pk + T2} key does not (the ate Miller
+   * loop is not bilinear off G2), so {@code validG2} is defence in depth here, as it is in {@code
+   * verifyUnderDst}; it becomes attacker-facing if committee keys ever come from on-chain
+   * registration. Keep both guards. {@code
+   * DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails when {@code
+   * validG1} is dropped; no verdict-level test can observe {@code validG2} alone.
    */
   @Override
   public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
@@ -342,13 +342,19 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     }
   }
 
-  /** Aggregate signatures (same message) by point addition in G1. The list must be non-empty. */
+  /**
+   * Aggregate signatures (same message) by point addition in G1. The list must be non-empty.
+   * Returns {@code null} when the inputs cancel to the identity point (CRY33-1).
+   */
   @Override
   public byte[] aggregateSignatures(List<byte[]> signatures) {
     return foldG1(signatures, "signatures");
   }
 
-  /** Aggregate public keys by point addition in G2. The list must be non-empty. */
+  /**
+   * Aggregate public keys by point addition in G2. The list must be non-empty. Returns {@code null}
+   * when the inputs cancel to the identity point (CRY33-1).
+   */
   @Override
   public byte[] aggregatePublicKeys(List<byte[]> publicKeys) {
     return foldG2(publicKeys, "public keys");
@@ -438,6 +444,9 @@ public final class SodiumBlsVote implements BlsVote.Backend {
 
   // Aggregation validates every input point (subgroup + non-identity) before adding it, so an
   // off-subgroup or identity component cannot be folded into an aggregate signature / public key.
+  // CRY33-1: valid non-identity inputs can still cancel to the identity point; upstream
+  // cardano-crypto-class answers Nothing then (blsAggregate), so report it as null rather than
+  // returning the compressed infinity — a certificate must never embed the point at infinity.
   private static byte[] foldG1(List<byte[]> points, String what) {
     if (points.isEmpty()) {
       throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
@@ -445,6 +454,9 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     byte[] acc = validG1(points.get(0));
     for (int i = 1; i < points.size(); i++) {
       acc = Bls12381.g1Add(acc, validG1(points.get(i)));
+    }
+    if ((acc[0] & INFINITY_FLAG) != 0) {
+      return null;
     }
     return acc;
   }
@@ -456,6 +468,9 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     byte[] acc = validG2(points.get(0));
     for (int i = 1; i < points.size(); i++) {
       acc = Bls12381.g2Add(acc, validG2(points.get(i)));
+    }
+    if ((acc[0] & INFINITY_FLAG) != 0) {
+      return null;
     }
     return acc;
   }

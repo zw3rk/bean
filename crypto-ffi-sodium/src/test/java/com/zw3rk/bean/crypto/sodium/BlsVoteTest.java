@@ -18,6 +18,8 @@ package com.zw3rk.bean.crypto.sodium;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -194,6 +196,48 @@ final class BlsVoteTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> BlsVote.aggregatePublicKeys(List.of(realPk, g2Identity())));
+  }
+
+  @Test
+  void aggregateSignaturesReturnsNullWhenInputsCancelToIdentity() {
+    // CRY33-1 (−): two valid non-identity signatures summing to the identity must report null
+    // (upstream blsAggregate answers Nothing), not the compressed infinity.
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("cry33-1"));
+    byte[] m = msg("m");
+    byte[] sig = BlsVote.signLeios(sk, EID, m);
+    byte[] neg = BlsVote.signLeios(BlsVote.GROUP_ORDER.subtract(sk), EID, m);
+    assertNull(
+        BlsVote.aggregateSignatures(List.of(sig, neg)),
+        "[sig, -sig] cancels to the identity point");
+  }
+
+  @Test
+  void aggregatePublicKeysReturnsNullWhenInputsCancelToIdentity() {
+    // CRY33-1 (−): same for G2 public keys.
+    BigInteger sk = BlsVote.secretKeyFromSeed(msg("cry33-1"));
+    byte[] pk = BlsVote.publicKey(sk);
+    byte[] negPk = BlsVote.publicKey(BlsVote.GROUP_ORDER.subtract(sk));
+    assertNull(
+        BlsVote.aggregatePublicKeys(List.of(pk, negPk)), "[pk, -pk] cancels to the identity point");
+  }
+
+  @Test
+  void nonCancelingPairsStillAggregate() {
+    // CRY33-1 (+): distinct inputs that do not cancel aggregate to a usable non-null point.
+    BigInteger sk0 = BlsVote.secretKeyFromSeed(msg("cry33-1-a"));
+    BigInteger sk1 = BlsVote.secretKeyFromSeed(msg("cry33-1-b"));
+    byte[] m = msg("m");
+    byte[] aggSig =
+        BlsVote.aggregateSignatures(
+            List.of(BlsVote.signLeios(sk0, EID, m), BlsVote.signLeios(sk1, EID, m)));
+    assertNotNull(aggSig, "non-canceling signatures aggregate");
+    assertTrue(
+        BlsVote.fastAggregateVerifyLeios(
+            List.of(BlsVote.publicKey(sk0), BlsVote.publicKey(sk1)), EID, m, aggSig),
+        "the non-canceling aggregate verifies under the aggregated keys");
+    assertNotNull(
+        BlsVote.aggregatePublicKeys(List.of(BlsVote.publicKey(sk0), BlsVote.publicKey(sk1))),
+        "non-canceling public keys aggregate");
   }
 
   @Test

@@ -17,11 +17,15 @@
 package com.zw3rk.bean.diagnostics.checkpoint;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -79,5 +83,90 @@ final class PulserFreezeSidecarStoreHardeningTest {
     PulserFreezeSidecarStore.write(tmp, POINT, new byte[] {1, 2, 3});
     assertArrayEquals(
         new byte[] {1, 2, 3}, PulserFreezeSidecarStore.load(tmp, POINT).orElseThrow());
+  }
+
+  /**
+   * STO38-1 (+): a channel that accepts one byte per write still gets the whole buffer — the drain
+   * loop, not a single short write, publishes the sidecar.
+   */
+  @Test
+  void writeFullyDrainsAPartialChannel() throws IOException {
+    byte[] payload = new byte[64];
+    Arrays.fill(payload, (byte) 0x5A);
+    OneByteAtATime ch = new OneByteAtATime();
+    PulserFreezeSidecarStore.writeFully(ch, ByteBuffer.wrap(payload));
+    assertArrayEquals(payload, ch.bytes());
+  }
+
+  /** STO38-1 (−): a channel that makes no progress fails loudly instead of spinning. */
+  @Test
+  void writeFullyThrowsOnZeroProgress() {
+    WritableByteChannel stuck =
+        new WritableByteChannel() {
+          @Override
+          public int write(ByteBuffer src) {
+            return 0;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return true;
+          }
+
+          @Override
+          public void close() {}
+        };
+    assertThrows(
+        IOException.class,
+        () -> PulserFreezeSidecarStore.writeFully(stuck, ByteBuffer.wrap(new byte[] {1})));
+  }
+
+  /**
+   * STO38-1 (−): when the publish fails (here the destination is occupied, so both the atomic and
+   * the fallback move fail), no orphan {@code .tmp} is left behind.
+   */
+  @Test
+  void aFailedPublishLeavesNoTmpBehind(@TempDir Path tmp) throws IOException {
+    // Occupy the destination with a non-empty directory, so both the atomic and the fallback
+    // move fail.
+    Path blocker = PulserFreezeSidecarStore.defaultPath(tmp);
+    Files.createDirectories(blocker);
+    Files.write(blocker.resolve("blocker"), new byte[] {0});
+    assertThrows(
+        IOException.class, () -> PulserFreezeSidecarStore.write(tmp, POINT, new byte[] {1, 2, 3}));
+    try (java.util.stream.Stream<Path> entries = Files.list(tmp)) {
+      assertTrue(
+          entries.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")),
+          "a failed publish must not leave an orphan .tmp behind");
+    }
+  }
+
+  /** A channel that accepts at most one byte per {@code write}. */
+  private static final class OneByteAtATime implements WritableByteChannel {
+    private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private boolean open = true;
+
+    @Override
+    public int write(ByteBuffer src) {
+      int n = Math.min(1, src.remaining());
+      byte[] b = new byte[n];
+      src.get(b);
+      out.writeBytes(b);
+      return n;
+    }
+
+    byte[] bytes() {
+      return out.toByteArray();
+    }
+
+    @Override
+    public boolean isOpen() {
+      return open;
+    }
+
+    @Override
+    public void close() {
+      open = false;
+    }
   }
 }

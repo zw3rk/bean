@@ -1384,17 +1384,23 @@ public final class NodeFollower {
    * <p>With a stored tip, {@link #flushBatch} sends here only a block that names that tip or is
    * already stored (its fork buffer takes the rest). With an empty store there is no tip to route
    * by, so any block arrives here, and the parent the store expects for its first block (the
-   * snapshot point it was opened with) cannot be read from here. For that case the header state is
-   * saved before the check and put back when the store does not hold the block afterwards, whether
-   * adoption returned or threw. Nothing else changes: the store's refusal stays silent unless exact
-   * chain-extension enforcement is on.
+   * snapshot point it was opened with) cannot be read from here. Whenever the header is fresh to
+   * the store (HDR35-1 — not just for the first block), the header state is saved before the check
+   * and put back when the store does not hold the block afterwards, whether adoption returned or
+   * threw. Nothing else changes: the store's refusal stays silent unless exact chain-extension
+   * enforcement is on.
    *
    * <p>Package-private for the regression.
    */
   static void checkHeaderThenAdopt(
       ChainDb chainDb, BlockHeader header, HeaderMonitor headerMonitor, Runnable adopt) {
-    HeaderMonitor.LiveSnapshot beforeFirstBlock =
-        headerMonitor != null && chainDb.tip().isEmpty() ? headerMonitor.snapshotLiveState() : null;
+    // HDR35-1: snapshot whenever this header is fresh to the store (unknown hash) — not just for
+    // the first block of an empty store — so a refused or failed adoption cannot leave the
+    // monitor evolved at a header the chain store never took.
+    HeaderMonitor.LiveSnapshot before =
+        headerMonitor != null && chainDb.get(header.headerHash()).isEmpty()
+            ? headerMonitor.snapshotLiveState()
+            : null;
     try {
       validateContextBeforeHeaderState(
           chainDb,
@@ -1404,8 +1410,8 @@ public final class NodeFollower {
               : () -> headerMonitor.check(header)); // CONS-1, after stateless context
       adopt.run();
     } finally {
-      if (beforeFirstBlock != null && chainDb.get(header.headerHash()).isEmpty()) {
-        headerMonitor.restoreLiveState(beforeFirstBlock);
+      if (before != null && chainDb.get(header.headerHash()).isEmpty()) {
+        headerMonitor.restoreLiveState(before);
       }
     }
   }

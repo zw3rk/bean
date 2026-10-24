@@ -835,9 +835,21 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     }
     long n = r.readArrayHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-      r.readArrayHeader();
+      // N2C34-1: each GovActionId is exactly [txId, govActionIx] with a 32-byte txId and a
+      // Word16 index — fail closed on any other tuple shape instead of aliasing a distant
+      // index down to a live proposal's.
+      if (r.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("GovActionId must be a 2-element array");
+      }
       byte[] txId = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-      ids.add(new GovActionId(txId, (int) r.readUInt()));
+      if (txId.length != 32) {
+        throw new IllegalArgumentException("GovActionId txId must be 32 bytes, got " + txId.length);
+      }
+      long rawIx = r.readUInt();
+      if (Long.compareUnsigned(rawIx, 0xFFFFL) > 0) {
+        throw new IllegalArgumentException("GovActionId index out of Word16 range: " + rawIx);
+      }
+      ids.add(new GovActionId(txId, (int) rawIx));
     }
     return ids;
   }
