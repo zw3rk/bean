@@ -876,10 +876,31 @@ final class Segment implements AutoCloseable {
     return intBuf.flip().getInt();
   }
 
+  /**
+   * Cap on consecutive zero-progress channel operations in {@link #writeFullyAt} / {@link
+   * #readFullyAt}: a channel that returns {@code 0} forever without making progress would otherwise
+   * wedge the calling thread in an unbounded busy-spin. Past the cap the operation fails loudly
+   * instead (same posture as {@code VolatileDb}).
+   */
+  static final int MAX_CONSECUTIVE_ZERO_PROGRESS = 1024;
+
   private long writeFullyAt(ByteBuffer src, long position) throws IOException {
     long p = position;
+    int zeroProgress = 0;
     while (src.hasRemaining()) {
-      p += channel().write(src, p);
+      int n = channel().write(src, p);
+      if (n < 0) {
+        throw new IOException("unexpected end of file at " + p);
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no write progress at " + p);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
+      }
+      p += n;
     }
     return p;
   }
@@ -891,10 +912,19 @@ final class Segment implements AutoCloseable {
   private static void readFullyAt(FileChannel ch, ByteBuffer dst, long position)
       throws IOException {
     long p = position;
+    int zeroProgress = 0;
     while (dst.hasRemaining()) {
       int n = ch.read(dst, p);
       if (n < 0) {
         throw new IOException("unexpected end of file at " + p);
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no read progress at " + p);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
       }
       p += n;
     }

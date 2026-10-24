@@ -17,6 +17,7 @@
 package com.zw3rk.bean.storage;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
@@ -142,6 +143,14 @@ public final class EbTxStore implements AutoCloseable {
   private static final int MAX_TX_COUNT = 1 << 20;
   private static final int MAX_TX_LEN = 32 << 20; // 32 MiB
   private static final int MAX_EB_HASH_LEN = 64;
+
+  /**
+   * Cap on consecutive zero-progress channel operations in the read/write loops ({@link #append},
+   * {@link #read}, {@link #retainAll}, {@link #readAt}): a channel that returns {@code 0} forever
+   * without making progress would otherwise wedge the calling thread in an unbounded busy-spin.
+   * Past the cap the operation fails loudly instead (same posture as {@code VolatileDb}).
+   */
+  static final int MAX_CONSECUTIVE_ZERO_PROGRESS = 1024;
 
   /**
    * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
@@ -299,8 +308,21 @@ public final class EbTxStore implements AutoCloseable {
     try {
       long offset = writeOffset;
       ByteBuffer buf = ByteBuffer.wrap(record);
+      int zeroProgress = 0;
       while (buf.hasRemaining()) {
-        offset += current.channel().write(buf, offset);
+        int n = current.channel().write(buf, offset);
+        if (n < 0) {
+          throw new IOException("unexpected end of file at " + offset);
+        }
+        if (n == 0) {
+          if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+            throw new IOException("channel made no write progress at " + offset);
+          }
+          Thread.onSpinWait();
+        } else {
+          zeroProgress = 0;
+        }
+        offset += n;
       }
       current.channel().force(true); // durability is the point — the record must survive a crash
       writeOffset = offset;
@@ -395,10 +417,19 @@ public final class EbTxStore implements AutoCloseable {
         try {
           ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
           long pos = loc[0];
+          int zeroProgress = 0;
           while (buf.hasRemaining()) {
             int n = current.channel().read(buf, pos);
             if (n < 0) {
               return Optional.empty(); // truncated under us — treat as absent
+            }
+            if (n == 0) {
+              if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+                throw new IOException("channel made no read progress at " + pos);
+              }
+              Thread.onSpinWait();
+            } else {
+              zeroProgress = 0;
             }
             pos += n;
           }
@@ -596,8 +627,21 @@ public final class EbTxStore implements AutoCloseable {
                     + dir
                     + " — refusing to propagate a corrupt record");
           }
+          int zeroProgress = 0;
           while (record.hasRemaining()) {
-            at += out.write(record, at);
+            int n = out.write(record, at);
+            if (n < 0) {
+              throw new IOException("unexpected end of file at " + at);
+            }
+            if (n == 0) {
+              if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+                throw new IOException("channel made no write progress at " + at);
+              }
+              Thread.onSpinWait();
+            } else {
+              zeroProgress = 0;
+            }
+            at += n;
           }
         }
         out.force(true); // the survivors must be durable before the rename that publishes them
@@ -615,11 +659,12 @@ public final class EbTxStore implements AutoCloseable {
                 LinkOption.NOFOLLOW_LINKS);
       } catch (IOException reopenFailed) {
         // The rename above already published the compacted file, so the old channel now dangles
-        // on the unlinked inode: any later put through it would vanish silently. Close it and
-        // invalidate the snapshot so no later put can write to the dead inode — the next put (or
-        // read) self-heals by reopening the live file (reopenAfterClose).
+        // on the unlinked inode: any later put through it would vanish silently. Close it — but
+        // keep the survivors' (recomputed, post-compaction) index, so contains/size/get still see
+        // the records the published file holds: the next put (or read, on its
+        // ClosedChannelException) self-heals by reopening the live file (reopenAfterClose).
         closeQuietly(current.channel());
-        snapshot = new Snapshot(current.channel(), new ConcurrentHashMap<>());
+        snapshot = new Snapshot(current.channel(), kept(survivors));
         throw new StorageException("pruning EB tx bodies " + what + " in " + dir, reopenFailed);
       }
       Snapshot rewritten = new Snapshot(reopened, new ConcurrentHashMap<>());
@@ -632,6 +677,23 @@ public final class EbTxStore implements AutoCloseable {
       throw new StorageException("pruning EB tx bodies " + what + " in " + dir, e);
     }
     return removed;
+  }
+
+  /**
+   * The post-compaction index of {@code survivors}: they were written sequentially from offset 0 in
+   * file order, so the offsets are recomputed cumulatively. Used when the post-move reopen fails —
+   * the snapshot keeps pointing at the surviving records the published compacted file holds (SEC
+   * D-3).
+   */
+  private static ConcurrentHashMap<EbKey, long[]> kept(List<Map.Entry<EbKey, long[]>> survivors) {
+    ConcurrentHashMap<EbKey, long[]> index = new ConcurrentHashMap<>();
+    long at = 0;
+    for (Map.Entry<EbKey, long[]> survivor : survivors) {
+      long len = survivor.getValue()[1];
+      index.put(survivor.getKey(), new long[] {at, len});
+      at += len;
+    }
+    return index;
   }
 
   private void requireOpen(String operation) {
@@ -672,13 +734,33 @@ public final class EbTxStore implements AutoCloseable {
     }
   }
 
-  /** fsync the store directory so the prune's rename is durable, where the filesystem allows it. */
+  /**
+   * fsync the store directory so the prune's rename is durable, where the filesystem allows it: an
+   * unsupported directory open is not a failure (the same "where supported" posture {@link
+   * ImmutableDb} takes), but a failed force on an opened directory is — the rename's durability is
+   * unproven and the caller must hear about it.
+   */
   private static void forceDirectory(Path directory) {
-    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-      channel.force(true);
+    final FileChannel opened;
+    try {
+      opened = FileChannel.open(directory, StandardOpenOption.READ);
     } catch (IOException | RuntimeException unsupported) {
       // directory fsync unavailable on this filesystem — the atomic rename still stands
+      return;
     }
+    try (opened) {
+      forceChannel(opened);
+    } catch (IOException forceFailed) {
+      throw new UncheckedIOException(forceFailed);
+    }
+  }
+
+  /**
+   * Force one open channel's data and metadata. Package-visible so the regression test can prove a
+   * failed {@code force} surfaces instead of being swallowed with the open-unsupported case.
+   */
+  static void forceChannel(FileChannel channel) throws IOException {
+    channel.force(true);
   }
 
   // ---- internals --------------------------------------------------------------------------------
@@ -874,10 +956,19 @@ public final class EbTxStore implements AutoCloseable {
   private static ByteBuffer readAt(FileChannel channel, long pos, int len) throws IOException {
     ByteBuffer buf = ByteBuffer.allocate(len);
     long at = pos;
+    int zeroProgress = 0;
     while (buf.hasRemaining()) {
       int n = channel.read(buf, at);
       if (n < 0) {
         return null;
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no read progress at " + at);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
       }
       at += n;
     }
