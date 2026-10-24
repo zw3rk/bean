@@ -806,8 +806,13 @@ final class V4TopTxInfoBuilderTest {
   @Test
   void aTopOfAnEarlierGenerationIsRefused() {
     Hierarchy h = new Hierarchy();
-    byte[] body = topBody(List.of());
-    DijkstraTransaction preW42 = DijkstraTx.decodeBody(body, LeiosPrototype.NONE);
+    CborWriter w = new CborWriter().writeMapHeader(3);
+    w.writeUInt(0).writeTag(258).writeArrayHeader(1);
+    writeInput(w, TXID_2, 0);
+    w.writeUInt(1).writeArrayHeader(1);
+    writeOutput(w, enterprise(KH_B), 3_000_000);
+    w.writeUInt(2).writeUInt(200_000);
+    DijkstraTransaction preW42 = DijkstraTx.decodeBody(w.toByteArray(), LeiosPrototype.NONE);
     LevelInfo top =
         new LevelInfo(new Level(preW42, List.of(), List.of(), OptionalLong.empty()), Map.of());
     IllegalStateException e =
