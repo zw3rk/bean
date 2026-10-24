@@ -18,7 +18,6 @@ package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
-import java.io.ByteArrayOutputStream;
 import java.util.Objects;
 import java.util.zip.CRC32;
 
@@ -46,8 +45,8 @@ import java.util.zip.CRC32;
  * derivation path and no network-magic attribute (mainnet is {@code NetworkMainOrStage}).
  *
  * <p><b>Mainnet only by construction — a real bound, not a stylistic note.</b> Upstream's {@code
- * makeRedeemAddress :: NetworkMagic -> RedeemVerificationKey -> Address} takes the magic and puts it
- * in the attributes (cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284, {@code
+ * makeRedeemAddress :: NetworkMagic -> RedeemVerificationKey -> Address} takes the magic and puts
+ * it in the attributes (cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284, {@code
  * eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs}):
  *
  * <pre>
@@ -59,10 +58,11 @@ import java.util.zip.CRC32;
  * protocolMagic} it would derive the wrong address root, hence the wrong address and the wrong
  * genesis {@code TxId} — silently, with no decode left to fail. Nothing exercises that today:
  * mainnet is the only Cardano network with a non-empty {@code avvmDistr} (preview's is {@code {}}),
- * and non-AVVM genesis balances go through {@link #addressEntry(ByronAddress, long)}, which takes an
- * already-decoded address and therefore carries whatever attributes it really has. A genesis with
- * both a testnet magic and AVVM entries would need the magic threaded in from the caller — only the
- * caller knows it — so that fix belongs at the {@code GenesisUtxo.fromByronGenesis} seam, not here.
+ * and non-AVVM genesis balances go through {@link #addressEntry(ByronAddress, long)}, which takes
+ * an already-decoded address and therefore carries whatever attributes it really has. A genesis
+ * with both a testnet magic and AVVM entries would need the magic threaded in from the caller —
+ * only the caller knows it — so that fix belongs at the {@code GenesisUtxo.fromByronGenesis} seam,
+ * not here.
  *
  * <p><b>Verified against real mainnet data:</b> seeding a UTxO set with the {@code (redeemTxId, 0)}
  * of all 14,505 AVVM keys and replaying every Byron transaction in mainnet immutable chunks 0–80
@@ -91,7 +91,7 @@ public final class ByronGenesisUtxo {
     // Address' = [addrType=2, spendingData=[2, bstr32(pk)], attrs={}]  (a canonical 3-element
     // array).
     byte[] addrPrime =
-        concat(
+        ByronWitness.concat(
             new byte[] {(byte) 0x83, 0x02, (byte) 0x82, 0x02, 0x58, 0x20},
             redeemPubKey,
             new byte[] {(byte) 0xa0});
@@ -99,13 +99,15 @@ public final class ByronGenesisUtxo {
     byte[] root = Blake2b.hash224(Sha3.hash256(addrPrime));
     // The CRC-protected pre-image: [addrRoot(bstr28), attrs={}, addrType=2].
     byte[] inner =
-        concat(new byte[] {(byte) 0x83, 0x58, 0x1c}, root, new byte[] {(byte) 0xa0, 0x02});
+        ByronWitness.concat(
+            new byte[] {(byte) 0x83, 0x58, 0x1c}, root, new byte[] {(byte) 0xa0, 0x02});
     CRC32 crc = new CRC32();
     crc.update(inner);
     long crcValue = crc.getValue();
     // address = [ #6.24(bstr inner), crc32 ].  inner is < 256 bytes, so a one-byte bstr length
     // form.
-    byte[] tag24 = concat(new byte[] {(byte) 0xd8, 0x18, 0x58, (byte) inner.length}, inner);
+    byte[] tag24 =
+        ByronWitness.concat(new byte[] {(byte) 0xd8, 0x18, 0x58, (byte) inner.length}, inner);
     byte[] crcCbor =
         new byte[] {
           0x1a,
@@ -114,7 +116,7 @@ public final class ByronGenesisUtxo {
           (byte) (crcValue >>> 8),
           (byte) crcValue
         };
-    return concat(new byte[] {(byte) 0x82}, tag24, crcCbor);
+    return ByronWitness.concat(new byte[] {(byte) 0x82}, tag24, crcCbor);
   }
 
   /**
@@ -162,12 +164,4 @@ public final class ByronGenesisUtxo {
 
   /** A genesis UTxO entry: the unspent {@link ByronTx.Input} and the {@link ByronTx.Output}. */
   public record GenesisEntry(ByronTx.Input input, ByronTx.Output output) {}
-
-  private static byte[] concat(byte[]... parts) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    for (byte[] p : parts) {
-      out.writeBytes(p);
-    }
-    return out.toByteArray();
-  }
 }

@@ -25,7 +25,9 @@ import java.util.List;
  * Encodes UPLC programs to the binary flat format. Used for testing the flat decoder and for
  * serializing programs.
  *
- * <p>This is the inverse of {@link UplcFlatDecoder}.
+ * <p>This is the inverse of {@link UplcFlatDecoder} over the canonical on-chain UPLC AST subset;
+ * its {@code >= 127} builtin-tag escape and BLS literal constant encodings are test/tooling-only
+ * shapes that {@link UplcFlatDecoder} intentionally rejects.
  */
 public final class UplcFlatEncoder {
 

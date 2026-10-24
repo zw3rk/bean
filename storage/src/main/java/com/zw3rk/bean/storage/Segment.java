@@ -322,10 +322,6 @@ final class Segment implements AutoCloseable {
     return id;
   }
 
-  Path file() {
-    return file;
-  }
-
   long count() {
     return count;
   }
@@ -357,10 +353,6 @@ final class Segment implements AutoCloseable {
 
   int inflight() {
     return inflight.get();
-  }
-
-  boolean retired() {
-    return retired;
   }
 
   /**

@@ -37,10 +37,9 @@ import java.util.zip.CRC32;
  *
  * <p>This is decode-only: it reads the 28-byte {@code root} (which is itself the address hash — the
  * spending-data preimage is <em>not</em> carried by an address), the raw {@code attributes} map,
- * and the {@code addrType}. Recomputing the root from a public key (the {@code
- * blake2b224(sha3_256(..))} double hash, {@link com.zw3rk.bean.crypto.Sha3}) belongs to
- * bootstrap-witness verification (genesis-sync plan M8.8) and is added with a witness golden
- * vector.
+ * and the {@code addrType}. The full root recomputation from a public key (SHA3-256 then
+ * Blake2b-224) is performed during spending witness verification in {@link
+ * ByronWitness#derivedAddressRoot(byte[])}.
  *
  * <p><b>byte[] accessors return internal references</b> — treat {@link #raw()}, {@link #root()},
  * and {@link #attributesCbor()} as read-only; use {@link #toCbor()} for a defensive copy of the

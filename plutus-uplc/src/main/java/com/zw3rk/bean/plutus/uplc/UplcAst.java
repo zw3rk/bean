@@ -27,8 +27,9 @@ import java.util.List;
  * represented as a term plus its environment, not separate AST node types. Builtin functions carry
  * their arity and cost-function index directly.
  *
- * <p>Terms are immutable. Substitution produces new terms rather than mutating in place. The de
- * Bruijn index {@code 0} means the closest binder.
+ * <p>Terms are immutable. Substitution produces new terms rather than mutating in place. Variable
+ * indices are 1-based de Bruijn, in the flat wire format and in the AST alike ({@code 0} is used
+ * only as the synthetic {@code Lambda} binder placeholder).
  *
  * @see <a href="https://github.com/IntersectMBO/plutus">Plutus Core spec</a>
  */
@@ -70,7 +71,10 @@ public final class UplcAst {
           Term.Constr,
           Term.Case {
 
-    /** A named or de-Bruijn variable reference. Index 0 = closest binder. */
+    /**
+     * A named or de-Bruijn variable reference. A de Bruijn index is 1-based (1 = closest binder);
+     * {@code 0} never occurs on a variable.
+     */
     record Variable(Name name) implements Term {}
 
     /** Lambda abstraction: {@code (lam name body)}. */
