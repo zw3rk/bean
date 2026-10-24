@@ -43,7 +43,7 @@ public final class GenTx {
 
   /** Wrap a standalone Conway transaction as a Conway HardFork GenTx: {@code [6, tx]}. */
   public static byte[] wrapConway(byte[] standaloneTx) {
-    return new CborWriter()
+    return new CborWriter(standaloneTx.length + 2)
         .writeArrayHeader(2)
         .writeUInt(CONWAY_ERA_INDEX)
         .writeEncoded(standaloneTx)
@@ -69,7 +69,7 @@ public final class GenTx {
    * genuinely-held transaction (A-MED-25a).
    */
   public static byte[] wrapInCbor(int eraIndex, byte[] standaloneTx) {
-    return new CborWriter()
+    return new CborWriter(standaloneTx.length + 16)
         .writeArrayHeader(2)
         .writeUInt(eraIndex)
         .writeCborInCbor(standaloneTx)
@@ -81,7 +81,11 @@ public final class GenTx {
    * value LocalTxMonitor {@code HasTx} byte-compares against the id a client sends.
    */
   public static byte[] genTxId(int eraIndex, byte[] txId) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(eraIndex).writeBytes(txId).toByteArray();
+    return new CborWriter(txId.length + 8)
+        .writeArrayHeader(2)
+        .writeUInt(eraIndex)
+        .writeBytes(txId)
+        .toByteArray();
   }
 
   /**

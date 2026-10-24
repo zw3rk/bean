@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
-import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy;
 import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy.Offer;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounceClient;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
@@ -27,10 +27,13 @@ import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyClient;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchClient;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesClient;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
+import java.util.TreeSet;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
@@ -167,7 +170,14 @@ public final class LeiosFollow {
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition offered = lock.newCondition();
-    private final Map<String, Offer> byHash = new HashMap<>();
+    private final Map<BytesKey, Offer> byHash = new HashMap<>();
+    // Freshest-first order (highest slot, ties by unsigned EB hash — the same winner {@link
+    // FreshestFirstFetchPolicy#pickFreshest} picks) maintained incrementally under {@link #lock},
+    // so the fetch worker takes the freshest in O(log N) instead of scanning every offer.
+    private final NavigableSet<Offer> byFreshness =
+        new TreeSet<>(
+            Comparator.comparingLong(Offer::slot)
+                .thenComparing(Offer::ebHash, Arrays::compareUnsigned));
     private final BooleanSupplier running;
     private final java.util.concurrent.atomic.AtomicLong droppedOffers =
         new java.util.concurrent.atomic.AtomicLong();
@@ -179,19 +189,23 @@ public final class LeiosFollow {
     void add(Offer offer) {
       lock.lock();
       try {
-        String key = HexFormat.of().formatHex(offer.ebHash());
-        Offer prev =
-            byHash.merge(
-                key,
-                offer,
-                (existing, incoming) ->
-                    incoming.ebSize() > existing.ebSize() ? incoming : existing);
-        if (prev == offer && byHash.size() > MAX_OFFERS) {
+        BytesKey key = BytesKey.of(offer.ebHash());
+        Offer prev = byHash.get(key);
+        Offer next = prev == null || offer.ebSize() > prev.ebSize() ? offer : prev;
+        if (next != offer) {
+          // Known hash with a known (larger) size wins — the queued offer stands.
+          offered.signalAll();
+          return;
+        }
+        if (prev != null) {
+          byFreshness.remove(prev);
+        } else if (byHash.size() >= MAX_OFFERS) {
           // A genuinely new entry past the cap: drop it (drop-newest) rather than growing.
-          byHash.remove(key, offer);
           droppedOffers.incrementAndGet();
           return;
         }
+        byHash.put(key, offer);
+        byFreshness.add(offer);
         offered.signalAll();
       } finally {
         lock.unlock();
@@ -230,8 +244,9 @@ public final class LeiosFollow {
             return null;
           }
         }
-        Offer best = FreshestFirstFetchPolicy.pickFreshest(byHash.values()).orElseThrow();
-        byHash.remove(HexFormat.of().formatHex(best.ebHash()));
+        Offer best = byFreshness.last();
+        byFreshness.remove(best);
+        byHash.remove(BytesKey.of(best.ebHash()));
         return best;
       } finally {
         lock.unlock();

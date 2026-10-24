@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import java.util.HexFormat;
@@ -102,7 +103,7 @@ public final class LeiosClosurePrefetchPool
   private final EbFoldingBlockSink.ClosureResolver held;
   private final Semaphore globalSlots;
   private final Semaphore peerSlots; // null ⇒ no primary-peer key configured, no peer bound
-  private final Map<String, Boolean> inFlightOrDone = new ConcurrentHashMap<>();
+  private final Map<BytesKey, Boolean> inFlightOrDone = new ConcurrentHashMap<>();
   private final AtomicLong scheduled = new AtomicLong();
   private final AtomicLong alreadyHeld = new AtomicLong();
   private final AtomicLong skippedAtBound = new AtomicLong();
@@ -161,7 +162,7 @@ public final class LeiosClosurePrefetchPool
     if (closed || ebHash == null) {
       return;
     }
-    String key = HexFormat.of().formatHex(ebHash);
+    BytesKey key = BytesKey.of(ebHash);
     if (inFlightOrDone.putIfAbsent(key, Boolean.TRUE) != null) {
       return; // already scheduled, in flight, or just completed
     }
@@ -189,7 +190,7 @@ public final class LeiosClosurePrefetchPool
         .start(() -> runPrefetch(announceSlot, ebHash, key));
   }
 
-  private void runPrefetch(long announceSlot, byte[] ebHash, String key) {
+  private void runPrefetch(long announceSlot, byte[] ebHash, BytesKey key) {
     started.incrementAndGet();
     long startNanos = System.nanoTime();
     boolean peerAcquired = tryAcquirePeerSlot();
@@ -242,7 +243,7 @@ public final class LeiosClosurePrefetchPool
     if (ebHash == null) {
       return false;
     }
-    boolean inFlight = inFlightOrDone.containsKey(HexFormat.of().formatHex(ebHash));
+    boolean inFlight = inFlightOrDone.containsKey(BytesKey.of(ebHash));
     if (inFlight) {
       joined.incrementAndGet();
     }

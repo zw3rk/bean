@@ -59,14 +59,28 @@ public final class AdaptivePeerSelector<P> {
    * when every candidate is at its connection cap or there are none.
    */
   public Optional<P> next(Collection<P> candidates, ToIntFunction<P> connCount, int maxPerPeer) {
-    var available = candidates.stream().filter(p -> connCount.applyAsInt(p) < maxPerPeer).toList();
-    if (available.isEmpty()) {
-      return Optional.empty();
+    // Single pass: the first available un-auditioned candidate wins (explore); otherwise the
+    // highest-scoring available candidate wins (exploit, ties to the first in encounter order —
+    // the same winner the old filter/findFirst/max pipeline picked).
+    P best = null;
+    double bestScore = 0.0;
+    boolean haveBest = false;
+    for (P p : candidates) {
+      if (connCount.applyAsInt(p) >= maxPerPeer) {
+        continue;
+      }
+      var stats = scoreboard.stats(p);
+      if (stats.isEmpty()) {
+        return Optional.of(p); // un-auditioned → explore first
+      }
+      double s = PeerScoreboard.score(stats.get());
+      if (!haveBest || s > bestScore) {
+        best = p;
+        bestScore = s;
+        haveBest = true;
+      }
     }
-    return available.stream()
-        .filter(p -> scoreboard.stats(p).isEmpty()) // un-auditioned → explore first
-        .findFirst()
-        .or(() -> available.stream().max(Comparator.comparingDouble(scoreboard::score)));
+    return Optional.ofNullable(best);
   }
 
   /**

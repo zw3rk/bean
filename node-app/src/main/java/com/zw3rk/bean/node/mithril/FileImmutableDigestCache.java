@@ -83,6 +83,12 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
   private final int networkMagic;
   private CRC32 runningCrc; // over trio records [0, contiguousFrom0) in append order
   private long contiguousFrom0;
+  // PERF-ALLOC-S2-06: a 1-entry cache over the last merkleRoot answer. Signing ticks re-request
+  // the same root every tick while appends/rollbacks are rare, so the cache turns the per-tick
+  // re-read of every trio into an O(1) hit. Invalidated on any mutation. The cached bytes are
+  // cloned on the way out, so callers never alias the cached array.
+  private long cachedMerkleUpTo = -1;
+  private byte[] cachedMerkleRoot;
 
   private FileImmutableDigestCache(
       FileChannel channel,
@@ -363,6 +369,7 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     }
     writeHeader(channel, networkMagic, contiguousFrom0);
     force();
+    cachedMerkleRoot = null; // append committed new trios
   }
 
   /**
@@ -377,6 +384,7 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     } catch (IOException e) {
       cause.addSuppressed(e); // channel unusable too; the caller sees the original failure
     }
+    cachedMerkleRoot = null;
   }
 
   @Override
@@ -423,6 +431,7 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     }
     writeHeader(channel, networkMagic, chunkNo);
     force();
+    cachedMerkleRoot = null; // appendAll committed new trios
   }
 
   /**
@@ -447,7 +456,10 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
       throw new IllegalArgumentException(
           "merkleRoot(" + upTo + ") requires upTo < contiguousFrom0() (" + contiguousFrom0 + ")");
     }
-    List<byte[]> leaves = new ArrayList<>();
+    if (cachedMerkleRoot != null && cachedMerkleUpTo == upTo) {
+      return cachedMerkleRoot.clone();
+    }
+    List<byte[]> leaves = new ArrayList<>((int) ((upTo + 1) * 3));
     try {
       for (long chunkNo = 0; chunkNo <= upTo; chunkNo++) {
         leaves.addAll(readTrio(chunkNo).leaves());
@@ -455,7 +467,10 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     } catch (IOException e) {
       throw new UncheckedCacheIOException("failed reading trios for merkleRoot(" + upTo + ")", e);
     }
-    return MithrilMmr.computeRoot(leaves);
+    byte[] root = MithrilMmr.computeRoot(leaves);
+    cachedMerkleUpTo = upTo;
+    cachedMerkleRoot = root.clone();
+    return root;
   }
 
   @Override

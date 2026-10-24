@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -39,17 +40,21 @@ public final class PoolDistribution {
   private final List<PoolStake> pools;
   private final long totalActiveStake;
   private final Map<String, PoolStake> byPoolIdHex;
+  private final Map<BytesKey, PoolStake> byPoolIdBytes;
 
   public PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
     this.pools = List.copyOf(pools);
     this.totalActiveStake = totalActiveStake;
     Map<String, PoolStake> index = HashMap.newHashMap(this.pools.size());
+    Map<BytesKey, PoolStake> bytesIndex = HashMap.newHashMap(this.pools.size());
     for (PoolStake p : this.pools) {
       if (p.poolId != null) {
         index.putIfAbsent(HEX.formatHex(p.poolId), p);
+        bytesIndex.putIfAbsent(BytesKey.of(p.poolId), p);
       }
     }
     this.byPoolIdHex = Collections.unmodifiableMap(index);
+    this.byPoolIdBytes = Collections.unmodifiableMap(bytesIndex);
   }
 
   public List<PoolStake> pools() {
@@ -67,6 +72,14 @@ public final class PoolDistribution {
    */
   public PoolStake poolForId(String poolIdHex) {
     return poolIdHex == null ? null : byPoolIdHex.get(poolIdHex);
+  }
+
+  /**
+   * Look up a pool's entry by its raw pool-id bytes in {@code O(1)} without formatting hex. Returns
+   * {@code null} when absent (or when {@code poolId} is {@code null}).
+   */
+  public PoolStake poolForId(byte[] poolId) {
+    return poolId == null ? null : byPoolIdBytes.get(BytesKey.of(poolId));
   }
 
   /** The sum of the per-pool relative stakes (≈ 1.0 for a well-formed distribution). */

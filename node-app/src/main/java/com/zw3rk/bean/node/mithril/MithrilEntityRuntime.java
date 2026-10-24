@@ -250,6 +250,14 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private long signerSetAt;
   private boolean signerSetEligible;
   private List<MithrilAvk.Party> signerSet = List.of();
+  // PERF-ALLOC-S2-07: the epoch's cached aggregate verification key and this signer's index in
+  // it, so signing ticks skip the full-set AVK rebuild. Refreshed with the signer set (and when
+  // the epoch or key changes); only populated while eligible, since signerIndex throws for a
+  // key outside the set.
+  private long cachedAvkEpoch = Long.MIN_VALUE;
+  private byte[] cachedAvkOwnVk;
+  private MithrilAvk.Avk cachedAvk;
+  private int cachedSignerIndex = -1;
   private long seedEpoch = Long.MIN_VALUE;
   private long seedAt;
   private MithrilSignerLoop.SeedParts seed;
@@ -829,11 +837,11 @@ final class MithrilEntityRuntime implements AutoCloseable {
         MithrilSingleSignature.build(
             beacon.entityTypeJson(),
             new ProtocolMessage(parts),
-            parties,
-            ownVk,
             w.custody().blsSecretKey(label),
             params,
-            w.custody().partyId());
+            w.custody().partyId(),
+            cachedAvk,
+            cachedSignerIndex);
     int attempt = w.ledger().attempts(kind, key) + 1;
     if (body.isEmpty()) {
       w.ledger().record(kind, key, TickOutcome.LOTTERY_LOST, attempt);
@@ -1212,7 +1220,29 @@ final class MithrilEntityRuntime implements AutoCloseable {
       signerSetAt = now;
       signerSetEligible = signerSet.stream().anyMatch(p -> Arrays.equals(p.vk96(), ownVk));
     }
+    // PERF-ALLOC-S2-07: refresh the cached AVK with the signer set (and when the epoch or key
+    // changes). signerIndex throws for a key outside the set, so rebuild only for a registered
+    // key — an unregistered key never reaches a signing call (the caller returns NOT_ELIGIBLE).
+    if (!fresh) {
+      if (signerSetEligible) {
+        rebuildAvkCache(epoch, ownVk);
+      }
+    } else if (cachedAvk == null
+        || cachedAvkEpoch != epoch
+        || !Arrays.equals(cachedAvkOwnVk, ownVk)) {
+      if (signerSet.stream().anyMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
+        rebuildAvkCache(epoch, ownVk);
+      }
+    }
     return signerSet;
+  }
+
+  /** Rebuild the cached AVK and signer index for {@code ownVk} over the current signer set. */
+  private void rebuildAvkCache(long epoch, byte[] ownVk) {
+    cachedAvk = MithrilAvk.build(signerSet);
+    cachedSignerIndex = MithrilAvk.signerIndex(cachedAvk, ownVk);
+    cachedAvkEpoch = epoch;
+    cachedAvkOwnVk = ownVk.clone();
   }
 
   private Optional<MithrilSignerLoop.SeedParts> seedPartsFor(long epoch) {

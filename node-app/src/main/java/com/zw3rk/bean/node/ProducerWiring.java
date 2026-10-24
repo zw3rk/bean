@@ -27,6 +27,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
@@ -256,13 +257,13 @@ final class ProducerWiring {
     if (bodySelected.isEmpty()) {
       return snapshot; // nothing body-packed ⇒ everything overflows to the EB
     }
-    java.util.Set<String> taken = new java.util.HashSet<>(bodySelected.size() * 2);
+    java.util.Set<BytesKey> taken = new java.util.HashSet<>(bodySelected.size() * 2);
     for (Mempool.Tx tx : bodySelected) {
-      taken.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
+      taken.add(BytesKey.of(tx.transaction().txId()));
     }
     List<Mempool.Tx> overflow = new java.util.ArrayList<>();
     for (Mempool.Tx tx : snapshot) {
-      if (!taken.contains(java.util.HexFormat.of().formatHex(tx.transaction().txId()))) {
+      if (!taken.contains(BytesKey.of(tx.transaction().txId()))) {
         overflow.add(tx);
       }
     }
@@ -511,7 +512,8 @@ final class ProducerWiring {
    *     excludes them (and their descendants) they ride bean's own EB: a certified EB that stock
    *     voters, judging it against the same post-boundary state, refuse.
    */
-  record Rechecked(BlockPacker.Packed<Mempool.Tx> packed, java.util.Set<String> droppedByRecheck) {}
+  record Rechecked(
+      BlockPacker.Packed<Mempool.Tx> packed, java.util.Set<BytesKey> droppedByRecheck) {}
 
   static Rechecked packForForgeRecheckedReporting(
       List<Mempool.Tx> heldSnapshot,
@@ -532,16 +534,16 @@ final class ProducerWiring {
     if (forgeable.size() == packed.selected().size()) {
       return new Rechecked(packed, java.util.Set.of());
     }
-    java.util.Set<String> kept = new java.util.HashSet<>();
+    java.util.Set<BytesKey> kept = new java.util.HashSet<>();
     for (Mempool.Tx tx : forgeable) {
-      kept.add(HexFormat.of().formatHex(tx.transaction().txId()));
+      kept.add(BytesKey.of(tx.transaction().txId()));
     }
-    java.util.Set<String> dropped = new java.util.HashSet<>();
+    java.util.Set<BytesKey> dropped = new java.util.HashSet<>();
     for (Mempool.Tx tx : packed.selected()) {
-      if (!kept.contains(HexFormat.of().formatHex(tx.transaction().txId()))) {
-        dropped.add(HexFormat.of().formatHex(tx.transaction().txId()));
+      if (!kept.contains(BytesKey.of(tx.transaction().txId()))) {
+        dropped.add(BytesKey.of(tx.transaction().txId()));
         for (TxLevelProjection.TxLevel level : tx.levels()) {
-          dropped.add(HexFormat.of().formatHex(level.txId()));
+          dropped.add(BytesKey.of(level.txId()));
         }
       }
     }
@@ -552,13 +554,13 @@ final class ProducerWiring {
    * NDC fix5 (L4/R6): {@code snapshot} without the transactions whose top-level id is in {@code
    * ids}, order preserved. The same list when {@code ids} is empty.
    */
-  static List<Mempool.Tx> excluding(List<Mempool.Tx> snapshot, java.util.Set<String> ids) {
+  static List<Mempool.Tx> excluding(List<Mempool.Tx> snapshot, java.util.Set<BytesKey> ids) {
     if (ids.isEmpty()) {
       return snapshot;
     }
     List<Mempool.Tx> kept = new java.util.ArrayList<>(snapshot.size());
     for (Mempool.Tx tx : snapshot) {
-      if (!ids.contains(HexFormat.of().formatHex(tx.transaction().txId()))) {
+      if (!ids.contains(BytesKey.of(tx.transaction().txId()))) {
         kept.add(tx);
       }
     }
@@ -656,17 +658,17 @@ final class ProducerWiring {
     if (candidates.size() == held.size()) {
       return candidates; // a filter of held that dropped nothing withholds nothing
     }
-    java.util.Set<String> withheld = new java.util.HashSet<>();
+    java.util.Set<BytesKey> withheld = new java.util.HashSet<>();
     for (Mempool.Tx tx : held) {
-      withheld.add(HexFormat.of().formatHex(tx.transaction().txId()));
+      withheld.add(BytesKey.of(tx.transaction().txId()));
       for (TxLevelProjection.TxLevel level : tx.levels()) {
-        withheld.add(HexFormat.of().formatHex(level.txId()));
+        withheld.add(BytesKey.of(level.txId()));
       }
     }
     for (Mempool.Tx tx : candidates) {
-      withheld.remove(HexFormat.of().formatHex(tx.transaction().txId()));
+      withheld.remove(BytesKey.of(tx.transaction().txId()));
       for (TxLevelProjection.TxLevel level : tx.levels()) {
-        withheld.remove(HexFormat.of().formatHex(level.txId()));
+        withheld.remove(BytesKey.of(level.txId()));
       }
     }
     return withholdDescendantsOf(withheld, candidates, slot, sink);
@@ -681,7 +683,7 @@ final class ProducerWiring {
    * may spend their outputs). {@code withheld} is consumed.
    */
   static List<Mempool.Tx> withholdDescendantsOf(
-      java.util.Set<String> withheld,
+      java.util.Set<BytesKey> withheld,
       List<Mempool.Tx> candidates,
       long slot,
       ForgeTelemetrySink sink) {
@@ -689,36 +691,36 @@ final class ProducerWiring {
       return candidates;
     }
     // Each candidate's dependency input keys (top-level and sub-level spend, reference, and
-    // collateral inputs, in traversal order) are formatted once up front, so every fixpoint pass
-    // probes the live `withheld` set without re-encoding hex. The set only grows during the
-    // fixpoint, so scanning the precomputed keys in order selects the same first withheld parent.
-    List<java.util.List<String>> producers = new java.util.ArrayList<>(candidates.size());
+    // collateral inputs, in traversal order) are captured once up front, so every fixpoint pass
+    // probes the live `withheld` set without re-encoding. The set only grows during the fixpoint,
+    // so scanning the precomputed keys in order selects the same first withheld parent. Drops are
+    // recorded in a parallel boolean array; survivors keep candidate order.
+    List<java.util.List<BytesKey>> producers = new java.util.ArrayList<>(candidates.size());
     for (Mempool.Tx tx : candidates) {
       producers.add(dependencyInputKeys(tx));
     }
-    List<Mempool.Tx> kept = candidates;
-    List<java.util.List<String>> keptProducers = producers;
+    boolean[] dropped = new boolean[candidates.size()];
     boolean changed = true;
     while (changed) {
       changed = false;
-      List<Mempool.Tx> next = new java.util.ArrayList<>(kept.size());
-      List<java.util.List<String>> nextProducers = new java.util.ArrayList<>(kept.size());
-      for (int i = 0, n = kept.size(); i < n; i++) {
-        Mempool.Tx tx = kept.get(i);
-        String parent = firstWithheldProducer(keptProducers.get(i), withheld);
-        if (parent == null) {
-          next.add(tx);
-          nextProducers.add(keptProducers.get(i));
+      for (int i = 0, n = candidates.size(); i < n; i++) {
+        if (dropped[i]) {
           continue;
         }
-        String id = HexFormat.of().formatHex(tx.transaction().txId());
-        withheld.add(id);
+        Mempool.Tx tx = candidates.get(i);
+        BytesKey parent = firstWithheldProducer(producers.get(i), withheld);
+        if (parent == null) {
+          continue;
+        }
+        dropped[i] = true;
+        withheld.add(BytesKey.of(tx.transaction().txId()));
         for (TxLevelProjection.TxLevel level : tx.levels()) {
-          withheld.add(HexFormat.of().formatHex(level.txId()));
+          withheld.add(BytesKey.of(level.txId()));
         }
         changed = true;
         if (sink != null) {
-          String parentId = parent;
+          String id = HexFormat.of().formatHex(tx.transaction().txId());
+          String parentId = parent.toHex();
           sink.submit(
               () ->
                   LOG.log(
@@ -733,8 +735,12 @@ final class ProducerWiring {
                           + " (M-FORGEDEP)"));
         }
       }
-      kept = next;
-      keptProducers = nextProducers;
+    }
+    List<Mempool.Tx> kept = new java.util.ArrayList<>(candidates.size());
+    for (int i = 0, n = candidates.size(); i < n; i++) {
+      if (!dropped[i]) {
+        kept.add(candidates.get(i));
+      }
     }
     return kept;
   }
@@ -745,8 +751,8 @@ final class ProducerWiring {
    * before collateral inputs), formatted once so fixpoint passes probe the withheld set without
    * re-encoding hex.
    */
-  private static java.util.List<String> dependencyInputKeys(Mempool.Tx tx) {
-    java.util.List<String> keys = new java.util.ArrayList<>();
+  private static java.util.List<BytesKey> dependencyInputKeys(Mempool.Tx tx) {
+    java.util.List<BytesKey> keys = new java.util.ArrayList<>();
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       collectInputKeys(level.conway(), keys);
     }
@@ -754,22 +760,22 @@ final class ProducerWiring {
     return keys;
   }
 
-  private static void collectInputKeys(Transaction tx, java.util.List<String> keys) {
+  private static void collectInputKeys(Transaction tx, java.util.List<BytesKey> keys) {
     for (Transaction.Input in : tx.readInputs()) {
-      keys.add(HexFormat.of().formatHex(in.txId()));
+      keys.add(BytesKey.of(in.txId()));
     }
     Transaction.Collateral collateral = tx.collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {
-        keys.add(HexFormat.of().formatHex(in.txId()));
+        keys.add(BytesKey.of(in.txId()));
       }
     }
   }
 
   /** The first of {@code producers} present in {@code withheld}, or {@code null} if none is. */
-  private static String firstWithheldProducer(
-      java.util.List<String> producers, java.util.Set<String> withheld) {
-    for (String producer : producers) {
+  private static BytesKey firstWithheldProducer(
+      java.util.List<BytesKey> producers, java.util.Set<BytesKey> withheld) {
+    for (BytesKey producer : producers) {
       if (withheld.contains(producer)) {
         return producer;
       }
@@ -953,13 +959,13 @@ final class ProducerWiring {
       long slot,
       int major,
       ForgeTelemetrySink sink) {
-    java.util.Map<String, Mempool.Tx> kept = new java.util.HashMap<>();
+    java.util.Map<BytesKey, Mempool.Tx> kept = new java.util.HashMap<>();
     for (Mempool.Tx tx : rejudged) {
-      kept.put(java.util.HexFormat.of().formatHex(tx.transaction().txId()), tx);
+      kept.put(BytesKey.of(tx.transaction().txId()), tx);
     }
     List<Mempool.Tx> out = new java.util.ArrayList<>(candidates.size());
     for (Mempool.Tx tx : candidates) {
-      Mempool.Tx again = kept.get(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
+      Mempool.Tx again = kept.get(BytesKey.of(tx.transaction().txId()));
       if (again != null) {
         out.add(again);
       }
