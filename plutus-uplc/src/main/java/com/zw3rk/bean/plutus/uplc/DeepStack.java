@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -40,38 +39,36 @@ final class DeepStack {
    */
   static final long BYTES = 128L << 20;
 
+  /**
+   * Cached daemon pool of 128 MiB-stack threads, so a deep-decode burst reuses workers instead of
+   * paying per-call OS thread creation. Threads are daemons (they never block JVM exit) and carry
+   * the same large fixed stack as the per-call thread did.
+   */
+  private static final java.util.concurrent.ExecutorService POOL =
+      java.util.concurrent.Executors.newCachedThreadPool(
+          r -> {
+            Thread t = new Thread(null, r, "uplc-deep-stack", BYTES);
+            t.setDaemon(true);
+            return t;
+          });
+
   static <T> T run(String name, Supplier<T> task) {
-    var result = new AtomicReference<T>();
-    var error = new AtomicReference<Throwable>();
-    Thread t =
-        new Thread(
-            null,
-            () -> {
-              try {
-                result.set(task.get());
-              } catch (Throwable e) {
-                error.set(e);
-              }
-            },
-            name,
-            BYTES);
-    t.start();
+    java.util.concurrent.Future<T> future = POOL.submit(task::get);
     try {
-      t.join();
+      return future.get();
     } catch (InterruptedException e) {
+      future.cancel(true);
       Thread.currentThread().interrupt();
       throw new IllegalStateException(name + " interrupted", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof RuntimeException re) {
+        throw re;
+      }
+      if (cause instanceof Error err) {
+        throw err;
+      }
+      throw new IllegalStateException(cause);
     }
-    Throwable e = error.get();
-    if (e instanceof RuntimeException re) {
-      throw re;
-    }
-    if (e instanceof Error er) {
-      throw er;
-    }
-    if (e != null) {
-      throw new IllegalStateException(e);
-    }
-    return result.get();
   }
 }

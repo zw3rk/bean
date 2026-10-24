@@ -324,6 +324,13 @@ public final class UplcFlatDecoder {
     /** The read cursor into {@link #typeTags} while parsing one constant type. */
     int typeTagPos;
 
+    /**
+     * Reusable 7-bit-chunk scratch for {@link #readNatural}: one flat program decodes many naturals
+     * (versions, indices, tags, constants), and a fresh array per call is pure churn. The valid
+     * prefix is always {@code [0, n)} for the current call — no state leaks between calls.
+     */
+    private byte[] naturalChunks = new byte[16];
+
     FlatReader(byte[] buf) {
       this.buf = buf;
     }
@@ -405,13 +412,20 @@ public final class UplcFlatDecoder {
      * #readNaturalWord64}).
      */
     BigInteger readNatural() {
-      byte[] chunks = new byte[10];
-      int n = 0;
+      // Single-chunk fast path: values < 128 are one more-bit + 7 data bits.
+      int b0 = readBits(8);
+      if ((b0 & 0x80) == 0) {
+        return BigInteger.valueOf(b0 & 0x7F);
+      }
+      byte[] chunks = this.naturalChunks;
+      chunks[0] = (byte) (b0 & 0x7F);
+      int n = 1;
       boolean more = true;
       while (more) {
         more = readBit() == 1;
         if (n == chunks.length) {
           chunks = java.util.Arrays.copyOf(chunks, n * 2);
+          this.naturalChunks = chunks;
         }
         chunks[n++] = (byte) readBits(7);
       }

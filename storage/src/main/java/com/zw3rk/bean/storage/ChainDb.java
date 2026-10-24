@@ -2158,8 +2158,7 @@ public final class ChainDb implements AutoCloseable {
     if (blocks.isEmpty()) {
       return; // the fragment was empty at close (nothing volatile to resume)
     }
-    ChainExtension.Parent recoveryParent =
-        immutable.tip().map(ChainDb::parentOf).orElse(volatileRecoveryParent);
+    ChainExtension.Parent recoveryParent = immutable.tipParent().orElse(volatileRecoveryParent);
     byte[] recoveryParentHash =
         recoveryParent == null ? new byte[0] : recoveryParent.hash().clone();
     if (!java.util.Arrays.equals(loaded.get().anchorHash(), recoveryParentHash)) {
@@ -2260,8 +2259,8 @@ public final class ChainDb implements AutoCloseable {
       snapshot = fragment.toList();
       anchorHash =
           immutable
-              .tip()
-              .map(StoredBlock::hash)
+              .tipParent()
+              .map(ChainExtension.Parent::hash)
               .orElseGet(
                   () ->
                       volatileRecoveryParent == null

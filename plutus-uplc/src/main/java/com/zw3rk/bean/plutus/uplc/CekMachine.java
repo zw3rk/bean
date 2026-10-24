@@ -72,7 +72,11 @@ public final class CekMachine {
       }
 
       public BuiltinApp withArg(CekValue arg) {
-        var newArgs = new ArrayList<>(args);
+        int n = args.size();
+        var newArgs = new ArrayList<CekValue>(n + 1);
+        for (int i = 0; i < n; i++) {
+          newArgs.add(args.get(i));
+        }
         newArgs.add(arg);
         return new BuiltinApp(builtin, newArgs, forces);
       }

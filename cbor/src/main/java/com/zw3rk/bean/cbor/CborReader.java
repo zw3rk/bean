@@ -16,11 +16,9 @@
  */
 package com.zw3rk.bean.cbor;
 
-import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
-import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
@@ -241,9 +239,8 @@ public final class CborReader {
    * passes over: it never materialises the text, and a skipped item is by construction one bean
    * does not interpret.
    *
-   * <p>Copies bytes into a {@code byte[]} for charset decoding — unlike {@link #readByteString()},
-   * zero-copy via {@link MemorySegment#asSlice} is not used here because charset decoding requires
-   * a {@code byte[]} (or equivalent) input.
+   * <p>Decodes zero-copy via {@link MemorySegment#asSlice} straight into the {@link CharsetDecoder}
+   * — no intermediate {@code byte[]} copy, unlike {@link #readByteString()}'s indefinite form.
    */
   public String readTextString() {
     if (atIndefiniteString(3)) { // 0x7F … chunks … 0xFF
@@ -252,7 +249,10 @@ public final class CborReader {
     long len = readLength(3);
     long start = pos;
     advance(len);
-    return decodeUtf8(src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE));
+    if (len == 0) {
+      return "";
+    }
+    return decodeUtf8(src.asSlice(start, len));
   }
 
   /**
@@ -264,10 +264,14 @@ public final class CborReader {
   private CharsetDecoder utf8Decoder;
 
   /**
-   * Decode {@code bytes} as UTF-8, throwing {@link CborException} on malformed or unmappable input
+   * Decode {@code slice} as UTF-8, throwing {@link CborException} on malformed or unmappable input
    * rather than substituting U+FFFD. See {@link #readTextString()} for why.
    */
-  private String decodeUtf8(byte[] bytes) {
+  private String decodeUtf8(MemorySegment slice) {
+    long byteLen = slice.byteSize();
+    if (byteLen == 0) {
+      return "";
+    }
     CharsetDecoder decoder = utf8Decoder;
     if (decoder == null) {
       decoder =
@@ -280,10 +284,10 @@ public final class CborReader {
     try {
       // CharsetDecoder.decode(ByteBuffer) resets the decoder itself, so a decoder left mid-error by
       // a previous rejected string is safe to reuse.
-      return decoder.decode(ByteBuffer.wrap(bytes)).toString();
+      return decoder.decode(slice.asByteBuffer()).toString();
     } catch (CharacterCodingException malformedUtf8) {
       throw new CborException(
-          "invalid UTF-8 in CBOR text string (" + bytes.length + " byte(s))", malformedUtf8);
+          "invalid UTF-8 in CBOR text string (" + byteLen + " byte(s))", malformedUtf8);
     }
   }
 
@@ -751,9 +755,31 @@ public final class CborReader {
    * truncated string (no terminating break).
    */
   private byte[] readIndefiniteString(int major) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    forEachIndefiniteChunk(major, chunk -> out.write(chunk, 0, chunk.length));
-    return out.toByteArray();
+    // Growable buffer fed chunk-by-chunk via MemorySegment.copy: no per-chunk byte[] allocation.
+    final byte[][] buf = new byte[][] {new byte[64]};
+    final int[] len = new int[1];
+    forEachIndefiniteChunk(
+        major,
+        chunk -> {
+          long n = chunk.byteSize();
+          if (n == 0) {
+            return;
+          }
+          long need = (long) len[0] + n;
+          if (need > Integer.MAX_VALUE) {
+            throw new CborException("indefinite-length string exceeds the supported range");
+          }
+          if (need > buf[0].length) {
+            int cap = buf[0].length;
+            while ((long) cap < need) {
+              cap *= 2;
+            }
+            buf[0] = Arrays.copyOf(buf[0], cap);
+          }
+          MemorySegment.copy(chunk, ValueLayout.JAVA_BYTE, 0, buf[0], len[0], (int) n);
+          len[0] += (int) n;
+        });
+    return Arrays.copyOf(buf[0], len[0]);
   }
 
   /**
@@ -817,7 +843,7 @@ public final class CborReader {
   /** Receives each definite-length chunk of an indefinite-length string, in order. */
   @FunctionalInterface
   private interface ChunkSink {
-    void accept(byte[] chunk);
+    void accept(MemorySegment chunk);
   }
 
   /**
@@ -839,7 +865,7 @@ public final class CborReader {
       long len = readArgument(b & 0x1F);
       long start = pos;
       advance(len);
-      sink.accept(src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE));
+      sink.accept(src.asSlice(start, len));
     }
   }
 

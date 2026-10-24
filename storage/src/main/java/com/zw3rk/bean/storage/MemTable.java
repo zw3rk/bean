@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * The in-memory write buffer of {@link LsmUtxoStore} — the LSM "memtable". It holds the volatile
  * window of UTxO changes (puts and tombstoned deletes) not yet flushed to an on-disk {@link
- * UtxoRun}, keyed and kept sorted by {@link UtxoKey} so a flush feeds the run builder a sorted
- * stream and (later) range scans are cheap.
+ * UtxoRun}, keyed and kept sorted by {@link Key} so a flush feeds the run builder a sorted stream
+ * and (later) range scans are cheap.
  *
  * <p>Each entry is tagged with the <b>slot</b> at which it was written. A {@link #collectSettled
  * flush} moves entries at or below a settled slot (older than the rollback window) into a run and
@@ -47,20 +47,86 @@ public final class MemTable {
 
   private static final byte[] EMPTY = new byte[0];
 
-  /**
-   * Rough per-entry heap cost (UtxoKey + 32B txId + Entry + skiplist node) for the budget figure.
-   */
+  /** Rough per-entry heap cost (Key + 32B txId + Entry + skiplist node) for the budget figure. */
   private static final long ENTRY_OVERHEAD = 96;
 
   /** A stored value: present bytes or a tombstone, tagged with the writing slot. */
   private record Entry(byte[] value, boolean tombstone, long slot) {}
 
-  private final ConcurrentSkipListMap<UtxoKey, Entry> map = new ConcurrentSkipListMap<>();
+  /**
+   * A UTxO key: a 32-byte transaction id and a non-negative output index. {@link #owned} clones the
+   * id (for insertion — the map must own its keys); {@link #probe} borrows it (for lookups — a
+   * short-lived query key that never enters the map). Ordering matches {@link UtxoRun}'s on-disk
+   * key order ({@code txId} as unsigned bytes, then {@code ix} numerically).
+   */
+  private static final class Key implements Comparable<Key> {
+    final byte[] txId;
+    final long ix;
+
+    private Key(byte[] txId, long ix) {
+      this.txId = txId;
+      this.ix = ix;
+    }
+
+    private static void validate(byte[] txId, long ix) {
+      if (txId.length != 32) {
+        throw new IllegalArgumentException("txId must be 32 bytes, was " + txId.length);
+      }
+      if (ix < 0) {
+        throw new IllegalArgumentException("ix must be non-negative, was " + ix);
+      }
+    }
+
+    /** An owning key: clones {@code txId}. For insertion. */
+    static Key owned(byte[] txId, long ix) {
+      byte[] copy = txId.clone();
+      validate(copy, ix);
+      return new Key(copy, ix);
+    }
+
+    /** A borrowing key: shares {@code txId} without cloning. For lookups only. */
+    static Key probe(byte[] txId, long ix) {
+      validate(txId, ix);
+      return new Key(txId, ix);
+    }
+
+    /** An owning copy of this key, for the one insertion path that first probed. */
+    Key toOwned() {
+      // Already validated when probed; the clone keeps the length, the ix is unchanged.
+      return new Key(txId.clone(), ix);
+    }
+
+    byte[] txId() {
+      return txId;
+    }
+
+    long ix() {
+      return ix;
+    }
+
+    @Override
+    public int compareTo(Key o) {
+      int c = java.util.Arrays.compareUnsigned(txId, o.txId);
+      return c != 0 ? c : Long.compare(ix, o.ix); // ix >= 0, so signed compare == numeric order
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Key k && ix == k.ix && java.util.Arrays.equals(txId, k.txId);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * java.util.Arrays.hashCode(txId) + Long.hashCode(ix);
+    }
+  }
+
+  private final ConcurrentSkipListMap<Key, Entry> map = new ConcurrentSkipListMap<>();
   private final AtomicLong approxBytes = new AtomicLong();
 
   /** Insert/overwrite the present value at {@code (txId, ix)} written at {@code slot}. */
   public void put(byte[] txId, long ix, byte[] value, long slot) {
-    Entry prev = map.put(new UtxoKey(txId, ix), new Entry(value, false, slot));
+    Entry prev = map.put(Key.owned(txId, ix), new Entry(value, false, slot));
     approxBytes.addAndGet(entryBytes(value.length) - prevBytes(prev));
   }
 
@@ -68,18 +134,18 @@ public final class MemTable {
    * Mark {@code (txId, ix)} deleted (a tombstone) as of {@code slot} — shadows any value in a run.
    */
   public void delete(byte[] txId, long ix, long slot) {
-    Entry prev = map.put(new UtxoKey(txId, ix), new Entry(EMPTY, true, slot));
+    Entry prev = map.put(Key.owned(txId, ix), new Entry(EMPTY, true, slot));
     approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
   }
 
   /**
    * Spend {@code (txId, ix)} at {@code slot}: a present entry written strictly after {@code
    * flushedFrontier} is known never to have reached a run, so it is removed outright; anything else
-   * is tombstoned. A single {@link UtxoKey} and a single skip-list operation — the same verdict the
+   * is tombstoned. A single probe key and a single skip-list operation — the same verdict the
    * {@code isPresentWrittenAfter}/{@code remove}/{@code delete} sequence reaches.
    */
   public void spend(byte[] txId, long ix, long slot, long flushedFrontier) {
-    UtxoKey k = new UtxoKey(txId, ix);
+    Key k = Key.probe(txId, ix);
     Entry existing = map.get(k);
     if (existing != null && !existing.tombstone && existing.slot > flushedFrontier) {
       Entry prev = map.remove(k);
@@ -87,14 +153,14 @@ public final class MemTable {
         approxBytes.addAndGet(-(entryBytes(prev.tombstone ? 0 : prev.value.length)));
       }
     } else {
-      Entry prev = map.put(k, new Entry(EMPTY, true, slot));
+      Entry prev = map.put(k.toOwned(), new Entry(EMPTY, true, slot));
       approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
     }
   }
 
   /** Drop {@code (txId, ix)} from the memtable entirely (an unflushed create that is now spent). */
   public void remove(byte[] txId, long ix) {
-    Entry prev = map.remove(new UtxoKey(txId, ix));
+    Entry prev = map.remove(Key.probe(txId, ix));
     if (prev != null) {
       approxBytes.addAndGet(-(entryBytes(prev.tombstone ? 0 : prev.value.length)));
     }
@@ -110,7 +176,7 @@ public final class MemTable {
 
   /** The 3-state lookup at {@code (txId, ix)} within this memtable layer. */
   public UtxoLookup get(byte[] txId, long ix) {
-    Entry e = map.get(new UtxoKey(txId, ix));
+    Entry e = map.get(Key.probe(txId, ix));
     if (e == null) {
       return UtxoLookup.ABSENT;
     }
@@ -123,7 +189,7 @@ public final class MemTable {
    * have reached a run.
    */
   public boolean isPresentWrittenAfter(byte[] txId, long ix, long slot) {
-    Entry e = map.get(new UtxoKey(txId, ix));
+    Entry e = map.get(Key.probe(txId, ix));
     return e != null && !e.tombstone && e.slot > slot;
   }
 
@@ -137,9 +203,9 @@ public final class MemTable {
    */
   public List<KeyLookup> snapshotSorted() {
     List<KeyLookup> out = new ArrayList<>(map.size());
-    for (Map.Entry<UtxoKey, Entry> e : map.entrySet()) {
+    for (Map.Entry<Key, Entry> e : map.entrySet()) {
       Entry v = e.getValue();
-      UtxoKey k = e.getKey();
+      Key k = e.getKey();
       out.add(
           new KeyLookup(
               UtxoRun.key(k.txId(), k.ix()),
@@ -168,17 +234,17 @@ public final class MemTable {
    */
   public List<UtxoRun.Entry> collectSettled(long settledSlot) {
     List<UtxoRun.Entry> out = new ArrayList<>();
-    for (Map.Entry<UtxoKey, Entry> e : map.entrySet()) {
+    for (Map.Entry<Key, Entry> e : map.entrySet()) {
       Entry v = e.getValue();
       if (v.slot <= settledSlot) {
-        UtxoKey k = e.getKey();
+        Key k = e.getKey();
         out.add(
             v.tombstone
                 ? UtxoRun.Entry.tombstone(k.txId(), k.ix())
                 : UtxoRun.Entry.of(k.txId(), k.ix(), v.value));
       }
     }
-    return out; // skiplist iteration is in UtxoKey order == UtxoRun key order
+    return out; // skiplist iteration is in Key order == UtxoRun key order
   }
 
   /**
@@ -188,7 +254,7 @@ public final class MemTable {
    */
   public int removeSettled(long settledSlot) {
     int n = 0;
-    for (Iterator<Map.Entry<UtxoKey, Entry>> it = map.entrySet().iterator(); it.hasNext(); ) {
+    for (Iterator<Map.Entry<Key, Entry>> it = map.entrySet().iterator(); it.hasNext(); ) {
       Entry v = it.next().getValue();
       if (v.slot <= settledSlot) {
         approxBytes.addAndGet(-(entryBytes(v.tombstone ? 0 : v.value.length)));

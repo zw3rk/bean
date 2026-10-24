@@ -485,9 +485,13 @@ public final class StrictCborReader {
    */
   public static final class IntKeyedMapDecoder {
     private final StrictCborReader owner;
-    // LinkedHashMap so a deterministic key order is used when reporting a missing required key.
-    private final Map<Integer, FieldHandler> handlers = new LinkedHashMap<>();
-    private final Set<Integer> required = new HashSet<>();
+    // Primitive fast path for keys 0..63: a handler array and a required bitmask, so the common
+    // small-key schema pays no boxing or map hashing. Keys outside that range (negative or >= 64)
+    // spill into lazily-allocated overflow collections.
+    private final FieldHandler[] fastHandlers = new FieldHandler[64];
+    private long requiredMask = 0L;
+    private Map<Integer, FieldHandler> overflowHandlers;
+    private Set<Integer> overflowRequired;
     private UnknownKeyPolicy unknownKeys = UnknownKeyPolicy.REJECT;
     private DuplicateKeyPolicy duplicateKeys = DuplicateKeyPolicy.REJECT;
     private boolean requireDefinite = false;
@@ -498,7 +502,14 @@ public final class StrictCborReader {
 
     /** Register an optional field handler for {@code key}. */
     public IntKeyedMapDecoder field(int key, FieldHandler handler) {
-      handlers.put(key, handler);
+      if (key >= 0 && key < 64) {
+        fastHandlers[key] = handler;
+      } else {
+        if (overflowHandlers == null) {
+          overflowHandlers = new LinkedHashMap<>();
+        }
+        overflowHandlers.put(key, handler);
+      }
       return this;
     }
 
@@ -506,8 +517,15 @@ public final class StrictCborReader {
      * Register a required field handler for {@code key}; {@link #decode()} fails if it is absent.
      */
     public IntKeyedMapDecoder required(int key, FieldHandler handler) {
-      handlers.put(key, handler);
-      required.add(key);
+      field(key, handler);
+      if (key >= 0 && key < 64) {
+        requiredMask |= (1L << key);
+      } else {
+        if (overflowRequired == null) {
+          overflowRequired = new HashSet<>();
+        }
+        overflowRequired.add(key);
+      }
       return this;
     }
 
@@ -535,10 +553,12 @@ public final class StrictCborReader {
     /** Decode the map per the registered schema and policies. */
     public void decode() {
       CborReader r = owner.reader;
-      // `seen` does double duty here — the duplicate-key policy *and* the required-key presence
-      // check — so this decoder keeps its own set rather than going through forEachKeyedEntry; the
-      // header/definite/indefinite loop is still the shared one.
-      Set<Integer> seen = new HashSet<>();
+      // `seenMask`/`overflowSeen` do double duty here — the duplicate-key policy *and* the
+      // required-key presence check — so this decoder keeps its own sets rather than going through
+      // forEachKeyedEntry; the header/definite/indefinite loop is still the shared one.
+      long[] seenMask = {0L};
+      @SuppressWarnings("unchecked")
+      Set<Integer>[] overflowSeen = new Set[1];
       iterateMap(
           r,
           requireDefinite,
@@ -546,10 +566,23 @@ public final class StrictCborReader {
             // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
             // duplicate is caught regardless of whether a handler is registered for the key.
             int key = owner.readSmallTag(Integer.MAX_VALUE);
-            if (!seen.add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
-              throw new CborException("duplicate key " + key + " in a keyed map");
+            final FieldHandler handler;
+            if (key >= 0 && key < 64) {
+              long bit = 1L << key;
+              if ((seenMask[0] & bit) != 0L && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+                throw new CborException("duplicate key " + key + " in a keyed map");
+              }
+              seenMask[0] |= bit;
+              handler = fastHandlers[key];
+            } else {
+              if (overflowSeen[0] == null) {
+                overflowSeen[0] = new HashSet<>();
+              }
+              if (!overflowSeen[0].add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+                throw new CborException("duplicate key " + key + " in a keyed map");
+              }
+              handler = overflowHandlers != null ? overflowHandlers.get(key) : null;
             }
-            FieldHandler handler = handlers.get(key);
             if (handler != null) {
               handler.read(owner);
             } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
@@ -558,9 +591,25 @@ public final class StrictCborReader {
               throw new CborException("unknown key " + key + " in a keyed map");
             }
           });
-      if (!seen.containsAll(required)) {
-        List<Integer> missing = new ArrayList<>(required);
-        missing.removeAll(seen);
+      long missingMask = requiredMask & ~seenMask[0];
+      boolean missingOverflow =
+          overflowRequired != null
+              && (overflowSeen[0] == null || !overflowSeen[0].containsAll(overflowRequired));
+      if (missingMask != 0L || missingOverflow) {
+        // Fast-path keys report in ascending order; any missing overflow keys follow.
+        List<Integer> missing = new ArrayList<>();
+        while (missingMask != 0L) {
+          int k = Long.numberOfTrailingZeros(missingMask);
+          missing.add(k);
+          missingMask &= missingMask - 1;
+        }
+        if (missingOverflow) {
+          for (int k : overflowRequired) {
+            if (overflowSeen[0] == null || !overflowSeen[0].contains(k)) {
+              missing.add(k);
+            }
+          }
+        }
         throw new CborException("missing required key(s) " + missing + " in a keyed map");
       }
     }
