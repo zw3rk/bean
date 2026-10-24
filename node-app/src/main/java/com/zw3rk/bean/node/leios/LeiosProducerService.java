@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosSeatEvidence;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.NodeFatal;
@@ -372,7 +373,7 @@ public final class LeiosProducerService {
   private volatile WireGeneration demoWire = WireGeneration.W36;
 
   /** Per-announcing-RB respin context (tally + cert). Created at most once per RB hash. */
-  private final ConcurrentHashMap<String, RbContext> byRbHash = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<BytesKey, RbContext> byRbHash = new ConcurrentHashMap<>();
 
   /**
    * Bean's currently selected tip header hash — the respin vote gate ("vote only when the selected
@@ -2766,7 +2767,7 @@ public final class LeiosProducerService {
     try {
       CommitteeState state = committeeState;
       byRbHash.computeIfAbsent(
-          java.util.HexFormat.of().formatHex(rbHash),
+          BytesKey.of(rbHash),
           k -> {
             rbAnnounced.incrementAndGet();
             // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
@@ -2872,7 +2873,7 @@ public final class LeiosProducerService {
    * seam: the per-RB lifecycle is not observable through the public surface.
    */
   RbContext contextFor(byte[] rbHash) {
-    return byRbHash.get(java.util.HexFormat.of().formatHex(rbHash));
+    return byRbHash.get(BytesKey.of(rbHash));
   }
 
   /**
@@ -3156,7 +3157,7 @@ public final class LeiosProducerService {
   public void onDemoVotes(List<DemoLeiosNotify.Vote> votes) {
     for (DemoLeiosNotify.Vote vote : votes) {
       votesReceived.incrementAndGet();
-      RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(vote.rbHash()));
+      RbContext ctx = byRbHash.get(BytesKey.of(vote.rbHash()));
       if (ctx == null) {
         votesForUnknownRb.incrementAndGet();
         // Vote-ledger: a follow gap worth an RCA row — peers vote on an RB bean never saw.
@@ -3379,7 +3380,7 @@ public final class LeiosProducerService {
       // A relabelled identical committee keeps verifying for the earlier epochs it was installed
       // for, so the test is the committee's validity RANGE, not its latest label alone.
       epochOk = inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot));
-      RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(parentHash));
+      RbContext ctx = byRbHash.get(BytesKey.of(parentHash));
       announcer = ctx != null;
       // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
       // prototype-2026w36 (derived from the three period lengths and the era's slot length —
@@ -3587,7 +3588,7 @@ public final class LeiosProducerService {
     if (tip.isEmpty()) {
       return; // tip unknown — cannot establish "tip IS the announcer"
     }
-    RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(tip.get()));
+    RbContext ctx = byRbHash.get(BytesKey.of(tip.get()));
     if (ctx == null) {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }

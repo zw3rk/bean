@@ -19,14 +19,15 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ScriptDataBuilder.*;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -343,11 +344,6 @@ public final class ScriptContextBuilder {
     return "TxOutFromInput " + HexFormat.of().formatHex(in.txId()) + "#" + in.index();
   }
 
-  /** Content key of a transaction input (the record's equality is reference-based). */
-  private static String txInKey(Transaction.Input in) {
-    return HexFormat.of().formatHex(in.txId()) + '#' + in.index();
-  }
-
   /**
    * Upstream's {@code TxOutSource}: the created-output index a translated {@code TxOut} came from.
    */
@@ -356,10 +352,7 @@ public final class ScriptContextBuilder {
   }
 
   /** Ascending by (txId bytes, index) — the ledger's {@code TxIn} ordering for txInfo inputs. */
-  private static final Comparator<Transaction.Input> TXIN_ORDER =
-      Comparator.<Transaction.Input, byte[]>comparing(
-              Transaction.Input::txId, (x, y) -> Arrays.compareUnsigned(x, y))
-          .thenComparingLong(Transaction.Input::index);
+  private static final Comparator<Transaction.Input> TXIN_ORDER = Comparator.naturalOrder();
 
   /**
    * The inputs sorted into the ledger's {@code TxIn} order (ascending by txId bytes, then index) —
@@ -1378,14 +1371,12 @@ public final class ScriptContextBuilder {
     // accepts the overlap (BabbageNonDisjointRefInputs is PV 9 and 10 only). Both lists arrive in
     // canonical TxIn order, so the intersection is reported in that order.
     if (protocolMajor >= 11 && !sortedInputs.isEmpty() && !sortedRefInputs.isEmpty()) {
-      Set<String> spent = new HashSet<>(sortedInputs.size() * 2);
-      for (Transaction.Input in : sortedInputs) {
-        spent.add(txInKey(in));
-      }
-      Set<String> seen = new HashSet<>();
+      Set<Transaction.Input> spent = HashSet.newHashSet(sortedInputs.size());
+      spent.addAll(sortedInputs);
+      Set<Transaction.Input> seen = new HashSet<>();
       List<Transaction.Input> overlap = new ArrayList<>();
       for (Transaction.Input in : sortedRefInputs) {
-        if (spent.contains(txInKey(in)) && seen.add(txInKey(in))) {
+        if (spent.contains(in) && seen.add(in)) {
           overlap.add(in);
         }
       }
@@ -1874,9 +1865,9 @@ public final class ScriptContextBuilder {
    * plutus_data} as a flat list ({@code ConwayTx} witness key 4), so without this dedup it emits a
    * duplicate {@code txInfoData} entry, inflating the ScriptContext a script folds over (a
    * constant, input-independent phase-2 ExBudget over-count — the safe-direction Class A V1-SPEND
-   * memory cluster). A {@code LinkedHashMap} keyed by the hash (hex) keeps the first datum per
-   * hash; the subsequent sort makes the result independent of first-seen order anyway. Regression:
-   * {@code Regression_duplicate_witness_datum_dedup}.
+   * memory cluster). A map keyed by the hash content keeps the first datum per hash; the subsequent
+   * sort makes the result independent of first-seen order anyway. Regression: {@code
+   * Regression_duplicate_witness_datum_dedup}.
    */
   private static List<DatumEntry> sortedDatums(WitnessSet ws) {
     return sortedDatums(ws.plutusDatums());
@@ -1884,10 +1875,10 @@ public final class ScriptContextBuilder {
 
   /** {@link #sortedDatums(WitnessSet)} over the witness set's {@code plutus_data} list. */
   private static List<DatumEntry> sortedDatums(List<byte[]> plutusDatums) {
-    Map<String, DatumEntry> byHash = new LinkedHashMap<>(plutusDatums.size());
+    Map<BytesKey, DatumEntry> byHash = HashMap.newHashMap(plutusDatums.size());
     for (byte[] datum : plutusDatums) {
       byte[] hash = Blake2b.hash256(datum);
-      byHash.putIfAbsent(HexFormat.of().formatHex(hash), new DatumEntry(hash, datum));
+      byHash.putIfAbsent(BytesKey.of(hash), new DatumEntry(hash, datum));
     }
     List<DatumEntry> entries = new ArrayList<>(byHash.values());
     entries.sort((x, y) -> Arrays.compareUnsigned(x.hash(), y.hash()));
