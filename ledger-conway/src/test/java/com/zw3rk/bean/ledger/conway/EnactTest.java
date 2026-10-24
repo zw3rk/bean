@@ -159,6 +159,21 @@ final class EnactTest {
   }
 
   @Test
+  void skippedKeyCounterIsExportedAsAPrometheusSeries() {
+    // (+) the series carries the live counter, so a dropped enactment is visible on /metrics.
+    Enact.applyParameterChange(pparams(9), update(48, 7)); // index 45 past the 31 entries
+    String text = Enact.prometheus();
+    assertTrue(text.contains("# TYPE bean_enact_skipped_update_keys_total counter\n"), text);
+    assertTrue(
+        text.contains("\nbean_enact_skipped_update_keys_total " + Enact.skippedUpdateKeyCount()),
+        text);
+    // (-) an in-range update leaves the exported value where it was.
+    String before = Enact.prometheus();
+    Enact.applyParameterChange(pparams(9), update(0, 5));
+    assertEquals(before, Enact.prometheus());
+  }
+
+  @Test
   void updateKeyToArrayIndexMapping() {
     // The 3-key gap (12–15, the non-updatable protocolVersion) shifts later keys down by 3.
     assertEquals(0, Enact.arrayIndexForUpdateKey(0));

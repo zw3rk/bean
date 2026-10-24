@@ -53,6 +53,10 @@ final class BootConfigStage {
   private static final java.util.concurrent.atomic.AtomicBoolean DIJKSTRA_INTAKE_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
+  /** The enact skipped-update-keys counter is registered once per process. */
+  private static final java.util.concurrent.atomic.AtomicBoolean ENACT_SKIPPED_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private BootConfigStage() {}
 
   /**
@@ -250,6 +254,13 @@ final class BootConfigStage {
                 "dijkstra-intake",
                 com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
       }
+    }
+    // An enacted parameter change dropped for want of a wide enough served array is otherwise
+    // visible only as a WARNING in the log: export the cumulative count on /metrics.
+    if (ENACT_SKIPPED_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register(
+              "enact-skipped-update-keys", com.zw3rk.bean.ledger.conway.Enact::prometheus);
     }
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the

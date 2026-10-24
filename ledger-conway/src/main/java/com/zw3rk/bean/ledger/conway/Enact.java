@@ -79,6 +79,19 @@ public final class Enact {
     return skippedUpdateKeys.get();
   }
 
+  /**
+   * {@link #skippedUpdateKeyCount} in Prometheus text form. Non-zero means an enacted parameter
+   * change was not applied for want of a wide enough served array (see the counter's note).
+   */
+  public static String prometheus() {
+    return "# HELP bean_enact_skipped_update_keys_total protocol_param_update entries not enacted"
+        + " because the served pparams array is too short for their index (cumulative)\n"
+        + "# TYPE bean_enact_skipped_update_keys_total counter\n"
+        + "bean_enact_skipped_update_keys_total "
+        + skippedUpdateKeyCount()
+        + "\n";
+  }
+
   private Enact() {}
 
   /** The positional index of {@code protocolVersion} in the Conway PParams array. */
