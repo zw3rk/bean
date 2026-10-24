@@ -19,14 +19,19 @@ package com.zw3rk.bean.consensus.leios;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -196,5 +201,71 @@ final class LeiosVoteTallyTest {
     assertTrue(tally.offer(member));
     assertFalse(tally.offer(member), "duplicate vote from the same seat rejected");
     assertEquals(1, tally.collectedCount());
+  }
+
+  /**
+   * CRY33-1 (−): accepted votes that cancel to the identity yield no certificate from either
+   * overload. White-box by necessity: {@link LeiosVoteTally#offer} verifies every vote under its
+   * seat's key and distinct verifying keys cannot sum to zero, so a canceling pair is unreachable
+   * through the public API — the guard is defence in depth for key material the demo scheme cannot
+   * express.
+   */
+  @Test
+  void cancelingVotesYieldNoCertificate() throws Exception {
+    byte[] rb = rbHash(8);
+    LeiosCommittee c = committee();
+    List<byte[]> keys = keys(c);
+    LeiosVoteTally tally = new LeiosVoteTally(c, keys, rb, 3, 4);
+    byte[] pre = LeiosVoteTally.preimage(rb);
+    BigInteger sk = BlsVote.secretKeyFromSeed("cry33-1-tally".getBytes(StandardCharsets.UTF_8));
+    byte[] sig = BlsVote.signLeios(sk, pre, pre);
+    byte[] neg = BlsVote.signLeios(BlsVote.GROUP_ORDER.subtract(sk), pre, pre);
+    assertNull(
+        BlsVote.aggregateSignatures(List.of(sig, neg)), "the pair really cancels to the identity");
+    seatVotes(tally, 1, sig, 2, neg);
+    assertTrue(tally.hasQuorum(), "seats {1,2} = 500/600 reach τ=3/4");
+    assertTrue(tally.certificate().isEmpty(), "canceling votes ⇒ no certificate");
+    assertTrue(
+        tally.certificate(LeiosSeatEvidence.none(keys).with(List.of(1, 2))).isEmpty(),
+        "canceling votes ⇒ no certificate from the evidence overload either");
+  }
+
+  /**
+   * CRY33-1 (+): the same white-box harness with non-canceling votes still certifies (guards the
+   * harness itself, and guards against an overcorrection that refuses every aggregate).
+   */
+  @Test
+  void nonCancelingVotesStillCertify() throws Exception {
+    byte[] rb = rbHash(9);
+    LeiosCommittee c = committee();
+    List<byte[]> keys = keys(c);
+    LeiosVoteTally tally = new LeiosVoteTally(c, keys, rb, 3, 4);
+    byte[] pre = LeiosVoteTally.preimage(rb);
+    // Genuine seat-key demo votes (as offer() would accept): non-canceling by construction.
+    byte[] sig1 =
+        BlsVote.signDemoVote(
+            BlsVote.demoVoteSecretKeyFromPoolId(c.member(1).orElseThrow().poolId()), pre);
+    byte[] sig2 =
+        BlsVote.signDemoVote(
+            BlsVote.demoVoteSecretKeyFromPoolId(c.member(2).orElseThrow().poolId()), pre);
+    seatVotes(tally, 1, sig1, 2, sig2);
+    Optional<LeiosCert> cert = tally.certificate();
+    assertTrue(cert.isPresent(), "non-canceling votes ⇒ a certificate");
+    assertTrue(LeiosVoteTally.verify(c, keys, rb, cert.get(), 3, 4));
+  }
+
+  /** Directly seat two accepted votes, bypassing {@link LeiosVoteTally#offer} (see above). */
+  private static void seatVotes(
+      LeiosVoteTally tally, int seat1, byte[] sig1, int seat2, byte[] sig2) throws Exception {
+    Constructor<?> accepted =
+        Class.forName("com.zw3rk.bean.consensus.leios.LeiosVoteTally$Accepted")
+            .getDeclaredConstructor(int.class, byte[].class);
+    accepted.setAccessible(true);
+    Field signatures = LeiosVoteTally.class.getDeclaredField("signatures");
+    signatures.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    TreeMap<Integer, Object> votes = (TreeMap<Integer, Object>) signatures.get(tally);
+    votes.put(seat1, accepted.newInstance(seat1, sig1));
+    votes.put(seat2, accepted.newInstance(seat2, sig2));
   }
 }
