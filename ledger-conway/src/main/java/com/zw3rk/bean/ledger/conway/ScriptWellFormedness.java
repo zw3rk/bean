@@ -63,10 +63,12 @@ import java.util.Map;
  * {@code is_valid=false} block into a phase-1 rejection, and would refuse at admission a
  * transaction upstream admits.
  *
- * <p>Not judged (documented limits): the ledger-language <em>introduction</em> gate ({@code
- * LedgerLanguageNotAvailableError}, {@code SerialisedScript.hs:256-259}), which no transaction of a
- * Babbage-or-later chain can trip because the transaction decoders already refuse a language before
- * its era.
+ * <p>Judged (the ledger-language <em>introduction</em> gate, {@code
+ * LedgerLanguageNotAvailableError}, {@code SerialisedScript.hs:256-259}): a PlutusV3 script is
+ * malformed at {@code 0 < protocolMajor < 9} (Chang introduces V3), even when its program would
+ * otherwise decode — the failure is phase 1, not the phase-2 version case. The transaction decoders
+ * already refuse a V3 {@code script_ref} at a Babbage decoder version, so on a live
+ * Babbage-or-later chain this arm trips only for witness-set scripts.
  *
  * <p>State-free: every method is a function of its arguments.
  */
@@ -190,8 +192,10 @@ public final class ScriptWellFormedness {
     int plutusMajor = rules.protocolVersion(protocolMajor);
     // A script in both sets is decoded once; the verdict is a function of the script alone.
     Map<String, Boolean> verdicts = new HashMap<>();
-    List<byte[]> badWitnesses = collectMalformed(witnessScripts, verdicts, rules, plutusMajor);
-    List<byte[]> badReferences = collectMalformed(referenceScripts, verdicts, rules, plutusMajor);
+    List<byte[]> badWitnesses =
+        collectMalformed(witnessScripts, verdicts, rules, plutusMajor, protocolMajor);
+    List<byte[]> badReferences =
+        collectMalformed(referenceScripts, verdicts, rules, plutusMajor, protocolMajor);
     return new Verdict(badWitnesses, badReferences, verdicts.size());
   }
 
@@ -233,11 +237,20 @@ public final class ScriptWellFormedness {
   }
 
   /**
-   * Whether the ledger can deserialise {@code script} at {@code plutusMajor}: upstream's {@code
-   * deserialiseScript}. Any failure other than the phase-2 version case is malformed, including an
-   * {@link Error} (fail closed, as phase 2's C1 rule does).
+   * Whether the ledger can deserialise {@code script} at {@code plutusMajor} under {@code
+   * protocolMajor}: upstream's {@code deserialiseScript}. Any failure other than the phase-2
+   * version case is malformed, including an {@link Error} (fail closed, as phase 2's C1 rule does).
+   * A PlutusV3 script is malformed before Chang: {@code ledgerLanguageIntroducedIn} is 9 for V3
+   * ({@code SerialisedScript.hs:256-259}), so at {@code 0 < protocolMajor < 9} upstream raises
+   * {@code LedgerLanguageNotAvailableError}, not a phase-2 failure.
    */
-  static boolean isWellFormed(WitnessSet.PlutusScript script, PlutusRules rules, int plutusMajor) {
+  static boolean isWellFormed(
+      WitnessSet.PlutusScript script, PlutusRules rules, int plutusMajor, int protocolMajor) {
+    if (protocolMajor > 0
+        && protocolMajor < 9
+        && script.language() == WitnessSet.PlutusScript.Language.V3) {
+      return false;
+    }
     try {
       UplcFlatDecoder.decode(
           Phase2Validator.scriptFlat(script.cbor(), script.language()),
@@ -264,12 +277,14 @@ public final class ScriptWellFormedness {
       Map<String, WitnessSet.PlutusScript> scripts,
       Map<String, Boolean> verdicts,
       PlutusRules rules,
-      int plutusMajor) {
+      int plutusMajor,
+      int protocolMajor) {
     List<byte[]> bad = new ArrayList<>();
     for (Map.Entry<String, WitnessSet.PlutusScript> entry : scripts.entrySet()) {
       boolean ok =
           verdicts.computeIfAbsent(
-              entry.getKey(), ignored -> isWellFormed(entry.getValue(), rules, plutusMajor));
+              entry.getKey(),
+              ignored -> isWellFormed(entry.getValue(), rules, plutusMajor, protocolMajor));
       if (!ok) {
         bad.add(entry.getValue().scriptHash());
       }
