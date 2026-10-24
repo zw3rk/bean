@@ -34,8 +34,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * be a wrong count; it would be a ~13× amplification of the vote fan-out on precisely the link
  * budget the participation fix is trying to buy back.
  *
- * <p>Keyed exactly like {@code LeiosVoteBuffer.dedupKey} — {@code (rbHash, voterId, signature)} —
- * so the two dedup surfaces cannot disagree about what "the same vote" means. Bounded and
+ * <p>Keyed exactly like {@code LeiosVoteBuffer.voteKey} — {@code (rbHash, voterId, signature)} — so
+ * the two dedup surfaces cannot disagree about what "the same vote" means. Bounded and
  * insertion-ordered: the oldest key is evicted first, which matches the traffic (a vote is only
  * useful inside its four-slot window, so a key that has aged out of the set can never gate a live
  * vote).
@@ -56,7 +56,8 @@ public final class LeiosVoteDedupGate {
   public static final LeiosVoteDedupGate DISABLED = new LeiosVoteDedupGate(0);
 
   private final int capacity;
-  private final LinkedHashSet<String> seen = new LinkedHashSet<>();
+  // PERF-BYTES-R2-03: binary keys — no per-vote hex formatting or string concatenation.
+  private final LinkedHashSet<LeiosVoteBuffer.VoteKey> seen = new LinkedHashSet<>();
   private final AtomicLong receivedCount = new AtomicLong();
   private final AtomicLong duplicateCount = new AtomicLong();
 
@@ -87,7 +88,7 @@ public final class LeiosVoteDedupGate {
     synchronized (seen) {
       for (int i = 0; i < batch.size(); i++) {
         DemoLeiosNotify.Vote vote = batch.get(i);
-        boolean duplicate = vote == null || !seen.add(LeiosVoteBuffer.dedupKey(vote));
+        boolean duplicate = vote == null || !seen.add(LeiosVoteBuffer.voteKey(vote));
         if (duplicate) {
           duplicateCount.incrementAndGet();
           if (fresh == null) {

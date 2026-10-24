@@ -182,7 +182,9 @@ public final class StakingLsqQueries {
    */
   private static final java.util.Comparator<Credential> CREDENTIAL_ORD =
       java.util.Comparator.comparing(Credential::script, java.util.Comparator.reverseOrder())
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+          // PERF-BYTES-R2-02: compare the record fields directly — the Credential::hash accessor
+          // clones the 28-byte array, so method-reference comparison cloned twice per step.
+          .thenComparing((Credential a, Credential b) -> Arrays.compareUnsigned(a.hash, b.hash));
 
   /** Unsigned lexicographic byte-array order. */
   private static final java.util.Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;

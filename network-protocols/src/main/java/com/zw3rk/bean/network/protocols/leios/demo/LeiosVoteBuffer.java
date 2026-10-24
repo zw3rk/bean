@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -30,11 +31,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * many peers at O(1) memory per subscriber (PLAN-RELAY-leios-carriage.md §2.2).
  *
  * <p>Unlike {@link LeiosRelayStore} (§1.6 of the plan), a stalled subscriber pins NOTHING: a
- * subscriber's cursor is a plain {@code long} sequence number into a fixed-capacity circular
- * array, not a reference into an append-only linked log. A cursor that falls behind the ring's
- * retained window is fast-forwarded to the oldest still-held vote (counted as {@link
- * #laggedOut()}), and a vote evicted to make room is simply overwritten in the array — nothing
- * downstream can keep it reachable.
+ * subscriber's cursor is a plain {@code long} sequence number into a fixed-capacity circular array,
+ * not a reference into an append-only linked log. A cursor that falls behind the ring's retained
+ * window is fast-forwarded to the oldest still-held vote (counted as {@link #laggedOut()}), and a
+ * vote evicted to make room is simply overwritten in the array — nothing downstream can keep it
+ * reachable.
  *
  * <p>Carries <b>votes only</b>: {@link #block} and {@link #txs} are always the empty hold, exactly
  * like an unserviced protocol (never a reply), so this layer can never be tricked into offering an
@@ -44,8 +45,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * an authenticated producer or a public subscriber does (plan §3):
  *
  * <ol>
- *   <li>{@link #put} truncates an oversized ingest batch to {@link #MAX_VOTES_PER_INGEST_BATCH}
- *       and drops the oldest ring entries until the fixed-capacity array is respected;
+ *   <li>{@link #put} truncates an oversized ingest batch to {@link #MAX_VOTES_PER_INGEST_BATCH} and
+ *       drops the oldest ring entries until the fixed-capacity array is respected;
  *   <li>{@link #notificationSource} caps concurrent subscribers at {@link #MAX_SUBSCRIBERS}; past
  *       that a fresh subscription is a legal empty hold (parks forever), never an error;
  *   <li>{@link #reclaim()} drops the whole ring on demand — the memory governor's heap actuator.
@@ -65,14 +66,16 @@ public final class LeiosVoteBuffer implements LeiosServable {
   /** Hard cap on concurrently-held subscriptions; past this a new one is an empty hold. */
   public static final int MAX_SUBSCRIBERS = 256;
 
-  /** Hard cap on votes admitted from one {@link #put} call, well under the 65 536 decode ceiling. */
+  /**
+   * Hard cap on votes admitted from one {@link #put} call, well under the 65 536 decode ceiling.
+   */
   public static final int MAX_VOTES_PER_INGEST_BATCH = 512;
 
   private static final HexFormat HEX = HexFormat.of();
 
   private final long maxBytes;
   private final DemoLeiosNotify.Vote[] ring; // fixed ring slots = maxBytes / VOTE_HEAP_BYTES, >= 1
-  private final Set<String> dedup = new HashSet<>();
+  private final Set<VoteKey> dedup = new HashSet<>();
   private final Object lock = new Object();
 
   // Sequence numbers: ring[(i % capacity)] holds the vote at sequence i for headIndex <= i <
@@ -106,19 +109,18 @@ public final class LeiosVoteBuffer implements LeiosServable {
    * mechanism be confirmed or ruled out from the numbers instead of argued about.
    */
   private final AtomicLong ingestTruncatedCount = new AtomicLong();
+
   private final AtomicInteger subscriberCount = new AtomicInteger();
 
   /** Hop tracing: opt-in and sampled — see {@link #put}. */
-  private static final boolean HOP_TRACE =
-      Boolean.getBoolean("cardano.bean.leios.vote.hopTrace");
+  private static final boolean HOP_TRACE = Boolean.getBoolean("cardano.bean.leios.vote.hopTrace");
 
   private static final long HOP_TRACE_SAMPLE =
       Math.max(1, Long.getLong("cardano.bean.leios.vote.hopTrace.sample", 20L));
 
   private static final AtomicLong hopTraceSeq = new AtomicLong();
 
-  private static final System.Logger LOG =
-      System.getLogger(LeiosVoteBuffer.class.getName());
+  private static final System.Logger LOG = System.getLogger(LeiosVoteBuffer.class.getName());
 
   public LeiosVoteBuffer(long maxBytes) {
     if (maxBytes < VOTE_HEAP_BYTES) {
@@ -173,13 +175,13 @@ public final class LeiosVoteBuffer implements LeiosServable {
         if (!isShapeValid(vote)) {
           continue;
         }
-        String key = dedupKey(vote);
+        VoteKey key = voteKey(vote);
         if (!dedup.add(key)) {
           continue; // already held — a buggy/hostile producer cannot multiply one vote
         }
         if (nextIndex - headIndex == ring.length) {
           DemoLeiosNotify.Vote evicted = ring[(int) (headIndex % ring.length)];
-          dedup.remove(dedupKey(evicted));
+          dedup.remove(voteKey(evicted));
           headIndex++;
           droppedCount.incrementAndGet();
         }
@@ -208,10 +210,47 @@ public final class LeiosVoteBuffer implements LeiosServable {
    * The identity of a vote for dedup: {@code (rbHash, voterId, signature)}. Package-visible because
    * {@link LeiosVoteDedupGate} gates the SAME votes one hop earlier (at {@code putVotes}, before
    * the store fans them out) and the two surfaces must not disagree about what "the same vote" is.
+   *
+   * <p>PERF-BYTES-R2-03: a binary key — no per-vote hex formatting and string concatenation.
+   * Equality matches the old {@code hex(rbHash) + ':' + voterId + ':' + hex(signature)} string key
+   * exactly (hex and decimal encodings are injective, and neither alphabet contains {@code ':'}).
    */
-  static String dedupKey(DemoLeiosNotify.Vote vote) {
-    return HEX.formatHex(vote.rbHash()) + ':' + vote.voterId() + ':' + HEX.formatHex(
-        vote.signature());
+  static VoteKey voteKey(DemoLeiosNotify.Vote vote) {
+    return new VoteKey(vote.rbHash(), vote.voterId(), vote.signature());
+  }
+
+  /**
+   * PERF-BYTES-R2-03: the binary identity of a vote for dedup. Owns defensive copies of the hash
+   * and signature with a precomputed hash code, so set admission/probing hashes fixed-size arrays
+   * instead of formatting and hashing variable-length hex strings.
+   */
+  static final class VoteKey {
+    private final byte[] rbHash;
+    private final int voterId;
+    private final byte[] signature;
+    private final int hashCode;
+
+    VoteKey(byte[] rbHash, int voterId, byte[] signature) {
+      this.rbHash = rbHash.clone();
+      this.voterId = voterId;
+      this.signature = signature.clone();
+      int h = voterId;
+      h = 31 * h + Arrays.hashCode(this.rbHash);
+      this.hashCode = 31 * h + Arrays.hashCode(this.signature);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof VoteKey other
+          && voterId == other.voterId
+          && Arrays.equals(rbHash, other.rbHash)
+          && Arrays.equals(signature, other.signature);
+    }
+
+    @Override
+    public int hashCode() {
+      return hashCode;
+    }
   }
 
   @Override
@@ -252,9 +291,9 @@ public final class LeiosVoteBuffer implements LeiosServable {
   }
 
   /**
-   * Drop everything the ring holds (the memory governor's heap actuator under pressure — plan
-   * §3). A drained ring costs a few seconds of vote history and nothing else; a parked subscriber
-   * simply keeps waiting for the next vote, exactly as an idle ring behaves.
+   * Drop everything the ring holds (the memory governor's heap actuator under pressure — plan §3).
+   * A drained ring costs a few seconds of vote history and nothing else; a parked subscriber simply
+   * keeps waiting for the next vote, exactly as an idle ring behaves.
    *
    * @return the number of bytes released (an accounting estimate, {@link #VOTE_HEAP_BYTES} each).
    */
@@ -374,7 +413,9 @@ public final class LeiosVoteBuffer implements LeiosServable {
     }
   }
 
-  /** Called under {@code lock}: up to {@link #MAX_VOTES_PER_REPLY} votes starting at {@code from}. */
+  /**
+   * Called under {@code lock}: up to {@link #MAX_VOTES_PER_REPLY} votes starting at {@code from}.
+   */
   private List<DemoLeiosNotify.Vote> sliceFrom(long from) {
     int n = (int) Math.min(nextIndex - from, MAX_VOTES_PER_REPLY);
     List<DemoLeiosNotify.Vote> out = new ArrayList<>(n);

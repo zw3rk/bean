@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -783,13 +784,14 @@ final class StakingQueryCodec {
    */
   private static void writeVoteCredentialMap(
       CborWriter w, Map<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote> votes) {
-    List<Map.Entry<Credential, com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
-        new ArrayList<>(votes.entrySet());
-    entries.sort(Map.Entry.comparingByKey(CREDENTIAL_ORD));
+    // PERF-BYTES-R2-02: sort hash-decorated entries — no per-step Credential.hash() clones.
+    List<DecoratedCredential<com.zw3rk.bean.ledger.conway.Governance.Vote>> entries =
+        DecoratedCredential.decorate(votes);
+    entries.sort(DecoratedCredential::compareCredentials);
     writeMapHeader(w, entries.size());
     for (var e : entries) {
-      writeCredential(w, e.getKey());
-      w.writeUInt(voteCode(e.getValue()));
+      writeCredential(w, e.key());
+      w.writeUInt(voteCode(e.value()));
     }
     finishVarLen(w, entries.size());
   }
@@ -835,17 +837,44 @@ final class StakingQueryCodec {
    * Write a {@code map<credential, V>} with credential keys in {@code Ord} order, applying {@code
    * writeValue} to each value. Uses the ledger's variable-length map convention (definite ≤ 23,
    * indefinite otherwise).
+   *
+   * <p>PERF-BYTES-R2-02: each credential's hash is captured once into a {@link DecoratedCredential}
+   * before sorting — the {@code Credential::hash} accessor clones the 28-byte array, so sorting
+   * through {@code CREDENTIAL_ORD} cloned twice per comparator step.
    */
   private static <V> void writeCredentialMap(
       CborWriter w, Map<Credential, V> map, ValueWriter<V> writeValue) {
-    List<Map.Entry<Credential, V>> entries = new ArrayList<>(map.entrySet());
-    entries.sort(Map.Entry.comparingByKey(CREDENTIAL_ORD));
+    List<DecoratedCredential<V>> entries = DecoratedCredential.decorate(map);
+    entries.sort(DecoratedCredential::compareCredentials);
     writeMapHeader(w, entries.size());
-    for (Map.Entry<Credential, V> e : entries) {
-      writeCredential(w, e.getKey());
-      writeValue.write(w, e.getValue());
+    for (var e : entries) {
+      writeCredential(w, e.key());
+      writeValue.write(w, e.value());
     }
     finishVarLen(w, entries.size());
+  }
+
+  /**
+   * PERF-BYTES-R2-02: a credential map entry carrying its hash, captured once. Sorting these
+   * compares the held arrays directly instead of re-cloning through {@code Credential::hash} on
+   * every comparator step. The order matches {@link #CREDENTIAL_ORD} exactly (script before key,
+   * then unsigned hash bytes).
+   */
+  private record DecoratedCredential<V>(Credential key, byte[] hash, V value) {
+    static <V> List<DecoratedCredential<V>> decorate(Map<Credential, V> map) {
+      List<DecoratedCredential<V>> out = new ArrayList<>(map.size());
+      for (Map.Entry<Credential, V> e : map.entrySet()) {
+        out.add(new DecoratedCredential<>(e.getKey(), e.getKey().hash(), e.getValue()));
+      }
+      return out;
+    }
+
+    static int compareCredentials(DecoratedCredential<?> a, DecoratedCredential<?> b) {
+      if (a.key().isScript() != b.key().isScript()) {
+        return a.key().isScript() ? -1 : 1; // script (constructor 0) sorts first
+      }
+      return Arrays.compareUnsigned(a.hash(), b.hash());
+    }
   }
 
   /** A {@code (CborWriter, V) -> void} value-encoder, so int/byte[] values share the map writer. */
