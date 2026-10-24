@@ -457,7 +457,7 @@ public final class DijkstraPhase2 {
       collectLevel(
           sub.used(),
           sub.witnesses().typed(),
-          new SubContext(sub, i, utxo, slotTime),
+          new SubContext(sub, i, utxo, slotTime, topContext.cachedSubTxInfo(i)),
           pparams,
           errors,
           collected);
@@ -791,6 +791,8 @@ public final class DijkstraPhase2 {
     private V4TxInfoBuilder.LevelCache topCache;
     private V4TopTxInfoBuilder.LevelInfo cachedTopLevelInfo;
     private List<V4TopTxInfoBuilder.LevelInfo> cachedSubLevelInfos;
+    private List<PlutusV4Data.TxInfo> cachedSubInfos;
+    private V4TxInfoBuilder.ContextError cachedSubInfosError;
     private V4TopTxInfoBuilder.CachedBatch cachedBatch;
 
     TopContext(
@@ -907,23 +909,26 @@ public final class DijkstraPhase2 {
           Optional.ofNullable(
               Phase2Validator.spendingDatum(
                   redeemer, top.conway(), utxo, batch.topWitnesses().typed()));
-      Optional<byte[]> topTxInfo = Optional.empty();
-      List<PlutusV4Data.TxInfo> subInfos = null;
+      byte[] scriptInfo;
       if (used.tag() == WitnessSet.Redeemer.Tag.GUARD) {
-        subInfos = V4TopTxInfoBuilder.subTxInfos(subLevelInfos(), utxo, slotTime);
-      }
-      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
-      PlutusV4Data.TxInfo txInfo = v4TxInfo();
-      if (used.tag() == WitnessSet.Redeemer.Tag.GUARD) {
-        // The sub-level TxInfos and the guard-hash-independent TopTxInfo parts are built at
-        // most once per transaction; each guard adds only its own datums.
+        // The sub-level TxInfos are judged before the top level's own TxInfo
+        // (transGuardingTopTxInfo
+        // order: a SubTxContextError takes precedence over a top-level TxInfo error). Both are
+        // built
+        // at most once per transaction; each guard then adds only its own datums.
+        List<PlutusV4Data.TxInfo> subInfos = subTxInfos();
+        PlutusV4Data.TxInfo txInfo = v4TxInfo();
         if (cachedBatch == null) {
           cachedBatch =
               V4TopTxInfoBuilder.cachedBatch(
                   topLevelInfo(), txInfo, subLevelInfos(), subInfos, utxo, slotTime);
         }
-        topTxInfo = Optional.of(cachedBatch.assembleData(used.hash()));
-        scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
+        scriptInfo =
+            V4TxInfoBuilder.scriptInfo(
+                pointer, topCache(), datum, Optional.of(cachedBatch.assembleData(used.hash())));
+      } else {
+        scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, Optional.empty());
+        v4TxInfo();
       }
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
@@ -954,6 +959,40 @@ public final class DijkstraPhase2 {
         cachedSubLevelInfos = out;
       }
       return cachedSubLevelInfos;
+    }
+
+    /**
+     * Each sub-transaction's V4 {@code TxInfo}, translated at most once per transaction and shared
+     * by every top-level guarding script (and by the {@link SubContext}s below). A translation
+     * failure is cached and rethrown on every later use, so every guard records the same {@code
+     * SubTxContextError}.
+     */
+    private List<PlutusV4Data.TxInfo> subTxInfos() {
+      if (cachedSubInfosError != null) {
+        throw cachedSubInfosError;
+      }
+      if (cachedSubInfos == null) {
+        try {
+          cachedSubInfos = V4TopTxInfoBuilder.subTxInfos(subLevelInfos(), utxo, slotTime);
+        } catch (V4TxInfoBuilder.ContextError e) {
+          cachedSubInfosError = e;
+          throw e;
+        }
+      }
+      return cachedSubInfos;
+    }
+
+    /**
+     * The already-translated {@code TxInfo} of sub-transaction {@code index} for its {@link
+     * SubContext}, or {@code null} when the sub-transactions do not translate (the sub level then
+     * falls back to translating itself, recording its own error as before).
+     */
+    PlutusV4Data.TxInfo cachedSubTxInfo(int index) {
+      try {
+        return subTxInfos().get(index);
+      } catch (V4TxInfoBuilder.ContextError e) {
+        return null;
+      }
     }
 
     @Override
@@ -988,6 +1027,7 @@ public final class DijkstraPhase2 {
     private final int index;
     private final Map<Transaction.Input, UtxoEntry> utxo;
     private final SlotTime slotTime;
+    private final PlutusV4Data.TxInfo precomputedTxInfo;
     private V4TxInfoBuilder.Level level;
     private V4TxInfoBuilder.LevelCache cache;
     private Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
@@ -996,11 +1036,17 @@ public final class DijkstraPhase2 {
     private byte[] v4TxInfoData;
     private V4TxInfoBuilder.ContextError v4TxInfoError;
 
-    SubContext(SubLevel sub, int index, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
+    SubContext(
+        SubLevel sub,
+        int index,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        SlotTime slotTime,
+        PlutusV4Data.TxInfo precomputedTxInfo) {
       this.sub = sub;
       this.index = index;
       this.utxo = utxo;
       this.slotTime = slotTime;
+      this.precomputedTxInfo = precomputedTxInfo;
     }
 
     /** The level, cache, and hashes, built on first use (only levels running scripts need them). */
@@ -1052,6 +1098,11 @@ public final class DijkstraPhase2 {
         throw v4TxInfoError;
       }
       if (v4TxInfo == null) {
+        if (precomputedTxInfo != null) {
+          v4TxInfo = precomputedTxInfo;
+          v4TxInfoData = v4TxInfo.toData();
+          return v4TxInfo;
+        }
         try {
           v4TxInfo = V4TxInfoBuilder.txInfo(level, cache, utxo, slotTime, hashes);
           v4TxInfoData = v4TxInfo.toData();
