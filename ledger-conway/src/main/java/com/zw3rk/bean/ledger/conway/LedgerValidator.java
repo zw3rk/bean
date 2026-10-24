@@ -562,6 +562,25 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * The most recently judged validation slot (GOV23-2): the slot the active transaction is judged
+   * at. Recorded whenever a rule entry point runs with a present non-negative slot, so the
+   * committee-term check ({@link #requireCommitteeTermEpoch}) judges added members against the
+   * current epoch even on paths (like {@link #applyTransaction}) that carry no slot of their own.
+   * Empty until the first such call.
+   */
+  private OptionalLong validationSlot = OptionalLong.empty();
+
+  /**
+   * Remember {@code slot} as the active validation slot when it names one (present and
+   * non-negative); a missing or negative slot leaves the previous value untouched.
+   */
+  private void recordValidationSlot(OptionalLong slot) {
+    if (slot != null && slot.isPresent() && slot.getAsLong() >= 0) {
+      validationSlot = slot;
+    }
+  }
+
+  /**
    * Live pool-VRF-key-hash ownership, for {@link #requirePoolVrfKeyNotDuplicated}. Mirrors {@link
    * TreasuryView}: one query method over mutable parent ledger state, supplied by the composition
    * root rather than copied in.
@@ -1609,6 +1628,7 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.
     // This path does not re-parse them: a block fixture's placeholder bytes are not a witness map,
@@ -3602,6 +3622,9 @@ public final class LedgerValidator implements AdmissionRules {
                   + id(tx),
               new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
         }
+        // GOV23-2: every added member must expire strictly after the current epoch
+        // (ExpirationEpochTooSmall), judged at the recorded validation slot.
+        requireCommitteeTermEpoch(tx, validationSlot);
       }
     }
   }
@@ -3925,6 +3948,7 @@ public final class LedgerValidator implements AdmissionRules {
    * unit-test path).
    */
   private void requireValidityInterval(Transaction tx, OptionalLong slot) {
+    recordValidationSlot(slot);
     if (slot.isEmpty()) {
       return;
     }
@@ -4522,6 +4546,7 @@ public final class LedgerValidator implements AdmissionRules {
    * horizon.
    */
   private void requirePoolRetirementEpoch(Transaction tx, OptionalLong slot) {
+    recordValidationSlot(slot);
     if (epochOfSlot == null
         || pparams == null
         || pparams.eMax() <= 0
@@ -4551,6 +4576,49 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
               currentEpoch, declared, currentEpoch + eMax + 1));
+    }
+    // GOV23-2: a held UpdateCommittee whose added members no longer outlive the current epoch is
+    // dropped on revalidation too, so the mempool and forge retention shed it (the same call the
+    // GOV path makes with the recorded validation slot).
+    requireCommitteeTermEpoch(tx, slot);
+  }
+
+  /**
+   * GOV23-2 ({@code ExpirationEpochTooSmall}): every member an {@code update_committee} action adds
+   * must expire strictly after the current epoch. The current epoch is the epoch of {@code slot};
+   * with no slot/epoch context wired the check is fail-open (it disables itself rather than
+   * rejecting before the chain context lands), and a transaction with no proposals is a no-op.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:555-556}: {@code let invalidMembers =
+   * Map.filter (<= currentEpoch) membersToAdd in failOnNonEmptyMap invalidMembers (injectFailure .
+   * ExpirationEpochTooSmall)}. The member epoch is an unsigned Word64 ({@link
+   * Governance.CommitteeMember}, N13), so the bound is an unsigned comparison.
+   */
+  private void requireCommitteeTermEpoch(Transaction tx, OptionalLong slot) {
+    if (epochOfSlot == null
+        || slot == null
+        || slot.isEmpty()
+        || slot.getAsLong() < 0
+        || tx.governanceProposals().isEmpty()) {
+      return;
+    }
+    long currentEpoch = epochOfSlot.applyAsLong(slot.getAsLong());
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      if (!(proposal.action() instanceof Governance.GovAction.UpdateCommittee updateCommittee)) {
+        continue;
+      }
+      for (Governance.CommitteeMember member : updateCommittee.added()) {
+        if (Long.compareUnsigned(member.epoch(), currentEpoch) <= 0) {
+          throw new ValidationException(
+              "update_committee member expiration epoch "
+                  + Long.toUnsignedString(member.epoch())
+                  + " <= currentEpoch "
+                  + currentEpoch
+                  + " (ExpirationEpochTooSmall) in tx "
+                  + id(tx));
+        }
+      }
     }
   }
 
