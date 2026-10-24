@@ -363,7 +363,7 @@ public record WitnessSet(
        * script-hash credential in the body's {@code guards} ({@code DijkstraGuarding}, the seventh
        * {@code DijkstraPlutusPurpose} constructor, cardano-ledger {@code 505fa722} {@code
        * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:122-129, 173-182}; the pin {@code
-       * a8202cd7f3} {@code :125, :177}). Only the Dijkstra decode of {@link LeiosPrototype#W41}
+       * a8202cd7f3} {@code :125, :177}). Only the Dijkstra decode of {@link LeiosPrototype#W42}
        * yields it ({@link ConwayTx#decodeWitnessSet(byte[], int, LeiosPrototype)}); a Conway
        * transaction never carries it.
        */

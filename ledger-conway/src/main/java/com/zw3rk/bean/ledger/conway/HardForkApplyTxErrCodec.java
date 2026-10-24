@@ -1692,13 +1692,13 @@ public final class HardForkApplyTxErrCodec {
    * generation}'s Dijkstra POOL rule encodes it.
    *
    * <ul>
-   *   <li><b>Before {@link LeiosPrototype#W41}</b> — {@code ShelleyPoolPredFailure}'s flat encoder,
+   *   <li><b>Before {@link LeiosPrototype#W42}</b> — {@code ShelleyPoolPredFailure}'s flat encoder,
    *       which the Dijkstra POOL rule of the w36 line used ({@code d93c6546}) and which the
    *       envelope of {@link #encode} carries for every era today: {@code [1, gtExpected,
    *       ltSupplied, ltExpected]}, {@code [3, supplied, expected]}, {@code [4, expected, supplied,
    *       pool]} (cardano-ledger {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/
    *       Pool.hs:153-170}, the same lines at {@code d93c6546} and {@code 505fa722}).
-   *   <li><b>{@link LeiosPrototype#W41}</b> — {@code DijkstraPoolPredFailure} (cardano-ledger
+   *   <li><b>{@link LeiosPrototype#W42}</b> — {@code DijkstraPoolPredFailure} (cardano-ledger
    *       {@code 505fa722}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
    *       Pool.hs:99-148}): each {@code Mismatch} nested as {@code [supplied, expected]}, so {@code
    *       [1, [declared, current], [declared, limit]]}, {@code [3, [declared, minimum]]}, {@code

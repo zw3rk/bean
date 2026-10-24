@@ -174,7 +174,7 @@ public interface RewardAccountView {
      * The Leios prototype generation whose withdrawal arithmetic this overlay applies, or {@code
      * null} for the process-wide {@linkplain LeiosPrototype#active() armed} one (the normal case —
      * the boot sequence arms it from the network's own genesis, and nothing armed means {@link
-     * LeiosPrototype#W35}, today's deployed generation). Set explicitly only by a test that wants
+     * LeiosPrototype#NONE}, today's deployed generation). Set explicitly only by a test that wants
      * one overlay to fold differently from the process.
      *
      * <p>Resolved lazily rather than captured at construction, mirroring {@code

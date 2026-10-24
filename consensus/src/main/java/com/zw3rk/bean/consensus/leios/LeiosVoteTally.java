@@ -219,6 +219,20 @@ public final class LeiosVoteTally {
   }
 
   /**
+   * Offer THIS node's own vote — identical to {@link #offer} except that the seat it claims is
+   * recorded as {@link #ownSeat}, because it alone is stamped from this node's LOCAL committee
+   * ordering rather than read off the wire. {@link #certificate()} needs to know which bit that is
+   * so it can drop it when the orderings are shown to differ.
+   */
+  public boolean offerOwn(CastVote vote) {
+    boolean accepted = offer(vote);
+    if (accepted) {
+      ownSeat = vote.voterId();
+    }
+    return accepted;
+  }
+
+  /**
    * Offer a received vote: accepted iff it targets this RB, its {@code voter_id} is in committee
    * range, its signature verifies under <b>some</b> committee key, and neither its network seat nor
    * the pool that signed it has been counted yet. Invalid votes are dropped (returning {@code
@@ -238,20 +252,6 @@ public final class LeiosVoteTally {
    * bitfield bit — a verifier resolves that bit against ITS committee, where {@code voter_id} maps
    * back to this same pool, so the cert stays network-valid ({@code verifyLeiosCert}).
    */
-  /**
-   * Offer THIS node's own vote — identical to {@link #offer} except that the seat it claims is
-   * recorded as {@link #ownSeat}, because it alone is stamped from this node's LOCAL committee
-   * ordering rather than read off the wire. {@link #certificate()} needs to know which bit that is
-   * so it can drop it when the orderings are shown to differ.
-   */
-  public boolean offerOwn(CastVote vote) {
-    boolean accepted = offer(vote);
-    if (accepted) {
-      ownSeat = vote.voterId();
-    }
-    return accepted;
-  }
-
   public boolean offer(CastVote vote) {
     if (!Arrays.equals(vote.rbHash(), rbHash)) {
       return false; // a vote for a different announcing RB
@@ -477,17 +477,17 @@ public final class LeiosVoteTally {
       new java.util.concurrent.atomic.AtomicLong(
           Long.getLong("cardano.bean.leios.invalidLogBudget", 2_000L));
 
+  /** Test seam: the remaining process-wide INVALID-line allowance. */
+  static long remainingInvalidLogBudgetForTest() {
+    return INVALID_LOG_BUDGET.get();
+  }
+
   /**
    * Test seam for {@link #INVALID_LOG_BUDGET}: set the remaining allowance. Package-private, no
    * production caller — the budget must be pinned by a regression, because a ceiling nothing tests
    * is a ceiling a later edit deletes silently, and its absence is invisible until a live producer
    * floods its own diagnostic log.
    */
-  /** Test seam: the remaining process-wide INVALID-line allowance. */
-  static long remainingInvalidLogBudgetForTest() {
-    return INVALID_LOG_BUDGET.get();
-  }
-
   static void setInvalidLogBudgetForTest(long remaining) {
     INVALID_LOG_BUDGET.set(remaining);
   }

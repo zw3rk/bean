@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongPredicate;
 
 /**
  * Decoder for Dijkstra-era standalone transactions. The native Dijkstra transaction is the
@@ -262,7 +263,7 @@ public final class DijkstraTx {
 
   /**
    * {@link #typeWitnessSet(byte[])} for a transaction of the generation {@code prototype}. From
-   * {@link LeiosPrototype#W41} witness-set key 8, {@code plutus_v4_script}, is a field
+   * {@link LeiosPrototype#W42} witness-set key 8, {@code plutus_v4_script}, is a field
    * (cardano-ledger {@code 505fa722}, {@code
    * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}) the Conway decoder cannot type: it
    * is recognised ({@link DijkstraWitnessSet.Novelty#PLUTUS_V4_SCRIPTS}), read as that decoder
@@ -317,6 +318,31 @@ public final class DijkstraTx {
   }
 
   /**
+   * Scan {@code body}'s top-level map keys, answering whether any satisfies {@code keyPredicate}.
+   * Never throws: a body that is not a well-formed CBOR map simply has no matching key.
+   */
+  private static boolean hasBodyKey(byte[] body, LongPredicate keyPredicate) {
+    try {
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        if (keyPredicate.test(r.readUInt())) {
+          return true;
+        }
+        r.skipValue();
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Does {@code body} carry {@code sub_transactions} (top-level body key 23) — i.e. is it a
    * multi-level hierarchy whose fold differs from a single Conway transaction's?
    *
@@ -331,24 +357,7 @@ public final class DijkstraTx {
    * has for a body it cannot decode.
    */
   public static boolean hasSubTransactions(byte[] body) {
-    try {
-      CborReader r =
-          new CborReader(
-              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
-      long n = r.readMapHeader();
-      boolean indef = n < 0;
-      long i = 0;
-      while (indef ? !r.tryReadBreak() : i < n) {
-        i++;
-        if (r.readUInt() == KEY_SUB_TRANSACTIONS) {
-          return true;
-        }
-        r.skipValue();
-      }
-      return false;
-    } catch (RuntimeException notAWellFormedBody) {
-      return false;
-    }
+    return hasBodyKey(body, key -> key == KEY_SUB_TRANSACTIONS);
   }
 
   /**
@@ -363,29 +372,14 @@ public final class DijkstraTx {
    * above is not claimed either: an unknown key stays a refusal, never a skip.
    */
   public static boolean hasDijkstraFoldKey(byte[] body) {
-    try {
-      CborReader r =
-          new CborReader(
-              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
-      long n = r.readMapHeader();
-      boolean indef = n < 0;
-      long i = 0;
-      while (indef ? !r.tryReadBreak() : i < n) {
-        i++;
-        long key = r.readUInt();
-        if (key == KEY_SUB_TRANSACTIONS
-            || key == KEY_REQUIRED_TOP_LEVEL_GUARDS
-            || key == KEY_DIRECT_DEPOSITS
-            || key == KEY_ACCOUNT_BALANCE_INTERVALS
-            || key == KEY_STARTING_ACCOUNT_BALANCE_INTERVALS) {
-          return true;
-        }
-        r.skipValue();
-      }
-      return false;
-    } catch (RuntimeException notAWellFormedBody) {
-      return false;
-    }
+    return hasBodyKey(
+        body,
+        key ->
+            key == KEY_SUB_TRANSACTIONS
+                || key == KEY_REQUIRED_TOP_LEVEL_GUARDS
+                || key == KEY_DIRECT_DEPOSITS
+                || key == KEY_ACCOUNT_BALANCE_INTERVALS
+                || key == KEY_STARTING_ACCOUNT_BALANCE_INTERVALS);
   }
 
   /**

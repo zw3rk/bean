@@ -881,7 +881,7 @@ public sealed interface ConwayApplyTxErr
    * registered {@code BlsKey}: the 96-byte compressed G2 key and the 48-byte G1 proof.
    *
    * <p>It exists only in the Dijkstra POOL failure type, so it has no Shelley POOL encoding; {@link
-   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W41}.
+   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W42}.
    */
   record BlsKeyInvalidProofOfPossession(
       byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements ConwayApplyTxErr {

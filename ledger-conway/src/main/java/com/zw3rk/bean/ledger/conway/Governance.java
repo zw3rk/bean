@@ -321,21 +321,21 @@ public final class Governance {
   // ---- decoders ------------------------------------------------------------------------------
 
   /**
-   * How strictly a reader applies the rules of the Haskell types. {@link #VERDICT} is the verdict
-   * of {@code ConwayTx.decodeBody}: wire transactions, mempool admission and block bodies. It reads
-   * an anchor as {@link ConwayCbor.AnchorUrl#TEXT} (a {@code Url} is text of at most 128 bytes, a
-   * 32-byte data hash, an exact record), refuses a {@code nil} proposal or constitution anchor
-   * ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail and
-   * constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds the
-   * hard-fork protocol version by the era's decoder version. It refuses a key written twice in a
-   * map of {@code voting_procedures}, a voter or an action in one voter's map, or in the members an
-   * {@code update_committee} adds ({@link #duplicateKeys}), a committee quorum above 1 ({@code
+   * How strictly a reader applies the rules of the Haskell types. {@link Rules#verdict(int)} is the
+   * verdict of {@code ConwayTx.decodeBody}: wire transactions, mempool admission and block bodies.
+   * It reads an anchor as {@link ConwayCbor.AnchorUrl#TEXT} (a {@code Url} is text of at most 128
+   * bytes, a 32-byte data hash, an exact record), refuses a {@code nil} proposal or constitution
+   * anchor ({@code Procedures.hs:559-571, :1036-1046} at {@code a8202cd7f3}), reads the guardrail
+   * and constitution script hashes as 28-byte {@code ScriptHash}es ({@code :932-946}) and bounds
+   * the hard-fork protocol version by the era's decoder version. It refuses a key written twice in
+   * a map of {@code voting_procedures}, a voter or an action in one voter's map, or in the members
+   * an {@code update_committee} adds ({@link #duplicateKeys}), a committee quorum above 1 ({@code
    * BaseTypes.hs:366-379, :559-561}), a treasury withdrawal to an address that is not an account
    * address ({@code Address.hs:930-932, :938-955}), a proposal procedure whose value is already in
    * {@code proposal_procedures} ({@code OSet/Strict.hs:109-110}) and a definite governance action
-   * that is not the size of its variant ({@code Procedures.hs:927-976}). {@link #LENIENT} is every
-   * other reader (the sigma and governance folds, the metadata archive, the ledger snapshot): it
-   * re-reads what the verdict has admitted, or stored data, so it takes the widest form of each
+   * that is not the size of its variant ({@code Procedures.hs:927-976}). {@link Rules#LENIENT} is
+   * every other reader (the sigma and governance folds, the metadata archive, the ledger snapshot):
+   * it re-reads what the verdict has admitted, or stored data, so it takes the widest form of each
    * field and never throws on a value the verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
@@ -550,16 +550,15 @@ public final class Governance {
     return new ProposalProcedure(deposit, rewardAccount, action, Optional.ofNullable(anchor));
   }
 
-  /**
-   * Decode {@code voting_procedures = {+ voter => {+ gov_action_id => voting_procedure}}} (key 19)
-   * into voter → action → vote (the anchor on each voting_procedure is discarded).
-   */
   /** A voter → action → vote map plus the parallel vote anchors captured for the archive. */
   public record VotingProcedures(
       Map<Voter, Map<GovActionId, Vote>> votes,
       Map<Voter, Map<GovActionId, Cert.Anchor>> anchors) {}
 
-  /** Back-compat: voter → action → vote only (each vote's optional anchor is discarded). */
+  /**
+   * Decode {@code voting_procedures = {+ voter => {+ gov_action_id => voting_procedure}}} (key 19)
+   * into voter → action → vote (the anchor on each voting_procedure is discarded).
+   */
   public static Map<Voter, Map<GovActionId, Vote>> decodeVotingProcedures(CborReader r) {
     return decodeVotingProceduresWithAnchors(r).votes();
   }

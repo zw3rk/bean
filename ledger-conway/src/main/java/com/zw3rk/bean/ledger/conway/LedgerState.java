@@ -411,7 +411,7 @@ public final class LedgerState implements RewardAccountView {
   /**
    * The Leios prototype generation this fold speaks, or {@code null} for the process-wide
    * {@linkplain LeiosPrototype#active() armed} one (the normal case — {@code node-app} arms it from
-   * the network's own genesis at boot, and nothing armed means {@link LeiosPrototype#W35}, today's
+   * the network's own genesis at boot, and nothing armed means {@link LeiosPrototype#NONE}, today's
    * deployed generation). Set explicitly only by a test that wants one state to fold differently
    * from the process.
    *
@@ -1701,8 +1701,8 @@ public final class LedgerState implements RewardAccountView {
    * reward balance and deposit ({@code Account.hs removeStakePoolDelegations} sets {@code
    * stakePoolDelegation := Nothing} and nothing else; POOLREAP even asserts that it "may not create
    * or remove account addresses"). Called from {@link #reapRetiredPools} — i.e. after {@link
-   * #freezeLiveSnapshot} under {@link LeiosPrototype#W35} (Conway's SNAP-before-POOLREAP order), so
-   * the mark frozen at that boundary still counts the delegator and only the <em>next</em> one
+   * #freezeLiveSnapshot} under {@link LeiosPrototype#NONE} (Conway's SNAP-before-POOLREAP order),
+   * so the mark frozen at that boundary still counts the delegator and only the <em>next</em> one
    * drops it; under {@link LeiosPrototype#W36} POOLREAP precedes SNAP ({@code
    * Dijkstra/Rules/Epoch.hs:169,234}) and the delegator is already gone from the mark frozen at the
    * same boundary. Each removal is journaled via {@link #removeDelegation}, so a reorg across the
@@ -3602,7 +3602,7 @@ public final class LedgerState implements RewardAccountView {
    * is not the same in both:
    *
    * <ul>
-   *   <li><b>{@link LeiosPrototype#W35}</b> (cardano-ledger {@code 9edd1c664}) — Dijkstra reuses
+   *   <li><b>{@link LeiosPrototype#NONE}</b> (cardano-ledger {@code 9edd1c664}) — Dijkstra reuses
    *       Conway's EPOCH ({@code Dijkstra/Era.hs:204}), whose {@code epochTransition} runs SNAP
    *       FIRST, on the untouched pre-boundary state ({@code Conway/Rules/Epoch.hs:289} hands SNAP
    *       {@code ledgerState0}), and POOLREAP / the deposit returns / the donation after it. The
@@ -3658,7 +3658,7 @@ public final class LedgerState implements RewardAccountView {
    * withdrawals enacted at this boundary ({@link #applyEnactedWithdrawals}). Only the {@link
    * LeiosPrototype#W36} arm applies them here, between POOLREAP and the deposit returns, because
    * its SNAP follows ({@code Dijkstra/Rules/Epoch.hs:166-177,231-236}); under {@link
-   * LeiosPrototype#W35} the caller applies them after this tick, where Conway's rule has them
+   * LeiosPrototype#NONE} the caller applies them after this tick, where Conway's rule has them
    * ({@code Conway/Rules/Epoch.hs:289-304}, after SNAP and POOLREAP).
    */
   public void tickEpoch(
@@ -3736,7 +3736,7 @@ public final class LedgerState implements RewardAccountView {
    * Conway's EPOCH order — SNAP first, on the untouched pre-boundary state, then POOLREAP, the
    * deposit returns and the donation ({@code Conway/Rules/Epoch.hs:289-359}, unchanged between
    * bean's pin {@code 9edd1c664} and {@code 1587f21a}). Correct for every Conway network and for
-   * {@link LeiosPrototype#W35} magic-164, where Dijkstra reuses this very rule.
+   * {@link LeiosPrototype#NONE} magic-164, where Dijkstra reuses this very rule.
    *
    * <p>Statement-for-statement what {@code tickEpoch} executed before the W36 arm existed, with the
    * enacted-deposit return appended in the exact state position {@code
@@ -3843,7 +3843,7 @@ public final class LedgerState implements RewardAccountView {
   /**
    * #158 — return the deposits of gov actions that have expired to their return accounts' reward
    * balances, and drop them from tracking. Called from {@link #tickEpoch}: under {@link
-   * LeiosPrototype#W35} after SNAP, so the return is reflected in the next frozen mark and never
+   * LeiosPrototype#NONE} after SNAP, so the return is reflected in the next frozen mark and never
    * the one frozen at this same boundary; under {@link LeiosPrototype#W36} before it, so it IS in
    * this boundary's own mark. Reversible either way.
    *
@@ -3885,11 +3885,11 @@ public final class LedgerState implements RewardAccountView {
    * without this an enacted action's deposit would instead return late, at its {@code expiresAfter}
    * epoch, via {@link #refundExpiredProposalDeposits}. Removing it here makes the two paths
    * mutually exclusive — <b>no double-return</b>. Like the expiry path it is ordered by the
-   * network's generation: after SNAP under {@link LeiosPrototype#W35} (the credit lands in the next
-   * mark), before it under {@link LeiosPrototype#W36} (the credit is in this boundary's own mark).
-   * Reversible. A non-tracked id (already returned, or never seeded/folded) is a no-op. The same
-   * consumption is what stops a later expiry scan from paying an id this call already returned,
-   * including a sibling removed because a competitor enacted.
+   * network's generation: after SNAP under {@link LeiosPrototype#NONE} (the credit lands in the
+   * next mark), before it under {@link LeiosPrototype#W36} (the credit is in this boundary's own
+   * mark). Reversible. A non-tracked id (already returned, or never seeded/folded) is a no-op. The
+   * same consumption is what stops a later expiry scan from paying an id this call already
+   * returned, including a sibling removed because a competitor enacted.
    *
    * @param enactedIds gov-action ids removed by ratification this boundary: the enacted ids and,
    *     when the caller knows them, the siblings and descendants removed because of that enactment

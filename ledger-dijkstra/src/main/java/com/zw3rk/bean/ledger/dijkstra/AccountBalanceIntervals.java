@@ -106,7 +106,7 @@ public record AccountBalanceIntervals(List<Entry> entries) {
      * when the address is empty — mirrors cardano-ledger {@code aaNetworkId}.
      */
     public int networkId() {
-      return address.length == 0 ? -1 : (address[0] & 0x0F);
+      return DirectDeposits.rewardAccountNetworkId(address);
     }
   }
 
@@ -273,12 +273,12 @@ public record AccountBalanceIntervals(List<Entry> entries) {
       byte[] address = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
       // AccountAddress = header byte + 28-byte hash, nothing more (Address.hs
       // decodeAccountAddressT).
-      if (address.length != 29) {
+      if (address.length != DirectDeposits.REWARD_ACCOUNT_LEN) {
         throw new IllegalStateException(
             "account_balance_intervals reward_account key must be 29 bytes, got " + address.length);
       }
       // headerIsAccountAddress: h .&. 0b11101110 == 0b11100000, i.e. E0/E1/F0/F1.
-      if ((address[0] & 0xEE) != 0xE0) {
+      if ((address[0] & DirectDeposits.REWARD_HEADER_MASK) != DirectDeposits.REWARD_HEADER_BITS) {
         throw new IllegalStateException(
             "account_balance_intervals reward_account key has a non-account header byte 0x"
                 + Integer.toHexString(address[0] & 0xFF));

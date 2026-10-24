@@ -45,7 +45,7 @@ import java.util.Set;
  *       version 12 (T14) and still rejects below it;
  *   <li>the {@code guarding} redeemer ({@code redeemer_tag} 6) — a 7th redeemer purpose Conway's
  *       redeemer decoder rejects (it knows tags 0-5);
- *   <li>from {@link LeiosPrototype#W41}, witness-set key 8 ({@code plutus_v4_script}) — a key
+ *   <li>from {@link LeiosPrototype#W42}, witness-set key 8 ({@code plutus_v4_script}) — a key
  *       Conway's witness decoder rejects (it knows keys 0-7).
  * </ul>
  *
@@ -70,7 +70,7 @@ import java.util.Set;
  * <p><b>Plutus V4 — witness-set key 8 from rc-2026w41.</b> The rc-2026w41 CDDL ({@link
  * PinnedCddl#W41_COMMIT}, {@code dijkstra.cddl:871}) adds {@code ? 8 :
  * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
- * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W41}
+ * ({@code eraMaxLanguage}, {@code Dijkstra/Scripts.hs:485}). Under {@link LeiosPrototype#W42}
  * {@link #recognise(byte[], LeiosPrototype)} reports key 8 as {@link Novelty#PLUTUS_V4_SCRIPTS},
  * which the validator judges under W41 like a guarding redeemer (J4), {@link
  * #requireFixedSizes(byte[], LeiosPrototype)} reads key 8 as that decoder does, and {@link
@@ -92,7 +92,7 @@ public final class DijkstraWitnessSet {
     /** A {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard (phase-2). */
     GUARDING_REDEEMER,
     /**
-     * Plutus V4 scripts in witness-set key 8, from {@link LeiosPrototype#W41} only — Plutus V4 is
+     * Plutus V4 scripts in witness-set key 8, from {@link LeiosPrototype#W42} only — Plutus V4 is
      * phase-2 (M5). Before W41 key 8 is an unknown key and is not recognised.
      */
     PLUTUS_V4_SCRIPTS
@@ -277,7 +277,7 @@ public final class DijkstraWitnessSet {
    * one it never saw the scripts after it, nor the arm's own record. And the witness set must end
    * where its map ends. A violation of either throws {@link CborException}.
    *
-   * <p>From {@link LeiosPrototype#W41} the Plutus V4 scripts of key 8 are read too ({@link
+   * <p>From {@link LeiosPrototype#W42} the Plutus V4 scripts of key 8 are read too ({@link
    * #requirePlutusV4Scripts}). The one-argument form reads under the process's {@link
    * LeiosPrototype#active()} generation.
    *
@@ -292,7 +292,7 @@ public final class DijkstraWitnessSet {
 
   /**
    * {@link #requireFixedSizes(byte[])} under the generation {@code prototype}. From {@link
-   * LeiosPrototype#W41} it also reads witness-set key 8 ({@link #requirePlutusV4Scripts}); before
+   * LeiosPrototype#W42} it also reads witness-set key 8 ({@link #requirePlutusV4Scripts}); before
    * it, key 8 is skipped as before.
    */
   public static void requireFixedSizes(byte[] rawWitnessSet, LeiosPrototype prototype) {
@@ -334,7 +334,7 @@ public final class DijkstraWitnessSet {
 
   /**
    * Whether the witness set of {@code prototype} has key 8, {@code plutus_v4_script}: from {@link
-   * LeiosPrototype#W41}. cardano-ledger {@code 505fa722} added it ({@code
+   * LeiosPrototype#W42}. cardano-ledger {@code 505fa722} added it ({@code
    * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}); at {@code d93c6546} and at the pin
    * {@code a8202cd7f3} key 8 is {@code _ -> Nothing} ({@code :649-650}) and at the relays' {@code
    * cardano-ledger-conway-1.22.1.0} {@code invalidField} ({@code :652}), an unknown key.
@@ -391,7 +391,7 @@ public final class DijkstraWitnessSet {
    * apply (a tag other than 258, an item that is not a byte string, a script twice, an empty list).
    * In wire order.
    *
-   * <p>Empty when the witness set has no key 8, and before {@link LeiosPrototype#W41}, where key 8
+   * <p>Empty when the witness set has no key 8, and before {@link LeiosPrototype#W42}, where key 8
    * is not a field ({@link #hasPlutusV4WitnessKey}). The validator counts them as witness scripts
    * and the block path's phase 2 runs them (J4, Plutus V4 step L6).
    *

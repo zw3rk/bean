@@ -82,12 +82,8 @@ public record RequiredTopLevelGuards(List<Entry> entries) {
    * when every key-hash entry is well-formed.
    */
   public List<Credential> malformedKeyHashGuardDatums() {
-    return malformedKeyHashGuardDatums(this.entries);
-  }
-
-  private static List<Credential> malformedKeyHashGuardDatums(List<Entry> entries) {
     List<Credential> bad = new ArrayList<>();
-    for (Entry e : entries) {
+    for (Entry e : this.entries) {
       if (!e.credential().isScript() && e.datum().isPresent()) {
         bad.add(e.credential());
       }

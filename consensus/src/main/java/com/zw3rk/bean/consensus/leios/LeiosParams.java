@@ -21,9 +21,9 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 
 /**
  * The Linear Leios protocol parameters (CIP-0164 §10) and the timing arithmetic they imply. Values
- * are governance-tunable; the <em>arithmetic</em> here (the equivocation window, the EB
- * reservation TTL, the mempool floor) is stable, so this is freeze-independent — only the parameter
- * values are PIN-AT-BUILD.
+ * are governance-tunable; the <em>arithmetic</em> here (the equivocation window, the EB reservation
+ * TTL, the mempool floor) is stable, so this is freeze-independent — only the parameter values are
+ * PIN-AT-BUILD.
  *
  * <ul>
  *   <li>{@code lHdr} / {@code lVote} / {@code lDiff} — header-diffusion, voting and post-vote
@@ -139,8 +139,8 @@ public record LeiosParams(
    * {@code HeaderValidator.leiosHeaderChecks}).
    *
    * <p>{@code sizeRb} has no Leios-genesis key: the maximum ranking-block body is the Shelley
-   * genesis {@code maxBlockBodySize}, which the caller supplies. {@code sigmaC} is left at
-   * {@code 1/1} — w36 bounds the committee by {@code committeeSize}, not by coverage.
+   * genesis {@code maxBlockBodySize}, which the caller supplies. {@code sigmaC} is left at {@code
+   * 1/1} — w36 bounds the committee by {@code committeeSize}, not by coverage.
    *
    * @param announcementPeriodMs {@code leiosAnnouncementPeriodLength} (L_hdr), milliseconds
    * @param votePeriodMs {@code leiosVotePeriodLength} (L_vote), milliseconds
@@ -195,7 +195,7 @@ public record LeiosParams(
    * As {@link #fromDijkstraGenesis(long, long, long, long, long, long, long, long, long, long)},
    * for the Leios generation {@code generation}.
    *
-   * <p>From {@link LeiosPrototype#W41} (rc-2026w41) a {@code maxEndorserBlockReferencesSize} above
+   * <p>From {@link LeiosPrototype#W42} (rc-2026w41) a {@code maxEndorserBlockReferencesSize} above
    * {@code maxLeiosEbBytesSize} = {@value LeiosResourceLimits#W41_MAX_EB_BYTES} is refused: an EB
    * filled to it could not cross the LeiosFetch wire. Upstream fails hard where such a parameter is
    * first learned, at start-up or when an update is adopted ({@code guardLeiosWireLimit},

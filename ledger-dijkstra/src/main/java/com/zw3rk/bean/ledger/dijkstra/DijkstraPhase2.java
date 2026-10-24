@@ -121,7 +121,7 @@ import java.util.Set;
  * past the hard-fork horizon) is checked during context translation when the supplied {@link
  * SlotTime} carries a {@link ForecastHorizon} (X67).
  *
- * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W41}. The live testnet's {@code d93c6546}
+ * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W42}. The live testnet's {@code d93c6546}
  * runs no V4 script ({@code eraMaxLanguage = PlutusV3}, {@code Dijkstra/Scripts.hs:469}) and keeps
  * the J4 deferral; a transaction decoded under an earlier generation is refused here. The pin
  * {@code a8202cd7f3} builds an older V4 context (no {@code TopTxInfo}) and the relays' {@code
@@ -305,7 +305,7 @@ public final class DijkstraPhase2 {
     }
 
     /**
-     * Type {@code rawWitnessSet} of a transaction of {@code generation} ({@link LeiosPrototype#W41}
+     * Type {@code rawWitnessSet} of a transaction of {@code generation} ({@link LeiosPrototype#W42}
      * or later): key 8 is read by {@link DijkstraWitnessSet#plutusV4Scripts}, every other key by
      * the Conway decoder at decoder version 12.
      *

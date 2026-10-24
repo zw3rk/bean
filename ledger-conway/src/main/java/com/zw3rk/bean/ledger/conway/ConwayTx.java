@@ -2161,7 +2161,7 @@ public final class ConwayTx {
 
   /**
    * As {@link #decodeWitnessSet(byte[], int)}, for a transaction of the Leios prototype {@code
-   * generation}: from {@link LeiosPrototype#W41} at protocol version 12 or later a redeemer tag 6
+   * generation}: from {@link LeiosPrototype#W42} at protocol version 12 or later a redeemer tag 6
    * is a guarding redeemer ({@link WitnessSet.Redeemer.Tag#GUARD}), as the Dijkstra purpose decoder
    * reads it (cardano-ledger {@code 505fa722} {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:173-182}, {@code 6 ->
