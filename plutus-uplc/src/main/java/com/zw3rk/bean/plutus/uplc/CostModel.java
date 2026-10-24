@@ -62,7 +62,15 @@ public final class CostModel {
 
   // ── Accumulator ─────────────────────────────────────────────────────────
 
-  private ExBudget budget = ExBudget.ZERO;
+  /**
+   * The running budget as primitive accumulators — the same saturating totals the old {@code
+   * ExBudget} field held, without allocating one per charge. Materialized into an {@link ExBudget}
+   * only where the value escapes ({@link #total()}, {@link BudgetExhausted}, {@link
+   * #textMeasureWouldChangeVerdict()}).
+   */
+  private long budgetCpu;
+
+  private long budgetMemory;
 
   /** The restricting ceiling, or {@code null} for unbounded (counting) mode. */
   private final ExBudget ceiling;
@@ -287,18 +295,29 @@ public final class CostModel {
    * Long.MAX_VALUE} ceiling can catch).
    */
   private void charge(ExBudget delta) {
+    charge(delta.cpu(), delta.memory());
+  }
+
+  /**
+   * Add a raw CPU/memory charge to the running primitive accumulators. The accumulation is the same
+   * saturating {@code SatInt} addition {@link ExBudget#add} performs (via {@link
+   * CostingFun#satAdd}), so the running totals — and every verdict derived from them — are
+   * numerically identical; only the per-charge {@code ExBudget} allocation is gone.
+   */
+  private void charge(long deltaCpu, long deltaMemory) {
     // A positive charge past Long.MAX_VALUE saturates the running budget at Long.MAX_VALUE, which
     // is never strictly greater than a Long.MAX_VALUE ceiling (ExBudgetMode.hs:125-172 fails as
     // soon as the remaining budget goes negative instead). Detect the overflow first.
-    boolean cpuOverflow = delta.cpu() > 0 && budget.cpu() > Long.MAX_VALUE - delta.cpu();
-    boolean memOverflow = delta.memory() > 0 && budget.memory() > Long.MAX_VALUE - delta.memory();
-    budget = budget.add(delta);
+    boolean cpuOverflow = deltaCpu > 0 && budgetCpu > Long.MAX_VALUE - deltaCpu;
+    boolean memOverflow = deltaMemory > 0 && budgetMemory > Long.MAX_VALUE - deltaMemory;
+    budgetCpu = CostingFun.satAdd(budgetCpu, deltaCpu);
+    budgetMemory = CostingFun.satAdd(budgetMemory, deltaMemory);
     if (ceiling != null
-        && (budget.cpu() > ceiling.cpu()
-            || budget.memory() > ceiling.memory()
+        && (budgetCpu > ceiling.cpu()
+            || budgetMemory > ceiling.memory()
             || cpuOverflow
             || memOverflow)) {
-      throw new BudgetExhausted(budget, ceiling);
+      throw new BudgetExhausted(new ExBudget(budgetCpu, budgetMemory), ceiling);
     }
   }
 
@@ -380,7 +399,10 @@ public final class CostModel {
     if (ceiling == null || !textShadowing || shadow.equals(ExBudget.ZERO)) {
       return false;
     }
-    ExBudget variantTotal = budget.add(shadow);
+    ExBudget variantTotal =
+        new ExBudget(
+            CostingFun.satAdd(budgetCpu, shadow.cpu()),
+            CostingFun.satAdd(budgetMemory, shadow.memory()));
     return variantTotal.cpu() > ceiling.cpu() || variantTotal.memory() > ceiling.memory();
   }
 
@@ -416,12 +438,13 @@ public final class CostModel {
 
   /** The total accumulated execution budget so far. */
   public ExBudget total() {
-    return budget;
+    return new ExBudget(budgetCpu, budgetMemory);
   }
 
   /** Reset the budget to zero. */
   public void reset() {
-    budget = ExBudget.ZERO;
+    budgetCpu = 0;
+    budgetMemory = 0;
     shadow = ExBudget.ZERO;
   }
 
