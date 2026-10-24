@@ -31,7 +31,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -1595,9 +1594,22 @@ public final class ImmutableDb implements AutoCloseable {
       out.writeLong(blockCount);
       out.writeLong(tip == null ? -1 : tip.blockNo());
       out.writeInt(byNumber.size());
-      List<Entry> entries = new ArrayList<>(byNumber.values());
-      entries.sort(Comparator.comparingInt(Entry::segmentId).thenComparingLong(Entry::blockNo));
-      for (Entry e : entries) {
+      // The index is dense over [firstNumber, tip]: block numbers ascend with segment order, so
+      // emitting in block-number order directly reproduces the old (segmentId, blockNo) sort with
+      // no snapshot list or sort.
+      long lastNumber = tip == null ? -1 : tip.blockNo();
+      int written = 0;
+      // Overflow-safe: when the tip sits at Long.MAX_VALUE, n++ past it wraps to MIN_VALUE and a
+      // naive n <= lastNumber bound would keep going — terminate on equality instead.
+      long n = firstNumber;
+      while (true) {
+        if (n > lastNumber) {
+          break;
+        }
+        Entry e = byNumber.get(n);
+        if (e == null) {
+          throw new IllegalStateException("ImmutableDb index gap at block " + n);
+        }
         out.writeLong(e.blockNo());
         out.writeLong(e.slotNo());
         out.writeInt(e.hash().length);
@@ -1607,6 +1619,15 @@ public final class ImmutableDb implements AutoCloseable {
         out.writeInt(e.headerLen());
         out.writeLong(e.bodyOffset());
         out.writeInt(e.bodyLen());
+        written++;
+        if (n == lastNumber) {
+          break;
+        }
+        n++;
+      }
+      if (written != byNumber.size()) {
+        throw new IllegalStateException(
+            "ImmutableDb index size mismatch: wrote " + written + " of " + byNumber.size());
       }
     }
     forceFile(tmp);

@@ -134,7 +134,7 @@ public final class RawUtxoStore implements AutoCloseable {
         Entry e = entries.next();
         byte[] value = e.value();
         out.write(value);
-        index.add(new Rec(key(e.txId(), e.ix()), offset, value.length));
+        index.add(new Rec(UtxoRun.key(e.txId(), e.ix()), offset, value.length));
         offset += value.length;
       }
     }
@@ -229,7 +229,7 @@ public final class RawUtxoStore implements AutoCloseable {
 
   /** The value at {@code (txId, ix)}, or empty if absent. O(log n) binary search over the index. */
   public Optional<byte[]> get(byte[] txId, long ix) {
-    long rec = find(key(txId, ix));
+    long rec = find(txId, ix);
     if (rec < 0) {
       return Optional.empty();
     }
@@ -259,7 +259,7 @@ public final class RawUtxoStore implements AutoCloseable {
 
   /** Whether {@code (txId, ix)} is present — like {@link #get} but without copying the value. */
   public boolean contains(byte[] txId, long ix) {
-    return find(key(txId, ix)) >= 0;
+    return find(txId, ix) >= 0;
   }
 
   /**
@@ -313,13 +313,22 @@ public final class RawUtxoStore implements AutoCloseable {
     return count;
   }
 
-  /** Binary search for {@code searchKey} (40 bytes); the record index, or -1 if absent. */
-  private long find(byte[] searchKey) {
+  /**
+   * Binary search for {@code (txId, ix)} — the five big-endian key words {@code (txId ‖ ix-BE)} —
+   * without materialising the 40-byte key; the record index, or -1 if absent.
+   */
+  private long find(byte[] txId, long ix) {
+    UtxoRun.validateKeyArgs(txId, ix);
+    long w0 = (long) UtxoRun.BA_LONG_BE.get(txId, 0);
+    long w1 = (long) UtxoRun.BA_LONG_BE.get(txId, 8);
+    long w2 = (long) UtxoRun.BA_LONG_BE.get(txId, 16);
+    long w3 = (long) UtxoRun.BA_LONG_BE.get(txId, 24);
+    long w4 = ix;
     long lo = 0;
     long hi = count - 1;
     while (lo <= hi) {
       long mid = (lo + hi) >>> 1;
-      int cmp = compareRecordKey(mid, searchKey);
+      int cmp = compareRecordKey(mid, w0, w1, w2, w3, w4);
       if (cmp < 0) {
         lo = mid + 1;
       } else if (cmp > 0) {
@@ -331,24 +340,30 @@ public final class RawUtxoStore implements AutoCloseable {
     return -1;
   }
 
-  /** Compare record {@code i}'s 40-byte key against {@code searchKey}, unsigned byte order. */
-  private int compareRecordKey(long i, byte[] searchKey) {
+  /**
+   * Unsigned comparison of record {@code i}'s 40-byte key against five big-endian key words — the
+   * word twin of the byte-wise comparison this replaces (every word is big-endian, so word order is
+   * byte order).
+   */
+  private int compareRecordKey(long i, long w0, long w1, long w2, long w3, long w4) {
     long base = HEADER_BYTES + i * RECORD_BYTES;
-    for (int j = 0; j < KEY_BYTES; j++) {
-      int a = index.get(ValueLayout.JAVA_BYTE, base + j) & 0xFF;
-      int b = searchKey[j] & 0xFF;
-      if (a != b) {
-        return a - b;
-      }
+    int c = Long.compareUnsigned(index.get(LONG_BE, base), w0);
+    if (c != 0) {
+      return c;
     }
-    return 0;
-  }
-
-  // ------------------------------------------------------------------ shared
-
-  /** The 40-byte lookup key: the 32-byte txId followed by the index as big-endian u64. */
-  private static byte[] key(byte[] txId, long ix) {
-    return UtxoRun.key(txId, ix);
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 8), w1);
+    if (c != 0) {
+      return c;
+    }
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 16), w2);
+    if (c != 0) {
+      return c;
+    }
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 24), w3);
+    if (c != 0) {
+      return c;
+    }
+    return Long.compareUnsigned(index.get(LONG_BE, base + 32), w4);
   }
 
   @Override

@@ -101,9 +101,10 @@ public final class UtxoRun implements AutoCloseable {
 
   /**
    * Big-endian 64-bit view over a {@code byte[]}, for comparing a 40-byte search key word-wise
-   * against the index without materialising anything.
+   * against the index without materialising anything. Package-visible so {@link RawUtxoStore} runs
+   * the same word-wise search.
    */
-  private static final VarHandle BA_LONG_BE =
+  static final VarHandle BA_LONG_BE =
       MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
 
   private static final ValueLayout.OfInt INT_BE =
@@ -932,8 +933,11 @@ public final class UtxoRun implements AutoCloseable {
     return valueAt(rec);
   }
 
-  /** The argument checks {@link #packKeyInto} enforces, for the allocation-free lookup path. */
-  private static void validateKeyArgs(byte[] txId, long ix) {
+  /**
+   * The argument checks {@link #packKeyInto} enforces, for the allocation-free lookup path.
+   * Package-visible so {@link RawUtxoStore} validates identically before its own word-wise search.
+   */
+  static void validateKeyArgs(byte[] txId, long ix) {
     if (txId == null || txId.length != TX_ID_BYTES) {
       throw new IllegalArgumentException(
           "txId must be 32 bytes, got " + (txId == null ? "null" : txId.length));
@@ -973,7 +977,49 @@ public final class UtxoRun implements AutoCloseable {
    * Whether {@code (txId, ix)} resolves to a present value in this run (not a tombstone/absent).
    */
   public boolean containsValue(byte[] txId, long ix) {
-    return get(txId, ix) instanceof UtxoLookup.Present;
+    return probePresence(txId, ix) > 0;
+  }
+
+  /**
+   * The 3-state presence at {@code (txId, ix)} without allocating or copying value bytes: {@code 0}
+   * when absent, {@code -1} when tombstoned, {@code 1} when present. A corrupt present record fails
+   * closed with the exact {@link StorageException} check of {@link #valueAt}.
+   */
+  int probePresence(byte[] txId, long ix) {
+    validateKeyArgs(txId, ix);
+    // The 40-byte key is five big-endian words (txId ‖ ix-BE); extract them once and search
+    // word-wise, without materialising a packed key.
+    long w0 = (long) BA_LONG_BE.get(txId, 0);
+    long w1 = (long) BA_LONG_BE.get(txId, 8);
+    long w2 = (long) BA_LONG_BE.get(txId, 16);
+    long w3 = (long) BA_LONG_BE.get(txId, 24);
+    long rec = find(w0, w1, w2, w3, ix);
+    if (rec < 0) {
+      return 0;
+    }
+    long base = HEADER_BYTES + rec * RECORD_BYTES;
+    int len = index.get(INT_BE, base + KEY_BYTES + 8);
+    if (len == TOMBSTONE_LEN) {
+      return -1;
+    }
+    if (len != 0) {
+      long offset = index.get(LONG_BE, base + KEY_BYTES);
+      long dataSize = (data == MemorySegment.NULL) ? 0 : data.byteSize();
+      if (len < 0 || offset < 0 || offset > dataSize - len) {
+        throw new StorageException(
+            "run "
+                + name
+                + " record "
+                + rec
+                + " value out of range: offset="
+                + offset
+                + " len="
+                + len
+                + " dataSize="
+                + dataSize);
+      }
+    }
+    return 1;
   }
 
   /** The number of records (present + tombstones). */
@@ -1184,11 +1230,7 @@ public final class UtxoRun implements AutoCloseable {
 
   /** The output index packed in the trailing 8 big-endian bytes of a 40-byte key. */
   static long ixOf(byte[] key) {
-    long ix = 0;
-    for (int b = 32; b < KEY_BYTES; b++) {
-      ix = (ix << 8) | (key[b] & 0xFF);
-    }
-    return ix;
+    return (long) BA_LONG_BE.get(key, 32);
   }
 
   /** Unsigned lexicographic comparison of two 40-byte keys, five big-endian words at a time. */
@@ -1217,11 +1259,7 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   private static long readLongBE(byte[] b, int off) {
-    long v = 0;
-    for (int i = 0; i < 8; i++) {
-      v = (v << 8) | (b[off + i] & 0xFF);
-    }
-    return v;
+    return (long) BA_LONG_BE.get(b, off);
   }
 
   @Override

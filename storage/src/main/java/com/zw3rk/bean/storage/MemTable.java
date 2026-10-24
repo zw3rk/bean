@@ -50,8 +50,20 @@ public final class MemTable {
   /** Rough per-entry heap cost (Key + 32B txId + Entry + skiplist node) for the budget figure. */
   private static final long ENTRY_OVERHEAD = 96;
 
-  /** A stored value: present bytes or a tombstone, tagged with the writing slot. */
-  private record Entry(byte[] value, boolean tombstone, long slot) {}
+  /**
+   * A stored value: present bytes or a tombstone, tagged with the writing slot. The {@link
+   * UtxoLookup} is built once on insertion and shared by every read, instead of allocating a fresh
+   * {@code Present} per lookup.
+   */
+  private record Entry(byte[] value, boolean tombstone, long slot, UtxoLookup lookup) {
+    static Entry present(byte[] value, long slot) {
+      return new Entry(value, false, slot, new UtxoLookup.Present(value));
+    }
+
+    static Entry tombstone(long slot) {
+      return new Entry(EMPTY, true, slot, UtxoLookup.TOMBSTONE);
+    }
+  }
 
   /**
    * A UTxO key: a 32-byte transaction id and a non-negative output index. {@link #owned} clones the
@@ -126,7 +138,7 @@ public final class MemTable {
 
   /** Insert/overwrite the present value at {@code (txId, ix)} written at {@code slot}. */
   public void put(byte[] txId, long ix, byte[] value, long slot) {
-    Entry prev = map.put(Key.owned(txId, ix), new Entry(value, false, slot));
+    Entry prev = map.put(Key.owned(txId, ix), Entry.present(value, slot));
     approxBytes.addAndGet(entryBytes(value.length) - prevBytes(prev));
   }
 
@@ -134,7 +146,7 @@ public final class MemTable {
    * Mark {@code (txId, ix)} deleted (a tombstone) as of {@code slot} — shadows any value in a run.
    */
   public void delete(byte[] txId, long ix, long slot) {
-    Entry prev = map.put(Key.owned(txId, ix), new Entry(EMPTY, true, slot));
+    Entry prev = map.put(Key.owned(txId, ix), Entry.tombstone(slot));
     approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
   }
 
@@ -153,7 +165,7 @@ public final class MemTable {
         approxBytes.addAndGet(-(entryBytes(prev.tombstone ? 0 : prev.value.length)));
       }
     } else {
-      Entry prev = map.put(k.toOwned(), new Entry(EMPTY, true, slot));
+      Entry prev = map.put(k.toOwned(), Entry.tombstone(slot));
       approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
     }
   }
@@ -180,7 +192,19 @@ public final class MemTable {
     if (e == null) {
       return UtxoLookup.ABSENT;
     }
-    return e.tombstone ? UtxoLookup.TOMBSTONE : new UtxoLookup.Present(e.value);
+    return e.lookup();
+  }
+
+  /**
+   * The 3-state presence at {@code (txId, ix)} without allocating: {@code 0} when absent, {@code
+   * -1} when tombstoned, {@code 1} when present.
+   */
+  int probePresence(byte[] txId, long ix) {
+    Entry e = map.get(Key.probe(txId, ix));
+    if (e == null) {
+      return 0;
+    }
+    return e.tombstone() ? -1 : 1;
   }
 
   /**
@@ -206,10 +230,7 @@ public final class MemTable {
     for (Map.Entry<Key, Entry> e : map.entrySet()) {
       Entry v = e.getValue();
       Key k = e.getKey();
-      out.add(
-          new KeyLookup(
-              UtxoRun.key(k.txId(), k.ix()),
-              v.tombstone ? UtxoLookup.TOMBSTONE : new UtxoLookup.Present(v.value)));
+      out.add(new KeyLookup(UtxoRun.key(k.txId(), k.ix()), v.lookup()));
     }
     return out;
   }
