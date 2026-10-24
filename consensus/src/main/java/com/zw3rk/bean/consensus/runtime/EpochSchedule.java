@@ -69,6 +69,35 @@ public record EpochSchedule(
   }
 
   /**
+   * CON28-1: backward-compatible constructor for a Byron→Shelley transition where the first Shelley
+   * epoch is the Byron epoch containing the first Shelley slot ({@code shelleyFirstSlot /
+   * byronSlotsPerEpoch}). Prefer {@link #fromTransition} with an explicit first Shelley epoch
+   * whenever the transition does not fall exactly on a Byron boundary.
+   */
+  public EpochSchedule(long byronSlotsPerEpoch, long shelleyFirstSlot, long shelleyEpochLength) {
+    this(
+        byronSlotsPerEpoch,
+        shelleyFirstSlot,
+        shelleyFirstSlot / byronSlotsPerEpoch,
+        shelleyEpochLength);
+  }
+
+  /**
+   * CON28-1: the schedule for an explicit Byron→Shelley transition. The first Shelley epoch is a
+   * separate anchor from the first Shelley slot: on any chain where {@code shelleyFirstEpoch *
+   * byronSlotsPerEpoch != shelleyFirstSlot}, deriving the epoch from the slot alone maps every
+   * Shelley+ slot to the wrong epoch and wrong epoch-start slot.
+   */
+  public static EpochSchedule fromTransition(
+      long byronSlotsPerEpoch,
+      long shelleyFirstSlot,
+      long shelleyFirstEpoch,
+      long shelleyEpochLength) {
+    return new EpochSchedule(
+        byronSlotsPerEpoch, shelleyFirstSlot, shelleyFirstEpoch, shelleyEpochLength);
+  }
+
+  /**
    * The schedule for a {@code create-testnet-data} devnet seeded purely from {@code
    * shelley-genesis.json} (T1.5 #51 — the snapshot-less magic-164 Leios proto-devnet). Such a net
    * has <b>no Byron prefix</b> (it starts in a Praos era at slot 0, like Preview) and runs 1-second

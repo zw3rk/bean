@@ -91,6 +91,49 @@ final class EpochScheduleTest {
   }
 
   @Test
+  void nonAlignedTransitionAnchorsOnTheShelleyStartEpoch() {
+    // CON28-1 (+): the first Shelley slot (100000) is NOT on a Byron boundary
+    // (100000 / 21600 = 4), while the transition declares the first Shelley epoch 5. Deriving the
+    // epoch from the slot alone (4 + (slot - 100000) / 432000) would map every Shelley+ slot one
+    // epoch too low; the schedule must anchor on shelleyFirstEpoch instead.
+    EpochSchedule schedule = EpochSchedule.fromTransition(21_600, 100_000, 5, 432_000);
+    assertEquals(4, schedule.epochOf(99_999), "last Byron slot stays in Byron epoch 4");
+    assertEquals(5, schedule.epochOf(100_000), "first Shelley slot is epoch 5, not 4");
+    assertEquals(5, schedule.epochOf(100_000 + 432_000 - 1), "last slot of epoch 5");
+    assertEquals(6, schedule.epochOf(100_000 + 432_000), "first slot of epoch 6");
+    assertEquals(100_000, schedule.firstSlotOf(5), "epoch 5 starts at the Shelley anchor slot");
+    assertEquals(
+        100_000 + 432_000, schedule.firstSlotOf(6), "later epochs step by shelleyEpochLength");
+    assertEquals(4 * 21_600L, schedule.firstSlotOf(4), "Byron epochs still use the Byron length");
+  }
+
+  @Test
+  void nonAlignedTransitionRejectsTheSlotDerivedEpoch() {
+    // CON28-1 (-): the slot-derived epoch (shelleyFirstSlot / byronSlotsPerEpoch = 4) must not
+    // leak back in through either direction of the mapping.
+    EpochSchedule schedule = EpochSchedule.fromTransition(21_600, 100_000, 5, 432_000);
+    assertFalse(
+        schedule.epochOf(100_000) == 100_000 / 21_600,
+        "epochOf must not reduce to shelleyFirstSlot / byronSlotsPerEpoch");
+    assertFalse(
+        schedule.firstSlotOf(5) == 5 * 21_600L,
+        "firstSlotOf must not reduce to epoch * byronSlotsPerEpoch past the transition");
+  }
+
+  @Test
+  void threeArgConstructorKeepsTheAlignedDerivation() {
+    // CON28-1 (+): the backward-compatible 3-arg constructor derives the first Shelley epoch as
+    // shelleyFirstSlot / byronSlotsPerEpoch, reproducing the aligned preprod anchors.
+    EpochSchedule derived = new EpochSchedule(21_600, 86_400, 432_000);
+    assertEquals(EpochSchedule.forNetwork("preprod"), derived);
+    assertEquals(4, derived.epochOf(86_400));
+    assertEquals(
+        EpochSchedule.fromTransition(21_600, 86_400, 4, 432_000),
+        derived,
+        "fromTransition with the derived epoch matches the 3-arg constructor");
+  }
+
+  @Test
   void fromGenesisRejectsANonPositiveEpochLength() {
     // C-MED-02: epochLength comes straight from shelley-genesis.json — untrusted config. A
     // malformed epochLength: 0 must fail fast at construction with a named cause, not surface as
