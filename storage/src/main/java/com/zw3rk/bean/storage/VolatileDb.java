@@ -26,14 +26,12 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * A minimal append-only store for raw blocks, indexed by block number (M1). The
- * on-disk format is a sequence of {@code [u64 blockNo, u32 length, length bytes]}
- * records; the {@code blockNo -> (offset, length)} index is rebuilt by scanning
- * the file on open, so blocks survive a restart.
+ * A minimal append-only store for raw blocks, indexed by block number (M1). The on-disk format is a
+ * sequence of {@code [u64 blockNo, u32 length, length bytes]} records; the {@code blockNo ->
+ * (offset, length)} index is rebuilt by scanning the file on open, so blocks survive a restart.
  *
- * <p>This is deliberately simple — the full mmap/FFM, hash-indexed, rollback-
- * aware VolatileDB (and ImmutableDB/LedgerDB) arrive in M2. It exists so M1 can
- * persist what it follows and read it back.
+ * <p>This is deliberately simple — the full mmap/FFM, hash-indexed, rollback- aware VolatileDB (and
+ * ImmutableDB/LedgerDB) arrive in M2. It exists so M1 can persist what it follows and read it back.
  */
 public final class VolatileDb implements AutoCloseable {
 
@@ -42,8 +40,17 @@ public final class VolatileDb implements AutoCloseable {
   /** Maximum allowed block length to prevent OOM on corrupt files. */
   private static final int MAX_BLOCK_LEN = 100_000_000; // 100 MB
 
+  /**
+   * Cap on consecutive zero-progress channel operations in {@link #writeFullyAt} / {@link
+   * #readFullyAt}: a channel that returns {@code 0} forever without making progress (or a short
+   * count stuck at zero) would otherwise wedge the calling thread in an unbounded busy-spin. Past
+   * the cap the operation fails loudly instead (same posture as {@code Manifest.writeFully}).
+   */
+  private static final int MAX_CONSECUTIVE_ZERO_PROGRESS = 1024;
+
   private final FileChannel channel;
-  private final ConcurrentHashMap<Long, long[]> index = new ConcurrentHashMap<>(); // blockNo -> {offset, len}
+  private final ConcurrentHashMap<Long, long[]> index =
+      new ConcurrentHashMap<>(); // blockNo -> {offset, len}
   private long appendOffset;
 
   public VolatileDb(Path file) {
@@ -81,7 +88,13 @@ public final class VolatileDb implements AutoCloseable {
     }
     if (block.length > MAX_BLOCK_LEN) {
       throw new StorageException(
-          "block " + blockNo + " is " + block.length + " bytes, past the " + MAX_BLOCK_LEN + " cap");
+          "block "
+              + blockNo
+              + " is "
+              + block.length
+              + " bytes, past the "
+              + MAX_BLOCK_LEN
+              + " cap");
     }
     if (index.containsKey(blockNo)) {
       return false; // already stored; do not append a duplicate on-disk record
@@ -166,17 +179,39 @@ public final class VolatileDb implements AutoCloseable {
 
   private void writeFullyAt(ByteBuffer src, long position) throws IOException {
     long p = position;
+    int zeroProgress = 0;
     while (src.hasRemaining()) {
-      p += channel.write(src, p);
+      int n = channel.write(src, p);
+      if (n < 0) {
+        throw new IOException("unexpected end of file at " + p);
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no write progress at " + p);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
+      }
+      p += n;
     }
   }
 
   private void readFullyAt(ByteBuffer dst, long position) throws IOException {
     long p = position;
+    int zeroProgress = 0;
     while (dst.hasRemaining()) {
       int n = channel.read(dst, p);
       if (n < 0) {
         throw new IOException("unexpected end of file at " + p);
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no read progress at " + p);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
       }
       p += n;
     }
