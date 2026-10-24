@@ -159,7 +159,14 @@ public final class TxSubmission2 {
 
   public static TxSubmission2Message decode(CborReader r) {
     long arity = r.readArrayHeader();
-    int tag = (int) r.readUInt();
+    // NET29-2: the 64-bit tag must be range-checked UNSIGNED before narrowing: (int) aliases
+    // 2^32 + k to k (a forged Init/Done/...), and a negative-as-signed tag dodges every case.
+    long tagRaw = r.readUInt();
+    if (Long.compareUnsigned(tagRaw, 6L) > 0) {
+      throw new ProtocolException(
+          "Unknown TxSubmission2 message tag: " + Long.toUnsignedString(tagRaw));
+    }
+    int tag = (int) tagRaw;
     return switch (tag) {
       case 6 -> {
         if (arity != 1) throw new ProtocolException("Init: expected arity 1, got " + arity);
@@ -255,8 +262,11 @@ public final class TxSubmission2 {
   /** Read a {@code Word16} field, rejecting an over-range value instead of truncating it. */
   private static int readWord16(CborReader r) {
     long v = r.readUInt();
-    if (v > 0xFFFF) {
-      throw new ProtocolException("TxSubmission2 Word16 field out of range: " + v);
+    // NET29-2: compare UNSIGNED: v >= 2^63 is negative as a signed long and would bypass a
+    // signed `v > 0xFFFF`, narrowing into an int the peer never sent.
+    if (Long.compareUnsigned(v, 0xFFFFL) > 0) {
+      throw new ProtocolException(
+          "TxSubmission2 Word16 field out of range: " + Long.toUnsignedString(v));
     }
     return (int) v;
   }
