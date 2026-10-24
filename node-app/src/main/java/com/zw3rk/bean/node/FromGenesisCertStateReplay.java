@@ -271,6 +271,21 @@ public final class FromGenesisCertStateReplay {
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
     Optional<StoredBlock> cursor = chainDb.next(null);
+    // STO25-1: refuse to fold a front-pruned suffix onto the genesis seed. When history retention
+    // (or a snapshot bootstrap) has removed the genesis prefix, the oldest block we hold has
+    // blockNo > 0 and holdsGenesis() is false; folding the surviving tail onto the empty genesis
+    // CertState/GovernanceState would silently drop every pre-prune certificate while logging
+    // that the state reflects full history. Return 0L and leave the genesis seed untouched, so a
+    // warm restart keeps obvious (and re-derivable) genesis state instead of corrupt tail state.
+    if (cursor.isPresent() && (cursor.get().blockNo() != 0 || !chainDb.holdsGenesis())) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ from-genesis: ChainDb does not hold genesis block 0 (earliest blockNo=%d,"
+                  + " holdsGenesis=%s) — refusing partial suffix CertState replay",
+              cursor.get().blockNo(), chainDb.holdsGenesis()));
+      return 0L;
+    }
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
       LedgerPoint point = new LedgerPoint(b.slotNo(), b.hash());
