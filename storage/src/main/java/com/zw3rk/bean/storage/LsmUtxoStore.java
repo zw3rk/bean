@@ -402,11 +402,8 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   @Override
   public void delete(byte[] txId, long ix, long slot) {
-    if (memtable.isPresentWrittenAfter(txId, ix, highestFlushedSlot)) {
-      memtable.remove(txId, ix); // an unflushed create cancels out — no tombstone needed
-    } else {
-      memtable.delete(txId, ix, slot); // shadow the value in an older run or the base
-    }
+    // An unflushed create cancels out with no tombstone; otherwise shadow the older copy.
+    memtable.spend(txId, ix, slot, highestFlushedSlot);
   }
 
   // --------------------------------------------------------------------- read

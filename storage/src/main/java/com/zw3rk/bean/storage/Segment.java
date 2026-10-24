@@ -648,10 +648,18 @@ final class Segment implements AutoCloseable {
       injectedWriteFailure(); // S-IMM-ENOSPC seam: a filesystem error with the record part-written
       long headerOffset = p + Integer.BYTES;
       long bodyOffset = headerOffset + header.length + Integer.BYTES;
-      ByteBuffer suffix =
-          ByteBuffer.allocate(Integer.BYTES + header.length + Integer.BYTES + body.length);
-      suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
-      appendOffset = writeFullyAt(suffix, p);
+      // No full-record copy: reuse the 20-byte prefix buffer for the two 4-byte length prefixes
+      // and write the header/body arrays directly. The byte sequence is unchanged.
+      prefix.clear();
+      prefix.limit(Integer.BYTES);
+      prefix.putInt(header.length).flip();
+      p = writeFullyAt(prefix, p);
+      p = writeFullyAt(ByteBuffer.wrap(header), p);
+      prefix.clear();
+      prefix.limit(Integer.BYTES);
+      prefix.putInt(body.length).flip();
+      p = writeFullyAt(prefix, p);
+      appendOffset = writeFullyAt(ByteBuffer.wrap(body), p);
       if (fsync) {
         forceForDurability(); // fsync the settled block so a crash cannot lose it (C-2)
         dirty = false;
