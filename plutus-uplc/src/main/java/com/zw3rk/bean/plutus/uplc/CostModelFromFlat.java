@@ -182,8 +182,8 @@ public final class CostModelFromFlat {
      * order. Like {@link #consByteStringWrapsByte()} this is a <em>semantics</em> property keyed to
      * the same {@code BuiltinSemanticsVariant} upstream selects on — upstream {@code ensurable}.
      *
-     * <p>Verbatim from {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
-     * {@code plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1893-1909}:
+     * <p>Verbatim from {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+     * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1893-1909}:
      *
      * <pre>
      *   toBuiltinMeaning semvar Bls12_381_G1_scalarMul
@@ -239,8 +239,9 @@ public final class CostModelFromFlat {
      * Whether {@code constrData}'s constructor index is unlifted as a {@code Word64} (so a negative
      * or {@code >= 2^64} index fails evaluation) rather than as an unbounded {@code Integer}.
      *
-     * <p>The same upstream {@code ensurable} switch quoted on {@link #scalarMulEnforcesScalarBound()}
-     * — {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+     * <p>The same upstream {@code ensurable} switch quoted on {@link
+     * #scalarMulEnforcesScalarBound()} — {@code
+     * IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
      * plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1737-1751}:
      *
      * <pre>
@@ -753,13 +754,6 @@ public final class CostModelFromFlat {
   }
 
   private static String readResource(String resource) {
-    try (var in = CostModelFromFlat.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("cost-model resource not found: " + resource);
-      }
-      return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-    } catch (java.io.IOException ex) {
-      throw new IllegalStateException("failed to read cost-model resource " + resource, ex);
-    }
+    return CostModelResources.read(resource);
   }
 }

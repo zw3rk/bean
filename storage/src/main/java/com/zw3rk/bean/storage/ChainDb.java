@@ -77,9 +77,10 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class ChainDb implements AutoCloseable {
 
   /**
-   * Test seam for the settling disk write. Production is {@code immutable::append} (fsync'd); a
-   * test may inject a slow/latched appender to widen the settle window and prove
-   * announce-before-settle.
+   * Test seam for the settling disk write. Production is {@code immutable::append} without
+   * per-append forcing; durability is supplied separately by the coalesced syncer and the
+   * close/flush paths. A test may inject a slow/latched appender to widen the settle window and
+   * prove announce-before-settle.
    */
   @FunctionalInterface
   interface SettleAppender {

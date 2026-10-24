@@ -149,12 +149,12 @@ final class Segment implements AutoCloseable {
    * from-genesis replay still opens each one exactly once as it walks forward.
    *
    * <p>Deliberately no eviction on the READ path. An LRU that closes descriptors would have to
-   * exclude a channel that a concurrent reader is mid-{@code read} on, and getting that wrong yields
-   * {@code ClosedChannelException} on the block-fetch path — trading a bounded, diagnosable startup
-   * failure for an intermittent one under load. Lazy opening removes the startup cliff without
-   * introducing a close race; a hard bound needs reference counting and belongs with its own tests.
-   * The open path, which is single-threaded by construction, does hand its descriptors back — see
-   * {@link #releaseChannel()} (AR2-08).
+   * exclude a channel that a concurrent reader is mid-{@code read} on, and getting that wrong
+   * yields {@code ClosedChannelException} on the block-fetch path — trading a bounded, diagnosable
+   * startup failure for an intermittent one under load. Lazy opening removes the startup cliff
+   * without introducing a close race; a hard bound needs reference counting and belongs with its
+   * own tests. The open path, which is single-threaded by construction, does hand its descriptors
+   * back — see {@link #releaseChannel()} (AR2-08).
    */
   private synchronized FileChannel channel() {
     FileChannel c = channel;
@@ -195,7 +195,8 @@ final class Segment implements AutoCloseable {
    * the fast path, the recovery scan on the fallback — and each walk forced the channel open and
    * left it cached for the store's lifetime. One descriptor per retained segment is exactly the
    * EMFILE cliff -20 set out to close. The walks genuinely need the descriptor; they do not need to
-   * keep it, so they release it here and the segment falls back to costing nothing until it is read.
+   * keep it, so they release it here and the segment falls back to costing nothing until it is
+   * read.
    *
    * <p><b>Safe only where nothing can be using the channel.</b> Reads are lock-free once {@link
    * #channel()} has handed the descriptor out, so the {@code inflight} guard below is the one that
@@ -387,8 +388,8 @@ final class Segment implements AutoCloseable {
    *
    * <p>AR2-08 — the descriptor is handed straight back once the mapping exists. {@code ImmutableDb}
    * holds one cursor per retained segment simultaneously (they are consumed interleaved, in sidecar
-   * entry order), so a cursor that kept its channel would put one descriptor per retained segment on
-   * every store open. It does not have to: a mapping, once established, is independent of the
+   * entry order), so a cursor that kept its channel would put one descriptor per retained segment
+   * on every store open. It does not have to: a mapping, once established, is independent of the
    * channel that created it ({@code FileChannel.map} — "Closing the channel, in particular, has no
    * effect upon the validity of the mapping"), and the mapping's lifetime is the confined {@link
    * Arena} the cursor closes. A channel the caller already held is left alone.
@@ -688,9 +689,9 @@ final class Segment implements AutoCloseable {
    * read-only.
    *
    * <p>Separate from {@code scan} on purpose (S-IMM-ENOSPC): truncation cannot be undone, so it
-   * must not happen until the caller has accepted the records the scan returned. {@link ImmutableDb}
-   * calls it once its identity and continuity checks have passed; {@link #append} calls it before
-   * writing, so the heal can never be skipped by a writer.
+   * must not happen until the caller has accepted the records the scan returned. {@link
+   * ImmutableDb} calls it once its identity and continuity checks have passed; {@link #append}
+   * calls it before writing, so the heal can never be skipped by a writer.
    */
   void healTornTail() {
     if (readOnly || pendingHealOffset < 0) {
@@ -704,11 +705,6 @@ final class Segment implements AutoCloseable {
       throw new StorageException("healing the torn tail of segment " + file + " failed", e);
     }
     pendingHealOffset = -1;
-  }
-
-  /** Whether {@link #scan} found a torn tail that {@link #healTornTail} has still to remove. */
-  boolean hasPendingHeal() {
-    return pendingHealOffset >= 0;
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */

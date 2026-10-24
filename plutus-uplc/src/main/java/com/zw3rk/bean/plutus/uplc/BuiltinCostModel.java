@@ -16,9 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -68,7 +65,7 @@ public final class BuiltinCostModel {
     // Index our enum's builtins by their canonical textual (JSON) name.
     Map<String, UplcAst.BuiltinFunction> byName = new java.util.HashMap<>();
     for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
-      byName.put(UplcParser.builtinName(b), b);
+      byName.put(BuiltinNames.of(b), b);
     }
     var map = new EnumMap<UplcAst.BuiltinFunction, Entry>(UplcAst.BuiltinFunction.class);
     for (var e : obj.entrySet()) {
@@ -258,13 +255,6 @@ public final class BuiltinCostModel {
   }
 
   private static String readResource(String resource) {
-    try (InputStream in = BuiltinCostModel.class.getResourceAsStream(resource)) {
-      if (in == null) {
-        throw new IllegalStateException("cost-model resource not found: " + resource);
-      }
-      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-    } catch (IOException ex) {
-      throw new IllegalStateException("failed to read cost-model resource " + resource, ex);
-    }
+    return CostModelResources.read(resource);
   }
 }

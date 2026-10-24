@@ -39,13 +39,15 @@ import java.util.ArrayDeque;
  *
  * ({@code Codec/Extras/FlatViaSerialise.hs:35-39}). So the moment a {@code con data} constant is
  * flat-decoded, upstream runs the full validating {@code decodeData} over its bytes and rejects the
- * whole script if anything is off — including trailing bytes, which {@code deserialiseOrFail}
- * reports rather than ignoring. Without this pass a crafted {@code con data} constant carrying a
- * &gt;64-byte definite bytestring, an oversized bignum limb, a tag-102 index beyond {@code Word64},
- * a text string, a float, or trailing garbage decoded and evaluated in bean while the network
- * rejected the script.
+ * whole script if the value prefix is off. Trailing bytes after the value are tolerated — {@code
+ * deserialiseOrFail} discards the undecoded remainder, so they never fail the script (see {@link
+ * #validateFlatConstant} for the prefix contract versus the stricter full-input {@link #validate}).
+ * Without this pass a crafted {@code con data} constant carrying a &gt;64-byte definite bytestring,
+ * an oversized bignum limb, a tag-102 index beyond {@code Word64}, a text string, or a float
+ * decoded and evaluated in bean while the network rejected the script.
  *
- * <p><b>The rule set, verbatim</b> — {@code plutus-core/plutus-core/src/PlutusCore/Data.hs:208-307}:
+ * <p><b>The rule set, verbatim</b> — {@code
+ * plutus-core/plutus-core/src/PlutusCore/Data.hs:208-307}:
  *
  * <pre>
  *   decodeData :: Decoder s Data
@@ -122,9 +124,9 @@ import java.util.ArrayDeque;
  * the length guard itself is pinned directly by {@code
  * Regression_ar2_25_con_data_constant_validation}. Everything below is exercised there too.
  *
- * <p><b>What is deliberately NOT enforced.</b> Trailing bytes after the Data value — see
- * {@link #validateFlatConstant}; upstream's {@code deserialiseOrFail} discards them, so refusing
- * them would be a false-reject. A bignum is only the exact header bytes {@code 0xC2}/{@code 0xC3}
+ * <p><b>What is deliberately NOT enforced.</b> Trailing bytes after the Data value — see {@link
+ * #validateFlatConstant}; upstream's {@code deserialiseOrFail} discards them, so refusing them
+ * would be a false-reject. A bignum is only the exact header bytes {@code 0xC2}/{@code 0xC3}
  * (cborg's {@code TypeInteger}); a wide-form tag 2/3 ({@code 0xD8 0x02}) reaches {@code
  * decodeConstr} and fails "Unrecognized tag" upstream, and is refused here and in {@code
  * BuiltinCbor.classifyData}.
@@ -164,8 +166,8 @@ final class PlutusDataValidator {
   /**
    * Validate {@code cbor} as one complete Plutus {@code Data} value with nothing after it.
    *
-   * <p>This is the stricter, self-delimiting contract — <em>not</em> the flat-constant contract; see
-   * {@link #validateFlatConstant} for why upstream's flat decoder does not require it. Kept for
+   * <p>This is the stricter, self-delimiting contract — <em>not</em> the flat-constant contract;
+   * see {@link #validateFlatConstant} for why upstream's flat decoder does not require it. Kept for
    * callers that own the whole buffer.
    *
    * @throws IllegalArgumentException if the bytes are not a well-formed {@code Data} encoding
@@ -181,10 +183,10 @@ final class PlutusDataValidator {
   /**
    * One step of the iterative walk. {@code VALUE} is a single {@code Data} node. {@code SEQ} is a
    * list or map still owing {@code remaining} entries ({@code -1} is not used; indefinite sequences
-   * set {@link #indefinite}). A break is legal only on an entry boundary ({@code slot == 0}), matching
-   * {@code decodeSequenceLenIndef}, which checks the break before each entry rather than between a
-   * map key and its value. {@code BREAK} is the tag-102 indefinite-array terminator, checked after
-   * the two elements.
+   * set {@link #indefinite}). A break is legal only on an entry boundary ({@code slot == 0}),
+   * matching {@code decodeSequenceLenIndef}, which checks the break before each entry rather than
+   * between a map key and its value. {@code BREAK} is the tag-102 indefinite-array terminator,
+   * checked after the two elements.
    */
   private static final class Step {
     static final int VALUE = 0;
@@ -200,7 +202,12 @@ final class PlutusDataValidator {
     int slot;
 
     private Step(
-        int kind, int depth, int childDepth, int itemsPerEntry, boolean indefinite, long remaining) {
+        int kind,
+        int depth,
+        int childDepth,
+        int itemsPerEntry,
+        boolean indefinite,
+        long remaining) {
       this.kind = kind;
       this.depth = depth;
       this.childDepth = childDepth;
