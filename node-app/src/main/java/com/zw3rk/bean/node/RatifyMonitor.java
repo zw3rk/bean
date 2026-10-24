@@ -417,8 +417,8 @@ public final class RatifyMonitor implements BlockSink {
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
-   * at most one boundary on every network bean follows (k = 108 against 1080-block epochs on
-   * magic-164, 432 against 4320 on preview, 2160 against 21600 on preprod and mainnet), and the
+   * at most one boundary on every network bean follows (k = 108 against 21,600-slot epochs on
+   * magic-164, 432 against 86,400 on preview, 2160 against 432,000 on preprod and mainnet), and the
    * freezes this monitor keeps cover only two epochs anyway, so a few entries suffice.
    */
   private final java.util.ArrayDeque<BoundaryUndo> boundaryUndos = new java.util.ArrayDeque<>();

@@ -85,9 +85,11 @@ import java.util.function.IntFunction;
  * a {@link NetworkBinding} to a magic, and {@code serve()} dispatches each inbound connection to
  * whichever bound magic its handshake proposal actually offers (see {@code dispatchMagic}), not to
  * whichever port it happened to dial. bean already refuses a foreign magic with {@code
- * MsgRefuse(VersionMismatch)}; this adds TOLERANCE for a peer that lands on the "wrong" port, and
- * the option of one shared port later — it is not a misrouting fix, and a peer naming neither the
- * primary nor a bound secondary is refused exactly as a single-network listener refuses today.
+ * MsgRefuse(Refused(version, reason))} (wire code 2 — never {@code MsgRefuse(VersionMismatch)},
+ * which is reserved for no common version number at all); this adds TOLERANCE for a peer that lands
+ * on the "wrong" port, and the option of one shared port later — it is not a misrouting fix, and a
+ * peer naming neither the primary nor a bound secondary is refused exactly as a single-network
+ * listener refuses today.
  *
  * <p><b>This is deliberately DARK:</b> {@code addNetwork} is never called from {@code
  * FullNodeMain}, {@code NodeConfig}, or any CLI flag. One listener per network stays the default,
@@ -732,8 +734,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * primary win when the proposal names it at a HIGHER version than a secondary it also offers —
    * losing that order would silently prefer the wrong network on a dual-stack peer. A proposal
    * naming no owned magic falls back to the primary, so the ensuing {@code decide} call refuses
-   * EXACTLY as a single-network listener refuses today — no new refusal path, no new wire bytes
-   * (MsgRefuse carries only the mutually-unsupported version numbers, never a magic).
+   * EXACTLY as a single-network listener refuses today — no new refusal path: a magic mismatch is
+   * {@code MsgRefuse(Refused(version, reason))} (wire code 2, naming the greatest common version
+   * and the reason), while {@code MsgRefuse(VersionMismatch)} (wire code 0) is only ever sent when
+   * no version number is common at all.
    */
   private long dispatchMagic(NavigableMap<Integer, VersionData> proposal) {
     for (var e : proposal.descendingMap().entrySet()) {
@@ -1537,11 +1541,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // summarised, not one WARNING per refused connection.
         recordRefusal(
             "network magic " + b.magic() + " at its serving cap (" + b.maxServing() + ")", peer);
-        // A bare socket close would leave the peer to guess why; refusing with VersionMismatch is
-        // protocol-imperfect for "merely full" (a future MsgRefuse(Refused) variant could say so
-        // precisely) but it is the only refuse this codec encodes, and a deterministic answer beats
-        // silence. This is NOT a peer-attributable violation (it is our own capacity), so unlike
-        // the Refused branch below it is only logged, never recorded against the peer.
+        // A bare socket close would leave the peer to guess why; refusing with
+        // MsgRefuse(VersionMismatch) (wire code 0) is protocol-imperfect for "merely full" — a
+        // MsgRefuse(Refused(version, reason)) (wire code 2, via Handshake.refuseRefused) could say
+        // so precisely — but the capacity refusal keeps the VersionMismatch shape and a
+        // deterministic answer beats silence. This is NOT a peer-attributable violation (it is our
+        // own capacity), so unlike the Refused branch below it is only counted, never recorded
+        // against the peer.
         List<Integer> supported = new ArrayList<>();
         for (int v = Handshake.MIN_VERSION; v <= HandshakeClient.MAX_VERSION; v++) {
           supported.add(v);

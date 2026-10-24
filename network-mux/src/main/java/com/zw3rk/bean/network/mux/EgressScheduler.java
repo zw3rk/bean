@@ -29,10 +29,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <h2>Contract</h2>
  *
- * A writer wraps one whole message in {@link #begin(EgressPriority)} … {@link #end()}. Exactly one
- * writer holds the bearer at a time (the pre-existing serialization invariant — SDUs from different
- * messages never interleave on the wire), and when the bearer frees up the <em>next</em> holder is
- * chosen by class:
+ * A writer wraps each SDU frame write in {@link #begin(EgressPriority)} … {@link #end()}, keeping
+ * each SDU atomic while allowing {@code HIGH} SDUs to interleave between {@code LOW} SDU frames.
+ * Exactly one writer holds the bearer at a time (the pre-existing serialization invariant — SDUs
+ * from different messages never interleave on the wire), and when the bearer frees up the
+ * <em>next</em> holder is chosen by class:
  *
  * <ul>
  *   <li>a waiting HIGH writer is admitted before any waiting LOW writer;

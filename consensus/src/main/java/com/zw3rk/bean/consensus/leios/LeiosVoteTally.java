@@ -245,9 +245,9 @@ public final class LeiosVoteTally {
 
   /**
    * Offer a received vote: accepted iff it targets this RB, its {@code voter_id} is in committee
-   * range, its signature verifies under <b>some</b> committee key, and neither its network seat nor
-   * the pool that signed it has been counted yet. Invalid votes are dropped (returning {@code
-   * false}), never fatal — the upstream receipt rule.
+   * range, its signature verifies under the <b>claimed seat's</b> committee key, and neither its
+   * network seat nor the pool that signed it has been counted yet. Invalid votes are dropped
+   * (returning {@code false}), never fatal — the upstream receipt rule.
    *
    * <p><b>WP16 — signer-identity recovery.</b> The wire vote is {@code [rbHash, voter_id, sig]}
    * where {@code voter_id} is the signer's seat in the <b>network's</b> committee. Bean derives its
@@ -256,12 +256,13 @@ public final class LeiosVoteTally {
    * near-equal-weight seats (live magic-164: 9 of 42 seats mis-ordered, so ~12% of signer weight
    * was dropped and the tally plateaued at ~64% &lt; τ=75% even when bean tracked the exact
    * certified RB). The committee MEMBERSHIP is identical, only the order differs, so the signer is
-   * always ON bean's committee — at some local seat. Recover it: verify against {@code
-   * committeeKeys[voter_id]} first (the fast path, correct for the majority of seats); on failure,
-   * find the local seat whose key verifies the signature (BLS is unforgeable, so at most one does).
-   * Charge the weight to that recovered signer, but keep the network {@code voter_id} as the cert
-   * bitfield bit — a verifier resolves that bit against ITS committee, where {@code voter_id} maps
-   * back to this same pool, so the cert stays network-valid ({@code verifyLeiosCert}).
+   *
+   * <p><b>L-VOTEID — fail closed on the claim.</b> The {@code voter_id} is not signed (upstream
+   * {@code signLeiosVote} signs the RB hash only), so a signature that verifies only under ANOTHER
+   * seat is never accepted for the claimed one — {@link #resolveSignerSeat} returns {@link
+   * #RESOLVE_UNRECOVERABLE} on {@code voterId != seat} and the vote is dropped, whether the weights
+   * are near or far (CON-23: no stake comparison is applied). Only the claimed seat's key accepting
+   * the signature counts the vote.
    */
   public boolean offer(CastVote vote) {
     if (!Arrays.equals(vote.rbHash(), rbHash)) {
@@ -319,33 +320,33 @@ public final class LeiosVoteTally {
     return true;
   }
 
-  /** {@link #resolveSignerSeat} sentinels: no key verifies, or verified-but-too-distant. */
+  /** {@link #resolveSignerSeat} sentinels: no key verifies, or verified-but-not-at-the-claim. */
   private static final int RESOLVE_INVALID = -1;
 
   private static final int RESOLVE_UNRECOVERABLE = -2;
 
   /**
-   * WP16 — the outcome of signer-identity recovery: {@code seat} is the local committee seat to
-   * charge the weight to, or one of the {@link #RESOLVE_INVALID} / {@link #RESOLVE_UNRECOVERABLE}
-   * sentinels; {@code verifiedSeat} is the local seat whose key actually verified the signature
-   * ({@code -1} when none did).
+   * L-VOTEID — the outcome of signer-identity resolution: {@code seat} is the local committee seat
+   * to charge the weight to, or one of the {@link #RESOLVE_INVALID} / {@link
+   * #RESOLVE_UNRECOVERABLE} sentinels; {@code verifiedSeat} is the local seat whose key actually
+   * verified the signature ({@code -1} when none did).
    *
    * <p>The two differ only on the UNRECOVERABLE path, and carrying the identity out is the whole
-   * point of the record: there the signer <em>is</em> known — the vote is dropped because its
-   * weight is implausibly distant, not because it is unattributable — but the seat used to be
-   * discarded at the {@code return}, so the drop line could only describe what bean EXPECTED at the
-   * claimed seat and left the pool that actually signed to be inferred. Re-deriving it after the
-   * fact would cost a second pass of pairings, so it rides out of the resolution instead.
+   * point of the record: there the signer <em>is</em> known — the vote is dropped because it
+   * verified at another seat than claimed ({@code voterId != seat}), not because it is
+   * unattributable — but the seat used to be discarded at the {@code return}, so the drop line
+   * could only describe what bean EXPECTED at the claimed seat and left the pool that actually
+   * signed to be inferred. Re-deriving it after the fact would cost a second pass of pairings, so
+   * it rides out of the resolution instead.
    */
   private record Resolution(int seat, int verifiedSeat) {}
 
   /**
-   * WP16 — the local committee seat of the pool that signed {@code signature}: {@code voterId} on
-   * the fast path (bean's order agrees with the network here); a recovered seat when a
-   * near-equal-weight permutation placed the signer elsewhere; {@link #RESOLVE_UNRECOVERABLE} when
-   * a committee key DOES verify but at an implausibly-distant weight (an inconsistent / replayed
-   * vote — never folded into a cert); {@link #RESOLVE_INVALID} when no committee key verifies at
-   * all. BLS makes the verifying key unique.
+   * L-VOTEID — the local committee seat of the pool that signed {@code signature}: {@code voterId}
+   * on the fast path (bean's order agrees with the network here); {@link #RESOLVE_UNRECOVERABLE}
+   * when a committee key DOES verify but at any other seat than claimed ({@code voterId != seat} —
+   * an inconsistent / replayed vote, never folded into a cert); {@link #RESOLVE_INVALID} when no
+   * committee key verifies at all. BLS makes the verifying key unique.
    *
    * <p><b>No tolerance check.</b> A σ-drift permutation only ever reorders pools of <em>near-equal
    * weight</em> (the reward drift that permutes them is a fraction of a percent; live magic-164
@@ -674,9 +675,11 @@ public final class LeiosVoteTally {
    * individually under the key of the seat it is charged to ({@link #offer}), and the aggregate is
    * their plain point-sum.
    *
-   * <p><b>Bean-local.</b> With L-VOTEID (fail-closed) every bit is in THIS committee's seat space,
-   * the own bit included, so this certificate is network-valid only while this committee's seat
-   * order equals the network's. A producer must embed {@link #certificate(LeiosSeatEvidence)}.
+   * <p><b>Bean-local.</b> With L-VOTEID (fail-closed) every bit is in THIS committee's seat space —
+   * a vote verifying at any other seat resolves {@link #RESOLVE_UNRECOVERABLE} and never reaches
+   * the bitfield — the own bit included, so this certificate is network-valid only while this
+   * committee's seat order equals the network's. A producer must embed {@link
+   * #certificate(LeiosSeatEvidence)}.
    */
   public Optional<LeiosCert> certificate() {
     if (!hasQuorum()) {
@@ -722,7 +725,14 @@ public final class LeiosVoteTally {
               recoveredVotes,
               bits.size()));
     }
-    byte[] bitfield = LeiosCert.bitfield(committee.size(), bits.keySet());
+    return assembleCertificate(bits);
+  }
+
+  /**
+   * DRY-D-1: the shared assembly tail — the bitfield over {@code bits}' keys plus the plain G1
+   * point-sum of their signatures. Empty when the votes cancelled to the identity (CRY33-1).
+   */
+  private Optional<LeiosCert> assembleCertificate(java.util.NavigableMap<Integer, Accepted> bits) {
     List<byte[]> sigs = new ArrayList<>(bits.size());
     for (Accepted a : bits.values()) {
       sigs.add(a.signature());
@@ -731,7 +741,7 @@ public final class LeiosVoteTally {
     if (aggSig == null) {
       return Optional.empty(); // CRY33-1: the votes cancelled to the identity — no certificate
     }
-    return Optional.of(new LeiosCert(bitfield, aggSig));
+    return Optional.of(new LeiosCert(LeiosCert.bitfield(committee.size(), bits.keySet()), aggSig));
   }
 
   /**
@@ -798,15 +808,7 @@ public final class LeiosVoteTally {
                   ? " (this node's own seat " + ownSeat + " is dropped)"
                   : ""));
     }
-    List<byte[]> sigs = new ArrayList<>(bits.size());
-    for (Accepted a : bits.values()) {
-      sigs.add(a.signature());
-    }
-    byte[] aggSig = BlsVote.aggregateSignatures(sigs);
-    if (aggSig == null) {
-      return Optional.empty(); // CRY33-1: the votes cancelled to the identity — no certificate
-    }
-    return Optional.of(new LeiosCert(LeiosCert.bitfield(committee.size(), bits.keySet()), aggSig));
+    return assembleCertificate(bits);
   }
 
   /**
