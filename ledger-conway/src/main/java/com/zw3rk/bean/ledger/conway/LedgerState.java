@@ -2033,7 +2033,38 @@ public final class LedgerState implements RewardAccountView {
    * leaves the balance map as it is, so the credit lands on the same entry either way.
    */
   private void applyDirectDeposits(Transaction tx) {
-    for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+    List<Transaction.DirectDeposit> deposits = tx.directDeposits();
+    List<Cert> certs = tx.certificates().certs();
+    if (deposits.size() > 1 && !certs.isEmpty()) {
+      // Several deposits over a non-empty certificate set: fold the certificates once into the
+      // registered bit each one leaves, instead of re-scanning them per deposit. A registration
+      // or de-registration leaves the balance map as is, so only the last certificate naming a
+      // credential decides — exactly what the per-deposit scan below computes (|=/&= collapse to
+      // last-wins).
+      Map<Credential, Boolean> certOverrides = new HashMap<>(certs.size());
+      for (Cert cert : certs) {
+        switch (cert) {
+          case Cert.RegStaking reg -> certOverrides.put(reg.stake(), Boolean.TRUE);
+          case Cert.RegDeleg reg -> certOverrides.put(reg.stake(), Boolean.TRUE);
+          case Cert.UnRegStaking unreg -> certOverrides.put(unreg.stake(), Boolean.FALSE);
+          default -> {
+            // No other certificate registers or de-registers a stake credential.
+          }
+        }
+      }
+      for (Transaction.DirectDeposit deposit : deposits) {
+        Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+        if (c == null || deposit.coin() == 0L) {
+          continue;
+        }
+        Boolean ov = certOverrides.get(c);
+        if (ov != null ? ov : registeredStake.contains(c)) {
+          mergeReward(c, deposit.coin());
+        }
+      }
+      return;
+    }
+    for (Transaction.DirectDeposit deposit : deposits) {
       Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
       if (c != null && deposit.coin() != 0L && registeredAfterCertificates(tx, c)) {
         mergeReward(c, deposit.coin());

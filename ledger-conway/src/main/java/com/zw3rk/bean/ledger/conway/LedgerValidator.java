@@ -2081,10 +2081,12 @@ public final class LedgerValidator implements AdmissionRules {
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
     // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
+    // R5-S1-005: the reference-script total is measured once for the block transaction.
     requireMinFee(
         tx,
         blockTx.size(),
-        blockTx.witnessSet() == null ? List.of() : blockTx.witnessSet().redeemers());
+        blockTx.witnessSet() == null ? List.of() : blockTx.witnessSet().redeemers(),
+        referenceScriptsSize(tx));
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     //
     // As on the admission path, the AdmissionRules members are spelled out here rather than
@@ -3072,7 +3074,38 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireFeeAndSize(Transaction tx, List<WitnessSet.Redeemer> redeemers, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size, redeemers == null ? List.of() : redeemers);
+    requireMinFee(
+        tx, size, redeemers == null ? List.of() : redeemers, totalReferenceScriptsSize(tx));
+  }
+
+  /**
+   * R5-S1-005: {@link #requireFeeAndSize(Transaction, long)} over an already-measured
+   * reference-script total, so a caller that already walked the reference inputs (the block path,
+   * the mempool) does not walk them again inside the min-fee rule.
+   */
+  public void requireFeeAndSize(Transaction tx, long size, long refScriptsBytes) {
+    requireMaxTxSize(size);
+    requireMinFee(tx, size, List.of(), refScriptsBytes);
+  }
+
+  /**
+   * R5-S1-005: {@link #requireFeeAndSize(Transaction, WitnessSet, long)} over an already-measured
+   * reference-script total.
+   */
+  public void requireFeeAndSize(
+      Transaction tx, WitnessSet witnessSet, long size, long refScriptsBytes) {
+    requireFeeAndSize(
+        tx, witnessSet == null ? List.of() : witnessSet.redeemers(), size, refScriptsBytes);
+  }
+
+  /**
+   * R5-S1-005: {@link #requireFeeAndSize(Transaction, List, long)} over an already-measured
+   * reference-script total.
+   */
+  public void requireFeeAndSize(
+      Transaction tx, List<WitnessSet.Redeemer> redeemers, long size, long refScriptsBytes) {
+    requireMaxTxSize(size);
+    requireMinFee(tx, size, redeemers == null ? List.of() : redeemers, refScriptsBytes);
   }
 
   /**
@@ -3091,6 +3124,16 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void requireMinFee(Transaction tx, long size, List<WitnessSet.Redeemer> redeemers) {
+    requireMinFee(tx, size, redeemers, totalReferenceScriptsSize(tx));
+  }
+
+  /**
+   * R5-S1-005: {@link #requireMinFee(Transaction, long, List)} over an already-measured
+   * reference-script total, so a caller that already walked the reference inputs does not walk them
+   * again.
+   */
+  private void requireMinFee(
+      Transaction tx, long size, List<WitnessSet.Redeemer> redeemers, long refScriptsBytes) {
     if (pparams == null) {
       return;
     }
@@ -3128,8 +3171,7 @@ public final class LedgerValidator implements AdmissionRules {
     // earlier, so the `long` sum could both throw an uncaught ArithmeticException (the single-peer
     // follow wedge) and wrap NEGATIVE, in which case every transaction cleared the minimum. See
     // ProtocolParams.minFeeExact.
-    BigInteger minFee =
-        pparams.minFeeExact(size, totalReferenceScriptsSize(tx), exUnitsMem, exUnitsSteps);
+    BigInteger minFee = pparams.minFeeExact(size, refScriptsBytes, exUnitsMem, exUnitsSteps);
     if (BigInteger.valueOf(tx.fee()).compareTo(minFee) < 0) {
       // #42(B): carry the structured FeeTooSmallUTxO(minFee, theFee) so the N2C reject is a real
       // HardForkApplyTxErr the client can decode (the ledger order is expected-min then supplied).
@@ -3181,7 +3223,16 @@ public final class LedgerValidator implements AdmissionRules {
    * set carries Dijkstra's governed {@code maxRefScriptSizePerTx}.
    */
   public void requireRefScriptSizeCap(Transaction tx) {
-    requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
+    requireRefScriptSizeCap(tx, totalReferenceScriptsSize(tx));
+  }
+
+  /**
+   * R5-S1-005: {@link #requireRefScriptSizeCap(Transaction)} over an already-measured
+   * reference-script total, so a caller that already walked the reference inputs does not walk them
+   * again.
+   */
+  public void requireRefScriptSizeCap(Transaction tx, long refScriptsBytes) {
+    requireRefScriptsWithinCap(refScriptsBytes, tx);
   }
 
   /** The Conway bootstrap phase ({@code hardforkConwayBootstrapPhase}: major == 9). */
@@ -4168,6 +4219,9 @@ public final class LedgerValidator implements AdmissionRules {
     // PERF-DS-R5-01: one cursor for the whole proposal loop, so the prev-action fold advances
     // through 0..index at most once per transaction instead of refolding every prefix.
     GovTxRules.PrevActionCursor prevCursor = new GovTxRules.PrevActionCursor();
+    // R5-S1-002: the committee-term check reads the whole proposal list, so run it once per
+    // transaction rather than once per update-committee proposal.
+    boolean committeeTermChecked = false;
     for (int proposalIndex = 0; proposalIndex < proposals.size(); proposalIndex++) {
       Governance.ProposalProcedure proposal = proposals.get(proposalIndex);
       if (pparams != null
@@ -4289,7 +4343,10 @@ public final class LedgerValidator implements AdmissionRules {
         }
         // GOV23-2: every added member must expire strictly after the current epoch
         // (ExpirationEpochTooSmall), judged at the recorded validation slot.
-        requireCommitteeTermEpoch(tx, validationSlot);
+        if (!committeeTermChecked) {
+          committeeTermChecked = true;
+          requireCommitteeTermEpoch(tx, validationSlot);
+        }
       } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
         gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
       }
@@ -4373,7 +4430,12 @@ public final class LedgerValidator implements AdmissionRules {
    * Addresses#rewardAccountCredential} can read. Such a deposit left the UTxO and reached no
    * account and no pot. Judged without an expected network too: the shape is the decoder's.
    */
-  private void requireProposalReturnAccounts(Transaction tx) {
+  /**
+   * R5-S1-018: {@code public static} so the Dijkstra hierarchy path can judge a level's return
+   * accounts without building a throwaway validator and projection — the check reads only the
+   * transaction.
+   */
+  public static void requireProposalReturnAccounts(Transaction tx) {
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
       byte[] account = proposal.rewardAccount();
       if (!Addresses.isAccountAddress(account)) {
@@ -4738,12 +4800,23 @@ public final class LedgerValidator implements AdmissionRules {
    * named first, never whether the transaction is admitted.
    */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
+    applyTransaction(tx, witnessSet, totalReferenceScriptsSize(tx));
+  }
+
+  /**
+   * R5-S1-005: {@link #applyTransaction(Transaction, WitnessSet)} over an already-measured
+   * reference-script total, so a caller that already walked the reference inputs (the mempool) does
+   * not walk them again. A negative total is measured here, so a caller without one stays exact.
+   */
+  public void applyTransaction(Transaction tx, WitnessSet witnessSet, long refScriptsBytes) {
+    long measured = refScriptsBytes < 0 ? totalReferenceScriptsSize(tx) : refScriptsBytes;
     // WS74-B: the AdmissionCostProbe markers below are default-off measurement hooks (no-ops).
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.INPUTS);
     // INPUTS: bean's precondition (it resolves the UTxO view every later rule reads), then the
     // two LEDGER tests that precede CERTS.
     requireInputs(tx);
-    requireRefScriptSizeCap(tx); // RUL-03 — LEDGER validateRefScriptSize, binds at admission too
+    requireRefScriptSizeCap(
+        tx, measured); // RUL-03 — LEDGER validateRefScriptSize, binds at admission too
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
     requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
@@ -4795,20 +4868,9 @@ public final class LedgerValidator implements AdmissionRules {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnesses(
         tx, witnessSet, tx.inputs()); // TX-10 (missing then extraneous)
-    // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
-    // rejected by the node, so bean must not admit (and then diffuse or forge) one.
-    requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
-    requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
-    // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
-    // trustworthy (BEAN-AR-20260818-04).
-    requireCertificateDeposits(tx);
-    requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
-    requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
-    requirePoolVrfKey(tx); // WS47 / W42-7-R1: POOL Sum 6 VRFKeyHashAlreadyRegistered
-    requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
-    requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
-    requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
-    requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
+    // R5-S1-003: the drain/deposit/registration/VRF/cost/network/metadata/key rules above ran
+    // before the witnesses and are pure reads of the transaction and the pinned views, so the
+    // post-witness re-check is removed — the first verdict stands.
     // NDC-2: UTXOW Sum 16 / 17, enforced at admission. After the missing / extraneous script test:
     // babbageMissingScripts runs at Dijkstra Utxow.hs:277 and validateScriptsWellFormed at :301
     // (pin d93c6546), so a tx that is both reports ExtraneousScriptWitnessesUTXOW first.

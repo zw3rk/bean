@@ -637,6 +637,34 @@ public final class ConwayTx {
   private static final int BODY_DUMP_MAX_BYTES =
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
+  /**
+   * R5-S1-015: the {@link #decodeBody0} capture slots as one object. The body map decodes through a
+   * lambda, which can only capture effectively-final locals — hence the previous 19 single-element
+   * arrays. One state object captures the same way with one allocation, and the field defaults
+   * below are the arrays' initial elements.
+   */
+  private static final class BodyDecodeState {
+    final boolean[] required = new boolean[3]; // 0 inputs, 1 outputs, 2 fee
+    long fee;
+    long withdrawals;
+    long donation;
+    Certificates certificates = Certificates.NONE;
+    Transaction.Output collateralReturn;
+    long totalCollateral;
+    boolean totalCollateralPresent;
+    long validityStart = -1; // invalid_before (key 8); -1 => unconstrained
+    long validityEnd = -1; // invalid_hereafter (key 3); raw bits, see validityEndPresent
+    boolean validityEndPresent;
+    MultiAsset mint = MultiAsset.EMPTY;
+    int networkId = -1; // network_id (key 15); -1 => not declared
+    long currentTreasuryValue = -1; // current_treasury_value (key 21): raw bits when declared
+    boolean currentTreasuryPresent; // whether key 21 appeared (SJust vs SNothing)
+    boolean hasGovernanceActions;
+    byte[] rawVotes;
+    byte[] rawProposals;
+    boolean proposalsFirst;
+  }
+
   private static Transaction decodeBody0(
       byte[] body,
       boolean preConway,
@@ -651,38 +679,24 @@ public final class ConwayTx {
     // (decodeSparse, libs/cardano-ledger-binary/.../Decoding/Coders.hs:552-559 →
     // unusedRequiredKeys; the PV-12 engine's decodeSparseKeyed says "Missing required field(s)").
     // It is a PRESENCE check, not a non-default one: `{0: []}` counts as inputs supplied.
-    boolean[] required = new boolean[3]; // 0 inputs, 1 outputs, 2 fee
+    BodyDecodeState state = new BodyDecodeState();
     List<Transaction.Input> inputs = new ArrayList<>();
     List<Transaction.Output> outputs = new ArrayList<>();
-    long[] fee = {0};
-    long[] withdrawals = {0};
-    long[] donation = {0};
-    Certificates[] certificates = {Certificates.NONE};
     List<Transaction.Input> collateralInputs = new ArrayList<>();
-    Transaction.Output[] collateralReturn = {null};
-    long[] totalCollateral = {0};
     // L2: presence of key 17 is tracked separately. `total == 0` cannot stand in for "absent" —
     // an explicit SJust 0 is a value the pinned Babbage rule still compares against the collected
     // balance, and conflating the two skipped that comparison entirely.
-    boolean[] totalCollateralPresent = {false};
     List<byte[]> requiredSigners = new ArrayList<>();
     // The "absent" sentinel for these three optional fields is a NEGATIVE long. `readUInt` returns
     // the raw 64 bits, so a declared CBOR uint in [2^63, 2^64-1] also lands negative and used to
     // alias "not present" — bean then silently skipped the rule the field exists to trigger. Each
     // arm below now range-checks before assigning, so an accepted value is always >= 0 and the
     // sentinel is unambiguous (BEAN-AR2 cbor-Low, upgraded: three of the four were accept-invalid).
-    long[] validityStart = {-1}; // invalid_before (key 8); -1 => unconstrained
-    long[] validityEnd = {-1}; // invalid_hereafter (key 3); raw bits, see validityEndPresent
     // PLT2-1: presence of key 3 is tracked separately. The raw uint64 bits of 2^64-1 equal the
     // old -1 "absent" sentinel, and every value in [2^63, 2^64-1] lands negative — conflating
     // those with "absent" dropped a declared bound to OptionalLong.empty(), bypassing the
     // ForecastHorizon check on Plutus txs and breaking NativeScript.InvalidHereafter.
-    boolean[] validityEndPresent = {false};
-    MultiAsset[] mint = {MultiAsset.EMPTY};
     List<Transaction.Input> referenceInputs = new ArrayList<>();
-    int[] networkId = {-1}; // network_id (key 15); -1 => not declared
-    long[] currentTreasuryValue = {-1}; // current_treasury_value (key 21): raw bits when declared
-    boolean[] currentTreasuryPresent = {false}; // whether key 21 appeared (SJust vs SNothing)
     // Key-credential witnesses authorized by withdrawals/certs/pool-owners (H-2).
     List<byte[]> requiredKeyWitnesses = new ArrayList<>();
     // Script-credential needs from certificates (certifying) plus governance voting/proposing
@@ -693,12 +707,7 @@ public final class ConwayTx {
     // the structured votes/proposals are decoded from the body (Governance.fromTxParts) below —
     // that
     // populates Transaction.governance, which the phase-2 TxInfo votes map (B5a) reads.
-    boolean[] hasGovernanceActions = {false};
-    // The key-19/key-20 items as cut, in wire order, for the single-pass governance decode below.
-    // proposalsFirst records the encounter order (key 20 before key 19).
-    byte[][] rawVotes = {null};
-    byte[][] rawProposals = {null};
-    boolean[] proposalsFirst = {false};
+    // (The governance flags and the cut key-19/key-20 items now live on the state.)
     // The withdrawals (reward account ‖ coin): the network-id check (TX-6, phase-1) needs the
     // account headers; the phase-2 TxInfo withdrawals map needs the per-account coin (B3).
     List<Transaction.Withdrawal> withdrawalEntries = new ArrayList<>();
@@ -707,7 +716,7 @@ public final class ConwayTx {
         r,
         key -> {
           if (key >= 0 && key <= 2) {
-            required[key] = true;
+            state.required[key] = true;
           }
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
@@ -721,7 +730,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "fee coin declares >= 2^63 (above max supply): " + Long.toUnsignedString(v));
               }
-              fee[0] = v;
+              state.fee = v;
             }
             // invalid_hereafter (ttl). PLT2-1: a declared value in [2^63, 2^64-1]
             // lands negative as a signed long but stays a huge bound as an unsigned SlotNo.
@@ -732,11 +741,11 @@ public final class ConwayTx {
             // and NativeScript.InvalidHereafter reads it. Presence is therefore tracked with
             // validityEndPresent, never with the sign of the raw bits.
             case 3 -> {
-              validityEnd[0] = r.readUInt();
-              validityEndPresent[0] = true;
+              state.validityEnd = r.readUInt();
+              state.validityEndPresent = true;
             }
             case 4 ->
-                certificates[0] =
+                state.certificates =
                     decodeCertificates(
                         r,
                         requiredKeyWitnesses,
@@ -745,7 +754,7 @@ public final class ConwayTx {
                         word64RatioTerms,
                         rules.verdict());
             case 5 -> // {reward_account => coin}
-                withdrawals[0] =
+                state.withdrawals =
                     sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
             case 6 -> {
               // update (protocol-parameter update proposals) — present Shelley→Babbage, REMOVED in
@@ -775,10 +784,10 @@ public final class ConwayTx {
                     "transaction_body key 8 (invalid_before) declares an unreachable slot >= 2^63:"
                         + " the transaction can never be valid");
               }
-              validityStart[0] = invalidBefore;
+              state.validityStart = invalidBefore;
             }
             case 9 -> // mint/burn (mint domain: empty-map rule does not apply)
-                mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
+                state.mint = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
             // ScriptIntegrityHash = SafeHash, 32 bytes (Alonzo/TxBody.hs:125, Conway/TxBody.hs:136,
             // a8202cd7f3); UTXOW checks it against the computed one (L-SDH).
             case 11 -> ConwayCbor.readHash(r, 32, "script_data_hash");
@@ -802,10 +811,10 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "transaction_body key 15 (network_id) must be 0 or 1, got " + declaredNetwork);
               }
-              networkId[0] = (int) declaredNetwork;
+              state.networkId = (int) declaredNetwork;
             }
             case 16 ->
-                collateralReturn[0] =
+                state.collateralReturn =
                     ConwayOutputCodec.decodeSizedOutput(
                         r, preConway, !word64RatioTerms); // collateral return
             // total_collateral: a Coin, decoded through Word64 with no version gate (cardano-ledger
@@ -818,25 +827,25 @@ public final class ConwayTx {
             // redeemers is valid with any value and refusing it here would reject a block every
             // stock node applies. LedgerValidator.requireCollateralRules compares it unsigned.
             case 17 -> {
-              totalCollateral[0] = r.readUInt();
-              totalCollateralPresent[0] = true;
+              state.totalCollateral = r.readUInt();
+              state.totalCollateralPresent = true;
             }
             case 18 ->
                 referenceInputs.addAll(
                     decodeInputs(r, preConway)); // reference_inputs (read, not spent)
             case 19 -> { // voting_procedures: script voters (committee/drep) are scripts needed
-              hasGovernanceActions[0] = true;
-              rawVotes[0] = bytes(r.readRawItem());
-              collectVotingScriptNeeds(rawVotes[0], requiredScriptWitnesses);
+              state.hasGovernanceActions = true;
+              state.rawVotes = bytes(r.readRawItem());
+              collectVotingScriptNeeds(state.rawVotes, requiredScriptWitnesses);
             }
             case 20 -> { // proposal_procedures: parameter-change/treasury-withdrawal guardrail
               // policy
-              hasGovernanceActions[0] = true;
-              if (rawVotes[0] == null) {
-                proposalsFirst[0] = true;
+              state.hasGovernanceActions = true;
+              if (state.rawVotes == null) {
+                state.proposalsFirst = true;
               }
-              rawProposals[0] = bytes(r.readRawItem());
-              collectProposalScriptNeeds(rawProposals[0], requiredScriptWitnesses);
+              state.rawProposals = bytes(r.readRawItem());
+              collectProposalScriptNeeds(state.rawProposals, requiredScriptWitnesses);
             }
             // current_treasury_value: a Coin, decoded through Word64 with no version gate
             // (cardano-ledger a8202cd7f3, Conway/TxBody.hs:254; Coin.hs:108-112; Dijkstra at
@@ -849,8 +858,8 @@ public final class ConwayTx {
             // treats the value as unsigned (LedgerValidator.requireTreasuryValue,
             // ScriptContextBuilder).
             case 21 -> {
-              currentTreasuryValue[0] = r.readUInt();
-              currentTreasuryPresent[0] = true;
+              state.currentTreasuryValue = r.readUInt();
+              state.currentTreasuryPresent = true;
             }
             case 22 -> { // treasury donation
               // HIGH-02 (accept-invalid): donation is on the PRODUCED side of value conservation
@@ -862,7 +871,7 @@ public final class ConwayTx {
                 throw new IllegalStateException(
                     "treasury donation declares >= 2^63: " + Long.toUnsignedString(v));
               }
-              donation[0] = v;
+              state.donation = v;
             }
             // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
             default -> throw new IllegalStateException("unknown transaction_body key " + key);
@@ -874,63 +883,64 @@ public final class ConwayTx {
       throw new IllegalStateException("trailing bytes after transaction_body");
     }
     // D-BODYREQ: the requiredFields verdict, after the map (see the `required` declaration above).
-    requireBodyKey(required[0], 0, "inputs");
-    requireBodyKey(required[1], 1, "outputs");
+    requireBodyKey(state.required[0], 0, "inputs");
+    requireBodyKey(state.required[1], 1, "outputs");
     if (level == BodyLevel.TOP_LEVEL) {
-      requireBodyKey(required[2], 2, "fee");
+      requireBodyKey(state.required[2], 2, "fee");
     }
     Transaction.Collateral collateral =
         collateralInputs.isEmpty()
-                && collateralReturn[0] == null
-                && totalCollateral[0] == 0
-                && !totalCollateralPresent[0]
+                && state.collateralReturn == null
+                && state.totalCollateral == 0
+                && !state.totalCollateralPresent
             ? Transaction.Collateral.NONE
             : new Transaction.Collateral(
                 collateralInputs,
-                collateralReturn[0],
-                totalCollateral[0],
-                totalCollateralPresent[0]);
+                state.collateralReturn,
+                state.totalCollateral,
+                state.totalCollateralPresent);
     // PLT2-1: the end bound uses the explicit presence flag — a declared uint64 in
     // [2^63, 2^64-1] lands negative but is a real bound, not "unconstrained".
     Transaction.ValidityInterval validity =
-        validityStart[0] < 0 && !validityEndPresent[0]
+        state.validityStart < 0 && !state.validityEndPresent
             ? Transaction.ValidityInterval.ALWAYS
             : new Transaction.ValidityInterval(
-                validityStart[0] < 0
+                state.validityStart < 0
                     ? java.util.OptionalLong.empty()
-                    : java.util.OptionalLong.of(validityStart[0]),
-                validityEndPresent[0]
-                    ? java.util.OptionalLong.of(validityEnd[0])
+                    : java.util.OptionalLong.of(state.validityStart),
+                state.validityEndPresent
+                    ? java.util.OptionalLong.of(state.validityEnd)
                     : java.util.OptionalLong.empty());
     // GOV: when the tx carries governance procedures, decode the structured proposals + votes for
     // per-tx GOV validation from the key-19/key-20 items cut above, in their encounter order —
     // the same decode GovState applies to followed blocks — so it is exercised only for
     // governance txs.
     Governance.TxGovernance governance =
-        hasGovernanceActions[0]
-            ? Governance.fromTxParts(rawVotes[0], rawProposals[0], proposalsFirst[0], rules)
+        state.hasGovernanceActions
+            ? Governance.fromTxParts(
+                state.rawVotes, state.rawProposals, state.proposalsFirst, rules)
             : Governance.TxGovernance.EMPTY;
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
         outputs,
-        fee[0],
-        withdrawals[0],
-        donation[0],
-        certificates[0],
+        state.fee,
+        state.withdrawals,
+        state.donation,
+        state.certificates,
         collateral,
         requiredSigners,
         validity,
-        mint[0],
+        state.mint,
         referenceInputs,
-        networkId[0],
-        currentTreasuryValue[0],
+        state.networkId,
+        state.currentTreasuryValue,
         requiredKeyWitnesses,
         withdrawalEntries,
         requiredScriptWitnesses,
-        hasGovernanceActions[0],
+        state.hasGovernanceActions,
         governance,
-        currentTreasuryPresent[0]);
+        state.currentTreasuryPresent);
   }
 
   /**
@@ -2693,11 +2703,13 @@ public final class ConwayTx {
       List<WitnessSet.Redeemer> out,
       boolean requireNonEmpty,
       boolean guardingRedeemers) {
-    // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
-    // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
-    // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
-    // last-wins.
-    java.util.LinkedHashMap<Long, WitnessSet.Redeemer> byPtr = new java.util.LinkedHashMap<>();
+    // R5-S1-016: the (tag, index) -> out-position fold without boxing: a primitive long[] of
+    // (tag.ordinal() << 32) | index keys parallel to the entries this call appends (from base),
+    // last-wins by overwriting in place, first-seen order otherwise — exactly the node's
+    // Map.fromList RdmrPtr fold the LinkedHashMap expressed.
+    int base = out.size();
+    long[] ptrs = new long[4];
+    int ptrLen = 0;
     if (r.peekMajorType() == 5) { // Conway map form
       long n = r.readMapHeader();
       boolean indef = n < 0;
@@ -2727,7 +2739,24 @@ public final class ConwayTx {
         sr.readRecordEnd(valueIndef);
         long mem = units[0];
         long steps = units[1];
-        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps, guardingRedeemers));
+        WitnessSet.Redeemer red = redeemer(tag, index, data, mem, steps, guardingRedeemers);
+        long ptr = ((long) red.tag().ordinal() << 32) | (index & 0xFFFF_FFFFL);
+        int at = -1;
+        for (int j = 0; j < ptrLen; j++) {
+          if (ptrs[j] == ptr) {
+            at = j;
+            break;
+          }
+        }
+        if (at >= 0) {
+          out.set(base + at, red);
+        } else {
+          if (ptrLen == ptrs.length) {
+            ptrs = Arrays.copyOf(ptrs, ptrs.length * 2);
+          }
+          ptrs[ptrLen++] = ptr;
+          out.add(red);
+        }
       }
     } else { // legacy array form. Legal below PV 12. NO tag accepted here (WS51 M3) — a tag token
       // falls straight through to readArrayHeader() below, which refuses it.
@@ -2749,10 +2778,26 @@ public final class ConwayTx {
         sr.readRecordEnd(redeemerIndef);
         long mem = units[0];
         long steps = units[1];
-        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps, guardingRedeemers));
+        WitnessSet.Redeemer red = redeemer(tag, index, data, mem, steps, guardingRedeemers);
+        long ptr = ((long) red.tag().ordinal() << 32) | (index & 0xFFFF_FFFFL);
+        int at = -1;
+        for (int j = 0; j < ptrLen; j++) {
+          if (ptrs[j] == ptr) {
+            at = j;
+            break;
+          }
+        }
+        if (at >= 0) {
+          out.set(base + at, red);
+        } else {
+          if (ptrLen == ptrs.length) {
+            ptrs = Arrays.copyOf(ptrs, ptrs.length * 2);
+          }
+          ptrs[ptrLen++] = ptr;
+          out.add(red);
+        }
       }
     }
-    out.addAll(byPtr.values());
   }
 
   /**
@@ -2801,14 +2846,5 @@ public final class ConwayTx {
     // A redeemer carries no datum of its own — the datum comes from the spent output, resolved at
     // phase-2 time. Store the redeemer's plutus_data as the redeemer payload.
     return new WitnessSet.Redeemer(t, index, new byte[0], data, mem, steps);
-  }
-
-  /**
-   * A {@code RdmrPtr} dedup key from a redeemer's {@code (tag, index)} — the node's {@code Map
-   * RdmrPtr} key. {@code tag} is 0..6 and {@code index} a small non-negative wire integer, so
-   * {@code (tag << 32) | index} is collision-free across the valid domain.
-   */
-  private static long ptrKey(int tag, int index) {
-    return ((long) tag << 32) | (index & 0xffffffffL);
   }
 }
