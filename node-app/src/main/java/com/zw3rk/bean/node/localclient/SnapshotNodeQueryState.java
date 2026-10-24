@@ -112,10 +112,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // change after tabling). Set once at bootstrap.
   private volatile Map<GovActionId, byte[]> snapshotProposalsRaw;
 
-  // A supplier of the gov-action ids still live-tabled. WS80: no longer read — the pulser decides
-  // which proposals GetProposals serves.
-  private volatile Supplier<Set<GovActionId>> liveTabledIdsSource;
-
   // A supplier of the live GovState — the source of proposals tabled by a FOLLOWED block after the
   // snapshot, which carry byte-exact GovActionState meta (gasProposedIn/gasExpiresAfter + the
   // verbatim procedure). GetProposals appends these after the snapshot proposals, byte-exact —
@@ -284,7 +280,6 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       Supplier<Set<GovActionId>> liveTabledIds,
       Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovState) {
     this.snapshotProposalsRaw = snapshotProposalsRaw;
-    this.liveTabledIdsSource = liveTabledIds;
     this.liveGovStateSource = liveGovState;
   }
 

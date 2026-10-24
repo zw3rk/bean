@@ -1420,15 +1420,6 @@ public final class MultiPeerFollower {
     return partitionState.confirmed();
   }
 
-  /**
-   * The network block density ({@code activeSlotsPerSecond}) this follower's partition watch + veto
-   * are gated on (0.0 ⇒ unconfigured ⇒ the veto can never arm). Exposed so the producer's boot-time
-   * partition forge-veto config echo (PROBLEM 3) reports the value the veto actually uses.
-   */
-  public double vetoActiveSlotsPerSecond() {
-    return activeSlotsPerSecond;
-  }
-
   /** Torn-free partition evidence (confirmed flag + drought seconds + solo-forge count). */
   public PartitionState partitionState() {
     return partitionState;

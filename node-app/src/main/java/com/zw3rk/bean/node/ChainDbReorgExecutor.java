@@ -303,11 +303,6 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           bodiesFetched,
           null);
     }
-
-    /** A forward extension (no rollback): the common ancestor is our current tip. */
-    public boolean isForwardExtend() {
-      return ancestorStored && rollbackDepth == 0;
-    }
   }
 
   /** A1: the ledger gate on candidate branches; null leaves the historical behaviour exactly. */

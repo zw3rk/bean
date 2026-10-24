@@ -3148,11 +3148,6 @@ public final class LeiosProducerService {
     return skipExpiredBacklog.get();
   }
 
-  /** Received votes naming an announcing RB bean never observed. */
-  public long votesForUnknownRbObserved() {
-    return votesForUnknownRb.get();
-  }
-
   /**
    * Respin votes received off the wire (the demo relay store's vote observer): each is verified
    * against its seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash} preimage and
