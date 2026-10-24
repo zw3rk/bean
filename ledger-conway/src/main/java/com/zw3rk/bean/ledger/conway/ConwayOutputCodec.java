@@ -370,7 +370,9 @@ final class ConwayOutputCodec {
    * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines
    * that agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
    * Nothing} reject an unknown key, and {@code requiredFields = [(0, "addr"), (1, "val")]} fails a
-   * body missing either. The table has been 0..3 since Babbage and no later era widens it.
+   * body missing either. The table has been 0..3 since Babbage and no later era widens it. A
+   * repeated key fails too ({@code decodeRecordNamed} / {@code RecD}, {@code Decoder.hs:1267-1276},
+   * {@code Coders.hs:552-571}), tracked here as a bitmask of the seen keys 0..3.
    */
   private static Transaction.Output decodeOutput(
       CborReader r, boolean preConway, boolean atRest, boolean allowEmptyMultiAssetTop) {
@@ -380,9 +382,19 @@ final class ConwayOutputCodec {
       int[] valueSize = {0};
       RefScript[] refScript = {RefScript.NONE};
       Transaction.Output.OutputDatum[] datum = {null};
+      int[] seenKeys = {0};
       forEachMapEntry(
           r,
           key -> {
+            // decodeRecordNamed / RecD rejects a repeated field key (Decoder.hs:1267-1276,
+            // Coders.hs:552-571): last-wins would silently keep a body the network refuses.
+            if (key >= 0 && key <= 3) {
+              if ((seenKeys[0] & (1 << key)) != 0) {
+                throw new IllegalStateException(
+                    "duplicate transaction_output key " + key + " (the TxOut table is 0..3)");
+              }
+              seenKeys[0] |= 1 << key;
+            }
             switch (key) {
               case 0 -> address[0] = bytes(r.readByteString());
               case 1 -> {

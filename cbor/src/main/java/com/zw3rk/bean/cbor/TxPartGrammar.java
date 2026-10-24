@@ -615,8 +615,18 @@ public final class TxPartGrammar {
         }
         case 5 -> {
           long n = r.readMapHeader();
+          // Babbage/TxOut.hs:618-628 (decodeRecordNamed / RecD) rejects a repeated field key
+          // (Decoder.hs:1267-1276, Coders.hs:552-571): last-wins would keep bytes the network
+          // refuses.
+          int seenKeys = 0;
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
             long key = key();
+            if (key >= 0 && key <= 3) {
+              if ((seenKeys & (1 << key)) != 0) {
+                throw new CborException("duplicate transaction_output key " + key);
+              }
+              seenKeys |= 1 << key;
+            }
             if (key == 1) {
               value();
             } else if (key == 2) {
