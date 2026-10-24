@@ -306,7 +306,11 @@ public final class UplcAst {
       static ValueValue wrapOwned(
           java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> ownedOuter) {
         for (var e : ownedOuter.entrySet()) {
-          e.setValue(java.util.Collections.unmodifiableSortedMap(e.getValue()));
+          // Freeze only still-mutable inner maps: an already-frozen (shared) inner passes
+          // through untouched instead of gaining a second unmodifiable wrapper.
+          if (e.getValue() instanceof java.util.TreeMap<String, java.math.BigInteger> tm) {
+            e.setValue(java.util.Collections.unmodifiableSortedMap(tm));
+          }
         }
         PreFrozen pre = ownedOuter instanceof PreFrozen p ? p : new PreFrozen(ownedOuter);
         return new ValueValue(pre);

@@ -261,19 +261,26 @@ final class BuiltinBls {
     // fails even when it has no point to pair with. So every scalar is bounds-checked and every
     // point is untagged up front; only then is the input truncated to min(len) pairs (extra
     // entries of the longer list are ignored) — empty input yields the identity downstream.
-    for (UplcAst.Const c : scalars.elements()) {
-      checkMsmScalarBound(
-          constInteger(c, "bls12_381_G1_multiScalarMul"), "bls12_381_G1_multiScalarMul");
-    }
-    for (UplcAst.Const c : points.elements()) {
-      constG1(c, "bls12_381_G1_multiScalarMul");
-    }
+    // The zipped pair count is known up front: populate the native input arrays during the
+    // validation loops (validating every element past n all the same), so no third pass walks
+    // the lists again.
     int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
-    for (int i = 0; i < n; i++) {
-      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G1_multiScalarMul");
-      p[i] = constG1(points.elements().get(i), "bls12_381_G1_multiScalarMul");
+    int si = 0;
+    for (UplcAst.Const c : scalars.elements()) {
+      BigInteger sc = constInteger(c, "bls12_381_G1_multiScalarMul");
+      checkMsmScalarBound(sc, "bls12_381_G1_multiScalarMul");
+      if (si < n) {
+        s[si++] = sc;
+      }
+    }
+    int pi = 0;
+    for (UplcAst.Const c : points.elements()) {
+      byte[] pt = constG1(c, "bls12_381_G1_multiScalarMul");
+      if (pi < n) {
+        p[pi++] = pt;
+      }
     }
     return new UplcAst.Const.Bls12_381_G1_Element(Bls12381.g1MultiScalarMul(s, p));
   }
@@ -288,19 +295,25 @@ final class BuiltinBls {
             args, 1, UplcAst.Type.BLS12_381_G2_ELEMENT, "bls12_381_G2_multiScalarMul");
     // As for G1: the scalar bound is checked over the whole scalar list before zipping
     // (PlutusCore/Crypto/BLS12_381/G2.hs), and every point is untagged up front.
-    for (UplcAst.Const c : scalars.elements()) {
-      checkMsmScalarBound(
-          constInteger(c, "bls12_381_G2_multiScalarMul"), "bls12_381_G2_multiScalarMul");
-    }
-    for (UplcAst.Const c : points.elements()) {
-      constG2(c, "bls12_381_G2_multiScalarMul");
-    }
+    // As for G1: populate the native input arrays during validation, validating every element
+    // past n all the same, so no third pass walks the lists again.
     int n = Math.min(scalars.elements().size(), points.elements().size());
     BigInteger[] s = new BigInteger[n];
     byte[][] p = new byte[n][];
-    for (int i = 0; i < n; i++) {
-      s[i] = constInteger(scalars.elements().get(i), "bls12_381_G2_multiScalarMul");
-      p[i] = constG2(points.elements().get(i), "bls12_381_G2_multiScalarMul");
+    int si = 0;
+    for (UplcAst.Const c : scalars.elements()) {
+      BigInteger sc = constInteger(c, "bls12_381_G2_multiScalarMul");
+      checkMsmScalarBound(sc, "bls12_381_G2_multiScalarMul");
+      if (si < n) {
+        s[si++] = sc;
+      }
+    }
+    int pi = 0;
+    for (UplcAst.Const c : points.elements()) {
+      byte[] pt = constG2(c, "bls12_381_G2_multiScalarMul");
+      if (pi < n) {
+        p[pi++] = pt;
+      }
     }
     return new UplcAst.Const.Bls12_381_G2_Element(Bls12381.g2MultiScalarMul(s, p));
   }

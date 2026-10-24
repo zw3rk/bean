@@ -93,6 +93,7 @@ public final class Bls12381 {
       P1_AFFINE_COMPRESS,
       P1_AFFINE_SERIALIZE,
       P1_FROM_AFFINE,
+      P1_TO_AFFINE,
       P1_ADD,
       P1_MULT,
       P1_CNEG,
@@ -106,6 +107,7 @@ public final class Bls12381 {
       P2_AFFINE_COMPRESS,
       P2_AFFINE_SERIALIZE,
       P2_FROM_AFFINE,
+      P2_TO_AFFINE,
       P2_ADD,
       P2_MULT,
       P2_CNEG,
@@ -141,6 +143,7 @@ public final class Bls12381 {
       P1_AFFINE_SERIALIZE =
           bindVoid("blst_p1_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_FROM_AFFINE = bindVoid("blst_p1_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_TO_AFFINE = bindVoid("blst_p1_to_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_ADD =
           bindVoid(
               "blst_p1_add_or_double",
@@ -192,6 +195,7 @@ public final class Bls12381 {
       P2_AFFINE_SERIALIZE =
           bindVoid("blst_p2_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_FROM_AFFINE = bindVoid("blst_p2_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_TO_AFFINE = bindVoid("blst_p2_to_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_ADD =
           bindVoid(
               "blst_p2_add_or_double",
@@ -693,9 +697,7 @@ public final class Bls12381 {
     }
     try {
       MemorySegment affine = uncompressG1(arena, pt);
-      MemorySegment jac = arena.allocate(P1);
-      P1_FROM_AFFINE.invokeExact(jac, affine);
-      if (!(boolean) P1_IN_G1.invokeExact(jac)) {
+      if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
       }
       return affine;
@@ -718,9 +720,7 @@ public final class Bls12381 {
     }
     try {
       MemorySegment affine = uncompressG2(arena, pt);
-      MemorySegment jac = arena.allocate(P2);
-      P2_FROM_AFFINE.invokeExact(jac, affine);
-      if (!(boolean) P2_IN_G2.invokeExact(jac)) {
+      if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
       }
       return affine;
@@ -761,10 +761,10 @@ public final class Bls12381 {
         MemorySegment hProj = arena.allocate(P1);
         HASH_TO_G1.invokeExact(
             hProj, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
-        // The hash output rides the same compress → uncompress round trip the chained
-        // g1HashToGroup + millerLoop performed (no subgroup check — there was none there
-        // either), so even its edge encoding behaves identically.
-        MemorySegment hAff = decodeG1Affine(arena, compressG1(arena, hProj));
+        // The hashed point converts straight from projective to affine (no subgroup check —
+        // there was none on the chained g1HashToGroup + millerLoop path either).
+        MemorySegment hAff = arena.allocate(P1_AFFINE);
+        P1_TO_AFFINE.invokeExact(hAff, hProj);
         MemorySegment genAff = decodeG2Affine(arena, g2Generator);
         MemorySegment ml1 = arena.allocate(FP12);
         MemorySegment ml2 = arena.allocate(FP12);

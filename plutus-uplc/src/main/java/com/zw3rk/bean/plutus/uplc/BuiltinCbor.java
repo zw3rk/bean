@@ -306,8 +306,10 @@ final class BuiltinCbor {
     int[] argLens = new int[args.elements().size()];
     int argsCborLen = 0;
     int argIdx = 0;
+    // One measuring cursor for every argument (firstItemLength resets it per item).
+    int[] measure = new int[1];
     for (var arg : args.elements()) {
-      int len = firstItemLength(((UplcAst.Const.DataValue) arg).cbor());
+      int len = firstItemLength(((UplcAst.Const.DataValue) arg).cbor(), measure);
       argLens[argIdx++] = len;
       argsCborLen = addExactCek(argsCborLen, len, "constrData");
     }
@@ -377,7 +379,16 @@ final class BuiltinCbor {
    * item does not decode (preserving the previous verbatim behaviour for malformed input).
    */
   static int firstItemLength(byte[] cbor) {
-    int[] pos = {0};
+    return firstItemLength(cbor, new int[1]);
+  }
+
+  /**
+   * As {@link #firstItemLength(byte[])}, measuring into the caller's {@code pos} cursor (reset to
+   * zero first) instead of allocating one per item: the encode passes above reuse a single cursor
+   * for every element.
+   */
+  private static int firstItemLength(byte[] cbor, int[] pos) {
+    pos[0] = 0;
     try {
       skipCborValue(cbor, pos);
     } catch (RuntimeException malformed) {
@@ -406,9 +417,11 @@ final class BuiltinCbor {
     int[] valLens = new int[pairs.size()];
     int totalLen = 0;
     int pairIdx = 0;
+    // One measuring cursor for every key and value (firstItemLength resets it per item).
+    int[] pos = new int[1];
     for (var pair : pairs) {
-      int keyLen = firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor());
-      int valLen = firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor());
+      int keyLen = firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor(), pos);
+      int valLen = firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor(), pos);
       keyLens[pairIdx] = keyLen;
       valLens[pairIdx] = valLen;
       pairIdx++;
@@ -419,7 +432,7 @@ final class BuiltinCbor {
     totalLen = addExactCek(headerSz, totalLen, "mapData");
     requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
-    int pos = encodeCborHeader(cbor, 0, 5, pairs.size());
+    int dst = encodeCborHeader(cbor, 0, 5, pairs.size());
     int copyIdx = 0;
     for (var pair : pairs) {
       byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
@@ -427,10 +440,57 @@ final class BuiltinCbor {
       int keyLen = keyLens[copyIdx];
       int valLen = valLens[copyIdx];
       copyIdx++;
-      System.arraycopy(keyCbor, 0, cbor, pos, keyLen);
-      pos += keyLen;
-      System.arraycopy(valCbor, 0, cbor, pos, valLen);
-      pos += valLen;
+      System.arraycopy(keyCbor, 0, cbor, dst, keyLen);
+      dst += keyLen;
+      System.arraycopy(valCbor, 0, cbor, dst, valLen);
+      dst += valLen;
+    }
+    return cbor;
+  }
+
+  /**
+   * As {@link #encodeCborMap(List)}, over a validated {@code [(Data, Data)]} {@link
+   * UplcAst.Const.ProtoList}: {@code mapData} validates the elements and hands the list over
+   * instead of copying them into a pair list first. Every element must be a {@code ProtoPair} of
+   * {@code DataValue}s (the caller validated that); the cast reads them in place.
+   */
+  static byte[] encodeCborMap(UplcAst.Const.ProtoList list) {
+    // Map is CBOR major type 5. The first-item lengths are measured once here and reused by the
+    // copy below, so the second pass never calls firstItemLength a second time.
+    List<UplcAst.Const> elements = list.elements();
+    int[] keyLens = new int[elements.size()];
+    int[] valLens = new int[elements.size()];
+    int totalLen = 0;
+    int pairIdx = 0;
+    // One measuring cursor for every key and value (firstItemLength resets it per item).
+    int[] pos = new int[1];
+    for (var elem : elements) {
+      var pair = (UplcAst.Const.ProtoPair) elem;
+      int keyLen = firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor(), pos);
+      int valLen = firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor(), pos);
+      keyLens[pairIdx] = keyLen;
+      valLens[pairIdx] = valLen;
+      pairIdx++;
+      totalLen = addExactCek(totalLen, keyLen, "mapData");
+      totalLen = addExactCek(totalLen, valLen, "mapData");
+    }
+    int headerSz = headerSize(elements.size());
+    totalLen = addExactCek(headerSz, totalLen, "mapData");
+    requireFits(totalLen, "mapData");
+    byte[] cbor = new byte[totalLen];
+    int dst = encodeCborHeader(cbor, 0, 5, elements.size());
+    int copyIdx = 0;
+    for (var elem : elements) {
+      var pair = (UplcAst.Const.ProtoPair) elem;
+      byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
+      byte[] valCbor = ((UplcAst.Const.DataValue) pair.snd()).cbor();
+      int keyLen = keyLens[copyIdx];
+      int valLen = valLens[copyIdx];
+      copyIdx++;
+      System.arraycopy(keyCbor, 0, cbor, dst, keyLen);
+      dst += keyLen;
+      System.arraycopy(valCbor, 0, cbor, dst, valLen);
+      dst += valLen;
     }
     return cbor;
   }
@@ -442,24 +502,26 @@ final class BuiltinCbor {
     int[] elemLens = new int[list.elements().size()];
     int totalLen = 0;
     int elemIdx = 0;
+    // One measuring cursor for every element (firstItemLength resets it per item).
+    int[] pos = new int[1];
     for (var elem : list.elements()) {
-      int len = firstItemLength(((UplcAst.Const.DataValue) elem).cbor());
+      int len = firstItemLength(((UplcAst.Const.DataValue) elem).cbor(), pos);
       elemLens[elemIdx++] = len;
       totalLen = addExactCek(totalLen, len, "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
     requireFits(totalLen, "listData");
     byte[] cbor = new byte[totalLen];
-    int pos = 0;
-    cbor[pos++] = (byte) 0x9f; // indefinite array
+    int dst = 0;
+    cbor[dst++] = (byte) 0x9f; // indefinite array
     int copyIdx = 0;
     for (var elem : list.elements()) {
       byte[] elemCbor = ((UplcAst.Const.DataValue) elem).cbor();
       int elemLen = elemLens[copyIdx++];
-      System.arraycopy(elemCbor, 0, cbor, pos, elemLen);
-      pos += elemLen;
+      System.arraycopy(elemCbor, 0, cbor, dst, elemLen);
+      dst += elemLen;
     }
-    cbor[pos] = (byte) 0xff; // break
+    cbor[dst] = (byte) 0xff; // break
     return cbor;
   }
 
@@ -1823,7 +1885,7 @@ final class BuiltinCbor {
     }
     switch (classifyAt(b, p[0])) {
       case 4 -> writePlutusIntegerInto(decodeCborInteger(b, p), out);
-      case 5 -> canonicalBytesInto(decodeCborByteString(b, p), out);
+      case 5 -> writeCanonicalByteStringAt(b, p, out);
       case 1 -> { // Constr
         p[1] = 0;
         BigInteger tag = constrIndexAt(b, p);
@@ -1943,20 +2005,16 @@ final class BuiltinCbor {
 
   /** {@link #canonicalBytes} writing into a shared buffer. */
   private static void canonicalBytesInto(byte[] b, ByteArrayOutputStream out) {
-    if (b.length <= 64) {
-      int len = b.length;
-      if (len < 24) {
-        out.write(0x40 | len);
-      } else {
-        out.write(0x58);
-        out.write(len);
-      }
-      out.writeBytes(b);
-      return;
-    }
-    out.write(0x5f); // indefinite-length byte string
-    for (int off = 0; off < b.length; off += 64) {
-      int len = Math.min(64, b.length - off);
+    canonicalBytesInto(b, 0, b.length, out);
+  }
+
+  /**
+   * As {@link #canonicalBytesInto(byte[], ByteArrayOutputStream)}, over the {@code len} bytes at
+   * {@code off} — a definite leaf's payload straight from the source buffer, with no intermediate
+   * slice.
+   */
+  private static void canonicalBytesInto(byte[] b, int off, int len, ByteArrayOutputStream out) {
+    if (len <= 64) {
       if (len < 24) {
         out.write(0x40 | len);
       } else {
@@ -1964,7 +2022,47 @@ final class BuiltinCbor {
         out.write(len);
       }
       out.write(b, off, len);
+      return;
+    }
+    out.write(0x5f); // indefinite-length byte string
+    for (int o = 0; o < len; o += 64) {
+      int cl = Math.min(64, len - o);
+      if (cl < 24) {
+        out.write(0x40 | cl);
+      } else {
+        out.write(0x58);
+        out.write(cl);
+      }
+      out.write(b, off + o, cl);
     }
     out.write(0xff);
+  }
+
+  /**
+   * Canonicalize the byte string at {@code posRef[0]}, advancing the cursor past it. A definite
+   * leaf writes its canonical form straight from the source bytes (no slice is allocated); any
+   * other form (indefinite chunks) decodes as before. The header, length, and bounds checks mirror
+   * {@link #decodeCborByteString(byte[], int[], int)} — same messages, same order — so malformed
+   * input fails identically.
+   */
+  private static void writeCanonicalByteStringAt(
+      byte[] cbor, int[] posRef, ByteArrayOutputStream out) {
+    int pos = posRef[0];
+    if (pos >= cbor.length) {
+      throw new IllegalArgumentException("truncated CBOR bytestring header");
+    }
+    int initial = cbor[pos] & 0xFF;
+    if ((initial >> 5) == 2 && (initial & 0x1F) != 31) {
+      int[] lenRef = {pos + 1};
+      long len = decodeCborLength(cbor, lenRef, initial & 0x1F);
+      int start = lenRef[0];
+      if (len < 0 || Long.compareUnsigned(len, cbor.length - start) > 0) {
+        throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
+      }
+      posRef[0] = start + (int) len;
+      canonicalBytesInto(cbor, start, (int) len, out);
+      return;
+    }
+    canonicalBytesInto(decodeCborByteString(cbor, posRef), out);
   }
 }

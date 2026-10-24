@@ -128,6 +128,30 @@ public final class BuiltinCostModel {
     return costFromSizes(fn, sizes);
   }
 
+  /** Shared zero-length sizes array: the 0-argument path below allocates nothing. */
+  private static final long[] EMPTY_SIZES = new long[0];
+
+  /**
+   * As {@link #cost(UplcAst.BuiltinFunction, List, boolean)}, writing the CPU and memory costs into
+   * {@code out[0]} and {@code out[1]} instead of allocating an {@link ExBudget} — the hot-path
+   * entry the evaluator charges through.
+   */
+  void costInto(
+      UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes, long[] out) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
+    }
+    int n = args.size();
+    if (n >= 1 && n <= 3) {
+      costSizedInto(e, fn, args, n, textByBytes, out);
+      return;
+    }
+    long[] sizes = n == 0 ? EMPTY_SIZES : argSizes(fn, args, e.argMask(), textByBytes);
+    out[0] = e.cpu().cost(sizes);
+    out[1] = e.mem().cost(sizes);
+  }
+
   /**
    * The union of the argument indices this model's {@code cpu} and {@code memory} functions read
    * for {@code fn} (bit {@code i} = argument {@code i}), or {@code -1} when the model has no entry
@@ -216,6 +240,47 @@ public final class BuiltinCostModel {
         : n == 2
             ? new ExBudget(e.cpu().cost(s0, s1), e.mem().cost(s0, s1))
             : new ExBudget(e.cpu().cost(s0, s1, s2), e.mem().cost(s0, s1, s2));
+  }
+
+  /**
+   * As {@link #costSized}, writing the CPU and memory costs into {@code out[0]} and {@code out[1]}
+   * instead of allocating an {@link ExBudget}.
+   */
+  private static void costSizedInto(
+      Entry e,
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      int n,
+      boolean textByBytes,
+      long[] out) {
+    int argMask = e.argMask();
+    long s0 = sizeOf(fn, args, 0, argMask, textByBytes);
+    long s1 = n > 1 ? sizeOf(fn, args, 1, argMask, textByBytes) : 0;
+    long s2 = n > 2 ? sizeOf(fn, args, 2, argMask, textByBytes) : 0;
+    // RCA-only diagnostic (work/classA-rca): same condition and same values as argSizes below,
+    // formatted exactly as Arrays.toString would render the measured sizes.
+    if (RCA_BSDUMP
+        && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
+            || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
+      StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
+      for (UplcAst.Const a : args) {
+        if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
+          dbg.append(bs.length).append(' ');
+        }
+      }
+      dbg.append("sizes=").append(sizesString(n, s0, s1, s2));
+      LOG.log(System.Logger.Level.WARNING, dbg);
+    }
+    if (n == 1) {
+      out[0] = e.cpu().cost(s0);
+      out[1] = e.mem().cost(s0);
+    } else if (n == 2) {
+      out[0] = e.cpu().cost(s0, s1);
+      out[1] = e.mem().cost(s0, s1);
+    } else {
+      out[0] = e.cpu().cost(s0, s1, s2);
+      out[1] = e.mem().cost(s0, s1, s2);
+    }
   }
 
   /** Renders {@code n} sizes exactly as {@code Arrays.toString} would (see {@link #costSized}). */
