@@ -276,7 +276,9 @@ final class Regression_ndc4_pool_min_cost {
                 ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET,
                 ProtocolParams.MAX_BLOCK_HEADER_SIZE_UNSET,
                 minPoolCost,
-                false), // LED36-1: zero caps, presence unset
+                false, // LED36-1: zero caps, presence unset
+                ProtocolParams.REF_SCRIPT_COST_STRIDE, // LED40-1
+                ProtocolParams.REF_SCRIPT_COST_MULTIPLIER), // LED40-1
             1);
     validator.setCertState(CertState.EMPTY);
     validator.setEpochOfSlot(slot -> slot / 86_400);

@@ -356,6 +356,16 @@ public final class SnapshotLoader {
       maxRefScriptSizePerBlock = r.readUInt(); // 31 maxRefScriptSizePerBlock (Word32)
       maxRefScriptSizePerTx = r.readUInt(); // 32 maxRefScriptSizePerTx (Word32)
     }
+    // LED40-1: a Dijkstra array continues past index 32 with the governed reference-script fee
+    // tiers (cardano-ledger Dijkstra/PParams.hs eraPParams): 33 refScriptCostStride (update key
+    // 36), 34 refScriptCostMultiplier (update key 37, a bounded rational). A Conway array stops
+    // at 32 and keeps the hardcoded Conway constants.
+    long refScriptCostStride = ProtocolParams.REF_SCRIPT_COST_STRIDE;
+    Ratio refScriptCostMultiplier = ProtocolParams.REF_SCRIPT_COST_MULTIPLIER;
+    if (fieldCount > 34) {
+      refScriptCostStride = r.readUInt(); // 33 refScriptCostStride
+      refScriptCostMultiplier = readBoundedRatio(r); // 34 refScriptCostMultiplier
+    }
     return new ProtocolParams(
         minFeeA,
         minFeeB,
@@ -384,7 +394,9 @@ public final class SnapshotLoader {
         minPoolCost, // NDC-4 POOL
         // LED36-1: fieldCount > 30 means the served array carries maxTxExUnits (index 17) —
         // governed, even when it is 0.
-        fieldCount > 30);
+        fieldCount > 30,
+        refScriptCostStride, // LED40-1
+        refScriptCostMultiplier); // LED40-1
   }
 
   /**
