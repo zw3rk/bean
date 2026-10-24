@@ -3142,7 +3142,22 @@ public final class BlockValidator {
     boolean[] blockExUnitsOverflow = new boolean[1];
     boolean blockExUnitsExceeded = false;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      List<WitnessSet.Redeemer> btRedeemers = redeemersOf(bt, generation);
+      // R5-S2-02: decode each undecoded Dijkstra transaction once here; dijkstraPhase2 reuses
+      // the decoded form (plus any decode failure) instead of decoding a second time.
+      DijkstraTx.DecodedTransaction undecoded = null;
+      RuntimeException undecodedError = null;
+      List<WitnessSet.Redeemer> btRedeemers;
+      if (bt.decoded()) {
+        btRedeemers = bt.witnessSet().redeemers();
+      } else {
+        try {
+          undecoded = BlockHierarchyJudge.decode(bt, generation);
+          btRedeemers = redeemersOf(undecoded, generation);
+        } catch (RuntimeException undecodable) {
+          undecodedError = undecodable;
+          btRedeemers = List.of();
+        }
+      }
       accumulateExUnits(btRedeemers, blockExUnits, blockExUnitsOverflow);
       if (exceedsMaxBlockExUnits(
           rules.params(), blockExUnits[0], blockExUnits[1], blockExUnitsOverflow[0])) {
@@ -3151,7 +3166,16 @@ public final class BlockValidator {
       if (!bt.decoded()) {
         // Before rc-2026w41 nothing decoded to evaluate (see #undecodableSkipped); from it, the
         // Dijkstra transaction is evaluated by the Dijkstra rules (J4).
-        dijkstraPhase2(bt, btRedeemers, rules, blockSlot, working, out, blockExUnitsExceeded);
+        dijkstraPhase2(
+            bt,
+            undecoded,
+            undecodedError,
+            btRedeemers,
+            rules,
+            blockSlot,
+            working,
+            out,
+            blockExUnitsExceeded);
         continue;
       }
       // Z-P2DECL: Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO runs in Phase-1 UTXO
@@ -3166,7 +3190,8 @@ public final class BlockValidator {
       }
       boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
       if (bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
-        String id = HEX.formatHex(bt.tx().txId());
+        // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
+        // fails — each branch below runs at most once, so this formats at most once per tx.
         try {
           ScriptPurposePlan.Plan plan =
               hasMissingInput(bt.tx(), working)
@@ -3188,14 +3213,14 @@ public final class BlockValidator {
                   bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major(), plan);
           if (!r.planValid()) {
             out.add(
-                id
+                HEX.formatHex(bt.tx().txId())
                     + ": bean CollectErrors (phase 1, whatever is_valid="
                     + bt.valid()
                     + ") — "
                     + String.join("; ", r.errors()));
           } else if (r.valid() != bt.valid()) {
             out.add(
-                id
+                HEX.formatHex(bt.tx().txId())
                     + ": bean phase-2 "
                     + (r.valid() ? "VALID" : "INVALID")
                     + " but is_valid="
@@ -3203,7 +3228,13 @@ public final class BlockValidator {
                     + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
           }
         } catch (RuntimeException e) {
-          out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
+          out.add(
+              HEX.formatHex(bt.tx().txId())
+                  + ": phase-2 threw "
+                  + e
+                  + " (is_valid="
+                  + bt.valid()
+                  + ")");
         }
       }
       // Update the working view for later txs in the block (Z-P2DECL + N30):
@@ -3262,6 +3293,8 @@ public final class BlockValidator {
    */
   private void dijkstraPhase2(
       ConwayBlockBody.BlockTransaction bt,
+      DijkstraTx.DecodedTransaction decoded,
+      RuntimeException decodeError,
       List<WitnessSet.Redeemer> btRedeemers,
       Rules rules,
       OptionalLong blockSlot,
@@ -3269,22 +3302,18 @@ public final class BlockValidator {
       List<String> out,
       boolean blockExUnitsExceeded) {
     LeiosPrototype generation = judgedGeneration();
-    // PERF-ALLOC-R3-10: decode once per transaction — the caller already computed btRedeemers.
-    DijkstraTx.DecodedTransaction decoded;
-    try {
-      decoded = BlockHierarchyJudge.decode(bt, generation);
-    } catch (RuntimeException undecodable) {
+    // R5-S2-02: the caller decoded once per undecoded transaction; never decode twice.
+    if (decodeError != null) {
       if (!generation.atLeast(LeiosPrototype.W42)) {
         // Cannot fold an undecodable transaction into the working view.
         return;
       }
-      String id = HEX.formatHex(bt.tx().txId());
       out.add(
-          id
+          HEX.formatHex(bt.tx().txId())
               + ": phase-2 NOT JUDGED: the Dijkstra decoder refuses it under "
               + generation
               + ": "
-              + undecodable
+              + decodeError
               + " (is_valid="
               + bt.valid()
               + ")");
@@ -3298,7 +3327,8 @@ public final class BlockValidator {
       }
       return;
     }
-    String id = HEX.formatHex(bt.tx().txId());
+    // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually fails —
+    // each branch below runs at most once, so this formats at most once per tx.
     if (!blockExUnitsExceeded
         && !exceedsMaxTxExUnits(rules.params(), decoded, generation)
         && !hasMissingInput(decoded, working)) {
@@ -3333,7 +3363,7 @@ public final class BlockValidator {
                     + e.detail());
           }
           out.add(
-              id
+              HEX.formatHex(bt.tx().txId())
                   + ": bean CollectErrors (phase 1, whatever is_valid="
                   + bt.valid()
                   + ") — "
@@ -3347,7 +3377,7 @@ public final class BlockValidator {
             }
           }
           out.add(
-              id
+              HEX.formatHex(bt.tx().txId())
                   + ": bean phase-2 "
                   + (r.valid() ? "VALID" : "INVALID")
                   + " but is_valid="
@@ -3355,7 +3385,13 @@ public final class BlockValidator {
                   + (failed.isEmpty() ? "" : " — " + String.join("; ", failed)));
         }
       } catch (RuntimeException e) {
-        out.add(id + ": phase-2 threw " + e + " (is_valid=" + bt.valid() + ")");
+        out.add(
+            HEX.formatHex(bt.tx().txId())
+                + ": phase-2 threw "
+                + e
+                + " (is_valid="
+                + bt.valid()
+                + ")");
       }
     }
     produceLevels(decoded, bt.valid(), working);
@@ -3459,14 +3495,23 @@ public final class BlockValidator {
       return bt.witnessSet().redeemers();
     }
     try {
-      DijkstraTx.DecodedTransaction decoded = BlockHierarchyJudge.decode(bt, generation);
-      if (generation.atLeast(LeiosPrototype.W42)) {
-        return DijkstraExUnits.total(decoded);
-      }
-      return witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers();
+      return redeemersOf(BlockHierarchyJudge.decode(bt, generation), generation);
     } catch (RuntimeException undecodable) {
       return List.of();
     }
+  }
+
+  /**
+   * R5-S2-02: the redeemers of an already-decoded Dijkstra transaction — the per-undecoded-tx
+   * decode lives with the caller, so {@link #dijkstraPhase2} never decodes the same transaction
+   * twice.
+   */
+  private static List<WitnessSet.Redeemer> redeemersOf(
+      DijkstraTx.DecodedTransaction decoded, LeiosPrototype generation) {
+    if (generation.atLeast(LeiosPrototype.W42)) {
+      return DijkstraExUnits.total(decoded);
+    }
+    return witnessSetOf(decoded.witnessSet(), decoded.rawWitnessSet(), generation).redeemers();
   }
 
   private static WitnessSet witnessSetOf(
@@ -3645,8 +3690,15 @@ public final class BlockValidator {
       if (txGov.isEmpty()) {
         continue;
       }
+      // Codex R9: the 64-char tx-id hex is formatted only when a governance check actually
+      // fails — an empty divergence list formats nothing.
+      List<GovStateChecks.Divergence> divergences =
+          GovStateChecks.votesOnUnknownActions(txGov, known);
+      if (divergences.isEmpty()) {
+        continue;
+      }
       String id = HEX.formatHex(bt.tx().txId());
-      for (GovStateChecks.Divergence d : GovStateChecks.votesOnUnknownActions(txGov, known)) {
+      for (GovStateChecks.Divergence d : divergences) {
         out.add(id + ": " + d.rule() + " — " + d.detail());
       }
     }

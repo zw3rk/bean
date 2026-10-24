@@ -55,7 +55,71 @@ public final class CardanoDatabaseDigests {
 
   /** Parse the digests JSON and compute the MMR root, returned as lowercase hex. */
   public static String rootHex(byte[] digestsJson) {
-    return HexFormat.of().formatHex(MithrilMmr.computeRoot(orderedLeaves(digestsJson)));
+    return parseDigests(digestsJson).rootHex();
+  }
+
+  /** Parse the digests JSON once; the result derives the beacon binding and the MMR root. */
+  public static ParsedDigests parseDigests(byte[] digestsJson) {
+    return new ParsedDigests(parse(digestsJson));
+  }
+
+  /**
+   * R5-S3-20: the single-parse form of the digests list — one JSON parse feeds both the SEC-F-1
+   * beacon binding ({@link #maxImmutableNumber}) and the MMR root ({@link #rootHex}), so bind paths
+   * never parse the same bytes twice.
+   */
+  public static final class ParsedDigests {
+    private final List<Entry> entries;
+
+    private ParsedDigests(List<Entry> entries) {
+      this.entries = entries;
+    }
+
+    /**
+     * SEC-F-1: the highest immutable-file number in the digests list — the beacon binding. Only
+     * {@code NNNNN.chunk} / {@code NNNNN.primary} / {@code NNNNN.secondary} entries count (the
+     * certified immutable files); empty when the list carries none. Substring/stream-free: the
+     * 5-digit prefix is checked char-by-char and the parsed {@code e.number()} is reused.
+     */
+    public OptionalLong maxImmutableNumber() {
+      OptionalLong max = OptionalLong.empty();
+      for (Entry e : entries) {
+        String name = e.fileName();
+        if (name.indexOf('.') != 5
+            || (!name.endsWith(".chunk")
+                && !name.endsWith(".primary")
+                && !name.endsWith(".secondary"))) {
+          continue;
+        }
+        boolean fiveDigits = true;
+        for (int i = 0; i < 5; i++) {
+          char ch = name.charAt(i);
+          if (ch < '0' || ch > '9') {
+            fiveDigits = false;
+            break;
+          }
+        }
+        if (!fiveDigits) {
+          continue;
+        }
+        long n = e.number();
+        if (max.isEmpty() || n > max.getAsLong()) {
+          max = OptionalLong.of(n);
+        }
+      }
+      return max;
+    }
+
+    /** The MMR root over the digest leaves in upstream's canonical order, as lowercase hex. */
+    public String rootHex() {
+      List<Entry> sorted = new ArrayList<>(entries);
+      sorted.sort(Comparator.comparingLong(Entry::number).thenComparing(Entry::fileName));
+      List<byte[]> leaves = new ArrayList<>(sorted.size());
+      for (Entry e : sorted) {
+        leaves.add(e.digestHex().getBytes(StandardCharsets.US_ASCII));
+      }
+      return HexFormat.of().formatHex(MithrilMmr.computeRoot(leaves));
+    }
   }
 
   /**
@@ -96,25 +160,7 @@ public final class CardanoDatabaseDigests {
    * certified immutable files); empty when the list carries none.
    */
   public static OptionalLong maxImmutableNumber(byte[] digestsJson) {
-    OptionalLong max = OptionalLong.empty();
-    for (Entry e : parse(digestsJson)) {
-      String name = e.fileName();
-      int dot = name.indexOf('.');
-      String prefix = dot < 0 ? "" : name.substring(0, dot);
-      String suffix = dot < 0 ? "" : name.substring(dot + 1);
-      if (prefix.length() != 5
-          || !prefix.chars().allMatch(c -> c >= '0' && c <= '9')
-          || (!suffix.equals("chunk")
-              && !suffix.equals("primary")
-              && !suffix.equals("secondary"))) {
-        continue;
-      }
-      long n = Long.parseLong(prefix);
-      if (max.isEmpty() || n > max.getAsLong()) {
-        max = OptionalLong.of(n);
-      }
-    }
-    return max;
+    return parseDigests(digestsJson).maxImmutableNumber();
   }
 
   /** Parse the digests array into entries, extracting the immutable number from each file name. */

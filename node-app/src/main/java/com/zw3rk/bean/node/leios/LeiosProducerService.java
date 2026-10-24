@@ -47,10 +47,12 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -603,7 +605,7 @@ public final class LeiosProducerService {
   private final AtomicLong ebsReceived = new AtomicLong();
 
   /** Announce slots already counted into {@link #ebsReceived} via the demo wire (dedup). */
-  private final Set<Long> demoClosureCountedSlots = ConcurrentHashMap.newKeySet();
+  private final NavigableSet<Long> demoClosureCountedSlots = new ConcurrentSkipListSet<>();
 
   /**
    * CON2-2 bound on the two announce-slot dedup sets below. 8,192 slots is far above any
@@ -619,20 +621,15 @@ public final class LeiosProducerService {
    * bound is exceeded. Returns whether {@code slot} was newly added (the {@link Set#add} contract),
    * so call sites keep their exact counting semantics.
    */
-  private static boolean trackAnnounceSlot(Set<Long> slots, long slot) {
+  private static boolean trackAnnounceSlot(NavigableSet<Long> slots, long slot) {
     boolean added = slots.add(slot);
+    // R5-S2-09: slots increase monotonically, so pollFirst() evicts the oldest slot in O(log n)
+    // instead of scanning the whole set for the minimum per eviction.
     int over = slots.size() - MAX_TRACKED_ANNOUNCE_SLOTS;
     for (int i = 0; i < over; i++) {
-      Long oldest = null;
-      for (Long s : slots) {
-        if (oldest == null || s < oldest) {
-          oldest = s;
-        }
-      }
-      if (oldest == null) {
+      if (slots.pollFirst() == null) {
         break;
       }
-      slots.remove(oldest);
     }
     return added;
   }
@@ -642,7 +639,7 @@ public final class LeiosProducerService {
    * #mirrorForgedEbToDemo}) — their {@code putTxs} must not count as "received". Bounded by {@link
    * #MAX_TRACKED_ANNOUNCE_SLOTS} (CON2-2), oldest slots evicted first.
    */
-  private final Set<Long> selfForgedAnnounceSlots = ConcurrentHashMap.newKeySet();
+  private final NavigableSet<Long> selfForgedAnnounceSlots = new ConcurrentSkipListSet<>();
 
   private final AtomicLong votesCast = new AtomicLong();
 
@@ -3309,7 +3306,7 @@ public final class LeiosProducerService {
       DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
       byte[] announcedHash = demoBlock.computeEbHash();
       announceSlotByEbHash.put(announcedHash, slot);
-      mirrorForgedEbToDemo(eb, slot);
+      mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash);
       long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
       byte[] announcement =
           new com.zw3rk.bean.cbor.CborWriter()
@@ -4119,15 +4116,27 @@ public final class LeiosProducerService {
    * too, so a demo peer can pull the EB body AND its txs. No-op when the demo wire is off.
    */
   private void mirrorForgedEbToDemo(EndorserBlock eb, long slot) {
+    // R5-S2-10: the 2-arg form (kept for the reflection tests) builds the demo block and hash,
+    // then delegates to the 4-arg reuse form below.
+    DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
+    mirrorForgedEbToDemo(eb, slot, demoBlock, demoBlock.computeEbHash());
+  }
+
+  /**
+   * R5-S2-10: mirror a just-forged EB into the demo-wire store reusing the caller's prebuilt {@code
+   * DemoLeiosFetch.Block} and precomputed EB hash, so the forge path that already built both for
+   * the announcement never builds or hashes them twice.
+   */
+  private void mirrorForgedEbToDemo(
+      EndorserBlock eb, long slot, DemoLeiosFetch.Block prebuiltBlock, byte[] precomputedHash) {
     LeiosRelayStore ds = this.demoStore;
     if (ds == null) {
       return;
     }
     // Record BEFORE putTxs so the counting observer never counts our own mirror as "received".
     trackAnnounceSlot(selfForgedAnnounceSlots, slot);
-    DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
-    DemoPoint point = new DemoPoint(slot, demoBlock.computeEbHash());
-    ds.putEb(point, demoBlock);
+    DemoPoint point = new DemoPoint(slot, precomputedHash);
+    ds.putEb(point, prebuiltBlock);
     // The referenced bodies live in the CIP store (published by the notifier in reference order).
     store
         .block(eb.id())

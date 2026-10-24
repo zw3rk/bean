@@ -715,7 +715,13 @@ final class StakingQueryCodec {
    * proposals. The given list must already be in proposal (insertion) order.
    */
   static byte[] encodeProposals(List<byte[]> govActionStatesRaw) {
-    CborWriter w = new CborWriter();
+    // R5-S2-16: pre-size the writer once — the elements are verbatim CBOR, so the total length
+    // is known exactly up front and the buffer never regrows.
+    int cap = 10;
+    for (byte[] gas : govActionStatesRaw) {
+      cap += gas.length;
+    }
+    CborWriter w = new CborWriter(cap);
     writeSeqHeader(w, govActionStatesRaw.size()); // Seq: ≤23 definite / >23 indefinite, no 258 tag
     for (byte[] gas : govActionStatesRaw) {
       w.writeEncoded(gas); // the GovActionState bytes verbatim (byte-exact)

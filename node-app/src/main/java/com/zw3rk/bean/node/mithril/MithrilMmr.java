@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.crypto.Blake2s;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 
@@ -118,16 +119,35 @@ public final class MithrilMmr {
    * @param leaves the new leaf node-bytes to append, in order
    */
   public static List<Peak> appendLeaves(List<Peak> peaks, List<byte[]> leaves) {
-    Deque<Peak> deque = new ArrayDeque<>(peaks);
-    for (byte[] leaf : leaves) {
-      Peak cur = new Peak(0, leaf);
-      while (!deque.isEmpty() && deque.peekLast().height() == cur.height()) {
-        Peak left = deque.removeLast();
-        cur = new Peak(cur.height() + 1, Blake2s.hash256(left.node(), cur.node()));
-      }
-      deque.addLast(cur);
+    // R5-S3-19: primitive peak-stack arrays — transient leaf/merged nodes never construct a Peak
+    // (which clones) and merged nodes never clone a byte[]; new Peaks are built only for the
+    // surviving new peaks at the end. heights[i]/nodes[i] is the stack below top.
+    Peak[] origPeaks = peaks.toArray(new Peak[0]);
+    int[] heights = new int[origPeaks.length + leaves.size()];
+    byte[][] nodes = new byte[origPeaks.length + leaves.size()][];
+    int top = 0;
+    for (Peak p : origPeaks) {
+      heights[top] = p.height();
+      nodes[top] = p.node();
+      top++;
     }
-    return List.copyOf(deque);
+    for (byte[] leaf : leaves) {
+      int height = 0;
+      byte[] node = leaf;
+      while (top > 0 && heights[top - 1] == height) {
+        top--;
+        node = Blake2s.hash256(nodes[top], node);
+        height++;
+      }
+      heights[top] = height;
+      nodes[top] = node;
+      top++;
+    }
+    List<Peak> out = new ArrayList<>(top);
+    for (int i = 0; i < top; i++) {
+      out.add(new Peak(heights[i], nodes[i]));
+    }
+    return List.copyOf(out);
   }
 
   /**

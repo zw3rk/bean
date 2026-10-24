@@ -1081,15 +1081,36 @@ public final class MultiPeerFollower {
   private record Refusal(long slot, long recordedAtMillis) {}
 
   /**
-   * Blocks whose sink apply failed at adoption (header hash, hex), oldest first and bounded. A
-   * candidate that still carries one is not fetched or applied again until the entry is older than
-   * {@link #REFUSED_AT_ADOPT_TTL_MILLIS}. In memory only: a restart forgets it. Guarded by {@code
+   * R5-S2-15: a refused-block map key wrapping the raw 32-byte header hash — value-compared via
+   * {@link Arrays#equals} / {@link Arrays#hashCode}, so lookups never pay for {@code
+   * HEX.formatHex}.
+   */
+  private record HashKey(byte[] bytes) {
+    HashKey {
+      bytes = bytes.clone();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof HashKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(bytes);
+    }
+  }
+
+  /**
+   * Blocks whose sink apply failed at adoption (header hash), oldest first and bounded. A candidate
+   * that still carries one is not fetched or applied again until the entry is older than {@link
+   * #REFUSED_AT_ADOPT_TTL_MILLIS}. In memory only: a restart forgets it. Guarded by {@code
    * selectionMonitor}.
    */
-  private final java.util.LinkedHashMap<String, Refusal> refusedAtAdopt =
+  private final java.util.LinkedHashMap<HashKey, Refusal> refusedAtAdopt =
       new java.util.LinkedHashMap<>() {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Refusal> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<HashKey, Refusal> eldest) {
           return size() > MAX_REFUSED_AT_ADOPT;
         }
       };
@@ -3322,21 +3343,31 @@ public final class MultiPeerFollower {
       Set<String> currentHot,
       Map<String, Long> tipBlockNo,
       Function<String, OptionalDouble> rttNanos) {
-    // primary: a peer with a known tip (consuming) before one without; among known, higher first.
-    Comparator<String> byFreshness =
-        Comparator.comparingLong((String p) -> tipBlockNo.getOrDefault(p, Long.MIN_VALUE))
-            .reversed();
-    // secondary: lower RTT first (unknown RTT ranks after any known — treated as +∞).
-    Comparator<String> byRtt =
-        Comparator.comparingDouble(
-            (String p) -> {
-              OptionalDouble v = rttNanos.apply(p);
-              return v.isPresent() ? v.getAsDouble() : Double.POSITIVE_INFINITY;
-            });
-    // tertiary: a currently-hot peer first (stickiness — avoid demote/re-promote thrash).
-    Comparator<String> byStickiness =
-        Comparator.comparingInt((String p) -> currentHot.contains(p) ? 0 : 1);
-    return byFreshness.thenComparing(byRtt).thenComparing(byStickiness).thenComparing(s -> s);
+    // R5-S2-14: one comparator lambda — primary: a peer with a known tip (consuming) before one
+    // without; among known, higher first. Secondary: lower RTT first (unknown RTT ranks after any
+    // known — treated as +∞). Tertiary: a currently-hot peer first (stickiness — avoid
+    // demote/re-promote thrash). Finally stable string order.
+    return (a, b) -> {
+      int c =
+          Long.compare(
+              tipBlockNo.getOrDefault(b, Long.MIN_VALUE),
+              tipBlockNo.getOrDefault(a, Long.MIN_VALUE));
+      if (c != 0) {
+        return c;
+      }
+      c =
+          Double.compare(
+              rttNanos.apply(a).orElse(Double.POSITIVE_INFINITY),
+              rttNanos.apply(b).orElse(Double.POSITIVE_INFINITY));
+      if (c != 0) {
+        return c;
+      }
+      c = Integer.compare(currentHot.contains(a) ? 0 : 1, currentHot.contains(b) ? 0 : 1);
+      if (c != 0) {
+        return c;
+      }
+      return a.compareTo(b);
+    };
   }
 
   /**
@@ -3359,18 +3390,15 @@ public final class MultiPeerFollower {
       return hot; // nothing to scout — every connected peer is already hot
     }
     // The swap victim is the worst-ranked NON-pinned hot peer (pinned peers are never given up).
-    List<String> demotable =
-        hot.stream()
-            .filter(p -> !pinned.contains(p))
-            .sorted(hotRank(hot, tipBlockNo, rttNanos))
-            .toList();
-    if (demotable.isEmpty()) {
+    // R5-S2-14: max() on the best-first rank — no intermediate sorted list.
+    Optional<String> victim =
+        hot.stream().filter(p -> !pinned.contains(p)).max(hotRank(hot, tipBlockNo, rttNanos));
+    if (victim.isEmpty()) {
       return hot; // all hot peers are pinned — keep the scout warm this cycle
     }
     String scout = warm.get((int) Math.floorMod(scoutCursor++, warm.size()));
-    String victim = demotable.get(demotable.size() - 1); // worst-ranked hot non-pinned peer
     LinkedHashSet<String> out = new LinkedHashSet<>(hot);
-    out.remove(victim);
+    out.remove(victim.get()); // worst-ranked hot non-pinned peer
     out.add(scout);
     return out;
   }
@@ -5264,8 +5292,12 @@ public final class MultiPeerFollower {
         && now - oldest.next().recordedAtMillis() >= REFUSED_AT_ADOPT_TTL_MILLIS) {
       oldest.remove();
     }
+    // R5-S2-15: the TTL sweep above may have emptied the map — skip the per-header hash work.
+    if (refusedAtAdopt.isEmpty()) {
+      return null;
+    }
     for (BlockHeader h : headers) {
-      String key = HEX.formatHex(h.headerHash());
+      HashKey key = new HashKey(h.headerHash());
       if (!refusedAtAdopt.containsKey(key)) {
         continue;
       }
@@ -5300,7 +5332,7 @@ public final class MultiPeerFollower {
         instanceof com.zw3rk.bean.node.leios.LeiosCertRbParkedException park) {
       throw park;
     }
-    String key = HEX.formatHex(rejected.point().hash());
+    HashKey key = new HashKey(rejected.point().hash());
     refusedAtAdopt.remove(key); // a re-recorded block moves to the young end
     refusedAtAdopt.put(key, new Refusal(rejected.point().slot(), refusedAtAdoptClock.getAsLong()));
     dropRefusedCandidate(peer, session, rejected.cause());

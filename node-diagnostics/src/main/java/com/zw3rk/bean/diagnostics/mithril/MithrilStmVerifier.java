@@ -17,7 +17,7 @@
 package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-import java.io.ByteArrayOutputStream;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -159,7 +159,7 @@ public final class MithrilStmVerifier {
     byte[] msgp = concat(msg, avk.root());
     long maxTotalIndexes = maxTotalLotteryIndexes(); // resolved once, not per claimed index
 
-    Set<Long> uniqueIndices = new HashSet<>();
+    LongOpenHashSet uniqueIndices = new LongOpenHashSet(256);
     Set<java.nio.ByteBuffer> uniqueSigners = new HashSet<>();
     int nrIndices = 0;
     List<byte[]> leaves = new ArrayList<>();
@@ -212,12 +212,24 @@ public final class MithrilStmVerifier {
         avk.root(), avk.nrLeaves(), leaves, proof.batchValues(), proof.batchIndices())) {
       return false; // signers not committed under the AVK (checked before lottery loop)
     }
+    // R5-S3-13: hoist c (per certificate) and x (per signer) out of the inner index loop.
+    // phi_f == 1 short-circuits upstream (every ticket wins) and ln(0) is not representable, so
+    // the hoisted path is skipped exactly where isWon would have returned true unconditionally.
+    double phiF = params.phiF();
+    boolean everyTicketWins = Math.abs(phiF - 1.0) < Math.ulp(1.0);
+    Ratio lotteryC = everyTicketWins ? null : MithrilLottery.lnOneMinusPhiF(phiF);
     for (SigRegParty s : proof.signatures()) {
+      Ratio lotteryX =
+          everyTicketWins
+              ? null
+              : MithrilLottery.signerExponent(lotteryC, s.stake(), avk.totalStake());
       for (long index : s.indexes()) {
         LOTTERY_CALLS.incrementAndGet();
-        byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
-        if (!MithrilLottery.isWon(params.phiF(), ev, s.stake(), avk.totalStake())) {
-          return false; // lottery not won for this index
+        if (lotteryX != null) {
+          byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
+          if (!MithrilLottery.isWonWithExponent(lotteryX, ev)) {
+            return false; // lottery not won for this index
+          }
         }
       }
     }
@@ -322,9 +334,85 @@ public final class MithrilStmVerifier {
   }
 
   private static byte[] concat(byte[] a, byte[] b) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream(a.length + b.length);
-    out.writeBytes(a);
-    out.writeBytes(b);
-    return out.toByteArray();
+    // R5-S3-15: single allocation + two copies, no ByteArrayOutputStream.
+    byte[] out = new byte[a.length + b.length];
+    System.arraycopy(a, 0, out, 0, a.length);
+    System.arraycopy(b, 0, out, a.length, b.length);
+    return out;
+  }
+
+  /**
+   * R5-S3-14: a minimal open-addressed primitive {@code long} set for globally-unique lottery
+   * indices — no per-index {@link Long} boxing. {@code 0L} is a legal lottery index, so it is
+   * tracked separately via {@code hasZero}.
+   */
+  private static final class LongOpenHashSet {
+    private long[] keys;
+    private boolean[] used;
+    private boolean hasZero;
+    private int size;
+
+    LongOpenHashSet(int expected) {
+      int cap = 16;
+      while (cap < expected * 2) {
+        cap <<= 1;
+      }
+      keys = new long[cap];
+      used = new boolean[cap];
+    }
+
+    /** Adds {@code v}; returns {@code false} if it was already present. */
+    boolean add(long v) {
+      if (v == 0L) {
+        if (hasZero) {
+          return false;
+        }
+        hasZero = true;
+        size++;
+        return true;
+      }
+      if (size + 1 > keys.length * 3 / 4) {
+        resize();
+      }
+      int mask = keys.length - 1;
+      int i = mix(v) & mask;
+      while (used[i]) {
+        if (keys[i] == v) {
+          return false;
+        }
+        i = (i + 1) & mask;
+      }
+      used[i] = true;
+      keys[i] = v;
+      size++;
+      return true;
+    }
+
+    private void resize() {
+      long[] oldKeys = keys;
+      boolean[] oldUsed = used;
+      keys = new long[oldKeys.length * 2];
+      used = new boolean[keys.length];
+      size = hasZero ? 1 : 0;
+      int mask = keys.length - 1;
+      for (int k = 0; k < oldKeys.length; k++) {
+        if (oldUsed[k]) {
+          long v = oldKeys[k];
+          int i = mix(v) & mask;
+          while (used[i]) {
+            i = (i + 1) & mask;
+          }
+          used[i] = true;
+          keys[i] = v;
+          size++;
+        }
+      }
+    }
+
+    private static int mix(long v) {
+      long h = v ^ (v >>> 32);
+      h *= 0x9E3779B97F4A7C15L;
+      return (int) (h ^ (h >>> 32));
+    }
   }
 }
