@@ -448,14 +448,15 @@ public final class Governance {
    * {@code ProposalProcedure} ({@code Procedures.hs:535-541} at {@code a8202cd7f3}), and one value
    * has many spellings: the width of an integer head, a definite or indefinite container, the order
    * of a map's entries, an unreduced ratio. The stock node's encoding of the value ({@link
-   * StockShapes#PROPOSAL_PROCEDURE}, WS80) is one per value, so it stands for the value here.
+   * StockShapes#proposalProcedure}, WS80, generation-aware so Leios tags 49-56 canonicalize on W42)
+   * is one per value, so it stands for the value here.
    *
    * <p>A procedure the re-encoder cannot read stands for itself: equal bytes are equal values, so
    * the test never joins two procedures that differ, it can only miss a second spelling.
    */
   private static byte[] valueBytes(byte[] procedure) {
     try {
-      return StockCbor.reencode(StockShapes.PROPOSAL_PROCEDURE, procedure);
+      return StockCbor.reencode(StockShapes.proposalProcedure(LeiosPrototype.active()), procedure);
     } catch (RuntimeException notReencodable) {
       return procedure;
     }

@@ -297,15 +297,15 @@ public final class GovStateCheckpointCodec {
    * <p>{@code GovernanceEnactment} walks {@code govState.tabledProposals().entrySet()} to build the
    * ratification list, and {@code GovState} holds it in a {@code LinkedHashMap} — so live
    * ratification follows the order proposals were TABLED. Sorting on the way out and restoring into
-   * a {@code LinkedHashMap} on the way back in meant a resumed node ratified in sorted order while a
-   * continuous node ratified in arrival order: with two concurrently ratifiable actions the two
+   * a {@code LinkedHashMap} on the way back in meant a resumed node ratified in sorted order while
+   * a continuous node ratified in arrival order: with two concurrently ratifiable actions the two
    * nodes could enact different winners, from the same chain. The round-trip test could not see it
    * because record equality ignores map order — replay differing from live is exactly the class of
    * bug a round-trip test is blind to.
    *
    * <p>Writing insertion order costs no determinism: two nodes that followed the same chain tabled
-   * the same proposals in the same sequence, so they still produce byte-identical checkpoints. It is
-   * also the SAFE direction — it changes only what the checkpoint records, leaving the live
+   * the same proposals in the same sequence, so they still produce byte-identical checkpoints. It
+   * is also the SAFE direction — it changes only what the checkpoint records, leaving the live
    * ratification path (which is the one that has to match the network) untouched. Making the live
    * path sort instead would have been a consensus change made to fix a serialization bug.
    *
@@ -641,8 +641,8 @@ public final class GovStateCheckpointCodec {
   /**
    * BEAN-AR-20260818-24 — LinkedHashMap, because the ENCODED order is the ratification order.
    *
-   * <p>This read into a {@code HashMap}, so the restored order was neither the written order nor the
-   * sorted one: it was hash order, decided by {@code GovActionId.hashCode()}. {@code
+   * <p>This read into a {@code HashMap}, so the restored order was neither the written order nor
+   * the sorted one: it was hash order, decided by {@code GovActionId.hashCode()}. {@code
    * GovState.restore} then froze that into a {@code LinkedHashMap} and {@code GovernanceEnactment}
    * ratified in it. The encode-side sort was the only thing making any of this look stable, and it
    * was never the order the live node used.
@@ -723,8 +723,15 @@ public final class GovStateCheckpointCodec {
   private static GovActionId readGovActionId(CborReader r) {
     requireArray(r, 2, "gov action id");
     byte[] txId = readBytes(r);
-    int index = Math.toIntExact(r.readUInt());
-    return new GovActionId(txId, index);
+    if (txId.length != 32) {
+      throw new IllegalArgumentException("gov action txId must be 32 bytes, got " + txId.length);
+    }
+    long rawIx = r.readUInt();
+    if (rawIx < 0 || rawIx > 0xFFFFL) {
+      throw new IllegalArgumentException(
+          "gov action index out of Word16 range: " + Long.toUnsignedString(rawIx));
+    }
+    return new GovActionId(txId, (int) rawIx);
   }
 
   private static Optional<GovActionId> readOptGovActionId(CborReader r) {

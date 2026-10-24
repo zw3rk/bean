@@ -305,8 +305,10 @@ public final class ConwayTx {
    * Walk the {@code #6.259} auxiliary-data map, enforcing the key domain at {@code protocolMajor}:
    * keys are {@code 0..5} ({@code 0} metadata, {@code 1} native scripts, {@code 2..5} Plutus
    * scripts), key {@code 5} needs protocol major {@code 12}, and from {@code 12} no key repeats.
-   * Only the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the
-   * native/Plutus scripts carry legitimately larger byte strings and are skipped.
+   * Only the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the native
+   * scripts (key {@code 1}) carry legitimately larger byte strings and are skipped, while the
+   * Plutus script entries (keys {@code 2..5}) must hold a list of byte strings ({@code
+   * [PlutusBinary]}, {@code Alonzo/TxAuxData.hs:277-321}).
    */
   private static void requireValidAuxMap(CborReader r, int protocolMajor) {
     Set<Long> seenKeys = protocolMajor >= 12 ? new HashSet<>() : null;
@@ -334,8 +336,15 @@ public final class ConwayTx {
       }
       if (key == 0) {
         walkMetadata(r); // the metadata map — size-bounded
+      } else if (key >= 2 && key <= 5) {
+        // [PlutusBinary]: a list (definite or indefinite) of byte strings
+        // (Alonzo/TxAuxData.hs:277-321), as the standalone aux reader reads it.
+        long m = r.readArrayHeader();
+        for (long j = 0; m < 0 ? !r.tryReadBreak() : j < m; j++) {
+          r.readByteString();
+        }
       } else {
-        r.skipValue(); // native/Plutus scripts — not size-bounded
+        r.skipValue(); // native scripts — not size-bounded
       }
     }
   }

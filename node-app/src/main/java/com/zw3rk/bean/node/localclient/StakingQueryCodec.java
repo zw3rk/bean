@@ -769,7 +769,9 @@ final class StakingQueryCodec {
     // transaction's bytes, a stock node re-encodes (Procedures.hs:574-581 at a8202cd7f3).
     w.writeEncoded(
         com.zw3rk.bean.ledger.conway.StockCbor.reencode(
-            com.zw3rk.bean.ledger.conway.StockShapes.PROPOSAL_PROCEDURE, gas.rawProcedure()));
+            com.zw3rk.bean.ledger.conway.StockShapes.proposalProcedure(
+                com.zw3rk.bean.ledger.conway.LeiosPrototype.active()),
+            gas.rawProcedure()));
     // gasProposedIn, gasExpiresAfter.
     w.writeUInt(gas.proposedIn()).writeUInt(gas.expiresAfter());
     return w.toByteArray();

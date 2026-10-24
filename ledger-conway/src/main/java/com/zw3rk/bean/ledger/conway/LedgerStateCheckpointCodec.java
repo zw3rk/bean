@@ -1141,8 +1141,15 @@ public final class LedgerStateCheckpointCodec {
   private static Governance.GovActionId readGovActionId(CborReader r) {
     requireArray(r, 2, "gov action id");
     byte[] txId = readBytes(r);
-    int index = Math.toIntExact(r.readUInt());
-    return new Governance.GovActionId(txId, index);
+    if (txId.length != 32) {
+      throw new IllegalArgumentException("gov action txId must be 32 bytes, got " + txId.length);
+    }
+    long rawIx = r.readUInt();
+    if (rawIx < 0 || rawIx > 0xFFFFL) {
+      throw new IllegalArgumentException(
+          "gov action index out of Word16 range: " + Long.toUnsignedString(rawIx));
+    }
+    return new Governance.GovActionId(txId, (int) rawIx);
   }
 
   private static Map<Credential, Long> readCredLongMap(CborReader r) {

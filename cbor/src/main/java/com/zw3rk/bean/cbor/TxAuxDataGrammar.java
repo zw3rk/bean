@@ -282,8 +282,14 @@ final class TxAuxDataGrammar {
     return length;
   }
 
-  /** A list (definite or indefinite) of Plutus script byte strings. */
-  private static void plutusScripts(CborReader r, int version) {
+  /**
+   * A list (definite or indefinite) of Plutus script byte strings.
+   *
+   * <p>Package-visible: the transaction-part walk reads a block's tag-259 auxiliary-data Plutus
+   * script entries (keys 2..5) through it ({@link TxPartGrammar}), so the rule is the same on the
+   * wire and in a block, as {@link #nativeScripts} is for native scripts.
+   */
+  static void plutusScripts(CborReader r, int version) {
     long n = r.readArrayHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       bytes(r, version, "a Plutus script");
@@ -326,9 +332,12 @@ final class TxAuxDataGrammar {
    * are {@code DecoderErrorLeftover}, {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
    * Decoding.hs:120-126, :177-178}; {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:
    * 695-702, :728-759}). Type 0 is one native script; types 1..3 are a Plutus byte string (definite
-   * below 12); type 4 (Plutus V4) exists from 12 only ({@code Conway/Scripts.hs:100-105}, {@code
-   * Dijkstra/Scripts.hs:471-476} at {@code d93c6546}); any other type fails ({@code Invalid n}).
-   * Throws {@link CborException} when upstream's decoder would fail.
+   * below 12), except type 3 (Plutus V3) needs decoder version 9: {@code
+   * ledgerLanguageIntroducedIn} is Chang for V3 ({@code SerialisedScript.hs:256-259}), so a Babbage
+   * (7/8) block refuses it; type 4 (Plutus V4) exists from 12 only ({@code
+   * Conway/Scripts.hs:100-105}, {@code Dijkstra/Scripts.hs:471-476} at {@code d93c6546}); any other
+   * type fails ({@code Invalid n}). Throws {@link CborException} when upstream's decoder would
+   * fail.
    */
   static void scriptRefPayload(byte[] payload, int version) {
     CborReader r = new CborReader(MemorySegment.ofArray(payload));
@@ -337,6 +346,14 @@ final class TxAuxDataGrammar {
     }
     long declared = r.readArrayHeader();
     long type = word(r, "script type");
+    if (type == 3 && version < TxEnvelope.CONWAY_DECODER_VERSION) {
+      // ledgerLanguageIntroducedIn PlutusV3 is Chang (protocol major 9,
+      // SerialisedScript.hs:256-259): a Babbage (7/8) decoder has no V3 arm, so a V3 script_ref
+      // on such a block fails the decode instead of judging well-formed.
+      throw new CborException(
+          "PlutusV3 is not supported before major protocol version 9"
+              + " (ledgerLanguageIntroducedIn)");
+    }
     if (type == 0) {
       scripts(r, version, 1);
     } else if ((type >= 1 && type <= 3)
