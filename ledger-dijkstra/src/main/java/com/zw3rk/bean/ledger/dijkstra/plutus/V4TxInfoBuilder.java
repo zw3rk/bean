@@ -233,6 +233,8 @@ public final class V4TxInfoBuilder {
     private final List<Credential> guardCredentials;
     private List<byte[]> txCerts;
     private List<byte[]> proposals;
+    private List<Account> directDeposits;
+    private List<byte[][]> requiredTopLevelGuards;
 
     private LevelCache(
         DijkstraTransaction body,
@@ -317,6 +319,28 @@ public final class V4TxInfoBuilder {
         proposals = List.copyOf(encoded);
       }
       return proposals;
+    }
+
+    /**
+     * R5-S1-017: the level's direct deposits (body key 25) decoded once and shared by every {@link
+     * V4TxInfoBuilder#txInfo} of the level, like {@link #txCerts}.
+     */
+    public List<Account> directDeposits() {
+      if (directDeposits == null) {
+        directDeposits = V4TxInfoBuilder.directDeposits(body);
+      }
+      return directDeposits;
+    }
+
+    /**
+     * R5-S1-017: the level's required top-level guards (body key 24) decoded once and shared by
+     * every {@link V4TxInfoBuilder#txInfo} of the level, like {@link #txCerts}.
+     */
+    public List<byte[][]> requiredTopLevelGuards() {
+      if (requiredTopLevelGuards == null) {
+        requiredTopLevelGuards = V4TxInfoBuilder.requiredTopLevelGuards(body);
+      }
+      return requiredTopLevelGuards;
     }
   }
 
@@ -515,11 +539,11 @@ public final class V4TxInfoBuilder {
         ScriptDataBuilder.mintValueV3(tx.mint()),
         txCerts,
         accountAmounts(cache.withdrawals()),
-        accountAmounts(directDeposits(body)),
+        accountAmounts(cache.directDeposits()),
         accountBalanceIntervals(body),
         validRange,
         guards(cache.guardCredentials()),
-        requiredTopLevelGuards(body),
+        cache.requiredTopLevelGuards(),
         redeemers,
         ScriptContextBuilder.datumMap(level.witnessDatums()),
         votes(tx, cache.sortedVoters()),
