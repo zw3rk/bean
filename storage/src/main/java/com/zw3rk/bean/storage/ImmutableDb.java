@@ -21,6 +21,7 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -635,7 +636,8 @@ public final class ImmutableDb implements AutoCloseable {
    * <em>last</em> block is below the horizon, returning the number of blocks removed. Pruning is
    * whole-segment: a segment straddling the horizon is kept intact (retention rounds up to a
    * segment boundary). The active (tail) segment and the segments holding the tip and the newest
-   * forced block are never pruned, so the tip, the durable block and the rollback window are always retained.
+   * forced block are never pruned, so the tip, the durable block and the rollback window are always
+   * retained.
    */
   public synchronized long pruneBelow(long horizonSlot) {
     requireWritable("prune");
@@ -722,8 +724,7 @@ public final class ImmutableDb implements AutoCloseable {
   /**
    * Test seam (LOWLVL-12): the open segment with this id, or {@code null} — lets a test pin a
    * to-be-pruned segment's in-flight count (a wedged reader) and assert that {@link #pruneBelow}'s
-   * unhook drain is bounded rather than an unbounded monitor-held spin. Never used in
-   * production.
+   * unhook drain is bounded rather than an unbounded monitor-held spin. Never used in production.
    */
   Segment segmentForTest(int id) {
     return segments.get(id);
@@ -745,11 +746,11 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
-   * Test seam (BEAN-AR-20260818-20 / AR2-08): how many retained segments currently hold an open file
-   * descriptor. This is the quantity the EMFILE cliff is measured in — {@code CHANNEL_OPENS} counts
-   * opens over time, which cannot distinguish "one descriptor per retained segment, held for the
-   * store's lifetime" from "one descriptor opened, used and released per segment". Never used in
-   * production.
+   * Test seam (BEAN-AR-20260818-20 / AR2-08): how many retained segments currently hold an open
+   * file descriptor. This is the quantity the EMFILE cliff is measured in — {@code CHANNEL_OPENS}
+   * counts opens over time, which cannot distinguish "one descriptor per retained segment, held for
+   * the store's lifetime" from "one descriptor opened, used and released per segment". Never used
+   * in production.
    */
   synchronized long heldSegmentDescriptorCountForTest() {
     long held = 0;
@@ -786,22 +787,22 @@ public final class ImmutableDb implements AutoCloseable {
    *     131 383 B   19.39 µs           614.1 µs
    * </pre>
    *
-   * Verification is 10–30× the read it guards, and grows with the block at roughly 4–5 µs/KiB
-   * (CBOR structural decode + the per-segment Blake2b). On the <b>restart replay</b> that is fine —
-   * ~7 s over 285 000 small blocks against a fold that already takes minutes, and that path is
-   * exactly the one where rotted bytes enter the live UTxO. On the <b>serve</b> path it is not:
-   * {@code BlockFetchServer}'s range preflight materialises up to 4096 bodies / 8 MiB before it
-   * decides anything, and then re-reads every block it streams, so a single unauthenticated ~70-byte
-   * {@code MsgRequestRange} would buy ~35 ms of hashing (N-BFPRE ×25) and every served block would
-   * be verified twice.
+   * Verification is 10–30× the read it guards, and grows with the block at roughly 4–5 µs/KiB (CBOR
+   * structural decode + the per-segment Blake2b). On the <b>restart replay</b> that is fine — ~7 s
+   * over 285 000 small blocks against a fold that already takes minutes, and that path is exactly
+   * the one where rotted bytes enter the live UTxO. On the <b>serve</b> path it is not: {@code
+   * BlockFetchServer}'s range preflight materialises up to 4096 bodies / 8 MiB before it decides
+   * anything, and then re-reads every block it streams, so a single unauthenticated ~70-byte {@code
+   * MsgRequestRange} would buy ~35 ms of hashing (N-BFPRE ×25) and every served block would be
+   * verified twice.
    *
    * <p>So the check is latched per index entry: a block is verified the first time its bytes are
    * materialised and skipped thereafter. The worst case an attacker can drive is one verification
-   * per retained block per process — the cost of reading the chain once — while the replay,
-   * which reads each block once anyway, is fully covered. What the latch gives up is decay that
-   * happens <em>after</em> a block was first read in this process; in practice a re-read is served
-   * from the same page-cache pages as the first, so re-hashing would not observe that flip either.
-   * A refusal is never latched: a block that fails stays failing on every read.
+   * per retained block per process — the cost of reading the chain once — while the replay, which
+   * reads each block once anyway, is fully covered. What the latch gives up is decay that happens
+   * <em>after</em> a block was first read in this process; in practice a re-read is served from the
+   * same page-cache pages as the first, so re-hashing would not observe that flip either. A refusal
+   * is never latched: a block that fails stays failing on every read.
    *
    * <p>A refusal is a hard {@link StorageException}, not an empty {@link Optional}: an empty would
    * read as "that block is not here", which for a settled block is itself a lie — the relay would
@@ -949,7 +950,8 @@ public final class ImmutableDb implements AutoCloseable {
     tip = entry;
   }
 
-  // Upper bound on the inflight-drain spin in unhookSegment. A retired segment's reads are lock-free
+  // Upper bound on the inflight-drain spin in unhookSegment. A retired segment's reads are
+  // lock-free
   // and finish in microseconds, so this is normally reached in a handful of iterations; the cap
   // only
   // engages when a read is wedged (e.g. a sick disk). Sized generously (~16.7M PAUSE hints, order
@@ -973,8 +975,8 @@ public final class ImmutableDb implements AutoCloseable {
    * <p><b>The file is unlinked whether or not the reads drained</b> (S-PRUNE). A read wedged past
    * the drain bound keeps its open descriptor, and on POSIX that descriptor stays valid after the
    * name is gone, so the read still completes. Leaving the FILE behind instead — the LOWLVL-12
-   * fallback — produced a hole in the segment ids as soon as the younger segments of the same
-   * prune were unlinked, and the next open refused the store. Only the descriptor now leaks, until
+   * fallback — produced a hole in the segment ids as soon as the younger segments of the same prune
+   * were unlinked, and the next open refused the store. Only the descriptor now leaks, until
    * process exit, and only for a wedged read.
    */
   private long unhookSegment(Segment seg) {
@@ -1244,11 +1246,11 @@ public final class ImmutableDb implements AutoCloseable {
    * — a crash tail, or a prune/seal since the sidecar was written — discard the partial load and
    * return false so the caller rebuilds by scanning. Returns true iff loaded.
    *
-   * <p>The sidecar is opened {@link LinkOption#NOFOLLOW_LINKS} and required to be a regular file for
-   * <b>both</b> postures (STORE-01). The writable open used to follow a link here while the
+   * <p>The sidecar is opened {@link LinkOption#NOFOLLOW_LINKS} and required to be a regular file
+   * for <b>both</b> postures (STORE-01). The writable open used to follow a link here while the
    * read-only open refused one: the sidecar is a store-owned file that {@code writeIndex} publishes
-   * by atomic rename, so a symlink in its place is a redirection attempt in either posture — and the
-   * fast open trusts what it reads there to skip the authoritative segment scan.
+   * by atomic rename, so a symlink in its place is a redirection attempt in either posture — and
+   * the fast open trusts what it reads there to skip the authoritative segment scan.
    */
   private boolean loadIndex(long maxBlocks) throws IOException {
     Path idx = dir.resolve(INDEX_NAME);
@@ -1531,7 +1533,8 @@ public final class ImmutableDb implements AutoCloseable {
                     // a symlinked `index`, but the staging file it is published from was opened
                     // following links: a symlink pre-placed at `index.tmp` made this write (and
                     // TRUNCATE) the sidecar's bytes through it, anywhere the link pointed. The
-                    // rename that follows moves the link itself, so the store then merely falls back
+                    // rename that follows moves the link itself, so the store then merely falls
+                    // back
                     // to a full scan — the damage is the write, and this closes it.
                     LinkOption.NOFOLLOW_LINKS)))) {
       out.writeInt(INDEX_MAGIC);
@@ -1588,11 +1591,28 @@ public final class ImmutableDb implements AutoCloseable {
    * "where supported" posture the store's other publications take).
    */
   private static void forceDirectory(Path directory) {
-    try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-      channel.force(true);
+    final FileChannel channel;
+    try {
+      channel = FileChannel.open(directory, StandardOpenOption.READ);
     } catch (IOException | RuntimeException unsupported) {
       // directory fsync unavailable on this filesystem — the atomic rename still stands
+      return;
     }
+    try (channel) {
+      forceChannel(channel);
+    } catch (IOException forceFailed) {
+      // The directory opened, so fsync was expected to work: a failed force must not be
+      // swallowed — the rename's durability is unproven and the caller must hear about it.
+      throw new UncheckedIOException(forceFailed);
+    }
+  }
+
+  /**
+   * Force one open channel's data and metadata. Package-visible so the regression test can prove a
+   * failed {@code force} surfaces instead of being swallowed with the open-unsupported case.
+   */
+  static void forceChannel(FileChannel channel) throws IOException {
+    channel.force(true);
   }
 
   /**
