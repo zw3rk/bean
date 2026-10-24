@@ -153,8 +153,16 @@ public final class StrictMapDuplicateKeyCheck {
     long len = r.readArrayHeader();
     r.skipValue(); // address (element 0)
     inspectValue(bytes(r.readRawItem())); // value (element 1)
-    for (long i = 2; i < len; i++) {
-      r.skipValue(); // optional datum hash and any trailing elements
+    if (len < 0) {
+      // Indefinite: consume the trailing elements and the break (StrictTxOutWireCheck), or the
+      // unread break desynchronizes the outer transaction-body walk.
+      while (!r.tryReadBreak()) {
+        r.skipValue(); // optional datum hash and any trailing elements
+      }
+    } else {
+      for (long i = 2; i < len; i++) {
+        r.skipValue(); // optional datum hash and any trailing elements
+      }
     }
   }
 
