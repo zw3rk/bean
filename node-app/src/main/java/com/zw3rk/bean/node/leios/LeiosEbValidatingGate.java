@@ -510,7 +510,24 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     AnnouncerLedger pinned = announcerLedger == null ? null : announcerViews.get(announcerLedger);
     ProtocolParams livePparams =
         pinned != null && pinned.pparams() != null ? pinned.pparams() : protocolParams.get();
-    List<Transaction> projected = projectedTransactions(closure);
+    // R3-S3-019: decode each closure entry once — shared by the projections below, the
+    // accounts pass, and the fold. Undecodable entries record their error for the fold to
+    // rethrow at the same index (the exact set apply() skips).
+    List<Transaction> projected = new ArrayList<>(closure.size());
+    DijkstraTx.DecodedTransaction[] decodedTxs = new DijkstraTx.DecodedTransaction[closure.size()];
+    RuntimeException[] decodeErrors = new RuntimeException[closure.size()];
+    for (int i = 0; i < closure.size(); i++) {
+      try {
+        DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeClosureEntry(closure.get(i));
+        decodedTxs[i] = decoded;
+        projected.addAll(DijkstraLedgerValidator.levelProjections(decoded));
+      } catch (CborException
+          | IllegalStateException
+          | IllegalArgumentException
+          | IndexOutOfBoundsException undecodable) {
+        decodeErrors[i] = undecodable;
+      }
+    }
     CertState liveCertState =
         pinned != null && pinned.certState() != null
             ? pinned.certState()
@@ -555,9 +572,13 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // overlay carrying each applied transaction's drains and registrations forward. Resolving live
     // state per transaction would let two closure transactions both "fully drain" the same account.
     applier.setRewardAccounts(effectiveRewards);
-    applier.beginAccountsPass(closure);
+    if (applier instanceof LedgerHandleTxApplier lha) {
+      lha.beginAccountsPassForProjected(projected);
+    } else {
+      applier.beginAccountsPass(closure);
+    }
     try {
-      return foldClosure(applier, base, announceSlot, ebHash, closure);
+      return foldClosure(applier, base, announceSlot, ebHash, closure, decodedTxs, decodeErrors);
     } finally {
       applier.endAccountsPass();
       if (countMonitored) {
@@ -568,46 +589,32 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
-   * Decode exactly the Conway projections whose certificate membership the closure can inspect.
-   *
-   * <p>T15: every level of a hierarchy, sub levels and parent. From {@code prototype-2026w36} on a
-   * sub level's certificates and proposals are judged against the snapshot this union names (SUBGOV
-   * runs Conway's GOV over the whole account state, cardano-ledger a8202cd7f3 {@code
-   * Dijkstra/Rules/SubLedger.hs:265-283}, {@code Conway/Rules/Gov.hs:504-508}), and a credential or
-   * pool the snapshot was not asked for reads as unregistered.
-   */
-  private static List<Transaction> projectedTransactions(List<byte[]> closure) {
-    List<Transaction> projected = new ArrayList<>(closure.size());
-    for (byte[] txBytes : closure) {
-      try {
-        projected.addAll(
-            DijkstraLedgerValidator.levelProjections(DijkstraTx.decodeClosureEntry(txBytes)));
-      } catch (CborException
-          | IllegalStateException
-          | IllegalArgumentException
-          | IndexOutOfBoundsException undecodable) {
-        // The fold below makes ledger-bearing undecodable entries a closure failure and skips them
-        // only in the synthetic profile. Either way they inspect no certificate membership.
-      }
-    }
-    return projected;
-  }
-
-  /**
    * The closure fold itself — see {@link #computeVerdict}, which owns the account pass around it.
+   * Each entry was decoded once up front: a recorded decode error is rethrown at its own index
+   * (landing in the undecodable branch below, exactly as a fresh decode failure would), otherwise
+   * the shared decoded transaction is applied.
    */
   private EbFoldingBlockSink.Verdict foldClosure(
       LedgerHandleTxApplier applier,
       LedgerHandle base,
       long announceSlot,
       byte[] ebHash,
-      List<byte[]> closure) {
+      List<byte[]> closure,
+      DijkstraTx.DecodedTransaction[] decodedTxs,
+      RuntimeException[] decodeErrors) {
     LedgerHandle work = base;
     for (int index = 0; index < closure.size(); index++) {
       byte[] txBytes = closure.get(index);
       try {
-        work =
-            applier.apply(work, txBytes); // decode → validate → extend (chained EB txs see prior)
+        if (applier instanceof LedgerHandleTxApplier lha) {
+          RuntimeException decodeError = decodeErrors[index];
+          if (decodeError != null) {
+            throw decodeError;
+          }
+          work = lha.applyDecoded(work, decodedTxs[index]);
+        } else {
+          work = applier.apply(work, txBytes);
+        }
       } catch (ValidationException invalid) {
         // The threat: a decodable tx that violates a phase-1 rule (double-spend / bad witness / …).
         String reason =

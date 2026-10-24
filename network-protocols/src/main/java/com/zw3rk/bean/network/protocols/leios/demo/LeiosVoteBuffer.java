@@ -175,13 +175,14 @@ public final class LeiosVoteBuffer implements LeiosServable {
         if (!isShapeValid(vote)) {
           continue;
         }
-        VoteKey key = voteKey(vote);
-        if (!dedup.add(key)) {
+        // R3-S3-014: probe without cloning — allocate the owning key only for a new vote.
+        if (dedup.contains(VoteKey.probe(vote))) {
           continue; // already held — a buggy/hostile producer cannot multiply one vote
         }
+        dedup.add(voteKey(vote));
         if (nextIndex - headIndex == ring.length) {
           DemoLeiosNotify.Vote evicted = ring[(int) (headIndex % ring.length)];
-          dedup.remove(voteKey(evicted));
+          dedup.remove(VoteKey.probe(evicted));
           headIndex++;
           droppedCount.incrementAndGet();
         }
@@ -231,9 +232,22 @@ public final class LeiosVoteBuffer implements LeiosServable {
     private final int hashCode;
 
     VoteKey(byte[] rbHash, int voterId, byte[] signature) {
-      this.rbHash = rbHash.clone();
+      this(rbHash, voterId, signature, true);
+    }
+
+    /**
+     * R3-S3-014: a non-cloning probe for {@link Set#contains}/{@link Set#remove} — borrows the
+     * vote's arrays and precomputes the same content hash, so a duplicate costs no allocation.
+     * Never insert a probe into a set: it aliases mutable vote bytes.
+     */
+    static VoteKey probe(DemoLeiosNotify.Vote vote) {
+      return new VoteKey(vote.rbHash(), vote.voterId(), vote.signature(), false);
+    }
+
+    private VoteKey(byte[] rbHash, int voterId, byte[] signature, boolean copy) {
+      this.rbHash = copy ? rbHash.clone() : rbHash;
       this.voterId = voterId;
-      this.signature = signature.clone();
+      this.signature = copy ? signature.clone() : signature;
       int h = voterId;
       h = 31 * h + Arrays.hashCode(this.rbHash);
       this.hashCode = 31 * h + Arrays.hashCode(this.signature);

@@ -27,7 +27,6 @@ import java.util.Queue;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -147,8 +146,13 @@ public final class LeiosRelayStore implements LeiosServable {
   private final Map<DemoPoint, DemoLeiosFetch.Block> ebs = new ConcurrentHashMap<>();
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
 
-  /** EB points in arrival order — seeds a new subscriber with offers for everything held. */
-  private final List<DemoPoint> ebOrder = new CopyOnWriteArrayList<>();
+  /**
+   * EB points in arrival order — seeds a new subscriber with offers for everything held. R3-S3-013:
+   * a {@link java.util.LinkedHashSet} (insertion-ordered, duplicate-free) instead of a {@link
+   * java.util.concurrent.CopyOnWriteArrayList}, so the working set copies no array on any arrival;
+   * every access stays under the instance monitor.
+   */
+  private final java.util.LinkedHashSet<DemoPoint> ebOrder = new java.util.LinkedHashSet<>();
 
   /**
    * L-11: the demo EB store is upstream-driven and grew without bound (one entry per announced EB
@@ -1012,9 +1016,19 @@ public final class LeiosRelayStore implements LeiosServable {
     subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
     if (wire == WireGeneration.W36) {
-      List<DemoPoint> recent =
-          ebOrder.subList(Math.max(0, ebOrder.size() - SEED_OFFER_EBS), ebOrder.size());
-      for (DemoPoint p : recent) {
+      // R3-S3-013: newest-first walk over the arrival-ordered set, then seed oldest-first —
+      // the same last-SEED window in the same order as the old subList tail.
+      java.util.List<DemoPoint> newestFirst =
+          new java.util.ArrayList<>(Math.min(ebOrder.size(), SEED_OFFER_EBS));
+      int taken = 0;
+      for (DemoPoint p : ebOrder.reversed()) {
+        if (taken >= SEED_OFFER_EBS) {
+          break;
+        }
+        newestFirst.add(p);
+        taken++;
+      }
+      for (DemoPoint p : newestFirst.reversed()) {
         DemoLeiosFetch.Block eb = ebs.get(p);
         if (eb != null) {
           seed.add(new DemoLeiosNotify.BlockOffer(p, eb.totalTxBytes()));
