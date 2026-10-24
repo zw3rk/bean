@@ -223,7 +223,8 @@ final class BuiltinCbor {
     int argsCborLen = 0;
     for (var arg : args.elements()) {
       argsCborLen =
-          addExactCek(argsCborLen, ((UplcAst.Const.DataValue) arg).cbor().length, "constrData");
+          addExactCek(
+              argsCborLen, firstItemLength(((UplcAst.Const.DataValue) arg).cbor()), "constrData");
     }
 
     if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
@@ -281,11 +282,34 @@ final class BuiltinCbor {
     }
   }
 
+  /**
+   * PLT31-1: the byte length of the first CBOR {@code Data} item in {@code cbor}. The Flat {@code
+   * con data} decoder tolerates trailing bytes after the first valid item (matching {@code
+   * FlatViaSerialise} / {@code Codec.Serialise.deserialiseOrFail}), so a decoded {@code DataValue}
+   * may carry a trailing tail. Only the first item is the value's encoding; copying the whole array
+   * into a constructed {@code Constr}, {@code Map} or {@code List} would splice the tail in as
+   * extra elements. Falls back to {@code cbor.length} when the cursor does not advance or when the
+   * item does not decode (preserving the previous verbatim behaviour for malformed input).
+   */
+  static int firstItemLength(byte[] cbor) {
+    int[] pos = {0};
+    try {
+      skipCborValue(cbor, pos);
+    } catch (RuntimeException malformed) {
+      return cbor.length;
+    }
+    if (pos[0] <= 0 || pos[0] > cbor.length) {
+      return cbor.length;
+    }
+    return pos[0];
+  }
+
   private static void copyDataCbor(byte[] buf, int pos, UplcAst.Const.ProtoList args) {
     for (var arg : args.elements()) {
       var dv = (UplcAst.Const.DataValue) arg;
-      System.arraycopy(dv.cbor(), 0, buf, pos, dv.cbor().length);
-      pos += dv.cbor().length;
+      int len = firstItemLength(dv.cbor());
+      System.arraycopy(dv.cbor(), 0, buf, pos, len);
+      pos += len;
     }
   }
 
@@ -294,9 +318,11 @@ final class BuiltinCbor {
     int totalLen = 0;
     for (var pair : pairs) {
       totalLen =
-          addExactCek(totalLen, ((UplcAst.Const.DataValue) pair.fst()).cbor().length, "mapData");
+          addExactCek(
+              totalLen, firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor()), "mapData");
       totalLen =
-          addExactCek(totalLen, ((UplcAst.Const.DataValue) pair.snd()).cbor().length, "mapData");
+          addExactCek(
+              totalLen, firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor()), "mapData");
     }
     int headerSz = headerSize(pairs.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
@@ -306,10 +332,12 @@ final class BuiltinCbor {
     for (var pair : pairs) {
       byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
       byte[] valCbor = ((UplcAst.Const.DataValue) pair.snd()).cbor();
-      System.arraycopy(keyCbor, 0, cbor, pos, keyCbor.length);
-      pos += keyCbor.length;
-      System.arraycopy(valCbor, 0, cbor, pos, valCbor.length);
-      pos += valCbor.length;
+      int keyLen = firstItemLength(keyCbor);
+      int valLen = firstItemLength(valCbor);
+      System.arraycopy(keyCbor, 0, cbor, pos, keyLen);
+      pos += keyLen;
+      System.arraycopy(valCbor, 0, cbor, pos, valLen);
+      pos += valLen;
     }
     return cbor;
   }
@@ -318,7 +346,9 @@ final class BuiltinCbor {
     // List data uses indefinite-length array: 0x9f ... 0xff
     int totalLen = 0;
     for (var elem : list.elements()) {
-      totalLen = addExactCek(totalLen, ((UplcAst.Const.DataValue) elem).cbor().length, "listData");
+      totalLen =
+          addExactCek(
+              totalLen, firstItemLength(((UplcAst.Const.DataValue) elem).cbor()), "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
     requireFits(totalLen, "listData");
@@ -327,8 +357,9 @@ final class BuiltinCbor {
     cbor[pos++] = (byte) 0x9f; // indefinite array
     for (var elem : list.elements()) {
       byte[] elemCbor = ((UplcAst.Const.DataValue) elem).cbor();
-      System.arraycopy(elemCbor, 0, cbor, pos, elemCbor.length);
-      pos += elemCbor.length;
+      int elemLen = firstItemLength(elemCbor);
+      System.arraycopy(elemCbor, 0, cbor, pos, elemLen);
+      pos += elemLen;
     }
     cbor[pos] = (byte) 0xff; // break
     return cbor;
