@@ -423,7 +423,33 @@ public final class V4TxInfoBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       Map<Pointer, byte[]> scriptHashesUsed) {
+    return txInfo(level, LevelCache.of(level.body()), utxo, slotTime, scriptHashesUsed);
+  }
+
+  /**
+   * {@link #txInfo(Level, Map, SlotTime, ForecastHorizon, Map)} over a pre-built {@link
+   * LevelCache}, so a level judged for many scripts sorts and decodes its views once.
+   *
+   * @param level the level (its body must be of {@link LeiosPrototype#W42} or later)
+   * @param cache the pre-sorted views of {@code level}'s body
+   * @param utxo the UTxO the inputs and reference inputs are resolved in (for a sub-transaction,
+   *     the transaction's original UTxO, {@code Dijkstra.hs:134-139})
+   * @param slotTime the slot schedule of the validity interval
+   * @param scriptHashesUsed {@code ltiScriptHashesUsed}: the script hash of each purpose of the
+   *     level whose needed script is a provided Plutus script ({@code toScriptHashByPurpose} of
+   *     {@code resolveNeededPlutusScriptsWithPurpose}, {@code Dijkstra.hs:147, 199})
+   * @throws ContextError for a translation the ledger refuses
+   * @throws IllegalStateException for a level of an earlier generation, or a certificate the
+   *     Dijkstra ledger cannot hold
+   */
+  public static PlutusV4Data.TxInfo txInfo(
+      Level level,
+      LevelCache cache,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      Map<Pointer, byte[]> scriptHashesUsed) {
     DijkstraTransaction body = level.body();
+    Objects.requireNonNull(cache, "cache");
     if (!body.prototype().atLeast(LeiosPrototype.W42)) {
       throw new IllegalStateException(
           "the Plutus V4 TxInfo is a prototype-2026w41 rule (plutus 1.71); this level was decoded"
@@ -432,7 +458,6 @@ public final class V4TxInfoBuilder {
     }
     Objects.requireNonNull(slotTime, "slotTime");
     Transaction tx = body.conway();
-    LevelCache cache = LevelCache.of(body);
     // The order toPlutusTxInfo binds its Either steps (TxInfo.hs:584-597): the first Left wins.
     byte[] validRange = validRange(tx.validityInterval(), slotTime);
     List<Transaction.Input> inputs = cache.sortedInputs();

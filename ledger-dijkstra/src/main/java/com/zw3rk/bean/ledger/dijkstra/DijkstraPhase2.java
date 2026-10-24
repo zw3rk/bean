@@ -839,7 +839,7 @@ public final class DijkstraPhase2 {
       }
       if (v4TxInfo == null) {
         try {
-          v4TxInfo = V4TxInfoBuilder.txInfo(topLevel(), utxo, slotTime, topHashesUsed);
+          v4TxInfo = V4TxInfoBuilder.txInfo(topLevel(), topCache(), utxo, slotTime, topHashesUsed);
           v4TxInfoData = v4TxInfo.toData();
         } catch (V4TxInfoBuilder.ContextError e) {
           v4TxInfoError = e;
@@ -1002,7 +1002,7 @@ public final class DijkstraPhase2 {
       }
       if (v4TxInfo == null) {
         try {
-          v4TxInfo = V4TxInfoBuilder.txInfo(level, utxo, slotTime, hashes);
+          v4TxInfo = V4TxInfoBuilder.txInfo(level, cache, utxo, slotTime, hashes);
           v4TxInfoData = v4TxInfo.toData();
         } catch (V4TxInfoBuilder.ContextError e) {
           v4TxInfoError = e;

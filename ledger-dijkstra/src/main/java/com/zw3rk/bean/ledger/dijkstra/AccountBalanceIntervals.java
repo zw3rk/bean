@@ -21,9 +21,9 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -77,8 +77,6 @@ import java.util.Set;
  * <p>This record preserves wire order in a list of {@link Entry}.
  */
 public record AccountBalanceIntervals(List<Entry> entries) {
-
-  private static final HexFormat HEX = HexFormat.of();
 
   /**
    * The account an interval binds. w35 names it by {@code credential} (a 2-element {@code [type,
@@ -233,7 +231,7 @@ public record AccountBalanceIntervals(List<Entry> entries) {
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
-    Set<String> seen = new HashSet<>();
+    Set<Object> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
@@ -293,10 +291,15 @@ public record AccountBalanceIntervals(List<Entry> entries) {
     return new CredentialKey(DijkstraCredentials.decode(r));
   }
 
-  private static String accountKey(Account account) {
+  /**
+   * The duplicate-key identity of an account: the credential itself for a {@link CredentialKey} (a
+   * record with content equality), and a {@link ByteBuffer} view of the address for a {@link
+   * RewardAccountKey} — content equality without formatting hex per key.
+   */
+  private static Object accountKey(Account account) {
     return switch (account) {
-      case CredentialKey c -> "c:" + c.credential();
-      case RewardAccountKey a -> "r:" + HEX.formatHex(a.address());
+      case CredentialKey c -> c.credential();
+      case RewardAccountKey a -> ByteBuffer.wrap(a.address());
     };
   }
 
