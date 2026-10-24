@@ -1173,6 +1173,12 @@ public final class LeiosProducerService {
      * keep a run file open; compaction still drops superseded runs. The overlay diffs stay
      * reachable only while this field does. {@code byRbHash} is the only long-lived owner; {@link
      * #sweepMissedWindows} nulls the field when it prunes the context.
+     *
+     * <p>LEI35-1: capturing this handle through {@link LeiosVoteClosureCheck#announcerLedger()}
+     * also pins the announcer's protocol parameters and governance state beside it in the check
+     * (the gate's {@code AnnouncerLedger}), so the delayed {@link #closureCheckOnce} closure check
+     * judges the announcing RB's rules rather than the moved tip's. Handles the gate never pinned
+     * fall back to the live suppliers.
      */
     volatile LedgerHandle voteLedger;
 

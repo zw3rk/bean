@@ -31,8 +31,10 @@ import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -210,6 +212,21 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    */
   private final Map<String, Long> foldMemo = new ConcurrentHashMap<>();
 
+  /**
+   * LEI35-1: announcer-pinned parameter views by UTxO handle (identity). {@link #liveBaseForVote()}
+   * pins the announcer's protocol parameters and governance state beside the handle it returns; the
+   * delayed closure check resolves them from here and falls back to the live suppliers for handles
+   * the gate never pinned. Bounded: at most one entry per announce, eldest evicted.
+   */
+  private final Map<LedgerHandle, AnnouncerLedger> announcerViews =
+      Collections.synchronizedMap(
+          new LinkedHashMap<>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<LedgerHandle, AnnouncerLedger> e) {
+              return size() > 64;
+            }
+          });
+
   /** Closure entries skipped because they are not standalone Dijkstra transactions (P2c). */
   private final AtomicLong undecodableSkips = new AtomicLong();
 
@@ -370,12 +387,58 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
+   * The announcer's ledger bundle for a vote: the announcing RB's UTxO handle together with the
+   * protocol parameters, certificate state, governance state and reward accounts the closure must
+   * be judged under. Every view is optional: a view the capturer did not set falls back to the live
+   * supplier when the vote is checked (synthetic test handles carry no views at all).
+   */
+  public record AnnouncerLedger(
+      LedgerHandle utxo,
+      ProtocolParams pparams,
+      CertState certState,
+      GovState govState,
+      RewardAccountView rewardAccounts) {}
+
+  /**
    * The supplier's current handle: the ledger a vote is checked against when the caller has not
    * pinned one. Production wires the supplier to the selected fork. The producer calls this once
-   * while that fork is still the announcing RB.
+   * while that fork is still the announcing RB — and that call also pins the announcer's protocol
+   * parameters and governance state beside the handle (LEI35-1), so the delayed closure check
+   * judges the closure under the announcing RB's rules rather than the moved tip's. A handle the
+   * gate never pinned (synthetic test handles) falls back to the live suppliers.
    */
   public LedgerHandle liveBaseForVote() {
-    return liveBase == null ? null : liveBase.get();
+    LedgerHandle handle = liveBase == null ? null : liveBase.get();
+    if (handle != null) {
+      pinAnnouncerViews(handle);
+    }
+    return handle;
+  }
+
+  /**
+   * LEI35-1: snapshot the announcer's parameter views beside {@code handle}. Protocol parameters
+   * and governance state are immutable values, so pinning them is exact; the certificate state
+   * needs the closure's credential scope (known only at check time) and the reward accounts a
+   * point-pinned read, so both stay unset here and fall back to the live sources until the tracker
+   * threads point-pinned reads through. The capture map is bounded: each announce pins at most one
+   * entry and the eldest entries are evicted.
+   */
+  private void pinAnnouncerViews(LedgerHandle handle) {
+    ProtocolParams pinnedPparams = null;
+    GovState pinnedGov = null;
+    try {
+      pinnedPparams = protocolParams == null ? null : protocolParams.get();
+    } catch (RuntimeException pinned) {
+      // A failing supplier must not break the capture: the vote still checks under live views.
+    }
+    try {
+      pinnedGov = govState == null ? null : govState.get();
+    } catch (RuntimeException pinned) {
+      // As above.
+    }
+    synchronized (announcerViews) {
+      announcerViews.put(handle, new AnnouncerLedger(handle, pinnedPparams, null, pinnedGov, null));
+    }
   }
 
   /**
@@ -440,18 +503,33 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // inputs-exist (the double-spend check), UTXOW witnessing, value conservation. Layers are
     // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
     // matters.
-    ProtocolParams livePparams = protocolParams.get();
+    //
+    // LEI35-1: the phase-1 views come from the announcing RB when they were pinned beside this
+    // handle (liveBaseForVote at announce time); a handle the gate never pinned — synthetic test
+    // handles and the fold path's null, which reads liveBase above — falls back to the live
+    // suppliers, the pre-LEI35-1 posture.
+    AnnouncerLedger pinned = announcerLedger == null ? null : announcerViews.get(announcerLedger);
+    ProtocolParams livePparams =
+        pinned != null && pinned.pparams() != null ? pinned.pparams() : protocolParams.get();
     List<Transaction> projected = projectedTransactions(closure);
     CertState liveCertState =
-        certState == null
-            ? null
-            : certState.snapshot(
-                CertStateSource.credentialsFor(projected), CertStateSource.poolIdsFor(projected));
-    GovState liveGovState = govState.get();
+        pinned != null && pinned.certState() != null
+            ? pinned.certState()
+            : certState == null
+                ? null
+                : certState.snapshot(
+                    CertStateSource.credentialsFor(projected),
+                    CertStateSource.poolIdsFor(projected));
+    GovState liveGovState =
+        pinned != null && pinned.govState() != null ? pinned.govState() : govState.get();
+    RewardAccountView effectiveRewards =
+        pinned != null && pinned.rewardAccounts() != null
+            ? pinned.rewardAccounts()
+            : rewardAccounts;
     if (ledgerBearing
         && (livePparams == null
             || networkId < 0
-            || rewardAccounts == null
+            || effectiveRewards == null
             || liveCertState == null
             || liveGovState == null)) {
       return invalidVerdict(
@@ -461,7 +539,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
               + ", networkId="
               + networkId
               + ", rewards="
-              + (rewardAccounts != null)
+              + (effectiveRewards != null)
               + ", cert="
               + (liveCertState != null)
               + ", governance="
@@ -477,7 +555,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // UTxO handle is — ONE atomic resolution of every account the closure withdraws from, plus an
     // overlay carrying each applied transaction's drains and registrations forward. Resolving live
     // state per transaction would let two closure transactions both "fully drain" the same account.
-    applier.setRewardAccounts(rewardAccounts);
+    applier.setRewardAccounts(effectiveRewards);
     applier.beginAccountsPass(closure);
     try {
       return foldClosure(applier, base, announceSlot, ebHash, closure);
