@@ -122,8 +122,16 @@ final class StakingQueryCodec {
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      r.readArrayHeader(); // [credType, hash]
+      long tupleLen = r.readArrayHeader(); // [credType, hash]
+      if (tupleLen != 2) {
+        throw new IllegalArgumentException(
+            "expected 2-element Credential [credType, hash], got length " + tupleLen);
+      }
       long credType = r.readUInt(); // 0 = key hash, 1 = script hash
+      if (Long.compareUnsigned(credType, 1L) > 0) {
+        throw new IllegalArgumentException(
+            "unknown Credential constructor tag: " + Long.toUnsignedString(credType));
+      }
       byte[] hash = CborSegments.bytes(r.readByteString());
       creds.add(new Credential(credType == 1, hash));
     }

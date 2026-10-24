@@ -179,7 +179,7 @@ public final class SinglePeerForkReorg {
         ledger,
         abandonOwnForkAtEqualHeight,
         validationWindow,
-        Math.multiplyExact((long) chainDb.maxRollbackDepth(), MAX_RETAINED_BYTES_PER_BLOCK));
+        Math.multiplyExact((long) chainDb.maxRollbackDepth() + 1L, MAX_RETAINED_BYTES_PER_BLOCK));
   }
 
   SinglePeerForkReorg(
@@ -316,7 +316,7 @@ public final class SinglePeerForkReorg {
 
   /** Retain one new branch block only when both the count and cumulative-byte bounds allow it. */
   private boolean retain(ReorgCoordinator.ForkBlock forkBlock, BlockHeader header) {
-    if (branch.size() >= chainDb.maxRollbackDepth()) {
+    if (branch.size() > chainDb.maxRollbackDepth()) {
       return false;
     }
     long bytes = retainedBytes(forkBlock);
@@ -330,7 +330,7 @@ public final class SinglePeerForkReorg {
   }
 
   private Result rejectRetentionLimit(byte[] rejectedTip) {
-    boolean tooDeep = branch.size() >= chainDb.maxRollbackDepth();
+    boolean tooDeep = branch.size() > chainDb.maxRollbackDepth();
     reset();
     Result result = tooDeep ? Result.REJECTED_TOO_DEEP : Result.REJECTED_TOO_LARGE;
     return rejectWithoutRetention(rejectedTip, result);
