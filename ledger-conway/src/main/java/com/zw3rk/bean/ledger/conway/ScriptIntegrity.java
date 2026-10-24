@@ -333,16 +333,40 @@ public final class ScriptIntegrity {
   }
 
   /**
-   * Whether {@code bytes} is an empty CBOR list or map, definite ({@code 0x80}, {@code 0xA0}) or
-   * indefinite ({@code 0x9F 0xFF}, {@code 0xBF 0xFF}) — a redeemer container with no entry.
+   * Whether {@code bytes} is an empty CBOR list or map: definite ({@code 0x80}, {@code 0xA0}),
+   * indefinite ({@code 0x9F 0xFF}, {@code 0xBF 0xFF}), or a definite-length empty array/map with a
+   * non-canonical 1/2/4/8-byte length argument ({@code 0x98 0x00}, {@code 0x99 0x00 0x00}, {@code
+   * 0x9A 0x00 0x00 0x00 0x00}, {@code 0x9B 0x00 x6}, {@code 0xB8 0x00} .. {@code 0xBB 0x00 x6}) — a
+   * redeemer container with no entry. The long forms were legal on pre-Conway historical
+   * transactions (SDH30-1; {@code Alonzo/Tx.hs:302-329}).
    */
-  private static boolean isEmptyContainer(byte[] bytes) {
+  static boolean isEmptyContainer(byte[] bytes) {
     if (bytes.length == 1) {
       return bytes[0] == (byte) 0x80 || bytes[0] == (byte) 0xA0;
     }
-    return bytes.length == 2
+    if (bytes.length == 2
         && (bytes[0] == (byte) 0x9F || bytes[0] == (byte) 0xBF)
-        && bytes[1] == (byte) 0xFF;
+        && bytes[1] == (byte) 0xFF) {
+      return true;
+    }
+    if (bytes.length < 2 || bytes.length > 9) {
+      return false;
+    }
+    int b0 = bytes[0] & 0xFF;
+    int major = b0 >>> 5;
+    int ai = b0 & 0x1F;
+    if ((major != 4 && major != 5) || ai < 24 || ai > 27) {
+      return false;
+    }
+    if (bytes.length != 1 + (1 << (ai - 24))) {
+      return false;
+    }
+    for (int i = 1; i < bytes.length; i++) {
+      if (bytes[i] != 0x00) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Whether {@code bytes} is the empty CBOR map {@code 0xA0} (the empty language-view set). */
