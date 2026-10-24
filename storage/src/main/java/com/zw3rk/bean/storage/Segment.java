@@ -536,14 +536,21 @@ final class Segment implements AutoCloseable {
     }
     List<Located> out = new ArrayList<>();
     try {
-      long fileSize = channel().size();
+      FileChannel ch = channel();
+      long fileSize = ch.size();
       long pos = 0;
+      ByteBuffer prefix = null;
+      ByteBuffer intBuf = null;
       while (pos + RECORD_PREFIX <= fileSize) {
         if (out.size() >= maximumRecords) {
           throw new IllegalArgumentException("immutable store exceeds maxBlocks=" + maximumRecords);
         }
-        ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
-        readFullyAt(prefix, pos);
+        if (prefix == null) {
+          prefix = ByteBuffer.allocate(RECORD_PREFIX);
+          intBuf = ByteBuffer.allocate(Integer.BYTES);
+        }
+        prefix.clear();
+        readFullyAt(ch, prefix, pos);
         prefix.flip();
         long blockNo = prefix.getLong();
         long slotNo = prefix.getLong();
@@ -566,15 +573,15 @@ final class Segment implements AutoCloseable {
           break; // truncated or corrupt tail
         }
         ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
-        readFullyAt(hashBuf, hashAt);
-        int headerLen = readInt(hashAt + hashLen);
+        readFullyAt(ch, hashBuf, hashAt);
+        int headerLen = readInt(ch, hashAt + hashLen, intBuf);
         long headerAt = hashAt + hashLen + Integer.BYTES;
         if (headerLen < 0
             || headerLen > MAX_BLOCK_LEN
             || headerAt > fileSize - headerLen - Integer.BYTES) {
           break;
         }
-        int bodyLen = readInt(headerAt + headerLen);
+        int bodyLen = readInt(ch, headerAt + headerLen, intBuf);
         long bodyAt = headerAt + headerLen + Integer.BYTES;
         if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt > fileSize - bodyLen) {
           break;
@@ -855,10 +862,10 @@ final class Segment implements AutoCloseable {
     count++;
   }
 
-  private int readInt(long position) throws IOException {
-    ByteBuffer buf = ByteBuffer.allocate(Integer.BYTES);
-    readFullyAt(buf, position);
-    return buf.flip().getInt();
+  private static int readInt(FileChannel ch, long position, ByteBuffer intBuf) throws IOException {
+    intBuf.clear();
+    readFullyAt(ch, intBuf, position);
+    return intBuf.flip().getInt();
   }
 
   private long writeFullyAt(ByteBuffer src, long position) throws IOException {
@@ -870,9 +877,14 @@ final class Segment implements AutoCloseable {
   }
 
   private void readFullyAt(ByteBuffer dst, long position) throws IOException {
+    readFullyAt(channel(), dst, position);
+  }
+
+  private static void readFullyAt(FileChannel ch, ByteBuffer dst, long position)
+      throws IOException {
     long p = position;
     while (dst.hasRemaining()) {
-      int n = channel().read(dst, p);
+      int n = ch.read(dst, p);
       if (n < 0) {
         throw new IOException("unexpected end of file at " + p);
       }

@@ -17,8 +17,8 @@
 package com.zw3rk.bean.network.mux;
 
 /**
- * The 8-byte Ouroboros mux SDU (Service Data Unit) header, big-endian. Verified
- * against {@code network-mux/.../Network/Mux/Codec.hs}:
+ * The 8-byte Ouroboros mux SDU (Service Data Unit) header, big-endian. Verified against {@code
+ * network-mux/.../Network/Mux/Codec.hs}:
  *
  * <pre>
  *   u32 transmission_time(µs)
@@ -33,8 +33,8 @@ public record SduHeader(int transmissionTimeMicros, int protocolId, boolean resp
   /**
    * Header size in bytes.
    *
-   * <p>Note: {@code transmissionTimeMicros} is a u32 on the wire; as a Java {@code int} it
-   * may appear negative for values above {@code 0x7FFF_FFFF} but all 32-bit patterns are valid.
+   * <p>Note: {@code transmissionTimeMicros} is a u32 on the wire; as a Java {@code int} it may
+   * appear negative for values above {@code 0x7FFF_FFFF} but all 32-bit patterns are valid.
    */
   public static final int SIZE = 8;
 
@@ -52,16 +52,21 @@ public record SduHeader(int transmissionTimeMicros, int protocolId, boolean resp
   /** Encode to a fresh 8-byte array. */
   public byte[] encode() {
     byte[] out = new byte[SIZE];
-    int conv = (responder ? 0x8000 : 0) | (protocolId & 0x7FFF);
-    out[0] = (byte) (transmissionTimeMicros >>> 24);
-    out[1] = (byte) (transmissionTimeMicros >>> 16);
-    out[2] = (byte) (transmissionTimeMicros >>> 8);
-    out[3] = (byte) transmissionTimeMicros;
-    out[4] = (byte) (conv >>> 8);
-    out[5] = (byte) conv;
-    out[6] = (byte) (length >>> 8);
-    out[7] = (byte) length;
+    encodeInto(out, 0);
     return out;
+  }
+
+  /** Encode the 8-byte header directly into {@code dst} at {@code offset}. */
+  public void encodeInto(byte[] dst, int offset) {
+    int conv = (responder ? 0x8000 : 0) | (protocolId & 0x7FFF);
+    dst[offset] = (byte) (transmissionTimeMicros >>> 24);
+    dst[offset + 1] = (byte) (transmissionTimeMicros >>> 16);
+    dst[offset + 2] = (byte) (transmissionTimeMicros >>> 8);
+    dst[offset + 3] = (byte) transmissionTimeMicros;
+    dst[offset + 4] = (byte) (conv >>> 8);
+    dst[offset + 5] = (byte) conv;
+    dst[offset + 6] = (byte) (length >>> 8);
+    dst[offset + 7] = (byte) length;
   }
 
   /** Decode from {@code src} starting at {@code off}; requires 8 bytes. */
