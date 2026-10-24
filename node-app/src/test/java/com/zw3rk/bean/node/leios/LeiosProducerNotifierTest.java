@@ -30,6 +30,7 @@ import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotify;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -267,5 +268,119 @@ final class LeiosProducerNotifierTest {
         "a15820" + "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a" + "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a" + "182a",
         HexFormat.of().formatHex(new EndorserBlock(List.of(wire)).encode()),
         "neutral adapter does not change the existing EB CBOR");
+  }
+
+  // ---- LEI30-1: the EB stays within the governed execution-unit budgets -------------------------
+
+  /** A standalone tx like {@link #standaloneTx} but declaring {@code (mem, steps)} ex-units. */
+  private static byte[] standaloneTxWithExUnits(byte[] inputId, long coin, long mem, long steps) {
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(coin)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] wits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(5)
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(mem)
+            .writeUInt(steps)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static Mempool.Tx decoded(byte[] standalone) {
+    return Mempool.Tx.decode(standalone);
+  }
+
+  private static LeiosProducerNotifier notifier() {
+    Mempool mempool = new Mempool(new HashMap<>(), new ProtocolParams(0, 0), -1, 1 << 20);
+    return new LeiosProducerNotifier(mempool, new LeiosProducerStore(), 1 << 20);
+  }
+
+  @Test
+  void overBudgetCandidatesAreSkippedButSmallerLaterOnesArePacked() {
+    // [big(1000 mem), small(10), small(10)] under mem = 25: the big one is skipped, both small
+    // ones pack — in mempool order, exactly like BlockPacker.
+    List<Mempool.Tx> candidates =
+        List.of(
+            decoded(standaloneTxWithExUnits(filled(32, 0xA0), 5000, 1000, 1)),
+            decoded(standaloneTxWithExUnits(filled(32, 0xA1), 5000, 10, 1)),
+            decoded(standaloneTxWithExUnits(filled(32, 0xA2), 5000, 10, 1)));
+    LeiosProducerNotifier notifier = notifier();
+    EndorserBlock eb =
+        notifier
+            .forgeFrom(
+                100L, candidates, 10_000L, 1 << 20, WireGeneration.W36, 0L, 25L, Long.MAX_VALUE)
+            .orElseThrow();
+    assertEquals(2, eb.referenceCount(), "the big tx is skipped, both small ones pack");
+  }
+
+  @Test
+  void theMemBudgetIsCumulativeAndTheBoundaryIsInclusive() {
+    // [10, 10, 5] under mem = 15: the first fits (used 10), the second would reach 20 (skipped),
+    // the third reaches exactly 15 (packed).
+    List<Mempool.Tx> candidates =
+        List.of(
+            decoded(standaloneTxWithExUnits(filled(32, 0xB0), 5000, 10, 1)),
+            decoded(standaloneTxWithExUnits(filled(32, 0xB1), 5000, 10, 1)),
+            decoded(standaloneTxWithExUnits(filled(32, 0xB2), 5000, 5, 1)));
+    LeiosProducerNotifier notifier = notifier();
+    EndorserBlock eb =
+        notifier
+            .forgeFrom(
+                100L, candidates, 10_000L, 1 << 20, WireGeneration.W36, 0L, 15L, Long.MAX_VALUE)
+            .orElseThrow();
+    assertEquals(2, eb.referenceCount(), "used 10 + 5: the middle tx is skipped");
+  }
+
+  @Test
+  void theStepsBudgetBindsIndependentlyOfMem() {
+    List<Mempool.Tx> candidates =
+        List.of(decoded(standaloneTxWithExUnits(filled(32, 0xC0), 5000, 1, 100)));
+    LeiosProducerNotifier notifier = notifier();
+    assertTrue(
+        notifier
+            .forgeFrom(
+                100L, candidates, 10_000L, 1 << 20, WireGeneration.W36, 0L, Long.MAX_VALUE, 50L)
+            .isEmpty(),
+        "100 steps do not fit a 50-step budget even with mem unlimited");
+  }
+
+  @Test
+  void unlimitedBudgetsPackHugeExUnitsAsBefore() {
+    // The MAX_VALUE-delegating overloads must behave exactly as before the budget existed: even
+    // absurd declared units pack.
+    List<Mempool.Tx> candidates =
+        List.of(decoded(standaloneTxWithExUnits(filled(32, 0xD0), 5000, Long.MAX_VALUE, 1)));
+    LeiosProducerNotifier notifier = notifier();
+    EndorserBlock eb = notifier.forgeFrom(100L, candidates, 10_000L).orElseThrow();
+    assertEquals(1, eb.referenceCount(), "unlimited budgets pack everything, as before");
   }
 }

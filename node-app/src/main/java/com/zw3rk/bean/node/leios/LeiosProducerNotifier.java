@@ -21,6 +21,8 @@ import com.zw3rk.bean.consensus.leios.EbForge;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.TransactionRef;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
@@ -175,6 +177,34 @@ public final class LeiosProducerNotifier {
       long maxEbTxBytes,
       WireGeneration wire,
       long maxReferencesBytes) {
+    return forgeFrom(
+        slot,
+        candidates,
+        deadlineSlot,
+        maxEbTxBytes,
+        wire,
+        maxReferencesBytes,
+        Long.MAX_VALUE,
+        Long.MAX_VALUE);
+  }
+
+  /**
+   * LEI30-1: as above under the {@code maxEndorserBlockExecutionUnits} budgets (update key 47) in
+   * force in {@code slot}'s epoch: a candidate whose inclusion would push the cumulative EB
+   * execution units past {@code maxEbExUnitsMem} or {@code maxEbExUnitsSteps} is skipped, and
+   * smaller subsequent candidates are still considered (matching {@code BlockPacker}). {@link
+   * Long#MAX_VALUE} is no budget — the overloads above delegate with it so their behaviour is
+   * unchanged.
+   */
+  public synchronized Optional<EndorserBlock> forgeFrom(
+      long slot,
+      List<Mempool.Tx> candidates,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         LOG.log(
@@ -185,14 +215,39 @@ public final class LeiosProducerNotifier {
       return Optional.empty();
     }
     releaseExpired(slot);
+    // LEI30-1: the cumulative execution-unit budgets in force (Long.MAX_VALUE = ungoverned: the
+    // check below is then bypassed entirely, so the MAX_VALUE-delegating overloads pack exactly as
+    // before).
+    boolean boundExUnits = maxEbExUnitsMem != Long.MAX_VALUE || maxEbExUnitsSteps != Long.MAX_VALUE;
+    long usedMem = 0;
+    long usedSteps = 0;
     List<Mempool.Tx> snapshot = new ArrayList<>(Math.min(candidates.size(), MAX_TXS_PER_EB));
     for (Mempool.Tx tx : candidates) {
       String id = java.util.HexFormat.of().formatHex(tx.transaction().txId());
-      if (!reservedTxIds.contains(id)) {
-        snapshot.add(tx);
-        if (snapshot.size() == MAX_TXS_PER_EB) {
-          break;
+      if (reservedTxIds.contains(id)) {
+        continue;
+      }
+      if (boundExUnits) {
+        long[] units = exUnitsOf(tx);
+        if (units == null) {
+          // A held body the projection cannot read carries unbudgetable execution units: skip it
+          // rather than pack past the governed budget (BlockPacker drops it the same way).
+          continue;
         }
+        long nextMem = saturatingAdd(usedMem, units[0]);
+        long nextSteps = saturatingAdd(usedSteps, units[1]);
+        // Unsigned: units are 64-bit words, so a huge declared total is past every governed
+        // budget rather than a small wrapped one.
+        if (Long.compareUnsigned(nextMem, maxEbExUnitsMem) > 0
+            || Long.compareUnsigned(nextSteps, maxEbExUnitsSteps) > 0) {
+          continue; // over budget: skip, and keep considering smaller subsequent candidates
+        }
+        usedMem = nextMem;
+        usedSteps = nextSteps;
+      }
+      snapshot.add(tx);
+      if (snapshot.size() == MAX_TXS_PER_EB) {
+        break;
       }
     }
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
@@ -233,6 +288,43 @@ public final class LeiosProducerNotifier {
       throw failedPublish;
     }
     return Optional.of(eb);
+  }
+
+  /**
+   * LEI30-1: the execution units {@code tx} would add to an EB — its redeemers' plus every
+   * sub-transaction's (W42 {@code getTotalExUnits}), or {@code null} when the held body cannot be
+   * read. Units are 64-bit unsigned words summed with {@link #saturatingAdd}, so an overflowing
+   * total saturates past every governed budget instead of wrapping small.
+   */
+  private static long[] exUnitsOf(Mempool.Tx tx) {
+    long mem = 0;
+    long steps = 0;
+    WitnessSet witnessSet = tx.witnessSet();
+    if (witnessSet != null) {
+      for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+        mem = saturatingAdd(mem, redeemer.exUnitsMem());
+        steps = saturatingAdd(steps, redeemer.exUnitsSteps());
+      }
+    }
+    List<WitnessSet.Redeemer> subs;
+    try {
+      subs = TxLevelProjection.active().subTransactionRedeemers(tx.rawBody());
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
+    if (subs != null) {
+      for (WitnessSet.Redeemer redeemer : subs) {
+        mem = saturatingAdd(mem, redeemer.exUnitsMem());
+        steps = saturatingAdd(steps, redeemer.exUnitsSteps());
+      }
+    }
+    return new long[] {mem, steps};
+  }
+
+  /** Unsigned saturating addition over 64-bit words: a sum past {@code 2^64 - 1} stays there. */
+  private static long saturatingAdd(long a, long b) {
+    long sum = a + b;
+    return Long.compareUnsigned(sum, a) < 0 ? -1L : sum;
   }
 
   /**

@@ -109,6 +109,29 @@ public final class LeiosParamsSchedule {
   }
 
   /**
+   * LEI30-1: the {@code maxEndorserBlockExecutionUnits} memory budget (update key 47, first field)
+   * in force during {@code epoch}. {@link LeiosParams} does not carry it; the EB forge reads it
+   * here. {@link Long#MAX_VALUE} when ungoverned (non-positive): no budget, the forge packs as
+   * before.
+   */
+  public synchronized long maxEbExUnitsMemFor(long epoch) {
+    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
+    long mem = (e == null ? genesis : e.getValue()).maxEndorserBlockExecutionUnitsMemory();
+    return mem <= 0 ? Long.MAX_VALUE : mem;
+  }
+
+  /**
+   * LEI30-1: the {@code maxEndorserBlockExecutionUnits} steps budget (update key 47, second field)
+   * in force during {@code epoch}. As {@link #maxEbExUnitsMemFor}: {@link Long#MAX_VALUE} when
+   * ungoverned.
+   */
+  public synchronized long maxEbExUnitsStepsFor(long epoch) {
+    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
+    long steps = (e == null ? genesis : e.getValue()).maxEndorserBlockExecutionUnitsSteps();
+    return steps <= 0 ? Long.MAX_VALUE : steps;
+  }
+
+  /**
    * Record the {@code ParameterChange} updates enacted entering {@code epoch} (any other keys in
    * the maps are typed and ignored here, see {@link #applyUpdate}). An empty list clears the epoch
    * — a re-crossing that enacts nothing.
