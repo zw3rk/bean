@@ -65,7 +65,7 @@ final class Regression_lcertfollow_c2_frozen_key_lookup {
   /** K1 registered in 300 (stamped 300), then K2 re-registered in 302; the ledger is in 302. */
   private static LedgerState inEpoch302() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W36);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     s.seedSnapshots(empty, empty, empty, 300);
     s.applyStakeCerts(

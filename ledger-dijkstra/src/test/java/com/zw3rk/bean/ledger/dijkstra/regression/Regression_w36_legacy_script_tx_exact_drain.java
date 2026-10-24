@@ -56,10 +56,11 @@ import org.junit.jupiter.api.Test;
  *   dsattPlutusLegacyMode = not $ Set.null $ Set.filter (&lt;= PlutusV3) languagesUsed
  * </pre>
  *
- * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:126-156}) — the needed ∧ RESOLVED Plutus
- * scripts, where {@code scriptsNeeded = getDijkstraScriptsNeeded} covers the <b>rewarding</b>
- * purpose (a script-credential reward account) and {@code scriptsProvided = getScriptsProvided
- * utxo tx} is the witness set <b>plus reference scripts</b> ({@code Dijkstra/UTxO.hs:164-197}).
+ * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs:126-156}) — the needed ∧ RESOLVED
+ * Plutus scripts, where {@code scriptsNeeded = getDijkstraScriptsNeeded} covers the
+ * <b>rewarding</b> purpose (a script-credential reward account) and {@code scriptsProvided =
+ * getScriptsProvided utxo tx} is the witness set <b>plus reference scripts</b> ({@code
+ * Dijkstra/UTxO.hs:164-197}).
  *
  * <p>This is the single most dangerous way to get this fix wrong. A legacy-mode FALSE NEGATIVE
  * applies the permissive rule to a transaction the network judges by exact drain, so bean admits,
@@ -80,13 +81,12 @@ final class Regression_w36_legacy_script_tx_exact_drain {
   void aWitnessSetV3ScriptKeepsTheTransactionOnTheExactDrainBranch() {
     byte[] input = filled(32, 0xA5);
     byte[] tx =
-        withdrawalTx(
-            input, scriptRewardAccount(V3.scriptHash()), DECLARED, List.of(V3), List.of());
+        withdrawalTx(input, scriptRewardAccount(V3.scriptHash()), DECLARED, List.of(V3), List.of());
 
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
-            () -> legacyValidator(fundedUtxo(input)).validate(decode(tx, LeiosPrototype.W36)),
+            () -> legacyValidator(fundedUtxo(input)).validate(decode(tx, LeiosPrototype.W42)),
             "the withdrawal's own reward account is script-locked, so the V3 script is NEEDED and"
                 + " RESOLVED — legacyMode holds and exact drain still binds");
     assertInstanceOf(
@@ -103,11 +103,7 @@ final class Regression_w36_legacy_script_tx_exact_drain {
     byte[] reference = filled(32, 0xA7);
     byte[] tx =
         withdrawalTx(
-            input,
-            scriptRewardAccount(V3.scriptHash()),
-            DECLARED,
-            List.of(),
-            refs(reference));
+            input, scriptRewardAccount(V3.scriptHash()), DECLARED, List.of(), refs(reference));
 
     Map<Transaction.Input, UtxoEntry> utxo = fundedUtxo(input);
     utxo.put(new Transaction.Input(reference, 0), withReferenceScript(V3));
@@ -115,13 +111,12 @@ final class Regression_w36_legacy_script_tx_exact_drain {
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
-            () -> legacyValidator(utxo).validate(decode(tx, LeiosPrototype.W36)),
+            () -> legacyValidator(utxo).validate(decode(tx, LeiosPrototype.W42)),
             "getScriptsProvided reads reference scripts too, so the needed V3 resolves and"
                 + " legacyMode still holds — a witness-set-only predicate misses this and silently"
                 + " applies the permissive rule to a legacy transaction");
     assertInstanceOf(
-        ConwayApplyTxErr.IncompleteWithdrawals.class,
-        rejected.structuredError().orElseThrow());
+        ConwayApplyTxErr.IncompleteWithdrawals.class, rejected.structuredError().orElseThrow());
   }
 
   /** The legacy branch must still ACCEPT the exact drain it always accepted. */
@@ -131,7 +126,7 @@ final class Regression_w36_legacy_script_tx_exact_drain {
     byte[] tx =
         withdrawalTx(input, scriptRewardAccount(V3.scriptHash()), BALANCE, List.of(V3), List.of());
     assertDoesNotThrow(
-        () -> legacyValidator(fundedUtxo(input)).validate(decode(tx, LeiosPrototype.W36)),
+        () -> legacyValidator(fundedUtxo(input)).validate(decode(tx, LeiosPrototype.W42)),
         "legacyMode restores the OLD rule, not a stricter one");
   }
 

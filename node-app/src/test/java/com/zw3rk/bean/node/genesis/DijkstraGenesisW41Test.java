@@ -151,16 +151,17 @@ final class DijkstraGenesisW41Test {
     assertTrue(e.getMessage().contains("leiosCommitteeSize"), e.getMessage());
   }
 
-  // ---- the valid neighbours: w36 and w35 are read exactly as before ------------------------
+  // ---- the valid neighbours: a 16-key genesis parses but declares no generation ----------
 
-  /** (+) The live w40a shape (16 keys, {@code maxPledgeLeverage: null}) is W36. */
+  /** (+) The live w40a shape (16 keys, {@code maxPledgeLeverage: null}) declares no generation. */
   @Test
-  void theW40aShapeIsStillW36() throws IOException {
+  void theW40aShapeDeclaresNoSupportedGeneration() throws IOException {
     String w40a = fixture("synthetic-dijkstra-genesis-w36.json");
     assertTrue(w40a.contains("maxPledgeLeverage"));
     DijkstraGenesis parsed = DijkstraGenesis.parse(w40a);
     assertEquals(16, parsed.topLevelKeys());
-    assertEquals("W36", parsed.prototype().name());
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, parsed::prototype);
+    assertTrue(e.getMessage().contains("24"), e.getMessage());
   }
 
   /** (−) The four ref-script keys are not a Leios generation. */
@@ -185,11 +186,15 @@ final class DijkstraGenesisW41Test {
     assertEquals("W42", DijkstraGenesis.parse(Files.readString(file)).prototype().name());
   }
 
-  /** (+) The live w40a testnet genesis, read from the upstream checkout: W36. */
+  /** (+) The live w40a testnet genesis, read from the upstream checkout: refused. */
   @Test
-  void theUpstreamW40aTestnetGenesisIsW36() throws IOException {
+  void theUpstreamW40aTestnetGenesisIsRefused() throws IOException {
     Path file = UPSTREAM.resolve("ouroboros-leios-w40a/testnet/config/dijkstra-genesis.json");
     assumeTrue(Files.isReadable(file), "no upstream checkout at " + file);
-    assertEquals("W36", DijkstraGenesis.parse(Files.readString(file)).prototype().name());
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> DijkstraGenesis.parse(Files.readString(file)).prototype());
+    assertTrue(e.getMessage().contains("24"), e.getMessage());
   }
 }

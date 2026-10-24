@@ -854,7 +854,7 @@ final class V4TxInfoBuilderTest {
   // ---- generation gate
   // ----------------------------------------------------------------------------
 
-  /** A level decoded under {@code prototype-2026w36} is not translated: V4 is a W41 rule. */
+  /** A level decoded below W42 is not translated: V4 is a W41 rule. */
   @Test
   void aLevelOfAnEarlierGenerationIsRefused() {
     byte[] body =
@@ -868,11 +868,11 @@ final class V4TxInfoBuilderTest {
             .writeUInt(2)
             .writeUInt(1000)
             .toByteArray();
-    Level w36 = top(DijkstraTx.decodeBody(body, LeiosPrototype.W36), List.of());
+    Level preW42 = top(DijkstraTx.decodeBody(body, LeiosPrototype.NONE), List.of());
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> V4TxInfoBuilder.txInfo(w36, Map.of(), SLOTS, Map.of()));
+            () -> V4TxInfoBuilder.txInfo(preW42, Map.of(), SLOTS, Map.of()));
     assertFalse(e instanceof ContextError);
   }
 

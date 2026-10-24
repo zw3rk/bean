@@ -166,7 +166,7 @@ final class Regression_ws83_lcertseats_real_magic164_e30 {
     }
     byte[] vk = Arrays.copyOf(raw, BlsVote.PUBLIC_KEY_SIZE);
     byte[] pop = Arrays.copyOfRange(raw, BlsVote.PUBLIC_KEY_SIZE, raw.length);
-    BlsVote.PopDst dst = LeiosPopDst.forPrototype(LeiosPrototype.W36);
+    BlsVote.PopDst dst = LeiosPopDst.forPrototype(LeiosPrototype.W42);
     return BlsVote.verifyPossessionProof(vk, pop, dst) ? vk : new byte[BlsVote.PUBLIC_KEY_SIZE];
   }
 

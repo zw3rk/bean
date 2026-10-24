@@ -240,8 +240,10 @@ public final class BlockHierarchyJudge {
   /**
    * Whether {@code bt} is kept as raw parts ({@code !bt.decoded()}), not claimed by {@link
    * TxLevelProjection#judgesRawParts} ({@code !levels.judgesRawParts}), yet folded by the UTxO and
-   * σ folds ({@link TxLevelProjection#claimsRawParts}): under {@link LeiosPrototype#W36}, a
-   * single-level transaction whose witness set carries a guarding redeemer.
+   * σ folds ({@link TxLevelProjection#claimsRawParts}): historically a single-level transaction
+   * whose witness set carries a guarding redeemer, claimed but not judged under the retired {@code
+   * prototype-2026w36} generation; under {@link LeiosPrototype#W42} it is judged, so this arm no
+   * longer fires for it.
    */
   static boolean isFoldedOnly(ConwayBlockBody.BlockTransaction bt, TxLevelProjection levels) {
     return !bt.decoded()

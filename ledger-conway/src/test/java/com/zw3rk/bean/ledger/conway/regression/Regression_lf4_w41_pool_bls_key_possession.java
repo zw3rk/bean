@@ -111,10 +111,10 @@ final class Regression_lf4_w41_pool_bls_key_possession {
     }
   }
 
-  /** (+) W36 and W35 are unchanged: their POOL rule stores the key unverified. */
+  /** (+) Below W42 the POOL rule stores the key unverified, as W35 did. */
   @Test
   void beforeW41ABadProofIsNotJudged() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE)) {
       LedgerValidator followed = validator(generation);
       assertDoesNotThrow(
           () -> followed.applyBlockTransaction(blockTx(withKey(BAD_POP), true), SLOT),

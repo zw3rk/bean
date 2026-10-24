@@ -778,7 +778,7 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * The Leios prototype generation whose WITHDRAWAL semantics this validator applies. Default
-   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W36)} and therefore
+   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W42)} and therefore
    * Conway's unconditional exact drain. Every construction site that does not arm it stays
    * byte-identical to the previous W35 default, and the Conway era can never acquire the Dijkstra
    * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#NONE} or a later
@@ -787,9 +787,10 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
    * authoritative source is the DECODED BODY's own generation ({@code
    * DijkstraTransaction.prototype}) — per transaction, derived from the bytes, and therefore
-   * incapable of applying w36 semantics to a w35 or Conway transaction. Only the composition roots
-   * that have no decoded Dijkstra body in hand (the mempool, the dry run, the phase-1 follow
-   * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
+   * incapable of applying Leios (W42) semantics to a pre-W42 or Conway transaction. Only the
+   * composition roots that have no decoded Dijkstra body in hand (the mempool, the dry run, the
+   * phase-1 follow monitor) fall back to the armed value, exactly as the decoders do in {@code
+   * decode(byte[])}.
    */
   private LeiosPrototype withdrawalPrototype = LeiosPrototype.NONE;
 
@@ -872,15 +873,15 @@ public final class LedgerValidator implements AdmissionRules {
    * {@link #withdrawalRuleFor} against an explicit generation and resolved-input view.
    *
    * <pre>
-   *   mode(tx) = EXACT_DRAIN    when w35
-   *            = EXACT_DRAIN    when atLeast(w36) and plutusLegacyMode(tx)
-   *            = UP_TO_BALANCE  when atLeast(w36) and not plutusLegacyMode(tx)
+   *   mode(tx) = EXACT_DRAIN    when pre-W42
+   *            = EXACT_DRAIN    when atLeast(w42) and plutusLegacyMode(tx)
+   *            = UP_TO_BALANCE  when atLeast(w42) and not plutusLegacyMode(tx)
    * </pre>
    *
-   * The comparison is {@code atLeast(W36)}: the up-to-balance rule arrived in w36 and its
-   * successors keep it unless their own revision changes it, so a later generation is never read as
-   * w35 here (see {@link LeiosPrototype}, "Comparing generations"). A generation that changes the
-   * withdrawal semantics must change this test when it is implemented.
+   * The comparison is {@code atLeast(W42)}: the up-to-balance rule arrived in w36 and W42 keeps it
+   * unless its own revision changes it, so a later generation is never read as pre-W42 here (see
+   * {@link LeiosPrototype}, "Comparing generations"). A generation that changes the withdrawal
+   * semantics must change this test when it is implemented.
    */
   public static WithdrawalRule withdrawalRule(
       LeiosPrototype prototype,
@@ -900,7 +901,7 @@ public final class LedgerValidator implements AdmissionRules {
     // A transaction that withdraws nothing never reaches the amount test, so the needed-set scan
     // behind plutusLegacyMode would be built for a verdict nobody reads. Answering the trivial case
     // here keeps the mode a pure function of the transaction while leaving the common path alone.
-    if (tx.withdrawalEntries().isEmpty() || !prototype.atLeast(LeiosPrototype.W36)) {
+    if (tx.withdrawalEntries().isEmpty() || !prototype.atLeast(LeiosPrototype.W42)) {
       return WithdrawalRule.EXACT_DRAIN;
     }
     return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels)

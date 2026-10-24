@@ -706,7 +706,7 @@ public final class LedgerAccountingProvider {
             rewards,
             Map.of(),
             List.of(),
-            ledger.leiosPrototype().atLeast(LeiosPrototype.W36) && "DIJKSTRA".equals(blockEra));
+            ledger.leiosPrototype().atLeast(LeiosPrototype.W42) && "DIJKSTRA".equals(blockEra));
         transferPendingTreasuryDonation();
         if (completedMajor >= 0) {
           rewardPulser = rewardPulser.nextEpoch(completedMajor);

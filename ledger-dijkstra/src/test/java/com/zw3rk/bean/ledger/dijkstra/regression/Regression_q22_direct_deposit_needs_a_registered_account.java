@@ -152,7 +152,7 @@ final class Regression_q22_direct_deposit_needs_a_registered_account {
   }
 
   private static DijkstraTx.DecodedTransaction w36(byte[] tx) {
-    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
   }
 
   // ---- state ----------------------------------------------------------------------------------
@@ -202,7 +202,7 @@ final class Regression_q22_direct_deposit_needs_a_registered_account {
     }
     RewardAccountView.Overlay overlay = LedgerValidator.openAccountsPass(view, projected);
     if (overlay != null) {
-      overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+      overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     }
     for (DijkstraTx.DecodedTransaction tx : txs) {
       DijkstraLedgerValidator validator = HierarchyWire.validator(utxo());

@@ -802,14 +802,14 @@ final class V4TopTxInfoBuilderTest {
                 SH_G));
   }
 
-  /** A top level decoded under {@code prototype-2026w36} has no {@code TopTxInfo}: a W41 rule. */
+  /** A top level decoded below W42 has no {@code TopTxInfo}: a W41 rule. */
   @Test
   void aTopOfAnEarlierGenerationIsRefused() {
     Hierarchy h = new Hierarchy();
     byte[] body = topBody(List.of());
-    DijkstraTransaction w36 = DijkstraTx.decodeBody(body, LeiosPrototype.W36);
+    DijkstraTransaction preW42 = DijkstraTx.decodeBody(body, LeiosPrototype.NONE);
     LevelInfo top =
-        new LevelInfo(new Level(w36, List.of(), List.of(), OptionalLong.empty()), Map.of());
+        new LevelInfo(new Level(preW42, List.of(), List.of(), OptionalLong.empty()), Map.of());
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,

@@ -273,7 +273,7 @@ public interface RewardAccountView {
      * alone.
      */
     public void applyWithdrawals(Transaction tx) {
-      boolean subtract = withdrawalPrototype().atLeast(LeiosPrototype.W36);
+      boolean subtract = withdrawalPrototype().atLeast(LeiosPrototype.W42);
       for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
         Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
         if (c != null) {

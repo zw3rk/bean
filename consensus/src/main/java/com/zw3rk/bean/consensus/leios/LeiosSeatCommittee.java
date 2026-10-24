@@ -291,7 +291,7 @@ public final class LeiosSeatCommittee {
       // so a node without --leios does not change seats.
       case NONE -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // W42 keeps the w36 cutoff: seatedLeiosCandidates is unchanged from the live line.
-      case W36, W42 -> selectTopByCount(distribution, params.committeeSize());
+      case W42 -> selectTopByCount(distribution, params.committeeSize());
     };
   }
 
@@ -336,7 +336,7 @@ public final class LeiosSeatCommittee {
           "Leios committee of " + size + " seats exceeds the word16 seat space");
     }
     // As in the w35 rule, the PoP tag travels with the selection rule (see LeiosPopDst).
-    BlsVote.PopDst popDst = LeiosPopDst.forPrototype(LeiosPrototype.W36);
+    BlsVote.PopDst popDst = LeiosPopDst.forPrototype(LeiosPrototype.W42);
     List<Seat> selected = new ArrayList<>(size);
     for (int i = 0; i < size; i++) {
       selected.add(seatFor(ordered.get(i), popDst));

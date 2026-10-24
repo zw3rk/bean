@@ -42,7 +42,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -238,9 +237,9 @@ final class Regression_ratify_freeze_removed_sibling {
         Optional.empty());
   }
 
-  private static void cross(LedgerStateTracker tracker, RatifyMonitor monitor, long slot, byte[] parent) {
-    var block =
-        SyntheticLeiosBlocks.v2Block(slot, slot, parent, null, false, null, List.of());
+  private static void cross(
+      LedgerStateTracker tracker, RatifyMonitor monitor, long slot, byte[] parent) {
+    var block = SyntheticLeiosBlocks.v2Block(slot, slot, parent, null, false, null, List.of());
     LedgerPoint at = new LedgerPoint(slot, block.headerHash());
     tracker.applyBlock(at, block.block());
     monitor.applyBlock(at, block.block());
@@ -250,7 +249,7 @@ final class Regression_ratify_freeze_removed_sibling {
   @Test
   void siblingDepositReturnsOnceAndIsAbsentFromTheNextFreeze() {
     Actions actions = new Actions();
-    LedgerState ledger = ledger(LeiosPrototype.W36, actions);
+    LedgerState ledger = ledger(LeiosPrototype.W42, actions);
     LedgerStateTracker tracker =
         new LedgerStateTracker(ledger, EpochSchedule.forNetwork("preview"));
     var wiring = fromGenesisGovernance(tracker);
@@ -282,18 +281,20 @@ final class Regression_ratify_freeze_removed_sibling {
         "precondition: the pulser epoch 2 ratifies still contains B");
 
     cross(tracker, monitor, 2 * EPOCH_LENGTH + 5, block1.headerHash());
-    assertEquals(DEPOSIT_A, ledger.rewardBalanceOf(CRED_A), "A is returned at the enactment boundary");
+    assertEquals(
+        DEPOSIT_A, ledger.rewardBalanceOf(CRED_A), "A is returned at the enactment boundary");
     assertEquals(DEPOSIT_B, ledger.rewardBalanceOf(CRED_B), "B is returned at that same boundary");
     assertFalse(
         monitor.frozenProposalIds(2).contains(actions.b),
         "B is absent from the freeze the next boundary ratifies");
     assertFalse(
-        monitor.frozenProposalIds(2).contains(actions.a),
-        "A is absent from that same freeze");
+        monitor.frozenProposalIds(2).contains(actions.a), "A is absent from that same freeze");
 
     cross(tracker, monitor, 3 * EPOCH_LENGTH + 5, block1.headerHash());
-    assertEquals(DEPOSIT_A, ledger.rewardBalanceOf(CRED_A), "the next boundary does not pay A again");
-    assertEquals(DEPOSIT_B, ledger.rewardBalanceOf(CRED_B), "the next boundary does not pay B again");
+    assertEquals(
+        DEPOSIT_A, ledger.rewardBalanceOf(CRED_A), "the next boundary does not pay A again");
+    assertEquals(
+        DEPOSIT_B, ledger.rewardBalanceOf(CRED_B), "the next boundary does not pay B again");
   }
 
   /**
@@ -303,7 +304,7 @@ final class Regression_ratify_freeze_removed_sibling {
   @Test
   void siblingFoldedAfterTheCaptureIsNotReturnedWithTheFreeze() {
     Actions actions = new Actions();
-    LedgerState ledger = ledger(LeiosPrototype.W36, actions);
+    LedgerState ledger = ledger(LeiosPrototype.W42, actions);
     LedgerStateTracker tracker =
         new LedgerStateTracker(ledger, EpochSchedule.forNetwork("preview"));
     var wiring = fromGenesisGovernance(tracker);
@@ -328,7 +329,8 @@ final class Regression_ratify_freeze_removed_sibling {
     long removalSlot = 2 * EPOCH_LENGTH + 5;
     monitor.captureGovernanceBeforeCrossingBlock(2);
     var late =
-        SyntheticLeiosBlocks.v2Block(8, removalSlot - 1, block1.headerHash(), null, false, null, List.of());
+        SyntheticLeiosBlocks.v2Block(
+            8, removalSlot - 1, block1.headerHash(), null, false, null, List.of());
     wiring
         .governanceTracker()
         .applyBlock(

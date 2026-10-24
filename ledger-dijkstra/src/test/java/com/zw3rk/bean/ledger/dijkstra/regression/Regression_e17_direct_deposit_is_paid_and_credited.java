@@ -150,7 +150,7 @@ final class Regression_e17_direct_deposit_is_paid_and_credited {
   }
 
   private static DijkstraTx.DecodedTransaction w36(byte[] tx) {
-    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
   }
 
   // ---- state ----------------------------------------------------------------------------------
@@ -193,7 +193,7 @@ final class Regression_e17_direct_deposit_is_paid_and_credited {
     List<Transaction> projected =
         java.util.Arrays.stream(txs).map(DijkstraLedgerValidator::conwayProjection).toList();
     RewardAccountView.Overlay overlay = LedgerValidator.openAccountsPass(accounts(), projected);
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     Map<Transaction.Input, UtxoEntry> utxo = utxo();
     for (DijkstraTx.DecodedTransaction tx : txs) {
       DijkstraLedgerValidator validator = HierarchyWire.validator(utxo);

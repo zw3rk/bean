@@ -655,7 +655,7 @@ public final class GenesisStakingReplay {
       return;
     }
     boolean dijkstraEpochRule =
-        ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36) && dijkstraBlock;
+        ledgerState.leiosPrototype().atLeast(LeiosPrototype.W42) && dijkstraBlock;
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
       if (rewardMaxSupply > 0) {
@@ -687,13 +687,13 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Whether {@code rawBlock}, about to cross an epoch boundary on a W36 network, is a Dijkstra
+   * Whether {@code rawBlock}, about to cross an epoch boundary on a Leios network, is a Dijkstra
    * block. Decoded only there (elsewhere the answer cannot change the order); an undecodable block
    * answers {@code true}, the generation-only choice of before.
    */
   private boolean crossingBlockIsDijkstra(LedgerPoint point, byte[] rawBlock) {
     if (epochs == null
-        || !ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36)
+        || !ledgerState.leiosPrototype().atLeast(LeiosPrototype.W42)
         || epochs.epochOf(point.slot()) <= ledgerState.currentEpoch()) {
       return true;
     }

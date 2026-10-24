@@ -106,12 +106,12 @@ final class Regression_plt5_9_account_balance_intervals_bound {
   }
 
   private static void validate(byte[] tx, long balance, boolean registered) {
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
     // The pass overlay over exactly the bound account (openAccountsPass would return null: the
     // fixture names no withdrawal or deposit).
     RewardAccountView.Accounts base = accounts(balance, registered).lookup(Set.of(credential()));
     RewardAccountView.Overlay overlay = new RewardAccountView.Overlay(base);
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     DijkstraLedgerValidator validator = HierarchyWire.validator(HierarchyWire.utxo());
     validator.pinAccounts(overlay);
     validator.validate(decoded);
@@ -158,7 +158,7 @@ final class Regression_plt5_9_account_balance_intervals_bound {
   void emptyUnionSkipsTheRule() {
     // (+) a transaction without key 26/27 validates without any account state wired.
     byte[] tx = signed(HierarchyWire.parentBody());
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
     DijkstraLedgerValidator validator = HierarchyWire.validator(HierarchyWire.utxo());
     validator.validate(decoded);
   }

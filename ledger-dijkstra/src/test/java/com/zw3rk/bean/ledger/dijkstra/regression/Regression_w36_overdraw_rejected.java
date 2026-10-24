@@ -69,7 +69,7 @@ final class Regression_w36_overdraw_rejected {
                 validator(
                         fundedUtxo(INPUT),
                         registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                    .validate(decode(tx, LeiosPrototype.W36)),
+                    .validate(decode(tx, LeiosPrototype.W42)),
             "declared > balance violates withdrawalsThatExceedAccountBalance");
 
     ConwayApplyTxErr.ExceededBalancesInWithdrawals err =

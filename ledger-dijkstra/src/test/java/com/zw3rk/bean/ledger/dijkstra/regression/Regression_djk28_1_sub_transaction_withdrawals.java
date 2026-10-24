@@ -141,7 +141,7 @@ final class Regression_djk28_1_sub_transaction_withdrawals {
   }
 
   private static List<SubTransaction> subs(byte[] tx) {
-    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W36);
+    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W42);
     return decoded.body().subTransactionsDecoded().orElseThrow();
   }
 
@@ -160,7 +160,7 @@ final class Regression_djk28_1_sub_transaction_withdrawals {
   void validSubTransactionWithdrawalIsAccepted() {
     byte[] tx = hierarchy(0, DECLARED, keyRewardAccount());
     assertDoesNotThrow(
-        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W36)),
+        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W42)),
         "a registered sub-level withdrawal within balance is valid under w36");
   }
 
@@ -197,7 +197,7 @@ final class Regression_djk28_1_sub_transaction_withdrawals {
             .toByteArray();
     assertThrows(
         ValidationException.class,
-        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W36)),
+        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W42)),
         "a sub withdrawal outside conservation is refused");
   }
 
@@ -207,7 +207,7 @@ final class Regression_djk28_1_sub_transaction_withdrawals {
     ValidationException e =
         assertThrows(
             ValidationException.class,
-            () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W36)),
+            () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W42)),
             "a sub withdrawal from an unregistered account is refused");
     assertTrue(e.getMessage().contains("unregistered"));
   }
@@ -218,7 +218,7 @@ final class Regression_djk28_1_sub_transaction_withdrawals {
     byte[] tx = hierarchy(BALANCE, BALANCE, keyRewardAccount());
     assertThrows(
         ValidationException.class,
-        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W36)),
+        () -> hierarchyValidator().validate(decode(tx, LeiosPrototype.W42)),
         "the parent meets the account the sub level drained: no double withdrawal");
   }
 }

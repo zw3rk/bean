@@ -138,7 +138,7 @@ final class Regression_t14_require_guard_native_script {
   }
 
   private static void validate(byte[] tx, Map<Transaction.Input, UtxoEntry> utxo) {
-    HierarchyWire.validator(utxo).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36));
+    HierarchyWire.validator(utxo).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
   }
 
   // ---- the defect -------------------------------------------------------------------------------

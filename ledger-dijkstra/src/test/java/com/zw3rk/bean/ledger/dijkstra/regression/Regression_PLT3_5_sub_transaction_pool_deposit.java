@@ -189,7 +189,7 @@ final class Regression_PLT3_5_sub_transaction_pool_deposit {
   /**
    * A hierarchy whose sub-transaction carries {@code subCerts} and whose inputs exceed outputs and
    * fee by {@code surplus}: what is left to pay pool deposits with. The sub-transaction is judged
-   * at {@link LeiosPrototype#W36}, the first generation that folds sub-level certificates.
+   * at {@link LeiosPrototype#W42}, the generation that folds sub-level certificates.
    */
   private static Runnable hierarchy(byte[][] subCerts, long surplus) {
     return hierarchy(CertState.EMPTY, subCerts, surplus, new byte[][] {SEED});
@@ -226,7 +226,7 @@ final class Regression_PLT3_5_sub_transaction_pool_deposit {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(input -> Optional.ofNullable(utxo.get(input)), PP);
     validator.setCertState(certState);
-    return () -> validator.validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36));
+    return () -> validator.validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
   }
 
   private static void assertNotConserved(byte[][] subCerts, long surplus, byte[][] subSeeds) {

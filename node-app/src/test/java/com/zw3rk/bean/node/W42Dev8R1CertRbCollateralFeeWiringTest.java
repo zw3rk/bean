@@ -40,19 +40,18 @@ import com.zw3rk.bean.testkit.DijkstraSubTxWire;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-DEV-8-R1. The 08:11 run quarantined σ on a CertRB: the body is empty and the {@code
- * is_valid = false} spend is in the certified closure. {@code W42Dev8ClosureCollateralFeeTest}
- * calls {@link CollateralFeeRecorder#applyCertifiedBlock} itself, so it never sees the live order.
+ * W42-DEV-8-R1. The 08:11 run quarantined σ on a CertRB: the body is empty and the {@code is_valid
+ * = false} spend is in the certified closure. {@code W42Dev8ClosureCollateralFeeTest} calls {@link
+ * CollateralFeeRecorder#applyCertifiedBlock} itself, so it never sees the live order.
  *
  * <p>This drives {@link NodeBootstrap#composeFollowSink} the way {@code FollowSinkStage} does: the
- * UTxO slot and the σ slot are each an {@link EbFoldingBlockSink}, and the blocks enter through
- * the composite's 2-arg {@code applyBlock}. A second compose is the settled-replay wrap meeting
- * the same folder. The fee is recorded for the CertRB point and σ does not quarantine.
+ * UTxO slot and the σ slot are each an {@link EbFoldingBlockSink}, and the blocks enter through the
+ * composite's 2-arg {@code applyBlock}. A second compose is the settled-replay wrap meeting the
+ * same folder. The fee is recorded for the CertRB point and σ does not quarantine.
  */
 final class W42Dev8R1CertRbCollateralFeeWiringTest {
 
@@ -64,7 +63,6 @@ final class W42Dev8R1CertRbCollateralFeeWiringTest {
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -75,12 +73,10 @@ final class W42Dev8R1CertRbCollateralFeeWiringTest {
         TxEnvelope.blockInclusion(body, DijkstraSubTxWire.emptyWitnessSet(), null, false);
     byte[] txId = ConwayTx.txId(body);
     EbFoldingBlockSink.ClosureResolver closures =
-        (slot, ebHash) ->
-            slot == ANNOUNCE_SLOT ? Optional.of(List.of(entry)) : Optional.empty();
+        (slot, ebHash) -> slot == ANNOUNCE_SLOT ? Optional.of(List.of(entry)) : Optional.empty();
     AcceptingSink rawUtxo = new AcceptingSink();
     EbFoldingBlockSink utxoFolder = new EbFoldingBlockSink(rawUtxo, closures);
 
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     try (CollateralFeeStore store = CollateralFeeStore.inMemory()) {
       LedgerStateTracker sigma = sigma(store);
@@ -88,31 +84,11 @@ final class W42Dev8R1CertRbCollateralFeeWiringTest {
       LiveUtxo utxo = new LookupUtxo(new Transaction.Input(PARENT_COLLATERAL, 0), PARENT_COIN);
       BlockSink follow =
           NodeBootstrap.composeFollowSink(
-              utxo,
-              utxoFolder,
-              null,
-              null,
-              null,
-              sigmaFolder,
-              null,
-              null,
-              closures,
-              null,
-              store);
+              utxo, utxoFolder, null, null, null, sigmaFolder, null, null, closures, null, store);
       // FinishStage wraps this same folder again for the settled replay. That second wrap must
       // not put another recorder around one that already sits inside the folder.
       NodeBootstrap.composeFollowSink(
-          utxo,
-          utxoFolder,
-          null,
-          null,
-          null,
-          sigmaFolder,
-          null,
-          null,
-          closures,
-          null,
-          store);
+          utxo, utxoFolder, null, null, null, sigmaFolder, null, null, closures, null, store);
 
       SyntheticLeiosBlocks.Built announcer =
           SyntheticLeiosBlocks.v2Block(
@@ -152,7 +128,6 @@ final class W42Dev8R1CertRbCollateralFeeWiringTest {
           ((CollateralFeeRecorder) utxoFolder.delegate()).delegate(),
           "a second compose does not nest another recorder");
     } finally {
-      System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
       LeiosPrototype.resetForTesting();
     }
   }

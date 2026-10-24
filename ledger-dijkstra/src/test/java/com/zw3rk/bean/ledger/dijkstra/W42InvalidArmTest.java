@@ -47,7 +47,7 @@ import org.junit.jupiter.api.Test;
 /**
  * W42-6. Under W42 the invalid arm checks the declared treasury at every level and the batch
  * non-distinct reference-script size ({@code 9df9f98c} {@code Dijkstra/Rules/Ledger.hs:315-330},
- * {@code Dijkstra/UTxO.hs:262-275}). W36 keeps DJINVALID-1. The block path counts {@code
+ * {@code Dijkstra/UTxO.hs:262-275}). Below W42 DJINVALID-1 is kept. The block path counts {@code
  * LEIOS_INVALID_ARM} until {@code cardano.bean.leiosInvalidArm.blockEnforce=true}.
  */
 final class W42InvalidArmTest {
@@ -109,16 +109,17 @@ final class W42InvalidArmTest {
   }
 
   @Test
-  void w36KeepsTheDjinvalidOutcomeOnTheInvalidArm() {
+  void belowW42KeepsTheDjinvalidOutcomeOnTheInvalidArm() {
     assertDoesNotThrow(
-        () -> treasuryValidator().validate(singleTreasury(LeiosPrototype.W36), -1L, false));
+        () -> treasuryValidator().validate(singleTreasury(LeiosPrototype.NONE), -1L, false));
     assertDoesNotThrow(
-        () -> treasuryValidator().validate(hierarchyTreasury(LeiosPrototype.W36), -1L, false));
+        () -> treasuryValidator().validate(hierarchyTreasury(LeiosPrototype.NONE), -1L, false));
     assertDoesNotThrow(
         () ->
-            refValidator(150_000, 150_000).validate(hierarchyRefs(LeiosPrototype.W36), -1L, false));
+            refValidator(150_000, 150_000)
+                .validate(hierarchyRefs(LeiosPrototype.NONE), -1L, false));
     assertDoesNotThrow(
-        () -> refValidator(300_000, 0).validate(singleOversize(LeiosPrototype.W36), -1L, false));
+        () -> refValidator(300_000, 0).validate(singleOversize(LeiosPrototype.NONE), -1L, false));
   }
 
   @Test
@@ -135,10 +136,10 @@ final class W42InvalidArmTest {
         ValidationException.class,
         () -> enforcing.validate(singleTreasury(LeiosPrototype.W42), -1L, false));
 
-    DijkstraLedgerValidator w36 = treasuryValidator();
-    w36.monitorInvalidArm();
-    assertDoesNotThrow(() -> w36.validate(singleTreasury(LeiosPrototype.W36), -1L, false));
-    assertEquals(0, w36.invalidArmDivergences());
+    DijkstraLedgerValidator preW42 = treasuryValidator();
+    preW42.monitorInvalidArm();
+    assertDoesNotThrow(() -> preW42.validate(singleTreasury(LeiosPrototype.NONE), -1L, false));
+    assertEquals(0, preW42.invalidArmDivergences());
 
     // The valid arm stays a hard refusal and is not charged to the invalid-arm counter.
     DijkstraLedgerValidator validArm = refValidator(150_000, 150_000);

@@ -56,8 +56,7 @@ final class LocalStateQueryDispatcherW42QueryTest {
   /** (-, below W42) Tags 40 and 41 keep the old refusal and do not read the ledger answer. */
   @Test
   void belowW42TheNewTagsAreRefused() {
-    for (LeiosPrototype generation :
-        new LeiosPrototype[] {LeiosPrototype.NONE, LeiosPrototype.W36}) {
+    for (LeiosPrototype generation : new LeiosPrototype[] {LeiosPrototype.NONE}) {
       NodeQueryState state =
           new NodeQueryState() {
             @Override
@@ -140,7 +139,7 @@ final class LocalStateQueryDispatcherW42QueryTest {
     UnsupportedOperationException below =
         assertThrows(
             UnsupportedOperationException.class,
-            () -> dispatcher(NodeQueryState.GENESIS, () -> LeiosPrototype.W36).answer(shortQuery));
+            () -> dispatcher(NodeQueryState.GENESIS, () -> LeiosPrototype.NONE).answer(shortQuery));
     assertTrue(below.getMessage().contains("tag 40"), below.getMessage());
     UnsupportedOperationException armed =
         assertThrows(

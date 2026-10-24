@@ -71,9 +71,9 @@ public final class LeiosParamsSchedule {
   /** Entering epoch → the raw parameters in force from that epoch (derived from the above). */
   private TreeMap<Long, LeiosGenesisParams> inForce = new TreeMap<>();
 
-  /** The {@code prototype-2026w36} schedule. */
+  /** The unarmed schedule: no generation cap on the wire limit. */
   public LeiosParamsSchedule(LeiosGenesisParams genesis, long slotLengthMs, long sizeRb) {
-    this(genesis, slotLengthMs, sizeRb, LeiosPrototype.W36);
+    this(genesis, slotLengthMs, sizeRb, LeiosPrototype.NONE);
   }
 
   /**

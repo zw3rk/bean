@@ -73,24 +73,23 @@ final class Phase2PlutusRulesProfileTest {
     LeiosPrototype.resetForTesting();
   }
 
-  /** The live testnet's generations follow 1.68; rc-2026w41 follows 1.71. */
+  /** Unarmed (the Conway generation) follows 1.68; rc-2026w41 follows 1.71. */
   @Test
   void theRulesFollowTheGeneration() {
     assertEquals(PlutusRules.LEGACY_1_68, Phase2Validator.plutusRules(LeiosPrototype.NONE));
-    assertEquals(PlutusRules.LEGACY_1_68, Phase2Validator.plutusRules(LeiosPrototype.W36));
     assertEquals(PlutusRules.DIJKSTRA_1_71, Phase2Validator.plutusRules(LeiosPrototype.W42));
   }
 
   /**
-   * (−) The specification's P0 test: W36 at protocol version 12 selects exactly the cost-model
+   * (−) The specification's P0 test: unarmed at protocol version 12 selects exactly the cost-model
    * template, the Plutus Core version set and the builtin set of protocol version 11, for every
    * language — 1.68 has no PV-12 row for V1-V3.
    */
   @Test
-  void w36AtProtocolVersion12SelectsTheTemplateVersionAndBuiltinSetsOf11() {
-    PlutusRules rules = Phase2Validator.plutusRules(LeiosPrototype.W36);
+  void unarmedAtProtocolVersion12SelectsTheTemplateVersionAndBuiltinSetsOf11() {
+    PlutusRules rules = Phase2Validator.plutusRules(LeiosPrototype.NONE);
     int pv = rules.protocolVersion(12);
-    assertEquals(11, pv, "W36 reads the plutus tables at PV 11 when the ledger is at PV 12");
+    assertEquals(11, pv, "NONE reads the plutus tables at PV 11 when the ledger is at PV 12");
     for (PlutusLanguage language : PlutusLanguage.values()) {
       assertEquals(
           CostModelTemplate.forLanguageAndProtocol(language, 11),
@@ -129,10 +128,10 @@ final class Phase2PlutusRulesProfileTest {
   }
 
   /**
-   * (+) Through the real phase-2 path, under the default generation and under an armed W36, a
-   * script judged at ledger protocol version 12 gets the verdict and the budget it gets at 11: a V3
-   * {@code case} on a builtin constant (the caser) and a V2 {@code divideInteger} (the V1/V2
-   * template), each against a deployed cost model, and a V3 script without one.
+   * (+) Through the real phase-2 path, under the default generation, a script judged at ledger
+   * protocol version 12 gets the verdict and the budget it gets at 11: a V3 {@code case} on a
+   * builtin constant (the caser) and a V2 {@code divideInteger} (the V1/V2 template), each against
+   * a deployed cost model, and a V3 script without one.
    */
   @Test
   void aPhase2VerdictAndBudgetAtProtocolVersion12EqualThoseAt11() {
@@ -149,21 +148,16 @@ final class Phase2PlutusRulesProfileTest {
             script(
                 WitnessSet.PlutusScript.Language.V3,
                 "(program 1.0.0 (lam ctx [(lam x (con unit ())) (con integer 3)]))"));
-    for (boolean armW36 : new boolean[] {false, true}) {
-      LeiosPrototype.resetForTesting();
-      if (armW36) {
-        LeiosPrototype.arm(LeiosPrototype.W36);
-      }
-      for (WitnessSet.PlutusScript script : scripts) {
-        for (ProtocolParams pparams : new ProtocolParams[] {deployed, null}) {
-          Phase2Validator.Result at11 = evaluateMint(script, pparams, 11);
-          Phase2Validator.Result at12 = evaluateMint(script, pparams, 12);
-          String where = script.language() + " armW36=" + armW36 + " deployed=" + (pparams != null);
-          assertTrue(at11.valid(), () -> where + " passes at PV 11: " + at11.errors());
-          assertEquals(at11.valid(), at12.valid(), where + " verdict");
-          assertEquals(at11.budgetUsed(), at12.budgetUsed(), where + " budget");
-          assertTrue(logicallyValid(script, pparams, 12), where + " counting verdict at PV 12");
-        }
+    LeiosPrototype.resetForTesting();
+    for (WitnessSet.PlutusScript script : scripts) {
+      for (ProtocolParams pparams : new ProtocolParams[] {deployed, null}) {
+        Phase2Validator.Result at11 = evaluateMint(script, pparams, 11);
+        Phase2Validator.Result at12 = evaluateMint(script, pparams, 12);
+        String where = script.language() + " unarmed deployed=" + (pparams != null);
+        assertTrue(at11.valid(), () -> where + " passes at PV 11: " + at11.errors());
+        assertEquals(at11.valid(), at12.valid(), where + " verdict");
+        assertEquals(at11.budgetUsed(), at12.budgetUsed(), where + " budget");
+        assertTrue(logicallyValid(script, pparams, 12), where + " counting verdict at PV 12");
       }
     }
   }

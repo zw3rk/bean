@@ -75,12 +75,12 @@ final class LeiosParamsW41WireLimitTest {
   }
 
   @Test
-  @DisplayName("(=) W36 and W35: 600,001 is read as before")
+  @DisplayName("(=) Below W42: 600,001 is read as before")
   void earlierGenerationsAreUnchanged() {
-    assertEquals(600_001, params(LeiosPrototype.W36, 600_001).sizeEb());
+    assertEquals(600_001, params(LeiosPrototype.NONE, 600_001).sizeEb());
     assertEquals(600_001, params(LeiosPrototype.NONE, 600_001).sizeEb());
     assertEquals(
-        params(LeiosPrototype.W36, 600_001),
+        params(LeiosPrototype.NONE, 600_001),
         LeiosParams.fromDijkstraGenesis(
             1000, 4000, 40_000, 500, 3, 4, 600_001, 12_000_000, 90_112, ONE_SECOND_MS));
   }

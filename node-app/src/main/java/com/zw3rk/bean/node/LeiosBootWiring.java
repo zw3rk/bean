@@ -212,9 +212,9 @@ final class LeiosBootWiring {
 
   /**
    * The one {@link LeiosPrototype} → {@link WireGeneration} mapping. {@link LeiosPrototype#NONE}
-   * and {@link LeiosPrototype#W36} speak {@link WireGeneration#W36}. {@link LeiosPrototype#W42}
-   * speaks {@link WireGeneration#W42}, which shares the rc-2026w41 tag tables until a later batch
-   * splits {@code MsgLeiosBlockTxs}. The protocols package does not read {@link LeiosPrototype}.
+   * speaks {@link WireGeneration#W36}. {@link LeiosPrototype#W42} speaks {@link
+   * WireGeneration#W42}, which shares the rc-2026w41 tag tables until a later batch splits {@code
+   * MsgLeiosBlockTxs}. The protocols package does not read {@link LeiosPrototype}.
    */
   static WireGeneration wireOf(LeiosPrototype prototype) {
     if (prototype != null && prototype.atLeast(LeiosPrototype.W42)) {
@@ -481,7 +481,7 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (!prototype.atLeast(LeiosPrototype.W36)
+    if (!prototype.atLeast(LeiosPrototype.W42)
         || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return devnetLeiosParams();
     }
@@ -510,7 +510,7 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (!prototype.atLeast(LeiosPrototype.W36)
+    if (!prototype.atLeast(LeiosPrototype.W42)
         || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return null;
     }

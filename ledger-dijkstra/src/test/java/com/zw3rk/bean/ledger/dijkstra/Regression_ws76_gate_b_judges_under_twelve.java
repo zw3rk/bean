@@ -50,6 +50,6 @@ final class Regression_ws76_gate_b_judges_under_twelve {
   /** (−) Also without protocol parameters (the parameter-free constructor). */
   @Test
   void withoutParametersTheDelegateStillJudgesUnderTwelve() {
-    assertEquals(12, gateB(null).delegateProtocolMajor(LeiosPrototype.W36));
+    assertEquals(12, gateB(null).delegateProtocolMajor(LeiosPrototype.W42));
   }
 }

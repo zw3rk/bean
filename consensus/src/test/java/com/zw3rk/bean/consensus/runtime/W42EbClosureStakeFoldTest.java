@@ -69,7 +69,6 @@ final class W42EbClosureStakeFoldTest {
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -154,12 +153,10 @@ final class W42EbClosureStakeFoldTest {
   }
 
   private static void armed(Runnable apply) {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     try {
       apply.run();
     } finally {
-      System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
       LeiosPrototype.resetForTesting();
     }
   }

@@ -153,15 +153,14 @@ final class Regression_LGOVPARAM_enacted_leios_params {
   @Test
   @DisplayName("(+) an enacted committee size seats one epoch later, not at the enactment boundary")
   void enactedCommitteeSizeIsApplied() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LeiosProducerService svc = service(0, distB());
     assertEquals(3, svc.committeeSize(), "epoch 0: genesis committee size 3 seats all three");
     svc.refreshCommittee(1, distB());
-    assertEquals(3, svc.committeeSize(),
-        "epoch 1 keeps the size captured with the mark (genesis 3)");
+    assertEquals(
+        3, svc.committeeSize(), "epoch 1 keeps the size captured with the mark (genesis 3)");
     svc.refreshCommittee(2, distB());
-    assertEquals(2, svc.committeeSize(),
-        "epoch 2 seats the size enacted entering epoch 1");
+    assertEquals(2, svc.committeeSize(), "epoch 2 seats the size enacted entering epoch 1");
   }
 
   // ---- LeiosParamsSchedule: the overlay itself -----------------------------------------------

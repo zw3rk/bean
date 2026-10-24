@@ -42,11 +42,11 @@ import org.junit.jupiter.api.Test;
  * Finding 2, test 10 — a PASS over two withdrawals from one account must SEQUENCE the remainder.
  *
  * <p>Upstream applies a transaction's withdrawals into the account state the next transaction meets
- * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:294}, {@code
- * certDStateL . accountsL %~ applyWithdrawals withdrawals}, feeding CERTS and then the LEDGER
- * result) — with {@code applyWithdrawals} SUBTRACTING rather than the old {@code drainAccounts}
- * zeroing. So of two closure transactions each withdrawing part of one 100-lovelace account, the
- * second must be judged against the 60 the first left behind: 60 passes, 61 does not.
+ * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:294}, {@code certDStateL
+ * . accountsL %~ applyWithdrawals withdrawals}, feeding CERTS and then the LEDGER result) — with
+ * {@code applyWithdrawals} SUBTRACTING rather than the old {@code drainAccounts} zeroing. So of two
+ * closure transactions each withdrawing part of one 100-lovelace account, the second must be judged
+ * against the 60 the first left behind: 60 passes, 61 does not.
  *
  * <p>Two distinct defects are pinned here, and only the pair is sufficient:
  *
@@ -132,7 +132,7 @@ final class Regression_w36_overlay_sequencing {
   // ---- fixtures -------------------------------------------------------------
 
   private static RewardAccountView.Overlay w36Pass() {
-    return pass(LeiosPrototype.W36);
+    return pass(LeiosPrototype.W42);
   }
 
   private static RewardAccountView.Overlay pass(LeiosPrototype prototype) {

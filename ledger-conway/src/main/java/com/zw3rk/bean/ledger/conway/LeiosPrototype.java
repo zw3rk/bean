@@ -24,78 +24,55 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Which Ouroboros Leios generation this node speaks.
  *
- * <p>The kept generations are {@link #W36} (live Musashi) and {@link #W42}. {@link #NONE} is not a
- * generation: a mainnet, preview or preprod node without {@code --leios} answers it from {@link
- * #active()}, so {@code atLeast(W36)} and {@code atLeast(W42)} stay false. It is never a stand-in
- * for {@link #W36}.
+ * <p>The only kept generation is {@link #W42}. {@link #NONE} is not a generation: a mainnet,
+ * preview or preprod node without {@code --leios} answers it from {@link #active()}, so {@code
+ * atLeast(W42)} stays false.
  *
  * <p>A {@code --leios} boot reads the generation from the top-level key count of {@code
- * dijkstra-genesis.json}: {@value #W36_GENESIS_KEYS} keys is {@link #W36}, {@value
- * #W42_GENESIS_KEYS} keys is {@link #W42}, and any other count is refused. {@code
+ * dijkstra-genesis.json}: {@value #W42_GENESIS_KEYS} keys is {@link #W42}, and any other count
+ * (including the retired 16-key {@code prototype-2026w36} shape) is refused. {@code
  * -Dcardano.bean.leios.prototype}, when set, may only assert that count. A contradiction refuses
  * boot. The property does not select a generation, and {@link #active()} does not read it.
  *
- * <p>{@link #W42} is supported. {@link #arm(LeiosPrototype)} accepts it. {@code
- * -Dcardano.bean.leios.w42.allowIncomplete} remains defined and is ignored: launchers and tests
- * that still set it do not change which generation arms. {@link #W36} bytes stay on the {@code
- * !atLeast(W42)} arm.
+ * <p>{@link #W42} is supported. {@link #arm(LeiosPrototype)} accepts it. The boot banner names it
+ * {@code rc-2026w42}.
  *
- * <p>The constants are declared {@code NONE}, then {@code W36}, then {@code W42}. A rule a
- * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
+ * <p>The constants are declared {@code NONE}, then {@code W42}. A rule a generation introduced and
+ * its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
 
   /**
    * No Leios generation. The answer {@link #active()} gives when the boot sequence has not armed
-   * one. Ordered below every generation, so {@code NONE.atLeast(W36)} and {@code NONE.atLeast(W42)}
-   * are false. Conway rules are the {@code !atLeast(W36)} arms, which this state takes.
+   * one. Ordered below every generation, so {@code NONE.atLeast(W42)} is false. Conway rules are
+   * the {@code !atLeast(W42)} arms, which this state takes.
    */
   NONE,
 
   /**
-   * {@code prototype-2026w36}, the 16-key generation. The abandoned 2026-09-07 Musashi chain
-   * declared it. A dijkstra-genesis with {@value #W36_GENESIS_KEYS} top-level keys declares it.
-   */
-  W36,
-
-  /**
    * {@code rc-2026w42}, the 2026-10-18 Musashi generation. A dijkstra-genesis with {@value
-   * #W42_GENESIS_KEYS} top-level keys declares it. Ordered after {@link #W36}, so {@code
-   * W36.atLeast(W42)} is false and {@code W42.atLeast(W36)} holds. {@link #arm(LeiosPrototype)}
-   * accepts it. The boot banner names it {@code rc-2026w42}.
+   * #W42_GENESIS_KEYS} top-level keys declares it. {@link #arm(LeiosPrototype)} accepts it. The
+   * boot banner names it {@code rc-2026w42}.
    */
   W42;
 
-  /** Top-level keys in a W36 dijkstra-genesis (the 16-key document). */
-  public static final int W36_GENESIS_KEYS = 16;
-
-  /**
-   * Top-level keys in a W42 dijkstra-genesis (the W36 shape plus the eight rc-2026w41 parameters).
-   */
+  /** Top-level keys in a W42 dijkstra-genesis (the 24-key document). */
   public static final int W42_GENESIS_KEYS = 24;
 
   /**
-   * Whether this generation is {@code other} or a later one. {@code NONE.atLeast(W36)} and {@code
-   * NONE.atLeast(W42)} do not hold. The comparison follows the declaration order.
+   * Whether this generation is {@code other} or a later one. {@code NONE.atLeast(W42)} does not
+   * hold. The comparison follows the declaration order.
    */
   public boolean atLeast(LeiosPrototype other) {
     return compareTo(java.util.Objects.requireNonNull(other, "other")) >= 0;
   }
 
   /**
-   * Optional assertion. {@code w36} / {@code w42}; unset lets the genesis decide. {@code w35} and
-   * {@code w41} are not generations of this build. Anything else throws. This property does not arm
-   * {@link #W42}.
+   * Optional assertion. {@code w42}; unset lets the genesis decide. {@code w35}, {@code w36} and
+   * {@code w41} are retired generations of earlier builds. Anything else throws. This property does
+   * not arm {@link #W42}.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
-
-  /**
-   * Former dev/test opt-in. {@link #arm(LeiosPrototype)} does not read it: {@link #W42} is
-   * supported, so the property no longer arms or refuses anything. It stays defined so a launcher
-   * or test that still sets {@code -D}{@value #ALLOW_INCOMPLETE_W42}{@code =true} compiles and has
-   * no effect.
-   */
-  public static final String ALLOW_INCOMPLETE_W42 = "cardano.bean.leios.w42.allowIncomplete";
 
   /** The generation the boot sequence armed, or {@code null} while nothing has been armed. */
   private static final AtomicReference<LeiosPrototype> ARMED = new AtomicReference<>();
@@ -112,8 +89,8 @@ public enum LeiosPrototype {
 
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm
-   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W36} or
-   * {@link #W42} from the dijkstra-genesis key count. {@link #ALLOW_INCOMPLETE_W42} is not read.
+   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W42} from the
+   * dijkstra-genesis key count.
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
@@ -130,14 +107,6 @@ public enum LeiosPrototype {
       PParamUpdateGrammar.useWiderUpdateKeys(false);
       DijkstraW41Parameters.clearInitialEntries();
     }
-  }
-
-  /**
-   * {@code true} only when {@link #ALLOW_INCOMPLETE_W42} is exactly {@code true}. {@link
-   * #arm(LeiosPrototype)} does not call this. The property has no effect on which generation arms.
-   */
-  public static boolean incompleteW42Allowed() {
-    return Boolean.parseBoolean(System.getProperty(ALLOW_INCOMPLETE_W42));
   }
 
   private static void refuseRearm(LeiosPrototype previous, LeiosPrototype prototype) {
@@ -162,25 +131,20 @@ public enum LeiosPrototype {
 
   /**
    * The generation a dijkstra-genesis declares from its top-level key count. {@value
-   * #W36_GENESIS_KEYS} is {@link #W36}, {@value #W42_GENESIS_KEYS} is {@link #W42}. Any other count
-   * is refused: it is not {@link #NONE} (that state is a boot without {@code --leios}) and it is
-   * not a retired generation.
+   * #W42_GENESIS_KEYS} is {@link #W42}. Any other count — including the retired 16-key {@code
+   * prototype-2026w36} shape — is refused: it is not {@link #NONE} (that state is a boot without
+   * {@code --leios}).
    */
   public static LeiosPrototype forDijkstraKeyCount(int topLevelKeys) {
-    if (topLevelKeys == W36_GENESIS_KEYS) {
-      return W36;
-    }
     if (topLevelKeys == W42_GENESIS_KEYS) {
       return W42;
     }
     throw new IllegalArgumentException(
         "a dijkstra-genesis with "
             + topLevelKeys
-            + " top-level keys declares no supported Leios generation: "
-            + W36_GENESIS_KEYS
-            + " keys is W36 and "
+            + " top-level keys declares no supported Leios generation: only the "
             + W42_GENESIS_KEYS
-            + " keys is W42");
+            + "-key rc-2026w42 dijkstra-genesis.json is supported (W42)");
   }
 
   /**
@@ -198,28 +162,25 @@ public enum LeiosPrototype {
               + " but the dijkstra-genesis declares "
               + detected
               + " ("
-              + W36_GENESIS_KEYS
-              + " top-level keys is W36, "
               + W42_GENESIS_KEYS
-              + " is W42). Refusing to start");
+              + " top-level keys is W42). Refusing to start");
     }
   }
 
   /**
-   * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w36}/{@code w42}
-   * (any case, surrounding blanks ignored) ⇒ that generation; anything else, including {@code w35}
-   * and {@code w41}, throws.
+   * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w42} (any case,
+   * surrounding blanks ignored) ⇒ that generation; anything else, including the retired {@code
+   * w35}, {@code w36} and {@code w41} names, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {
       return Optional.empty();
     }
     return switch (value.trim().toLowerCase(Locale.ROOT)) {
-      case "w36", "2026w36", "prototype-2026w36" -> Optional.of(W36);
       case "w42", "2026w42", "rc-2026w42" -> Optional.of(W42);
       default ->
           throw new IllegalArgumentException(
-              "-D" + PROPERTY + " may only assert \"w36\" or \"w42\", but was \"" + value + "\"");
+              "-D" + PROPERTY + " may only assert \"w42\", but was \"" + value + "\"");
     };
   }
 }

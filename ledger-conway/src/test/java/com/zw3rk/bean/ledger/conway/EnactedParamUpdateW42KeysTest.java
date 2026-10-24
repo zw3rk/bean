@@ -30,8 +30,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A stored re-read of update key 49 uses {@link PParamUpdateGrammar.Rules#STORED} until a W42 arm,
- * and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. Arming W42 does not need {@link
- * LeiosPrototype#ALLOW_INCOMPLETE_W42}. Arming W36 leaves the key set alone.
+ * and {@link PParamUpdateGrammar.Rules#STORED_W41} after it. Arming W42 needs no opt-in. Arming
+ * NONE leaves the key set alone.
  */
 final class EnactedParamUpdateW42KeysTest {
 
@@ -40,30 +40,20 @@ final class EnactedParamUpdateW42KeysTest {
   @BeforeEach
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
-  /** (+) Arming W42 with the property unset widens the stored key set and reads key 49 back. */
+  /** (+) Arming W42 widens the stored key set and reads key 49 back. */
   @Test
-  void armingW42WithoutTheOptInReadsKey49Back() {
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
+  void armingW42ReadsKey49Back() {
     LeiosPrototype.arm(LeiosPrototype.W42);
     assertTrue(PParamUpdateGrammar.widerUpdateKeys());
     assertDoesNotThrow(() -> EnactedParamUpdate.decode(KEY_49));
   }
 
   @Test
-  void aSuccessfulW42ArmReadsKey49Back() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertTrue(PParamUpdateGrammar.widerUpdateKeys());
-    assertDoesNotThrow(() -> EnactedParamUpdate.decode(KEY_49));
-  }
-
-  @Test
-  void armingW36KeepsTheStoredKeySet() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void armingNoneKeepsTheStoredKeySet() {
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     assertFalse(PParamUpdateGrammar.widerUpdateKeys());
     assertThrows(TxPartGrammar.Refused.class, () -> EnactedParamUpdate.decode(KEY_49));
   }

@@ -118,7 +118,7 @@ final class Regression_w36_boundary_reorg_restores_bitforbit {
    */
   private static LedgerState scenario() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W36);
+    s.setLeiosPrototype(LeiosPrototype.W42);
     s.applyStakeCerts(
         new TxStakeCerts(
             List.of(),
@@ -174,7 +174,11 @@ final class Regression_w36_boundary_reorg_restores_bitforbit {
                 s.registeredPoolIds().stream()
                     .collect(
                         Collectors.toMap(
-                            p -> p, p -> s.poolParametersOf(p).map(Regression_w36_boundary_reorg_restores_bitforbit::render).orElse("-")))));
+                            p -> p,
+                            p ->
+                                s.poolParametersOf(p)
+                                    .map(Regression_w36_boundary_reorg_restores_bitforbit::render)
+                                    .orElse("-")))));
     sb.append(" currentParams=")
         .append(
             new TreeMap<>(
@@ -200,7 +204,8 @@ final class Regression_w36_boundary_reorg_restores_bitforbit {
     sb.append(" delegations=")
         .append(
             List.of(key(0xA1), key(0xA2), key(0x96)).stream()
-                .map(c -> HexFormat.of().formatHex(c.hash()) + "->" + s.delegatedPool(c).orElse("-"))
+                .map(
+                    c -> HexFormat.of().formatHex(c.hash()) + "->" + s.delegatedPool(c).orElse("-"))
                 .sorted()
                 .collect(Collectors.joining(",")));
     sb.append(" rewards=")
@@ -217,7 +222,10 @@ final class Regression_w36_boundary_reorg_restores_bitforbit {
                 s.proposalDeposits().entrySet().stream()
                     .collect(
                         Collectors.toMap(
-                            e -> HexFormat.of().formatHex(e.getKey().txId()) + "#" + e.getKey().index(),
+                            e ->
+                                HexFormat.of().formatHex(e.getKey().txId())
+                                    + "#"
+                                    + e.getKey().index(),
                             e ->
                                 e.getValue().deposit()
                                     + "->"

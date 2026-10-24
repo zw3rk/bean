@@ -232,30 +232,30 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
 
   // ---- the w36 line: unchanged ----------------------------------------------------------------
 
-  /** (+) Under w36 the phase-2 pass skips the raw-parts transaction, as before. */
+  /** (+) Below W42 the phase-2 pass skips the raw-parts transaction, as before. */
   @Test
-  void underW36TheRawPartsTransactionIsSkipped() {
+  void belowW42TheRawPartsTransactionIsSkipped() {
     ConwayBlockBody body =
         block(List.of(hierarchy(FAILS, true, null), singleLevel(FAILS, true)), List.of());
-    assertEquals(List.of(), phase2(LeiosPrototype.W36, body));
+    assertEquals(List.of(), phase2(LeiosPrototype.NONE, body));
   }
 
   // ---- phase 1 of the hierarchy ---------------------------------------------------------------
 
   /**
    * (−) Under rc-2026w41 the hierarchy judge types the guarding redeemer and judges the hierarchy
-   * (no divergence); under w36 it stays deferred, a divergence naming the deferral.
+   * (no divergence); below W42 it stays unjudged, a divergence naming that.
    */
   @Test
-  void theHierarchyJudgeJudgesTheGuardUnderW41AndDefersItUnderW36() {
+  void theHierarchyJudgeJudgesTheGuardUnderW41AndDefersItBelowW42() {
     ConwayBlockBody body = block(List.of(hierarchy(WELLFORMED, true, null)), List.of());
     BlockValidator w41 = new BlockValidator(seededView(), null, -1, true);
     w41.setLeiosPrototype(LeiosPrototype.W42);
     assertEquals(List.of(), w41.divergences(SLOT, body));
 
-    BlockValidator w36 = new BlockValidator(seededView(), null, -1, true);
-    w36.setLeiosPrototype(LeiosPrototype.W36);
-    List<String> deferred = w36.divergences(SLOT, body);
+    BlockValidator preW42 = new BlockValidator(seededView(), null, -1, true);
+    preW42.setLeiosPrototype(LeiosPrototype.NONE);
+    List<String> deferred = preW42.divergences(SLOT, body);
     assertEquals(1, deferred.size(), deferred.toString());
     assertTrue(deferred.get(0).contains("deferred"), deferred.get(0));
     assertFalse(deferred.get(0).contains("NOT JUDGED"), deferred.get(0));

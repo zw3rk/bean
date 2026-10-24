@@ -570,10 +570,10 @@ public final class ScriptPurposePlan {
    */
   private static void deferPlutusV4Runs(Transaction tx, List<Purpose> purposes) {
     // PLT6-1: from the first Leios generation on, Dijkstra phase 2 judges the V4 runs itself, so
-    // the phase-1 plan no longer defers them. This tree knows no W41 constant (only NONE, W36,
+    // the phase-1 plan no longer defers them. This tree knows no W41 constant (only NONE,
     // W42), and W41 is the first Leios generation: any armed generation is at least it. NONE keeps
     // the deferral, so Regression_x50_v4_reference_script_is_a_provider keeps passing.
-    if (LeiosPrototype.active().atLeast(LeiosPrototype.W36)) {
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
       return;
     }
     for (Purpose purpose : purposes) {

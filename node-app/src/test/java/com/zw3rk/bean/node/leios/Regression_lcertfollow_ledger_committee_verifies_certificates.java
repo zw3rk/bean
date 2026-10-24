@@ -102,7 +102,10 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
 
   private static LeiosLedgerCertVerifier.EpochCommittee committeeOf(List<PoolStake> pools) {
     return LeiosLedgerCertVerifier.fromLedger(
-            () -> 0, e -> Optional.of(LeiosTestStake.keyed(pools)), e -> PARAMS, LeiosPrototype.NONE)
+            () -> 0,
+            e -> Optional.of(LeiosTestStake.keyed(pools)),
+            e -> PARAMS,
+            LeiosPrototype.NONE)
         .apply(0)
         .orElseThrow();
   }
@@ -405,7 +408,7 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
     LongFunction<LeiosParams> paramsFor = e -> e == 4 ? params(3, 4, 2) : params(2, 3, 3);
     LeiosLedgerCertVerifier.EpochCommittee c =
         LeiosLedgerCertVerifier.fromLedger(
-                () -> 5, e -> Optional.of(dist), paramsFor, LeiosPrototype.W36)
+                () -> 5, e -> Optional.of(dist), paramsFor, LeiosPrototype.W42)
             .apply(5)
             .orElseThrow();
 

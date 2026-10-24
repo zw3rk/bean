@@ -184,10 +184,10 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     }
   }
 
-  /** (−) W35 and W36: key 8 is an unknown witness-set key at both levels, as at d93c6546. */
+  /** (−) Below W42: key 8 is an unknown witness-set key at both levels, as at d93c6546. */
   @Test
   void beforeW41Key8IsAnUnknownKeyAtBothLevels() {
-    for (LeiosPrototype before : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype before : List.of(LeiosPrototype.NONE)) {
       for (byte[] tx : List.of(withKey8(scriptSet(V4_SCRIPT)), subWithKey8())) {
         RuntimeException refused =
             assertThrows(RuntimeException.class, () -> decodeBothLevels(tx, before));

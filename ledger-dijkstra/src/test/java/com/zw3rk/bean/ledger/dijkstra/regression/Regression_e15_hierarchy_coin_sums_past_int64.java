@@ -131,7 +131,7 @@ final class Regression_e15_hierarchy_coin_sums_past_int64 {
     ValidationException refused =
         assertThrows(
             ValidationException.class,
-            () -> w36Validator().validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+            () -> w36Validator().validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
     assertInstanceOf(
         ConwayApplyTxErr.ExceededBalancesInWithdrawals.class,
         refused.structuredError().orElse(null),
@@ -161,6 +161,6 @@ final class Regression_e15_hierarchy_coin_sums_past_int64 {
     long coin = BALANCE - 40_000L;
     byte[] tx = withdrawingTwice(coin, 2 * coin);
     assertDoesNotThrow(
-        () -> w36Validator().validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+        () -> w36Validator().validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
   }
 }

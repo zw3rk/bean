@@ -86,8 +86,8 @@ final class Regression_t15_sub_level_certificates_fold {
    * and agree.
    */
   @Test
-  void bothStakeFoldsApplyAW36SubLevelsRegistration() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void bothStakeFoldsApplyAW42SubLevelsRegistration() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
 
     LedgerState live = seeded();
     LedgerStateTracker tracker = new LedgerStateTracker(live);
@@ -110,8 +110,8 @@ final class Regression_t15_sub_level_certificates_fold {
 
   /** (+) The governance fold tables the sub level's proposal under the SUB body's id. */
   @Test
-  void theGovernanceFoldTablesAW36SubLevelsProposal() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void theGovernanceFoldTablesAW42SubLevelsProposal() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
 
     GovernanceTracker governance = new GovernanceTracker();

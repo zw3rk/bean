@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,10 +39,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * A 24-key dijkstra genesis beside {@code --leios} is detected as {@link LeiosPrototype#W42} and
- * armed at boot. {@code -Dcardano.bean.leios.w42.allowIncomplete} is ignored. {@code
- * -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the key count stops the
- * boot and leaves the process unarmed. Without {@code --leios} the sibling is not read and the
- * process stays {@link LeiosPrototype#NONE}. A 16-key sibling still arms W36.
+ * armed at boot. {@code -Dcardano.bean.leios.prototype} only asserts: a value that contradicts the
+ * key count stops the boot and leaves the process unarmed. Without {@code --leios} the sibling is
+ * not read and the process stays {@link LeiosPrototype#NONE}. A 16-key sibling is refused.
  *
  * <p>The 24-key document is the w36 shape plus the eight keys cardano-ledger {@code 505fa722}
  * requires ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:442-468}). The fixture
@@ -59,38 +57,27 @@ final class Lf4aW41GenesisBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  /** (+) {@code --leios} beside a 24-key genesis arms W42. The incomplete opt-in is not set. */
+  /** (+) {@code --leios} beside a 24-key genesis arms W42. */
   @Test
-  void withLeiosA24KeyGenesisArmsW42WithoutTheIncompleteOptIn() throws Exception {
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
+  void withLeiosA24KeyGenesisArmsW42() throws Exception {
     BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
     assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());
   }
 
-  /** (+) The same 24-key genesis arms W42 when the dev/test opt-in is set. */
-  @Test
-  void withLeiosA24KeyGenesisArmsW42WhenTheIncompleteOptInIsSet() throws Exception {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
-    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
-    assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());
-  }
-
-  /** (−) {@code --leios} with a w42 assertion beside a 16-key genesis: the boot stops. */
+  /** (-) {@code --leios} beside a 16-key genesis: the boot stops, even with a w42 assertion. */
   @Test
   void withLeiosAContradictingAssertionStopsTheBoot() throws Exception {
     String[] args = args(true, "synthetic-dijkstra-genesis-w36.json");
     System.setProperty(LeiosPrototype.PROPERTY, "w42");
     Exception e = assertThrows(Exception.class, () -> BootConfigStage.resolve(args));
-    assertChainMentions(e, "asserts W42");
+    assertChainMentions(e, "24");
     assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
   }
 
@@ -103,11 +90,15 @@ final class Lf4aW41GenesisBootHarnessTest {
     assertNull(cfg.refScriptCapSchedule(), "nothing of the dijkstra-genesis is taken");
   }
 
-  /** (+) {@code --leios} beside a w36 genesis still arms W36. */
+  /** (-) {@code --leios} beside a 16-key genesis is refused. */
   @Test
-  void withLeiosAW36GenesisStillArmsW36() throws Exception {
-    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w36.json"));
-    assertSame(LeiosPrototype.W36, LeiosPrototype.active());
+  void withLeiosA16KeyGenesisIsRefused() throws Exception {
+    Exception e =
+        assertThrows(
+            Exception.class,
+            () -> BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w36.json")));
+    assertChainMentions(e, "24");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
   }
 
   private static void assertChainMentions(Throwable e, String text) {

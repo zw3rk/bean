@@ -79,7 +79,7 @@ public final class LeiosPopDst {
       case NONE -> BlsVote.PopDst.SIGNING_SUITE;
       // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
       // "_XMD:SHA-256_SSWU_RO_POP_".
-      case W36, W42 -> BlsVote.PopDst.POP_SUITE;
+      case W42 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

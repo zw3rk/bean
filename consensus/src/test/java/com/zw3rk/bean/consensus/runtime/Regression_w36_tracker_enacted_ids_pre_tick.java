@@ -109,7 +109,7 @@ final class Regression_w36_tracker_enacted_ids_pre_tick {
   /** (+) w36: asked about the ENTERED epoch, before the tick has moved anything. */
   @Test
   void aW36TrackerAsksForTheEnteredEpochBeforeTheFreeze() {
-    LedgerState ls = state(LeiosPrototype.W36);
+    LedgerState ls = state(LeiosPrototype.W42);
 
     List<Invocation> seen = crossOneBoundary(ls);
 
@@ -120,10 +120,8 @@ final class Regression_w36_tracker_enacted_ids_pre_tick {
         0L,
         seen.get(0).ledgerEpochAtCall(),
         "evaluated BEFORE the tick: the rotate that increments the epoch has not run yet");
-    assertEquals(
-        1L, ls.currentEpoch(), "and the boundary was crossed");
-    assertEquals(
-        DEPOSIT, ls.rewardBalanceOf(RETURN_CRED), "the enacted deposit was returned");
+    assertEquals(1L, ls.currentEpoch(), "and the boundary was crossed");
+    assertEquals(DEPOSIT, ls.rewardBalanceOf(RETURN_CRED), "the enacted deposit was returned");
     assertEquals(
         DEPOSIT,
         ls.poolDistributionForEpoch(2L).orElseThrow().totalActiveStake(),
@@ -153,7 +151,7 @@ final class Regression_w36_tracker_enacted_ids_pre_tick {
   /** The supplier is never consulted with a stale balance under w36 — it sees the pre-tick one. */
   @Test
   void theW36SupplierSeesPreTickBalances() {
-    LedgerState ls = state(LeiosPrototype.W36);
+    LedgerState ls = state(LeiosPrototype.W42);
 
     List<Invocation> seen = crossOneBoundary(ls);
 

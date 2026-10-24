@@ -65,7 +65,7 @@ final class Regression_p7_required_top_level_guards_are_guards {
 
   private static void validate(byte[] tx) {
     HierarchyWire.validator(HierarchyWire.utxo())
-        .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36));
+        .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
   }
 
   private static void assertMissingRequiredGuards(byte[] tx) {

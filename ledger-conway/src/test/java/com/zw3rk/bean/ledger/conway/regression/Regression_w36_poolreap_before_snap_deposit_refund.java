@@ -150,7 +150,7 @@ final class Regression_w36_poolreap_before_snap_deposit_refund {
    */
   @Test
   void aW36ReapRefundIsInTheMarkFrozenAtTheSameBoundary() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(); // 300 -> 301: POOLREAP (refund), THEN SNAP
 

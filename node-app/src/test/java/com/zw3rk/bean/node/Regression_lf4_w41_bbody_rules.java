@@ -144,11 +144,11 @@ final class Regression_lf4_w41_bbody_rules {
     assertTrue(refused.getMessage().contains("PerasCertValidationFailed"), refused.getMessage());
   }
 
-  /** (+) W36 is unchanged: neither rule exists there, so both blocks pass. */
+  /** (+) Below W42 neither rule exists, so both blocks pass. */
   @Test
-  void w36KeepsAcceptingBoth() throws Exception {
+  void belowW42KeepsAcceptingBoth() throws Exception {
     BlockView view = genuine();
-    BlockValidator validator = enforcing(LeiosPrototype.W36, view.header().protocolMajor() + 1);
+    BlockValidator validator = enforcing(LeiosPrototype.NONE, view.header().protocolMajor() + 1);
 
     assertDoesNotThrow(() -> validator.judgeBlockBodySize(view, pointOf(view)));
     BlockView peras = withPerasCertificate(view);

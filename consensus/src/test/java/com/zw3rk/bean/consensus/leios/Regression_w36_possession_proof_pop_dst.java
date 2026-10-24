@@ -64,12 +64,7 @@ final class Regression_w36_possession_proof_pop_dst {
   private static LeiosBlsStake registeredUnder(int id, PopDst dst) {
     BigInteger secret = sk(id);
     return new LeiosBlsStake(
-        pid(id),
-        1,
-        1,
-        2,
-        BlsVote.publicKey(secret),
-        BlsVote.possessionProof(secret, dst));
+        pid(id), 1, 1, 2, BlsVote.publicKey(secret), BlsVote.possessionProof(secret, dst));
   }
 
   // ---- the tag each generation uses ---------------------------------------------------------
@@ -77,16 +72,16 @@ final class Regression_w36_possession_proof_pop_dst {
   @Test
   void theGenerationPicksTheTag() {
     assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.NONE, null));
-    assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W36, null));
+    assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
   }
 
   @Test
   void anExplicitOperatorOverrideOutranksTheGeneration() {
     assertSame(PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.NONE, "pop"));
-    assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W36, "sig"));
+    assertSame(PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W42, "sig"));
     assertSame(
         PopDst.POP_SUITE,
-        LeiosPopDst.forPrototype(LeiosPrototype.W36, "  "),
+        LeiosPopDst.forPrototype(LeiosPrototype.W42, "  "),
         "a blank override is no override");
   }
 
@@ -108,7 +103,8 @@ final class Regression_w36_possession_proof_pop_dst {
         LeiosSeatCommittee.selectTopByCount(
             List.of(registeredUnder(1, PopDst.POP_SUITE), registeredUnder(2, PopDst.SIGNING_SUITE)),
             2);
-    assertEquals(2, committee.size(), "a bad proof leaves the seat in place, it does not remove it");
+    assertEquals(
+        2, committee.size(), "a bad proof leaves the seat in place, it does not remove it");
     assertTrue(committee.seats().get(0).keyed(), "the w36 proof keys its seat");
     assertFalse(
         committee.seats().get(1).keyed(),

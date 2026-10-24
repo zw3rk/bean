@@ -148,7 +148,7 @@ final class Regression_w36_committee_excludes_reaped_pool {
 
   @Test
   void aW36CommitteeSeatsTheNextPoolWhenTheRankOnePoolIsReaped() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(); // 300 -> 301: POOLREAP, THEN SNAP
 
@@ -172,11 +172,13 @@ final class Regression_w36_committee_excludes_reaped_pool {
             + " the epoch that mark governs — the deployed behaviour, left untouched");
   }
 
-  /** The seat index a vote carries really does move: SMALL is unseated under w35, seat 1 under w36. */
+  /**
+   * The seat index a vote carries really does move: SMALL is unseated under w35, seat 1 under w36.
+   */
   @Test
   void theVacatedSeatIndexIsReusedNotLeftEmpty() {
     LedgerState w35 = scenario(LeiosPrototype.NONE);
-    LedgerState w36 = scenario(LeiosPrototype.W36);
+    LedgerState w36 = scenario(LeiosPrototype.W42);
     w35.tickEpoch();
     w36.tickEpoch();
 

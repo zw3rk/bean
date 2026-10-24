@@ -45,17 +45,16 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Deposits of proposals {@code proposalsApplyEnactment} drops because a competitor enacted
- * ({@code removedDueToEnactment}) return at that removal boundary, on both epoch orders.
+ * Deposits of proposals {@code proposalsApplyEnactment} drops because a competitor enacted ({@code
+ * removedDueToEnactment}) return at that removal boundary, on both epoch orders.
  *
- * <p>Upstream ({@code a8202cd7f3}) returns {@code expired ∪ enacted ∪ removedDueToEnactment} in
- * one step: Conway {@code Rules/Epoch.hs:331-333} after SNAP ({@code :289}) and before {@code
+ * <p>Upstream ({@code a8202cd7f3}) returns {@code expired ∪ enacted ∪ removedDueToEnactment} in one
+ * step: Conway {@code Rules/Epoch.hs:331-333} after SNAP ({@code :289}) and before {@code
  * utxosDeposited} ({@code :357}); Dijkstra {@code Rules/Epoch.hs:191-193} before both the
  * obligation update ({@code :214}) and SNAP ({@code :231}). Bean already returns the enacted id
- * and, later, whatever is still tracked when its own lifetime ends. A sibling, and a descendant
- * of that sibling, stayed tracked until that later boundary, so the return account's stake was
- * low for up to {@code govActionLifetime} epochs and the expiry credit landed at the wrong
- * boundary.
+ * and, later, whatever is still tracked when its own lifetime ends. A sibling, and a descendant of
+ * that sibling, stayed tracked until that later boundary, so the return account's stake was low for
+ * up to {@code govActionLifetime} epochs and the expiry credit landed at the wrong boundary.
  *
  * <p>The fixture is the from-genesis boot wiring ({@code buildGovernance} → {@code
  * buildRatifyMonitor}), not a direct {@code returnEnactedProposalDeposits} call. A is enacted. B
@@ -70,9 +69,12 @@ final class Regression_removed_due_to_enactment_deposit {
   private static final long DEPOSIT_B = 2_000L;
   private static final long DEPOSIT_C = 3_000L;
   private static final long DEPOSIT_D = 4_000L;
+
   /** Registered returns only. D's deposit is unclaimed and must not enter the mark. */
   private static final long RETURNED_STAKE = DEPOSIT_A + DEPOSIT_B + DEPOSIT_C;
+
   private static final long DREP_STAKE = 1_000_000L;
+
   /** Far past the two boundaries this fixture crosses. Only an enactment return can pay here. */
   private static final long EXPIRES_AFTER = 100L;
 
@@ -276,9 +278,9 @@ final class Regression_removed_due_to_enactment_deposit {
 
   /**
    * Fold the four proposals, enact A, then cross one more boundary. From-genesis Conway entry
-   * installs an empty pulser ({@code Translation.hs:71-83}, the same rule as the approved
-   * LGOVPARAM epoch-2 assertion), so epoch-0 votes enact when entering epoch 2, not epoch 1.
-   * The removal mark is the one frozen at that second crossing.
+   * installs an empty pulser ({@code Translation.hs:71-83}, the same rule as the approved LGOVPARAM
+   * epoch-2 assertion), so epoch-0 votes enact when entering epoch 2, not epoch 1. The removal mark
+   * is the one frozen at that second crossing.
    */
   private Case cross(LeiosPrototype prototype) {
     Actions actions = new Actions();
@@ -314,7 +316,8 @@ final class Regression_removed_due_to_enactment_deposit {
         Set.of(actions.a, actions.b, actions.c, actions.d),
         gov.idsRemovedByEnactment(List.of(actions.a), List.of()),
         "precondition: enacting A drops A, sibling B, B's child C, and sibling D");
-    assertEquals(0L, ledger.rewardBalanceOf(CRED_B), "precondition: B is unpaid before the boundary");
+    assertEquals(
+        0L, ledger.rewardBalanceOf(CRED_B), "precondition: B is unpaid before the boundary");
 
     var block2 =
         SyntheticLeiosBlocks.v2Block(
@@ -342,12 +345,11 @@ final class Regression_removed_due_to_enactment_deposit {
     return new Case(ledger, actions, markAtRemoval, markAtNext);
   }
 
-  private record Case(
-      LedgerState ledger, Actions actions, long markAtRemoval, long markAtNext) {}
+  private record Case(LedgerState ledger, Actions actions, long markAtRemoval, long markAtNext) {}
 
   /**
-   * Balances after the removal boundary, then again after the next boundary and after the
-   * lifetime that used to be the only return.
+   * Balances after the removal boundary, then again after the next boundary and after the lifetime
+   * that used to be the only return.
    */
   private static void assertReturnedOnce(Case crossed) {
     LedgerState ledger = crossed.ledger();
@@ -364,15 +366,14 @@ final class Regression_removed_due_to_enactment_deposit {
         ledger.rewardBalanceOf(CRED_C),
         "C, a descendant of the losing action, is returned at that same boundary");
     assertEquals(
-        0L,
-        ledger.rewardBalanceOf(CRED_D),
-        "an unregistered return account is not credited");
+        0L, ledger.rewardBalanceOf(CRED_D), "an unregistered return account is not credited");
     assertEquals(
         TREASURY + DEPOSIT_D,
         ledger.pots().orElseThrow().treasury(),
         "D's deposit goes to the treasury, the existing unclaimed rule");
     for (Governance.GovActionId id :
-        List.of(crossed.actions().a, crossed.actions().b, crossed.actions().c, crossed.actions().d)) {
+        List.of(
+            crossed.actions().a, crossed.actions().b, crossed.actions().c, crossed.actions().d)) {
       assertFalse(
           ledger.proposalDeposits().containsKey(id),
           "the tracked entry is consumed, so a later expiry scan cannot pay " + id + " again");
@@ -418,8 +419,8 @@ final class Regression_removed_due_to_enactment_deposit {
   }
 
   @Test
-  void w36ReturnsRemovedDepositsBeforeTheFreeze() {
-    Case crossed = cross(LeiosPrototype.W36);
+  void w42ReturnsRemovedDepositsBeforeTheFreeze() {
+    Case crossed = cross(LeiosPrototype.W42);
 
     assertEquals(
         RETURNED_STAKE,
@@ -433,8 +434,8 @@ final class Regression_removed_due_to_enactment_deposit {
   }
 
   /**
-   * {@code buildGovernance} consults the UTxO view only for presence. Any real call is a bug in
-   * the wiring.
+   * {@code buildGovernance} consults the UTxO view only for presence. Any real call is a bug in the
+   * wiring.
    */
   private static final class NoUtxo implements LiveUtxo {
     private UnsupportedOperationException unused(String what) {

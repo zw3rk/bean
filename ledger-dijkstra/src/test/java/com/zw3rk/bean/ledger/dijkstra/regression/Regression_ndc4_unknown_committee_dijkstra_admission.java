@@ -86,12 +86,12 @@ final class Regression_ndc4_unknown_committee_dijkstra_admission {
 
   private static DijkstraTx.DecodedTransaction cert() throws Exception {
     return DijkstraTx.decodeTransaction(
-        signed(parentBody(new Field(4, set(authHot())))), LeiosPrototype.W36);
+        signed(parentBody(new Field(4, set(authHot())))), LeiosPrototype.W42);
   }
 
   private static DijkstraTx.DecodedTransaction vote() throws Exception {
     return DijkstraTx.decodeTransaction(
-        signed(parentBody(new Field(19, committeeVote()))), LeiosPrototype.W36);
+        signed(parentBody(new Field(19, committeeVote()))), LeiosPrototype.W42);
   }
 
   private static DijkstraLedgerValidator armed(ConstitutionalCommitteeState committee) {

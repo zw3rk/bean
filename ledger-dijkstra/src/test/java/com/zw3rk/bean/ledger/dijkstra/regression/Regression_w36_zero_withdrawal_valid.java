@@ -41,13 +41,13 @@ import org.junit.jupiter.api.Test;
  *
  * <p>{@code 0 <= balance} for every balance, so the non-legacy predicate admits it ({@code
  * Account.hs:219-229}) and {@code applyWithdrawals} subtracts nothing ({@code Account.hs:284-292}).
- * Under the old exact-drain rule the same transaction was {@code IncompleteWithdrawals} whenever the
- * account held anything, which is the shape a wallet produces when it names an account it does not
- * actually want to empty.
+ * Under the old exact-drain rule the same transaction was {@code IncompleteWithdrawals} whenever
+ * the account held anything, which is the shape a wallet produces when it names an account it does
+ * not actually want to empty.
  *
- * <p>Distinct from the case bean already accepted: a zero withdrawal from a registered account whose
- * balance is <em>also</em> zero (documented at {@code LedgerValidator}'s drain-rule javadoc), which
- * is valid in both modes because {@code 0 == 0}.
+ * <p>Distinct from the case bean already accepted: a zero withdrawal from a registered account
+ * whose balance is <em>also</em> zero (documented at {@code LedgerValidator}'s drain-rule javadoc),
+ * which is valid in both modes because {@code 0 == 0}.
  */
 final class Regression_w36_zero_withdrawal_valid {
 
@@ -58,9 +58,8 @@ final class Regression_w36_zero_withdrawal_valid {
     byte[] tx = withdrawalTx(INPUT, keyRewardAccount(), 0L);
     assertDoesNotThrow(
         () ->
-            validator(
-                    fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                .validate(decode(tx, LeiosPrototype.W36)),
+            validator(fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
+                .validate(decode(tx, LeiosPrototype.W42)),
         "0 <= balance, so the non-legacy branch admits a zero withdrawal from a funded account");
   }
 
@@ -72,11 +71,11 @@ final class Regression_w36_zero_withdrawal_valid {
     RewardAccountView.Overlay pass =
         LedgerValidator.openAccountsPass(
             registeredAccounts(Map.of(keyRewardCredential(), BALANCE)),
-            List.of(DijkstraLedgerValidator.conwayProjection(decode(tx, LeiosPrototype.W36))));
-    pass.setWithdrawalPrototype(LeiosPrototype.W36);
+            List.of(DijkstraLedgerValidator.conwayProjection(decode(tx, LeiosPrototype.W42))));
+    pass.setWithdrawalPrototype(LeiosPrototype.W42);
     validator.pinAccounts(pass);
 
-    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W36)));
+    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W42)));
 
     assertEquals(
         BALANCE,

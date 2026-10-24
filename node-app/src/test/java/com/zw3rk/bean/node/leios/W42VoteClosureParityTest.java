@@ -54,13 +54,11 @@ final class W42VoteClosureParityTest {
 
   @BeforeEach
   void unarmed() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -141,7 +139,6 @@ final class W42VoteClosureParityTest {
   }
 
   private static void armW42() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
   }
 

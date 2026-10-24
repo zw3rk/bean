@@ -58,7 +58,6 @@ final class W42CrossEpochCertMonitoredTest {
   @AfterEach
   void restore() {
     System.clearProperty(MonitoredRule.LEIOS_CERT_CROSS_EPOCH.property());
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
   }
@@ -164,7 +163,6 @@ final class W42CrossEpochCertMonitoredTest {
   }
 
   private static void armW42() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.W41);
   }

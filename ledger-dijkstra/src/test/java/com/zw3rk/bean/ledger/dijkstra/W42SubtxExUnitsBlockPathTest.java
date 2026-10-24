@@ -145,7 +145,7 @@ final class W42SubtxExUnitsBlockPathTest {
     Hierarchy hierarchy = hierarchy(2_000_000L, 1_000_000L);
     DijkstraLedgerValidator followed = validator(hierarchy, FEE_PARAMS);
     followed.setBlockPath(true);
-    assertDoesNotThrow(() -> followed.validate(decode(hierarchy.tx, LeiosPrototype.W36)));
+    assertDoesNotThrow(() -> followed.validate(decode(hierarchy.tx, LeiosPrototype.NONE)));
     assertEquals(0, followed.subtxExUnitsDivergences());
   }
 

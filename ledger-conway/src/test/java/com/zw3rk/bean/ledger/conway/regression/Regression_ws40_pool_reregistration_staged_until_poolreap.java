@@ -60,7 +60,7 @@ import org.junit.jupiter.api.Test;
  *       LeiosPrototype#W35} arm.
  *   <li>Dijkstra ({@code Dijkstra/Rules/Epoch.hs:166-168} POOLREAP, {@code :231-237} SNAP):
  *       POOLREAP, then SNAP. That mark already carries the new ones. bean's {@link
- *       LeiosPrototype#W36} arm.
+ *       LeiosPrototype#W42} arm.
  * </ul>
  *
  * <p>The leader VRF of an epoch is the mark's pool distribution ({@code SnapShots.hs:471-488}
@@ -215,7 +215,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(+) Dijkstra: POOLREAP before SNAP, so the activating boundary's mark has it")
   void dijkstraMarginChangeIsFrozenAtTheActivatingBoundary() {
-    LedgerState s = seeded(LeiosPrototype.W36);
+    LedgerState s = seeded(LeiosPrototype.W42);
     register(s, VRF_OLD, NEW); // epoch 100
     assertEquals(OLD, liveParams(s), "still staged within the epoch");
 
@@ -259,7 +259,7 @@ final class Regression_ws40_pool_reregistration_staged_until_poolreap {
   @Test
   @DisplayName("(+) Dijkstra: a VRF rotation binds headers from epoch E+2")
   void dijkstraVrfRotationBindsOneEpochEarlier() {
-    LedgerState s = seeded(LeiosPrototype.W36);
+    LedgerState s = seeded(LeiosPrototype.W42);
     s.tickEpoch(); // → 101
     register(s, VRF_NEW, OLD);
     assertArrayEquals(VRF_OLD, liveVrf(s), "staged within the epoch");

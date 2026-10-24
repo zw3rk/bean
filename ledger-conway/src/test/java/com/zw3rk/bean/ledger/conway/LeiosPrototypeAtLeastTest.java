@@ -24,37 +24,33 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A rule that a generation introduced and its successors kept is tested with {@link
- * LeiosPrototype#atLeast}, never with {@code == W36}, so W42 still answers a W36 rule. The order is
- * {@code NONE}, then {@code W36}, then {@code W42}. {@code NONE} is below both.
+ * LeiosPrototype#atLeast}, never with {@code == W42}. The order is {@code NONE}, then {@code W42}.
+ * {@code NONE} is below it.
  */
 final class LeiosPrototypeAtLeastTest {
 
-  /** (+) W36 answers for itself. W42 answers for W36 and for itself. NONE answers for neither. */
+  /** (+) W42 answers for itself. NONE answers for nothing. */
   @Test
   void aGenerationIsAtLeastItselfAndEveryEarlierOne() {
     for (LeiosPrototype p : LeiosPrototype.values()) {
       assertTrue(p.atLeast(p), p + " is at least itself");
       if (p == LeiosPrototype.NONE) {
-        assertFalse(p.atLeast(LeiosPrototype.W36), "NONE is not a Leios generation");
-        assertFalse(p.atLeast(LeiosPrototype.W42));
+        assertFalse(p.atLeast(LeiosPrototype.W42), "NONE is not a Leios generation");
       } else {
-        assertTrue(p.atLeast(LeiosPrototype.W36), p + " is at least W36");
+        assertTrue(p.atLeast(LeiosPrototype.W42), p + " is at least W42");
       }
     }
-    assertTrue(LeiosPrototype.W36.atLeast(LeiosPrototype.W36));
-    assertFalse(LeiosPrototype.W36.atLeast(LeiosPrototype.W42));
-    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W36));
     assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W42));
   }
 
-  /** (−) A non-Leios node is not on the respin line: every W36 rule stays off. */
+  /** (−) A non-Leios node is not on the respin line: every W42 rule stays off. */
   @Test
-  void nonLeiosIsNotAtLeastW36() {
-    assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W36));
+  void nonLeiosIsNotAtLeastW42() {
+    assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W42));
   }
 
   @Test
   void aNullGenerationIsRefused() {
-    assertThrows(NullPointerException.class, () -> LeiosPrototype.W36.atLeast(null));
+    assertThrows(NullPointerException.class, () -> LeiosPrototype.W42.atLeast(null));
   }
 }

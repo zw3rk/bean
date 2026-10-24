@@ -81,7 +81,7 @@ final class Regression_t15_gate_snapshot_covers_sub_levels {
    */
   @Test
   void aSubLevelProposalReturningToARegisteredAccountFolds(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerStateTracker live = new LedgerStateTracker();
     live.ledgerState().seedRegisteredStake(List.of(Credential.keyHash(STAKE_KEY)));
     try (LsmUtxoStore store = seededBase(dir)) {
@@ -98,7 +98,7 @@ final class Regression_t15_gate_snapshot_covers_sub_levels {
   /** (−) The same closure with the account unregistered stays parked. */
   @Test
   void theSameClosureWithTheAccountUnregisteredStaysParked(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerStateTracker live = new LedgerStateTracker();
     try (LsmUtxoStore store = seededBase(dir)) {
       EbFoldingBlockSink.Verdict verdict =

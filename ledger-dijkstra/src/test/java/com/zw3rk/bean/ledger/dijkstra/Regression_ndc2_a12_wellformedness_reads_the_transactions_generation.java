@@ -67,8 +67,8 @@ final class Regression_ndc2_a12_wellformedness_reads_the_transactions_generation
   void anUnarmedValidatorReadsTheProcessWideGeneration() {
     LedgerValidator conway = new LedgerValidator(Map.of(), new ProtocolParams(44, 155_381), 0);
     assertEquals(LeiosPrototype.active(), conway.wellFormedGeneration());
-    conway.setWellFormedGeneration(LeiosPrototype.W36);
-    assertEquals(LeiosPrototype.W36, conway.wellFormedGeneration());
+    conway.setWellFormedGeneration(LeiosPrototype.W42);
+    assertEquals(LeiosPrototype.W42, conway.wellFormedGeneration());
     conway.setWellFormedGeneration(null);
     assertEquals(LeiosPrototype.active(), conway.wellFormedGeneration());
   }

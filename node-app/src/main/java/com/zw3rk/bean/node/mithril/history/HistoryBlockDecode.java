@@ -314,10 +314,9 @@ public final class HistoryBlockDecode {
    * LeiosPrototype#active()}: {@link LeiosPrototype#NONE} unless overridden, exactly what those
    * nodes arm. A Dijkstra block (arm 8) exists only on magic-164, whose node arms the generation
    * from its genesis; a decode-only scan has no genesis, so it refuses to judge under the process
-   * default and requires {@code -D}{@value LeiosPrototype#PROPERTY}{@code =<w35|w36|w41>} to name
-   * the generation that node runs. A missing property is an {@link IllegalStateException}; an
-   * unknown value is the {@link IllegalArgumentException} of {@link
-   * LeiosPrototype#resolveOverride}.
+   * default and requires {@code -D}{@value LeiosPrototype#PROPERTY}{@code =w42} to name the
+   * generation that node runs. A missing property is an {@link IllegalStateException}; an unknown
+   * value is the {@link IllegalArgumentException} of {@link LeiosPrototype#resolveOverride}.
    */
   static LeiosPrototype scanGeneration(int tag) {
     if (tag >= BlockView.DIJKSTRA_BLOCK) {
@@ -328,7 +327,7 @@ public final class HistoryBlockDecode {
                 + " release of the magic-164 node's generation, which this scan cannot read from"
                 + " a genesis; set -D"
                 + LeiosPrototype.PROPERTY
-                + "=<w35|w36|w41> to the generation that node arms");
+                + "=w42 to the generation that node arms");
       }
     }
     return LeiosPrototype.active();

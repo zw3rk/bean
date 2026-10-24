@@ -53,9 +53,8 @@ import org.junit.jupiter.api.Test;
  * buys ({@code LedgerStateTracker} with no explicit projection folds a hierarchy when armed and
  * drops it when not), and the <b>boot-step</b> half drives the step the composition root runs to
  * supply it ({@link BootConfigStage#armTransactionLevelProjection}), whose position in the boot
- * order the boot-harness pins. {@code consensus} may not depend on {@code
- * ledger-dijkstra} (both ADR-0009 layer 4), so {@code node-app} is the only module that can hold
- * both halves at once.
+ * order the boot-harness pins. {@code consensus} may not depend on {@code ledger-dijkstra} (both
+ * ADR-0009 layer 4), so {@code node-app} is the only module that can hold both halves at once.
  */
 final class TxLevelProjectionArmingTest {
 
@@ -124,16 +123,16 @@ final class TxLevelProjectionArmingTest {
   }
 
   /**
-   * The magic-164 quarantine: a single-level body with a Dijkstra-only key and no key 23. The Conway
-   * decoder refuses it, {@code ConwayBlockBody} keeps the raw parts, and the production tracker
-   * (the same {@code applyBlock} {@link FromGenesisCertStateReplay} drives) must fold it. Under
-   * prototype-2026w36 the key-25 coin is credited to the registered reward account, the fee is taken
-   * once, and the census stays clean so forging is not vetoed. Keys 24, 26 and 27 take the same
-   * route; their deferred balance-bound is not a reason to drop the body.
+   * The magic-164 quarantine: a single-level body with a Dijkstra-only key and no key 23. The
+   * Conway decoder refuses it, {@code ConwayBlockBody} keeps the raw parts, and the production
+   * tracker (the same {@code applyBlock} {@link FromGenesisCertStateReplay} drives) must fold it.
+   * Under prototype-2026w36 the key-25 coin is credited to the registered reward account, the fee
+   * is taken once, and the census stays clean so forging is not vetoed. Keys 24, 26 and 27 take the
+   * same route; their deferred balance-bound is not a reason to drop the body.
    */
   @Test
   void aSingleLevelDijkstraBodyFoldsAndTheDirectDepositIsCredited() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
 
     byte[] depositBody = directDepositBody();
@@ -173,7 +172,7 @@ final class TxLevelProjectionArmingTest {
    */
   @Test
   void aW36GuardingRedeemerFoldsAndDoesNotQuarantineForging() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
 
     byte[] body = conwayBody();
@@ -186,22 +185,18 @@ final class TxLevelProjectionArmingTest {
     assertFalse(DijkstraTxLevels.INSTANCE.foldsAsLevels(body));
     assertTrue(
         DijkstraTxLevels.INSTANCE.claimsRawParts(body, witness),
-        "W36 claims the tag-6 witness so the body folds");
+        "W42 claims the tag-6 witness so the body folds");
 
     LedgerState state = seeded();
     LedgerStateTracker tracker = new LedgerStateTracker(state);
     tracker.applyBlock(
         point(),
         DijkstraSubTxWire.dijkstraRankingBlock(
-            SLOT,
-            DijkstraSubTxWire.ISSUER_VKEY,
-            List.of(body),
-            List.of(witness),
-            List.of()));
+            SLOT, DijkstraSubTxWire.ISSUER_VKEY, List.of(body), List.of(witness), List.of()));
 
     assertTrue(
         tracker.sigmaDependentStateReady(),
-        "a tag-6 body on W36 must not quarantine forging: " + state.sigmaFoldCensus().statusLine());
+        "a tag-6 body on W42 must not quarantine forging: " + state.sigmaFoldCensus().statusLine());
     assertEquals(0, state.sigmaFoldCensus().total(), state.sigmaFoldCensus().statusLine());
     assertEquals(PARENT_FEE, state.pots().orElseThrow().fees(), "the fee was folded, not dropped");
     assertEquals(OUTPUT_COIN, state.utxoStakeOf(PARENT_STAKE), "the output stake was folded");
@@ -287,9 +282,7 @@ final class TxLevelProjectionArmingTest {
     fields.put(0, DijkstraSubTxWire.inputSet(PARENT_INPUT, 0));
     fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(PARENT_ADDRESS, OUTPUT_COIN)));
     fields.put(2, new CborWriter().writeUInt(PARENT_FEE).toByteArray());
-    fields.put(
-        25,
-        DijkstraSubTxWire.withdrawals(DijkstraSubTxWire.rewardAddress(0x71), DEPOSIT));
+    fields.put(25, DijkstraSubTxWire.withdrawals(DijkstraSubTxWire.rewardAddress(0x71), DEPOSIT));
     return DijkstraSubTxWire.body(fields);
   }
 

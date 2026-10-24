@@ -82,13 +82,11 @@ final class LeiosProducerServiceW42CertifyTest {
 
   @BeforeEach
   void unarmed() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -108,7 +106,6 @@ final class LeiosProducerServiceW42CertifyTest {
     svc.enableDemoWire();
     if (wire == WireGeneration.W42) {
       // CIP wire. The demo responders stay on W36. Arming is what selects the W42 rules.
-      System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
       LeiosPrototype.arm(LeiosPrototype.W42);
       assertEquals(WireGeneration.W36, svc.demoWireGeneration());
     } else {

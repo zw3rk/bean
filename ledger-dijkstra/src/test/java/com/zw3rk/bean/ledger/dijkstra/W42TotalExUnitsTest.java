@@ -74,7 +74,6 @@ final class W42TotalExUnitsTest {
   void totalSumsSubTransactionRedeemersOnlyAtW42() {
     WitnessSet top = witness(3L);
     WitnessSet sub = witness(5L);
-    assertEquals(3L, mem(DijkstraExUnits.total(LeiosPrototype.W36, top, List.of(sub))));
     assertEquals(8L, mem(DijkstraExUnits.total(LeiosPrototype.W42, top, List.of(sub))));
     assertEquals(3L, mem(DijkstraExUnits.total(LeiosPrototype.NONE, top, List.of(sub))));
   }
@@ -91,18 +90,18 @@ final class W42TotalExUnitsTest {
     } finally {
       TxLevelProjection.resetForTesting();
     }
-    assertTrue(DijkstraTxLevels.of(LeiosPrototype.W36).subTransactionRedeemers(body).isEmpty());
+    assertTrue(DijkstraTxLevels.of(LeiosPrototype.NONE).subTransactionRedeemers(body).isEmpty());
   }
 
   @Test
   void decodedTotalFollowsTheGeneration() {
     Hierarchy hierarchy = hierarchy(2_000_000L, 1_000_000L);
-    assertEquals(TOP_MEM, mem(DijkstraExUnits.total(decode(hierarchy.tx, LeiosPrototype.W36))));
+    assertEquals(TOP_MEM, mem(DijkstraExUnits.total(decode(hierarchy.tx, LeiosPrototype.NONE))));
     assertEquals(TOTAL_MEM, mem(DijkstraExUnits.total(decode(hierarchy.tx, LeiosPrototype.W42))));
   }
 
   @Test
-  void w42PricesTheBatchAndW36PricesTheTop() {
+  void w42PricesTheBatchAndBelowW42PricesTheTop() {
     Hierarchy hierarchy = hierarchy(2_000_000L, 1_000_000L);
     ValidationException rejected =
         assertThrows(
@@ -116,7 +115,7 @@ final class W42TotalExUnitsTest {
         rejected.getMessage());
 
     try {
-      validator(hierarchy, FEE_PARAMS).validate(decode(hierarchy.tx, LeiosPrototype.W36));
+      validator(hierarchy, FEE_PARAMS).validate(decode(hierarchy.tx, LeiosPrototype.NONE));
     } catch (ValidationException later) {
       assertFalse(
           later.structuredError().orElse(null) instanceof ConwayApplyTxErr.FeeTooSmall,
@@ -125,7 +124,7 @@ final class W42TotalExUnitsTest {
   }
 
   @Test
-  void w42CapsTheBatchAndW36CapsTheTop() {
+  void w42CapsTheBatchAndBelowW42CapsTheTop() {
     Hierarchy hierarchy = hierarchy(12_000_000L, 10_000_000L);
     ValidationException rejected =
         assertThrows(
@@ -137,7 +136,7 @@ final class W42TotalExUnitsTest {
     assertTrue(rejected.getMessage().contains("1500000"), rejected.getMessage());
 
     try {
-      validator(hierarchy, EX_UNITS_PARAMS).validate(decode(hierarchy.tx, LeiosPrototype.W36));
+      validator(hierarchy, EX_UNITS_PARAMS).validate(decode(hierarchy.tx, LeiosPrototype.NONE));
     } catch (ValidationException later) {
       assertFalse(later.getMessage().contains("ExUnitsTooBigUTxO"), later.getMessage());
     }

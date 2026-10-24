@@ -663,8 +663,7 @@ final class DijkstraPhase2Test {
     assertEquals(CollectFailure.BAD_TRANSLATION, error.failure());
     assertEquals(OptionalInt.of(19), error.contextErrorTag());
     assertArrayEquals(
-        DijkstraPhase2.encodeUnsupportedScriptInSubTx(
-            WitnessSet.PlutusScript.Language.V3, subTxId),
+        DijkstraPhase2.encodeUnsupportedScriptInSubTx(WitnessSet.PlutusScript.Language.V3, subTxId),
         error.contextErrorCbor().orElseThrow());
   }
 
@@ -757,7 +756,7 @@ final class DijkstraPhase2Test {
   @Test
   void anEarlierGenerationIsNotJudged() {
     byte[] tx = v3MintTransaction(Map.of());
-    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE)) {
       DijkstraTx.DecodedTransaction decoded = decode(tx, generation);
       assertThrows(
           IllegalStateException.class,

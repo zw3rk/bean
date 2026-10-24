@@ -72,7 +72,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void aW36MempoolAdmitsAPartialWithdrawal() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
 
@@ -97,7 +97,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void aW36MempoolStillRefusesAnOverdraw() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
 
@@ -110,10 +110,11 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void theHeldTransactionCarriesTheModeItWasAdmittedUnder() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
-    assertTrue(mempool.add(withdrawTx(0x11, input(0x01), rewardAccount(ACCOUNT), FUNDED - 40_000L)));
+    assertTrue(
+        mempool.add(withdrawTx(0x11, input(0x01), rewardAccount(ACCOUNT), FUNDED - 40_000L)));
 
     assertEquals(
         LedgerValidator.WithdrawalRule.UP_TO_BALANCE,
@@ -126,10 +127,11 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void theForgeRetainsAPackedPartialWithdrawal() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
-    assertTrue(mempool.add(withdrawTx(0x11, input(0x01), rewardAccount(ACCOUNT), FUNDED - 40_000L)));
+    assertTrue(
+        mempool.add(withdrawTx(0x11, input(0x01), rewardAccount(ACCOUNT), FUNDED - 40_000L)));
 
     List<Mempool.Tx> held = mempool.snapshot();
     assertEquals(
@@ -141,7 +143,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void theForgeStillDropsAPackedTransactionTheAccountCanNoLongerCover() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01), input(0x02));
     // 60% then 50% of the same account: the first is fine, the second is not once sequenced.
@@ -160,7 +162,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void aHeldPartialWithdrawalDropsWhenTheChainShrinksTheAccountBelowIt() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
     mempool.setCurrentSlot(10L);
@@ -182,7 +184,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
 
   @Test
   void aHeldPartialWithdrawalSurvivesWhenTheAccountStillCoversIt() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerState ls = stateWith(ACCOUNT, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x01));
     mempool.setCurrentSlot(10L);

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -56,8 +57,8 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>The gate decodes closure entries with no explicit generation, so it is one of the composition
  * roots that reads the ARMED one ({@code LeiosPrototype.active()}). Arming is therefore what these
- * two tests vary, and it is what the boot sequence derives from the network's own
- * {@code dijkstra-genesis.json} in production.
+ * two tests vary, and it is what the boot sequence derives from the network's own {@code
+ * dijkstra-genesis.json} in production.
  */
 final class Regression_w36_gateB_partial_withdrawal_closure {
 
@@ -77,8 +78,8 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
   }
 
   @Test
-  void aW36PartialWithdrawalClosureFolds(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void aW42PartialWithdrawalClosureFolds(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
 
     byte[] input = filled(32, 0xAB);
     // withdraws 400_000 of the 500_000 the base holds — the network accepts this under w36
@@ -119,8 +120,8 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
   }
 
   @Test
-  void aW36OverdrawStillDoesNotFold(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void aW42OverdrawStillDoesNotFold(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
 
     byte[] input = filled(32, 0xAB);
     // declares MORE than the base holds — the honest residual of the production observation: the
@@ -137,21 +138,21 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
       assertTrue(
           verdict.reason().contains("exceeds its reward account balance"),
           "an overdraw must be reported as the w36 failure it is, so the operator can tell a"
-              + " genuine over-withdrawal from local reward drift: " + verdict.reason());
+              + " genuine over-withdrawal from local reward drift: "
+              + verdict.reason());
     }
   }
 
   @Test
-  void aW36ClosureSequencesTheRemainderAcrossTwoWithdrawals(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void aW42ClosureSequencesTheRemainderAcrossTwoWithdrawals(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
 
     byte[] inputA = filled(32, 0xAB);
     byte[] inputB = filled(32, 0xCD);
     byte[] first = withdrawTx(inputA, 300_000, 1_130_000, 170_000); // leaves 200_000
     byte[] second = withdrawTx(inputB, 200_000, 1_030_000, 170_000); // takes exactly the rest
 
-    try (LsmUtxoStore store =
-        settled(dir, Map.of(inputA, 1_000_000L, inputB, 1_000_000L))) {
+    try (LsmUtxoStore store = settled(dir, Map.of(inputA, 1_000_000L, inputB, 1_000_000L))) {
       assertEquals(
           EbFoldingBlockSink.Verdict.Decision.FOLD,
           gate(store, view(BALANCE)).validate(EB_SLOT, EB_HASH, List.of(first, second)).decision(),
@@ -161,15 +162,14 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
 
   @Test
   void aW36ClosureRejectsOneLovelaceBeyondTheRemainder(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
 
     byte[] inputA = filled(32, 0xAB);
     byte[] inputB = filled(32, 0xCD);
     byte[] first = withdrawTx(inputA, 300_000, 1_130_000, 170_000); // leaves 200_000
     byte[] second = withdrawTx(inputB, 200_001, 1_030_001, 170_000); // one over
 
-    try (LsmUtxoStore store =
-        settled(dir, Map.of(inputA, 1_000_000L, inputB, 1_000_000L))) {
+    try (LsmUtxoStore store = settled(dir, Map.of(inputA, 1_000_000L, inputB, 1_000_000L))) {
       EbFoldingBlockSink.Verdict verdict =
           gate(store, view(BALANCE)).validate(EB_SLOT, EB_HASH, List.of(first, second));
       assertEquals(
@@ -230,12 +230,16 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
             .writeBytes(rewardAddress())
             .writeUInt(withdrawal)
             .toByteArray();
-    return new CborWriter()
-        .writeArrayHeader(3)
-        .writeEncoded(rawBody)
-        .writeEncoded(vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)))
-        .writeNull()
-        .toByteArray();
+    byte[] mempool =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeEncoded(rawBody)
+            .writeEncoded(vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)))
+            .writeNull()
+            .toByteArray();
+    // The EB closure carries block transactions; wrap the mempool envelope so the W42
+    // block-transaction reader accepts it (below W42 the legacy 4-element form decodes too).
+    return TxEnvelope.blockInclusionOf(mempool);
   }
 
   private static byte[] rewardAddress() {

@@ -97,7 +97,7 @@ final class DijkstraCborDatasetMappings {
    * that admits top-level body keys 24 and 27, which the dataset's top-level bodies carry. The
    * armed default, W35, is the older magic-164 generation.
    */
-  static final LeiosPrototype PROTOTYPE = LeiosPrototype.W36;
+  static final LeiosPrototype PROTOTYPE = LeiosPrototype.W42;
 
   private static final String TX_ENTRY =
       "ledger-dijkstra/src/main/java/com/zw3rk/bean/ledger/dijkstra/DijkstraTx.java:156"

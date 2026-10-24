@@ -47,10 +47,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The forge side of the {@code prototype-2026w36} block-body reshaping. The {@code
- * block_body_hash} MECHANISM is unchanged, but its PREIMAGE is not, so a forge that keeps writing
- * the w35 shape commits a hash over the wrong array and every block it produces is rejected by the
- * network — the exact failure mode that orphaned every bean RB at the previous respin.
+ * The forge side of the {@code prototype-2026w36} block-body reshaping. The {@code block_body_hash}
+ * MECHANISM is unchanged, but its PREIMAGE is not, so a forge that keeps writing the w35 shape
+ * commits a hash over the wrong array and every block it produces is rejected by the network — the
+ * exact failure mode that orphaned every bean RB at the previous respin.
  *
  * <pre>
  *   w35  block_body  = [invalid_transactions/nil, [* transaction], leios_cert/nil, peras_cert/nil]
@@ -101,10 +101,10 @@ final class Regression_w36_forge_block_transaction_is_valid {
 
   @Test
   void aW36BodyHasNoInvalidTransactionsField() {
-    byte[] tx = NonSegregatedBlockBody.blockTransaction(cborBytes(0x10, 6), cborBytes(0x30, 4),
-        null, true);
-    byte[] assembled = NonSegregatedBlockBody.assembleW36(List.of(tx), Optional.empty(),
-        Optional.empty());
+    byte[] tx =
+        NonSegregatedBlockBody.blockTransaction(cborBytes(0x10, 6), cborBytes(0x30, 4), null, true);
+    byte[] assembled =
+        NonSegregatedBlockBody.assembleW36(List.of(tx), Optional.empty(), Optional.empty());
     assertArrayEquals(
         new CborWriter()
             .writeArrayHeader(3)
@@ -129,8 +129,9 @@ final class Regression_w36_forge_block_transaction_is_valid {
 
   @Test
   void decodeAcceptsBothGenerationsAndRefusesAnythingElse() {
-    byte[] tx = NonSegregatedBlockBody.blockTransaction(cborBytes(0x10, 6), cborBytes(0x30, 4),
-        null, false);
+    byte[] tx =
+        NonSegregatedBlockBody.blockTransaction(
+            cborBytes(0x10, 6), cborBytes(0x30, 4), null, false);
     NonSegregatedBlockBody w36 =
         NonSegregatedBlockBody.decode(
             NonSegregatedBlockBody.assembleW36(List.of(tx), Optional.empty(), Optional.empty()));
@@ -159,7 +160,7 @@ final class Regression_w36_forge_block_transaction_is_valid {
   @Test
   void theW36ForgeEmitsAThreeElementBodyAndCommitsItsFlatHash(@TempDir Path dir)
       throws IOException {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     ForgeLoop.Forged forged =
         dijkstraLoop(dir).forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
 
@@ -183,7 +184,7 @@ final class Regression_w36_forge_block_transaction_is_valid {
    */
   @Test
   void aW36ForgedInvalidTransactionDecodesBackAsInvalid(@TempDir Path dir) throws IOException {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     RawTx good = new RawTx(txBody(0x11), witnessSet(), null, true);
     RawTx bad = new RawTx(txBody(0x22), witnessSet(), null, false);
     ForgeLoop.Forged forged =

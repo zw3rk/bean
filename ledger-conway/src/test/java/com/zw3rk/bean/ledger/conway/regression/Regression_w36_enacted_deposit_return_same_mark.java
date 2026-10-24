@@ -60,6 +60,7 @@ final class Regression_w36_enacted_deposit_return_same_mark {
   private static final long DEPOSIT = 1_000L;
   private static final long UTXO = 100L;
   private static final long REWARD = 5L;
+
   /** Far enough out that the expiry pass can never be the thing that returns this deposit. */
   private static final long EXPIRES_AFTER = 200L;
 
@@ -145,7 +146,7 @@ final class Regression_w36_enacted_deposit_return_same_mark {
   /** (+) w36: the enacted return precedes SNAP, so it is in the boundary's own mark. */
   @Test
   void aW36EnactedDepositReturnIsInTheBoundarysOwnMark() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(null, List.of(ID)); // enter 101, with ID ratified entering it
 
@@ -187,7 +188,7 @@ final class Regression_w36_enacted_deposit_return_same_mark {
   /** An unknown id is inert under w36, as it is under w35 — no credit, no throw. */
   @Test
   void anUnknownEnactedIdIsANoOpUnderW36() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(null, List.of(new Governance.GovActionId(filled(32, 0x0C), 0)));
 

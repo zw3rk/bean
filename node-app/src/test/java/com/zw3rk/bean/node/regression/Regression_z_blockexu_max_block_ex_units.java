@@ -434,7 +434,7 @@ final class Regression_z_blockexu_max_block_ex_units {
     var setLeios =
         BlockValidator.class.getDeclaredMethod("setLeiosPrototype", LeiosPrototype.class);
     setLeios.setAccessible(true);
-    setLeios.invoke(validator, LeiosPrototype.W36);
+    setLeios.invoke(validator, LeiosPrototype.NONE);
     validator.setEnactedProtocolMajor(() -> 12);
 
     validator.divergences(10L, singleHierarchyBlock);
@@ -799,12 +799,12 @@ final class Regression_z_blockexu_max_block_ex_units {
   }
 
   @Test
-  void w36FoldedOnlyPoolRegistrationAtUntickedBoundaryDoesNotMarkLegUnjudgeable() {
+  void w42FoldedOnlyPoolRegistrationAtUntickedBoundaryDoesNotMarkLegUnjudgeable() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    LeiosPrototype.arm(LeiosPrototype.W36);
-    TxLevelProjection w36Levels = DijkstraTxLevels.of(LeiosPrototype.W36);
-    TxLevelProjection.arm(w36Levels);
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    TxLevelProjection w42Levels = DijkstraTxLevels.of(LeiosPrototype.W42);
+    TxLevelProjection.arm(w42Levels);
 
     byte[] poolId = filled(28, 0x33);
     byte[] vrfKeyHash = filled(32, 0x44);
@@ -879,7 +879,7 @@ final class Regression_z_blockexu_max_block_ex_units {
             .writeNull()
             .writeNull()
             .toByteArray();
-    ConwayBlockBody block = ConwayBlockBody.decodeNonSegregated(rawBlock, 12, w36Levels);
+    ConwayBlockBody block = ConwayBlockBody.decodeNonSegregated(rawBlock, 12, w42Levels);
 
     Map<Transaction.Input, UtxoEntry> view = new HashMap<>();
     view.put(INPUT_1, ConwayTx.decodeTxOutEntry(DijkstraSubTxWire.txOut(keyAddress(), 5_000_000L)));

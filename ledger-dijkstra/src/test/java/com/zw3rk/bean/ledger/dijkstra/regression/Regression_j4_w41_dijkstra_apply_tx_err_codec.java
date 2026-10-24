@@ -928,7 +928,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
 
   /**
    * (+) Valid W41 neighbour: the same guarded V4 transaction without a pointer output or extra
-   * redeemer is admitted by the W41 mempool, while W36 still refuses it at decode.
+   * redeemer is admitted by the W41 mempool, while below W42 it is still refused at decode.
    */
   @Test
   void validW41NeighbourWithoutContextErrorIsAdmitted() {
@@ -948,11 +948,11 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
     assertInstanceOf(Mempool.Accepted.class, w41.admit(rawTx));
 
     TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W36));
-    Mempool w36 = new Mempool(baseUtxo(), pparams(), -1, 1_000_000L);
-    w36.setDijkstraTip(() -> true);
-    Mempool.Rejected w36Rejected = assertInstanceOf(Mempool.Rejected.class, w36.admit(rawTx));
-    assertTrue(w36Rejected.reason().startsWith("malformed transaction:"));
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.NONE));
+    Mempool preW42 = new Mempool(baseUtxo(), pparams(), -1, 1_000_000L);
+    preW42.setDijkstraTip(() -> true);
+    Mempool.Rejected preW42Rejected = assertInstanceOf(Mempool.Rejected.class, preW42.admit(rawTx));
+    assertTrue(preW42Rejected.reason().startsWith("malformed transaction:"));
   }
 
   /**

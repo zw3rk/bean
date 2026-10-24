@@ -150,15 +150,12 @@ final class Regression_cbor44_1_w42_gov_action_shapes {
   /** (+) Off W42 the same proposal is still refused (the new arm is W42-only). */
   @Test
   void preW42ProposalWithLeiosTagRefused() {
-    for (LeiosPrototype generation :
-        new LeiosPrototype[] {LeiosPrototype.NONE, LeiosPrototype.W36}) {
-      assertThrows(
-          CborException.class,
-          () ->
-              StockCbor.reencode(
-                  StockShapes.proposalProcedure(generation), procedure(UPDATE_CANONICAL)),
-          generation.toString());
-    }
+    assertThrows(
+        CborException.class,
+        () ->
+            StockCbor.reencode(
+                StockShapes.proposalProcedure(LeiosPrototype.NONE), procedure(UPDATE_CANONICAL)),
+        "NONE");
   }
 
   /** (+) A tag-48 proposal canonicalizes at every generation (no behaviour change). */
@@ -167,9 +164,7 @@ final class Regression_cbor44_1_w42_gov_action_shapes {
     byte[] update = new CborWriter().writeMapHeader(1).writeUInt(48).writeUInt(7).toByteArray();
     byte[] canonical = procedure(update);
     for (LeiosPrototype generation :
-        new LeiosPrototype[] {
-          LeiosPrototype.NONE, LeiosPrototype.W36, LeiosPrototype.W42,
-        }) {
+        new LeiosPrototype[] {LeiosPrototype.NONE, LeiosPrototype.W42}) {
       LeiosPrototype.resetForTesting();
       LeiosPrototype.arm(generation);
       assertArrayEquals(

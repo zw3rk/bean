@@ -99,7 +99,7 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
             ValidationException.class,
             () ->
                 validator(utxoWithSubReferenceScript(), accounts())
-                    .validate(decode(tx, LeiosPrototype.W36)),
+                    .validate(decode(tx, LeiosPrototype.W42)),
             "getScriptsProvided is recursive: the V3 the PARENT needs resolves against a SUB's"
                 + " reference script, so legacyMode holds and the partial withdrawal must be"
                 + " rejected exactly as the network rejects it");
@@ -121,7 +121,7 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
     assertDoesNotThrow(
         () ->
             validator(utxoWithSubReferenceScript(), accounts())
-                .validate(decode(tx, LeiosPrototype.W36)),
+                .validate(decode(tx, LeiosPrototype.W42)),
         "legacyMode restores the OLD rule, not a stricter one");
   }
 
@@ -139,7 +139,7 @@ final class Regression_w36_legacy_reference_script_on_sub_input {
     // against "fail closed whenever sub-transactions exist", which would be a false reject.
     assertDoesNotThrow(
         () ->
-            validator(utxoWithoutAnyScript(), accounts()).validate(decode(tx, LeiosPrototype.W36)),
+            validator(utxoWithoutAnyScript(), accounts()).validate(decode(tx, LeiosPrototype.W42)),
         "an unresolvable needed hash must not force the exact-drain branch");
   }
 

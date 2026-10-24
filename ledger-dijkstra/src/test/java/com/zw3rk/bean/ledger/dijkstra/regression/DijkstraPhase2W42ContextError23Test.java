@@ -80,7 +80,6 @@ final class DijkstraPhase2W42ContextError23Test {
 
   @AfterEach
   void resetArm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
   }
@@ -88,7 +87,6 @@ final class DijkstraPhase2W42ContextError23Test {
   /** (−) Unarmed: the same guards still answer the W41 map, datum included. */
   @Test
   void unarmedKeepsTheCredentialToDatumMap() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     assertArrayEquals(w41Map(), contextError());
   }
@@ -99,7 +97,6 @@ final class DijkstraPhase2W42ContextError23Test {
    */
   @Test
   void armedW42AnswersTheCredentialSet() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] answered = contextError();
     assertArrayEquals(w42Set(), answered);

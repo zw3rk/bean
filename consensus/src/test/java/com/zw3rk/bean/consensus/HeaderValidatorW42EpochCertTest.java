@@ -51,7 +51,6 @@ final class HeaderValidatorW42EpochCertTest {
 
   @AfterEach
   void restore() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
   }
@@ -75,7 +74,6 @@ final class HeaderValidatorW42EpochCertTest {
   /** The W41 header rule, with the epoch map plumbed, still certifies across the boundary. */
   @Test
   void anUnarmedNodeAcceptsTheSameCrossing() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.W41);
     LeiosHeaderVerdict verdict = check(4, 5);
@@ -83,7 +81,6 @@ final class HeaderValidatorW42EpochCertTest {
   }
 
   private static void armW42() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.W41);
   }

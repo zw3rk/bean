@@ -48,11 +48,15 @@ final class LeiosPrototypeActiveW41Test {
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w41"));
   }
 
-  /** The property does not select W36 either. Boot asserts it against the genesis, then arms. */
+  /**
+   * The property does not select W42 either. Boot asserts it against the genesis, then arms. A
+   * retired w36 assertion is refused when parsed.
+   */
   @Test
-  void anUnarmedW36AssertionDoesNotSelect() {
-    System.setProperty(LeiosPrototype.PROPERTY, "w36");
+  void anUnarmedW42AssertionDoesNotSelect() {
+    System.setProperty(LeiosPrototype.PROPERTY, "w42");
     assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w36"));
   }
 }

@@ -47,8 +47,8 @@ import org.junit.jupiter.api.Test;
  * <p>(-) A {@code ParameterChange} touching only keys {@code 49..56} computed an empty {@code
  * modifiedGroups} set (SPO {@code SECURITY} threshold classification in {@code Ratify} collapsed),
  * and an enacted one failed to update indices {@code 46..53} of the 54-element {@code PParams}
- * array. (+) With no generation armed (or {@code W36}), keys {@code 49..56} stay unmapped, so
- * {@code DijkstraLeiosPParamKeysTest} and {@code EnactTest} keep passing.
+ * array. (+) With no generation armed (or {@code NONE} armed), keys {@code 49..56} stay unmapped,
+ * so {@code DijkstraLeiosPParamKeysTest} and {@code EnactTest} keep passing.
  */
 final class Regression_plt5_1_w42_pparam_keys_49_to_56 {
 
@@ -143,10 +143,10 @@ final class Regression_plt5_1_w42_pparam_keys_49_to_56 {
     }
   }
 
-  /** (+) Under W36 keys {@code 49..56} stay unmapped too. */
+  /** (+) With NONE armed keys {@code 49..56} stay unmapped too. */
   @Test
-  void w36KeepsKeys49To56Unmapped() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void noneKeepsKeys49To56Unmapped() {
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     for (int key = 49; key <= 56; key++) {
       PParamGroups.Modified m = PParamGroups.modifiedGroups(ppu(key));
       assertTrue(m.dRepGroups().isEmpty(), "DRep groups of key " + key);

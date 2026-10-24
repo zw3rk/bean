@@ -49,9 +49,8 @@ final class Regression_w36_exact_drain_still_valid {
     byte[] tx = withdrawalTx(INPUT, keyRewardAccount(), BALANCE);
     assertDoesNotThrow(
         () ->
-            validator(
-                    fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                .validate(decode(tx, LeiosPrototype.W36)),
+            validator(fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
+                .validate(decode(tx, LeiosPrototype.W42)),
         "declared == balance satisfies declared <= balance");
   }
 }

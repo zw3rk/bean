@@ -123,11 +123,11 @@ final class Regression_lf4_w41_parent_supplemental_datums_include_sub_transactio
     assertNotAllowed(LeiosPrototype.W42, hierarchy(STRAY_DATUM));
   }
 
-  /** (+) W36 is unchanged: the allowed set is the parent's own, so both are refused. */
+  /** (+) Below W42 the allowed set is the parent's own, so both are refused. */
   @Test
-  void w36StillRefusesASubTransactionsDatums() {
-    assertNotAllowed(LeiosPrototype.W36, hierarchy(OUTPUT_DATUM));
-    assertNotAllowed(LeiosPrototype.W36, hierarchy(REFERENCED_DATUM));
+  void belowW42StillRefusesASubTransactionsDatums() {
+    assertNotAllowed(LeiosPrototype.NONE, hierarchy(OUTPUT_DATUM));
+    assertNotAllowed(LeiosPrototype.NONE, hierarchy(REFERENCED_DATUM));
   }
 
   private static void assertNotAllowed(LeiosPrototype generation, byte[] tx) {

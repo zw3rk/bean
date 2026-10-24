@@ -87,7 +87,7 @@ final class LevelProjectionsPassUnionTest {
                         .toByteArray())));
     return DijkstraTx.decodeTransaction(
         signed(body(inputs(PARENT_IN), outputs(PARENT_COIN - FEE), fee(FEE), subTransactions(sub))),
-        LeiosPrototype.W36);
+        LeiosPrototype.W42);
   }
 
   private static RewardAccountView accounts() {
@@ -123,7 +123,7 @@ final class LevelProjectionsPassUnionTest {
     RewardAccountView.Overlay overlay =
         LedgerValidator.openAccountsPass(accounts(), DijkstraLedgerValidator.levelProjections(tx));
     assertNotNull(overlay, "the sub level's account is in the union");
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     DijkstraLedgerValidator validator = HierarchyWire.validator(HierarchyWire.utxo());
     validator.pinAccounts(overlay);
     assertDoesNotThrow(() -> validator.validate(tx));
