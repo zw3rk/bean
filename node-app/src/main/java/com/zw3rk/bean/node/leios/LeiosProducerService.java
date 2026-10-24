@@ -2310,6 +2310,35 @@ public final class LeiosProducerService {
     return ebRefScriptCapForEpoch.applyAsLong(slotToEpoch.applyAsLong(slot));
   }
 
+  /**
+   * LEI30-1: the governed {@code maxEndorserBlockExecutionUnits} (update key 47) per EPOCH; {@link
+   * Long#MAX_VALUE} (no budget) until sources are installed, which is the case wherever nothing is
+   * governed.
+   */
+  private volatile java.util.function.LongUnaryOperator ebExUnitsMemForEpoch =
+      epoch -> Long.MAX_VALUE;
+
+  private volatile java.util.function.LongUnaryOperator ebExUnitsStepsForEpoch =
+      epoch -> Long.MAX_VALUE;
+
+  /** Install the per-epoch EB execution-unit budgets (production: {@link LeiosParamsSchedule}). */
+  public void setEbExUnitsSources(
+      java.util.function.LongUnaryOperator memForEpoch,
+      java.util.function.LongUnaryOperator stepsForEpoch) {
+    this.ebExUnitsMemForEpoch = java.util.Objects.requireNonNull(memForEpoch, "memForEpoch");
+    this.ebExUnitsStepsForEpoch = java.util.Objects.requireNonNull(stepsForEpoch, "stepsForEpoch");
+  }
+
+  /** The EB execution-unit memory budget in force at {@code slot}. */
+  public long ebExUnitsMemAt(long slot) {
+    return ebExUnitsMemForEpoch.applyAsLong(slotToEpoch.applyAsLong(slot));
+  }
+
+  /** The EB execution-unit steps budget in force at {@code slot}. */
+  public long ebExUnitsStepsAt(long slot) {
+    return ebExUnitsStepsForEpoch.applyAsLong(slotToEpoch.applyAsLong(slot));
+  }
+
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
   public int committeeSize() {
     return committeeState.committee().size();
@@ -3215,6 +3244,8 @@ public final class LeiosProducerService {
     }
     // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
     // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
+    // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
+    // the slot's epoch (ungoverned: MAX_VALUE, no budget).
     LeiosParams inForce = paramsAt(slot);
     Optional<EndorserBlock> forged =
         notifier.forgeFrom(
@@ -3223,7 +3254,9 @@ public final class LeiosProducerService {
             inForce.reservationExpirySlot(slot),
             inForce.sizeEbTx(),
             forgeGeneration(),
-            inForce.sizeEb());
+            inForce.sizeEb(),
+            ebExUnitsMemAt(slot),
+            ebExUnitsStepsAt(slot));
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }

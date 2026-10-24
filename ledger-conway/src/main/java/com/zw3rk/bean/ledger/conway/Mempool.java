@@ -833,7 +833,12 @@ public final class Mempool {
       LedgerValidator.EnactedGovView enactedGovView,
       long ledgerEpoch,
       long ratifyEnteredEpoch,
-      BoundaryClock boundaryClock) {
+      BoundaryClock boundaryClock,
+      // NDC-L1: the live governance source the forge re-reads after its certificate snapshot, so
+      // the proposal set and the committee view come from the same post-RATIFY state. Null on
+      // paths that predate it (and in tests that build the state by hand): the captured {@code
+      // govState} is then used as before.
+      java.util.function.Supplier<GovState> governanceSource) {
 
     /**
      * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from {@code
@@ -880,6 +885,7 @@ public final class Mempool {
           enactedGovView,
           ledgerEpoch,
           -1L,
+          null,
           null);
     }
 
@@ -1019,7 +1025,10 @@ public final class Mempool {
           null,
           ledgerEpoch,
           ratifyEnteredEpoch,
-          boundaryClock);
+          boundaryClock,
+          // NDC-L1: the live source rides along, so the ticked state's forge still refreshes
+          // the proposal set after its certificate snapshot.
+          governanceSource);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -1042,7 +1051,8 @@ public final class Mempool {
           enactedGovView,
           ledgerEpoch,
           ratifyEnteredEpoch,
-          boundaryClock);
+          boundaryClock,
+          governanceSource);
     }
   }
 
@@ -2527,7 +2537,11 @@ public final class Mempool {
         ratifyEntered,
         enteredSource == null && ledgerSource == null
             ? null
-            : new BoundaryClock(ledgerSource, enteredSource));
+            : new BoundaryClock(ledgerSource, enteredSource),
+        // NDC-L1: the live source itself, so the forge refreshes the proposal set after its
+        // certificate snapshot (the committee view and the proposal set then come from the same
+        // post-RATIFY state).
+        sources.govState());
   }
 
   /**

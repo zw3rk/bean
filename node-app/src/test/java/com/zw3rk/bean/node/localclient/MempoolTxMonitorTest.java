@@ -34,10 +34,10 @@ import org.junit.jupiter.api.Test;
  * bstr(txid)]}), with the byte capacity and used bytes — what {@code cardano-cli query tx-mempool}
  * reads.
  *
- * <p>A-MED-25a: the era arm is per transaction, derived from the shape the mempool stored — Conway's
- * 4-element {@code [body, wits, is_valid, aux]} vs Dijkstra's 3-element {@code [body, wits, aux]}.
- * Hardcoding index 6 made {@code tx-exists} answer <b>false</b> for a genuinely-held Dijkstra
- * transaction on magic-164, because {@code HasTx} is a byte comparison of the GenTxId.
+ * <p>A-MED-25a: the era arm is per transaction, derived from the shape the mempool stored —
+ * Conway's 4-element {@code [body, wits, is_valid, aux]} vs Dijkstra's 3-element {@code [body,
+ * wits, aux]}. Hardcoding index 6 made {@code tx-exists} answer <b>false</b> for a genuinely-held
+ * Dijkstra transaction on magic-164, because {@code HasTx} is a byte comparison of the GenTxId.
  */
 final class MempoolTxMonitorTest {
 
@@ -92,12 +92,10 @@ final class MempoolTxMonitorTest {
 
     // GenTx is the Conway HardFork wrap [6, #6.24(tx)] => prefix 82 06 d8 18 (array(2), 6, tag 24).
     assertArrayEquals(
-        new byte[] {(byte) 0x82, 0x06, (byte) 0xd8, 0x18},
-        Arrays.copyOf(snapshot.txs().get(0), 4));
+        new byte[] {(byte) 0x82, 0x06, (byte) 0xd8, 0x18}, Arrays.copyOf(snapshot.txs().get(0), 4));
     // GenTxId is [6, bstr(32-byte txid)] => prefix 82 06 58 20 (array(2), 6, bytes(32)).
     assertArrayEquals(
-        new byte[] {(byte) 0x82, 0x06, 0x58, 0x20},
-        Arrays.copyOf(snapshot.txIds().get(0), 4));
+        new byte[] {(byte) 0x82, 0x06, 0x58, 0x20}, Arrays.copyOf(snapshot.txIds().get(0), 4));
     // (+) tx-exists for the Conway id a Conway cli sends still matches, byte for byte.
     byte[] txId = mempool.snapshot().get(0).transaction().txId();
     assertTrue(
@@ -136,7 +134,8 @@ final class MempoolTxMonitorTest {
 
   @Test
   void txExistsAnswersTrueForAHeldDijkstraTx() {
-    // The reported failure: `query tx-exists <txid>` on a Dijkstra chain answered false for a tx the
+    // The reported failure: `query tx-exists <txid>` on a Dijkstra chain answered false for a tx
+    // the
     // node genuinely held, because HasTx byte-compares the GenTxId and we served Conway's index.
     Mempool mempool = Mempool.witnessesValid(4L << 20);
     mempool.setDijkstraTip(() -> true);
@@ -161,5 +160,122 @@ final class MempoolTxMonitorTest {
    */
   private static boolean hasTx(LocalTxMonitorHandler.Snapshot snapshot, byte[] genTxIdCbor) {
     return snapshot.txIds().stream().anyMatch(id -> Arrays.equals(id, genTxIdCbor));
+  }
+
+  // ---- N2C32-1: HasTx matches by (eraIndex, txId) value, not by probe bytes -------------------
+
+  /**
+   * {@code HasTx} as {@code LocalTxMonitorServer} answers it since N2C32-1: both the indexed ids
+   * and the client's probe go through {@link MempoolTxMonitor#normalizeTxId}.
+   */
+  private static boolean hasTxNormalized(
+      MempoolTxMonitor monitor, LocalTxMonitorHandler.Snapshot snapshot, byte[] genTxIdCbor) {
+    java.nio.ByteBuffer probe = monitor.normalizeTxId(genTxIdCbor);
+    return snapshot.txIds().stream().anyMatch(id -> monitor.normalizeTxId(id).equals(probe));
+  }
+
+  @Test
+  void nonCanonicalGenTxIdEncodingsMatchTheHeldTx() {
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(0)));
+    byte[] txId = mempool.snapshot().get(0).transaction().txId();
+    MempoolTxMonitor monitor = new MempoolTxMonitor(mempool);
+    LocalTxMonitorHandler.Snapshot snapshot = monitor.snapshot();
+
+    byte[] canonical = GenTx.genTxId(GenTx.CONWAY_ERA_INDEX, txId);
+    // Non-minimal era uint, non-minimal array header, indefinite array, chunked byte string, and
+    // all of them at once — every one names the same (eraIndex, txId) value.
+    byte[][] variants = {
+      canonical,
+      concat(hex("82 18 06 58 20"), txId),
+      concat(hex("98 02 06 58 20"), txId),
+      concat(hex("9F 06 58 20"), txId, hex("FF")),
+      concat(hex("82 06 5F 58 20"), txId, hex("FF")),
+      concat(hex("9F 18 06 5F 58 20"), txId, hex("FF FF")),
+    };
+    for (byte[] variant : variants) {
+      assertEquals(
+          monitor.normalizeTxId(canonical),
+          monitor.normalizeTxId(variant),
+          "a valid alternate encoding must index as the canonical id");
+      assertTrue(
+          hasTxNormalized(monitor, snapshot, variant),
+          "HasTx with a non-canonical encoding must still hit the held tx");
+    }
+    // (-) a different era arm or a different hash is a different GenTxId and must miss.
+    assertFalse(
+        hasTxNormalized(monitor, snapshot, GenTx.genTxId(GenTx.DIJKSTRA_ERA_INDEX, txId)),
+        "era 7 names a different GenTxId than the held era-6 one");
+    byte[] absent = new byte[32];
+    absent[0] = 0x01;
+    assertFalse(hasTxNormalized(monitor, snapshot, GenTx.genTxId(GenTx.CONWAY_ERA_INDEX, absent)));
+  }
+
+  @Test
+  void nonCanonicalDijkstraGenTxIdMatchesTheHeldDijkstraTx() {
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    mempool.setDijkstraTip(() -> true);
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(7)));
+    byte[] txId = mempool.snapshot().get(0).transaction().txId();
+    MempoolTxMonitor monitor = new MempoolTxMonitor(mempool);
+    LocalTxMonitorHandler.Snapshot snapshot = monitor.snapshot();
+
+    byte[] canonical = GenTx.genTxId(GenTx.DIJKSTRA_ERA_INDEX, txId);
+    byte[] variant = concat(hex("98 02 18 07 58 20"), txId);
+    assertEquals(monitor.normalizeTxId(canonical), monitor.normalizeTxId(variant));
+    assertTrue(hasTxNormalized(monitor, snapshot, variant));
+    assertFalse(
+        hasTxNormalized(monitor, snapshot, GenTx.genTxId(GenTx.CONWAY_ERA_INDEX, txId)),
+        "a Conway-labelled id must NOT match a Dijkstra-era tx");
+  }
+
+  @Test
+  void malformedGenTxIdProbesFallBackToRawBytesAndMiss() {
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(0)));
+    MempoolTxMonitor monitor = new MempoolTxMonitor(mempool);
+    LocalTxMonitorHandler.Snapshot snapshot = monitor.snapshot();
+
+    // Not a GenTxId at all, wrong arity, short hash, trailing bytes, out-of-range era: none of
+    // them may throw, and none may match — each falls back to its raw bytes.
+    byte[] txId = mempool.snapshot().get(0).transaction().txId();
+    byte[][] malformed = {
+      {0x03},
+      concat(hex("83 06 58 20"), txId, hex("00")),
+      concat(hex("82 06 58 1F"), Arrays.copyOf(txId, 31)),
+      concat(hex("82 06 58 20"), txId, hex("00")),
+      concat(hex("82 18 08 58 20"), txId),
+    };
+    for (byte[] probe : malformed) {
+      assertArrayEquals(
+          probe,
+          GenTx.normalizeGenTxId(probe),
+          "a malformed probe must fall back to its raw bytes");
+      assertFalse(
+          hasTxNormalized(monitor, snapshot, probe), "a malformed probe must miss, not match");
+    }
+  }
+
+  private static byte[] hex(String spaced) {
+    String compact = spaced.replace(" ", "");
+    byte[] out = new byte[compact.length() / 2];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = (byte) Integer.parseInt(compact.substring(2 * i, 2 * i + 2), 16);
+    }
+    return out;
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int len = 0;
+    for (byte[] p : parts) {
+      len += p.length;
+    }
+    byte[] out = new byte[len];
+    int at = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, at, p.length);
+      at += p.length;
+    }
+    return out;
   }
 }

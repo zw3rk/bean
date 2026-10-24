@@ -76,7 +76,7 @@ public final class LocalTxMonitorServer {
               acquired
                   ? handler.awaitSnapshot(snapshot) // MsgAwaitAcquire: wait for a new snapshot
                   : handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
-          txIdIndex = indexTxIds(snapshot);
+          txIdIndex = indexTxIds(snapshot, handler);
           cursor = 0;
           acquired = true;
           channel.send(LocalTxMonitor.acquired(snapshot.slotNo()));
@@ -91,7 +91,8 @@ public final class LocalTxMonitorServer {
         case LocalTxMonitorMessage.HasTx hasTx -> {
           requireAcquired(acquired);
           channel.send(
-              LocalTxMonitor.replyHasTx(txIdIndex.contains(ByteBuffer.wrap(hasTx.txIdCbor()))));
+              LocalTxMonitor.replyHasTx(
+                  txIdIndex.contains(handler.normalizeTxId(hasTx.txIdCbor()))));
         }
         case LocalTxMonitorMessage.GetSizes ignored -> {
           requireAcquired(acquired);
@@ -143,11 +144,16 @@ public final class LocalTxMonitorServer {
    * Index a snapshot's GenTxIds for O(1) {@code HasTx} answers. The responder previously scanned
    * the list linearly per query, so a local client could force O(n) byte-comparisons per message;
    * the index is built once per Acquire and dropped on Release.
+   *
+   * <p>N2C32-1: keys are the handler's {@link LocalTxMonitorHandler#normalizeTxId normalized} ids —
+   * the same function the {@code HasTx} probe applies — so a non-canonical encoding of a held id
+   * matches the indexed one.
    */
-  private static Set<ByteBuffer> indexTxIds(LocalTxMonitorHandler.Snapshot snapshot) {
+  private static Set<ByteBuffer> indexTxIds(
+      LocalTxMonitorHandler.Snapshot snapshot, LocalTxMonitorHandler handler) {
     Set<ByteBuffer> index = new HashSet<>(Math.max(16, snapshot.txIds().size() * 2));
     for (byte[] txId : snapshot.txIds()) {
-      index.add(ByteBuffer.wrap(txId));
+      index.add(handler.normalizeTxId(txId));
     }
     return index;
   }

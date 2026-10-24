@@ -85,6 +85,53 @@ public final class GenTx {
   }
 
   /**
+   * N2C32-1: the canonical bytes of a {@code GenTxId} CBOR item — {@code [eraIndex, bstr(txid)]} as
+   * {@link #genTxId} encodes it — so a {@code HasTx} probe carrying a valid alternate
+   * representation of the same {@code (eraIndex, txId)} value (a non-minimal uint era, a
+   * non-minimal or indefinite array header, a chunked indefinite tx-id byte string) matches the
+   * served id by value instead of missing by bytes.
+   *
+   * <p>Anything that is not exactly a 2-element array (definite or indefinite) of an unsigned era
+   * index in {@code [0, DIJKSTRA_ERA_INDEX]} and a 32-byte string, with no trailing bytes, falls
+   * back to {@code rawGenTxIdCbor} unchanged: a malformed probe then simply misses (it cannot name
+   * a held id), and the protocol never tears down over a probe. Never throws.
+   */
+  public static byte[] normalizeGenTxId(byte[] rawGenTxIdCbor) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(rawGenTxIdCbor));
+      if (r.peekMajorType() != 4) {
+        return rawGenTxIdCbor;
+      }
+      long header = r.readArrayHeader();
+      if (header != 2 && header != -1) {
+        return rawGenTxIdCbor;
+      }
+      long era = r.readUInt();
+      if (era < 0 || era > DIJKSTRA_ERA_INDEX) {
+        return rawGenTxIdCbor;
+      }
+      if (r.peekMajorType() != 2) {
+        return rawGenTxIdCbor;
+      }
+      byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (txId.length != 32) {
+        return rawGenTxIdCbor;
+      }
+      if (header == -1) {
+        if (!r.tryReadBreak()) {
+          return rawGenTxIdCbor;
+        }
+      }
+      if (r.hasRemaining()) {
+        return rawGenTxIdCbor;
+      }
+      return genTxId((int) era, txId);
+    } catch (RuntimeException malformed) {
+      return rawGenTxIdCbor;
+    }
+  }
+
+  /**
    * The era telescope index a <b>standalone</b> transaction belongs to, read from its own shape: a
    * Conway transaction is the 4-element {@code [body, wits, is_valid, aux/null]} while Dijkstra
    * dropped the top-level {@code is_valid} to the block-level {@code invalid_transactions}, leaving

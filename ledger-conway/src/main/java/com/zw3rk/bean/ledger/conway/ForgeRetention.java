@@ -179,6 +179,18 @@ final class ForgeRetention {
               ? null
               : certStateSource.snapshot(
                   credentials, CertStateSource.poolIdsFor(packedTransactions));
+      // NDC-L1: the committee view above is refreshed from the live source after RATIFY may have
+      // run; refresh the governance state from its live source too, so the proposal set and the
+      // committee view come from the same post-RATIFY state. A null source (or answer) keeps the
+      // captured state, as before.
+      java.util.function.Supplier<GovState> governanceSource =
+          parentState == null ? null : parentState.governanceSource();
+      if (governanceSource != null) {
+        GovState refreshed = governanceSource.get();
+        if (refreshed != null) {
+          currentGovState = refreshed;
+        }
+      }
       parentStateValidator.setCertState(currentCertState);
       // The registration rules, as at admission.
       dreps = currentCertState == null ? null : new CertState.DRepRegistrations(currentCertState);
@@ -663,8 +675,8 @@ final class ForgeRetention {
    * </ul>
    *
    * False only when a source is not wired at all ({@code -1}: no map, no ledger-epoch source),
-   * which a production producer cannot be ({@code StatefulValidationWiring} wires both and the
-   * boot refuses to start without the map); unit fixtures and the IT producers without them keep
+   * which a production producer cannot be ({@code StatefulValidationWiring} wires both and the boot
+   * refuses to start without the map); unit fixtures and the IT producers without them keep
    * packing.
    */
   static boolean ledgerBoundaryAhead(Mempool.ForgeValidationState s) {

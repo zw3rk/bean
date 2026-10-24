@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
@@ -23,22 +24,18 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
@@ -47,6 +44,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.GovernanceBoot.RatifySeed;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -66,11 +64,9 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import com.zw3rk.bean.node.GovernanceBoot.RatifySeed;
 
 /**
  * cardano-bean as a <b>full node</b>: connect to the network, follow the chain into the ChainDb,
@@ -310,12 +306,12 @@ public final class FullNodeMain {
    * <p>Measured on magic-164, 2026-08-29: {@link #MEMPOOL_TXCOUNT_PROP}'s shed policy evicts only
    * NON-local transactions ("a local-origin transaction is never shed to make room"). Under an
    * all-local submission flood the pool filled to its 10,000 cap with nothing but local
-   * transactions, so every later admit found no eligible victim and was rejected — {@code
-   * "mempool tx-count budget exceeded (10000); no non-local transaction available to shed"} at
-   * ~420/s, 181,330 rejects and 0 accepts in one window. RELAYED transactions were rejected by the
-   * same rule, so the node stopped accepting anything at all and stopped pulling over N2N. With
-   * {@link com.zw3rk.bean.ledger.conway.Mempool#setMaxAgeSlots(long)} defaulting to 0
-   * (disabled — "keeps all") nothing aged out either: the pool sat at {@code kept=10000 dropped=0}
+   * transactions, so every later admit found no eligible victim and was rejected — {@code "mempool
+   * tx-count budget exceeded (10000); no non-local transaction available to shed"} at ~420/s,
+   * 181,330 rejects and 0 accepts in one window. RELAYED transactions were rejected by the same
+   * rule, so the node stopped accepting anything at all and stopped pulling over N2N. With {@link
+   * com.zw3rk.bean.ledger.conway.Mempool#setMaxAgeSlots(long)} defaulting to 0 (disabled —
+   * "keeps all") nothing aged out either: the pool sat at {@code kept=10000 dropped=0}
    * indefinitely, drainable only by the node forging its own blocks.
    *
    * <p>This wires that existing setter, which had no production caller. It is a BACKSTOP against
@@ -342,8 +338,7 @@ public final class FullNodeMain {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🧪 mempool age backstop enabled: %d slots via -D%s",
-            v, MEMPOOL_MAX_AGE_SLOTS_PROP));
+            "🧪 mempool age backstop enabled: %d slots via -D%s", v, MEMPOOL_MAX_AGE_SLOTS_PROP));
     return v;
   }
 
@@ -353,10 +348,10 @@ public final class FullNodeMain {
   /**
    * Parse {@link #VOTE_VALIDATE_PROP}: {@code off} disables the vote-time closure check entirely
    * ({@code null}); {@code enforce} selects the owner-gated {@link
-   * LeiosVoteClosureCheck.Mode#ENFORCE}; anything else — unset, blank, or a typo — falls back
-   * to {@link LeiosVoteClosureCheck.Mode#MONITOR}, the shipped default that can never reduce
-   * participation (see {@link LeiosVoteClosureCheck}'s class doc). A mis-set flag must never
-   * fail startup, so an unrecognized non-blank value is logged rather than rejected.
+   * LeiosVoteClosureCheck.Mode#ENFORCE}; anything else — unset, blank, or a typo — falls back to
+   * {@link LeiosVoteClosureCheck.Mode#MONITOR}, the shipped default that can never reduce
+   * participation (see {@link LeiosVoteClosureCheck}'s class doc). A mis-set flag must never fail
+   * startup, so an unrecognized non-blank value is logged rather than rejected.
    */
   static LeiosVoteClosureCheck.Mode voteValidateMode(String prop) {
     if (prop == null || prop.isBlank()) {
@@ -555,12 +550,7 @@ public final class FullNodeMain {
       hooks.onStage("follow-sinks");
       FollowSinkStage.FollowSinks followSinks =
           FollowSinkStage.compose(
-              bootConfig,
-              bootStorage,
-              ledgerContext,
-              peerSelection,
-              armedValidation,
-              foldSinks);
+              bootConfig, bootStorage, ledgerContext, peerSelection, armedValidation, foldSinks);
       hooks.onStage("production");
       ProductionStage.Production production =
           ProductionStage.start(
@@ -790,8 +780,8 @@ public final class FullNodeMain {
      * NDC-B18: the members in force at {@code point}: the live ones, less every adoption made by a
      * block after it. Empty when {@code point} is older than the history kept. Monitor-local like
      * the committee itself: a reorg across a boundary does not roll the adoption back, so a point
-     * on a competing branch below the adopting block gets the members before it, which is right
-     * for the point and is what the branch's own fold re-derives.
+     * on a competing branch below the adopting block gets the members before it, which is right for
+     * the point and is what the branch's own fold re-derives.
      */
     synchronized Optional<Map<Credential, Long>> membersAt(
         com.zw3rk.bean.ledger.conway.LedgerPoint point) {
@@ -825,11 +815,11 @@ public final class FullNodeMain {
       }
     }
 
-    private void adoptEnacted(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
+    private void adoptEnacted(
+        GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
       for (com.zw3rk.bean.ledger.conway.Governance.GovActionId id : o.enactedIds()) {
         var action = gov.proposal(id).map(p -> p.action()).orElse(null);
-        if (action
-            instanceof com.zw3rk.bean.ledger.conway.Governance.GovAction.NoConfidence) {
+        if (action instanceof com.zw3rk.bean.ledger.conway.Governance.GovAction.NoConfidence) {
           members = Map.of(); // ensCommittee .~ SNothing
           present = false;
         } else if (action
@@ -862,7 +852,8 @@ public final class FullNodeMain {
       members = Map.copyOf(committee.members());
       quorum = committee.quorum();
       present = committee.present();
-      history.clear(); // the adoptions of the state this replaces say nothing about the restored one
+      history
+          .clear(); // the adoptions of the state this replaces say nothing about the restored one
       staleFromEpoch = Long.MAX_VALUE; // an exact committee from a sidecar repairs a skipped one
     }
 
@@ -934,8 +925,8 @@ public final class FullNodeMain {
    * into a run, served over N2C, spent by the producer. This is the era-aware binding that closes
    * it, the settled-store sibling of {@link #validateRecoveredVolatileBlock}: it re-derives the
    * block's identity from the stored header and then runs the shared {@link FetchedBlockVerifier},
-   * whose {@code block_body_hash} check is what actually covers the <em>body</em> —
-   * {@code blake2b-256(header)} alone would not.
+   * whose {@code block_body_hash} check is what actually covers the <em>body</em> — {@code
+   * blake2b-256(header)} alone would not.
    *
    * <p>No parent-hash argument, unlike the volatile validator: the settled store's own open-time
    * scan already enforces contiguous block numbers, and a read serves one block in isolation with
@@ -1137,9 +1128,7 @@ public final class FullNodeMain {
    */
   static EpochSchedule bootEpochSchedule(
       boolean snapshotPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
-    if (snapshotPresent
-        && shelleyGenesis.isPresent()
-        && genesisClockOverridesNamedTable(network)) {
+    if (snapshotPresent && shelleyGenesis.isPresent() && genesisClockOverridesNamedTable(network)) {
       return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
     }
     return followEpochSchedule(
@@ -1153,17 +1142,14 @@ public final class FullNodeMain {
    */
   static ForecastHorizon.EraParams eraParamsFromGenesis(ShelleyGenesis genesis) {
     return ForecastHorizon.EraParams.fromSecurityParam(
-        0L,
-        0L,
-        genesis.epochLength(),
-        genesis.securityParam(),
-        genesis.activeSlotCoeffRatio());
+        0L, 0L, genesis.epochLength(), genesis.securityParam(), genesis.activeSlotCoeffRatio());
   }
 
   /**
    * The from-genesis {@link SlotTime}: genesis {@code systemStart}, Shelley from slot 0, the
-   * genesis slot length, and {@link #eraParamsFromGenesis}. Not {@code SlotTime.forNetwork("leios")}
-   * (system start {@code 2026-09-07}, era parameters of the 21600-slot respin).
+   * genesis slot length, and {@link #eraParamsFromGenesis}. Not {@code
+   * SlotTime.forNetwork("leios")} (system start {@code 2026-09-07}, era parameters of the
+   * 21600-slot respin).
    */
   static SlotTime slotTimeFromGenesis(ShelleyGenesis genesis) {
     long slotMs = genesis.slotLengthMillis();
@@ -1303,9 +1289,9 @@ public final class FullNodeMain {
 
   /**
    * As above, with Dijkstra's governed reference-script caps from {@code refScriptCaps}
-   * (DIJKSTRA-PP31-FROMGENESIS): the {@code dijkstra-genesis.json} values, which the shelley genesis
-   * does not carry. {@code null} keeps Conway's constants. Enacted changes arrive later through
-   * {@link RefScriptCapSchedule#mempoolSink}.
+   * (DIJKSTRA-PP31-FROMGENESIS): the {@code dijkstra-genesis.json} values, which the shelley
+   * genesis does not carry. {@code null} keeps Conway's constants. Enacted changes arrive later
+   * through {@link RefScriptCapSchedule#mempoolSink}.
    */
   public static boolean armFromGenesisMempool(
       Mempool mempool,
@@ -1323,8 +1309,7 @@ public final class FullNodeMain {
         refScriptCaps == null
             ? genesis.protocolParams()
             : refScriptCaps.applyGenesis(genesis.protocolParams());
-    mempool.setFullValidation(
-        liveUtxoView, pparams, networkId, slotTimeFromGenesis(genesis));
+    mempool.setFullValidation(liveUtxoView, pparams, networkId, slotTimeFromGenesis(genesis));
     // BEAN-AR2-26: the genesis protocol major. A later Dijkstra tip overrides it with 12 inside the
     // mempool (the Dijkstra era is exactly PV12), which is how a from-genesis magic-164 producer
     // reaches PV12 without a served pparams or a recurring-enact sink.
@@ -1523,8 +1508,11 @@ public final class FullNodeMain {
    * behaviour.
    *
    * @param undoDepthK this network's Ouroboros k ({@link SecurityParam}) — the depth of the
-   *     tracker's per-block inverse log, which must cover every rollback the committed store
-   *     admits (K-KPARAM: it used to be mainnet's 2160 on every network)
+   *     tracker's per-block inverse log, which must cover every rollback the committed store admits
+   *     (K-KPARAM: it used to be mainnet's 2160 on every network). NDC-B15: floored at {@link
+   *     ConsensusConstants#MAINNET_SECURITY_PARAM_K}, the depth the governance tracker retains, so
+   *     a candidate branch carrying pool retirements or pool votes never reads {@code
+   *     STATE_UNAVAILABLE} at a depth the UTxO and governance history still cover.
    */
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes,
@@ -1536,6 +1524,10 @@ public final class FullNodeMain {
       Optional<LedgerCheckpointResume.Validated> resume,
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK) {
+    // NDC-B15: the undo log must be at least as deep as the governance tracker's history (2160 on
+    // every network — on preview where k = 432 a retirement-only branch at depth (432, 2160]
+    // otherwise loses its certificate history while governance and UTxO history are retained).
+    undoDepthK = Math.max(undoDepthK, ConsensusConstants.MAINNET_SECURITY_PARAM_K);
     Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
         snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
             ? Optional.of(
@@ -1726,18 +1718,16 @@ public final class FullNodeMain {
   }
 
   /** Delegates to {@link GovernanceBoot#recurringRatifyInputs} (ARCH-GOD); tests call it here. */
-  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs
-      recurringRatifyInputs(
-          LiveCommittee committee,
-          GovernanceTracker governanceTracker,
-          long committeeMinSize,
-          long enteringEpoch,
-          long treasury,
-          java.util.function.ToLongFunction<
-                  com.zw3rk.bean.ledger.conway.Governance.GovActionId>
-              seedExpiry,
-          Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
-          long dRepActivity) {
+  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs recurringRatifyInputs(
+      LiveCommittee committee,
+      GovernanceTracker governanceTracker,
+      long committeeMinSize,
+      long enteringEpoch,
+      long treasury,
+      java.util.function.ToLongFunction<com.zw3rk.bean.ledger.conway.Governance.GovActionId>
+          seedExpiry,
+      Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
+      long dRepActivity) {
     return GovernanceBoot.recurringRatifyInputs(
         committee,
         governanceTracker,

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorMessage;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -49,6 +50,17 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
   public MempoolTxMonitor(Mempool mempool) {
     this.mempool = mempool;
+  }
+
+  /**
+   * N2C32-1: index and probe by the canonical {@code [eraIndex, txId]} value ({@link
+   * GenTx#normalizeGenTxId}), not by the raw probe bytes — a {@code cardano-cli} that spells a held
+   * id with a non-minimal uint, a non-minimal array header or a chunked byte string then still
+   * matches it.
+   */
+  @Override
+  public ByteBuffer normalizeTxId(byte[] rawTxIdCbor) {
+    return ByteBuffer.wrap(GenTx.normalizeGenTxId(rawTxIdCbor));
   }
 
   @Override

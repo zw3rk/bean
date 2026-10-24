@@ -217,4 +217,60 @@ final class LocalTxMonitorLoopbackTest {
     client.done();
     server.interrupt();
   }
+
+  /**
+   * N2C32-1: the server indexes the snapshot AND probes it through {@link
+   * LocalTxMonitorHandler#normalizeTxId}, so a {@code HasTx} probe carrying a valid alternate
+   * encoding of a held id hits. The handler here canonicalizes single-byte uints (including the
+   * non-minimal {@code 0x18}-form) the way the node's {@code MempoolTxMonitor} canonicalizes {@code
+   * [eraIndex, txId]}.
+   */
+  @Test
+  @Timeout(30)
+  void hasTxMatchesThroughTheHandlerNormalizer() throws IOException {
+    byte[] tx0 = {0x01};
+    byte[] id0 = {0x03};
+    LocalTxMonitorHandler handler =
+        new LocalTxMonitorHandler() {
+          @Override
+          public Snapshot snapshot() {
+            return new Snapshot(7, List.of(tx0), List.of(id0), 1 << 20, 64);
+          }
+
+          @Override
+          public java.nio.ByteBuffer normalizeTxId(byte[] rawTxIdCbor) {
+            if (rawTxIdCbor.length == 2 && rawTxIdCbor[0] == 0x18) {
+              return java.nio.ByteBuffer.wrap(new byte[] {rawTxIdCbor[1]});
+            }
+            return java.nio.ByteBuffer.wrap(rawTxIdCbor);
+          }
+        };
+
+    connect();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                new LocalTxMonitorServer(serverMux.responderChannel(LOCAL_TX_MONITOR), handler)
+                    ::run);
+
+    MuxChannel ch = clientMux.channel(LOCAL_TX_MONITOR);
+    ch.send(LocalTxMonitor.acquire());
+    assertEquals(7, ((LocalTxMonitorMessage.Acquired) ch.receive(LocalTxMonitor::decode)).slotNo());
+
+    // The canonical id hits, as before.
+    ch.send(LocalTxMonitor.hasTx(id0));
+    assertTrue(((LocalTxMonitorMessage.ReplyHasTx) ch.receive(LocalTxMonitor::decode)).present());
+    // (+) a non-minimal encoding of the same value hits too: index and probe agree.
+    ch.send(LocalTxMonitor.hasTx(new byte[] {0x18, 0x03}));
+    assertTrue(
+        ((LocalTxMonitorMessage.ReplyHasTx) ch.receive(LocalTxMonitor::decode)).present(),
+        "a non-minimal encoding of a held id must hit");
+    // (-) a different value still misses.
+    ch.send(LocalTxMonitor.hasTx(new byte[] {0x04}));
+    assertFalse(((LocalTxMonitorMessage.ReplyHasTx) ch.receive(LocalTxMonitor::decode)).present());
+
+    ch.send(LocalTxMonitor.release());
+    ch.send(LocalTxMonitor.done());
+    server.interrupt();
+  }
 }
