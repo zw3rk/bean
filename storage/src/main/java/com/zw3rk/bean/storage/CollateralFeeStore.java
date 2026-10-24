@@ -26,7 +26,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,7 +106,7 @@ public final class CollateralFeeStore implements AutoCloseable {
   }
 
   private final Path dir; // null for an in-memory store
-  private final ConcurrentHashMap<String, Map<String, Long>> byBlock = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<HashKey, Map<HashKey, Long>> byBlock = new ConcurrentHashMap<>();
   private FileChannel channel; // guarded by this; null in memory
   private long writeOffset; // guarded by this
   private volatile boolean complete;
@@ -163,12 +162,12 @@ public final class CollateralFeeStore implements AutoCloseable {
     if (fees.isEmpty()) {
       return;
     }
-    Map<String, Long> entry = new LinkedHashMap<>();
+    Map<HashKey, Long> entry = new LinkedHashMap<>();
     for (Fee f : fees) {
-      entry.put(HexFormat.of().formatHex(f.txId()), f.coin());
+      entry.put(HashKey.wrap(f.txId()), f.coin());
     }
-    String key = HexFormat.of().formatHex(blockHash);
-    Map<String, Long> prior = byBlock.get(key);
+    HashKey key = new HashKey(blockHash);
+    Map<HashKey, Long> prior = byBlock.get(key);
     if (entry.equals(prior)) {
       return;
     }
@@ -176,7 +175,7 @@ public final class CollateralFeeStore implements AutoCloseable {
       LOG.log(
           System.Logger.Level.WARNING,
           "collateral-fee record for block "
-              + key
+              + key.toHex()
               + " changed from "
               + prior
               + " to "
@@ -209,11 +208,11 @@ public final class CollateralFeeStore implements AutoCloseable {
 
   /** The fee transaction {@code txId} of block {@code blockHash} forfeited, if recorded. */
   public OptionalLong fee(byte[] blockHash, byte[] txId) {
-    Map<String, Long> entry = byBlock.get(HexFormat.of().formatHex(blockHash));
+    Map<HashKey, Long> entry = byBlock.get(HashKey.wrap(blockHash));
     if (entry == null) {
       return OptionalLong.empty();
     }
-    Long coin = entry.get(HexFormat.of().formatHex(txId));
+    Long coin = entry.get(HashKey.wrap(txId));
     return coin == null ? OptionalLong.empty() : OptionalLong.of(coin);
   }
 
@@ -359,11 +358,11 @@ public final class CollateralFeeStore implements AutoCloseable {
       if ((int) crc.getValue() != storedCrc) {
         break;
       }
-      Map<String, Long> entry = new LinkedHashMap<>();
+      Map<HashKey, Long> entry = new LinkedHashMap<>();
       for (Fee f : fees) {
-        entry.put(HexFormat.of().formatHex(f.txId()), f.coin());
+        entry.put(HashKey.wrap(f.txId()), f.coin());
       }
-      byBlock.put(HexFormat.of().formatHex(hash), Map.copyOf(entry));
+      byBlock.put(HashKey.wrap(hash), Map.copyOf(entry));
       good = all.position();
     }
     truncatedLastScan = good < size;

@@ -100,10 +100,10 @@ public record ByronBlock(
           "Byron block inner envelope must be a 3-element array [header, body, extra], was "
               + innerLen);
     }
-    byte[] header = CborSegments.bytes(ir.readRawItem());
+    MemorySegment header = ir.readRawItem();
 
     // header = [protocolMagic, prevBlock, bodyProof, consensusData, extraData]
-    CborReader hr = new CborReader(MemorySegment.ofArray(header));
+    CborReader hr = new CborReader(header);
     if (hr.readArrayHeader() != 5) {
       throw new IllegalArgumentException("Byron header is a 5-field array");
     }
@@ -162,11 +162,11 @@ public record ByronBlock(
   /**
    * {@code Blake2b256(0x82 ‖ tagByte ‖ header)} — the hash a successor's {@code prevBlock} matches.
    */
-  private static byte[] hash(long tag, byte[] header) {
-    byte[] preimage = new byte[2 + header.length];
+  private static byte[] hash(long tag, MemorySegment header) {
+    byte[] preimage = new byte[Math.toIntExact(2 + header.byteSize())];
     preimage[0] = (byte) 0x82; // CBOR array(2): [tag, header]
     preimage[1] = (byte) tag; // 0x00 (EBB) or 0x01 (main)
-    System.arraycopy(header, 0, preimage, 2, header.length);
+    MemorySegment.copy(header, 0, MemorySegment.ofArray(preimage), 2, header.byteSize());
     return Blake2b.hash256(preimage);
   }
 }
