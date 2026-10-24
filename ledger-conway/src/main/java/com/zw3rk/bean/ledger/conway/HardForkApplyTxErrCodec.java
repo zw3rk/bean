@@ -967,7 +967,9 @@ public final class HardForkApplyTxErrCodec {
    * present — never unconditionally.
    */
   private static List<Transaction.Input> readTxInSet(CborReader r) {
-    r.readTag(); // 258 (set)
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // 258 (set)
+    }
     List<Transaction.Input> inputs = new ArrayList<>();
     readArrayElements(
         r,
