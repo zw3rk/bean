@@ -215,10 +215,9 @@ public final class ScriptDataBuilder {
    * consensus ordering: the ada entry ({@code "" -> {"" -> coin}}) first (when {@code includeAda}),
    * then policies ascending by policy-id bytes, asset names ascending by name bytes. {@code
    * includeAda=false} omits the ada entry entirely (the V3 {@code MintValue} shape).
-   */
-  /**
-   * Encode a {@code Value} with the ada quantity as an unsigned 64-bit magnitude: a {@code coin} is
-   * a uint64 held in a signed {@code long}, so one ≥ 2^63 reads negative and {@code
+   *
+   * <p>Encode a {@code Value} with the ada quantity as an unsigned 64-bit magnitude: a {@code coin}
+   * is a uint64 held in a signed {@code long}, so one ≥ 2^63 reads negative and {@code
    * BigInteger.valueOf} would put a negative {@code I} where upstream's unbounded {@code Coin} puts
    * a positive one. Byte-identical for every {@code coin} in {@code [0, 2^63)}.
    */

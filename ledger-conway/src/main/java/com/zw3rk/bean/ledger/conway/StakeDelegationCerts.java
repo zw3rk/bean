@@ -280,22 +280,6 @@ public final class StakeDelegationCerts {
   }
 
   /**
-   * The stake/pool-relevant certificate content of one transaction body, in certificate order: the
-   * pool delegations it casts, the stake credentials it registers/deregisters, the pool
-   * registrations/retirements it performs, and the <b>explicit registration deposit</b> each
-   * Conway-style reg cert paid.
-   *
-   * <p>{@code registrationDeposits} maps a registered credential to the {@code coin} its
-   * registration certificate carried — Conway's {@code reg_cert} (7), {@code stake_reg_deleg_cert}
-   * (11), {@code vote_reg_deleg_cert} (12) and {@code stake_vote_reg_deleg_cert} (13) all carry an
-   * explicit deposit. The deprecated {@code stake_registration} (0) carries none and is omitted
-   * from the map (the fold then falls back to the {@code keyDeposit} pparam in force at
-   * registration). The N2C {@code GetStakeDelegDeposits} (22) reply serves the
-   * <em>actually-paid</em> deposit per credential, which can differ from the current {@code
-   * keyDeposit} after a governance change — so this is the byte-exact source rather than the live
-   * pparam.
-   */
-  /**
    * One change to the credentialed-DRep → delegator set, in certificate wire order. {@code drep}
    * null on {@link DRepDelegatorChange.Move} means the stake credential left every credentialed
    * DRep (always-abstain or always-no-confidence).
@@ -318,6 +302,22 @@ public final class StakeDelegationCerts {
     record RegisterDRep(Credential drep) implements DRepDelegatorChange {}
   }
 
+  /**
+   * The stake/pool-relevant certificate content of one transaction body, in certificate order: the
+   * pool delegations it casts, the stake credentials it registers/deregisters, the pool
+   * registrations/retirements it performs, and the <b>explicit registration deposit</b> each
+   * Conway-style reg cert paid.
+   *
+   * <p>{@code registrationDeposits} maps a registered credential to the {@code coin} its
+   * registration certificate carried — Conway's {@code reg_cert} (7), {@code stake_reg_deleg_cert}
+   * (11), {@code vote_reg_deleg_cert} (12) and {@code stake_vote_reg_deleg_cert} (13) all carry an
+   * explicit deposit. The deprecated {@code stake_registration} (0) carries none and is omitted
+   * from the map (the fold then falls back to the {@code keyDeposit} pparam in force at
+   * registration). The N2C {@code GetStakeDelegDeposits} (22) reply serves the
+   * <em>actually-paid</em> deposit per credential, which can differ from the current {@code
+   * keyDeposit} after a governance change — so this is the byte-exact source rather than the live
+   * pparam.
+   */
   public record TxStakeCerts(
       List<PoolDelegation> poolDelegations,
       List<Credential> stakeRegistrations,
@@ -782,13 +782,6 @@ public final class StakeDelegationCerts {
   }
 
   /**
-   * Decode a {@code move_instantaneous_reward = [ 0/1, {* stake_credential => delta_coin} / coin ]}
-   * (the payload of a tag-6 MIR certificate). The first element is the source pot (0 reserves / 1
-   * treasury); the second is either a map (credit reward accounts, signed {@code delta_coin} via
-   * {@link CborReader#readInt}) or a bare {@code coin} (a cross-pot transfer). The reader is left
-   * aligned past the whole 2-element array.
-   */
-  /**
    * The payload of already-consumed raw CBOR item {@code index}, when it is a definite-length byte
    * string of exactly {@code size} bytes; {@code null} for anything else (absent, wrong major type,
    * wrong length, malformed). Never throws — the tolerant tag-19 fold treats every {@code null} as
@@ -828,6 +821,13 @@ public final class StakeDelegationCerts {
     return pot;
   }
 
+  /**
+   * Decode a {@code move_instantaneous_reward = [ 0/1, {* stake_credential => delta_coin} / coin ]}
+   * (the payload of a tag-6 MIR certificate). The first element is the source pot (0 reserves / 1
+   * treasury); the second is either a map (credit reward accounts, signed {@code delta_coin} via
+   * {@link CborReader#readInt}) or a bare {@code coin} (a cross-pot transfer). The reader is left
+   * aligned past the whole 2-element array.
+   */
   private static MirMove decodeMir(CborReader r) {
     StrictCborReader sr = new StrictCborReader(r);
     // decodeRecordNamed "MIRCert" (const 2) (Shelley/TxCert.hs:376-378, a8202cd7f3): a definite

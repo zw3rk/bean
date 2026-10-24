@@ -572,29 +572,6 @@ public final class LedgerState implements RewardAccountView {
   public LedgerState() {}
 
   /**
-   * Fold one transaction's stake-side certificates into the running state in <b>transaction (wire)
-   * order</b> — the order {@link StakeDelegationCerts.TxStakeCerts#ordered()} preserves, matching
-   * cardano-ledger's strict left-to-right {@code CERTS} fold (LED-2). The earlier grouped-by-kind
-   * fold (all registrations, then delegations, …, de-registrations last) diverged on valid intra-tx
-   * orderings and under-counted leadership σ:
-   *
-   * <ul>
-   *   <li>{@code [dereg C, reg C]} — grouped ran the (no-op) registration first and the
-   *       de-registration last, leaving C unregistered; the chain ends with C registered.
-   *   <li>{@code [pool_retirement P, pool_registration P]} — grouped cancelled the
-   *       (not-yet-present) retirement first and scheduled it afterwards, so P was reaped; the
-   *       chain keeps P.
-   * </ul>
-   *
-   * <p>Each per-certificate effect is unchanged from before — only the order is now honoured.
-   * Registrations record the explicit Conway deposit (X38: a tag-0 registration carries none and
-   * records the {@link #keyDeposit} in force, or nothing while that is unknown, when the query
-   * falls back to {@code keyDeposit}); a (re-)registration cancels any pending pool retirement; a
-   * de-registration drops the credential's delegation and refunded deposit. Pool retirements are
-   * recorded by id and take effect only at the epoch boundary ({@link #reapRetiredPools}). MIR is a
-   * pre-Conway effect (tag 6), always empty on the live Conway path.
-   */
-  /**
    * LED13-2: whether pointer-address UTxO coin counts toward frozen stake snapshots (see {@link
    * #pointerStakeActive}). Journaled: a rollback across the Conway transition boundary restores the
    * pre-Conway posture.
@@ -656,6 +633,29 @@ public final class LedgerState implements RewardAccountView {
         });
   }
 
+  /**
+   * Fold one transaction's stake-side certificates into the running state in <b>transaction (wire)
+   * order</b> — the order {@link StakeDelegationCerts.TxStakeCerts#ordered()} preserves, matching
+   * cardano-ledger's strict left-to-right {@code CERTS} fold (LED-2). The earlier grouped-by-kind
+   * fold (all registrations, then delegations, …, de-registrations last) diverged on valid intra-tx
+   * orderings and under-counted leadership σ:
+   *
+   * <ul>
+   *   <li>{@code [dereg C, reg C]} — grouped ran the (no-op) registration first and the
+   *       de-registration last, leaving C unregistered; the chain ends with C registered.
+   *   <li>{@code [pool_retirement P, pool_registration P]} — grouped cancelled the
+   *       (not-yet-present) retirement first and scheduled it afterwards, so P was reaped; the
+   *       chain keeps P.
+   * </ul>
+   *
+   * <p>Each per-certificate effect is unchanged from before — only the order is now honoured.
+   * Registrations record the explicit Conway deposit (X38: a tag-0 registration carries none and
+   * records the {@link #keyDeposit} in force, or nothing while that is unknown, when the query
+   * falls back to {@code keyDeposit}); a (re-)registration cancels any pending pool retirement; a
+   * de-registration drops the credential's delegation and refunded deposit. Pool retirements are
+   * recorded by id and take effect only at the epoch boundary ({@link #reapRetiredPools}). MIR is a
+   * pre-Conway effect (tag 6), always empty on the live Conway path.
+   */
   public void applyStakeCerts(StakeDelegationCerts.TxStakeCerts certs) {
     applyStakeCerts(certs, -1L, -1);
   }
@@ -3145,17 +3145,6 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * Seed the live <b>delegation map</b> (staking credential → pool id) from the bootstrap
-   * snapshot's accounts ({@code SnapshotLoader#loadAccounts}, the DState {@code poolDelegation}
-   * field). <b>Required for leadership past the snapshot epoch+1:</b> {@link #freezeLiveSnapshot}
-   * iterates this map to build each self-frozen stake snapshot. The snapshot's <em>stored</em>
-   * mark/set/go carry the per-pool σ for the snapshot epoch and +1 (used directly), but every later
-   * epoch's σ is a mark bean <em>self-freezes</em> from the live delegation map — so without this
-   * seed the live map holds only post-bootstrap delegation certs, the self-frozen σ is (almost)
-   * empty, and the producer leads nothing from epoch+2 on. Each seeded credential is also a
-   * registered staker.
-   */
-  /**
    * AR2-01 — seed the REGISTERED stake credentials, independently of whether they delegate.
    *
    * <p>{@link #seedDelegations} was the only bootstrap writer of {@code registeredStake}, so bean's
@@ -3184,6 +3173,17 @@ public final class LedgerState implements RewardAccountView {
     bumpAccountsVersion();
   }
 
+  /**
+   * Seed the live <b>delegation map</b> (staking credential → pool id) from the bootstrap
+   * snapshot's accounts ({@code SnapshotLoader#loadAccounts}, the DState {@code poolDelegation}
+   * field). <b>Required for leadership past the snapshot epoch+1:</b> {@link #freezeLiveSnapshot}
+   * iterates this map to build each self-frozen stake snapshot. The snapshot's <em>stored</em>
+   * mark/set/go carry the per-pool σ for the snapshot epoch and +1 (used directly), but every later
+   * epoch's σ is a mark bean <em>self-freezes</em> from the live delegation map — so without this
+   * seed the live map holds only post-bootstrap delegation certs, the self-frozen σ is (almost)
+   * empty, and the producer leads nothing from epoch+2 on. Each seeded credential is also a
+   * registered staker.
+   */
   public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
     delegations.putAll(delegationsByCredential);
     registeredStake.addAll(delegationsByCredential.keySet());
@@ -4057,11 +4057,6 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * Freeze the live delegated stake into a {@link StakeSnapshot}: every delegating credential's
-   * pool and its current <b>active</b> stake — UTxO-controlled lovelace plus its reward balance
-   * (the two halves the bootstrap snapshot's stake folds together).
-   */
-  /**
    * #156 diagnostic: break down each self-frozen mark's total into its components. Off by default.
    */
   private static final boolean FREEZE_DIAG = Boolean.getBoolean("cardano.bean.header.diag");
@@ -4088,6 +4083,11 @@ public final class LedgerState implements RewardAccountView {
    */
   private static final String POOL_WATCH = System.getProperty("cardano.bean.pool.watch", "");
 
+  /**
+   * Freeze the live delegated stake into a {@link StakeSnapshot}: every delegating credential's
+   * pool and its current <b>active</b> stake — UTxO-controlled lovelace plus its reward balance
+   * (the two halves the bootstrap snapshot's stake folds together).
+   */
   private StakeSnapshot freezeLiveSnapshot() {
     Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());

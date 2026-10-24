@@ -1130,8 +1130,9 @@ public final class SnapshotLoader {
    * snapshot at slot 192 838 212: 155 of {@code nesPd}'s 2851 pools were dropped, 4 of them
    * carrying real stake (up to 215 000 573 476 lovelace) — see {@code
    * Regression_156_sigma7_selffrozen_vs_certified_distribution}.
+   *
+   * <p>{@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2.
    */
-  /** {@code ssStakeMark} = 0, {@code ssStakeSet} = 1, {@code ssStakeGo} = 2. */
   public static StakeSnapshot loadStakeSnapshot(byte[] stateBytes, int snapshotIndex) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     walkToSnapshot(r, snapshotIndex); // -> the SnapShot = [stakeAndDelegation, poolParams]
@@ -1814,12 +1815,6 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Decode one current {@code StakePoolState} into a byte-exact {@link PoolParameters}: pledge,
-   * cost, margin, reward-account credential, owners, and the verbatim relays + metadata sub-CBOR
-   * (so the N2C reply re-emits fields 8/9 unchanged). The leading {@code spsVrf} (index 0) and any
-   * trailing fields past {@code spsMetadata} (a deposit + future-params set) are skipped.
-   */
-  /**
    * SNAP38-1: skip the {@code spsBlsKey} slot ({@code StrictMaybe BlsKeyState}, {@code []} or
    * {@code [blsKeyState]}, major type 4) at index 1 when the 11-field {@code StakePoolState}
    * encoding carries it. The pinned {@code cardano-ledger} {@code StakePoolState} is {@code
@@ -1836,6 +1831,12 @@ public final class SnapshotLoader {
     return false;
   }
 
+  /**
+   * Decode one current {@code StakePoolState} into a byte-exact {@link PoolParameters}: pledge,
+   * cost, margin, reward-account credential, owners, and the verbatim relays + metadata sub-CBOR
+   * (so the N2C reply re-emits fields 8/9 unchanged). The leading {@code spsVrf} (index 0) and any
+   * trailing fields past {@code spsMetadata} (a deposit + future-params set) are skipped.
+   */
   static PoolParameters readStakePoolStateParams(CborReader r) {
     long len = r.readArrayHeader();
     r.skipValue(); // 0 spsVrf

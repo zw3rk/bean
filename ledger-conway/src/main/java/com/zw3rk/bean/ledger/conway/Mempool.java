@@ -1831,13 +1831,6 @@ public final class Mempool {
   }
 
   /**
-   * Publish one coherent lock-free configuration for the final forge-subset recheck. Called under
-   * the monitor at every point the held set is (re)judged — so {@code effectiveProtocolMajor()}
-   * read right here, right now, IS the major that judging just happened (or is about to happen)
-   * under; see {@link #majorDriftedSinceLastJudged()} and the field doc on {@link
-   * ForgeValidationSources}.
-   */
-  /**
    * WS76 F5: the admission posture a forge-time re-judge ({@link #forgeSnapshotUnder}) copies onto
    * its scratch mempool. These fields are guarded by this monitor; the forge must not take it
    * (T22), so they are published here, under it, with the forge sources and by each setter.
@@ -1861,6 +1854,13 @@ public final class Mempool {
             bootstrapWitnessEnforce);
   }
 
+  /**
+   * Publish one coherent lock-free configuration for the final forge-subset recheck. Called under
+   * the monitor at every point the held set is (re)judged — so {@code effectiveProtocolMajor()}
+   * read right here, right now, IS the major that judging just happened (or is about to happen)
+   * under; see {@link #majorDriftedSinceLastJudged()} and the field doc on {@link
+   * ForgeValidationSources}.
+   */
   private void updateForgeValidationSources() {
     publishForgePosture();
     this.forgeValidationSources =
@@ -2063,7 +2063,6 @@ public final class Mempool {
     revalidate(); // off the monitor; ONE rebuild publishes both values together
   }
 
-  /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
   /**
    * Bumped on every arm. A pass snapshotted at an older value must not publish or open the forge.
    */
@@ -2075,6 +2074,7 @@ public final class Mempool {
   /** Highest owed value whose rebuild actually published. 0 before the first. */
   private int forgeRebuildCommitted;
 
+  /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
   private void armForgeRebuildPending() {
     forgeRebuildPending = true;
     forgeRebuildOwed++;
@@ -2602,12 +2602,6 @@ public final class Mempool {
   public static final LedgerPoint ORIGIN = new LedgerPoint(-1L, new byte[0]);
 
   /**
-   * Record that the held set and its overlays have been fully reconciled with {@code point}. Called
-   * by the adopt path <b>after</b> its prune/revalidate completes, and with {@code null} the moment
-   * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold),
-   * so the window is closed from both ends.
-   */
-  /**
    * True while a REORG bracket is open. Lives beside {@link #revalidatedAt()} because it qualifies
    * it: an unreconciled mempool means something different depending on whether the CHAIN is also
    * mid-change. Outside a reorg the chain is settled and only the mempool lags, so a led slot can
@@ -2624,6 +2618,12 @@ public final class Mempool {
     return reorgInFlight;
   }
 
+  /**
+   * Record that the held set and its overlays have been fully reconciled with {@code point}. Called
+   * by the adopt path <b>after</b> its prune/revalidate completes, and with {@code null} the moment
+   * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold),
+   * so the window is closed from both ends.
+   */
   public void publishRevalidatedAt(LedgerPoint point) {
     // Copy on publication. LedgerPoint clones its hash at CONSTRUCTION, but its hash() accessor
     // hands back the internal array — so retaining the caller's instance would leave the forge's
@@ -6012,12 +6012,6 @@ public final class Mempool {
     return true;
   }
 
-  /**
-   * R7 shadow verify: run the honest full pass after a bounded reconciliation and count a
-   * divergence if it changes the held set. If the bounded path was correct there is nothing left to
-   * drop, so a clean full pass is the assertion. The state ends in the full pass's outcome —
-   * correct either way — so a divergence is evidence, never damage.
-   */
   /** Cap on {@code (shortId:reason)} pairs carried in one divergence log line. */
   private static final int SHADOW_DETAIL_MAX = 16;
 
@@ -6029,18 +6023,18 @@ public final class Mempool {
   }
 
   /**
-   * Whether a CLOCK-driven predicate would refuse the fast path at {@code now} — the three bucket
-   * branches of {@link #reconciliationIsNoOp}, and only those. Used to tell a wall-clock race apart
-   * from an unsound removal: if this flips between the decision slot and the shadow's slot, a bound
-   * tripped in between and the disagreement is benign.
-   */
-  /**
    * The three clock frontiers, snapshotted BEFORE a shadow pass runs. Evaluating the gate after the
    * pass is useless: the pass has already dropped the very tx whose bound tripped, so its bucket is
    * gone and the flip that explains the divergence has become invisible. That mistake makes every
    * benign race look like unsoundness — the opposite of what this classifier is for.
    */
   private record ClockFrontier(Long oldestAdmitted, Long earliestExpiry, Long latestStart) {
+    /**
+     * Whether a CLOCK-driven predicate would refuse the fast path at {@code now} — the three bucket
+     * branches of {@link #reconciliationIsNoOp}, and only those. Used to tell a wall-clock race
+     * apart from an unsound removal: if this flips between the decision slot and the shadow's slot,
+     * a bound tripped in between and the disagreement is benign.
+     */
     boolean wouldRefuseAt(long now, long maxAgeSlots) {
       if (maxAgeSlots > 0 && oldestAdmitted != null && now - oldestAdmitted > maxAgeSlots) {
         return true;
@@ -6109,6 +6103,12 @@ public final class Mempool {
             + pairs);
   }
 
+  /**
+   * R7 shadow verify: run the honest full pass after a bounded reconciliation and count a
+   * divergence if it changes the held set. If the bounded path was correct there is nothing left to
+   * drop, so a clean full pass is the assertion. The state ends in the full pass's outcome —
+   * correct either way — so a divergence is evidence, never damage.
+   */
   private void shadowVerifyBounded(long decisionNow) {
     Set<String> before = Set.copyOf(accepted.keySet());
     ClockFrontier frontier = clockFrontier();
@@ -7711,16 +7711,6 @@ public final class Mempool {
     changeSignal.awaitChange(lastSeenVersion, timeout);
   }
 
-  /**
-   * Fix 2 (tx-count shed-cap) helper: from {@code candidates} (oldest-first — the {@link #accepted}
-   * arrival order, so no new ordering structure is introduced), select up to {@code needed}
-   * <b>non-local</b> victim tx-id hexes — a local-origin transaction ({@link #localOriginIds}) is
-   * never selected, per the shed policy ("never evict a local tx to make room"). Returns fewer than
-   * {@code needed} ids when there are not enough non-local candidates; the caller must then reject
-   * the admit rather than fall back to evicting a local one. Purely a read over {@code candidates}
-   * and {@link #localOriginIds} — no mutation, so the caller can decide feasibility before removing
-   * anything (mirrors {@link #admitWithEviction}'s decide-then-commit shape).
-   */
   /**
    * PERF-15: is ANY held transaction shed-eligible? The shed policy only evicts NON-local entries,
    * so when every held transaction arrived over N2C there is provably no victim and the whole
