@@ -45,14 +45,12 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 
 /**
  * The Plutus V4 {@code TxInfo} of one level of a Dijkstra transaction (the top-level transaction or
@@ -233,6 +231,8 @@ public final class V4TxInfoBuilder {
     private final List<Account> withdrawals;
     private final List<Governance.Voter> sortedVoters;
     private final List<Credential> guardCredentials;
+    private List<byte[]> txCerts;
+    private List<byte[]> proposals;
 
     private LevelCache(
         DijkstraTransaction body,
@@ -283,6 +283,40 @@ public final class V4TxInfoBuilder {
 
     public List<Credential> guardCredentials() {
       return guardCredentials;
+    }
+
+    /**
+     * The level's certificates encoded once and shared by {@link V4TxInfoBuilder#txInfo}, {@link
+     * V4TxInfoBuilder#scriptPurpose} and {@link V4TxInfoBuilder#scriptInfo}. Cached only after the
+     * whole list encodes successfully, so a failure throws the same error on every call.
+     */
+    public List<byte[]> txCerts() {
+      if (txCerts == null) {
+        List<Cert> certs = body.conway().certificates().certs();
+        List<byte[]> encoded = new ArrayList<>(certs.size());
+        for (Cert cert : certs) {
+          encoded.add(V4TxInfoBuilder.txCert(cert));
+        }
+        txCerts = List.copyOf(encoded);
+      }
+      return txCerts;
+    }
+
+    /**
+     * The level's proposal procedures encoded once and shared by {@link V4TxInfoBuilder#txInfo},
+     * {@link V4TxInfoBuilder#scriptPurpose} and {@link V4TxInfoBuilder#scriptInfo}. Cached only
+     * after the whole list encodes successfully, so a failure throws the same error on every call.
+     */
+    public List<byte[]> proposals() {
+      if (proposals == null) {
+        List<Governance.ProposalProcedure> procedures = body.conway().governanceProposals();
+        List<byte[]> encoded = new ArrayList<>(procedures.size());
+        for (Governance.ProposalProcedure p : procedures) {
+          encoded.add(V4TxInfoBuilder.proposal(p));
+        }
+        proposals = List.copyOf(encoded);
+      }
+      return proposals;
     }
   }
 
@@ -470,10 +504,7 @@ public final class V4TxInfoBuilder {
     for (int ix = 0; ix < tx.outputs().size(); ix++) {
       outputs.add(output(tx.outputs().get(ix), ix));
     }
-    List<byte[]> txCerts = new ArrayList<>();
-    for (Cert cert : tx.certificates().certs()) {
-      txCerts.add(txCert(cert));
-    }
+    List<byte[]> txCerts = cache.txCerts();
     List<byte[][]> redeemers = redeemers(level, cache, scriptHashesUsed);
     return new PlutusV4Data.TxInfo(
         body.txId(),
@@ -487,12 +518,12 @@ public final class V4TxInfoBuilder {
         accountAmounts(directDeposits(body)),
         accountBalanceIntervals(body),
         validRange,
-        guards(body),
+        guards(cache.guardCredentials()),
         requiredTopLevelGuards(body),
         redeemers,
         ScriptContextBuilder.datumMap(level.witnessDatums()),
         votes(tx, cache.sortedVoters()),
-        proposals(tx),
+        cache.proposals(),
         tx.currentTreasuryValuePresent()
             ? Optional.of(u64(tx.currentTreasuryValue()))
             : Optional.empty(),
@@ -532,12 +563,11 @@ public final class V4TxInfoBuilder {
     return switch (pointer.tag()) {
       case SPENDING -> PlutusV4Data.spending(sh, txOutRef((Transaction.Input) item));
       case MINTING -> PlutusV4Data.minting(sh, (byte[]) item);
-      case CERTIFYING -> PlutusV4Data.certifying(sh, ix, txCert((Cert) item));
+      case CERTIFYING -> PlutusV4Data.certifying(sh, ix, level.txCerts().get(ix));
       case WITHDRAWING -> PlutusV4Data.withdrawing(sh, credential(((Account) item).credential()));
       case VOTING ->
           PlutusV4Data.voting(sh, ScriptContextBuilder.plutusVoter((Governance.Voter) item));
-      case PROPOSING ->
-          PlutusV4Data.proposing(sh, ix, proposal((Governance.ProposalProcedure) item));
+      case PROPOSING -> PlutusV4Data.proposing(sh, ix, level.proposals().get(ix));
       case GUARDING -> PlutusV4Data.guarding(sh, ix);
     };
   }
@@ -580,12 +610,11 @@ public final class V4TxInfoBuilder {
       case SPENDING ->
           PlutusV4Data.spendingScript(txOutRef((Transaction.Input) item), spendingDatum);
       case MINTING -> PlutusV4Data.mintingScript((byte[]) item);
-      case CERTIFYING -> PlutusV4Data.certifyingScript(ix, txCert((Cert) item));
+      case CERTIFYING -> PlutusV4Data.certifyingScript(ix, level.txCerts().get(ix));
       case WITHDRAWING -> PlutusV4Data.withdrawingScript(credential(((Account) item).credential()));
       case VOTING ->
           PlutusV4Data.votingScript(ScriptContextBuilder.plutusVoter((Governance.Voter) item));
-      case PROPOSING ->
-          PlutusV4Data.proposingScript(ix, proposal((Governance.ProposalProcedure) item));
+      case PROPOSING -> PlutusV4Data.proposingScript(ix, level.proposals().get(ix));
       case GUARDING -> PlutusV4Data.guardingScript(ix, topTxInfo);
     };
   }
@@ -693,14 +722,31 @@ public final class V4TxInfoBuilder {
    */
   private static void requireDisjoint(
       List<Transaction.Input> sortedInputs, List<Transaction.Input> referenceInputs) {
-    Set<Transaction.Input> refs = new HashSet<>(referenceInputs);
-    List<String> both = new ArrayList<>();
-    for (Transaction.Input in : sortedInputs) {
-      if (refs.contains(in)) {
-        both.add(in.toString());
+    if (sortedInputs.isEmpty() || referenceInputs.isEmpty()) {
+      return;
+    }
+    // Both lists arrive in canonical TxIn order: a two-pointer merge scan reports the intersection
+    // in that order, allocating the overlap list only when one is found.
+    List<String> both = null;
+    int i = 0;
+    int j = 0;
+    while (i < sortedInputs.size() && j < referenceInputs.size()) {
+      int cmp =
+          ScriptContextBuilder.INPUT_ORDER.compare(sortedInputs.get(i), referenceInputs.get(j));
+      if (cmp == 0) {
+        if (both == null) {
+          both = new ArrayList<>();
+        }
+        both.add(sortedInputs.get(i).toString());
+        i++;
+        j++;
+      } else if (cmp < 0) {
+        i++;
+      } else {
+        j++;
       }
     }
-    if (!both.isEmpty()) {
+    if (both != null) {
       throw new ContextError(
           ContextError.Reason.REFERENCE_INPUTS_NOT_DISJOINT_FROM_INPUTS, String.join(", ", both));
     }
@@ -906,9 +952,9 @@ public final class V4TxInfoBuilder {
   }
 
   /** {@code transTxBodyGuards} ({@code :770-771}): the guards {@code OSet} in its order. */
-  private static List<byte[]> guards(DijkstraTransaction body) {
-    List<byte[]> out = new ArrayList<>();
-    for (Credential c : guardCredentials(body)) {
+  private static List<byte[]> guards(List<Credential> guardCredentials) {
+    List<byte[]> out = new ArrayList<>(guardCredentials.size());
+    for (Credential c : guardCredentials) {
       out.add(credential(c));
     }
     return out;
@@ -992,14 +1038,6 @@ public final class V4TxInfoBuilder {
         actions.add(new byte[][] {govActionId(id), ScriptDataBuilder.vote(inner.get(id))});
       }
       out.add(new byte[][] {ScriptContextBuilder.plutusVoter(voter), map(actions)});
-    }
-    return out;
-  }
-
-  private static List<byte[]> proposals(Transaction tx) {
-    List<byte[]> out = new ArrayList<>();
-    for (Governance.ProposalProcedure p : tx.governanceProposals()) {
-      out.add(proposal(p));
     }
     return out;
   }

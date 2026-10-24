@@ -533,6 +533,9 @@ public final class Mempool {
      * script-purpose gate admits only a locally phase-2-valid standalone transaction.
      */
     public Tx withDerivedValidity(boolean derived) {
+      if (this.valid == derived) {
+        return this;
+      }
       return new Tx(
           transaction,
           witnessSet,
@@ -557,6 +560,11 @@ public final class Mempool {
      * computed once, at admission, where both halves are in hand, and carried.
      */
     public Tx withWithdrawalRule(LedgerValidator.WithdrawalRule rule) {
+      LedgerValidator.WithdrawalRule resolved =
+          rule == null ? LedgerValidator.WithdrawalRule.EXACT_DRAIN : rule;
+      if (this.withdrawalRule == resolved) {
+        return this;
+      }
       return new Tx(
           transaction,
           witnessSet,
@@ -566,7 +574,7 @@ public final class Mempool {
           standalone,
           valid,
           size,
-          rule,
+          resolved,
           levels);
     }
   }
@@ -3248,6 +3256,10 @@ public final class Mempool {
    */
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
     try {
+      // NET-11: one SHA-256 over the raw bytes per admission, shared by the duplicate fast path
+      // and the post-validation recording below.
+      String rawTxHashHex =
+          standaloneTxCbor.length <= MAX_TX_BYTES ? HEX.formatHex(sha256(standaloneTxCbor)) : null;
       // NET-11: duplicate resubmissions of an already-held transaction skip decode entirely.
       // The tx-id is known from the raw-payload cache, so one hash replaces CBOR decode plus
       // witness pre-verification. The outcome is exactly the idempotent path below: the
@@ -3255,7 +3267,7 @@ public final class Mempool {
       // (the entry may have been evicted since), and a miss falls through to the normal path.
       if (!(fullValidation && !sigmaDependentStateReady.getAsBoolean())
           && standaloneTxCbor.length <= MAX_TX_BYTES) {
-        byte[] duplicateTxId = duplicateTxIdOf(standaloneTxCbor);
+        byte[] duplicateTxId = duplicateTxIdOf(rawTxHashHex);
         if (duplicateTxId != null && hasTxLockFree(duplicateTxId)) {
           synchronized (this) {
             String idHex = HEX.formatHex(duplicateTxId);
@@ -3352,6 +3364,7 @@ public final class Mempool {
                   () ->
                       admitInternal(
                           standaloneTxCbor,
+                          rawTxHashHex,
                           localOrigin,
                           fSampledDijkstra,
                           fSampledStrictWire,
@@ -3383,6 +3396,7 @@ public final class Mempool {
               () ->
                   admitInternal(
                       standaloneTxCbor,
+                      rawTxHashHex,
                       localOrigin,
                       fSampledDijkstra,
                       fSampledStrictWire,
@@ -3402,6 +3416,7 @@ public final class Mempool {
 
   private Result admitInternal(
       byte[] standaloneTxCbor,
+      String rawTxHashHex,
       boolean localOrigin,
       boolean sampledDijkstra,
       boolean sampledStrictWire,
@@ -3509,7 +3524,7 @@ public final class Mempool {
     // re-check time.
     tx = tx.withWithdrawalRule(withdrawalRuleFor(tx));
     byte[] txId = tx.transaction().txId();
-    rememberDuplicate(standaloneTxCbor, txId);
+    rememberDuplicate(rawTxHashHex, txId);
     if (accepted.containsKey(HEX.formatHex(txId))) {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
       // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
@@ -4423,17 +4438,23 @@ public final class Mempool {
    * seen (or the cache dropped it). One SHA-256 over the raw bytes — far cheaper than CBOR decode
    * plus witness pre-verification, which is what every duplicate resubmission paid.
    */
-  private byte[] duplicateTxIdOf(byte[] rawTx) {
-    byte[] found = duplicateTxIds.get(HEX.formatHex(sha256(rawTx)));
+  private byte[] duplicateTxIdOf(String rawTxHashHex) {
+    if (rawTxHashHex == null) {
+      return null;
+    }
+    byte[] found = duplicateTxIds.get(rawTxHashHex);
     return found == null ? null : found.clone();
   }
 
   /** NET-11: record a decoded raw-payload to tx-id mapping; drops the cache at the cap. */
-  private void rememberDuplicate(byte[] rawTx, byte[] txId) {
+  private void rememberDuplicate(String rawTxHashHex, byte[] txId) {
+    if (rawTxHashHex == null) {
+      return;
+    }
     if (duplicateTxIds.size() >= MAX_DUPLICATE_CACHE) {
       duplicateTxIds.clear();
     }
-    duplicateTxIds.put(HEX.formatHex(sha256(rawTx)), txId.clone());
+    duplicateTxIds.put(rawTxHashHex, txId.clone());
   }
 
   private static byte[] sha256(byte[] value) {
@@ -7280,6 +7301,22 @@ public final class Mempool {
   private static final byte[] EMPTY_RECONSTRUCTION_DETAIL = new byte[0];
 
   /**
+   * The serialized size both min-fee and {@code maxTxSize} are charged against, without building a
+   * {@link ConwayBlockBody.BlockTransaction}: the fixed 3-element {@code [body, wits, aux/null]}
+   * form — a 1-byte array header plus the verbatim bodies, witnesses, and auxiliary data (a 1-byte
+   * null when absent). Mirrors {@code BlockTransaction.size} exactly.
+   */
+  private static long blockTransactionSize(
+      byte[] rawBody, byte[] rawWitnessSet, byte[] rawAuxiliaryData) {
+    long auxLen = rawAuxiliaryData != null ? rawAuxiliaryData.length : 1L;
+    long total = 1L + (long) rawBody.length + (long) rawWitnessSet.length + auxLen;
+    if (total > Integer.MAX_VALUE) {
+      throw new IllegalStateException("CBOR output exceeds maximum array size");
+    }
+    return (int) total;
+  }
+
+  /**
    * Validate a candidate; empty = admissible, present = the reject reason.
    *
    * <p>A withdrawal-bearing candidate arriving outside a pass gets one of its own, covering the
@@ -7315,17 +7352,9 @@ public final class Mempool {
         validator.requireExUnits(tx.transaction(), tx.witnessSet());
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
         validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
-        if (tx.rawBody() != null) {
-          long minFeeSize =
-              new ConwayBlockBody.BlockTransaction(
-                      tx.transaction(),
-                      tx.rawBody(),
-                      tx.witnessSet(),
-                      tx.rawWitnessSet(),
-                      tx.rawAuxiliaryData(),
-                      tx.valid())
-                  .size();
+        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
+        if (tx.rawBody != null) {
+          long minFeeSize = blockTransactionSize(tx.rawBody, tx.rawWitnessSet, tx.rawAuxiliaryData);
           validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
         }
         // The UTxO/witness reads below touch the working view: run them only when phase-2
@@ -7392,7 +7421,7 @@ public final class Mempool {
       if (validator != null) {
         List<WitnessSet.Redeemer> redeemers = new ArrayList<>(tx.witnessSet().redeemers());
         try {
-          redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody()));
+          redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody));
         } catch (RuntimeException subTxUnits) {
           return Optional.of(
               Reject.text("sub-transaction execution units: " + subTxUnits.getMessage()));
@@ -7436,7 +7465,7 @@ public final class Mempool {
     // TX-21: every transaction_metadatum text/byte-string leaf must be <= 64 bytes (the Conway
     // .size(0..64) rule); the node rejects oversized metadata, so we must not admit/diffuse it.
     try {
-      ConwayTx.requireValidMetadata(tx.rawAuxiliaryData());
+      ConwayTx.requireValidMetadata(tx.rawAuxiliaryData);
     } catch (RuntimeException badMetadata) {
       return Optional.of(Reject.text(badMetadata.getMessage()));
     }
@@ -7517,23 +7546,15 @@ public final class Mempool {
       validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
       // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
       // which only this path holds. Inert before W41; stateless, so admission is the only check.
-      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
+      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
       // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
       // the
       // raw bytes are present to compute that size (validation-only txs carry no fee context).
-      if (tx.rawBody() != null) {
-        long minFeeSize =
-            new ConwayBlockBody.BlockTransaction(
-                    tx.transaction(),
-                    tx.rawBody(),
-                    tx.witnessSet(),
-                    tx.rawWitnessSet(),
-                    tx.rawAuxiliaryData(),
-                    tx.valid())
-                .size();
+      if (tx.rawBody != null) {
+        long minFeeSize = blockTransactionSize(tx.rawBody, tx.rawWitnessSet, tx.rawAuxiliaryData);
         // L-FEE: pass the witness set so the redeemers' execution units are priced into the
         // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
         // and diffuses it, and the producer packs it — the network charges the script fee.
@@ -7639,11 +7660,11 @@ public final class Mempool {
    * </pre>
    */
   private Optional<Reject> checkAuxiliaryDataHash(Tx tx) {
-    if (tx.rawBody() == null) {
+    if (tx.rawBody == null) {
       return Optional.empty();
     }
-    byte[] declared = ConwayTx.auxDataHash(tx.rawBody());
-    byte[] rawAux = tx.rawAuxiliaryData();
+    byte[] declared = ConwayTx.auxDataHash(tx.rawBody);
+    byte[] rawAux = tx.rawAuxiliaryData;
     if (rawAux != null) {
       byte[] computed = Blake2b.hash256(rawAux);
       if (declared == null) {
@@ -7689,7 +7710,7 @@ public final class Mempool {
    * redeemers runs no Plutus, so its language set is empty and needs no UTxO.
    */
   private Optional<Reject> checkScriptIntegrityHash(Tx tx) {
-    if (!scriptIntegrityEnforce || tx.rawBody() == null || tx.rawWitnessSet() == null) {
+    if (!scriptIntegrityEnforce || tx.rawBody == null || tx.rawWitnessSet == null) {
       return Optional.empty();
     }
     if (effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && activeTxAdmissionSeam().claims(tx)) {
@@ -7700,8 +7721,8 @@ public final class Mempool {
             ? Set.of()
             : Phase2Validator.plutusLanguagesUsed(tx.transaction(), tx.witnessSet(), working, null);
     return LedgerValidator.scriptIntegrityMismatch(
-            tx.rawBody(),
-            tx.rawWitnessSet(),
+            tx.rawBody,
+            tx.rawWitnessSet,
             languages,
             pparams == null ? null : pparams.costModels(),
             effectiveProtocolMajor())
