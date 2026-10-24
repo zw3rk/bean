@@ -751,6 +751,10 @@ public final class ScriptContextBuilder {
       // Pool retire: DCertPoolRetire (PubKeyHash poolId) (Integer epoch).
       case Cert.PoolRetire p ->
           constr(4, List.of(b(p.poolId()), iBig(ValueConservation.u64(p.epoch()))));
+      // PLT37-1: pre-Conway genesis delegation and MIR — DCertGenesis (Constr 5 []) and
+      // DCertMir (Constr 6 []), per transTxCertV1V2 (Alonzo/Plutus/TxInfo.hs:359-366, 423-432).
+      case Cert.GenesisDelegCert ignored -> constr(5, List.of());
+      case Cert.MirCert ignored -> constr(6, List.of());
       // Conway-only certs with no legacy DCert representation — the node errors (Left), so do we.
       case Cert.RegDeleg ignored -> throw certNotSupported("combined register+delegate (RegDeleg)");
       case Cert.RegDRep ignored -> throw certNotSupported("DRep registration");
@@ -1578,6 +1582,16 @@ public final class ScriptContextBuilder {
           constr(8, List.of(b(p.poolId()), iBig(ValueConservation.u64(p.epoch()))));
       case Cert.AuthHotCommittee a -> constr(9, List.of(credential(a.cold()), credential(a.hot())));
       case Cert.ResignColdCommittee a -> constr(10, List.of(credential(a.cold())));
+      // PLT37-1: tags 5 and 6 do not exist in Conway (or Dijkstra): transTxCert has no arm for
+      // them, so building a V3 context over a transaction carrying one is an error, not a guess.
+      case Cert.GenesisDelegCert ignored ->
+          throw new IllegalStateException(
+              "PlutusV3 context: pre-Conway genesis_key_delegation (on-chain tag 5) is not a"
+                  + " Conway TxCert");
+      case Cert.MirCert ignored ->
+          throw new IllegalStateException(
+              "PlutusV3 context: pre-Conway move_instantaneous_rewards (on-chain tag 6) is not a"
+                  + " Conway TxCert");
       // The Dijkstra Leios key registration (tag 19) has NO settled Plutus representation. Its
       // upstream pull request (cardano-ledger#6048) marks the certificate script-witness-free, and
       // whether it appears in the Dijkstra TxInfo certs list — and at which constructor index —

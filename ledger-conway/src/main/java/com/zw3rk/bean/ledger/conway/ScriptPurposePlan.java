@@ -415,7 +415,7 @@ public final class ScriptPurposePlan {
     LinkedHashMap<String, Provider> supplied =
         suppliedScripts(tx, witnesses, resolved, plutusV4WitnessScripts);
     Set<String> referenceHashes = referenceScriptHashes(tx, resolved);
-    List<Need> needs = scriptNeeds(tx, resolved, orderedGuards);
+    List<Need> needs = scriptNeeds(tx, resolved, orderedGuards, protocolMajor);
     Set<String> neededHashes = new LinkedHashSet<>();
     for (Need need : needs) {
       neededHashes.add(HEX.formatHex(need.hash()));
@@ -654,8 +654,17 @@ public final class ScriptPurposePlan {
    */
   public static List<ScriptNeed> scriptsNeeded(
       Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    return scriptsNeeded(tx, utxo, -1);
+  }
+
+  /**
+   * The script needs of {@code tx} at protocol-major version {@code protocolMajor}. A negative
+   * (unknown) version keeps the Conway indexing (no pre-Conway duplicate folding).
+   */
+  public static List<ScriptNeed> scriptsNeeded(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo, int protocolMajor) {
     List<ScriptNeed> out = new ArrayList<>();
-    for (Need need : scriptNeeds(tx, utxo, null)) {
+    for (Need need : scriptNeeds(tx, utxo, null, protocolMajor)) {
       out.add(new ScriptNeed(need.pointer().tag(), need.pointer().index(), need.hash()));
     }
     return List.copyOf(out);
@@ -777,7 +786,10 @@ public final class ScriptPurposePlan {
   }
 
   private static List<Need> scriptNeeds(
-      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo, List<Credential> orderedGuards) {
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<Credential> orderedGuards,
+      int protocolMajor) {
     List<Need> needs = new ArrayList<>();
     List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
     for (int i = 0; i < inputs.size(); i++) {
@@ -808,7 +820,20 @@ public final class ScriptPurposePlan {
     for (int i = 0; i < certs.size(); i++) {
       Credential credential = certScriptCredential(certs.get(i));
       if (credential != null && credential.isScript()) {
-        needs.add(new Need(new Pointer(WitnessSet.Redeemer.Tag.CERT, i), credential.hash(), null));
+        // PLT37-2: on pre-Conway ledgers (protocol major 1..8) upstream's shelleyRedeemerPointer
+        // indexes a duplicate certificate by its FIRST equal entry (Map.fromList over zip [0..],
+        // Alonzo/UTxO.hs:324-361), so the need carries the first structurally equal index.
+        int index = i;
+        if (protocolMajor > 0 && protocolMajor < 9) {
+          for (int j = 0; j < i; j++) {
+            if (certEquals(certs.get(j), certs.get(i))) {
+              index = j;
+              break;
+            }
+          }
+        }
+        needs.add(
+            new Need(new Pointer(WitnessSet.Redeemer.Tag.CERT, index), credential.hash(), null));
       }
     }
 
@@ -852,6 +877,181 @@ public final class ScriptPurposePlan {
     return needs;
   }
 
+  /**
+   * Structural certificate equality for the pre-Conway duplicate fold (PLT37-2): two certificates
+   * are equal when every modelled field is equal, with {@code byte[]} fields compared by content.
+   * Records alone would compare arrays by reference; historical duplicate certificates decoded from
+   * the same bytes would then never fold.
+   */
+  static boolean certEquals(Cert x, Cert y) {
+    if (x.getClass() != y.getClass()) {
+      return false;
+    }
+    return switch (x) {
+      case Cert.RegStaking r -> {
+        Cert.RegStaking o = (Cert.RegStaking) y;
+        yield credentialEquals(r.stake(), o.stake()) && r.deposit().equals(o.deposit());
+      }
+      case Cert.UnRegStaking u -> {
+        Cert.UnRegStaking o = (Cert.UnRegStaking) y;
+        yield credentialEquals(u.stake(), o.stake()) && u.refund().equals(o.refund());
+      }
+      case Cert.DelegStaking d -> {
+        Cert.DelegStaking o = (Cert.DelegStaking) y;
+        yield credentialEquals(d.stake(), o.stake())
+            && delegateeEquals(d.delegatee(), o.delegatee());
+      }
+      case Cert.RegDeleg r -> {
+        Cert.RegDeleg o = (Cert.RegDeleg) y;
+        yield credentialEquals(r.stake(), o.stake())
+            && delegateeEquals(r.delegatee(), o.delegatee())
+            && r.deposit() == o.deposit();
+      }
+      case Cert.RegDRep r -> {
+        Cert.RegDRep o = (Cert.RegDRep) y;
+        yield credentialEquals(r.drep(), o.drep())
+            && r.deposit() == o.deposit()
+            && r.anchor().equals(o.anchor());
+      }
+      case Cert.UpdateDRep u -> {
+        Cert.UpdateDRep o = (Cert.UpdateDRep) y;
+        yield credentialEquals(u.drep(), o.drep()) && u.anchor().equals(o.anchor());
+      }
+      case Cert.UnRegDRep u -> {
+        Cert.UnRegDRep o = (Cert.UnRegDRep) y;
+        yield credentialEquals(u.drep(), o.drep()) && u.refund() == o.refund();
+      }
+      case Cert.PoolRegister p -> {
+        Cert.PoolRegister o = (Cert.PoolRegister) y;
+        yield Arrays.equals(p.poolId(), o.poolId())
+            && Arrays.equals(p.vrfKeyHash(), o.vrfKeyHash())
+            && metadataEquals(p.metadata(), o.metadata())
+            && p.pledge() == o.pledge()
+            && p.cost() == o.cost()
+            && Double.compare(p.margin(), o.margin()) == 0
+            && Arrays.equals(p.rewardAccount(), o.rewardAccount())
+            && ownersEquals(p.owners(), o.owners())
+            && p.relays().equals(o.relays())
+            // marginExact is null on bean-built (non-decoded) registrations.
+            && java.util.Objects.equals(p.marginExact(), o.marginExact())
+            && relaysEquals(p.wireRelays(), o.wireRelays())
+            && leiosSlotEquals(p.leiosKeySlot(), o.leiosKeySlot());
+      }
+      case Cert.PoolRetire p -> {
+        Cert.PoolRetire o = (Cert.PoolRetire) y;
+        yield Arrays.equals(p.poolId(), o.poolId()) && p.epoch() == o.epoch();
+      }
+      case Cert.AuthHotCommittee a -> {
+        Cert.AuthHotCommittee o = (Cert.AuthHotCommittee) y;
+        yield credentialEquals(a.cold(), o.cold()) && credentialEquals(a.hot(), o.hot());
+      }
+      case Cert.ResignColdCommittee r -> {
+        Cert.ResignColdCommittee o = (Cert.ResignColdCommittee) y;
+        yield credentialEquals(r.cold(), o.cold()) && r.anchor().equals(o.anchor());
+      }
+      case Cert.LeiosKeyRegister k -> {
+        Cert.LeiosKeyRegister o = (Cert.LeiosKeyRegister) y;
+        yield Arrays.equals(k.poolId(), o.poolId())
+            && Arrays.equals(k.blsPubKey(), o.blsPubKey())
+            && Arrays.equals(k.blsPop(), o.blsPop());
+      }
+      // Unit-like historical certificates: equal whenever the variant matches.
+      case Cert.GenesisDelegCert ignored -> true;
+      case Cert.MirCert ignored -> true;
+    };
+  }
+
+  private static boolean credentialEquals(Credential a, Credential b) {
+    return a.isScript() == b.isScript() && Arrays.equals(a.hash(), b.hash());
+  }
+
+  private static boolean delegateeEquals(Cert.Delegatee a, Cert.Delegatee b) {
+    if (a.getClass() != b.getClass()) {
+      return false;
+    }
+    return switch (a) {
+      case Cert.Delegatee.Stake s -> Arrays.equals(s.poolId(), ((Cert.Delegatee.Stake) b).poolId());
+      case Cert.Delegatee.Vote v -> drepEquals(v.drep(), ((Cert.Delegatee.Vote) b).drep());
+      case Cert.Delegatee.StakeVote sv -> {
+        Cert.Delegatee.StakeVote o = (Cert.Delegatee.StakeVote) b;
+        yield Arrays.equals(sv.poolId(), o.poolId()) && drepEquals(sv.drep(), o.drep());
+      }
+    };
+  }
+
+  private static boolean drepEquals(Cert.DRep a, Cert.DRep b) {
+    if (a.getClass() != b.getClass()) {
+      return false;
+    }
+    return switch (a) {
+      case Cert.DRep.Cred c -> credentialEquals(c.credential(), ((Cert.DRep.Cred) b).credential());
+      case Cert.DRep.AlwaysAbstain ignored -> true;
+      case Cert.DRep.AlwaysNoConfidence ignored -> true;
+    };
+  }
+
+  private static boolean metadataEquals(
+      Cert.PoolRegister.MetadataRef a, Cert.PoolRegister.MetadataRef b) {
+    if (a == null || b == null) {
+      return a == null && b == null;
+    }
+    return a.url().equals(b.url()) && Arrays.equals(a.hash(), b.hash());
+  }
+
+  private static boolean ownersEquals(List<byte[]> a, List<byte[]> b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (int i = 0; i < a.size(); i++) {
+      if (!Arrays.equals(a.get(i), b.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean relaysEquals(List<Cert.PoolRelay> a, List<Cert.PoolRelay> b) {
+    if (a == null || b == null) {
+      return a == null && b == null;
+    }
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (int i = 0; i < a.size(); i++) {
+      if (!relayEquals(a.get(i), b.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean relayEquals(Cert.PoolRelay a, Cert.PoolRelay b) {
+    if (a.getClass() != b.getClass()) {
+      return false;
+    }
+    return switch (a) {
+      case Cert.PoolRelay.SingleHostAddr s -> {
+        Cert.PoolRelay.SingleHostAddr o = (Cert.PoolRelay.SingleHostAddr) b;
+        yield s.port().equals(o.port())
+            && Arrays.equals(s.ipv4(), o.ipv4())
+            && Arrays.equals(s.ipv6(), o.ipv6());
+      }
+      case Cert.PoolRelay.SingleHostName s ->
+          s.port().equals(((Cert.PoolRelay.SingleHostName) b).port())
+              && s.dnsName().equals(((Cert.PoolRelay.SingleHostName) b).dnsName());
+      case Cert.PoolRelay.MultiHostName m ->
+          m.dnsName().equals(((Cert.PoolRelay.MultiHostName) b).dnsName());
+    };
+  }
+
+  private static boolean leiosSlotEquals(
+      java.util.Optional<byte[]> a, java.util.Optional<byte[]> b) {
+    if (a.isPresent() != b.isPresent()) {
+      return false;
+    }
+    return a.isEmpty() || Arrays.equals(a.get(), b.get());
+  }
+
   private static Credential certScriptCredential(Cert cert) {
     return switch (cert) {
       // Conway keeps the Shelley-era no-witness exception only for the transitional
@@ -872,6 +1072,10 @@ public final class ScriptPurposePlan {
       // cold key is the only witness and a script credential can never authorise one, so it is
       // never a Certifying script purpose.
       case Cert.LeiosKeyRegister ignored -> null;
+      // PLT37-1: pre-Conway genesis delegation and MIR are key-only historical certs, never
+      // script-guarded, so never a Certifying script purpose.
+      case Cert.GenesisDelegCert ignored -> null;
+      case Cert.MirCert ignored -> null;
     };
   }
 

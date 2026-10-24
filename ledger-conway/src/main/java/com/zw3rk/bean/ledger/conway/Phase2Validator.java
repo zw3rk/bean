@@ -1295,6 +1295,9 @@ public final class Phase2Validator {
       // Key-only, like the pool certificates: upstream's getScriptWitnessDijkstraTxCert is Nothing
       // for the Leios key registration, so no script ever guards it.
       case Cert.LeiosKeyRegister p -> null;
+      // PLT37-1: pre-Conway genesis delegation and MIR are never script-guarded certs.
+      case Cert.GenesisDelegCert ignored -> null;
+      case Cert.MirCert ignored -> null;
     };
   }
 

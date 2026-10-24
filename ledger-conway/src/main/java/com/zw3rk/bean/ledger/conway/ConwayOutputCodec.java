@@ -55,8 +55,9 @@ final class ConwayOutputCodec {
    */
   static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
     // The off-heap UTxO holds Conway-normalized outputs (no zero-amount assets) — strict domain.
+    // Stored bytes decode leniently (allowEmpty true): bean never throws on data it already holds.
     Transaction.Output o =
-        decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true);
+        decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true, true);
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(o.address()),
@@ -131,11 +132,20 @@ final class ConwayOutputCodec {
     return size[0];
   }
 
-  /** Decode an output and record its serialized CBOR size (used by the min-UTxO check). */
-  static Transaction.Output decodeSizedOutput(CborReader r, boolean preConway) {
+  /**
+   * Decode an output and record its serialized CBOR size (used by the min-UTxO check).
+   *
+   * <p>{@code allowEmptyMultiAssetTop} is {@code !word64RatioTerms}: Conway (PV 9..11) accepts the
+   * on-chain {@code [coin, {}]} empty-multiasset form, Dijkstra (PV 12+, {@code word64RatioTerms})
+   * rejects it with {@code "Empty Assets are not allowed"} (CBOR-35, {@code
+   * Cardano/Ledger/Mary/Value.hs:334-353}).
+   */
+  static Transaction.Output decodeSizedOutput(
+      CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
     byte[] raw = bytes(r.readRawItem());
     Transaction.Output o =
-        decodeOutput(new CborReader(MemorySegment.ofArray(raw)), preConway, false);
+        decodeOutput(
+            new CborReader(MemorySegment.ofArray(raw)), preConway, false, allowEmptyMultiAssetTop);
     // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
     // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
     // present for native ref scripts too (referenceScript() is null for those). A block-created
@@ -362,7 +372,8 @@ final class ConwayOutputCodec {
    * Nothing} reject an unknown key, and {@code requiredFields = [(0, "addr"), (1, "val")]} fails a
    * body missing either. The table has been 0..3 since Babbage and no later era widens it.
    */
-  private static Transaction.Output decodeOutput(CborReader r, boolean preConway, boolean atRest) {
+  private static Transaction.Output decodeOutput(
+      CborReader r, boolean preConway, boolean atRest, boolean allowEmptyMultiAssetTop) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
       byte[][] address = {null};
       Transaction.Value[] value = {null};
@@ -377,7 +388,11 @@ final class ConwayOutputCodec {
               case 1 -> {
                 // Capture the value's serialized byte size for the maxValueSize check (TX-8).
                 byte[] rawValue = bytes(r.readRawItem());
-                value[0] = decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
+                value[0] =
+                    decodeValue(
+                        new CborReader(MemorySegment.ofArray(rawValue)),
+                        preConway,
+                        allowEmptyMultiAssetTop);
                 valueSize[0] = rawValue.length;
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
@@ -420,7 +435,8 @@ final class ConwayOutputCodec {
     byte[] address = bytes(r.readByteString());
     byte[] rawValue = bytes(r.readRawItem());
     Transaction.Value value =
-        decodeValue(new CborReader(MemorySegment.ofArray(rawValue)), preConway);
+        decodeValue(
+            new CborReader(MemorySegment.ofArray(rawValue)), preConway, allowEmptyMultiAssetTop);
     Transaction.Output.OutputDatum datum = null;
     if (len < 0) {
       // Indefinite: upstream reads the datum hash iff decodeBreakOr finds no break after the
@@ -461,7 +477,8 @@ final class ConwayOutputCodec {
    * terms in array" otherwise). Both forms are honoured here — refusing the indefinite one would be
    * stricter than the node at the decode step.
    */
-  private static Transaction.Value decodeValue(CborReader r, boolean preConway) {
+  private static Transaction.Value decodeValue(
+      CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
     if (r.peekMajorType() == 0) {
       return Transaction.Value.ada(r.readUInt()); // ada-only
     }
@@ -471,7 +488,7 @@ final class ConwayOutputCodec {
           "output value must be a 2-element [coin, multiasset] array, got " + arity);
     }
     long coin = r.readUInt();
-    MultiAsset multiAsset = decodeMultiAsset(r, false, preConway);
+    MultiAsset multiAsset = decodeMultiAsset(r, false, preConway, allowEmptyMultiAssetTop);
     if (arity < 0 && !r.tryReadBreak()) {
       throw new IllegalStateException(
           "indefinite output value carries more than the 2 [coin, multiasset] elements");
@@ -505,13 +522,16 @@ final class ConwayOutputCodec {
    * decodes real pre-Conway blocks; the default ({@code false}) stays Conway-strict. See
    * lode/research/ledger/genesis-replay-snapshot-crosscheck.md.
    */
-  static MultiAsset decodeMultiAsset(CborReader r, boolean mint, boolean preConway) {
+  static MultiAsset decodeMultiAsset(
+      CborReader r, boolean mint, boolean preConway, boolean allowEmptyMultiAssetTop) {
     Map<ByteBuffer, Map<ByteBuffer, BigInteger>> policyMap = new LinkedHashMap<>();
     Set<ByteBuffer> seenPolicies = new HashSet<>();
+    int[] outerEntries = {0};
     forEachByteKey(
         r,
         DuplicateKeyPolicy.ALLOW,
         policyId -> {
+          outerEntries[0]++;
           // policy_id is a minting-policy script hash — hash28 (exactly 28 bytes). cardano-node's
           // Hash decoder rejects any other length; bean must too, or it admits a value the network
           // rejects at decode (the wrong-length-hash / Poison-Piggy class). Era-invariant, so it
@@ -553,15 +573,31 @@ final class ConwayOutputCodec {
           }
           policyMap.put(policyKey, innerMap);
         });
+    // CBOR-35: at decoder version 12+ (Dijkstra, !allowEmptyMultiAssetTop) an output value's
+    // outer multiasset map must be non-empty — upstream `decodeMultiAsset` fails `[coin, {}]`
+    // with "Empty Assets are not allowed" (Mary/Value.hs:334-353). The mint domain (mint == true)
+    // is exempt: an empty mint map is the common "no mint" case.
+    if (!mint && !allowEmptyMultiAssetTop && outerEntries[0] == 0) {
+      throw new CborException("Empty Assets are not allowed");
+    }
     Map<AssetId, BigInteger> quantities = new HashMap<>();
+    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>();
     for (var policyEntry : policyMap.entrySet()) {
       byte[] policyId = policyEntry.getKey().array();
       for (var assetEntry : policyEntry.getValue().entrySet()) {
         BigInteger amount = assetEntry.getValue();
         if (amount.signum() != 0) {
           quantities.put(new AssetId(policyId, assetEntry.getKey().array()), amount);
+          nonEmptyPolicies.add(policyEntry.getKey());
         }
       }
+    }
+    // CBOR-35 / FEE-09 / RUL-26: upstream `isMultiAssetSmallEnough` decoder check
+    // (Mary/Value.hs:341, 743-745) — 44 bytes per asset plus 28 bytes per policy, bounded by
+    // a Word16 representation.
+    long repOverhead = 44L * quantities.size() + 28L * nonEmptyPolicies.size();
+    if (repOverhead > 65535L) {
+      throw new CborException("MultiAsset exceeds max representation overhead: " + repOverhead);
     }
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
   }

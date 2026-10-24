@@ -328,6 +328,17 @@ public final class ConwayEncoders {
         w.writeBytes(c.poolId());
         w.writeUInt(c.epoch());
       }
+      // PLT37-1: pre-Conway genesis delegation (tag 5) and MIR (tag 6) carry fields the
+      // decoder does not model (only their positions), so they cannot be written back. Refusing
+      // is loud and local — the same posture as the tag-19 arm below.
+      case Cert.GenesisDelegCert ignored ->
+          throw new IllegalStateException(
+              "tag 5 (genesis_key_delegation) is pre-Conway only and carries no re-encodable"
+                  + " fields");
+      case Cert.MirCert ignored ->
+          throw new IllegalStateException(
+              "tag 6 (move_instantaneous_rewards) is pre-Conway only and carries no re-encodable"
+                  + " fields");
       case Cert.LeiosKeyRegister c ->
           // cardano-ledger#6048 (still open): neither a8202cd7f3 nor the Dijkstra pin d93c6546
           // (Dijkstra/TxCert.hs:185-188: DijkstraTxCertDeleg | Pool | Gov) has a tag-19

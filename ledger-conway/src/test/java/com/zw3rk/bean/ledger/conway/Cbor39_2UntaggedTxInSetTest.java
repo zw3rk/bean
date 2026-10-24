@@ -1,0 +1,81 @@
+package com.zw3rk.bean.ledger.conway;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * CBOR39-2: {@code readTxInSet} accepts the 258-tagged set and the untagged {@code NonEmpty} list
+ * (while the writer keeps emitting tag 258).
+ */
+final class Cbor39_2UntaggedTxInSetTest {
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static byte[] contextError(boolean tagged) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(15);
+    if (tagged) {
+      w.writeTag(258);
+    }
+    w.writeArrayHeader(1).writeArrayHeader(2).writeBytes(filled(32, 0xAB)).writeUInt(3);
+    return w.toByteArray();
+  }
+
+  @Test
+  void readsTaggedTxInSet() {
+    Optional<ScriptContextBuilder.ContextError> err =
+        HardForkApplyTxErrCodec.readConwayContextError(
+            new CborReader(MemorySegment.ofArray(contextError(true))));
+    assertTrue(err.isPresent());
+    assertEquals(
+        List.of(new Transaction.Input(filled(32, 0xAB), 3)), err.get().nonDisjointRefInputs());
+  }
+
+  @Test
+  void readsUntaggedTxInSet() {
+    // Upstream's untagged NonEmpty list form (Conway/TxInfo.hs:197, 268-287).
+    Optional<ScriptContextBuilder.ContextError> err =
+        HardForkApplyTxErrCodec.readConwayContextError(
+            new CborReader(MemorySegment.ofArray(contextError(false))));
+    assertTrue(err.isPresent());
+    assertEquals(
+        List.of(new Transaction.Input(filled(32, 0xAB), 3)), err.get().nonDisjointRefInputs());
+  }
+
+  @Test
+  void rejectsOtherContextErrorTagsAndEmptySets() {
+    byte[] otherTag =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(14)
+            .writeTag(258)
+            .writeArrayHeader(0)
+            .toByteArray();
+    assertTrue(
+        HardForkApplyTxErrCodec.readConwayContextError(
+                new CborReader(MemorySegment.ofArray(otherTag)))
+            .isEmpty());
+    byte[] emptySet =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(15)
+            .writeTag(258)
+            .writeArrayHeader(0)
+            .toByteArray();
+    assertTrue(
+        HardForkApplyTxErrCodec.readConwayContextError(
+                new CborReader(MemorySegment.ofArray(emptySet)))
+            .isEmpty());
+  }
+}

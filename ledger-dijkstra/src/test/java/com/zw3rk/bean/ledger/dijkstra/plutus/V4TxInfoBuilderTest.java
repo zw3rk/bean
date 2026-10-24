@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.AssetId;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -461,6 +462,56 @@ final class V4TxInfoBuilderTest {
             new Level(inMemory(List.of(), List.of()), List.of(), List.of(), OptionalLong.of(ix));
         byte[] data = V4TxInfoBuilder.txInfo(level, Map.of(), SLOTS, Map.of()).toData();
         assertEncodes(plainLevel(filled(32, 0x99), just(i(ix)), List.of(), List.of()), data);
+      }
+    }
+
+    /**
+     * PLT37-1: pre-Conway {@code genesis_key_delegation} (tag 5) and {@code
+     * move_instantaneous_rewards} (tag 6) are not Dijkstra certificates ({@code DijkstraTxCert} has
+     * no such constructors), so a V4 context over a transaction carrying one is refused.
+     */
+    @Test
+    void rejectsPreConwayGenesisDelegAndMirCerts() {
+      for (Cert cert : List.of(new Cert.GenesisDelegCert(), new Cert.MirCert())) {
+        Transaction tx =
+            new Transaction(
+                new byte[32],
+                List.of(),
+                List.of(),
+                0L,
+                0L,
+                0L,
+                new Certificates(0, 0, false, 0, 0, List.of(cert)),
+                Transaction.Collateral.NONE,
+                List.of(),
+                Transaction.ValidityInterval.ALWAYS,
+                MultiAsset.EMPTY,
+                List.of(),
+                0,
+                0L,
+                List.of(),
+                List.of(),
+                List.of(),
+                false,
+                Governance.TxGovernance.EMPTY,
+                false,
+                List.of());
+        DijkstraTransaction body =
+            new DijkstraTransaction(
+                filled(32, 0x99),
+                tx,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty(),
+                LeiosPrototype.W42);
+        Level level = new Level(body, List.of(), List.of(), OptionalLong.empty());
+        assertThrows(
+            IllegalStateException.class,
+            () -> V4TxInfoBuilder.txInfo(level, Map.of(), SLOTS, Map.of()),
+            cert.getClass().getSimpleName() + " is not a Dijkstra certificate (V4 rejects it)");
       }
     }
 

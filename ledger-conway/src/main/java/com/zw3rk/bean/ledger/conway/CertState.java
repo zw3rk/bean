@@ -708,6 +708,10 @@ public record CertState(
         // neither registers nor delegates nor deposits, it only sets the pool's BLS key. That key
         // lives in LedgerState#putPoolLeiosKey, alongside the pool's other registration state.
         case Cert.LeiosKeyRegister ignored -> {}
+        // PLT37-1: pre-Conway genesis delegation and MIR move no Conway-tracked stake, pool, or
+        // DRep state (their effects belong to the Shelley-era rules), so the fold ignores them.
+        case Cert.GenesisDelegCert ignored -> {}
+        case Cert.MirCert ignored -> {}
       }
       return this;
     }

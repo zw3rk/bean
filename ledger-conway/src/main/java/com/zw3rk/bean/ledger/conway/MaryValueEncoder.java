@@ -92,17 +92,36 @@ public final class MaryValueEncoder {
   private static void encodeMultiAsset(CborWriter w, MultiAsset ma) {
     // Regroup the flat (policyId, assetName) -> qty map into policyId -> (assetName -> qty), with
     // both levels sorted by lexicographic unsigned-byte order (the reference's Map key order).
+    // CBOR-36: cardano-ledger's encodeMapSkel (Binary/Encoding/Encoder.hs:402-407, 432-443)
+    // writes indefinite-length map framing (2 overhead bytes: 0xbf ... 0xff) whenever a map
+    // has MORE than 23 entries, so the byte measure used by OutputTooBigUTxO must do the same.
     var byPolicy = ma.grouped(LEX);
-    w.writeMapHeader(byPolicy.size());
+    boolean outerIndef = byPolicy.size() > 23;
+    if (outerIndef) {
+      w.beginIndefiniteMap();
+    } else {
+      w.writeMapHeader(byPolicy.size());
+    }
     byPolicy.forEach(
         (policy, assets) -> {
           w.writeBytes(policy);
-          w.writeMapHeader(assets.size());
+          boolean innerIndef = assets.size() > 23;
+          if (innerIndef) {
+            w.beginIndefiniteMap();
+          } else {
+            w.writeMapHeader(assets.size());
+          }
           assets.forEach(
               (name, amount) -> {
                 w.writeBytes(name);
                 w.writeInteger(amount);
               });
+          if (innerIndef) {
+            w.writeBreak();
+          }
         });
+    if (outerIndef) {
+      w.writeBreak();
+    }
   }
 }

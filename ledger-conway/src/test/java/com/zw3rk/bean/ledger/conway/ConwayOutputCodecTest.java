@@ -49,9 +49,11 @@ class ConwayOutputCodecTest {
     String cbor = "a1 581c " + P1_HEX + " a2 4161 1864 4161 18fa";
 
     assertThrows(
-        CborException.class, () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), false, false));
+        CborException.class,
+        () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), false, false, true));
     assertThrows(
-        CborException.class, () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), true, false));
+        CborException.class,
+        () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), true, false, true));
   }
 
   @Test
@@ -60,16 +62,18 @@ class ConwayOutputCodecTest {
     String cbor = "a2 581c " + P1_HEX + " a1 4161 1864 581c " + P1_HEX + " a1 4162 18fa";
 
     assertThrows(
-        CborException.class, () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), false, false));
+        CborException.class,
+        () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), false, false, true));
     assertThrows(
-        CborException.class, () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), true, false));
+        CborException.class,
+        () -> ConwayOutputCodec.decodeMultiAsset(reader(cbor), true, false, true));
   }
 
   @Test
   void overwritesDuplicateAssetNameInPreConwayMultiAsset() {
     // { P1 => { "a" => 100, "a" => 250 } } -> Map.fromList keeps 250 (not 100 + 250 = 350).
     String dupAsset = "a1 581c " + P1_HEX + " a2 4161 1864 4161 18fa";
-    MultiAsset ma = ConwayOutputCodec.decodeMultiAsset(reader(dupAsset), false, true);
+    MultiAsset ma = ConwayOutputCodec.decodeMultiAsset(reader(dupAsset), false, true, true);
     assertEquals(
         BigInteger.valueOf(250),
         ma.quantities().get(new AssetId(P1, new byte[] {0x61})),
@@ -77,7 +81,8 @@ class ConwayOutputCodecTest {
 
     // { P1 => { "a" => 100, "a" => 0 } } -> 0 overwrites 100, then pruneZeroMultiAsset prunes it.
     String overwrittenByZero = "a1 581c " + P1_HEX + " a2 4161 1864 4161 00";
-    MultiAsset pruned = ConwayOutputCodec.decodeMultiAsset(reader(overwrittenByZero), false, true);
+    MultiAsset pruned =
+        ConwayOutputCodec.decodeMultiAsset(reader(overwrittenByZero), false, true, true);
     assertTrue(
         pruned.isEmpty(),
         "a later 0-quantity duplicate overwrites an earlier non-zero entry and is then pruned");
@@ -85,7 +90,7 @@ class ConwayOutputCodecTest {
     // { P1 => { "a" => 100 }, P1 => { "b" => 250 } } -> outer Map.fromList replaces the inner map.
     String dupPolicy = "a2 581c " + P1_HEX + " a1 4161 1864 581c " + P1_HEX + " a1 4162 18fa";
     MultiAsset outerOverwritten =
-        ConwayOutputCodec.decodeMultiAsset(reader(dupPolicy), false, true);
+        ConwayOutputCodec.decodeMultiAsset(reader(dupPolicy), false, true, true);
     assertNull(
         outerOverwritten.quantities().get(new AssetId(P1, new byte[] {0x61})),
         "earlier inner map for duplicate policyId is replaced by the later inner map");
