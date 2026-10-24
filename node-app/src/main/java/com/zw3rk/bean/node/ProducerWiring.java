@@ -688,15 +688,27 @@ final class ProducerWiring {
     if (withheld.isEmpty()) {
       return candidates;
     }
+    // Each candidate's dependency input keys (top-level and sub-level spend, reference, and
+    // collateral inputs, in traversal order) are formatted once up front, so every fixpoint pass
+    // probes the live `withheld` set without re-encoding hex. The set only grows during the
+    // fixpoint, so scanning the precomputed keys in order selects the same first withheld parent.
+    List<java.util.List<String>> producers = new java.util.ArrayList<>(candidates.size());
+    for (Mempool.Tx tx : candidates) {
+      producers.add(dependencyInputKeys(tx));
+    }
     List<Mempool.Tx> kept = candidates;
+    List<java.util.List<String>> keptProducers = producers;
     boolean changed = true;
     while (changed) {
       changed = false;
       List<Mempool.Tx> next = new java.util.ArrayList<>(kept.size());
-      for (Mempool.Tx tx : kept) {
-        String parent = withheldProducer(tx, withheld);
+      List<java.util.List<String>> nextProducers = new java.util.ArrayList<>(kept.size());
+      for (int i = 0, n = kept.size(); i < n; i++) {
+        Mempool.Tx tx = kept.get(i);
+        String parent = firstWithheldProducer(keptProducers.get(i), withheld);
         if (parent == null) {
           next.add(tx);
+          nextProducers.add(keptProducers.get(i));
           continue;
         }
         String id = HexFormat.of().formatHex(tx.transaction().txId());
@@ -722,40 +734,44 @@ final class ProducerWiring {
         }
       }
       kept = next;
+      keptProducers = nextProducers;
     }
     return kept;
   }
 
   /**
-   * The mempool transaction id (top-level or sub-level) a forge-withheld parent has, if any level
-   * of {@code tx} spends, references, or pledges as collateral an output of one. Collateral is in
-   * upstream's {@code allInputs} (cardano-ledger {@code a8202cd7f3}, {@code
-   * Babbage/Rules/Utxo.hs:388-390}).
+   * The dependency input keys of {@code tx} (top-level and sub-level spend, reference, and
+   * collateral inputs: sub-levels first, then the top-level transaction; spend/reference inputs
+   * before collateral inputs), formatted once so fixpoint passes probe the withheld set without
+   * re-encoding hex.
    */
-  private static String withheldProducer(Mempool.Tx tx, java.util.Set<String> withheld) {
+  private static java.util.List<String> dependencyInputKeys(Mempool.Tx tx) {
+    java.util.List<String> keys = new java.util.ArrayList<>();
     for (TxLevelProjection.TxLevel level : tx.levels()) {
-      String producer = withheldProducer(level.conway(), withheld);
-      if (producer != null) {
-        return producer;
-      }
+      collectInputKeys(level.conway(), keys);
     }
-    return withheldProducer(tx.transaction(), withheld);
+    collectInputKeys(tx.transaction(), keys);
+    return keys;
   }
 
-  private static String withheldProducer(Transaction tx, java.util.Set<String> withheld) {
+  private static void collectInputKeys(Transaction tx, java.util.List<String> keys) {
     for (Transaction.Input in : tx.readInputs()) {
-      String producer = HexFormat.of().formatHex(in.txId());
-      if (withheld.contains(producer)) {
-        return producer;
-      }
+      keys.add(HexFormat.of().formatHex(in.txId()));
     }
     Transaction.Collateral collateral = tx.collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {
-        String producer = HexFormat.of().formatHex(in.txId());
-        if (withheld.contains(producer)) {
-          return producer;
-        }
+        keys.add(HexFormat.of().formatHex(in.txId()));
+      }
+    }
+  }
+
+  /** The first of {@code producers} present in {@code withheld}, or {@code null} if none is. */
+  private static String firstWithheldProducer(
+      java.util.List<String> producers, java.util.Set<String> withheld) {
+    for (String producer : producers) {
+      if (withheld.contains(producer)) {
+        return producer;
       }
     }
     return null;
