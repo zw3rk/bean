@@ -4928,7 +4928,9 @@ public final class LedgerState implements RewardAccountView {
         stagedRewardParams,
         drepDeposits,
         registrationEpochsForSnapshot(),
-        drepDelegatorsForSnapshot(),
+        // canonicalDrepDelegators filters null/empty entries and freezes the map and inner sets,
+        // so no pre-copy is needed.
+        drepDelegators,
         futureStakePools,
         poolDeposits,
         keyDeposit,
@@ -4947,18 +4949,6 @@ public final class LedgerState implements RewardAccountView {
         (pool, epochs) -> {
           if (!epochs.isEmpty()) {
             out.put(pool, new ArrayList<>(epochs));
-          }
-        });
-    return out;
-  }
-
-  /** Defensive copy of {@link #drepDelegators} for {@link Snapshot#drepDelegators()}. */
-  private Map<Credential, Set<Credential>> drepDelegatorsForSnapshot() {
-    Map<Credential, Set<Credential>> out = new HashMap<>();
-    drepDelegators.forEach(
-        (drep, members) -> {
-          if (drep != null && members != null && !members.isEmpty()) {
-            out.put(drep, new HashSet<>(members));
           }
         });
     return out;
