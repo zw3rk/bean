@@ -24,6 +24,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.math.BigInteger;
+import java.util.List;
 
 /**
  * BLS12-381 group + pairing operations for the Plutus {@code bls12_381_*} builtins, bound to
@@ -78,6 +79,9 @@ public final class Bls12381 {
   // ---- blst BLST_ERROR codes ------------------------------------------------
 
   private static final int BLST_SUCCESS = 0;
+
+  /** ZCash compressed-point encoding flag for the point at infinity (bit 6 of the first byte). */
+  private static final int INFINITY_FLAG = 0x40;
 
   // ---- FFM binding ----------------------------------------------------------
 
@@ -622,6 +626,239 @@ public final class Bls12381 {
       return (boolean) FP12_IS_EQUAL.invokeExact(fp12(arena, a), fp12(arena, b));
     } catch (Throwable t) {
       throw rethrow("bls12_381_fp12Equal", t);
+    }
+  }
+
+  // ===========================================================================
+  // Fused single-Arena vote/certificate helpers (perf)
+  // ===========================================================================
+  //
+  // The vote/certificate composites in SodiumBlsVote used to be spelled as chains of the
+  // single-op primitives above — each opening its own confined arena and round-tripping every
+  // intermediate point through its compressed encoding (validate → compress → uncompress →
+  // operate → compress, per point per op). These helpers perform each composite in ONE
+  // Arena.ofConfined() over native structs. Package-private: only SodiumBlsVote calls them.
+  //
+  // <p>Validation is exactly the single-op path's: the compressed-length checks (with
+  // SodiumBlsVote's validG1/validG2 messages, including its NullPointerException on a null
+  // point), the {@code (pt[0] & INFINITY_FLAG) == 0} identity checks, the uncompress {@code ==
+  // BLST_SUCCESS} checks, and the affine-in-subgroup checks. Only the ALLOCATION pattern
+  // changes: what the behaviour was (bytes, verdicts, thrown vs returned outcomes) is what it
+  // stays.
+
+  /**
+   * Uncompress and subgroup-check a compressed G1 point, returning its affine struct. Throws
+   * exactly as the chained {@code validG1} + {@code decodeG1Affine} did (including the
+   * NullPointerException on a null point); the subgroup-failure message duplicates {@link
+   * #g1Uncompress}'s and must stay in sync with it.
+   */
+  private static MemorySegment checkedG1Affine(Arena arena, byte[] pt) {
+    if (pt.length != COMP_G1) {
+      throw new IllegalArgumentException("G1 point must be " + COMP_G1 + " bytes");
+    }
+    if ((pt[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
+    }
+    try {
+      MemorySegment affine = uncompressG1(arena, pt);
+      MemorySegment jac = arena.allocate(P1);
+      P1_FROM_AFFINE.invokeExact(jac, affine);
+      if (!(boolean) P1_IN_G1.invokeExact(jac)) {
+        throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
+      }
+      return affine;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_uncompress", t);
+    }
+  }
+
+  /**
+   * Uncompress and subgroup-check a compressed G2 point, returning its affine struct. Throws
+   * exactly as the chained {@code validG2} + {@code decodeG2Affine} did; the subgroup-failure
+   * message duplicates {@link #g2Uncompress}'s and must stay in sync with it.
+   */
+  private static MemorySegment checkedG2Affine(Arena arena, byte[] pt) {
+    if (pt.length != COMP_G2) {
+      throw new IllegalArgumentException("G2 point must be " + COMP_G2 + " bytes");
+    }
+    if ((pt[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G2 point is the identity (point at infinity)");
+    }
+    try {
+      MemorySegment affine = uncompressG2(arena, pt);
+      MemorySegment jac = arena.allocate(P2);
+      P2_FROM_AFFINE.invokeExact(jac, affine);
+      if (!(boolean) P2_IN_G2.invokeExact(jac)) {
+        throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
+      }
+      return affine;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_uncompress", t);
+    }
+  }
+
+  /**
+   * The pairing equality {@code e(H_dst(msg), pk) == e(sig, g2)} in a single arena: uncompress and
+   * subgroup-check {@code pkG2} and {@code sigG1}, hash {@code msg} under {@code dst}, run the two
+   * Miller loops and the final verification. Returns {@code false} on any malformed input, exactly
+   * as the chained validG1/validG2 + hash + millerLoop + finalVerify did behind its {@code catch
+   * (RuntimeException) → false}; unexpected native failures propagate as unchecked, as {@link
+   * #rethrow} surfaces them on the single-op path.
+   *
+   * @param g2Generator the compressed G2 generator (uncompressed once, in-arena, with no subgroup
+   *     check — exactly how the chained {@code millerLoop(sig, G2_GENERATOR)} treated it)
+   */
+  static boolean verifyPairingUnderDst(
+      byte[] pkG2, byte[] msg, byte[] dst, byte[] sigG1, byte[] g2Generator) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment pkAff;
+      try {
+        pkAff = checkedG2Affine(arena, pkG2);
+      } catch (RuntimeException invalid) {
+        return false;
+      }
+      MemorySegment sigAff;
+      try {
+        sigAff = checkedG1Affine(arena, sigG1);
+      } catch (RuntimeException invalid) {
+        return false;
+      }
+      try {
+        MemorySegment m = optBytes(arena, msg);
+        MemorySegment d = optBytes(arena, dst);
+        MemorySegment hProj = arena.allocate(P1);
+        HASH_TO_G1.invokeExact(
+            hProj, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
+        // The hash output rides the same compress → uncompress round trip the chained
+        // g1HashToGroup + millerLoop performed (no subgroup check — there was none there
+        // either), so even its edge encoding behaves identically.
+        MemorySegment hAff = decodeG1Affine(arena, compressG1(arena, hProj));
+        MemorySegment genAff = decodeG2Affine(arena, g2Generator);
+        MemorySegment ml1 = arena.allocate(FP12);
+        MemorySegment ml2 = arena.allocate(FP12);
+        MILLER_LOOP.invokeExact(ml1, pkAff, hAff);
+        MILLER_LOOP.invokeExact(ml2, genAff, sigAff);
+        return (boolean) FP12_FINALVERIFY.invokeExact(ml1, ml2);
+      } catch (Throwable t) {
+        throw rethrow("bls12_381_finalVerify", t);
+      }
+    }
+  }
+
+  /**
+   * Plain G1 sum of validated compressed points in one arena — the fused {@code foldG1}: every
+   * input carries the exact {@code validG1} validation above, and {@code null} is returned when the
+   * inputs cancel to the identity (CRY33-1), exactly as the chained adds did. The input must be
+   * non-empty (callers reject the empty set before delegating, as before).
+   */
+  static byte[] foldValidG1(List<byte[]> points) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P1);
+      MemorySegment proj = arena.allocate(P1);
+      for (int i = 0; i < points.size(); i++) {
+        MemorySegment a = checkedG1Affine(arena, points.get(i));
+        if (i == 0) {
+          P1_FROM_AFFINE.invokeExact(acc, a);
+        } else {
+          P1_FROM_AFFINE.invokeExact(proj, a);
+          P1_ADD.invokeExact(acc, acc, proj);
+        }
+      }
+      byte[] out = compressG1(arena, acc);
+      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_add", t);
+    }
+  }
+
+  /**
+   * Plain G2 sum of validated compressed points in one arena — the fused {@code foldG2}; see {@link
+   * #foldValidG1}.
+   */
+  static byte[] foldValidG2(List<byte[]> points) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P2);
+      MemorySegment proj = arena.allocate(P2);
+      for (int i = 0; i < points.size(); i++) {
+        MemorySegment a = checkedG2Affine(arena, points.get(i));
+        if (i == 0) {
+          P2_FROM_AFFINE.invokeExact(acc, a);
+        } else {
+          P2_FROM_AFFINE.invokeExact(proj, a);
+          P2_ADD.invokeExact(acc, acc, proj);
+        }
+      }
+      byte[] out = compressG2(arena, acc);
+      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_add", t);
+    }
+  }
+
+  /**
+   * {@code Σ scalars[i] · points[i]} in G1 in one arena — the fused {@code transformedSumG1}: every
+   * point carries the exact {@code validG1} validation above, each scalar is reduced mod r into 32
+   * little-endian bytes exactly as {@code g1ScalarMul} does (a scalar of one skips the mult, which
+   * is the identity — byte-identical), and an empty input returns {@code null}, exactly as the
+   * chained scalar-mults and adds did.
+   */
+  static byte[] transformedSumValidG1(List<byte[]> points, BigInteger[] scalars) {
+    if (points.isEmpty()) {
+      return null;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P1);
+      MemorySegment proj = arena.allocate(P1);
+      MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
+      for (int i = 0; i < points.size(); i++) {
+        MemorySegment a = checkedG1Affine(arena, points.get(i));
+        P1_FROM_AFFINE.invokeExact(proj, a);
+        if (!BigInteger.ONE.equals(scalars[i])) {
+          scalarSeg.fill((byte) 0);
+          writeScalarLE(scalarSeg, scalars[i]);
+          P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+        }
+        if (i == 0) {
+          MemorySegment.copy(proj, 0, acc, 0, P1);
+        } else {
+          P1_ADD.invokeExact(acc, acc, proj);
+        }
+      }
+      return compressG1(arena, acc);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_multiScalarMul", t);
+    }
+  }
+
+  /**
+   * {@code Σ scalars[i] · points[i]} in G2 in one arena — the fused {@code transformedSumG2}; see
+   * {@link #transformedSumValidG1}.
+   */
+  static byte[] transformedSumValidG2(List<byte[]> points, BigInteger[] scalars) {
+    if (points.isEmpty()) {
+      return null;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment acc = arena.allocate(P2);
+      MemorySegment proj = arena.allocate(P2);
+      MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
+      for (int i = 0; i < points.size(); i++) {
+        MemorySegment a = checkedG2Affine(arena, points.get(i));
+        P2_FROM_AFFINE.invokeExact(proj, a);
+        if (!BigInteger.ONE.equals(scalars[i])) {
+          scalarSeg.fill((byte) 0);
+          writeScalarLE(scalarSeg, scalars[i]);
+          P2_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+        }
+        if (i == 0) {
+          MemorySegment.copy(proj, 0, acc, 0, P2);
+        } else {
+          P2_ADD.invokeExact(acc, acc, proj);
+        }
+      }
+      return compressG2(arena, acc);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_multiScalarMul", t);
     }
   }
 

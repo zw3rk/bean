@@ -4015,7 +4015,7 @@ public final class MultiPeerFollower {
     // are
     // seeded at the snapshot epoch, so pre-snapshot headers could not be validated anyway).
     List<Point> intersectPoints = new ArrayList<>();
-    for (StoredBlock b : chainDb.recentCheckpoints(MAX_INTERSECT_POINTS)) {
+    for (ChainExtension.Parent b : chainDb.recentCheckpointParents(MAX_INTERSECT_POINTS)) {
       intersectPoints.add(Point.at(b.slotNo(), b.hash()));
     }
     if (intersectPoints.isEmpty()) {

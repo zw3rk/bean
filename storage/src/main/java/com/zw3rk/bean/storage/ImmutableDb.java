@@ -444,12 +444,22 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Look a block up by its header hash, reading its bytes back from disk. */
   public Optional<StoredBlock> get(byte[] hash) {
-    return read(byHash.get(new HashKey(hash)));
+    return get(new HashKey(hash));
+  }
+
+  /** Look a block up by its prebuilt hash key, reading its bytes back from disk. */
+  Optional<StoredBlock> get(HashKey key) {
+    return read(byHash.get(key));
   }
 
   /** Whether a block with header hash {@code hash} is indexed in the store (no segment read). */
   public boolean contains(byte[] hash) {
-    return hash != null && byHash.containsKey(new HashKey(hash));
+    return hash != null && contains(new HashKey(hash));
+  }
+
+  /** Whether a block with the prebuilt hash key {@code key} is indexed (no segment read). */
+  boolean contains(HashKey key) {
+    return byHash.containsKey(key);
   }
 
   /**
@@ -471,12 +481,22 @@ public final class ImmutableDb implements AutoCloseable {
    * read or content verification).
    */
   public Optional<StoredHeader> getHeader(byte[] hash) {
-    return hash == null ? Optional.empty() : readHeader(byHash.get(new HashKey(hash)));
+    return hash == null ? Optional.empty() : getHeader(new HashKey(hash));
+  }
+
+  /** Look a block header up by its prebuilt hash key, reading only header bytes from disk. */
+  Optional<StoredHeader> getHeader(HashKey key) {
+    return readHeader(byHash.get(key));
   }
 
   /** Look a block number up by header hash without reading block bytes from disk. */
   public OptionalLong blockNo(byte[] hash) {
-    Entry e = byHash.get(new HashKey(hash));
+    return blockNo(new HashKey(hash));
+  }
+
+  /** Look a block number up by its prebuilt hash key without reading block bytes from disk. */
+  OptionalLong blockNo(HashKey key) {
+    Entry e = byHash.get(key);
     return e == null ? OptionalLong.empty() : OptionalLong.of(e.blockNo());
   }
 
@@ -491,7 +511,12 @@ public final class ImmutableDb implements AutoCloseable {
    * length; this hands it over.
    */
   public OptionalLong bodySize(byte[] hash) {
-    Entry e = byHash.get(new HashKey(hash));
+    return bodySize(new HashKey(hash));
+  }
+
+  /** The stored body length for the prebuilt hash key {@code key}, from the heap index alone. */
+  OptionalLong bodySize(HashKey key) {
+    Entry e = byHash.get(key);
     return e == null ? OptionalLong.empty() : OptionalLong.of(e.bodyLen());
   }
 
@@ -543,6 +568,17 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public Optional<StoredHeader> atNumberHeader(long blockNo) {
     return readHeader(byNumber.get(blockNo));
+  }
+
+  /**
+   * The block's chain position and hash at the given chain number, from the in-memory index alone
+   * without reading block bytes from disk.
+   */
+  public Optional<ChainExtension.Parent> atNumberParent(long blockNo) {
+    Entry e = byNumber.get(blockNo);
+    return e == null
+        ? Optional.empty()
+        : Optional.of(new ChainExtension.Parent(e.blockNo(), e.slotNo(), e.hash()));
   }
 
   /** The most recently appended block, or empty when the store is empty. */
@@ -863,16 +899,21 @@ public final class ImmutableDb implements AutoCloseable {
     if (verifier == null || e.verified) {
       return;
     }
-    boolean ok;
-    try {
-      ok = verifier.verify(block);
-    } catch (RuntimeException corrupt) {
-      throw refusal(block, corrupt);
+    synchronized (e) {
+      if (e.verified) {
+        return;
+      }
+      boolean ok;
+      try {
+        ok = verifier.verify(block);
+      } catch (RuntimeException corrupt) {
+        throw refusal(block, corrupt);
+      }
+      if (!ok) {
+        throw refusal(block, null);
+      }
+      e.verified = true;
     }
-    if (!ok) {
-      throw refusal(block, null);
-    }
-    e.verified = true;
   }
 
   /**

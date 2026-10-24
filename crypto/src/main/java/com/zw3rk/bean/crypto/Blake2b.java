@@ -41,10 +41,27 @@ public final class Blake2b {
     byte[] hash(byte[] data, int bits);
   }
 
+  private static final ThreadLocal<Blake2bDigest> BLAKE2B_128 =
+      ThreadLocal.withInitial(() -> new Blake2bDigest(128));
+  private static final ThreadLocal<Blake2bDigest> BLAKE2B_224 =
+      ThreadLocal.withInitial(() -> new Blake2bDigest(224));
+  private static final ThreadLocal<Blake2bDigest> BLAKE2B_256 =
+      ThreadLocal.withInitial(() -> new Blake2bDigest(256));
+  private static final ThreadLocal<Blake2bDigest> BLAKE2B_512 =
+      ThreadLocal.withInitial(() -> new Blake2bDigest(512));
+
   /** The BouncyCastle backend — the rule-10 default when no native backend is installed. */
   public static final Backend BOUNCY_CASTLE =
       (data, bits) -> {
-        Blake2bDigest digest = new Blake2bDigest(bits);
+        Blake2bDigest digest =
+            switch (bits) {
+              case 128 -> BLAKE2B_128.get();
+              case 224 -> BLAKE2B_224.get();
+              case 256 -> BLAKE2B_256.get();
+              case 512 -> BLAKE2B_512.get();
+              default -> new Blake2bDigest(bits);
+            };
+        digest.reset();
         digest.update(data, 0, data.length);
         byte[] out = new byte[bits / 8];
         digest.doFinal(out, 0);

@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.SortedMap;
@@ -202,23 +202,30 @@ final class BuiltinValue {
     if (totalSize > VALUE_DATA_MAX_SIZE) {
       throw new CekMachine.CekException("valueData: total size exceeds 40000");
     }
-    List<UplcAst.Const.ProtoPair> outer = new ArrayList<>();
+    // Direct single-pass CBOR encoding: the assets maps are already in canonical (hex == byte)
+    // order, and CborWriter's writeBytes/writeInteger/writeMapHeader emit exactly the bytes the
+    // ProtoPair/DataValue tree path assembled (plain integers delegate to writeInteger by
+    // construction; headers are the same canonical shortest form) — without the per-entry
+    // DataValue wrappers and the intermediate byte arrays.
+    CborWriter w = new CborWriter(Math.max(16, (int) totalSize * 48));
+    w.writeMapHeader(v.assets().size());
     for (var pe : v.assets().entrySet()) {
-      List<UplcAst.Const.ProtoPair> inner = new ArrayList<>();
+      w.writeBytes(HEX.parseHex(pe.getKey()));
+      w.writeMapHeader(pe.getValue().size());
       for (var te : pe.getValue().entrySet()) {
-        inner.add(
-            new UplcAst.Const.ProtoPair(
-                new UplcAst.Const.DataValue(
-                    BuiltinCbor.encodeCborByteString(HEX.parseHex(te.getKey()))),
-                new UplcAst.Const.DataValue(BuiltinCbor.encodeCborInteger(te.getValue()))));
+        w.writeBytes(HEX.parseHex(te.getKey()));
+        w.writeInteger(te.getValue());
       }
-      outer.add(
-          new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.DataValue(
-                  BuiltinCbor.encodeCborByteString(HEX.parseHex(pe.getKey()))),
-              new UplcAst.Const.DataValue(BuiltinCbor.encodeCborMap(inner))));
     }
-    return new UplcAst.Const.DataValue(BuiltinCbor.encodeCborMap(outer));
+    byte[] encoded = w.toByteArray();
+    if (encoded.length > BuiltinCbor.MAX_ENCODED_DATA_BYTES) {
+      throw new CekMachine.CekException(
+          "mapData: encoded Data exceeds "
+              + BuiltinCbor.MAX_ENCODED_DATA_BYTES
+              + " bytes, got "
+              + encoded.length);
+    }
+    return new UplcAst.Const.DataValue(encoded);
   }
 
   static UplcAst.Const unValueData(List<UplcAst.Const> args) {

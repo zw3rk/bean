@@ -25,6 +25,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -412,6 +413,49 @@ public final class StrictCborReader {
           }
           value.accept(key);
         });
+  }
+
+  /**
+   * Primitive-{@code int}-keyed variant of {@link #forEachKeyedEntry}: keys in {@code 0..63} are
+   * tracked in a 64-bit {@code seenLow} bitmask (no boxing, no set allocation on the hot path); a
+   * {@code HashSet<Integer>} is allocated lazily only if a key {@code < 0} or {@code >= 64} ever
+   * appears. Duplicate semantics are otherwise identical.
+   */
+  public static void forEachIntKeyedEntry(
+      CborReader r,
+      java.util.function.IntSupplier readKey,
+      DuplicateKeyPolicy policy,
+      java.util.function.IntFunction<? extends RuntimeException> onDuplicate,
+      java.util.function.IntConsumer value) {
+    Objects.requireNonNull(readKey, "readKey");
+    Objects.requireNonNull(policy, "policy");
+    Objects.requireNonNull(onDuplicate, "onDuplicate");
+    Objects.requireNonNull(value, "value");
+    long seenLow = 0L;
+    Set<Integer> seenOverflow = null;
+    long n = r.readMapHeader();
+    long i = 0;
+    while (n < 0 ? !r.tryReadBreak() : i < n) {
+      i++;
+      int key = readKey.getAsInt();
+      if (policy == DuplicateKeyPolicy.REJECT) {
+        if (key >= 0 && key < 64) {
+          long bit = 1L << key;
+          if ((seenLow & bit) != 0L) {
+            throw onDuplicate.apply(key);
+          }
+          seenLow |= bit;
+        } else {
+          if (seenOverflow == null) {
+            seenOverflow = new HashSet<>();
+          }
+          if (!seenOverflow.add(key)) {
+            throw onDuplicate.apply(key);
+          }
+        }
+      }
+      value.accept(key);
+    }
   }
 
   /**
