@@ -65,7 +65,7 @@ public final class BuiltinCostModel {
     // Index our enum's builtins by their canonical textual (JSON) name.
     Map<String, UplcAst.BuiltinFunction> byName = new java.util.HashMap<>();
     for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
-      byName.put(UplcParser.builtinName(b), b);
+      byName.put(BuiltinNames.of(b), b);
     }
     var map = new EnumMap<UplcAst.BuiltinFunction, Entry>(UplcAst.BuiltinFunction.class);
     for (var e : obj.entrySet()) {
