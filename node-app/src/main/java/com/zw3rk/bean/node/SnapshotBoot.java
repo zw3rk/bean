@@ -879,6 +879,16 @@ final class SnapshotBoot {
         if (leiosParamsForEpoch != null) {
           headerMonitor.setLeiosParams(leiosParamsForEpoch);
         }
+        // HDR27-1: upstream's HeaderSizeTooLarge envelope check. The block validator's view
+        // follows enactments per epoch; without one (a block-free boot) the snapshot's own
+        // served bound applies.
+        if (blockValidator != null) {
+          headerMonitor.setMaxBlockHeaderSizeAt(blockValidator::maxBlockHeaderSizeAt);
+        } else {
+          long snapMaxBh =
+              SnapshotLoader.loadProtocolParams(snapshotStateBytes).maxBlockHeaderSize();
+          headerMonitor.setMaxBlockHeaderSize(() -> snapMaxBh);
+        }
         LOG.log(
             System.Logger.Level.INFO,
             String.format(

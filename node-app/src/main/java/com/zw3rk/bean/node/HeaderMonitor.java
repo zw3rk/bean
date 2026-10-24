@@ -530,6 +530,8 @@ public final class HeaderMonitor {
     this.enforce = source.enforce;
     this.enactedProtocolMajor = source.enactedProtocolMajor;
     this.wallClockSlot = source.wallClockSlot;
+    this.maxBlockHeaderSize = source.maxBlockHeaderSize;
+    this.maxBlockHeaderSizeAt = source.maxBlockHeaderSizeAt;
     this.leiosParams = source.leiosParams;
     this.nonces = state.nonces();
     this.currentEpoch = state.currentEpoch();
@@ -583,6 +585,51 @@ public final class HeaderMonitor {
    */
   void setEnactedProtocolMajor(java.util.function.LongSupplier source) {
     this.enactedProtocolMajor = source;
+  }
+
+  // HDR27-1: the max block-header size in force at a header's slot, for upstream's
+  // HeaderSizeTooLarge envelope check (ehvHeaderSize <= ccMaxBHSize,
+  // EnvelopeChecks.hs:74-91). Unwired (both null) means unknown — the check fails open, exactly as
+  // before this fix. Package-visible setters mirror setLiveDistribution; the candidate copy
+  // constructor below carries both across, so a branch is judged under the same bound.
+  private java.util.function.LongSupplier maxBlockHeaderSize;
+  private java.util.function.LongUnaryOperator maxBlockHeaderSizeAt;
+
+  /**
+   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). Package-visible
+   * for the FullNodeMain wiring and tests.
+   */
+  void setMaxBlockHeaderSize(java.util.function.LongSupplier source) {
+    this.maxBlockHeaderSize = source;
+  }
+
+  /**
+   * HDR27-1: wire the per-slot max block-header size (the block validator's view, which follows
+   * enactments per epoch). Takes precedence over {@link #setMaxBlockHeaderSize}.
+   */
+  void setMaxBlockHeaderSizeAt(java.util.function.LongUnaryOperator source) {
+    this.maxBlockHeaderSizeAt = source;
+  }
+
+  /** HDR27-1: the header-size bound in force at {@code slot}, or 0 when unknown/unreadable. */
+  private long maxBlockHeaderSizeAt(long slot) {
+    java.util.function.LongUnaryOperator perSlot = maxBlockHeaderSizeAt;
+    if (perSlot != null) {
+      try {
+        return perSlot.applyAsLong(slot);
+      } catch (RuntimeException unavailable) {
+        return 0L; // an unreadable schedule never refuses an honest header
+      }
+    }
+    java.util.function.LongSupplier flat = maxBlockHeaderSize;
+    if (flat == null) {
+      return 0L;
+    }
+    try {
+      return flat.getAsLong();
+    } catch (RuntimeException unavailable) {
+      return 0L;
+    }
   }
 
   // CON-2: the current wall-clock slot, for the future-header ceiling. Unwired (null) means
@@ -822,6 +869,34 @@ public final class HeaderMonitor {
                 + enactedMajor
                 + " exceeds bean's supported "
                 + supportedProtocolMajor());
+      }
+    }
+
+    // HDR27-1: upstream's HeaderSizeTooLarge envelope check (ehvHeaderSize <= ccMaxBHSize,
+    // EnvelopeChecks.hs:74-91): the header's verbatim bytes against the bound in force at its slot.
+    // Before the epoch tick, so an enforce refusal has nothing to unwind; monitor mode logs, flags
+    // and folds a real refusal (the block is adopted anyway), and the verdict is false either way,
+    // so a candidate branch carrying such a header is refused (validateCandidate). Unset (0) or
+    // unreadable fails open, exactly as before this fix.
+    long maxBhSize = maxBlockHeaderSizeAt(slot);
+    boolean headerSizeValid = !(maxBhSize > 0 && raw != null && raw.length > maxBhSize);
+    if (!headerSizeValid) {
+      divergences++;
+      flagDivergentHeader(raw);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[hdrmon] DIVERGENCE (HeaderSizeTooLarge): header at slot %d size %d exceeds"
+                  + " maxBlockHeaderSize %d",
+              slot, raw.length, maxBhSize));
+      if (enforce) {
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "HeaderSizeTooLarge: header size "
+                + raw.length
+                + " exceeds maxBlockHeaderSize "
+                + maxBhSize);
       }
     }
 
@@ -1227,7 +1302,8 @@ public final class HeaderMonitor {
     // Monitor posture controls whether a live follow throws; it must never change the verdict a
     // speculative branch receives. In particular, a valid crypto proof cannot mask a skipped or
     // replayed opcert counter while SinglePeerValidationWindow is deciding whether to adopt.
-    return ok && opcertValid && !leios.refused();
+    // HDR27-1: an oversize header fails the verdict even when every other check passes.
+    return ok && opcertValid && headerSizeValid && !leios.refused();
   }
 
   /**

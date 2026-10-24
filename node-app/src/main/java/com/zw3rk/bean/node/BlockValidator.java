@@ -528,6 +528,29 @@ public final class BlockValidator {
     return p == null ? 0 : p.maxBlockBodySize();
   }
 
+  /**
+   * HDR27-1: the live {@code maxBlockHeaderSize} for the receive-side header-size envelope check
+   * ({@code HeaderSizeTooLarge}), or 0 when no pparams are wired (⇒ the check fails open, as
+   * before). Reads the volatile field so a recurring enactment that changed it is reflected.
+   */
+  public synchronized long maxBlockHeaderSize() {
+    ProtocolParams p = pparams;
+    return p == null ? 0 : p.maxBlockHeaderSize();
+  }
+
+  /**
+   * HDR27-1: the {@code maxBlockHeaderSize} the header at {@code slot} is judged under ({@link
+   * #rulesForSlot}), or 0 when no parameters are wired. The header's size is bounded by the
+   * parameters of the state ticked to its slot (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Chain.hs:71-80}), so the first header of an epoch that
+   * changes the bound is measured against the new one, not the live tip's. Without an epoch map
+   * this is {@link #maxBlockHeaderSize()}.
+   */
+  public long maxBlockHeaderSizeAt(long slot) {
+    ProtocolParams p = rulesForSlot(slot).params();
+    return p == null ? maxBlockHeaderSize() : p.maxBlockHeaderSize();
+  }
+
   /** D-BSIZE: whether a {@link MonitoredRule#BLOCK_BODY_SIZE} violation rejects the block. */
   private volatile boolean blockBodySizeEnforce =
       MonitoredRule.BLOCK_BODY_SIZE.enforcementConfigured();

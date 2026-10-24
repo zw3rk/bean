@@ -255,7 +255,7 @@ public final class SnapshotLoader {
     long minFeeB = r.readUInt(); // idx 1
     long maxBlockBodySize = r.readUInt(); // 2 maxBlockBodySize
     long maxTxSize = r.readUInt(); // 3
-    r.skipValue(); // 4 maxBlockHeaderSize
+    long maxBlockHeaderSize = r.readUInt(); // 4 maxBlockHeaderSize (HDR27-1: no longer skipped)
     long keyDeposit = r.readUInt(); // 5
     long poolDeposit = r.readUInt(); // 6
     // L-PRET: idx 7 is EMax — the POOL rule's retirement horizon (cardano-ledger ppEMaxL). It was
@@ -342,7 +342,8 @@ public final class SnapshotLoader {
         drepDeposit, // AR4-01
         eMax, // L-PRET
         maxRefScriptSizePerTx, // RUL-81
-        maxRefScriptSizePerBlock); // FORGE-REFSCRIPT-BUDGET
+        maxRefScriptSizePerBlock, // FORGE-REFSCRIPT-BUDGET
+        maxBlockHeaderSize); // HDR27-1
   }
 
   /**
