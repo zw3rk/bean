@@ -33,9 +33,11 @@ import java.util.OptionalLong;
  * unsigned wire value, {@code -1} when absent, with {@link #currentTreasuryValuePresent()} telling
  * the two apart), and the <em>key-credential</em> hashes that must witness the tx beyond its spent
  * inputs and explicit required_signers — the reward-account, certificate and pool-owner authorizers
- * (script credentials are script-authorized and excluded here). Datums are not yet modelled. A
- * Dijkstra body projected onto this record also carries its {@code direct_deposits} (key 25) when
- * its generation applies them ({@link DirectDeposit}); every other transaction carries none.
+ * (script credentials are script-authorized and excluded here). Outputs carry datum hashes or
+ * inline datum CBOR ({@link Output.OutputDatum}), while witness datums belong to the witness
+ * representation. A Dijkstra body projected onto this record also carries its {@code
+ * direct_deposits} (key 25) when its generation applies them ({@link DirectDeposit}); every other
+ * transaction carries none.
  */
 public record Transaction(
     byte[] txId,

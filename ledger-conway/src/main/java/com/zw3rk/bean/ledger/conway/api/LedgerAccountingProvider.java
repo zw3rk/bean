@@ -1926,12 +1926,6 @@ public final class LedgerAccountingProvider {
     return value.orElseThrow();
   }
 
-  private static void requireSingleItem(byte[] value, String label) {
-    CborReader r = reader(value);
-    r.readRawItem();
-    requireConsumed(r, label);
-  }
-
   private static CborReader reader(byte[] value) {
     return new CborReader(MemorySegment.ofArray(value));
   }

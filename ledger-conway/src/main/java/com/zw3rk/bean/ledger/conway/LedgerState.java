@@ -3571,11 +3571,8 @@ public final class LedgerState implements RewardAccountView {
    * Cross an epoch boundary: freeze a new {@code mark} from the live state and rotate {@code go ←
    * set ← mark}. Requires {@link #seedSnapshots} first. Apply the epoch's reward update
    * <em>before</em> ticking ({@link #applyRewardUpdate}) so the frozen {@code mark} reflects the
-   * credited rewards. The frozen {@code mark} governs leader election two epochs later.
-   * <b>Remaining (1c):</b> bean does not yet compute the reward update from live inputs (per-pool
-   * blocks + full pool params), so a self-frozen {@code mark} (epoch {@code E0+2} onward) grows
-   * only by UTxO movement and seeded reward balances until that lands — bit-exactness is the live
-   * distribution cross-check (§4.3).
+   * credited rewards. The frozen {@code mark} governs leader election two epochs later. Supplies no
+   * reward update: the reward-bearing overloads apply the supplied update before snapshot rotation.
    */
   public void tickEpoch() {
     tickEpoch(null);
