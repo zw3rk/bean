@@ -98,16 +98,20 @@ public final class UplcFlatEncoder {
         writeNatural(n.longValue());
         return;
       }
+      // Extract the 7-bit little-endian chunks by bit tests instead of repeated shiftRight
+      // (which is O(n) per chunk) plus a chunks allocation.
       int count = (n.bitLength() + 6) / 7;
-      byte[] chunks = new byte[count];
       for (int i = 0; i < count; i++) {
-        chunks[i] = (byte) (n.intValue() & 0x7F);
-        n = n.shiftRight(7);
-      }
-      for (int i = 0; i < count; i++) {
+        int chunk = 0;
+        int base = i * 7;
+        for (int b = 0; b < 7; b++) {
+          if (n.testBit(base + b)) {
+            chunk |= 1 << b;
+          }
+        }
         boolean more = i < count - 1;
         writeBit(more ? 1 : 0);
-        writeBits(chunks[i] & 0x7f, 7);
+        writeBits(chunk, 7);
       }
     }
 

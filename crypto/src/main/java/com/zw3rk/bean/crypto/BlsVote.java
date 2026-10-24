@@ -715,17 +715,18 @@ public final class BlsVote {
     md.update(h, 0, h.length);
     // The index is 4 bytes little-endian (i32::to_ne_bytes on x86_64/aarch64), matching the layout
     // above: digest over h || index-le32.
-    byte[] idxBytes =
-        new byte[] {
-          (byte) index, (byte) (index >>> 8), (byte) (index >>> 16), (byte) (index >>> 24)
-        };
-    byte[] out = md.digest(idxBytes);
+    md.update((byte) index);
+    md.update((byte) (index >>> 8));
+    md.update((byte) (index >>> 16));
+    md.update((byte) (index >>> 24));
+    byte[] out = md.digest();
     // blst reads the 32 bytes little-endian; reverse to big-endian for BigInteger, then reduce.
-    byte[] be = new byte[out.length];
-    for (int k = 0; k < out.length; k++) {
-      be[k] = out[out.length - 1 - k];
+    for (int l = 0, r = out.length - 1; l < r; l++, r--) {
+      byte tmp = out[l];
+      out[l] = out[r];
+      out[r] = tmp;
     }
-    return new BigInteger(1, be).mod(GROUP_ORDER);
+    return new BigInteger(1, out).mod(GROUP_ORDER);
   }
 
   /** SHA-256, the digest {@link #hashIndexScalar} is defined over. */

@@ -130,6 +130,87 @@ final class BuiltinCbor {
   }
 
   /**
+   * A CBOR major-type head for the unsigned 64-bit argument {@code u}, written directly into {@code
+   * out} — {@link CborWriter}'s head encoding without a writer allocation.
+   */
+  private static void writeMajorHead(ByteArrayOutputStream out, int major, long u) {
+    int hi = major << 5;
+    if (Long.compareUnsigned(u, 24L) < 0) {
+      out.write(hi | (int) u);
+    } else if (Long.compareUnsigned(u, 0xFFL) <= 0) {
+      out.write(hi | 24);
+      out.write((int) u);
+    } else if (Long.compareUnsigned(u, 0xFFFFL) <= 0) {
+      out.write(hi | 25);
+      out.write((int) (u >> 8));
+      out.write((int) u);
+    } else if (Long.compareUnsigned(u, 0xFFFFFFFFL) <= 0) {
+      out.write(hi | 26);
+      out.write((int) (u >> 24));
+      out.write((int) (u >> 16));
+      out.write((int) (u >> 8));
+      out.write((int) u);
+    } else {
+      out.write(hi | 27);
+      out.write((int) (u >> 56));
+      out.write((int) (u >> 48));
+      out.write((int) (u >> 40));
+      out.write((int) (u >> 32));
+      out.write((int) (u >> 24));
+      out.write((int) (u >> 16));
+      out.write((int) (u >> 8));
+      out.write((int) u);
+    }
+  }
+
+  /**
+   * {@link #encodeCborInteger} writing directly into {@code out}: the same uint/nint heads up to
+   * ±2^64 and the same tag-2/3 minimal definite magnitude beyond, with no {@link CborWriter} or
+   * intermediate array.
+   */
+  private static void writeCborIntegerInto(BigInteger n, ByteArrayOutputStream out) {
+    if (n.signum() >= 0) {
+      if (n.bitLength() <= 64) { // fits in an unsigned 64-bit argument
+        writeMajorHead(out, 0, n.longValue());
+      } else {
+        writeMajorHead(out, 6, 2);
+        byte[] mag = unsignedMagnitude(n);
+        writeMajorHead(out, 2, mag.length);
+        out.writeBytes(mag);
+      }
+    } else {
+      BigInteger m = n.negate().subtract(BigInteger.ONE); // -1 - n = |n| - 1, >= 0
+      if (m.bitLength() <= 64) {
+        writeMajorHead(out, 1, m.longValue());
+      } else {
+        writeMajorHead(out, 6, 3);
+        byte[] mag = unsignedMagnitude(m);
+        writeMajorHead(out, 2, mag.length);
+        out.writeBytes(mag);
+      }
+    }
+  }
+
+  /**
+   * {@link #encodePlutusInteger} writing directly into {@code out}: an ordinary CBOR integer inside
+   * the {@code Word64} range, otherwise tag 2/3 around the same chunked magnitude {@link
+   * #canonicalBytesInto} produces.
+   */
+  private static void writePlutusIntegerInto(BigInteger i, ByteArrayOutputStream out) {
+    if (i.compareTo(WORD64_MIN) >= 0 && i.compareTo(WORD64_MAX) <= 0) {
+      writeCborIntegerInto(i, out);
+      return;
+    }
+    if (i.signum() >= 0) {
+      out.write(0xC2);
+      canonicalBytesInto(unsignedMagnitude(i), out);
+      return;
+    }
+    out.write(0xC3);
+    canonicalBytesInto(unsignedMagnitude(i.negate().subtract(BigInteger.ONE)), out);
+  }
+
+  /**
    * Minimal unsigned big-endian magnitude. Zero is a single {@code 0} byte, matching {@code
    * integerToBytes}.
    */
@@ -763,6 +844,7 @@ final class BuiltinCbor {
         new ArrayList<>(
             additional == 31 ? 16 : (int) Math.min(numPairs, Math.max(0, cbor.length - pos) / 2));
     boolean sawBreak = false;
+    int[] posRef = new int[1];
     for (long i = 0; i < numPairs; i++) {
       // AR2-24: running out of input mid-map is a DECODE FAILURE, not a short map. Upstream reads a
       // definite-length map with `decodeSequenceLenN … n decodePair`
@@ -792,7 +874,7 @@ final class BuiltinCbor {
 
       // Read key
       int keyStart = pos;
-      int[] posRef = new int[] {pos};
+      posRef[0] = pos;
       skipCborValue(cbor, posRef);
       pos = posRef[0];
       int keyEnd = pos;
@@ -836,9 +918,10 @@ final class BuiltinCbor {
     if (additional == 31) {
       // Indefinite array
       elements = new ArrayList<>();
+      int[] posRef = new int[1];
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        int[] posRef = new int[] {pos};
+        posRef[0] = pos;
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
@@ -884,9 +967,10 @@ final class BuiltinCbor {
     } else if (additional == 31) {
       // Indefinite array
       List<UplcAst.Const> elems = new ArrayList<>();
+      int[] posRef = new int[1];
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        int[] posRef = new int[] {pos};
+        posRef[0] = pos;
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
@@ -1307,10 +1391,9 @@ final class BuiltinCbor {
    * explicit primitive stack bounded by {@link #MAX_DATA_DEPTH}.
    */
   static long dataNodeCountOnePass(byte[] b) {
-    int[] p = {0};
+    int[] p = {0, 0};
     long[] rem = new long[32];
     byte[] frameKind = new byte[32];
-    boolean[] wrapper = new boolean[1];
     int sp = -1;
     int depth = 0;
     long nodes = 0;
@@ -1326,8 +1409,8 @@ final class BuiltinCbor {
         case 4 -> decodeCborInteger(b, p);
         case 5 -> skipAndMeasureCborByteString(b, p, 0);
         case 1 -> {
-          wrapper[0] = false;
-          constrIndexAt(b, p, wrapper);
+          p[1] = 0;
+          constrIndexAt(b, p);
           long count = openArray(b, p);
           sp = depth;
           if (sp >= rem.length) {
@@ -1336,7 +1419,7 @@ final class BuiltinCbor {
             frameKind = Arrays.copyOf(frameKind, nextCap);
           }
           rem[sp] = count;
-          frameKind[sp] = wrapper[0] ? FRAME_CONSTR_INDEF_WRAPPER : FRAME_ARRAY;
+          frameKind[sp] = p[1] != 0 ? FRAME_CONSTR_INDEF_WRAPPER : FRAME_ARRAY;
         }
         case 3 -> {
           long count = openArray(b, p);
@@ -1413,7 +1496,7 @@ final class BuiltinCbor {
 
   /** {@link ExMemory#dataSize} in one pass: 4 per node plus each leaf's words. */
   static long dataSizeOnePass(byte[] cbor) {
-    return sizeAt(cbor, new int[] {0}, 0);
+    return sizeAt(cbor, new int[2], 0);
   }
 
   private static long sizeAt(byte[] b, int[] p, int depth) {
@@ -1425,10 +1508,11 @@ final class BuiltinCbor {
       case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
       case 5 -> 4 + ExMemory.byteStringWords(skipAndMeasureCborByteString(b, p, 0)); // B
       case 1 -> { // Constr: the tag is not a node
-        boolean[] wrapper = new boolean[1];
-        constrIndexAt(b, p, wrapper);
+        p[1] = 0;
+        constrIndexAt(b, p);
+        boolean wrapper = p[1] != 0;
         long fields = 4 + sizeOfItems(b, p, openArray(b, p), false, depth);
-        closeConstrPair(b, p, wrapper[0]);
+        closeConstrPair(b, p, wrapper);
         yield fields;
       }
       case 3 -> 4 + sizeOfItems(b, p, openArray(b, p), false, depth); // List
@@ -1439,7 +1523,7 @@ final class BuiltinCbor {
 
   private static long sizeOfItems(byte[] b, int[] p, long count, boolean pairs, int depth) {
     long s = 0;
-    for (Items it = new Items(b, p, count); it.next(); ) {
+    for (long rem = count; hasNextItem(b, p, rem); rem--) {
       s += sizeAt(b, p, depth + 1);
       if (pairs) {
         s += sizeAt(b, p, depth + 1);
@@ -1450,7 +1534,7 @@ final class BuiltinCbor {
 
   /** Structural {@code Data} equality (derived {@code Eq Data}) in one lockstep pass. */
   static boolean dataEqualsOnePass(byte[] a, byte[] b) {
-    return equalAt(a, new int[] {0}, b, new int[] {0}, 0);
+    return equalAt(a, new int[2], b, new int[2], 0);
   }
 
   /**
@@ -1460,16 +1544,18 @@ final class BuiltinCbor {
    * slices are compared without allocating either copy.
    */
   private static boolean equalDefiniteByteStrings(byte[] a, int[] pa, byte[] b, int[] pb) {
-    int[] refA = {pa[0] + 1};
-    long lenA = decodeCborLength(a, refA, a[pa[0]] & 0x1F);
-    int posA = refA[0];
+    int additionalA = a[pa[0]] & 0x1F;
+    pa[0]++;
+    long lenA = decodeCborLength(a, pa, additionalA);
+    int posA = pa[0];
     if (lenA < 0 || Long.compareUnsigned(lenA, a.length - posA) > 0) {
       throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + lenA);
     }
     pa[0] = posA + (int) lenA;
-    int[] refB = {pb[0] + 1};
-    long lenB = decodeCborLength(b, refB, b[pb[0]] & 0x1F);
-    int posB = refB[0];
+    int additionalB = b[pb[0]] & 0x1F;
+    pb[0]++;
+    long lenB = decodeCborLength(b, pb, additionalB);
+    int posB = pb[0];
     if (lenB < 0 || Long.compareUnsigned(lenB, b.length - posB) > 0) {
       throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + lenB);
     }
@@ -1498,16 +1584,20 @@ final class BuiltinCbor {
         yield Arrays.equals(decodeCborByteString(a, pa), decodeCborByteString(b, pb));
       }
       case 1 -> {
-        boolean[] wa = new boolean[1];
-        boolean[] wb = new boolean[1];
-        if (!constrIndexAt(a, pa, wa).equals(constrIndexAt(b, pb, wb))) {
+        pa[1] = 0;
+        BigInteger ia = constrIndexAt(a, pa);
+        boolean wa = pa[1] != 0;
+        pb[1] = 0;
+        BigInteger ib = constrIndexAt(b, pb);
+        boolean wb = pb[1] != 0;
+        if (!ia.equals(ib)) {
           yield false;
         }
         if (!itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth)) {
           yield false;
         }
-        closeConstrPair(a, pa, wa[0]);
-        closeConstrPair(b, pb, wb[0]);
+        closeConstrPair(a, pa, wa);
+        closeConstrPair(b, pb, wb);
         yield true;
       }
       case 3 -> itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth);
@@ -1519,17 +1609,19 @@ final class BuiltinCbor {
   /** Positional equality of two item sequences; unequal lengths are unequal. */
   private static boolean itemsEqual(
       byte[] a, int[] pa, long countA, byte[] b, int[] pb, long countB, boolean pairs, int depth) {
-    Items ia = new Items(a, pa, countA);
-    Items ib = new Items(b, pb, countB);
+    long remA = countA;
+    long remB = countB;
     while (true) {
-      boolean hasA = ia.next();
-      boolean hasB = ib.next();
+      boolean hasA = hasNextItem(a, pa, remA);
+      boolean hasB = hasNextItem(b, pb, remB);
       if (hasA != hasB) {
         return false;
       }
       if (!hasA) {
         return true;
       }
+      remA--;
+      remB--;
       if (!equalAt(a, pa, b, pb, depth + 1)) {
         return false;
       }
@@ -1541,11 +1633,13 @@ final class BuiltinCbor {
 
   /**
    * Read a Constr head at {@code p} (tag 121..127, 1280..1400, or 102 {@code [index, ...}) and
-   * return its index, leaving {@code p} at the field array — {@link #decodeCborConstr}'s rules.
-   * {@code wrapperIndefinite[0]} is set when a tag-102 {@code [index, fields]} wrapper is
-   * indefinite: the caller must {@link #closeConstrPair} after the fields.
+   * return its index, leaving {@code p[0]} at the field array — {@link #decodeCborConstr}'s rules.
+   * {@code p[1]} is set to 1 when a tag-102 {@code [index, fields]} wrapper is indefinite (left 0
+   * otherwise, which the caller ensures on entry): the caller must capture it into a local {@code
+   * boolean} before recursing into the children (which reuse the same cursor) and {@link
+   * #closeConstrPair} after the fields.
    */
-  private static BigInteger constrIndexAt(byte[] b, int[] p, boolean[] wrapperIndefinite) {
+  private static BigInteger constrIndexAt(byte[] b, int[] p) {
     int additional = b[p[0]] & 0x1F;
     p[0]++;
     long tag;
@@ -1565,7 +1659,7 @@ final class BuiltinCbor {
         throw new IllegalArgumentException(
             "unConstrData: unexpected end of data for general constructor");
       }
-      wrapperIndefinite[0] = openConstrPair(b, p);
+      p[1] = openConstrPair(b, p) ? 1 : 0;
       return decodeCborInteger(b, p);
     }
     throw new IllegalArgumentException("unConstrData: not a constructor (tag " + tag + ")");
@@ -1661,42 +1755,31 @@ final class BuiltinCbor {
   }
 
   /**
-   * The items of an array or map whose head was just read: {@code count} of them, or up to a break
-   * when {@code count < 0}. Running out of input is a failure either way, as upstream's {@code
-   * decodeSequenceLenN} / {@code decodeSequenceLenIndef} fail on end of input.
+   * Whether another item of an array or map whose head was just read follows: {@code remaining} of
+   * them, or up to a break when {@code remaining < 0} (consuming the break that ends an indefinite
+   * sequence). Running out of input is a failure either way, as upstream's {@code
+   * decodeSequenceLenN} / {@code decodeSequenceLenIndef} fail on end of input. The caller threads
+   * the primitive {@code long} remainder itself (decrementing after each consumed item), so no
+   * cursor object is allocated per sequence.
    */
-  private static final class Items {
-    private final byte[] b;
-    private final int[] p;
-    private long remaining;
-
-    Items(byte[] b, int[] p, long count) {
-      this.b = b;
-      this.p = p;
-      this.remaining = count;
-    }
-
-    /** Whether another item follows; consumes the break that ends an indefinite sequence. */
-    boolean next() {
-      if (remaining < 0) {
-        if (p[0] >= b.length) {
-          throw new IllegalArgumentException("indefinite-length CBOR sequence is not terminated");
-        }
-        if ((b[p[0]] & 0xFF) == 0xFF) {
-          p[0]++;
-          return false;
-        }
-        return true;
+  private static boolean hasNextItem(byte[] b, int[] p, long remaining) {
+    if (remaining < 0) {
+      if (p[0] >= b.length) {
+        throw new IllegalArgumentException("indefinite-length CBOR sequence is not terminated");
       }
-      if (remaining == 0) {
+      if ((b[p[0]] & 0xFF) == 0xFF) {
+        p[0]++;
         return false;
       }
-      if (p[0] >= b.length) {
-        throw new IllegalArgumentException("CBOR sequence claims more items than the data holds");
-      }
-      remaining--;
       return true;
     }
+    if (remaining == 0) {
+      return false;
+    }
+    if (p[0] >= b.length) {
+      throw new IllegalArgumentException("CBOR sequence claims more items than the data holds");
+    }
+    return true;
   }
 
   // ===========================================================================
@@ -1723,12 +1806,12 @@ final class BuiltinCbor {
    * {@link #canonicalizeData} for the single {@code Data} item starting at {@code offset},
    * returning the offset just past it. The walk advances one cursor using the same per-node rules
    * as the one-pass size/equality walks ({@link #classifyAt}, {@link #constrIndexAt}, {@link
-   * #openArray}, {@link #openMap}, {@link #Items}, {@link #closeConstrPair}) instead of re-decoding
-   * every child through {@code decodeCborConstr}/{@code decodeCborMap}/{@code decodeCborList}, so
-   * no child {@code byte[]} slice is ever allocated.
+   * #openArray}, {@link #openMap}, {@link #hasNextItem}, {@link #closeConstrPair}) instead of
+   * re-decoding every child through {@code decodeCborConstr}/{@code decodeCborMap}/{@code
+   * decodeCborList}, so no child {@code byte[]} slice is ever allocated.
    */
   private static int canonicalizeDataAt(byte[] cbor, int offset, ByteArrayOutputStream out) {
-    int[] p = {offset};
+    int[] p = {offset, 0};
     canonicalizeAt(cbor, p, 0, out);
     return p[0];
   }
@@ -1739,14 +1822,15 @@ final class BuiltinCbor {
       throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
     switch (classifyAt(b, p[0])) {
-      case 4 -> out.writeBytes(encodePlutusInteger(decodeCborInteger(b, p)));
+      case 4 -> writePlutusIntegerInto(decodeCborInteger(b, p), out);
       case 5 -> canonicalBytesInto(decodeCborByteString(b, p), out);
       case 1 -> { // Constr
-        boolean[] wrapper = new boolean[1];
-        BigInteger tag = constrIndexAt(b, p, wrapper);
+        p[1] = 0;
+        BigInteger tag = constrIndexAt(b, p);
+        boolean wrapper = p[1] != 0;
         writeConstrHead(tag, out);
         writeCanonicalItems(b, p, openArray(b, p), depth, out);
-        closeConstrPair(b, p, wrapper[0]);
+        closeConstrPair(b, p, wrapper);
       }
       case 3 -> // List
           writeCanonicalItems(b, p, openArray(b, p), depth, out);
@@ -1758,7 +1842,7 @@ final class BuiltinCbor {
           // stream straight into out.)
           ByteArrayOutputStream body = new ByteArrayOutputStream();
           long pairs = 0;
-          for (Items it = new Items(b, p, count); it.next(); ) {
+          for (long rem = count; hasNextItem(b, p, rem); rem--) {
             canonicalizeAt(b, p, depth + 1, body);
             canonicalizeAt(b, p, depth + 1, body);
             pairs++;
@@ -1767,7 +1851,7 @@ final class BuiltinCbor {
           out.writeBytes(body.toByteArray());
         } else {
           writeMapHead(out, count);
-          for (Items it = new Items(b, p, count); it.next(); ) {
+          for (long rem = count; hasNextItem(b, p, rem); rem--) {
             canonicalizeAt(b, p, depth + 1, out);
             canonicalizeAt(b, p, depth + 1, out);
           }
@@ -1821,14 +1905,14 @@ final class BuiltinCbor {
       out.write(0xD8);
       out.write(102);
       out.write(0x82); // [tag, fields]
-      out.writeBytes(encodeCborInteger(tag));
+      writeCborIntegerInto(tag, out);
     }
   }
 
   /**
    * A Plutus {@code Data} array into {@code out}: indefinite ({@code 0x9f … 0xff}) if non-empty,
-   * else {@code 0x80}. The fields stream through the {@code count}-framed {@link Items} cursor, so
-   * no element list is ever materialised.
+   * else {@code 0x80}. The fields stream through the {@code count}-framed {@link #hasNextItem}
+   * cursor, so no element list is ever materialised.
    */
   private static void writeCanonicalItems(
       byte[] b, int[] p, long count, int depth, ByteArrayOutputStream out) {
@@ -1844,7 +1928,7 @@ final class BuiltinCbor {
       return;
     }
     out.write(0x9f);
-    for (Items it = new Items(b, p, count); it.next(); ) {
+    for (long rem = count; hasNextItem(b, p, rem); rem--) {
       canonicalizeAt(b, p, depth + 1, out);
     }
     out.write(0xff);

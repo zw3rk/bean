@@ -98,6 +98,7 @@ public final class Bls12381 {
       P1_CNEG,
       P1_AFFINE_IS_EQUAL,
       P1_IN_G1,
+      P1_AFFINE_IN_G1,
       P1_GENERATOR,
       HASH_TO_G1;
   private static final MethodHandle P2_UNCOMPRESS,
@@ -110,6 +111,7 @@ public final class Bls12381 {
       P2_CNEG,
       P2_AFFINE_IS_EQUAL,
       P2_IN_G2,
+      P2_AFFINE_IN_G2,
       HASH_TO_G2,
       P2_GENERATOR;
   private static final MethodHandle MILLER_LOOP, FP12_MUL, FP12_FINALVERIFY;
@@ -162,6 +164,10 @@ public final class Bls12381 {
           bind(
               "blst_p1_in_g1",
               FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
+      P1_AFFINE_IN_G1 =
+          bind(
+              "blst_p1_affine_in_g1",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
       HASH_TO_G1 =
           bindVoid(
               "blst_hash_to_g1",
@@ -208,6 +214,10 @@ public final class Bls12381 {
       P2_IN_G2 =
           bind(
               "blst_p2_in_g2",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
+      P2_AFFINE_IN_G2 =
+          bind(
+              "blst_p2_affine_in_g2",
               FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
       HASH_TO_G2 =
           bindVoid(
@@ -361,9 +371,7 @@ public final class Bls12381 {
   public static byte[] g1Uncompress(byte[] bytes) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment affine = uncompressG1(arena, bytes);
-      MemorySegment jac = arena.allocate(P1);
-      P1_FROM_AFFINE.invokeExact(jac, affine);
-      if (!(boolean) P1_IN_G1.invokeExact(jac)) {
+      if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
       }
       MemorySegment out = arena.allocate(COMP_G1);
@@ -371,6 +379,32 @@ public final class Bls12381 {
       return out.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_uncompress", t);
+    }
+  }
+
+  /**
+   * Validate a 48-byte compressed G1 signature exactly as {@code SodiumBlsVote.validG1} does
+   * (length, non-identity, on-curve, subgroup) and return its 96-byte uncompressed serialization in
+   * a single arena — the fused {@code g1Serialize(validG1(sig))} behind {@code hashSigs}, without
+   * the intermediate compressed round-trip.
+   */
+  static byte[] g1SerializeValidated(byte[] sig) {
+    if (sig.length != COMP_G1) {
+      throw new IllegalArgumentException("G1 point must be " + COMP_G1 + " bytes");
+    }
+    if ((sig[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = uncompressG1(arena, sig);
+      if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
+      }
+      MemorySegment out = arena.allocate(UNCOMP_G1);
+      P1_AFFINE_SERIALIZE.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_serialize", t);
     }
   }
 
@@ -504,9 +538,7 @@ public final class Bls12381 {
   public static byte[] g2Uncompress(byte[] bytes) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment affine = uncompressG2(arena, bytes);
-      MemorySegment jac = arena.allocate(P2);
-      P2_FROM_AFFINE.invokeExact(jac, affine);
-      if (!(boolean) P2_IN_G2.invokeExact(jac)) {
+      if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
       }
       MemorySegment out = arena.allocate(COMP_G2);
