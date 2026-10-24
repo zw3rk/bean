@@ -36,6 +36,7 @@ import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -370,15 +371,23 @@ public final class StateDigest {
 
   private static void chainRecords(StateDigest d, ChainDb db) {
     MessageDigest sha = sha256();
+    ByteBuffer buf16 = ByteBuffer.allocate(16);
+    ByteBuffer buf4 = ByteBuffer.allocate(4);
     long blocks = 0;
     Optional<StoredBlock> next = db.next(null);
     while (next.isPresent()) {
       StoredBlock b = next.get();
-      sha.update(ByteBuffer.allocate(16).putLong(b.blockNo()).putLong(b.slotNo()).array());
+      buf16.clear();
+      buf16.putLong(b.blockNo()).putLong(b.slotNo());
+      sha.update(buf16.array(), 0, 16);
       sha.update(b.hash());
-      sha.update(ByteBuffer.allocate(4).putInt(b.header().length).array());
+      buf4.clear();
+      buf4.putInt(b.header().length);
+      sha.update(buf4.array(), 0, 4);
       sha.update(b.header());
-      sha.update(ByteBuffer.allocate(4).putInt(b.body().length).array());
+      buf4.clear();
+      buf4.putInt(b.body().length);
+      sha.update(buf4.array(), 0, 4);
       sha.update(b.body());
       blocks++;
       next = db.next(b.hash());
@@ -395,13 +404,17 @@ public final class StateDigest {
     BigInteger[] acc = {BigInteger.ZERO};
     long[] count = {0};
     long[] lovelace = {0};
+    final MessageDigest recMd = sha256();
+    final ByteBuffer scratch = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN);
     utxo.forEachLiveOutput(
         (input, address, coin) -> {
-          MessageDigest sha = sha256();
-          sha.update(input.txId());
-          sha.update(ByteBuffer.allocate(16).putLong(input.index()).putLong(coin).array());
-          sha.update(address);
-          acc[0] = acc[0].add(new BigInteger(1, sha.digest())).mod(mod);
+          recMd.reset();
+          scratch.clear();
+          scratch.putLong(input.index()).putLong(coin);
+          recMd.update(input.txId());
+          recMd.update(scratch.array(), 0, 16);
+          recMd.update(address);
+          acc[0] = acc[0].add(new BigInteger(1, recMd.digest())).mod(mod);
           count[0]++;
           lovelace[0] += coin;
         });

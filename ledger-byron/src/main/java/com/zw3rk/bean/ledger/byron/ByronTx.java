@@ -89,10 +89,10 @@ public record ByronTx(
     if (tag != 1) {
       throw new CborException("not a Byron block: era tag " + Long.toUnsignedString(tag));
     }
-    CborReader ir = new CborReader(MemorySegment.ofArray(CborSegments.bytes(r.readRawItem())));
+    CborReader ir = new CborReader(r.readRawItem());
     ir.readArrayHeader(); // [header, body, extra]
     ir.readRawItem(); // header
-    CborReader br = new CborReader(MemorySegment.ofArray(CborSegments.bytes(ir.readRawItem())));
+    CborReader br = new CborReader(ir.readRawItem());
     br.readArrayHeader(); // body = [txPayload, ssc, dlg, upd]
 
     List<ByronTx> txs = new ArrayList<>();
@@ -101,7 +101,7 @@ public record ByronTx(
         () -> {
           br.readArrayHeader(); // [tx, witnesses]
           byte[] txBytes = CborSegments.bytes(br.readRawItem());
-          List<ByronWitness> witnesses = decodeWitnesses(CborSegments.bytes(br.readRawItem()));
+          List<ByronWitness> witnesses = decodeWitnesses(br.readRawItem());
           txs.add(decodeTx(txBytes, witnesses));
         });
     return txs;
@@ -111,8 +111,8 @@ public record ByronTx(
    * Decode a tx's witness list: each {@code [tag, #6.24(bstr .cbor [key, sig])]} (tag 0 VK / 2
    * redeem).
    */
-  private static List<ByronWitness> decodeWitnesses(byte[] witnessCbor) {
-    CborReader wr = new CborReader(MemorySegment.ofArray(witnessCbor));
+  private static List<ByronWitness> decodeWitnesses(MemorySegment witnessCbor) {
+    CborReader wr = new CborReader(witnessCbor);
     List<ByronWitness> witnesses = new ArrayList<>();
     StrictCborReader.forEachItem(
         wr,
@@ -125,8 +125,7 @@ public record ByronTx(
           }
           // readCborInCbor enforces the #6.24 tag; reading the tag and discarding its value would
           // accept any tag at all on the witness envelope.
-          CborReader ir =
-              new CborReader(MemorySegment.ofArray(CborSegments.bytes(wr.readCborInCbor())));
+          CborReader ir = new CborReader(wr.readCborInCbor());
           long pairLen = ir.readArrayHeader(); // [key, sig]
           if (pairLen != 2) {
             throw new CborException(
@@ -167,8 +166,7 @@ public record ByronTx(
           if (tag == 0) {
             // readCborInCbor enforces the #6.24 tag on the input envelope (it was previously read
             // and discarded, so any tag passed).
-            CborReader er =
-                new CborReader(MemorySegment.ofArray(CborSegments.bytes(tr.readCborInCbor())));
+            CborReader er = new CborReader(tr.readCborInCbor());
             er.readArrayHeader(); // [txid, index]
             byte[] inputTxId = CborSegments.bytes(er.readByteString());
             if (inputTxId.length != 32) {
