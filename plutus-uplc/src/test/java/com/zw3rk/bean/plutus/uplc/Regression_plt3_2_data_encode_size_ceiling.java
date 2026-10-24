@@ -43,7 +43,10 @@ final class Regression_plt3_2_data_encode_size_ceiling {
   private static final int CEILING = 2 * 1024 * 1024;
 
   private static UplcAst.Const.DataValue bigData(int bytes) {
-    return new UplcAst.Const.DataValue(new byte[bytes]);
+    // PLT31-1: constructors measure only the first CBOR Data item, so the probe must be a valid
+    // large item (a definite bytestring) rather than raw zero bytes (which decode as a 1-byte
+    // integer followed by a trailing tail that is now stripped).
+    return new UplcAst.Const.DataValue(BuiltinCbor.encodeCborByteString(new byte[bytes]));
   }
 
   private static UplcAst.Const.ProtoList dataList(UplcAst.Const... elems) {
