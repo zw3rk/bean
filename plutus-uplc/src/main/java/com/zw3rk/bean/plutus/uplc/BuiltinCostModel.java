@@ -114,6 +114,13 @@ public final class BuiltinCostModel {
     if (e == null) {
       throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
     }
+    int n = args.size();
+    // The 1-, 2- and 3-argument builtins are the whole hot path: measure into locals and
+    // evaluate the primitive CostingFun overloads, so no size array is allocated. Any other
+    // arity keeps the array path below.
+    if (n >= 1 && n <= 3) {
+      return costSized(e, fn, args, n, textByBytes);
+    }
     long[] sizes = argSizes(fn, args, e.argMask(), textByBytes);
     return costFromSizes(fn, sizes);
   }
@@ -140,6 +147,125 @@ public final class BuiltinCostModel {
       return ExBudget.ZERO;
     }
     return new ExBudget(e.cpu().cost(sizes), e.mem().cost(sizes));
+  }
+
+  /**
+   * The execution budget of a 1-argument builtin from its already-computed size, bypassing the
+   * argument-to-size measure — the sized sibling of {@link #costFromSizes(UplcAst.BuiltinFunction,
+   * long[])}, evaluating the primitive {@link CostingFun} overloads so no size array is allocated.
+   * Returns {@link ExBudget#ZERO} for a builtin the model has no entry for.
+   */
+  ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      return ExBudget.ZERO;
+    }
+    return new ExBudget(e.cpu().cost(s0), e.mem().cost(s0));
+  }
+
+  /** As {@link #costFromSizes(UplcAst.BuiltinFunction, long)} for a 2-argument builtin. */
+  ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0, long s1) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      return ExBudget.ZERO;
+    }
+    return new ExBudget(e.cpu().cost(s0, s1), e.mem().cost(s0, s1));
+  }
+
+  /** As {@link #costFromSizes(UplcAst.BuiltinFunction, long)} for a 3-argument builtin. */
+  ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0, long s1, long s2) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      return ExBudget.ZERO;
+    }
+    return new ExBudget(e.cpu().cost(s0, s1, s2), e.mem().cost(s0, s1, s2));
+  }
+
+  /**
+   * The sized hot path for 1- to 3-argument builtins behind {@link #cost(UplcAst.BuiltinFunction,
+   * List, boolean)}: the sizes are measured into locals — exactly the per-index computation {@link
+   * #argSizes} performs, including the read mask and the per-builtin overrides — and evaluated
+   * through the primitive {@link CostingFun} overloads, so neither a size array nor a varargs array
+   * is allocated. The RCA size dump reports the same values in the same format.
+   */
+  private static ExBudget costSized(
+      Entry e, UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int n, boolean textByBytes) {
+    int argMask = e.argMask();
+    long s0 = sizeOf(fn, args, 0, argMask, textByBytes);
+    long s1 = n > 1 ? sizeOf(fn, args, 1, argMask, textByBytes) : 0;
+    long s2 = n > 2 ? sizeOf(fn, args, 2, argMask, textByBytes) : 0;
+    // RCA-only diagnostic (work/classA-rca): same condition and same values as argSizes below,
+    // formatted exactly as Arrays.toString would render the measured sizes.
+    if (Boolean.getBoolean("cardano.bean.rca.bsdump")
+        && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
+            || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
+      StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
+      for (UplcAst.Const a : args) {
+        if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
+          dbg.append(bs.length).append(' ');
+        }
+      }
+      dbg.append("sizes=").append(sizesString(n, s0, s1, s2));
+      LOG.log(System.Logger.Level.WARNING, dbg);
+    }
+    return n == 1
+        ? new ExBudget(e.cpu().cost(s0), e.mem().cost(s0))
+        : n == 2
+            ? new ExBudget(e.cpu().cost(s0, s1), e.mem().cost(s0, s1))
+            : new ExBudget(e.cpu().cost(s0, s1, s2), e.mem().cost(s0, s1, s2));
+  }
+
+  /** Renders {@code n} sizes exactly as {@code Arrays.toString} would (see {@link #costSized}). */
+  private static String sizesString(int n, long s0, long s1, long s2) {
+    return n == 1
+        ? "[" + s0 + "]"
+        : n == 2 ? "[" + s0 + ", " + s1 + "]" : "[" + s0 + ", " + s1 + ", " + s2 + "]";
+  }
+
+  /**
+   * The size {@link #argSizes} would record at index {@code i} for this call: 0 when neither cost
+   * function reads it (P-DATACOST), otherwise the default measure with the per-builtin special
+   * measure applied.
+   */
+  private static long sizeOf(
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      int i,
+      int argMask,
+      boolean textByBytes) {
+    if ((argMask & (1 << i)) == 0) {
+      return 0;
+    }
+    UplcAst.Const a = args.get(i);
+    // NDC-1: a Text argument is measured per semantics variant (characters under A-C,
+    // UTF-8 bytes quot 4 under D-G); every other constant has one measure.
+    long s =
+        !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
+            ? ExMemory.textCharacters(text)
+            : ExMemory.memUsage(a);
+    return switch (fn) {
+      case INTEGER_TO_BYTE_STRING ->
+          i == 1 && a instanceof UplcAst.Const.IntegerValue(var w)
+              ? ExMemory.numBytesAsWords(w)
+              : s;
+      case REPLICATE_BYTE ->
+          i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)
+              ? ExMemory.numBytesAsWords(w)
+              : s;
+      case LOOKUP_COIN ->
+          i == 2 && a instanceof UplcAst.Const.ValueValue(var v) ? ExMemory.valueMaxDepth(v) : s;
+      case INSERT_COIN ->
+          i == 3 && a instanceof UplcAst.Const.ValueValue(var v) ? ExMemory.valueMaxDepth(v) : s;
+      case UN_VALUE_DATA ->
+          i == 0 && a instanceof UplcAst.Const.DataValue(var cbor)
+              ? ExMemory.dataNodeCount(cbor)
+              : s;
+      case DROP_LIST ->
+          i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)
+              ? ExMemory.integerLiterally(w)
+              : s;
+      default -> s;
+    };
   }
 
   /**

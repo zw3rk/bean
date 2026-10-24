@@ -35,6 +35,32 @@ interface CostingFun {
   long cost(long[] sizes);
 
   /**
+   * Compute the cost for a single-argument builtin from its one size, without allocating a {@code
+   * long[]} (the hot path for 1-argument builtins). The default delegates to {@link #cost(long[])},
+   * so an implementation that does not override it behaves exactly as before; overrides must
+   * compute exactly what the array version computes.
+   */
+  default long cost(long s0) {
+    return cost(new long[] {s0});
+  }
+
+  /**
+   * Compute the cost for a two-argument builtin from its two sizes, without allocating a {@code
+   * long[]}. See {@link #cost(long)}.
+   */
+  default long cost(long s0, long s1) {
+    return cost(new long[] {s0, s1});
+  }
+
+  /**
+   * Compute the cost for a three-argument builtin from its three sizes, without allocating a {@code
+   * long[]}. See {@link #cost(long)}.
+   */
+  default long cost(long s0, long s1, long s2) {
+    return cost(new long[] {s0, s1, s2});
+  }
+
+  /**
    * Saturating {@code Int64} addition — Plutus's {@code CostingInteger = SatInt}: positive overflow
    * saturates at {@code +Long.MAX_VALUE} (see {@link Sat}) and negative overflow at {@code
    * -Long.MAX_VALUE}.
@@ -75,7 +101,7 @@ interface CostingFun {
     return switch (type) {
       case "constant_cost" -> {
         long c = asLong(args);
-        yield new Model(sizes -> c, 0);
+        yield new Model(new ConstantCost(c), 0);
       }
       case "linear_in_x" -> linear(args, 0, A0);
       case "linear_in_y" -> linear(args, 1, A1);
@@ -95,62 +121,57 @@ interface CostingFun {
       case "added_sizes" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(sizes -> Sat.add(i, Sat.mul(s, Sat.add(sizes[0], sizes[1]))), A0 | A1);
+        yield new Model(new AddedSizes(i, s), A0 | A1);
       }
       case "subtracted_sizes" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
         long min = field(args, "minimum");
-        yield new Model(
-            sizes -> Sat.add(i, Sat.mul(s, Math.max(min, Sat.sub(sizes[0], sizes[1])))), A0 | A1);
+        yield new Model(new SubtractedSizes(i, s, min), A0 | A1);
       }
       case "multiplied_sizes" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(sizes -> Sat.add(i, Sat.mul(s, Sat.mul(sizes[0], sizes[1]))), A0 | A1);
+        yield new Model(new MultipliedSizes(i, s), A0 | A1);
       }
       case "min_size" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.min(sizes[0], sizes[1]))), A0 | A1);
+        yield new Model(new MinSize(i, s), A0 | A1);
       }
       case "max_size" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[0], sizes[1]))), A0 | A1);
+        yield new Model(new MaxSize(i, s), A0 | A1);
       }
       case "linear_in_x_and_y" -> {
         long i = field(args, "intercept");
         long s1 = field(args, "slope1");
         long s2 = field(args, "slope2");
-        yield new Model(
-            sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[0]), Sat.mul(s2, sizes[1]))), A0 | A1);
+        yield new Model(new LinearInXAndY(i, s1, s2), A0 | A1);
       }
       case "linear_in_y_and_z" -> {
         long i = field(args, "intercept");
         long s1 = field(args, "slope1"); // applies to y (arg1)
         long s2 = field(args, "slope2"); // applies to z (arg2)
-        yield new Model(
-            sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[1]), Sat.mul(s2, sizes[2]))), A1 | A2);
+        yield new Model(new LinearInYAndZ(i, s1, s2), A1 | A2);
       }
       case "linear_in_max_yz" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[1], sizes[2]))), A1 | A2);
+        yield new Model(new LinearInMaxYZ(i, s), A1 | A2);
       }
       case "linear_on_diagonal" -> {
         long c = field(args, "constant");
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        yield new Model(
-            sizes -> sizes[0] == sizes[1] ? Sat.add(i, Sat.mul(s, sizes[0])) : c, A0 | A1);
+        yield new Model(new LinearOnDiagonal(c, i, s), A0 | A1);
       }
       case "literal_in_y_or_linear_in_z" -> {
         long i = field(args, "intercept");
         long s = field(args, "slope");
         // y == 0 -> intercept + slope*z ; else -> y (the arg1 size verbatim)
-        yield new Model(
-            sizes -> sizes[1] == 0 ? Sat.add(i, Sat.mul(s, sizes[2])) : sizes[1], A1 | A2);
+        yield new Model(new LiteralInYOrLinearInZ(i, s), A1 | A2);
       }
       case "quadratic_in_x_and_y" -> quadraticXY(args);
       case "quadratic_in_y_and_z" -> quadraticYZ(args);
@@ -160,8 +181,7 @@ interface CostingFun {
         CostingFun subFn = sub.fn();
         // Upstream `ConstantOrOneArgument` (Core.hs:688-695): off the diagonal the
         // constant holds; on it the one-argument sub-model runs on (x).
-        yield new Model(
-            sizes -> sizes[0] != sizes[1] ? c : subFn.cost(new long[] {sizes[0]}), A0 | A1);
+        yield new Model(new ConstOffDiagonal(c, subFn), A0 | A1);
       }
       case "with_interaction_in_x_and_y" -> {
         long c00 = field(args, "c00");
@@ -170,57 +190,34 @@ interface CostingFun {
         long c11 = field(args, "c11");
         // Upstream `evaluateTwoVariableWithInteractionFunction` (Core.hs:550):
         // c10 * x + c01 * y + c11 * (x * y) + c00, left-associative.
-        yield new Model(
-            sizes ->
-                Sat.add(
-                    Sat.add(
-                        Sat.add(Sat.mul(c10, sizes[0]), Sat.mul(c01, sizes[1])),
-                        Sat.mul(c11, Sat.mul(sizes[0], sizes[1]))),
-                    c00),
-            A0 | A1);
+        yield new Model(new WithInteractionInXAndY(c00, c10, c01, c11), A0 | A1);
       }
       case "exp_mod_cost" -> {
         long c00 = field(args, "coefficient00");
         long c11 = field(args, "coefficient11");
         long c12 = field(args, "coefficient12");
-        yield new Model(
-            sizes -> {
-              long aa = sizes[0], ee = sizes[1], mm = sizes[2];
-              // Upstream `evaluateExpModCostingFunction` (Core.hs:479):
-              // c00 + c11 * ee * mm + c12 * ee * mm * mm, left-associative.
-              long cost0 =
-                  Sat.add(
-                      Sat.add(c00, Sat.mul(Sat.mul(c11, ee), mm)),
-                      Sat.mul(Sat.mul(Sat.mul(c12, ee), mm), mm));
-              return aa <= mm ? cost0 : Sat.add(cost0, cost0 / 2);
-            },
-            A0 | A1 | A2);
+        yield new Model(new ExpModCost(c00, c11, c12), A0 | A1 | A2);
       }
       case "const_above_diagonal" -> {
         long c = field(args, "constant");
         Model sub = parse(((Map<?, ?>) args).get("model"));
         CostingFun subFn = sub.fn();
         // x < y -> constant ; else run the sub-model on (x, y)
-        yield new Model(
-            sizes -> sizes[0] < sizes[1] ? c : subFn.cost(sizes), A0 | A1 | sub.argMask());
+        yield new Model(new ConstAboveDiagonal(c, subFn), A0 | A1 | sub.argMask());
       }
       case "const_below_diagonal" -> {
         long c = field(args, "constant");
         Model sub = parse(((Map<?, ?>) args).get("model"));
         CostingFun subFn = sub.fn();
-        yield new Model(
-            sizes -> sizes[0] > sizes[1] ? c : subFn.cost(sizes), A0 | A1 | sub.argMask());
+        yield new Model(new ConstBelowDiagonal(c, subFn), A0 | A1 | sub.argMask());
       }
       case "above_and_below_diagonal" -> {
         // The stored constant is ignored; run the sub-model on (max, min).
         Model sub = parse(((Map<?, ?>) args).get("model"));
         CostingFun subFn = sub.fn();
-        // The sub-model is handed a fresh 2-element vector built from x and y, so whatever
+        // The sub-model is handed the two sizes built from x and y, so whatever
         // it reads it reads from those two: the observable dependency is exactly {x, y}.
-        yield new Model(
-            sizes ->
-                subFn.cost(new long[] {Math.max(sizes[0], sizes[1]), Math.min(sizes[0], sizes[1])}),
-            A0 | A1);
+        yield new Model(new AboveAndBelowDiagonal(subFn), A0 | A1);
       }
       default -> throw new IllegalArgumentException("unknown cost-model shape: " + type);
     };
@@ -231,7 +228,15 @@ interface CostingFun {
   private static Model linear(Object args, int idx, int mask) {
     long i = field(args, "intercept");
     long s = field(args, "slope");
-    return new Model(sizes -> Sat.add(i, Sat.mul(s, sizes[idx])), mask);
+    CostingFun fn =
+        switch (idx) {
+          case 0 -> new LinearInX(i, s);
+          case 1 -> new LinearInY(i, s);
+          case 2 -> new LinearInZ(i, s);
+          case 3 -> new LinearInU(i, s);
+          default -> throw new IllegalArgumentException("bad linear size index: " + idx);
+        };
+    return new Model(fn, mask);
   }
 
   private static Model quadratic(Object args, int idx, int mask) {
@@ -239,12 +244,14 @@ interface CostingFun {
     long c1 = field(args, "c1");
     long c2 = field(args, "c2");
     // Upstream `scaleQuadratically` (Core.hs:336-346): c0 + (c2 * x * x + c1 * x).
-    return new Model(
-        sizes -> {
-          long x = sizes[idx];
-          return Sat.add(c0, Sat.add(Sat.mul(Sat.mul(c2, x), x), Sat.mul(c1, x)));
-        },
-        mask);
+    CostingFun fn =
+        switch (idx) {
+          case 0 -> new QuadraticInX(c0, c1, c2);
+          case 1 -> new QuadraticInY(c0, c1, c2);
+          case 2 -> new QuadraticInZ(c0, c1, c2);
+          default -> throw new IllegalArgumentException("bad quadratic size index: " + idx);
+        };
+    return new Model(fn, mask);
   }
 
   private static Model quadraticXY(Object args) {
@@ -255,23 +262,9 @@ interface CostingFun {
     long c20 = field(args, "c20");
     long c11 = field(args, "c11");
     long c02 = field(args, "c02");
-    return new Model(
-        sizes -> {
-          long x = sizes[0], y = sizes[1];
-          // Upstream `evaluateTwoVariableQuadraticFunction` (Core.hs:440):
-          // c00 + c10 * x + c01 * y + c20 * x * x + c11 * x * y + c02 * y * y,
-          // left-associative.
-          long v =
-              Sat.add(
-                  Sat.add(
-                      Sat.add(
-                          Sat.add(Sat.add(c00, Sat.mul(c10, x)), Sat.mul(c01, y)),
-                          Sat.mul(Sat.mul(c20, x), x)),
-                      Sat.mul(Sat.mul(c11, x), y)),
-                  Sat.mul(Sat.mul(c02, y), y));
-          return Math.max(min, v);
-        },
-        A0 | A1);
+    // Upstream `evaluateTwoVariableQuadraticFunction` (Core.hs:440):
+    // c00 + c10 * x + c01 * y + c20 * x * x + c11 * x * y + c02 * y * y, left-associative.
+    return new Model(new QuadraticInXY(min, c00, c10, c01, c20, c11, c02), A0 | A1);
   }
 
   private static Model quadraticYZ(Object args) {
@@ -284,20 +277,773 @@ interface CostingFun {
     long minimum = optField(args, "minimum", 0L);
     // Upstream `quadraticYZ` (Core.hs:810-814): the two-variable quadratic over
     // (y, z), left-associative, floored at `minimum` (default 0).
-    return new Model(
-        sizes -> {
-          long y = sizes[1], z = sizes[2];
-          long v =
+    return new Model(new QuadraticInYZ(c00, c10, c01, c20, c11, c02, minimum), A1 | A2);
+  }
+
+  // ── Cost shapes ─────────────────────────────────────────────────────────────
+  //
+  // One class per cost shape. Each overrides the primitive {@code cost} overloads covering the
+  // argument indices it reads, computing exactly what the {@code long[]} version computes but
+  // without allocating the array; narrower overloads (and shapes reading higher indices, like
+  // {@link LinearInU}) inherit the array-delegating default, so a malformed model reads exactly
+  // as before. The arithmetic in every overload is the upstream shape verbatim (Core.hs), only
+  // with the indexed {@code sizes[i]} reads replaced by the corresponding scalar parameters.
+
+  final class ConstantCost implements CostingFun {
+    private final long constant;
+
+    ConstantCost(long constant) {
+      this.constant = constant;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return constant;
+    }
+
+    @Override
+    public long cost(long s0) {
+      return constant;
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return constant;
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return constant;
+    }
+  }
+
+  final class LinearInX implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LinearInX(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x) {
+      return Sat.add(intercept, Sat.mul(slope, x));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0]);
+    }
+
+    @Override
+    public long cost(long s0) {
+      return core(s0);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0);
+    }
+  }
+
+  final class LinearInY implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LinearInY(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long y) {
+      return Sat.add(intercept, Sat.mul(slope, y));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1);
+    }
+  }
+
+  final class LinearInZ implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LinearInZ(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long z) {
+      return Sat.add(intercept, Sat.mul(slope, z));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s2);
+    }
+  }
+
+  final class LinearInU implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LinearInU(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return Sat.add(intercept, Sat.mul(slope, sizes[3]));
+    }
+  }
+
+  final class QuadraticInX implements CostingFun {
+    private final long c0;
+    private final long c1;
+    private final long c2;
+
+    QuadraticInX(long c0, long c1, long c2) {
+      this.c0 = c0;
+      this.c1 = c1;
+      this.c2 = c2;
+    }
+
+    private long core(long x) {
+      return Sat.add(c0, Sat.add(Sat.mul(Sat.mul(c2, x), x), Sat.mul(c1, x)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0]);
+    }
+
+    @Override
+    public long cost(long s0) {
+      return core(s0);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0);
+    }
+  }
+
+  final class QuadraticInY implements CostingFun {
+    private final long c0;
+    private final long c1;
+    private final long c2;
+
+    QuadraticInY(long c0, long c1, long c2) {
+      this.c0 = c0;
+      this.c1 = c1;
+      this.c2 = c2;
+    }
+
+    private long core(long y) {
+      return Sat.add(c0, Sat.add(Sat.mul(Sat.mul(c2, y), y), Sat.mul(c1, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1);
+    }
+  }
+
+  final class QuadraticInZ implements CostingFun {
+    private final long c0;
+    private final long c1;
+    private final long c2;
+
+    QuadraticInZ(long c0, long c1, long c2) {
+      this.c0 = c0;
+      this.c1 = c1;
+      this.c2 = c2;
+    }
+
+    private long core(long z) {
+      return Sat.add(c0, Sat.add(Sat.mul(Sat.mul(c2, z), z), Sat.mul(c1, z)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s2);
+    }
+  }
+
+  final class AddedSizes implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    AddedSizes(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.mul(slope, Sat.add(x, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class SubtractedSizes implements CostingFun {
+    private final long intercept;
+    private final long slope;
+    private final long minimum;
+
+    SubtractedSizes(long intercept, long slope, long minimum) {
+      this.intercept = intercept;
+      this.slope = slope;
+      this.minimum = minimum;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.mul(slope, Math.max(minimum, Sat.sub(x, y))));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class MultipliedSizes implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    MultipliedSizes(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.mul(slope, Sat.mul(x, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class MinSize implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    MinSize(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.mul(slope, Math.min(x, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class MaxSize implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    MaxSize(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.mul(slope, Math.max(x, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class LinearInXAndY implements CostingFun {
+    private final long intercept;
+    private final long slope1;
+    private final long slope2;
+
+    LinearInXAndY(long intercept, long slope1, long slope2) {
+      this.intercept = intercept;
+      this.slope1 = slope1;
+      this.slope2 = slope2;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(intercept, Sat.add(Sat.mul(slope1, x), Sat.mul(slope2, y)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class LinearInYAndZ implements CostingFun {
+    private final long intercept;
+    private final long slope1;
+    private final long slope2;
+
+    LinearInYAndZ(long intercept, long slope1, long slope2) {
+      this.intercept = intercept;
+      this.slope1 = slope1;
+      this.slope2 = slope2;
+    }
+
+    private long core(long y, long z) {
+      return Sat.add(intercept, Sat.add(Sat.mul(slope1, y), Sat.mul(slope2, z)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1], sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1, s2);
+    }
+  }
+
+  final class LinearInMaxYZ implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LinearInMaxYZ(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long y, long z) {
+      return Sat.add(intercept, Sat.mul(slope, Math.max(y, z)));
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1], sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1, s2);
+    }
+  }
+
+  final class LinearOnDiagonal implements CostingFun {
+    private final long constant;
+    private final long intercept;
+    private final long slope;
+
+    LinearOnDiagonal(long constant, long intercept, long slope) {
+      this.constant = constant;
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long x, long y) {
+      return x == y ? Sat.add(intercept, Sat.mul(slope, x)) : constant;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class LiteralInYOrLinearInZ implements CostingFun {
+    private final long intercept;
+    private final long slope;
+
+    LiteralInYOrLinearInZ(long intercept, long slope) {
+      this.intercept = intercept;
+      this.slope = slope;
+    }
+
+    private long core(long y, long z) {
+      return y == 0 ? Sat.add(intercept, Sat.mul(slope, z)) : y;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1], sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1, s2);
+    }
+  }
+
+  final class QuadraticInXY implements CostingFun {
+    private final long minimum;
+    private final long c00;
+    private final long c10;
+    private final long c01;
+    private final long c20;
+    private final long c11;
+    private final long c02;
+
+    QuadraticInXY(long minimum, long c00, long c10, long c01, long c20, long c11, long c02) {
+      this.minimum = minimum;
+      this.c00 = c00;
+      this.c10 = c10;
+      this.c01 = c01;
+      this.c20 = c20;
+      this.c11 = c11;
+      this.c02 = c02;
+    }
+
+    private long core(long x, long y) {
+      long v =
+          Sat.add(
               Sat.add(
                   Sat.add(
-                      Sat.add(
-                          Sat.add(Sat.add(c00, Sat.mul(c10, y)), Sat.mul(c01, z)),
-                          Sat.mul(Sat.mul(c20, y), y)),
-                      Sat.mul(Sat.mul(c11, y), z)),
-                  Sat.mul(Sat.mul(c02, z), z));
-          return Math.max(minimum, v);
-        },
-        A1 | A2);
+                      Sat.add(Sat.add(c00, Sat.mul(c10, x)), Sat.mul(c01, y)),
+                      Sat.mul(Sat.mul(c20, x), x)),
+                  Sat.mul(Sat.mul(c11, x), y)),
+              Sat.mul(Sat.mul(c02, y), y));
+      return Math.max(minimum, v);
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class QuadraticInYZ implements CostingFun {
+    private final long c00;
+    private final long c10;
+    private final long c01;
+    private final long c20;
+    private final long c11;
+    private final long c02;
+    private final long minimum;
+
+    QuadraticInYZ(long c00, long c10, long c01, long c20, long c11, long c02, long minimum) {
+      this.c00 = c00;
+      this.c10 = c10;
+      this.c01 = c01;
+      this.c20 = c20;
+      this.c11 = c11;
+      this.c02 = c02;
+      this.minimum = minimum;
+    }
+
+    private long core(long y, long z) {
+      long v =
+          Sat.add(
+              Sat.add(
+                  Sat.add(
+                      Sat.add(Sat.add(c00, Sat.mul(c10, y)), Sat.mul(c01, z)),
+                      Sat.mul(Sat.mul(c20, y), y)),
+                  Sat.mul(Sat.mul(c11, y), z)),
+              Sat.mul(Sat.mul(c02, z), z));
+      return Math.max(minimum, v);
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[1], sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s1, s2);
+    }
+  }
+
+  final class WithInteractionInXAndY implements CostingFun {
+    private final long c00;
+    private final long c10;
+    private final long c01;
+    private final long c11;
+
+    WithInteractionInXAndY(long c00, long c10, long c01, long c11) {
+      this.c00 = c00;
+      this.c10 = c10;
+      this.c01 = c01;
+      this.c11 = c11;
+    }
+
+    private long core(long x, long y) {
+      return Sat.add(
+          Sat.add(Sat.add(Sat.mul(c10, x), Sat.mul(c01, y)), Sat.mul(c11, Sat.mul(x, y))), c00);
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return core(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1);
+    }
+  }
+
+  final class ExpModCost implements CostingFun {
+    private final long c00;
+    private final long c11;
+    private final long c12;
+
+    ExpModCost(long c00, long c11, long c12) {
+      this.c00 = c00;
+      this.c11 = c11;
+      this.c12 = c12;
+    }
+
+    private long core(long aa, long ee, long mm) {
+      long cost0 =
+          Sat.add(
+              Sat.add(c00, Sat.mul(Sat.mul(c11, ee), mm)),
+              Sat.mul(Sat.mul(Sat.mul(c12, ee), mm), mm));
+      return aa <= mm ? cost0 : Sat.add(cost0, cost0 / 2);
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return core(sizes[0], sizes[1], sizes[2]);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return core(s0, s1, s2);
+    }
+  }
+
+  final class ConstOffDiagonal implements CostingFun {
+    private final long constant;
+    private final CostingFun subFn;
+
+    ConstOffDiagonal(long constant, CostingFun subFn) {
+      this.constant = constant;
+      this.subFn = subFn;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return sizes[0] != sizes[1] ? constant : subFn.cost(sizes[0]);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return s0 != s1 ? constant : subFn.cost(s0);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return s0 != s1 ? constant : subFn.cost(s0);
+    }
+  }
+
+  final class ConstAboveDiagonal implements CostingFun {
+    private final long constant;
+    private final CostingFun subFn;
+
+    ConstAboveDiagonal(long constant, CostingFun subFn) {
+      this.constant = constant;
+      this.subFn = subFn;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return sizes[0] < sizes[1] ? constant : subFn.cost(sizes);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return s0 < s1 ? constant : subFn.cost(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return s0 < s1 ? constant : subFn.cost(s0, s1, s2);
+    }
+  }
+
+  final class ConstBelowDiagonal implements CostingFun {
+    private final long constant;
+    private final CostingFun subFn;
+
+    ConstBelowDiagonal(long constant, CostingFun subFn) {
+      this.constant = constant;
+      this.subFn = subFn;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return sizes[0] > sizes[1] ? constant : subFn.cost(sizes);
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return s0 > s1 ? constant : subFn.cost(s0, s1);
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return s0 > s1 ? constant : subFn.cost(s0, s1, s2);
+    }
+  }
+
+  final class AboveAndBelowDiagonal implements CostingFun {
+    private final CostingFun subFn;
+
+    AboveAndBelowDiagonal(CostingFun subFn) {
+      this.subFn = subFn;
+    }
+
+    @Override
+    public long cost(long[] sizes) {
+      return subFn.cost(Math.max(sizes[0], sizes[1]), Math.min(sizes[0], sizes[1]));
+    }
+
+    @Override
+    public long cost(long s0, long s1) {
+      return subFn.cost(Math.max(s0, s1), Math.min(s0, s1));
+    }
+
+    @Override
+    public long cost(long s0, long s1, long s2) {
+      return subFn.cost(Math.max(s0, s1), Math.min(s0, s1));
+    }
   }
 
   // ── JSON field access ─────────────────────────────────────────────────────
