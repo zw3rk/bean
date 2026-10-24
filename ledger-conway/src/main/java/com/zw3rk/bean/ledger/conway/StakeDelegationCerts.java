@@ -509,7 +509,7 @@ public final class StakeDelegationCerts {
         new CborReader(
             MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
     TxStakeCerts[] out = {TxStakeCerts.EMPTY};
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           long key = r.readUInt();
@@ -968,20 +968,6 @@ public final class StakeDelegationCerts {
     } else {
       for (long i = 0; i < n; i++) {
         item.run();
-      }
-    }
-  }
-
-  /** Iterate a CBOR map's entries (definite or indefinite); {@code entry} reads key then value. */
-  private static void forEachMapEntry(CborReader r, Runnable entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.run();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.run();
       }
     }
   }

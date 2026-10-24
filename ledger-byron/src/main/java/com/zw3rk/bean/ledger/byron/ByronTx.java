@@ -96,7 +96,7 @@ public record ByronTx(
     br.readArrayHeader(); // body = [txPayload, ssc, dlg, upd]
 
     List<ByronTx> txs = new ArrayList<>();
-    forEach(
+    StrictCborReader.forEachItem(
         br,
         () -> {
           br.readArrayHeader(); // [tx, witnesses]
@@ -114,7 +114,7 @@ public record ByronTx(
   private static List<ByronWitness> decodeWitnesses(byte[] witnessCbor) {
     CborReader wr = new CborReader(MemorySegment.ofArray(witnessCbor));
     List<ByronWitness> witnesses = new ArrayList<>();
-    forEach(
+    StrictCborReader.forEachItem(
         wr,
         () -> {
           wr.readArrayHeader(); // [tag, payload]
@@ -159,7 +159,7 @@ public record ByronTx(
     }
 
     List<Input> inputs = new ArrayList<>();
-    forEach(
+    StrictCborReader.forEachItem(
         tr,
         () -> {
           tr.readArrayHeader(); // txin = [tag, …]
@@ -197,7 +197,7 @@ public record ByronTx(
     }
 
     List<Output> outputs = new ArrayList<>();
-    forEach(
+    StrictCborReader.forEachItem(
         tr,
         () -> {
           tr.readArrayHeader(); // txout = [address, coin]
@@ -218,19 +218,5 @@ public record ByronTx(
     tr.skipValue(); // attributes
 
     return new ByronTx(txId, inputs, outputs, witnesses);
-  }
-
-  /** Iterate a CBOR array, definite or indefinite (real mainnet Byron uses indefinite arrays). */
-  private static void forEach(CborReader r, Runnable each) {
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        each.run();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        each.run();
-      }
-    }
   }
 }

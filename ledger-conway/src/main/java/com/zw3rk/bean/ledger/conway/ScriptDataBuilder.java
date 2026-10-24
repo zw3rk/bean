@@ -453,7 +453,7 @@ public final class ScriptDataBuilder {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     List<Integer> tags = new ArrayList<>();
     List<byte[][]> entries = new ArrayList<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           // The parameter id (key), then dispatch its value's type. Checked before narrowing
@@ -603,12 +603,13 @@ public final class ScriptDataBuilder {
   private static byte[] costModelsData(CborReader r) {
     List<long[]> keys = new ArrayList<>();
     List<byte[][]> langs = new ArrayList<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           long lang = r.readUInt();
           List<byte[]> ps = new ArrayList<>();
-          forEachItem(r, () -> ps.add(iBig(r.readBigInteger()))); // int64 (may be negative)
+          StrictCborReader.forEachItem(
+              r, () -> ps.add(iBig(r.readBigInteger()))); // int64 (may be negative)
           keys.add(new long[] {lang});
           langs.add(new byte[][] {i(lang), list(ps)});
         });
@@ -624,34 +625,6 @@ public final class ScriptDataBuilder {
       sorted.add(langs.get(k));
     }
     return map(sorted);
-  }
-
-  /** Iterate a CBOR map (definite/indefinite); {@code entry} reads key then value. */
-  private static void forEachMapEntry(CborReader r, Runnable entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.run();
-      }
-    } else {
-      for (long k = 0; k < n; k++) {
-        entry.run();
-      }
-    }
-  }
-
-  /** Iterate a CBOR array (definite/indefinite). */
-  private static void forEachItem(CborReader r, Runnable item) {
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        item.run();
-      }
-    } else {
-      for (long k = 0; k < n; k++) {
-        item.run();
-      }
-    }
   }
 
   static final byte[] EMPTY = new byte[0];

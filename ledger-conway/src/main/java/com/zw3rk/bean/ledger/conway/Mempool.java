@@ -1583,19 +1583,17 @@ public final class Mempool {
   private volatile List<Tx> cachedSnapshot = List.of(); // never null (empty until first publish)
 
   /**
-   * PERF-10: the backing array the published views share. Indices below {@code publishedLen} are
-   * FROZEN — a published {@link PrefixList} may be read off-monitor at any time, so nothing may
-   * ever write there. Appends land at {@code pendingLen} (always ≥ {@code publishedLen}), which no
-   * published view can see, and become visible only when {@link #refreshForgeSnapshot()} publishes
-   * a longer view. Growing the array leaves older views on the old array, still valid.
+   * PERF-10: the backing array the published views share. Indices below {@code
+   * cachedSnapshot.size()} are FROZEN — a published {@link PrefixList} may be read off-monitor at
+   * any time, so nothing may ever write there. Appends land at {@code pendingLen} (always ≥ {@code
+   * cachedSnapshot.size()}), which no published view can see, and become visible only when {@link
+   * #refreshForgeSnapshot()} publishes a longer view. Growing the array leaves older views on the
+   * old array, still valid.
    */
   private Tx[] publishBuf = new Tx[0];
 
   /** Elements written into {@link #publishBuf}, published or not. Monitor-guarded. */
   private int pendingLen;
-
-  /** Elements a published view can see; {@code cachedSnapshot.size()}. Monitor-guarded. */
-  private int publishedLen;
 
   /**
    * False once a removal or clear has made {@link #publishBuf} no longer a prefix of the held set —
@@ -4573,14 +4571,6 @@ public final class Mempool {
   }
 
   /**
-   * How many <em>relayed</em> transactions have been traced-or-throttled at a {@code
-   * DROP-ON-REVALIDATE}. Local-origin drops are logged every time and are NOT counted here.
-   */
-  public long relayedDropCount() {
-    return relayedDropTraces.count();
-  }
-
-  /**
    * Total {@code [mempool]} trace lines this mempool has actually emitted. The throttle's effect is
    * exactly the gap between this and the per-class counters above; visible so a regression can
    * assert that a sustained at-cap run costs O(log n) lines rather than O(n).
@@ -6617,10 +6607,9 @@ public final class Mempool {
       publishGeneration++; // the snapshot re-indexed — every index cursor over it is now stale
     }
     // PERF-10: publishing an append is now one small object over the SHARED array, not a copy of
-    // the whole pool. Indices below the previous publishedLen are frozen and never rewritten, so
-    // an off-monitor reader holding an older view can never see a later write.
+    // the whole pool. Indices below the previous cachedSnapshot.size() are frozen and never
+    // rewritten, so an off-monitor reader holding an older view can never see a later write.
     cachedSnapshot = new PrefixList(publishBuf, pendingLen);
-    publishedLen = pendingLen;
     // Piece C: republish the local-origin mirror in the SAME guarded call, so a lock-free reader
     // can never observe cachedSnapshot and cachedLocalOriginIds from two different mutations.
     // PERF-10: but only when it actually changed — most mutations do not touch it, and copying it
@@ -8019,8 +8008,9 @@ public final class Mempool {
   }
 
   /**
-   * PERF-10: stage one appended tx. Never writes below {@link #publishedLen}, so no published view
-   * can observe it; growing reallocates, leaving older views on the array they were published with.
+   * PERF-10: stage one appended tx. Never writes below {@code cachedSnapshot.size()}, so no
+   * published view can observe it; growing reallocates, leaving older views on the array they were
+   * published with.
    */
   private void appendToPublishBuf(Tx tx) {
     if (pendingLen == publishBuf.length) {

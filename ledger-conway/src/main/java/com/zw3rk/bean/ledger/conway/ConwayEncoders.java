@@ -61,8 +61,6 @@ import java.util.OptionalInt;
  *   <tr><td>{@link #votingProcedure}</td><td>{@code VotingProcedure}: A {@code
  *       eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:500-505} ({@code Vote} is
  *       {@code encodeEnum}); B {@code :391-392}</td><td>no</td></tr>
- *   <tr><td>{@link #anchorOrNil}</td><td>{@code Anchor}: A {@code
- *       libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:1013-1018}</td><td>no</td></tr>
  *   <tr><td>{@link #transactionInput}</td><td>{@code TxIn}: A {@code
  *       libs/cardano-ledger-core/src/Cardano/Ledger/TxIn.hs:120-124}; B {@code :97-103}
  *       ({@code encodeListLen 2})</td><td>no</td></tr>
@@ -122,13 +120,6 @@ public final class ConwayEncoders {
   public static byte[] credential(Credential credential) {
     CborWriter w = new CborWriter();
     writeCredential(w, credential);
-    return w.toByteArray();
-  }
-
-  /** {@code anchor / nil}; {@code anchor = [url : text, data_hash : bytes]}. */
-  public static byte[] anchorOrNil(Cert.Anchor anchor) {
-    CborWriter w = new CborWriter();
-    writeAnchorOrNil(w, anchor);
     return w.toByteArray();
   }
 
