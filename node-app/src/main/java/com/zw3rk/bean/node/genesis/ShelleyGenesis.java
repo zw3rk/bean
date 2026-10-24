@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node.genesis;
 
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -77,9 +77,9 @@ public record ShelleyGenesis(
   public record GenDelegate(String delegateKeyHash, String vrfKeyHash) {}
 
   /**
-   * Legacy constructor for callers/tests that build a genesis from decoded scalars: the slot
-   * length is a whole number of seconds, so millis/micros scale exactly and the rational views
-   * are the exact decimals the doubles denote.
+   * Legacy constructor for callers/tests that build a genesis from decoded scalars: the slot length
+   * is a whole number of seconds, so millis/micros scale exactly and the rational views are the
+   * exact decimals the doubles denote.
    */
   public ShelleyGenesis(
       long networkMagic,
@@ -192,8 +192,8 @@ public record ShelleyGenesis(
   /**
    * The Shelley-era scalar protocol parameters, keyed by their {@code cardano-cli} name (the same
    * keys the published ledger scalar decoder and oracle JSON use) — the genesis seed for the
-   * from-genesis pparam-state derivation. The Alonzo+/Conway scalars
-   * (maxValueSize, collateral*, committee*, gov*) are absent here and added at their hard forks.
+   * from-genesis pparam-state derivation. The Alonzo+/Conway scalars (maxValueSize, collateral*,
+   * committee*, gov*) are absent here and added at their hard forks.
    */
   private static Map<String, Long> shelleyScalars(Map<?, ?> pp) {
     Map<String, Long> s = new LinkedHashMap<>();
@@ -224,8 +224,8 @@ public record ShelleyGenesis(
    */
   /**
    * The genesis-time Shelley protocol parameters for {@code GetGenesisConfig}'s embedded {@code
-   * sgProtocolParams} ({@code CompactGenesis}), in field order: the scalar fees/sizes/deposits
-   * from {@code protocolParams}, the exact monetary rationals, and the protocol version.
+   * sgProtocolParams} ({@code CompactGenesis}), in field order: the scalar fees/sizes/deposits from
+   * {@code protocolParams}, the exact monetary rationals, and the protocol version.
    */
   public record InitialPParams(
       long minFeeA,
@@ -269,8 +269,7 @@ public record ShelleyGenesis(
   }
 
   public com.zw3rk.bean.ledger.conway.ProtocolParams protocolParams() {
-    java.util.function.ToLongFunction<String> scalar =
-        key -> pparamScalars.getOrDefault(key, 0L);
+    java.util.function.ToLongFunction<String> scalar = key -> pparamScalars.getOrDefault(key, 0L);
     return new com.zw3rk.bean.ledger.conway.ProtocolParams(
         scalar.applyAsLong("txFeePerByte"),
         scalar.applyAsLong("txFeeFixed"),
@@ -385,8 +384,7 @@ public record ShelleyGenesis(
       Object num = r.get("numerator");
       Object den = r.get("denominator");
       if (!(num instanceof Number) || !(den instanceof Number)) {
-        throw new IllegalArgumentException(
-            "shelley-genesis: 'slotLength' is not a rational: " + v);
+        throw new IllegalArgumentException("shelley-genesis: 'slotLength' is not a rational: " + v);
       }
       BigDecimal denBd = new BigDecimal(den.toString());
       if (denBd.signum() <= 0) {
@@ -468,10 +466,6 @@ public record ShelleyGenesis(
       throw new IllegalArgumentException("shelley-genesis: expected a number for '" + key + "'");
     }
     return n.longValue();
-  }
-
-  private static double doubleField(Map<?, ?> m, String key) {
-    return number(m, key).doubleValue();
   }
 
   private static String string(Map<?, ?> m, String key) {
