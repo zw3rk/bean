@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.localtxmonitor;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 
 /**
@@ -41,6 +42,19 @@ public interface LocalTxMonitorHandler {
       }
       Thread.sleep(10);
     }
+  }
+
+  /**
+   * N2C32-1: the {@code HasTx} index key of a raw {@code GenTxId} CBOR item. Upstream decodes the
+   * id into its typed {@code (eraIndex, txId)} value and tests membership by value, so a valid
+   * alternate CBOR representation of the same id (a non-minimal uint, a non-minimal array header, a
+   * chunked indefinite byte string) still matches. The default is the identity — generic protocol
+   * fixtures serve arbitrary opaque CBOR items — while the node's {@code MempoolTxMonitor}
+   * overrides it with the canonical {@code [eraIndex, txId]} form. The server applies it both when
+   * building the snapshot index and when probing it, so the two always agree.
+   */
+  default ByteBuffer normalizeTxId(byte[] rawTxIdCbor) {
+    return ByteBuffer.wrap(rawTxIdCbor);
   }
 
   /**
