@@ -35,10 +35,9 @@ import java.util.function.Predicate;
  * the action is {@code NoConfidence}, and an {@code isExpired} predicate (the ledger drops a DRep
  * whose {@code reCurrentEpoch > drepExpiry} — {@code reCurrentEpoch} being the epoch that just
  * COMPLETED, one behind the boundary being entered). The DRep distribution already excludes
- * unregistered
- * credentials (see {@link DRepStakeDistribution}); expiry — which the distribution does not track —
- * is therefore injected here, matching upstream where the registration+expiry check lives in the
- * tally rather than the distribution.
+ * unregistered credentials (see {@link DRepStakeDistribution}); expiry — which the distribution
+ * does not track — is therefore injected here, matching upstream where the registration+expiry
+ * check lives in the tally rather than the distribution.
  */
 public final class VoteTally {
 
@@ -213,6 +212,56 @@ public final class VoteTally {
   }
 
   /**
+   * The SPO accepted ratio as {@link #spoAcceptedRatio(List, long, boolean, boolean, boolean)},
+   * joining each pool's stake/default with its vote directly instead of materialising an
+   * intermediate {@link PoolVote} list. Numerically identical to building that list and delegating.
+   */
+  static Ratio spoAcceptedRatio(
+      List<GovernanceEnactment.SpoStake> pools,
+      Map<Credential, Vote> poolVotes,
+      long totalActiveStake,
+      boolean isHardForkInitiation,
+      boolean isNoConfidence,
+      boolean bootstrapPhase) {
+    long yes = 0;
+    long abstain = 0;
+    for (GovernanceEnactment.SpoStake pool : pools) {
+      long stake = pool.stake();
+      Vote v = poolVotes.get(pool.poolId());
+      if (v == null) {
+        if (isHardForkInitiation) {
+          // a non-voting pool counts as No on a hard fork (stays in the denominator)
+        } else if (bootstrapPhase) {
+          abstain += stake; // bootstrap: non-voters abstain
+        } else {
+          switch (pool.defaultVote()) {
+            case NO_CONFIDENCE -> {
+              if (isNoConfidence) {
+                yes += stake; // default-no-confidence backs a NoConfidence action
+              }
+              // otherwise No (denominator only)
+            }
+            case ABSTAIN -> abstain += stake;
+            case NO -> {
+              /* No (denominator only) */
+            }
+          }
+        }
+      } else {
+        switch (v) {
+          case YES -> yes += stake;
+          case ABSTAIN -> abstain += stake;
+          case NO -> {
+            /* No (denominator only) */
+          }
+        }
+      }
+    }
+    long denominator = totalActiveStake - abstain;
+    return denominator <= 0 ? Ratio.ZERO : Ratio.of(yes, denominator);
+  }
+
+  /**
    * One constitutional-committee member's contribution to the committee tally. {@code counts} is
    * false when the member does not count toward the vote at all — upstream {@code
    * committeeAcceptedRatio} excludes a member whose term has <em>expired</em> ({@code currentEpoch
@@ -238,6 +287,39 @@ public final class VoteTally {
         continue; // expired / resigned / no hot credential — ignored
       }
       Vote v = m.vote();
+      if (v == null) {
+        total += 1; // did not vote → counts as No (denominator only)
+      } else {
+        switch (v) {
+          case YES -> {
+            yes += 1;
+            total += 1;
+          }
+          case NO -> total += 1;
+          case ABSTAIN -> {
+            /* abstain — removed from the total */
+          }
+        }
+      }
+    }
+    return total == 0 ? Ratio.ZERO : Ratio.of(yes, total);
+  }
+
+  /**
+   * The constitutional-committee accepted ratio as {@link #committeeAcceptedRatio(List)}, reading
+   * each member's counting state and hot-credential vote directly instead of materialising an
+   * intermediate {@link CommitteeVote} list. Numerically identical to building that list and
+   * delegating.
+   */
+  static Ratio committeeAcceptedRatio(
+      GovernanceEnactment.CommitteeState committee, Map<Credential, Vote> committeeVotes) {
+    long yes = 0;
+    long total = 0;
+    for (GovernanceEnactment.CommitteeMember m : committee.members()) {
+      if (!(m.active() && m.hotCredential().isPresent())) {
+        continue; // expired / resigned / no hot credential — ignored
+      }
+      Vote v = committeeVotes.get(m.hotCredential().get());
       if (v == null) {
         total += 1; // did not vote → counts as No (denominator only)
       } else {

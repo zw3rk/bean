@@ -305,6 +305,9 @@ public final class RatifyLoop {
    * @param current the pparams as the enactments so far in this pass have left them
    */
   static boolean committeeHealthy(CommitteeStatus committee, byte[] entering, byte[] current) {
+    if (current == entering) {
+      return committee.healthy();
+    }
     OptionalLong minSize = committeeMinSize(current);
     if (minSize.equals(committeeMinSize(entering))) {
       return committee.healthy();

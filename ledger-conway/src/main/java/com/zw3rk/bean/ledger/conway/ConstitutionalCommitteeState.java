@@ -173,16 +173,30 @@ public record ConstitutionalCommitteeState(
    * ignored. Identity on {@link #UNKNOWN}.
    */
   public ConstitutionalCommitteeState applyCerts(List<Cert> certs) {
-    ConstitutionalCommitteeState s = this;
+    Map<Credential, Optional<Credential>> next = null;
+    boolean isKnown = known();
     for (Cert c : certs) {
-      s =
-          switch (c) {
-            case Cert.AuthHotCommittee a -> s.authorize(a.cold(), a.hot());
-            case Cert.ResignColdCommittee r -> s.resign(r.cold());
-            default -> s;
-          };
+      switch (c) {
+        case Cert.AuthHotCommittee a -> {
+          if (isKnown) {
+            if (next == null) {
+              next = new HashMap<>(authorizations);
+            }
+            next.put(java.util.Objects.requireNonNull(a.cold()), Optional.of(a.hot()));
+          }
+        }
+        case Cert.ResignColdCommittee r -> {
+          if (isKnown) {
+            if (next == null) {
+              next = new HashMap<>(authorizations);
+            }
+            next.put(java.util.Objects.requireNonNull(r.cold()), Optional.empty());
+          }
+        }
+        default -> {}
+      }
     }
-    return s;
+    return next == null ? this : new ConstitutionalCommitteeState(next, members, Posture.KNOWN);
   }
 
   /** Whether {@code cold} has resigned ({@code CommitteeMemberResigned}). */

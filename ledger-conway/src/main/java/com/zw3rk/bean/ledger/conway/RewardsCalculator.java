@@ -200,7 +200,7 @@ public final class RewardsCalculator {
     // delegator per loop). Delegation byte arrays are distinct instances per credential (the
     // snapshot clones them), so the cache is keyed by content via BytesKey.
     Map<BytesKey, String> poolHexes = new HashMap<>(Math.max(16, pools.size() * 2));
-    Map<String, Long> poolStake = new HashMap<>();
+    Map<String, Long> poolStake = HashMap.newHashMap(pools.size());
     long activeStake = 0;
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
       byte[] pool = stakeDist.delegations().get(e.getKey());
@@ -211,7 +211,7 @@ public final class RewardsCalculator {
       activeStake += e.getValue();
     }
 
-    Map<Credential, Long> rewards = new HashMap<>();
+    Map<Credential, Long> rewards = HashMap.newHashMap(stakeDist.stake().size() + pools.size());
     // Per-pool rewards (pool-id hex → leader + member lovelace credited this epoch): accumulated in
     // lock-step with `rewards` below under the very same gates, so it is an exact re-partition of
     // the credited rewards by pool (task #76). The pool identity is in hand at credit time (the
