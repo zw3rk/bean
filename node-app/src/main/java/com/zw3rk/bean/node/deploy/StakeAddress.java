@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.deploy;
 
+import com.zw3rk.bean.node.Bech32Support;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -25,8 +26,6 @@ import java.util.Optional;
  * stake-key hash. Header {@code 0xe1} is mainnet key stake, {@code 0xe0} is testnet key stake.
  */
 final class StakeAddress {
-
-  private static final String CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
   private StakeAddress() {}
 
@@ -49,16 +48,16 @@ final class StakeAddress {
     }
     int[] values = new int[lower.length() - pos - 1];
     for (int i = 0; i < values.length; i++) {
-      int idx = CHARSET.indexOf(lower.charAt(pos + 1 + i));
+      int idx = Bech32Support.CHARSET.indexOf(lower.charAt(pos + 1 + i));
       if (idx < 0) {
         return Optional.empty();
       }
       values[i] = idx;
     }
-    if (!verifyChecksum(hrpExpand(hrp), values)) {
+    if (!Bech32Support.verifyChecksum(Bech32Support.hrpExpand(hrp), values)) {
       return Optional.empty();
     }
-    byte[] payload = bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
+    byte[] payload = Bech32Support.bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
     if (payload.length != 29) {
       return Optional.empty();
     }
@@ -81,103 +80,15 @@ final class StakeAddress {
     payload[0] = (byte) (mainnet ? 0xE1 : 0xE0);
     System.arraycopy(keyHash, 0, payload, 1, 28);
     String hrp = mainnet ? "stake" : "stake_test";
-    int[] data = bits8to5(payload);
-    int[] checksum = createChecksum(hrpExpand(hrp), data);
+    int[] data = Bech32Support.bits8to5(payload);
+    int[] checksum = Bech32Support.createChecksum(Bech32Support.hrpExpand(hrp), data);
     StringBuilder sb = new StringBuilder(hrp).append('1');
     for (int v : data) {
-      sb.append(CHARSET.charAt(v));
+      sb.append(Bech32Support.CHARSET.charAt(v));
     }
     for (int v : checksum) {
-      sb.append(CHARSET.charAt(v));
+      sb.append(Bech32Support.CHARSET.charAt(v));
     }
     return sb.toString();
-  }
-
-  private static int[] bits8to5(byte[] data) {
-    int[] result = new int[(data.length * 8 + 4) / 5];
-    int bits = 0;
-    int value = 0;
-    int ri = 0;
-    for (byte b : data) {
-      value = (value << 8) | (b & 0xFF);
-      bits += 8;
-      while (bits >= 5) {
-        bits -= 5;
-        result[ri++] = (value >>> bits) & 0x1F;
-      }
-    }
-    if (bits > 0) {
-      result[ri] = (value << (5 - bits)) & 0x1F;
-    }
-    return result;
-  }
-
-  private static byte[] bits5to8(int[] values) {
-    byte[] result = new byte[values.length * 5 / 8];
-    int bits = 0;
-    int value = 0;
-    int ri = 0;
-    for (int v : values) {
-      value = (value << 5) | v;
-      bits += 5;
-      while (bits >= 8) {
-        bits -= 8;
-        result[ri++] = (byte) ((value >>> bits) & 0xFF);
-      }
-    }
-    return result;
-  }
-
-  private static int[] hrpExpand(String hrp) {
-    int[] out = new int[hrp.length() * 2 + 1];
-    for (int i = 0; i < hrp.length(); i++) {
-      int c = hrp.charAt(i);
-      out[i] = c >> 5;
-      out[i + hrp.length() + 1] = c & 31;
-    }
-    return out;
-  }
-
-  private static int[] createChecksum(int[] hrpExpand, int[] values) {
-    int[] combined = new int[hrpExpand.length + values.length + 6];
-    System.arraycopy(hrpExpand, 0, combined, 0, hrpExpand.length);
-    System.arraycopy(values, 0, combined, hrpExpand.length, values.length);
-    int polymod = polymod(combined) ^ 1;
-    int[] result = new int[6];
-    for (int i = 0; i < 6; i++) {
-      result[i] = (polymod >>> (5 * (5 - i))) & 0x1F;
-    }
-    return result;
-  }
-
-  private static boolean verifyChecksum(int[] hrpExpand, int[] values) {
-    int[] combined = new int[hrpExpand.length + values.length];
-    System.arraycopy(hrpExpand, 0, combined, 0, hrpExpand.length);
-    System.arraycopy(values, 0, combined, hrpExpand.length, values.length);
-    return polymod(combined) == 1;
-  }
-
-  private static int polymod(int[] values) {
-    int chk = 1;
-    for (int v : values) {
-      int b = chk >>> 25;
-      chk = ((chk & 0x1ffffff) << 5) ^ v;
-      if ((b & 1) != 0) {
-        chk ^= 0x3b6a57b2;
-      }
-      if ((b & 2) != 0) {
-        chk ^= 0x26508e6d;
-      }
-      if ((b & 4) != 0) {
-        chk ^= 0x1ea119fa;
-      }
-      if ((b & 8) != 0) {
-        chk ^= 0x3d4233dd;
-      }
-      if ((b & 16) != 0) {
-        chk ^= 0x2a1462b3;
-      }
-    }
-    return chk;
   }
 }
