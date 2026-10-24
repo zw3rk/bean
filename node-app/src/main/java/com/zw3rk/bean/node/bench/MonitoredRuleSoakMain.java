@@ -544,20 +544,7 @@ public final class MonitoredRuleSoakMain {
   }
 
   private static Path ledgerDir(Path snapshot) throws IOException {
-    if (Files.isRegularFile(snapshot.resolve("state"))
-        && Files.isRegularFile(snapshot.resolve("tables"))) {
-      return snapshot;
-    }
-    Path ledger = snapshot.resolve("ledger");
-    if (Files.isDirectory(ledger)) {
-      try (var children = Files.list(ledger)) {
-        return children
-            .filter(path -> Files.isRegularFile(path.resolve("state")))
-            .findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("no ledger state under " + snapshot));
-      }
-    }
-    throw new IllegalArgumentException("no state+tables under " + snapshot);
+    return CatchUpParityMain.ledgerDir(snapshot);
   }
 
   private static List<Path> chunkFiles(Path dir) throws IOException {

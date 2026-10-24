@@ -43,7 +43,8 @@ import java.util.Optional;
  * local Shelley blocks today — the network-protocols {@code BlockView} does the equivalent for
  * Conway).
  *
- * <p>{@code byte[]} accessors return internal references — treat as read-only.
+ * <p>{@link #header()} returns a defensive clone, while the {@code byte[]} elements inside {@link
+ * #segments()} are internal references the caller must treat as read-only.
  */
 public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
 

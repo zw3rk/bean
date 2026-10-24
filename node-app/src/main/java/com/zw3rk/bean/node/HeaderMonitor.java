@@ -613,23 +613,8 @@ public final class HeaderMonitor {
 
   /** HDR27-1: the header-size bound in force at {@code slot}, or 0 when unknown/unreadable. */
   private long maxBlockHeaderSizeAt(long slot) {
-    java.util.function.LongUnaryOperator perSlot = maxBlockHeaderSizeAt;
-    if (perSlot != null) {
-      try {
-        return perSlot.applyAsLong(slot);
-      } catch (RuntimeException unavailable) {
-        return 0L; // an unreadable schedule never refuses an honest header
-      }
-    }
-    java.util.function.LongSupplier flat = maxBlockHeaderSize;
-    if (flat == null) {
-      return 0L;
-    }
-    try {
-      return flat.getAsLong();
-    } catch (RuntimeException unavailable) {
-      return 0L;
-    }
+    return HeaderValidationSources.maxBlockHeaderSizeAt(
+        slot, maxBlockHeaderSizeAt, maxBlockHeaderSize);
   }
 
   // CON-2: the current wall-clock slot, for the future-header ceiling. Unwired (null) means
@@ -654,15 +639,7 @@ public final class HeaderMonitor {
 
   /** The wall-clock slot, or {@code < 0} when unknown (CON-2 fails open). */
   private long wallClockSlot() {
-    java.util.function.LongSupplier source = wallClockSlot;
-    if (source == null) {
-      return Long.MIN_VALUE;
-    }
-    try {
-      return source.getAsLong();
-    } catch (RuntimeException unavailable) {
-      return Long.MIN_VALUE;
-    }
+    return HeaderValidationSources.wallClockSlot(wallClockSlot);
   }
 
   /** The enacted protocol major the ObsoleteNode check reads, or -1 when unwired or unreadable. */
@@ -691,15 +668,7 @@ public final class HeaderMonitor {
 
   /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
   private LeiosParams leiosParamsAt(long slot) {
-    LongFunction<LeiosParams> source = leiosParams;
-    if (source == null) {
-      return null;
-    }
-    try {
-      return source.apply(epochs.epochOf(slot));
-    } catch (RuntimeException unavailable) {
-      return null; // judged as unknown parameters: refused, never admitted unjudged
-    }
+    return HeaderValidationSources.leiosParamsAt(slot, leiosParams, epochs::epochOf);
   }
 
   /**
