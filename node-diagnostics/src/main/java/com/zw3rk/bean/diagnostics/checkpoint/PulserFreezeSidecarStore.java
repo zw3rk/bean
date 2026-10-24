@@ -172,17 +172,45 @@ public final class PulserFreezeSidecarStore {
     byte[] out = new byte[body.length + digest.length];
     System.arraycopy(body, 0, out, 0, body.length);
     System.arraycopy(digest, 0, out, body.length, digest.length);
-    try (java.nio.channels.FileChannel ch =
-        java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
-      ch.write(java.nio.ByteBuffer.wrap(out));
-      ch.force(true);
-    }
     try {
-      Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-    } catch (IOException atomicUnsupported) {
-      Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+      try (java.nio.channels.FileChannel ch =
+          java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
+        // STO38-1: a single write may transfer only part of the buffer — drain it fully before
+        // forcing, or a short write publishes a truncated sidecar that fails strict resume.
+        writeFully(ch, java.nio.ByteBuffer.wrap(out));
+        ch.force(true);
+      }
+      try {
+        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      } catch (IOException atomicUnsupported) {
+        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } catch (IOException | RuntimeException writeFails) {
+      // STO38-1: a failed write/force/move must not leave an orphan .tmp behind.
+      try {
+        Files.deleteIfExists(tmp);
+      } catch (IOException cleanupFails) {
+        writeFails.addSuppressed(cleanupFails);
+      }
+      throw writeFails;
     }
     fsyncDirectory(dir);
+  }
+
+  /**
+   * STO38-1: drain {@code buf} completely. A single {@code WritableByteChannel.write} may transfer
+   * fewer bytes than remain (or none); publishing a partially written sidecar would replace a valid
+   * one with a truncated file that fails strict resume on next boot. Package-visible for the
+   * partial-channel test.
+   */
+  static void writeFully(java.nio.channels.WritableByteChannel ch, java.nio.ByteBuffer buf)
+      throws IOException {
+    while (buf.hasRemaining()) {
+      int n = ch.write(buf);
+      if (n <= 0) {
+        throw new IOException("short write to PulserFreezeSidecarStore");
+      }
+    }
   }
 
   /**
