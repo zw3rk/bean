@@ -110,7 +110,8 @@ public record EndorserBlock(List<TxRef> references) {
 
   /** Encode as a CBOR map {@code { tx_hash => tx_size }}, references in order. */
   public byte[] encode() {
-    CborWriter w = new CborWriter();
+    // PERF-ALLOC-4-2: one 32-byte hash (34 with head) + size head (≤5) per reference, +9 framing.
+    CborWriter w = new CborWriter(9 + references.size() * 39);
     w.writeMapHeader(references.size());
     for (TxRef r : references) {
       w.writeBytes(r.txHash());

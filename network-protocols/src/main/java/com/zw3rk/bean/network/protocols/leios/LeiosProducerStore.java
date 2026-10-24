@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -60,8 +62,29 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class LeiosProducerStore
     implements LeiosFetchServer.Responder, LeiosBlockNotifyServer.Source {
 
-  /** EB hash (hex) → its body + referenced transactions, served by LeiosFetch. */
-  private final Map<String, LeiosFetch.Block> ebs = new ConcurrentHashMap<>();
+  /** EB hash → its body + referenced transactions, served by LeiosFetch. */
+  private final Map<EbKey, LeiosFetch.Block> ebs = new ConcurrentHashMap<>();
+
+  /**
+   * PERF-BYTES-4-6: a binary EB-hash key (equality identical to the old hex-{@code String} keys;
+   * hex is never materialised).
+   */
+  private record EbKey(byte[] bytes, int hash) {
+    static EbKey of(byte[] ebHash) {
+      byte[] copy = ebHash.clone();
+      return new EbKey(copy, Arrays.hashCode(copy));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof EbKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
 
   /**
    * CON2-3 retention bound: at most this many forged EBs (with their cloned transaction bodies) are
@@ -73,11 +96,10 @@ public final class LeiosProducerStore
   static final int MAX_RETAINED_EBS = 8_192;
 
   /**
-   * EB hashes (hex) in publication order — the FIFO eviction order for {@link #ebs}. Guarded by
-   * {@link #lock}, mutated atomically with {@link #ebs} and {@link #offerQueue} in {@link
-   * #publishEb}.
+   * EB hashes in publication order — the FIFO eviction order for {@link #ebs}. Guarded by {@link
+   * #lock}, mutated atomically with {@link #ebs} and {@link #offerQueue} in {@link #publishEb}.
    */
-  private final Deque<String> ebOrder = new ArrayDeque<>();
+  private final Deque<EbKey> ebOrder = new ArrayDeque<>();
 
   /** Guards {@link #offerQueue}, {@link #voteQueue} and {@link #complete}. */
   private final ReentrantLock lock = new ReentrantLock();
@@ -97,22 +119,19 @@ public final class LeiosProducerStore
   /** Set once no more EBs/votes will be published — ends the notify/votes streams with Done. */
   private boolean complete = false;
 
-  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
-
   /**
    * Publish a forged EB (its body + the referenced transaction bodies, in reference order) for the
    * announcing slot {@code slot}. It is then announced over LeiosBlockNotify and servable over
    * LeiosFetch, keyed by {@link EndorserBlock#id()}.
    */
   public void publishEb(long slot, EndorserBlock eb, List<byte[]> txsInRefOrder) {
-    List<byte[]> txs = new ArrayList<>(txsInRefOrder.size());
-    for (byte[] t : txsInRefOrder) {
-      txs.add(t.clone());
-    }
-    byte[] ebHash = eb.id();
-    String key = HEX.formatHex(ebHash);
-    LeiosFetch.Block block = new LeiosFetch.Block(eb, txs);
-    LeiosBlockNotify offer = new LeiosBlockNotify.BlockOffer(slot, ebHash, eb.encode().length);
+    // PERF-ALLOC-4-2: encode once; LeiosFetch.Block clones every tx itself, so hand it the
+    // caller's list directly instead of pre-cloning every entry here.
+    byte[] encoded = eb.encode();
+    byte[] ebHash = Blake2b.hash256(encoded);
+    EbKey key = EbKey.of(ebHash);
+    LeiosFetch.Block block = new LeiosFetch.Block(eb, txsInRefOrder);
+    LeiosBlockNotify offer = new LeiosBlockNotify.BlockOffer(slot, ebHash, encoded.length);
     lock.lock();
     try {
       if (!ebs.containsKey(key)) {
@@ -224,12 +243,12 @@ public final class LeiosProducerStore
 
   @Override
   public Optional<LeiosFetch.Block> block(byte[] ebHash) {
-    return Optional.ofNullable(ebs.get(HEX.formatHex(ebHash)));
+    return Optional.ofNullable(ebs.get(EbKey.of(ebHash)));
   }
 
   @Override
   public List<byte[]> txs(byte[] ebHash, List<Integer> indices) {
-    LeiosFetch.Block held = ebs.get(HEX.formatHex(ebHash));
+    LeiosFetch.Block held = ebs.get(EbKey.of(ebHash));
     if (held == null) {
       return List.of();
     }

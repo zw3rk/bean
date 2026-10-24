@@ -109,7 +109,8 @@ public final class ChainSync {
 
   /** {@code header} is the verbatim era-tagged CBOR item, spliced in unchanged. */
   public static byte[] rollForward(byte[] header, Tip tip) {
-    CborWriter w = new CborWriter();
+    // PERF-ALLOC-4-4: size for the header plus the array/tag/tip framing.
+    CborWriter w = new CborWriter(header.length + 64);
     w.writeArrayHeader(3).writeUInt(MSG_ROLL_FORWARD).writeEncoded(header);
     writeTip(w, tip);
     return w.toByteArray();

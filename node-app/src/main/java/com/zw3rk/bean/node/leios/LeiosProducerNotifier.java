@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -86,7 +87,7 @@ public final class LeiosProducerNotifier {
   /** Conservative fallback for callers that do not provide the live reservation expiry slot. */
   private static final long DEFAULT_RESERVATION_SLOTS = 4_320;
 
-  private record Reservation(Set<String> txIds, long deadlineSlot, boolean committed) {
+  private record Reservation(Set<Key> txIds, long deadlineSlot, boolean committed) {
     Reservation {
       txIds = Set.copyOf(txIds);
     }
@@ -96,17 +97,45 @@ public final class LeiosProducerNotifier {
     }
   }
 
-  /** EB id (hex) → bounded reservation; live entries are never evicted to admit newer work. */
-  private final LinkedHashMap<String, Reservation> reservations = new LinkedHashMap<>();
+  /**
+   * PERF-BYTES-4-1: a binary tx/EB-id key (equality identical to the old hex-{@code String} keys).
+   */
+  private record Key(byte[] bytes, int hash) {
+    static Key of(byte[] id) {
+      byte[] copy = id.clone();
+      return new Key(copy, Arrays.hashCode(copy));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Key k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
+  /**
+   * PERF-DS-4-3: the lock-free read view — the tx-id union plus the tightest deadline, so {@link
+   * #isTransactionReserved} answers in O(1) when every reservation still covers {@code slot}.
+   */
+  private record PublishedReservations(
+      Set<Key> allTxIds, long minDeadlineSlot, List<Reservation> reservations) {}
+
+  /** EB id → bounded reservation; live entries are never evicted to admit newer work. */
+  private final LinkedHashMap<Key, Reservation> reservations = new LinkedHashMap<>();
 
   /** Union of transaction ids held by {@link #reservations}, for O(1) duplicate exclusion. */
-  private final Set<String> reservedTxIds = new HashSet<>();
+  private final Set<Key> reservedTxIds = new HashSet<>();
 
   /**
    * Immutable, atomically-published reservation view for the forge thread. The synchronized writer
    * owns {@link #reservations}; readers traverse this bounded copy without taking its monitor.
    */
-  private volatile List<Reservation> publishedReservations = List.of();
+  private volatile PublishedReservations publishedReservations =
+      new PublishedReservations(Set.of(), Long.MAX_VALUE, List.of());
 
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
@@ -226,10 +255,10 @@ public final class LeiosProducerNotifier {
     // A later candidate spending, referencing, or collateral-consuming a skipped candidate's
     // output could never validate without its parent, so it is skipped too — cascading down the
     // overflow list — instead of being packed into an EB whose closure cannot resolve it.
-    Set<String> skippedTxIds = new HashSet<>();
+    Set<Key> skippedTxIds = new HashSet<>();
     List<Mempool.Tx> snapshot = new ArrayList<>(Math.min(candidates.size(), MAX_TXS_PER_EB));
     for (Mempool.Tx tx : candidates) {
-      String id = java.util.HexFormat.of().formatHex(tx.transaction().txId());
+      Key id = Key.of(tx.transaction().txId());
       if (reservedTxIds.contains(id) || dependsOnSkipped(tx, skippedTxIds)) {
         skippedTxIds.add(id);
         continue;
@@ -262,7 +291,7 @@ public final class LeiosProducerNotifier {
     }
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> closure = new ArrayList<>(snapshot.size());
-    List<String> ids = new ArrayList<>(snapshot.size()); // aligned with closure, for reservation
+    List<Key> ids = new ArrayList<>(snapshot.size()); // aligned with closure, for reservation
     for (Mempool.Tx tx : snapshot) {
       // null for validation-only txs — skipped (not forgeable)
       byte[] standalone = tx.standaloneCbor().orElse(null);
@@ -272,7 +301,7 @@ public final class LeiosProducerNotifier {
       byte[] served = closureBytes(standalone, wire);
       refs.add(closureReference(served));
       closure.add(served);
-      ids.add(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
+      ids.add(Key.of(tx.transaction().txId()));
     }
     if (refs.isEmpty()) {
       return Optional.empty(); // empty mempool ⇒ no EB this slot
@@ -286,8 +315,8 @@ public final class LeiosProducerNotifier {
     }
     // EbForge packs a prefix in mempool order, so the first referenceCount() closure entries are
     // the packed ones, index-aligned with eb.references().
-    Set<String> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
-    String ebId = java.util.HexFormat.of().formatHex(eb.id());
+    Set<Key> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
+    Key ebId = Key.of(eb.id());
     if (!reserve(ebId, packedIds, deadlineSlot)) {
       return Optional.empty(); // keep every older live reservation authoritative at the bound
     }
@@ -336,25 +365,24 @@ public final class LeiosProducerNotifier {
    * recorded in {@code skippedTxIds}. Inputs name the spent output's creating transaction by id, so
    * a match means the parent is absent from this EB and the child could never resolve.
    */
-  private static boolean dependsOnSkipped(Mempool.Tx tx, Set<String> skippedTxIds) {
+  private static boolean dependsOnSkipped(Mempool.Tx tx, Set<Key> skippedTxIds) {
     if (skippedTxIds.isEmpty()) {
       return false;
     }
-    java.util.HexFormat hex = java.util.HexFormat.of();
     for (Transaction.Input in : tx.transaction().inputs()) {
-      if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+      if (skippedTxIds.contains(Key.of(in.txId()))) {
         return true;
       }
     }
     for (Transaction.Input in : tx.transaction().referenceInputs()) {
-      if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+      if (skippedTxIds.contains(Key.of(in.txId()))) {
         return true;
       }
     }
     Transaction.Collateral collateral = tx.transaction().collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {
-        if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+        if (skippedTxIds.contains(Key.of(in.txId()))) {
           return true;
         }
       }
@@ -373,7 +401,7 @@ public final class LeiosProducerNotifier {
    * certification/deadline.
    */
   public synchronized void commit(byte[] ebId) {
-    String key = java.util.HexFormat.of().formatHex(ebId);
+    Key key = Key.of(ebId);
     Reservation reservation = reservations.get(key);
     if (reservation != null) {
       reservations.put(key, reservation.commit());
@@ -385,7 +413,7 @@ public final class LeiosProducerNotifier {
    * Release a pre-append reservation after body/signing/append failure. The txs never left mempool.
    */
   public synchronized void abort(byte[] ebId) {
-    release(java.util.HexFormat.of().formatHex(ebId));
+    release(Key.of(ebId));
   }
 
   /**
@@ -393,8 +421,8 @@ public final class LeiosProducerNotifier {
    * passed. The expiry is a local TTL, not a protocol certificate deadline.
    */
   public synchronized void releaseExpired(long nowSlot) {
-    List<String> expired = new ArrayList<>();
-    for (Map.Entry<String, Reservation> entry : reservations.entrySet()) {
+    List<Key> expired = new ArrayList<>();
+    for (Map.Entry<Key, Reservation> entry : reservations.entrySet()) {
       if (entry.getValue().deadlineSlot() < nowSlot) {
         expired.add(entry.getKey());
       }
@@ -416,8 +444,15 @@ public final class LeiosProducerNotifier {
    * requested slot, so an all-reserved mempool becomes eligible even before synchronized cleanup.
    */
   public boolean isTransactionReserved(byte[] txId, long slot) {
-    String id = java.util.HexFormat.of().formatHex(txId);
-    for (Reservation reservation : publishedReservations) {
+    // PERF-DS-4-3: O(1) when every live reservation still covers slot — the union plus the
+    // tightest deadline decide it; past the tightest deadline fall back to the per-reservation
+    // scan for the exact answer.
+    PublishedReservations pub = publishedReservations;
+    Key id = Key.of(txId);
+    if (slot <= pub.minDeadlineSlot()) {
+      return pub.allTxIds().contains(id);
+    }
+    for (Reservation reservation : pub.reservations()) {
       if (reservation.deadlineSlot() >= slot && reservation.txIds().contains(id)) {
         return true;
       }
@@ -425,7 +460,7 @@ public final class LeiosProducerNotifier {
     return false;
   }
 
-  private boolean reserve(String ebId, Set<String> ids, long deadlineSlot) {
+  private boolean reserve(Key ebId, Set<Key> ids, long deadlineSlot) {
     if (reservations.containsKey(ebId) || reservations.size() >= MAX_ACTIVE_RESERVATIONS) {
       return false;
     }
@@ -435,7 +470,7 @@ public final class LeiosProducerNotifier {
     return true;
   }
 
-  private void release(String ebId) {
+  private void release(Key ebId) {
     Reservation removed = reservations.remove(ebId);
     if (removed == null) {
       return;
@@ -447,7 +482,17 @@ public final class LeiosProducerNotifier {
 
   /** Publish one immutable reservation generation while holding this notifier's monitor. */
   private void publishReservations() {
-    publishedReservations = List.copyOf(reservations.values());
+    Set<Key> all = new HashSet<>();
+    long min = Long.MAX_VALUE;
+    List<Reservation> snap = new ArrayList<>(reservations.size());
+    for (Reservation reservation : reservations.values()) {
+      snap.add(reservation);
+      all.addAll(reservation.txIds());
+      if (reservation.deadlineSlot() < min) {
+        min = reservation.deadlineSlot();
+      }
+    }
+    publishedReservations = new PublishedReservations(Set.copyOf(all), min, List.copyOf(snap));
   }
 
   /**
