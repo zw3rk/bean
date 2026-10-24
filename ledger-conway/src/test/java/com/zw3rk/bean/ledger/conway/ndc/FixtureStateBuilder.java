@@ -192,7 +192,10 @@ public final class FixtureStateBuilder {
         ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET,
         ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET,
         ProtocolParams.MAX_BLOCK_HEADER_SIZE_UNSET, // HDR27-1: fixtures carry none
-        p.minStakePoolCost()); // NDC-4 POOL
+        p.minStakePoolCost(), // NDC-4 POOL
+        false, // LED36-1: presence derives from the fixture caps in the compact ctor
+        ProtocolParams.REF_SCRIPT_COST_STRIDE, // LED40-1: fixtures carry none
+        ProtocolParams.REF_SCRIPT_COST_MULTIPLIER); // LED40-1: fixtures carry none
   }
 
   private static Ratio ratio(LedgerFixture.Ratio r) {

@@ -716,6 +716,52 @@ final class BlockValidatorTest {
     assertEquals("d63", v.scriptPlanDivergenceDetails().get(63));
 
     assertEquals(3, v.monitoredDivergenceCount(MonitoredRule.OUTPUT_ADDRESS));
-    assertEquals(List.of("a", "b", "c"), v.monitoredDivergenceDetails(MonitoredRule.OUTPUT_ADDRESS));
+    assertEquals(
+        List.of("a", "b", "c"), v.monitoredDivergenceDetails(MonitoredRule.OUTPUT_ADDRESS));
+  }
+
+  /**
+   * LED36-1: a governed {@code maxTxExUnits} of {@code 0} binds (upstream {@code ExUnitsTooBigUTxO}
+   * enforces {@code 0} limits) while a defaulted one skips the check. The same redeemer-bearing tx
+   * is CEK-evaluated (script unfindable vs {@code is_valid=true} → one divergence) under defaulted
+   * caps, but the declared units exceed the governed zero so Phase-1 rejects it before the CEK (no
+   * divergence).
+   */
+  @Test
+  void governedZeroExUnitsSkipsCekWhileDefaultedZeroEvaluates() {
+    Transaction.Input a = new Transaction.Input(filled(32, 0x0B), 0);
+    Transaction tx =
+        new Transaction(Blake2b.hash256(new byte[] {8}), List.of(a), List.of(out(900)), 100);
+    WitnessSet plutusWs =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 1000, 1000)));
+    ConwayBlockBody.BlockTransaction plutusTx =
+        new ConwayBlockBody.BlockTransaction(
+            tx, filled(10, 0), plutusWs, filled(10, 0), null, /* is_valid */ true);
+    ConwayBlockBody body = new ConwayBlockBody(List.of(plutusTx));
+
+    // (+) defaulted (presence-unset) zero caps: the CEK runs, the script is unfindable.
+    BlockValidator defaulted = new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+    assertEquals(
+        1,
+        defaulted.phase2Divergences(body).size(),
+        "defaulted zero caps must not skip the CEK evaluation");
+
+    // (-) governed zero caps: declared (1000, 1000) exceeds (0, 0) → rejected pre-CEK.
+    ProtocolParams governedZero =
+        new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0).withMaxTxExUnitsPresent();
+    BlockValidator governed = new BlockValidator(new HashMap<>(), governedZero, 0);
+    assertEquals(
+        0,
+        governed.phase2Divergences(body).size(),
+        "governed zero caps must reject the declared units before CEK evaluation");
   }
 }

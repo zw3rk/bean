@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 
@@ -158,12 +159,23 @@ public final class LiveRatifyInputs {
         DRepStakeDistribution.from(delegationState, stakeOf, deposits);
 
     // The pools in the order given; only a pool already in the distribution takes a deposit.
+    // GOV36-1: the live tally preserves the snapshot minimum-1 base pool total
+    // (StakeSnapshots.totalActiveStake): when every pool has 0 base active stake but proposal
+    // deposits D > 0 ride on them, the total is D + 1, not D. Deposits merged below are tracked
+    // separately so the base sum stays visible.
+    long basePoolStakeSum = 0L;
+    for (long stake : poolStakes.values()) {
+      basePoolStakeSum = Math.addExact(basePoolStakeSum, stake);
+    }
+    long proposalDepositsSum = 0L;
     Map<Credential, Long> withDeposits = new java.util.LinkedHashMap<>(poolStakes);
     for (Map.Entry<Credential, Long> deposit : deposits.entrySet()) {
-      ledger
-          .stakePoolOf(deposit.getKey())
-          .filter(withDeposits::containsKey)
-          .ifPresent(pool -> withDeposits.merge(pool, deposit.getValue(), Math::addExact));
+      Optional<Credential> pool =
+          ledger.stakePoolOf(deposit.getKey()).filter(withDeposits::containsKey);
+      if (pool.isPresent()) {
+        withDeposits.merge(pool.get(), deposit.getValue(), Math::addExact);
+        proposalDepositsSum = Math.addExact(proposalDepositsSum, deposit.getValue());
+      }
     }
     List<SpoStake> spoStakes = new ArrayList<>(withDeposits.size());
     long totalActiveStake = 0;
@@ -172,6 +184,9 @@ public final class LiveRatifyInputs {
           defaultVote(ledger.rewardAccountOf(e.getKey()).flatMap(delegationState::delegationOf));
       spoStakes.add(new SpoStake(e.getKey(), e.getValue(), vote));
       totalActiveStake = Math.addExact(totalActiveStake, e.getValue());
+    }
+    if (basePoolStakeSum == 0L && proposalDepositsSum > 0L) {
+      totalActiveStake = Math.addExact(totalActiveStake, 1L);
     }
     return new Inputs(
         dRepDistribution,
@@ -220,11 +235,12 @@ public final class LiveRatifyInputs {
 
   /**
    * As above, deriving each pool's <em>default</em> vote via {@code poolDefaultVote} (upstream
-   * {@code defaultStakePoolVote}: a pool that does not vote falls back to what its reward account is
-   * delegated to — always-abstain ⇒ {@code ABSTAIN}, always-no-confidence ⇒ {@code NO_CONFIDENCE},
-   * else {@code NO}). This matters for the SPO tally: an {@code ABSTAIN} default removes the pool's
-   * stake from the denominator, so a population that mostly delegates-to-abstain does not dilute the
-   * yes-ratio (the all-{@code NO} default of the other overload understates it).
+   * {@code defaultStakePoolVote}: a pool that does not vote falls back to what its reward account
+   * is delegated to — always-abstain ⇒ {@code ABSTAIN}, always-no-confidence ⇒ {@code
+   * NO_CONFIDENCE}, else {@code NO}). This matters for the SPO tally: an {@code ABSTAIN} default
+   * removes the pool's stake from the denominator, so a population that mostly delegates-to-abstain
+   * does not dilute the yes-ratio (the all-{@code NO} default of the other overload understates
+   * it).
    */
   public static Inputs assemble(
       VoteDelegationState delegationState,

@@ -65,7 +65,30 @@ public record ProtocolParams(
     long maxRefScriptSizePerTx,
     long maxRefScriptSizePerBlock,
     long maxBlockHeaderSize,
-    long minPoolCost) {
+    long minPoolCost,
+    boolean maxTxExUnitsPresent,
+    long refScriptCostStride,
+    Ratio refScriptCostMultiplier) {
+
+  /**
+   * LED36-1: whether the {@code maxTxExUnits} caps are governed (set) as opposed to defaulted.
+   * Convenience constructors that default {@code maxTxExUnitsMem}/{@code maxTxExUnitsSteps} to
+   * {@code 0} pass {@code false} (no check — the pre-LED36-1 posture); the compact constructor
+   * additionally treats explicitly supplied positive caps as present, and {@link SnapshotLoader}
+   * passes {@code true} whenever the served array carries the field ({@code fieldCount > 30}), even
+   * for a governed {@code 0} (which then rejects any positive execution budget, upstream {@code
+   * ExUnitsTooBigUTxO} verbatim).
+   */
+  public ProtocolParams {
+    maxTxExUnitsPresent = maxTxExUnitsPresent || (maxTxExUnitsMem > 0 && maxTxExUnitsSteps > 0);
+    // LED40-1: Dijkstra-governed reference-script fee tiers default to the Conway constants when
+    // the parameter set does not carry them (or carries a non-positive).
+    refScriptCostStride = refScriptCostStride <= 0 ? REF_SCRIPT_COST_STRIDE : refScriptCostStride;
+    refScriptCostMultiplier =
+        refScriptCostMultiplier == null || refScriptCostMultiplier.compareTo(Ratio.ZERO) <= 0
+            ? REF_SCRIPT_COST_MULTIPLIER
+            : refScriptCostMultiplier;
+  }
 
   /**
    * NDC-4 POOL: {@link #minPoolCost} when the served array carries none, a tool/test parameter set
@@ -162,7 +185,10 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         MAX_BLOCK_HEADER_SIZE_UNSET,
-        MIN_POOL_COST_UNSET);
+        MIN_POOL_COST_UNSET,
+        false,
+        REF_SCRIPT_COST_STRIDE,
+        REF_SCRIPT_COST_MULTIPLIER);
   }
 
   /**
@@ -329,7 +355,10 @@ public record ProtocolParams(
         perTx,
         perBlock,
         maxBlockHeaderSize,
-        minPoolCost);
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier);
   }
 
   /**
@@ -363,7 +392,10 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         maxBlockHeaderSize,
-        minPoolCost);
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier);
   }
 
   /**
@@ -397,7 +429,105 @@ public record ProtocolParams(
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
         maxBlockHeaderSize,
-        newMinPoolCost);
+        newMinPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier);
+  }
+
+  /**
+   * LED40-1: this parameter set with Dijkstra's governed reference-script fee tiers replaced
+   * ({@code refScriptCostStride}, update key 36; {@code refScriptCostMultiplier}, update key 37).
+   * Non-positive values fall back to the Conway constants in the compact constructor.
+   */
+  public ProtocolParams withRefScriptCosts(long stride, Ratio multiplier) {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        stride,
+        multiplier);
+  }
+
+  /**
+   * LED40-1: the reference-script fee tier width this parameter set prices by — the governed {@code
+   * refScriptCostStride} (Dijkstra update key 36), or {@link #REF_SCRIPT_COST_STRIDE} when the set
+   * does not carry it.
+   */
+  public long effectiveRefScriptCostStride() {
+    return refScriptCostStride <= 0 ? REF_SCRIPT_COST_STRIDE : refScriptCostStride;
+  }
+
+  /**
+   * LED40-1: the reference-script fee tier growth factor this parameter set prices by — the
+   * governed {@code refScriptCostMultiplier} (Dijkstra update key 37), or {@link
+   * #REF_SCRIPT_COST_MULTIPLIER} when the set does not carry it.
+   */
+  public Ratio effectiveRefScriptCostMultiplier() {
+    return refScriptCostMultiplier == null || refScriptCostMultiplier.compareTo(Ratio.ZERO) <= 0
+        ? REF_SCRIPT_COST_MULTIPLIER
+        : refScriptCostMultiplier;
+  }
+
+  /**
+   * LED36-1: this parameter set with the {@code maxTxExUnits} presence flag replaced. {@link
+   * SnapshotLoader} sets it when the served array carries the {@code maxTxExUnits} field (index 17)
+   * — including a governed {@code 0}, which then rejects any positive execution budget. Tests use
+   * it to build a governed-zero (or defaulted-zero) parameter set without CBOR.
+   */
+  public ProtocolParams withMaxTxExUnitsPresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        true,
+        refScriptCostStride,
+        refScriptCostMultiplier);
   }
 
   /**
@@ -816,7 +946,15 @@ public record ProtocolParams(
     return BigInteger.valueOf(txSizeBytes)
         .multiply(BigInteger.valueOf(minFeeA))
         .add(BigInteger.valueOf(minFeeB))
-        .add(tierRefScriptFeeExact(minFeeRefScriptCostPerByte, refScriptsSize))
+        // LED40-1: the tiered reference-script surcharge prices by this parameter set's
+        // effective stride and multiplier (governed Dijkstra values, Conway constants
+        // otherwise), not the hardcoded constants.
+        .add(
+            tierRefScriptFeeExact(
+                minFeeRefScriptCostPerByte,
+                refScriptsSize,
+                effectiveRefScriptCostStride(),
+                effectiveRefScriptCostMultiplier()))
         .add(txScriptFeeExact(exUnitsMem, exUnitsSteps));
   }
 
@@ -876,13 +1014,30 @@ public record ProtocolParams(
    * a measurement that overflows it.
    */
   public static BigInteger tierRefScriptFeeExact(Ratio costPerByte, long refScriptsSize) {
+    return tierRefScriptFeeExact(
+        costPerByte, refScriptsSize, REF_SCRIPT_COST_STRIDE, REF_SCRIPT_COST_MULTIPLIER);
+  }
+
+  /**
+   * LED40-1: {@link #tierRefScriptFeeExact(Ratio, long)} with an explicit tier width and growth
+   * factor — Dijkstra's governed {@code refScriptCostStride} (update key 36) and {@code
+   * refScriptCostMultiplier} (update key 37). A non-positive stride or multiplier falls back to the
+   * Conway constants so a malformed governed value prices rather than mis-prices.
+   */
+  public static BigInteger tierRefScriptFeeExact(
+      Ratio costPerByte, long refScriptsSize, long stride, Ratio multiplier) {
+    long effectiveStride = stride <= 0 ? REF_SCRIPT_COST_STRIDE : stride;
+    Ratio effectiveMultiplier =
+        multiplier == null || multiplier.compareTo(Ratio.ZERO) <= 0
+            ? REF_SCRIPT_COST_MULTIPLIER
+            : multiplier;
     Ratio acc = Ratio.ZERO;
     Ratio curTierPrice = costPerByte;
     long n = refScriptsSize;
-    while (n >= REF_SCRIPT_COST_STRIDE) {
-      acc = acc.add(Ratio.ofLong(REF_SCRIPT_COST_STRIDE).multiply(curTierPrice));
-      curTierPrice = curTierPrice.multiply(REF_SCRIPT_COST_MULTIPLIER);
-      n -= REF_SCRIPT_COST_STRIDE;
+    while (n >= effectiveStride) {
+      acc = acc.add(Ratio.ofLong(effectiveStride).multiply(curTierPrice));
+      curTierPrice = curTierPrice.multiply(effectiveMultiplier);
+      n -= effectiveStride;
     }
     return acc.add(Ratio.ofLong(n).multiply(curTierPrice)).floor();
   }

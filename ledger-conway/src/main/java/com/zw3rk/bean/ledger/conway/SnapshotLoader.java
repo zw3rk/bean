@@ -356,6 +356,16 @@ public final class SnapshotLoader {
       maxRefScriptSizePerBlock = r.readUInt(); // 31 maxRefScriptSizePerBlock (Word32)
       maxRefScriptSizePerTx = r.readUInt(); // 32 maxRefScriptSizePerTx (Word32)
     }
+    // LED40-1: a Dijkstra array continues past index 32 with the governed reference-script fee
+    // tiers (cardano-ledger Dijkstra/PParams.hs eraPParams): 33 refScriptCostStride (update key
+    // 36), 34 refScriptCostMultiplier (update key 37, a bounded rational). A Conway array stops
+    // at 32 and keeps the hardcoded Conway constants.
+    long refScriptCostStride = ProtocolParams.REF_SCRIPT_COST_STRIDE;
+    Ratio refScriptCostMultiplier = ProtocolParams.REF_SCRIPT_COST_MULTIPLIER;
+    if (fieldCount > 34) {
+      refScriptCostStride = r.readUInt(); // 33 refScriptCostStride
+      refScriptCostMultiplier = readBoundedRatio(r); // 34 refScriptCostMultiplier
+    }
     return new ProtocolParams(
         minFeeA,
         minFeeB,
@@ -381,7 +391,12 @@ public final class SnapshotLoader {
         maxRefScriptSizePerTx, // RUL-81
         maxRefScriptSizePerBlock, // FORGE-REFSCRIPT-BUDGET
         maxBlockHeaderSize, // HDR27-1
-        minPoolCost); // NDC-4 POOL
+        minPoolCost, // NDC-4 POOL
+        // LED36-1: fieldCount > 30 means the served array carries maxTxExUnits (index 17) —
+        // governed, even when it is 0.
+        fieldCount > 30,
+        refScriptCostStride, // LED40-1
+        refScriptCostMultiplier); // LED40-1
   }
 
   /**
@@ -1326,11 +1341,13 @@ public final class SnapshotLoader {
    */
   static Cert.PoolRegister.MetadataRef stakePoolStateMetadata(CborReader r) {
     long len = r.readArrayHeader();
-    for (int i = 0; i < 7; i++) {
-      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners, 6 relays
+    r.skipValue(); // 0 vrf
+    boolean bls = skipSpsBlsKeyIfPresent(r, len); // SNAP38-1: 1 spsBlsKey when 11-field
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // pledge, cost, margin, accountId, owners, relays
     }
-    Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r); // 7 spsMetadata
-    for (long i = 8; i < len; i++) {
+    Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r); // 7 spsMetadata (8 w/ bls)
+    for (long i = bls ? 9 : 8; i < len; i++) {
       r.skipValue();
     }
     return m;
@@ -1376,12 +1393,14 @@ public final class SnapshotLoader {
    */
   static List<Relay> stakePoolStateRelays(CborReader r) {
     long len = r.readArrayHeader();
-    for (int i = 0; i < 6; i++) {
-      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners
+    r.skipValue(); // 0 vrf
+    boolean bls = skipSpsBlsKeyIfPresent(r, len); // SNAP38-1: 1 spsBlsKey when 11-field
+    for (int i = 0; i < 5; i++) {
+      r.skipValue(); // pledge, cost, margin, accountId, owners
     }
-    List<Relay> relays = Relay.decodeList(r); // 6 spsRelays = [* relay]
-    for (long i = 7; i < len; i++) {
-      r.skipValue(); // 7 metadata (+ any future fields)
+    List<Relay> relays = Relay.decodeList(r); // 6 spsRelays = [* relay] (7 w/ bls)
+    for (long i = bls ? 8 : 7; i < len; i++) {
+      r.skipValue(); // metadata (+ any future fields)
     }
     return relays;
   }
@@ -1430,12 +1449,14 @@ public final class SnapshotLoader {
    */
   static byte[][] stakePoolStateRawWire(CborReader r) {
     long len = r.readArrayHeader();
-    for (int i = 0; i < 6; i++) {
-      r.skipValue(); // 0 vrf, 1 pledge, 2 cost, 3 margin, 4 accountId, 5 owners
+    r.skipValue(); // 0 vrf
+    boolean bls = skipSpsBlsKeyIfPresent(r, len); // SNAP38-1: 1 spsBlsKey when 11-field
+    for (int i = 0; i < 5; i++) {
+      r.skipValue(); // pledge, cost, margin, accountId, owners
     }
-    byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (verbatim)
-    byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata → wire form
-    for (long i = 8; i < len; i++) {
+    byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (7 w/ bls)
+    byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata (8 w/ bls) → wire
+    for (long i = bls ? 9 : 8; i < len; i++) {
       r.skipValue();
     }
     return new byte[][] {rawRelays, rawMetadata};
@@ -1683,10 +1704,11 @@ public final class SnapshotLoader {
   }
 
   /**
-   * The uint at index 8, or {@code null} when this array has no stored deposit. Present zero is
-   * stored: the pool locked nothing, and the reap must not substitute today's parameter.
+   * The uint at index 8 (index 9 when the 11-field row carries {@code spsBlsKey} — SNAP38-1), or
+   * {@code null} when this array has no stored deposit. Present zero is stored: the pool locked
+   * nothing, and the reap must not substitute today's parameter. Package-visible for the unit test.
    */
-  private static Long readStakePoolDeposit(CborReader r) {
+  static Long readStakePoolDeposit(CborReader r) {
     long len = r.readArrayHeader();
     if (len >= 0 && len < 9) {
       for (long i = 0; i < len; i++) {
@@ -1695,9 +1717,13 @@ public final class SnapshotLoader {
       return null;
     }
     if (len < 0) {
+      if (!r.atBreak()) {
+        r.skipValue(); // 0 spsVrf
+      }
+      skipSpsBlsKeyIfPresent(r, len);
       int skipped = 0;
-      while (skipped < 8 && !r.atBreak()) {
-        r.skipValue();
+      while (skipped < 7 && !r.atBreak()) {
+        r.skipValue(); // pledge..metadata
         skipped++;
       }
       Long deposit = null;
@@ -1709,14 +1735,16 @@ public final class SnapshotLoader {
       }
       return deposit;
     }
-    for (int i = 0; i < 8; i++) {
-      r.skipValue();
+    r.skipValue(); // 0 spsVrf
+    boolean bls = skipSpsBlsKeyIfPresent(r, len);
+    for (int i = 0; i < 7; i++) {
+      r.skipValue(); // pledge..metadata
     }
     Long deposit = null;
-    int seen = 8;
+    int seen = bls ? 9 : 8;
     if (r.peekMajorType() == 0) {
       deposit = r.readUInt();
-      seen = 9;
+      seen++;
     }
     for (long i = seen; i < len; i++) {
       r.skipValue();
@@ -1781,17 +1809,37 @@ public final class SnapshotLoader {
    * (so the N2C reply re-emits fields 8/9 unchanged). The leading {@code spsVrf} (index 0) and any
    * trailing fields past {@code spsMetadata} (a deposit + future-params set) are skipped.
    */
-  private static PoolParameters readStakePoolStateParams(CborReader r) {
+  /**
+   * SNAP38-1: skip the {@code spsBlsKey} slot ({@code StrictMaybe BlsKeyState}, {@code []} or
+   * {@code [blsKeyState]}, major type 4) at index 1 when the 11-field {@code StakePoolState}
+   * encoding carries it. The pinned {@code cardano-ledger} {@code StakePoolState} is {@code
+   * [spsVrf, spsBlsKey, spsPledge, spsCost, spsMargin, spsRewardAccount, spsOwners, spsRelays,
+   * spsMetadata, spsDeposit, ...]}; the 10-field Conway row has no slot 1 array (index 1 is the
+   * {@code spsPledge} uint), and short rows behave the same. Indefinite rows are judged by the
+   * slot's type alone. Returns whether a slot was skipped.
+   */
+  private static boolean skipSpsBlsKeyIfPresent(CborReader r, long len) {
+    if ((len >= 11 || len < 0) && !r.atBreak() && r.peekMajorType() == 4) {
+      r.skipValue(); // 1 spsBlsKey
+      return true;
+    }
+    return false;
+  }
+
+  static PoolParameters readStakePoolStateParams(CborReader r) {
     long len = r.readArrayHeader();
     r.skipValue(); // 0 spsVrf
-    long pledge = r.readUInt(); // 1
+    boolean bls = skipSpsBlsKeyIfPresent(r, len);
+    long pledge = r.readUInt(); // 1 (2 when spsBlsKey is present)
     long cost = r.readUInt(); // 2
     Ratio margin = readBoundedRatio(r); // 3 margin (UnitInterval, tag 30)
     Credential rewardAccount = readCredential(r); // 4 spsRewardAccount = [credKind, hash]
     List<Credential> owners = readOwners(r); // 5 spsOwners = 258(set<keyhash>)
     byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (verbatim)
     byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata → wire form
-    for (long i = 8; i < len; i++) {
+    // SNAP38-1: the trailing loop counts from the 10-field deposit index; with spsBlsKey every
+    // index shifts by one, so it starts one later (the array bound `len` is unchanged).
+    for (long i = bls ? 9 : 8; i < len; i++) {
       r.skipValue(); // trailing deposit / future-params set
     }
     return new PoolParameters(pledge, cost, margin, rewardAccount, owners, List.of())

@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -454,5 +455,143 @@ final class SnapshotLoaderTest {
     assertEquals(0, pp.maxBlockBodySize());
     assertEquals(0, pp.maxBlockExUnitsMem());
     assertEquals(0, pp.maxBlockExUnitsSteps());
+  }
+
+  // ---- SNAP38-1 (11-field StakePoolState with spsBlsKey at index 1) ----
+  // The pinned cardano-ledger StakePoolState is [spsVrf, spsBlsKey, spsPledge, spsCost, spsMargin,
+  // spsRewardAccount, spsOwners, spsRelays, spsMetadata, spsDeposit, ...]: every index past the
+  // VRF shifts by one against the 10-field Conway row. The (-) tests decode 11-field rows (pre-fix
+  // they read the blsKey slot as pledge); the (+) tests pin 10-field compatibility.
+
+  private static final long POOL_PLEDGE = 500_000_000L;
+  private static final long POOL_COST = 340_000_000L;
+  private static final long POOL_DEPOSIT = 500_000_000L;
+
+  private static byte[] blsKeyNothing() {
+    return new CborWriter().writeArrayHeader(0).toByteArray(); // SNothing
+  }
+
+  private static CborWriter poolRowPrefix(int fields) {
+    return new CborWriter().writeArrayHeader(fields).writeBytes(new byte[32]); // 0 spsVrf
+  }
+
+  /** An 11-field row with the given post-VRF slots ([blsKey, pledge, cost, margin, ...]). */
+  private static byte[] elevenFieldPoolState(byte[] blsKeySlot) {
+    byte[] relays =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(3) // single_host_name [1, port, dns]
+            .writeUInt(1)
+            .writeUInt(3001)
+            .writeText("relay.example")
+            .toByteArray();
+    byte[] hash = new byte[32];
+    Arrays.fill(hash, (byte) 0xAB);
+    byte[] metadata =
+        new CborWriter()
+            .writeArrayHeader(2) // inline PoolMetadata [url, hash]
+            .writeText("https://pool.example/meta.json")
+            .writeBytes(hash)
+            .toByteArray();
+    return poolRowPrefix(11)
+        .writeEncoded(blsKeySlot) // 1 spsBlsKey
+        .writeUInt(POOL_PLEDGE) // 2
+        .writeUInt(POOL_COST) // 3
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeUInt(50) // 4 spsMargin = 1/50
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(new byte[28]) // 5 spsRewardAccount = [0, hash]
+        .writeArrayHeader(0) // 6 spsOwners
+        .writeEncoded(relays) // 7
+        .writeEncoded(metadata) // 8
+        .writeUInt(POOL_DEPOSIT) // 9 spsDeposit
+        .writeArrayHeader(0) // 10 future params set (placeholder)
+        .toByteArray();
+  }
+
+  /** A 10-field Conway row (no spsBlsKey): the pre-SNAP38-1 shape. */
+  private static byte[] tenFieldPoolState() {
+    return poolRowPrefix(10)
+        .writeUInt(POOL_PLEDGE) // 1
+        .writeUInt(POOL_COST) // 2
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeUInt(50) // 3 spsMargin = 1/50
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(new byte[28]) // 4 spsRewardAccount = [0, hash]
+        .writeArrayHeader(0) // 5 spsOwners
+        .writeArrayHeader(0) // 6 spsRelays
+        .writeNull() // 7 spsMetadata = SNothing
+        .writeUInt(POOL_DEPOSIT) // 8 spsDeposit
+        .writeArrayHeader(0) // 9 future params set (placeholder)
+        .toByteArray();
+  }
+
+  @Test
+  void elevenFieldRowMetadataReadsShiftedIndex() {
+    Cert.PoolRegister.MetadataRef m =
+        SnapshotLoader.stakePoolStateMetadata(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    assertEquals("https://pool.example/meta.json", m.url());
+  }
+
+  @Test
+  void elevenFieldRowRelaysReadShiftedIndex() {
+    List<Relay> relays =
+        SnapshotLoader.stakePoolStateRelays(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    assertEquals(1, relays.size());
+  }
+
+  @Test
+  void elevenFieldRowRawWireCapturesShiftedSlots() {
+    byte[][] raw =
+        SnapshotLoader.stakePoolStateRawWire(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    List<Relay> relays = Relay.decodeList(new CborReader(MemorySegment.ofArray(raw[0])));
+    assertEquals(1, relays.size(), "relays captured verbatim from the shifted index");
+    Cert.PoolRegister.MetadataRef m =
+        SnapshotLoader.stakePoolStateMetadata(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    assertEquals("https://pool.example/meta.json", m.url());
+  }
+
+  @Test
+  void elevenFieldRowParamsDecodeShiftedPledgeCostMarginAndDeposit() {
+    PoolParameters params =
+        SnapshotLoader.readStakePoolStateParams(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    assertEquals(POOL_PLEDGE, params.pledge());
+    assertEquals(POOL_COST, params.cost());
+    assertEquals(Ratio.of(1, 50), params.margin());
+    Long deposit =
+        SnapshotLoader.readStakePoolDeposit(
+            new CborReader(MemorySegment.ofArray(elevenFieldPoolState(blsKeyNothing()))));
+    assertEquals(POOL_DEPOSIT, deposit);
+  }
+
+  @Test
+  void tenFieldRowStillDecodesUnshifted() {
+    PoolParameters params =
+        SnapshotLoader.readStakePoolStateParams(
+            new CborReader(MemorySegment.ofArray(tenFieldPoolState())));
+    assertEquals(POOL_PLEDGE, params.pledge());
+    assertEquals(POOL_COST, params.cost());
+    assertEquals(
+        POOL_DEPOSIT,
+        SnapshotLoader.readStakePoolDeposit(
+            new CborReader(MemorySegment.ofArray(tenFieldPoolState()))));
+    assertNull(
+        SnapshotLoader.stakePoolStateMetadata(
+            new CborReader(MemorySegment.ofArray(tenFieldPoolState()))));
+    assertTrue(
+        SnapshotLoader.stakePoolStateRelays(
+                new CborReader(MemorySegment.ofArray(tenFieldPoolState())))
+            .isEmpty());
   }
 }

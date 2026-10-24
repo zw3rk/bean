@@ -3479,7 +3479,7 @@ public final class BlockValidator {
     if (params == null
         || redeemers == null
         || redeemers.isEmpty()
-        || (params.maxTxExUnitsMem() <= 0 && params.maxTxExUnitsSteps() <= 0)) {
+        || (!txExUnitsMemEnforced(params) && !txExUnitsStepsEnforced(params))) {
       return false;
     }
     long totalMem = 0;
@@ -3494,17 +3494,31 @@ public final class BlockValidator {
       } catch (ArithmeticException overflow) {
         return true;
       }
-      if ((params.maxTxExUnitsMem() > 0 && totalMem > params.maxTxExUnitsMem())
-          || (params.maxTxExUnitsSteps() > 0 && totalSteps > params.maxTxExUnitsSteps())) {
+      if ((txExUnitsMemEnforced(params) && totalMem > params.maxTxExUnitsMem())
+          || (txExUnitsStepsEnforced(params) && totalSteps > params.maxTxExUnitsSteps())) {
         return true;
       }
     }
     return false;
   }
 
+  /**
+   * LED36-1: a governed {@code maxTxExUnits} dimension binds even when it is {@code 0} (upstream
+   * {@code ExUnitsTooBigUTxO} enforces {@code 0} limits); only a defaulted (presence-unset) cap
+   * skips the dimension.
+   */
+  private static boolean txExUnitsMemEnforced(ProtocolParams params) {
+    return params.maxTxExUnitsMem() != 0 || params.maxTxExUnitsPresent();
+  }
+
+  /** As {@link #txExUnitsMemEnforced} for the steps dimension. */
+  private static boolean txExUnitsStepsEnforced(ProtocolParams params) {
+    return params.maxTxExUnitsSteps() != 0 || params.maxTxExUnitsPresent();
+  }
+
   private static boolean exceedsMaxTxExUnits(
       ProtocolParams params, DijkstraTx.DecodedTransaction decoded, LeiosPrototype generation) {
-    if (params == null || (params.maxTxExUnitsMem() <= 0 && params.maxTxExUnitsSteps() <= 0)) {
+    if (params == null || (!txExUnitsMemEnforced(params) && !txExUnitsStepsEnforced(params))) {
       return false;
     }
     try {

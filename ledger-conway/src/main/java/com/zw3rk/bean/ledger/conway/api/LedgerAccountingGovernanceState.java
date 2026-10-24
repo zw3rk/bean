@@ -1167,6 +1167,14 @@ final class LedgerAccountingGovernanceState {
     for (SpoStake pool : pulser.pools()) {
       totalActiveStake = Math.addExact(totalActiveStake, pool.stake());
     }
+    // GOV36-1: frozen per-pool stakes include the proposal deposits merged at freeze, so the
+    // base pool total is the recomputed sum minus the frozen deposits (frozenProposals is the
+    // gov the pulser froze beside: exactly what freeze() merged).
+    long proposalDepositsSum = 0L;
+    for (long deposit : proposalDeposits(frozenProposals).values()) {
+      proposalDepositsSum = Math.addExact(proposalDepositsSum, deposit);
+    }
+    totalActiveStake = totalSpoStakeWithMinimumBase(totalActiveStake, proposalDepositsSum);
     return new Inputs(
         pulser.drepDistribution(),
         credential -> expiries.expiredAt(credential, ratifyEpoch),
@@ -1278,6 +1286,19 @@ final class LedgerAccountingGovernanceState {
    * Conway/Governance/Proposals.hs:566-577}): the deposit of every proposal of {@code gov}, summed
    * per return credential.
    */
+  /**
+   * GOV36-1: the SPO total over deposit-inclusive pool stakes. The base pool total carries the
+   * snapshot minimum of 1 lovelace ({@link
+   * com.zw3rk.bean.ledger.conway.StakeSnapshots#totalActiveStake}): base 0 with D &gt; 0 of
+   * deposits ratifies over D + 1, not D. Package-visible for the unit test.
+   */
+  static long totalSpoStakeWithMinimumBase(long mergedPoolTotal, long proposalDepositsSum) {
+    if (mergedPoolTotal - proposalDepositsSum == 0L && proposalDepositsSum > 0L) {
+      return Math.addExact(mergedPoolTotal, 1L);
+    }
+    return mergedPoolTotal;
+  }
+
   private static Map<Credential, Long> proposalDeposits(GovState gov) {
     Map<Credential, Long> deposits = new LinkedHashMap<>();
     for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {

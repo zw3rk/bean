@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.MultiForkUtxoSink;
@@ -256,7 +257,8 @@ final class LeiosEbValidatingGateTest {
           productionGate(forkSink, 0, ledger, governance)
               .validate(EB_SLOT, filled(32, 0x22), List.of(underpaid))
               .decision(),
-          "liveEbProtocolParams are the genesis parameters: a fee below minFeeA·size+minFeeB fails");
+          "liveEbProtocolParams are the genesis parameters: a fee below minFeeA·size+minFeeB"
+              + " fails");
 
       assertEquals(
           EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
@@ -357,6 +359,91 @@ final class LeiosEbValidatingGateTest {
           v.decision(),
           "an invalid closure recomputes to BODY_ONLY even with a memoised FOLD present for the"
               + " same EB hash");
+    }
+  }
+
+  // ---- LEI35-1 (pinned announcer views) --------------------------------------------
+  //
+  // The delayed MONITOR closure check must judge the closure under the announcing RB's rules:
+  // capturing the handle through liveBaseForVote pins the announcer's protocol parameters (and
+  // governance state) beside it, so a tip that moves before the check cannot flip the verdict.
+  // A handle the gate never pinned (synthetic test handles) falls back to the live suppliers.
+
+  private static ProtocolParams cheapParams() {
+    return new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0);
+  }
+
+  private static ProtocolParams expensiveParams() {
+    return new ProtocolParams(1_000_000_000L, 0, 0, 0, 0, 0, Ratio.ZERO, 0);
+  }
+
+  @Test
+  void delayedCheckJudgesUnderPinnedAnnouncerParams(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAB);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+    AtomicReference<ProtocolParams> livePparams = new AtomicReference<>(cheapParams());
+
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate = ledgerGate(() -> base, livePparams::get);
+
+      // Announce time: the capture pins the cheap params beside the handle.
+      LedgerHandle pinned = gate.liveBaseForVote();
+      // The tip moves before the delayed check: fees rise beyond the closure's fee.
+      livePparams.set(expensiveParams());
+
+      // (-) the delayed check still judges under the announcing RB's params: FOLD.
+      EbFoldingBlockSink.Verdict v = gate.validateForVote(EB_SLOT, EB_HASH, List.of(tx), pinned);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          v.decision(),
+          "the delayed check judges under the pinned announcer params, not the moved tip's");
+    }
+  }
+
+  @Test
+  void syntheticHandleFallsBackToLiveParams(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAB);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      // The live tip already prices beyond the closure's fee; this handle was never pinned.
+      LeiosEbValidatingGate gate =
+          ledgerGate(() -> base, LeiosEbValidatingGateTest::expensiveParams);
+      LedgerHandle synthetic = LedgerHandle.base(store);
+
+      // (+) an unpinned handle falls back to the live suppliers: the fee fails.
+      EbFoldingBlockSink.Verdict v = gate.validateForVote(EB_SLOT, EB_HASH, List.of(tx), synthetic);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          v.decision(),
+          "a handle the gate never pinned judges under the live suppliers");
+    }
+  }
+
+  @Test
+  void pinnedHandleWithUnmovedTipStillFolds(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAB);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+    AtomicReference<ProtocolParams> livePparams = new AtomicReference<>(cheapParams());
+
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate = ledgerGate(() -> base, livePparams::get);
+
+      LedgerHandle pinned = gate.liveBaseForVote();
+      EbFoldingBlockSink.Verdict v = gate.validateForVote(EB_SLOT, EB_HASH, List.of(tx), pinned);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          v.decision(),
+          "pinning is behaviour-preserving when the tip has not moved");
     }
   }
 

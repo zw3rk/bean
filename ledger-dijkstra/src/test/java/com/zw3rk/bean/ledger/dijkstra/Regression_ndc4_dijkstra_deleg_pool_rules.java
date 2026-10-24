@@ -199,7 +199,10 @@ final class Regression_ndc4_dijkstra_deleg_pool_rules {
         0,
         0,
         ProtocolParams.MAX_BLOCK_HEADER_SIZE_UNSET,
-        MIN_POOL_COST);
+        MIN_POOL_COST,
+        false, // LED36-1: zero caps, presence unset
+        ProtocolParams.REF_SCRIPT_COST_STRIDE, // LED40-1
+        ProtocolParams.REF_SCRIPT_COST_MULTIPLIER); // LED40-1
   }
 
   /** {@code stake_delegation = (2, stake_credential, pool_keyhash)} from the fixture key. */
