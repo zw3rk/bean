@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -221,6 +222,7 @@ public sealed interface LeiosFetch {
     for (byte[] b : in) {
       out.add(b.clone());
     }
-    return List.copyOf(out);
+    // `out` is already a fresh, fully-owned list: wrap it instead of copying it a second time.
+    return Collections.unmodifiableList(out);
   }
 }

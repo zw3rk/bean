@@ -405,8 +405,14 @@ public final class TxSubmission2Client {
           "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
     }
     LinkedHashMap<TxKey, Integer> need = LinkedHashMap.newLinkedHashMap(request.txIds().size());
+    // Wrap each requested id once: the validation pass below keys on these probes and the serving
+    // pass reuses them, instead of wrapping the same id twice.
+    TxKey[] probes = new TxKey[request.txIds().size()];
+    int pi = 0;
     for (byte[] txId : request.txIds()) {
-      need.merge(TxKey.wrap(txId), 1, Integer::sum);
+      TxKey probe = TxKey.wrap(txId);
+      probes[pi++] = probe;
+      need.merge(probe, 1, Integer::sum);
     }
     for (var want : need.entrySet()) {
       ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(want.getKey());
@@ -428,8 +434,7 @@ public final class TxSubmission2Client {
     int i = 0;
     boolean truncated = false;
     for (; i < ids.size(); i++) {
-      byte[] txId = ids.get(i);
-      TxKey k = TxKey.wrap(txId);
+      TxKey k = probes[i];
       TxProvider.Entry e = outstanding.get(k);
       if (e == null) {
         // Unreachable: validated above (an unrequested copy implies a live announcement slot,

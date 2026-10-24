@@ -360,13 +360,10 @@ public final class LeiosCommittee {
   public long signedStake(Collection<Integer> voterIds) {
     long sum = 0;
     for (int id : voterIds) {
-      Member m =
-          member(id)
-              .orElseThrow(
-                  () ->
-                      new IllegalArgumentException(
-                          "voter id " + id + " is not a committee member"));
-      sum += m.stake;
+      if (id < 0 || id >= members.size()) {
+        throw new IllegalArgumentException("voter id " + id + " is not a committee member");
+      }
+      sum += members.get(id).stake;
     }
     return sum;
   }

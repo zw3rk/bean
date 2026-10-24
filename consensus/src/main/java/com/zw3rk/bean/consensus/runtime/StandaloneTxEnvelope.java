@@ -115,4 +115,25 @@ public final class StandaloneTxEnvelope {
     TxEnvelope.Parts envelope = TxEnvelope.read(payload);
     return new Opened(envelope.body(), envelope.valid());
   }
+
+  /**
+   * The single-pass variant of {@link #open} for the EB folds: one {@link TxEnvelope#read} per
+   * payload instead of the {@code body} + {@code isValid} double parse. A bare body map opens
+   * without parsing; a malformed payload (or a null/empty one) yields {@code null} so the caller
+   * takes its existing drop path.
+   */
+  static Opened tryOpen(byte[] payload) {
+    if (payload == null || payload.length == 0) {
+      return null;
+    }
+    if (!isCborArray(payload)) {
+      return new Opened(payload, true);
+    }
+    try {
+      TxEnvelope.Parts envelope = TxEnvelope.read(payload);
+      return new Opened(envelope.body(), envelope.valid());
+    } catch (RuntimeException notAWellFormedEnvelope) {
+      return null;
+    }
+  }
 }
