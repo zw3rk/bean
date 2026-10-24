@@ -793,7 +793,17 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setHierarchyScripts(Map<String, NativeScript> scripts) {
     witnesses.setHierarchyNativeScripts(scripts);
+    // DJK23-1: retain the hierarchy-wide map for the script-purpose plan as well, so
+    // requireInputsAndWitnesses judges cross-level native-script provision like
+    // requireHierarchyScriptWitnesses does.
+    this.hierarchyScripts = scripts == null ? null : Map.copyOf(scripts);
   }
+
+  /**
+   * The hierarchy-wide native scripts by hex hash (DJK23-1), or {@code null} outside a hierarchy.
+   * See {@link #setHierarchyScripts}.
+   */
+  private Map<String, NativeScript> hierarchyScripts;
 
   /** See {@link #setGuards}. */
   private Set<Credential> guards = Set.of();
@@ -4107,7 +4117,8 @@ public final class LedgerValidator implements AdmissionRules {
         hierarchySupplementalDatumHashes,
         guards,
         orderedGuards,
-        plutusV4WitnessScripts);
+        plutusV4WitnessScripts,
+        hierarchyScripts);
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).
