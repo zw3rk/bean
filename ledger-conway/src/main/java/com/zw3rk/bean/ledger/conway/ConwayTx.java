@@ -29,6 +29,7 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -963,7 +964,7 @@ public final class ConwayTx {
   private static List<byte[]> decodeKeyHashes(
       CborReader r, boolean preConway, boolean credentials) {
     List<byte[]> hashes = new ArrayList<>();
-    Set<String> seen = new HashSet<>();
+    Set<Credential> seen = new HashSet<>();
     forEachSetItem(
         r,
         () -> {
@@ -1023,8 +1024,8 @@ public final class ConwayTx {
    * it (see {@link #decodeKeyHashes}).
    */
   private static boolean firstRequiredSigner(
-      Set<String> seen, long kind, byte[] hash, boolean preConway) {
-    if (seen.add(kind + ":" + HexFormat.of().formatHex(hash))) {
+      Set<Credential> seen, long kind, byte[] hash, boolean preConway) {
+    if (seen.add(kind == 0 ? Credential.keyHash(hash) : Credential.scriptHash(hash))) {
       return true;
     }
     if (preConway) {
@@ -1277,12 +1278,12 @@ public final class ConwayTx {
               // from decoder version 9 a repeated owner fails the decode, below it the repeat is
               // dropped (Set.fromList). The same split decodeInputs makes; the owners are compared
               // as decoded hashes, so two spellings of one hash are one owner (Q4).
-              Set<String> seenOwners = new HashSet<>();
+              Set<BytesKey> seenOwners = new HashSet<>();
               forEachSetItem(
                   r,
                   () -> {
                     byte[] owner = ConwayCbor.readHash(r, 28, "pool owner key-hash");
-                    if (!seenOwners.add(HexFormat.of().formatHex(owner))) {
+                    if (!seenOwners.add(BytesKey.of(owner))) {
                       if (preConway) {
                         return; // pre-Conway decodeSet collapses duplicates
                       }
@@ -1866,13 +1867,13 @@ public final class ConwayTx {
     // Reward accounts are byte strings whose Java equality is reference-based: dedupe on content,
     // exactly as decodeInputs does for (tx_id, index). The value is the account's index in
     // `entries`, for the pre-Conway last-wins replacement.
-    Map<String, Integer> seen = new HashMap<>();
+    Map<BytesKey, Integer> seen = new HashMap<>();
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       byte[] account = readRewardAccount(r);
       long coin = r.readUInt();
-      Integer earlier = seen.putIfAbsent(HexFormat.of().formatHex(account), entries.size());
+      Integer earlier = seen.putIfAbsent(BytesKey.of(account), entries.size());
       if (earlier != null) {
         if (preConway) {
           // pre-Conway decodeIsListByKey builds the map without failing, and the last coin wins
@@ -2309,6 +2310,26 @@ public final class ConwayTx {
     return decodeWitnessSet(r, protocolMajor, false);
   }
 
+  /**
+   * A vkey-witness dedup key: the 32-byte key and 64-byte signature compared by content, with the
+   * combined hash memoized at construction so set probes never rehash the arrays.
+   */
+  private record VkeyWitKey(byte[] vkey, byte[] sig, int hash) {
+    VkeyWitKey(byte[] vkey, byte[] sig) {
+      this(vkey, sig, 31 * Arrays.hashCode(vkey) + Arrays.hashCode(sig));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof VkeyWitKey k && Arrays.equals(vkey, k.vkey) && Arrays.equals(sig, k.sig);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
   private static WitnessSet decodeWitnessSet(
       CborReader r, int protocolMajor, boolean guardingRedeemers) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
@@ -2334,7 +2355,7 @@ public final class ConwayTx {
               // :71-81). Below 12 it is Set.fromList, which keeps one of them: no failure, and
               // the copies kept here verify alike. The same key under another signature is a
               // second element at every version.
-              Set<String> seen = protocolMajor >= 12 ? new HashSet<>() : null;
+              Set<VkeyWitKey> seen = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
                   () -> {
@@ -2344,11 +2365,7 @@ public final class ConwayTx {
                     byte[] vkey = ConwayCbor.readHash(r, 32, "vkey witness key");
                     byte[] signature = ConwayCbor.readHash(r, 64, "vkey witness signature");
                     sr.readRecordEnd(indef);
-                    if (seen != null
-                        && !seen.add(
-                            HexFormat.of().formatHex(vkey)
-                                + ':'
-                                + HexFormat.of().formatHex(signature))) {
+                    if (seen != null && !seen.add(new VkeyWitKey(vkey, signature))) {
                       throw new IllegalStateException(
                           "duplicate vkey witness in set (from PV 12 the set enforces no"
                               + " duplicates)");
@@ -2362,7 +2379,7 @@ public final class ConwayTx {
               // noDuplicateNonEmptySetAsMapDecoderAnn keyed by hashScript (Alonzo/TxWits.hs:700-715
               // at 505fa722). The scripts hash by their canonical definite-length encoding, so a
               // script framed definitely and the same script framed indefinitely are one element.
-              Set<String> seenNativeScriptHashes = protocolMajor >= 12 ? new HashSet<>() : null;
+              Set<BytesKey> seenNativeScriptHashes = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
                   () -> {
@@ -2370,8 +2387,7 @@ public final class ConwayTx {
                     NativeScript decoded = NativeScript.decodeChecked(raw, protocolMajor);
                     if (seenNativeScriptHashes != null
                         && !seenNativeScriptHashes.add(
-                            HexFormat.of()
-                                .formatHex(NativeScript.hashOf(canonicalNativeScript(decoded))))) {
+                            BytesKey.of(NativeScript.hashOf(canonicalNativeScript(decoded))))) {
                       throw new CborException("duplicate native_script in witness_set key 1");
                     }
                     nativeScripts.add(
@@ -2385,7 +2401,7 @@ public final class ConwayTx {
               // (addrWitsSetDecoder, Alonzo/TxWits.hs:630-658 at 505fa722): two witnesses are one
               // element when the Byron address root their vkey, chain code and attributes rebuild
               // is equal, whatever their wire framing.
-              Set<String> seenRoots = protocolMajor >= 12 ? new HashSet<>() : null;
+              Set<BytesKey> seenRoots = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
                   () -> {
@@ -2393,7 +2409,7 @@ public final class ConwayTx {
                         decodeBootstrapWitness(bytes(r.readRawItem()), protocolMajor);
                     if (seenRoots != null
                         && bw instanceof WitnessSet.BootstrapWitness.Valid v
-                        && !seenRoots.add(HexFormat.of().formatHex(v.addressRoot()))) {
+                        && !seenRoots.add(BytesKey.of(v.addressRoot()))) {
                       throw new CborException("duplicate bootstrap_witness address root");
                     }
                     bootstrapWitnesses.add(bw);

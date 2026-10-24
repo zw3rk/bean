@@ -56,8 +56,8 @@ final class ConwayOutputCodec {
   static UtxoEntry decodeTxOutEntry(byte[] conwayTxOut) {
     // The off-heap UTxO holds Conway-normalized outputs (no zero-amount assets) — strict domain.
     // Stored bytes decode leniently (allowEmpty true): bean never throws on data it already holds.
-    Transaction.Output o =
-        decodeOutput(new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true, true);
+    DecodedOutput decoded = decodeOutputWithRefSize(conwayTxOut, false, true, true);
+    Transaction.Output o = decoded.output();
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(o.address()),
@@ -67,7 +67,7 @@ final class ConwayOutputCodec {
         o.referenceNativeScript(),
         o.referenceScriptHash(),
         o.datum(),
-        referenceScriptSize(conwayTxOut),
+        decoded.refScriptSize(),
         Addresses.decodePaymentAddress(o.address()));
   }
 
@@ -93,43 +93,47 @@ final class ConwayOutputCodec {
    * min-fee by {@code 2 × minFeeRefScriptCostPerByte = 30 lovelace} for a native reference script,
    * false-rejecting the tx (regression {@code
    * Regression_refscript_minfee_size_excludes_union_wrapper}).
+   *
+   * <p>The size is measured during the single output-decode pass now ({@link
+   * #decodeOutputWithRefSize}): when map key 3 ({@code script_ref}) is read, the peeled tag-24
+   * inner payload feeds both the script decode and the size measure, so no second parse runs.
    */
-  private static int referenceScriptSize(byte[] conwayTxOut) {
-    CborReader r = new CborReader(MemorySegment.ofArray(conwayTxOut));
-    if (r.peekMajorType() != 5) {
-      return 0; // legacy array output: there is no script_ref field
+  private record DecodedOutput(Transaction.Output output, int refScriptSize) {}
+
+  /**
+   * Decode one raw output while measuring its reference script's {@code originalBytes} in the same
+   * single CBOR pass.
+   */
+  private static DecodedOutput decodeOutputWithRefSize(
+      byte[] raw, boolean preConway, boolean atRest, boolean allowEmptyMultiAssetTop) {
+    int[] refScriptSize = {0};
+    Transaction.Output output =
+        decodeOutput(
+            new CborReader(MemorySegment.ofArray(raw)),
+            preConway,
+            atRest,
+            allowEmptyMultiAssetTop,
+            refScriptSize);
+    return new DecodedOutput(output, refScriptSize[0]);
+  }
+
+  /**
+   * The {@code originalBytes} size of a peeled {@code script_ref} inner payload: the {@code
+   * content} of {@code [type, content]} (native: the timelock's own CBOR; Plutus: the flat program
+   * payload), or the whole inner payload when its structure does not read (BEAN-AR-20260818-12:
+   * charging the whole payload rather than zero is the safe direction).
+   */
+  private static int refScriptSizeOfInner(MemorySegment inner) {
+    CborReader sr = new CborReader(inner);
+    try {
+      sr.readArrayHeader(); // [type, content]
+      int type = new StrictCborReader(sr).readSmallTag(255); // D-REFTYPE: no aliasing
+      return type == 0
+          ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
+          : (int) sr.readByteString().byteSize(); // plutus: the flat program payload
+    } catch (RuntimeException malformed) {
+      return (int) inner.byteSize();
     }
-    int[] size = {0};
-    forEachMapEntry(
-        r,
-        key -> {
-          if (key == 3) {
-            // Peel tag 24 + the byte string, then descend into [type, content] and measure the
-            // content's originalBytes — not the [type, content] union (cf. decodeReferenceScript).
-            var inner = r.readCborInCbor();
-            CborReader sr = new CborReader(inner);
-            try {
-              sr.readArrayHeader(); // [type, content]
-              int type = new StrictCborReader(sr).readSmallTag(255); // D-REFTYPE: no aliasing
-              size[0] =
-                  type == 0
-                      ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
-                      : (int) sr.readByteString().byteSize(); // plutus: the flat program payload
-            } catch (RuntimeException malformed) {
-              // BEAN-AR-20260818-12: charge the WHOLE inner payload rather than zero. Falling back
-              // to 0 was a fee bypass — the TX-3 reference-script surcharge is levied on real bytes
-              // the transaction carries, so a peer that made the inner structure unparseable paid
-              // nothing for them. Over-charging on an unparseable body is the safe direction (it
-              // can
-              // only refuse an underpaying tx, never admit one), and it is unreachable in practice
-              // now that decodeReferenceScript rejects a malformed outer shape outright.
-              size[0] = (int) inner.byteSize();
-            }
-          } else {
-            r.skipValue();
-          }
-        });
-    return size[0];
   }
 
   /**
@@ -143,9 +147,8 @@ final class ConwayOutputCodec {
   static Transaction.Output decodeSizedOutput(
       CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
     byte[] raw = bytes(r.readRawItem());
-    Transaction.Output o =
-        decodeOutput(
-            new CborReader(MemorySegment.ofArray(raw)), preConway, false, allowEmptyMultiAssetTop);
+    DecodedOutput decoded = decodeOutputWithRefSize(raw, preConway, false, allowEmptyMultiAssetTop);
+    Transaction.Output o = decoded.output();
     // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
     // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
     // present for native ref scripts too (referenceScript() is null for those). A block-created
@@ -160,7 +163,7 @@ final class ConwayOutputCodec {
         o.referenceNativeScript(),
         o.referenceScriptHash(),
         o.datum(),
-        referenceScriptSize(raw));
+        decoded.refScriptSize());
   }
 
   /**
@@ -243,9 +246,7 @@ final class ConwayOutputCodec {
    * never throws, it returns {@link RefScript#NONE}, and it counts and logs the script it cannot
    * read (the bytes were accepted earlier, by this or by another node).
    */
-  private static RefScript decodeReferenceScript(CborReader r, boolean atRest) {
-    // Peel tag 24 + the byte string off the reader (always consumed, so the caller stays aligned).
-    MemorySegment inner = r.readCborInCbor();
+  private static RefScript decodeReferenceScript(MemorySegment inner, boolean atRest) {
     try {
       return readReferenceScript(inner, atRest);
     } catch (RuntimeException unreadable) {
@@ -375,7 +376,11 @@ final class ConwayOutputCodec {
    * {@code Coders.hs:552-571}), tracked here as a bitmask of the seen keys 0..3.
    */
   private static Transaction.Output decodeOutput(
-      CborReader r, boolean preConway, boolean atRest, boolean allowEmptyMultiAssetTop) {
+      CborReader r,
+      boolean preConway,
+      boolean atRest,
+      boolean allowEmptyMultiAssetTop,
+      int[] refScriptSize) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
       byte[][] address = {null};
       Transaction.Value[] value = {null};
@@ -411,9 +416,13 @@ final class ConwayOutputCodec {
                 valueSize[0] = rawValue.length;
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
-              case 3 ->
-                  refScript[0] =
-                      decodeReferenceScript(r, atRest); // script_ref (the on-chain script)
+              case 3 -> {
+                // Peel tag 24 + the byte string once: the inner payload feeds both the script
+                // decode and the originalBytes size measure, so no second parse ever runs.
+                MemorySegment inner = r.readCborInCbor();
+                refScriptSize[0] = refScriptSizeOfInner(inner);
+                refScript[0] = decodeReferenceScript(inner, atRest); // the on-chain script
+              }
               default ->
                   throw new IllegalStateException(
                       "unknown transaction_output key " + key + " (the TxOut table is 0..3)");
@@ -425,8 +434,8 @@ final class ConwayOutputCodec {
       if (value[0] == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
-      // refScriptSize 0 here — the size-aware callers (decodeSizedOutput / decodeTxOutEntry)
-      // recompute it from the raw TxOut bytes via referenceScriptSize().
+      // The size-aware callers (decodeSizedOutput / decodeTxOutEntry) read the refScriptSize
+      // captured inline at key 3 above — no second parse.
       return new Transaction.Output(
           address[0],
           value[0],

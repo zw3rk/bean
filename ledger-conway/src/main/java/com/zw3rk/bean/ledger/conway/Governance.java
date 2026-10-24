@@ -25,6 +25,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -65,6 +66,14 @@ public final class Governance {
       txId = txId.clone();
     }
 
+    /**
+     * Unsigned-lexicographic comparison of the transaction ids, comparing the internal arrays
+     * directly (no clone, no boxing).
+     */
+    public int compareTxIdUnsigned(GovActionId other) {
+      return Arrays.compareUnsigned(this.txId, other.txId);
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof GovActionId g && index == g.index && Arrays.equals(txId, g.txId);
@@ -100,6 +109,14 @@ public final class Governance {
   public record Voter(Role role, byte[] hash) {
     public Voter {
       hash = hash.clone();
+    }
+
+    /**
+     * Unsigned-lexicographic comparison of the voter hashes, comparing the internal arrays directly
+     * (no clone, no boxing).
+     */
+    public int compareHashUnsigned(Voter other) {
+      return Arrays.compareUnsigned(this.hash, other.hash);
     }
 
     @Override
@@ -424,15 +441,14 @@ public final class Governance {
     // An OSet (ProposalProcedure era) (Conway/TxBody.hs:140, :248-253 at a8202cd7f3): decodeOSet
     // fails when an element is already in the set (OSet/Strict.hs:109-110, :170-174;
     // Decoder.hs:1073-1075, :1043-1052), from decoder version 9, the lowest this field is read at.
-    Set<String> seen = new HashSet<>();
+    Set<BytesKey> seen = new HashSet<>();
     forEachSetItem(
         r,
         () -> {
           long start = r.position();
           out.add(decodeProposalProcedure(r, rules));
           if (rules.verdict()
-              && !seen.add(
-                  HexFormat.of().formatHex(valueBytes(r.copyBytes(start, r.position()))))) {
+              && !seen.add(BytesKey.of(valueBytes(r.copyBytes(start, r.position()))))) {
             throw new TxFieldRefused(
                 "proposal_procedures holds a procedure twice, the second time at index "
                     + (out.size() - 1)
@@ -680,6 +696,7 @@ public final class Governance {
       case 4 -> {
         Optional<GovActionId> prev = readOptGovActionId(r);
         List<Credential> removed = new ArrayList<>();
+        Set<Credential> seenRemoved = new HashSet<>();
         // set<committee_cold_credential>. BEAN-AR2-23: upstream decodes it with `decodeSet`, which
         // at decoder version >= 9 is `decodeSetEnforceNoDuplicates` — a repeated member fails the
         // whole decode (`decodeListLikeEnforceNoDuplicates` compares the decoded count against the
@@ -688,7 +705,7 @@ public final class Governance {
             r,
             () -> {
               Credential cold = readCredential(r);
-              if (removed.contains(cold)) {
+              if (!seenRemoved.add(cold)) {
                 throw new IllegalStateException(
                     "duplicate committee_cold_credential in UpdateCommittee removed set");
               }
@@ -777,7 +794,7 @@ public final class Governance {
     // non-zero total that a `long` wraps to exactly 0, false-tripping ZeroTreasuryWithdrawals on
     // the block-apply path. Same u64() magnitude reconstruction requireValueConservation uses.
     BigInteger[] total = {BigInteger.ZERO};
-    Set<String> seen = new HashSet<>();
+    Set<BytesKey> seen = new HashSet<>();
     forEachMapEntry(
         r,
         () -> {
@@ -789,7 +806,7 @@ public final class Governance {
                     + " or f1), got header "
                     + HexFormat.of().toHexDigits(acct[0]));
           }
-          if (!seen.add(HexFormat.of().formatHex(acct))) {
+          if (!seen.add(BytesKey.of(acct))) {
             throw new IllegalStateException(
                 "duplicate reward account in treasury withdrawals map (Conway maps enforce no"
                     + " duplicates)");

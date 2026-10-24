@@ -4278,9 +4278,7 @@ public final class LedgerValidator implements AdmissionRules {
                 .map(Governance.CommitteeMember::coldCredential)
                 .filter(toRemove::contains)
                 .distinct()
-                .sorted(
-                    Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
-                        .thenComparing(Credential::hash, Arrays::compareUnsigned))
+                .sorted(Credential.LEDGER_ORDER)
                 .toList();
         if (!conflicting.isEmpty()) {
           List<ConwayApplyTxErr.Cred> members =
@@ -7015,7 +7013,7 @@ public final class LedgerValidator implements AdmissionRules {
     sorted.sort(
         Comparator.comparingInt((Governance.Voter v) -> voterConstructor(v.role()))
             .thenComparing(v -> !voterIsScript(v.role()))
-            .thenComparing(Governance.Voter::hash, Arrays::compareUnsigned));
+            .thenComparing((Governance.Voter a, Governance.Voter b) -> a.compareHashUnsigned(b)));
     List<ConwayApplyTxErr.Voter> wire = new ArrayList<>(sorted.size());
     for (Governance.Voter voter : sorted) {
       // The Governance.Role ordinal is the wire Voter tag (0/1 committee, 2/3 DRep, 4 stake pool).
@@ -7169,9 +7167,7 @@ public final class LedgerValidator implements AdmissionRules {
    * Haskell {@code Ord (Credential kr)}: {@code ScriptHashObj} before {@code KeyHashObj}, then
    * hash.
    */
-  private static final Comparator<Credential> CREDENTIAL_ORDER =
-      Comparator.comparing((Credential c) -> !c.isScript())
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+  private static final Comparator<Credential> CREDENTIAL_ORDER = Credential.LEDGER_ORDER;
 
   private ValidationException unelectedVotersRefusal(Transaction tx, List<Credential> unelected) {
     List<ConwayApplyTxErr.Cred> wire = new ArrayList<>(unelected.size());
