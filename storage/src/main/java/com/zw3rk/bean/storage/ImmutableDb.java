@@ -1323,8 +1323,9 @@ public final class ImmutableDb implements AutoCloseable {
         indexedBySegments += m.count();
         // verify the segment file exists at the recorded length
         Path segmentFile = dir.resolve(segName(id));
-        long actualLength = actualIds.contains(id) ? Files.size(segmentFile) : -1;
-        if (!actualIds.contains(id)
+        final boolean existsOnDisk = Collections.binarySearch(actualIds, id) >= 0;
+        long actualLength = existsOnDisk ? Files.size(segmentFile) : -1;
+        if (!existsOnDisk
             || (readOnly && !Files.isRegularFile(segmentFile, LinkOption.NOFOLLOW_LINKS))
             || actualLength != m.byteLen()) {
           return false; // stale: crash tail / prune / seal since the sidecar

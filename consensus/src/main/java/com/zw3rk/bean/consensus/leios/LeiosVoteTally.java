@@ -71,6 +71,17 @@ public final class LeiosVoteTally {
   private final TreeMap<Integer, Accepted> signatures = new TreeMap<>();
 
   /**
+   * PERF-DS-R3-01 — cached cumulative signer-seat stake over {@link #signatures},
+   * self-synchronizing with the map size. The normal {@link #offer} path extends it in O(1) when
+   * the cache was valid before the insert; any out-of-band mutation (e.g. a test injecting entries
+   * into {@code signatures} via reflection) desynchronizes the count and the next read recomputes
+   * from {@link LeiosCommittee#signedStake}. {@code -1} means "uncached".
+   */
+  private long cachedSignedWeight = -1L;
+
+  private int cachedSignedCount = -1;
+
+  /**
    * The <b>local</b> committee seats already credited (WP16 dedup by signer identity): a pool that
    * signs cannot be counted twice even if it (maliciously) claims two different network seats.
    */
@@ -301,6 +312,10 @@ public final class LeiosVoteTally {
       logRecovery("recovered", voterId, signerSeat);
     }
     signatures.put(voterId, new Accepted(signerSeat, vote.signature()));
+    if (cachedSignedCount == signatures.size() - 1 && cachedSignedWeight >= 0L) {
+      cachedSignedWeight += committee.members().get(signerSeat).stake();
+      cachedSignedCount = signatures.size();
+    }
     return true;
   }
 
@@ -585,12 +600,35 @@ public final class LeiosVoteTally {
     if (signatures.isEmpty() || committee.totalActiveStake() == 0) {
       return 0.0;
     }
-    return (double) committee.signedStake(signerSeats()) / committee.totalActiveStake();
+    return (double) cachedSignedStake() / committee.totalActiveStake();
   }
 
   /** Whether the accepted seats' cumulative stake weight has reached τ ({@code ≥ τ·total}). */
   public boolean hasQuorum() {
-    return !signatures.isEmpty() && committee.reachesQuorum(signerSeats(), tauNum, tauDen);
+    if (signatures.isEmpty()) {
+      return false;
+    }
+    if (tauDen <= 0 || tauNum < 0) {
+      throw new IllegalArgumentException("invalid quorum threshold " + tauNum + "/" + tauDen);
+    }
+    return LeiosCommittee.atLeastRatio(
+        cachedSignedStake(), committee.totalActiveStake(), tauNum, tauDen);
+  }
+
+  /**
+   * PERF-DS-R3-01 — the cumulative signer-seat stake without allocating the seat list on the hot
+   * path. When the cache is synchronized with {@link #signatures} (the normal {@link #offer} path
+   * keeps it so), it is returned directly; otherwise it is recomputed exactly as before via {@link
+   * LeiosCommittee#signedStake} over {@link #signerSeats()} and re-cached.
+   */
+  private long cachedSignedStake() {
+    if (cachedSignedCount == signatures.size() && cachedSignedWeight >= 0L) {
+      return cachedSignedWeight;
+    }
+    long weight = committee.signedStake(signerSeats());
+    cachedSignedWeight = weight;
+    cachedSignedCount = signatures.size();
+    return weight;
   }
 
   /**

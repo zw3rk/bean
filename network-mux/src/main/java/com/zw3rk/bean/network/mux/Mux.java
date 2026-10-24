@@ -1222,8 +1222,7 @@ public final class Mux implements AutoCloseable {
       int protocolId, boolean responder, byte[] payload, int pos, int chunk) {
     int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
     byte[] frame = new byte[SduHeader.SIZE + chunk];
-    byte[] header = new SduHeader(timestamp, protocolId, responder, chunk).encode();
-    System.arraycopy(header, 0, frame, 0, SduHeader.SIZE);
+    new SduHeader(timestamp, protocolId, responder, chunk).encodeInto(frame, 0);
     if (chunk > 0) {
       System.arraycopy(payload, pos, frame, SduHeader.SIZE, chunk);
     }
