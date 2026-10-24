@@ -287,7 +287,6 @@ public final class UplcParser {
     }
 
     private void readNumberOrVersion(int start) {
-      int numStart = pos;
       if (pos < input.length() && (input.charAt(pos) == '-' || input.charAt(pos) == '+')) {
         pos++;
         col++;

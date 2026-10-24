@@ -52,9 +52,9 @@ public final class SettledBlockWriter implements AutoCloseable {
         .append(
             blockNumber,
             slot,
-            fixedBytes(hash, 32, "hash"),
-            copyBytes(headerCbor, "headerCbor"),
-            copyBytes(bodyCbor, "bodyCbor"));
+            SettledBlockReader.fixedBytes(hash, 32, "hash"),
+            SettledBlockReader.copyBytes(headerCbor, "headerCbor"),
+            SettledBlockReader.copyBytes(bodyCbor, "bodyCbor"));
   }
 
   /** Force a previously appended batch to durable storage. */
@@ -75,17 +75,5 @@ public final class SettledBlockWriter implements AutoCloseable {
       throw new IllegalStateException("settled block writer is closed");
     }
     return store;
-  }
-
-  private static byte[] fixedBytes(byte[] bytes, int length, String name) {
-    byte[] copy = copyBytes(bytes, name);
-    if (copy.length != length) {
-      throw new IllegalArgumentException(name + " must be " + length + " bytes");
-    }
-    return copy;
-  }
-
-  private static byte[] copyBytes(byte[] bytes, String name) {
-    return Objects.requireNonNull(bytes, name).clone();
   }
 }

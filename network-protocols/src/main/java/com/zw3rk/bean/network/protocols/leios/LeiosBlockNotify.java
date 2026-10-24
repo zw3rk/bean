@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -107,27 +106,22 @@ public sealed interface LeiosBlockNotify {
     long n = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 0 -> requireArity(n, 2, new RequestNext((int) r.readUInt()));
+      case 0 ->
+          LeiosCbor.requireArity(n, 2, "LeiosBlockNotify", new RequestNext((int) r.readUInt()));
       case 1 ->
-          requireArity(
+          LeiosCbor.requireArity(
               n,
               4,
-              new BlockOffer(
-                  r.readUInt(), CborSegments.bytes(r.readByteString()), r.readUInt()));
+              "LeiosBlockNotify",
+              new BlockOffer(r.readUInt(), CborSegments.bytes(r.readByteString()), r.readUInt()));
       case 2 ->
-          requireArity(
+          LeiosCbor.requireArity(
               n,
               3,
+              "LeiosBlockNotify",
               new BlockTxsOffer(CborSegments.bytes(r.readByteString()), r.readUInt()));
-      case 3 -> requireArity(n, 1, new Done());
+      case 3 -> LeiosCbor.requireArity(n, 1, "LeiosBlockNotify", new Done());
       default -> throw new ProtocolException("unexpected LeiosBlockNotify tag " + tag);
     };
-  }
-
-  private static LeiosBlockNotify requireArity(long actual, long expected, LeiosBlockNotify msg) {
-    if (actual != expected) {
-      throw new CborException("LeiosBlockNotify arity " + actual + " != " + expected);
-    }
-    return msg;
   }
 }

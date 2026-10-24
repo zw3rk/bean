@@ -424,7 +424,8 @@ public final class CborReader {
    * size, so any structure that fits in a tx/block decodes without exhausting the JVM stack.
    *
    * <p>Throws {@link CborUnderflowException} on a truncated item, or {@link CborException} on a
-   * malformed item (indefinite string, reserved major-7 info, over-range count).
+   * malformed item (reserved major-7 info, over-range count). Well-formed indefinite strings are
+   * accepted here (use {@link #skipValueDefiniteStrings()} to reject them).
    */
   public void skipValue() {
     skipValue0(false);
@@ -765,9 +766,6 @@ public final class CborReader {
           "expected major type " + expectedMajor + " but found major type " + major);
     }
     int ai = initial & 0x1F;
-    if (ai == 31) {
-      throw new CborException("indefinite-length strings are not supported");
-    }
     return readArgument(ai);
   }
 

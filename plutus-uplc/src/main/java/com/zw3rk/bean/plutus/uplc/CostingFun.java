@@ -43,11 +43,6 @@ interface CostingFun {
     return Sat.add(a, b);
   }
 
-  /** Build a costing function from a parsed JSON {@code {"type":…, "arguments":…}} model. */
-  static CostingFun fromJson(Object modelObj) {
-    return parse(modelObj).fn();
-  }
-
   /**
    * A parsed cost model: the function, plus the set of argument indices whose size it reads.
    *

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -68,17 +67,10 @@ public sealed interface LeiosVotes {
     long n = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 0 -> requireArity(n, 2, new RequestNext((int) r.readUInt()));
-      case 1 -> requireArity(n, 2, new Vote(LeiosVote.decode(r)));
-      case 2 -> requireArity(n, 1, new Done());
+      case 0 -> LeiosCbor.requireArity(n, 2, "LeiosVotes", new RequestNext((int) r.readUInt()));
+      case 1 -> LeiosCbor.requireArity(n, 2, "LeiosVotes", new Vote(LeiosVote.decode(r)));
+      case 2 -> LeiosCbor.requireArity(n, 1, "LeiosVotes", new Done());
       default -> throw new ProtocolException("unexpected LeiosVotes tag " + tag);
     };
-  }
-
-  private static LeiosVotes requireArity(long actual, long expected, LeiosVotes msg) {
-    if (actual != expected) {
-      throw new CborException("LeiosVotes arity " + actual + " != " + expected);
-    }
-    return msg;
   }
 }
