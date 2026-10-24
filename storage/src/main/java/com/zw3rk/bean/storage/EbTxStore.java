@@ -551,15 +551,9 @@ public final class EbTxStore implements AutoCloseable {
           // bit-rotted survivor's bad checksum is propagated, and the next open's scan() truncates
           // at it — losing that record AND every survivor written after it. Mirror scan()'s check
           // (CRC-32 over slot..last-tx-byte) and refuse to prune a store that is already corrupt.
-          ByteBuffer body = readAt(current.channel(), from + 4, byteLen - 4 - CRC_LEN);
-          ByteBuffer crcBuf = readAt(current.channel(), from + byteLen - CRC_LEN, CRC_LEN);
-          if (body == null || crcBuf == null) {
-            throw new StorageException(
-                "EB record at offset " + from + " truncated during prune in " + dir);
-          }
-          CRC32 recordCrc = new CRC32();
-          recordCrc.update(body);
-          if ((int) recordCrc.getValue() != crcBuf.getInt()) {
+          // The record is already fully in memory, so validate it in place instead of issuing
+          // two more disk reads for its body and checksum.
+          if (!crcMatches(record)) {
             throw new StorageException(
                 "EB record CRC mismatch at offset "
                     + from

@@ -124,13 +124,25 @@ public final class TxSubmission2Client {
   // duplicate announcements of the same txid (e.g. re-admitted after a rollback) preserve exact
   // per-announcement acknowledgement accounting
   private final LinkedHashMap<String, TxProvider.Entry> outstanding = new LinkedHashMap<>();
-  private final ArrayDeque<String> outstandingOrder = new ArrayDeque<>();
-  // NET4-2: per announcement-slot request state, parallel to outstandingOrder (false = announced
-  // but not yet requested), plus the announced-and-unrequested multiplicity per txid. Each
-  // announcement is servable at most once: a RequestTxs for an unknown id, or for more copies of
-  // an id than are currently unrequested, is a protocol violation.
-  private final ArrayList<Boolean> outstandingServed = new ArrayList<>();
+  // NET4-2: one slot per announcement, in announce order: the txid plus its per-slot request
+  // state (false = announced but not yet requested). Each announcement is servable at most once:
+  // a RequestTxs for an unknown id, or for more copies of an id than are currently unrequested,
+  // is a protocol violation. Head removal (ack) and tail state are O(1) on the deque — no array
+  // shifting — and outstandingCounts drops the map entry in O(1) when the last slot for an id
+  // leaves, instead of scanning the queue for a remaining occurrence.
+  private final ArrayDeque<AnnouncementSlot> outstandingSlots = new ArrayDeque<>();
+  private final HashMap<String, Integer> outstandingCounts = new HashMap<>();
   private final HashMap<String, Integer> unrequested = new HashMap<>();
+
+  /** One announced-but-unacknowledged txid, with its per-announcement request state. */
+  private static final class AnnouncementSlot {
+    final String txId;
+    boolean served;
+
+    AnnouncementSlot(String txId) {
+      this.txId = txId;
+    }
+  }
 
   /** Diffuse with the Conway era arm (backward-compatible default; pre-fork chains). */
   public TxSubmission2Client(MuxChannel channel, TxProvider provider) {
@@ -227,42 +239,45 @@ public final class TxSubmission2Client {
               + request.reqNo()
               + ")");
     }
-    if (request.ackNo() > outstandingOrder.size()) {
+    if (request.ackNo() > outstandingSlots.size()) {
       throw new ProtocolException(
           "TxSubmission2 peer acknowledged "
               + request.ackNo()
               + " txids with only "
-              + outstandingOrder.size()
+              + outstandingSlots.size()
               + " outstanding");
     }
     for (int i = 0; i < request.ackNo(); i++) {
-      String ackedKey = outstandingOrder.removeFirst();
+      AnnouncementSlot acked = outstandingSlots.removeFirst();
       // NET4-2: an acked announcement slot leaves the unacknowledged window; if it was never
       // requested its unrequested copy is gone with it (a served slot already decremented the
       // count when it was served).
-      if (!outstandingServed.remove(0)) {
-        decUnrequested(ackedKey);
+      if (!acked.served) {
+        decUnrequested(acked.txId);
       }
-      if (!outstandingOrder.contains(ackedKey)) {
-        outstanding.remove(ackedKey);
+      // The map entry lives while any announcement slot for the id remains (duplicate
+      // announcements of the same txid preserve per-announcement accounting); the counts drop
+      // it in O(1) when the last slot goes, instead of scanning the queue for a survivor.
+      if (decOutstandingCount(acked.txId)) {
+        outstanding.remove(acked.txId);
       }
     }
-    if (request.blocking() && !outstandingOrder.isEmpty()) {
+    if (request.blocking() && !outstandingSlots.isEmpty()) {
       throw new ProtocolException(
           "TxSubmission2 blocking request with "
-              + outstandingOrder.size()
+              + outstandingSlots.size()
               + " unacknowledged txids");
     }
-    if (!request.blocking() && outstandingOrder.isEmpty()) {
+    if (!request.blocking() && outstandingSlots.isEmpty()) {
       throw new ProtocolException(
           "TxSubmission2 non-blocking request with empty unacknowledged queue");
     }
-    if (outstandingOrder.size() + request.reqNo() > MAX_OUTSTANDING) {
+    if (outstandingSlots.size() + request.reqNo() > MAX_OUTSTANDING) {
       throw new ProtocolException(
           "TxSubmission2 peer requested "
               + request.reqNo()
               + " txids with "
-              + outstandingOrder.size()
+              + outstandingSlots.size()
               + " already outstanding (max "
               + MAX_OUTSTANDING
               + ")");
@@ -300,8 +315,8 @@ public final class TxSubmission2Client {
     for (TxProvider.Entry e : fresh) {
       cursor++;
       String k = key(e.txId());
-      outstandingOrder.addLast(k);
-      outstandingServed.add(false);
+      outstandingSlots.addLast(new AnnouncementSlot(k));
+      outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
       unrequested.merge(k, 1, Integer::sum);
       outstanding.put(k, e);
@@ -310,10 +325,10 @@ public final class TxSubmission2Client {
     // POOLCRY-2: the consumer must acknowledge as it pulls; if it keeps requesting fresh txids
     // without acking, `outstanding` (each entry pinning a transaction's bytes) would grow without
     // bound. Cap it — exceeding the window is a protocol violation that tears the connection down.
-    if (outstandingOrder.size() > MAX_OUTSTANDING) {
+    if (outstandingSlots.size() > MAX_OUTSTANDING) {
       throw new ProtocolException(
           "peer left "
-              + outstandingOrder.size()
+              + outstandingSlots.size()
               + " txids unacknowledged, exceeding "
               + MAX_OUTSTANDING);
     }
@@ -434,17 +449,29 @@ public final class TxSubmission2Client {
 
   /** Mark the earliest unrequested announcement slot for {@code k} as served. */
   private void markOneServed(String k) {
-    int i = 0;
-    for (String slot : outstandingOrder) {
-      if (slot.equals(k) && !outstandingServed.get(i)) {
-        outstandingServed.set(i, true);
+    for (AnnouncementSlot slot : outstandingSlots) {
+      if (!slot.served && slot.txId.equals(k)) {
+        slot.served = true;
         decUnrequested(k);
         return;
       }
-      i++;
     }
     // Unreachable: serve validates the unrequested count before serving, single-threaded.
     throw new ProtocolException("RequestTxs for txid " + k + " has no unrequested announcement");
+  }
+
+  /**
+   * Decrement the live announcement-slot multiplicity for {@code k}; returns true when no slot for
+   * it remains, so the caller can drop the txid from {@link #outstanding} in O(1).
+   */
+  private boolean decOutstandingCount(String k) {
+    Integer have = outstandingCounts.get(k);
+    if (have == null || have <= 1) {
+      outstandingCounts.remove(k);
+      return true;
+    }
+    outstandingCounts.put(k, have - 1);
+    return false;
   }
 
   /** Decrement the announced-and-unrequested multiplicity for {@code k}, dropping zero counts. */
