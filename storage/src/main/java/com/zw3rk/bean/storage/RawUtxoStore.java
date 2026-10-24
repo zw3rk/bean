@@ -348,19 +348,7 @@ public final class RawUtxoStore implements AutoCloseable {
 
   /** The 40-byte lookup key: the 32-byte txId followed by the index as big-endian u64. */
   private static byte[] key(byte[] txId, long ix) {
-    if (txId == null || txId.length != 32) {
-      throw new IllegalArgumentException(
-          "txId must be 32 bytes, got " + (txId == null ? "null" : txId.length));
-    }
-    if (ix < 0) {
-      throw new IllegalArgumentException("ix must be >= 0, got " + ix);
-    }
-    byte[] k = new byte[KEY_BYTES];
-    System.arraycopy(txId, 0, k, 0, 32);
-    for (int b = 0; b < 8; b++) {
-      k[39 - b] = (byte) (ix >>> (8 * b)); // big-endian so byte order == numeric order (ix >= 0)
-    }
-    return k;
+    return UtxoRun.key(txId, ix);
   }
 
   @Override
