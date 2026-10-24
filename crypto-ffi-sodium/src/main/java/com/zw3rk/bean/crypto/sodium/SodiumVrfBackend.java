@@ -31,8 +31,9 @@ import java.util.Optional;
  * META-INF/services/com.zw3rk.bean.crypto.Vrf$Backend}), so putting this module on the
  * classpath is enough to arm {@link Vrf}; the composition root may also install it explicitly
  * ({@code NativeCrypto.installLibsodiumVrf()}), which pre-empts discovery. Constructing this class
- * initialises {@link SodiumVrf}, i.e. it loads libsodium — which is exactly why {@link Vrf}
- * resolves it lazily and why a test that installs a fake first never touches native code.
+ * is inert — it performs no native initialization; {@link SodiumVrf} loads libsodium on its first
+ * active use — which is exactly why {@link Vrf} resolves it lazily and why a test that installs a
+ * fake first never touches native code.
  */
 public final class SodiumVrfBackend implements Vrf.Backend {
 
