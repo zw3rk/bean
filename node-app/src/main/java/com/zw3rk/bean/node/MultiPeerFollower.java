@@ -21,11 +21,8 @@ import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
-import com.zw3rk.bean.network.mux.MiniProtocolId;
-import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
-import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -35,10 +32,6 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
-import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
-import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
-import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerMetrics;
@@ -277,108 +270,19 @@ public final class MultiPeerFollower {
       IntSupplier diffuseEraIndex,
       BooleanSupplier shedding) {
     return address -> {
-      int colon = address.lastIndexOf(':');
-      String host = address.substring(0, colon);
-      int port = Integer.parseInt(address.substring(colon + 1));
-      Mux mux;
-      try {
-        mux =
-            PeerConnector.connect(
-                    host,
-                    port,
-                    10_000,
-                    OUTBOUND_READ_TIMEOUT_MILLIS,
-                    networkMagic,
-                    // DIFF-1: we ALSO serve our chain on this outbound connection (N2nDuplex
-                    // below), so declare InitiatorAndResponder — otherwise the relay is told we
-                    // don't serve and never ChainSyncs our forged blocks back (the cause of 0
-                    // outbound pulls).
-                    false,
-                    // #131: advertise PeerSharingEnabled so the peer is willing to SHARE our
-                    // address with others — more nodes discover and follow us, so our forged
-                    // blocks reach more peers (the diffusion-reach lever). The inbound RelayServer
-                    // advertises + serves the responder to match.
-                    1)
-                .mux();
-      } catch (PeerConnectionException e) {
-        // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that
-        // actually serves preprod) will refuse every retry — ban it so ledger-peer churn stops
-        // re-dialing it. A transient refusal stays a routine reconnectable disconnect.
-        String refusal = String.valueOf(e.result());
-        if (PeerBanPolicy.banOnHandshakeRefusal(refusal)) {
-          throw new WrongNetworkPeerException(address, refusal);
-        }
-        throw new ProtocolException("handshake refused by " + address + ": " + e.result());
-      }
-      // Diffusion: serve our chain + push/pull the mempool over this same connection (Stage 1).
-      // Wrap the reader per-connection so this peer pulling our blocks is logged (diffusion
-      // signal). #48: also track it as a chain consumer keyed by the connection id (the peer
-      // label),
-      // registered now the handshake is up and unregistered in close() below.
-      String peerId = "outbound:" + address;
-      // WS81 item 4: everything from the consumer registration to the returned session is one unit.
-      // Only the returned session's close() unregisters the consumer and closes the mux, so a dial
-      // that fails in between (the peer drops before the KeepAlive probe answers — the common case
-      // — or an Error) unregisters and closes here; it left the connection registered as a chain
-      // consumer for good, with the duplex responders still serving on an unowned mux.
-      ChainSyncClient chainSync;
-      BlockFetchClient blockFetch;
-      KeepAliveClient keepAlive;
-      try {
-        if (reader != null) {
-          if (consumers != null) {
-            consumers.register(peerId);
-          }
-          ChainReader served =
-              new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
-          if (consumers != null) {
-            served = new ConsumerTrackingChainReader(served, peerId, consumers);
-          }
-          com.zw3rk.bean.node.relay.N2nDuplex.start(
-              mux,
-              served,
-              new com.zw3rk.bean.node.relay.N2nDuplex.TxSide(
-                  new com.zw3rk.bean.node.relay.MempoolTxProvider(mempool, shedding),
-                  new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
+      OutboundPeerSessions.Connection conn =
+          OutboundPeerSessions.connect(
+              address,
+              networkMagic,
+              reader,
+              mempool,
+              diffusion,
+              consumers,
+              rttTracker,
               diffuseEraIndex,
               shedding);
-        }
-        chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-        blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-        // Keep the connection alive across a long catch-up: the relay resets a connection whose
-        // KeepAlive timer expires (~97 s) even while ChainSync/BlockFetch are busy — KeepAlive is a
-        // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
-        // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
-        keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
-        Thread.ofVirtual()
-            .name("keepalive-" + address)
-            // WS78: per-connection: an Error ends this connection.
-            .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
-            .start(
-                () -> {
-                  int[] cookie = {KEEP_ALIVE_COOKIE};
-                  KeepAliveRunner.runPeriodic(
-                      KEEP_ALIVE_INTERVAL_MILLIS,
-                      () -> true,
-                      () -> {
-                        cookie[0] = (cookie[0] + 1) & 0xFFFF;
-                        // Probe + measure the RTT into the shared tracker; log it per peer (#49).
-                        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
-                        LOG.log(
-                            System.Logger.Level.INFO,
-                            KeepAliveRtt.logLine(
-                                KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
-                      },
-                      mux::close);
-                });
-      } catch (Throwable failed) {
-        if (reader != null && consumers != null) {
-          consumers.unregister(peerId);
-        }
-        mux.close();
-        throw failed;
-      }
+      ChainSyncClient chainSync = conn.chainSync();
+      BlockFetchClient blockFetch = conn.blockFetch();
       return new PeerSession() {
         @Override
         public ChainSyncMessage findIntersect(List<Point> points) {
@@ -402,12 +306,7 @@ public final class MultiPeerFollower {
 
         @Override
         public void close() {
-          // #48: drop this consumer before closing the mux (paired with the register above). Only
-          // when a registry is wired and this connection served our chain.
-          if (consumers != null && reader != null) {
-            consumers.unregister(peerId);
-          }
-          mux.close();
+          conn.close();
         }
       };
     };
@@ -426,23 +325,6 @@ public final class MultiPeerFollower {
    * fragment never overflows mid-run.
    */
   private static final int BATCH_HEADERS = 64;
-
-  /**
-   * KeepAlive probe cookie + interval (the relay resets a connection idle on KeepAlive past ~97 s).
-   */
-  private static final int KEEP_ALIVE_COOKIE = 0x1234;
-
-  private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
-
-  /**
-   * Steady-state read timeout for outbound diffusion connections (#61). Shorter than the mux
-   * default (135 s) so a dead peer holding a serving slot is reaped fast — the orphan RCA (#60) saw
-   * a near- dead connection linger ~73 s with the network meanwhile winning a height race. With
-   * KeepAlive probes every {@link #KEEP_ALIVE_INTERVAL_MILLIS} (20 s), the bearer sees a response
-   * well within this window on any live peer, so 60 s (3 cycles) reaps the dead without dropping
-   * the healthy.
-   */
-  private static final int OUTBOUND_READ_TIMEOUT_MILLIS = 60_000;
 
   /**
    * Hard time budget for a reorg body fetch (#125). A chain switch fetches the winning branch's
