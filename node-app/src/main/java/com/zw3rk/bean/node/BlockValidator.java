@@ -2750,7 +2750,11 @@ public final class BlockValidator {
       // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
       // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
       try {
-        validator.checkBlockRefScriptSize(body.transactions());
+        // DJK27-1: measure the block's raw-parts Dijkstra transactions too, through the same
+        // projection the leg folds with. The hierarchy judge (when present) was built from
+        // TxLevelProjection.active() in openLeg, so the armed projection IS its levels — there is
+        // no second projection to thread, and a null judge still means the armed (CONWAY) one.
+        validator.checkBlockRefScriptSize(body.transactions(), TxLevelProjection.active());
       } catch (ValidationException rejected) {
         out.add("block: " + rejected.getMessage());
       }
