@@ -247,10 +247,21 @@ public final class Witnessing {
    * ({@link #allVkeyWitnessesValid}) and an external batch verifier consume.
    */
   public static List<VkeyVerification> flattenVkeyVerifications(List<TxWitnesses> batch) {
-    List<VkeyVerification> tasks = new ArrayList<>();
+    int count = 0;
     for (TxWitnesses tw : batch) {
+      count += tw.witnessSet().vkeyWitnesses().size();
+    }
+    if (count == 0) {
+      return List.of();
+    }
+    List<VkeyVerification> tasks = new ArrayList<>(count);
+    for (TxWitnesses tw : batch) {
+      List<WitnessSet.VkeyWitness> witnesses = tw.witnessSet().vkeyWitnesses();
+      if (witnesses.isEmpty()) {
+        continue;
+      }
       byte[] txId = tw.tx().txId();
-      for (WitnessSet.VkeyWitness witness : tw.witnessSet().vkeyWitnesses()) {
+      for (WitnessSet.VkeyWitness witness : witnesses) {
         tasks.add(new VkeyVerification(witness.vkey(), txId, witness.signature()));
       }
     }

@@ -351,6 +351,39 @@ public final class Rewards {
   }
 
   /**
+   * A pool's per-lovelace member rate from a wide {@link BigInteger} pot: {@code
+   * (1−m)·(pot−cost)/σ} with {@code σ = poolStake} (the {@code totalStake} denominators of the
+   * relative-stake and member-share terms cancel), or {@link Ratio#ZERO} if {@code pot ≤ cost} or
+   * the denominators are degenerate. Factored out of {@link #memberRewardExact} so the per-pool
+   * rate is computed once, not once per delegator.
+   */
+  static Ratio memberRewardRateExact(
+      BigInteger poolPot, long cost, Ratio margin, long poolStake, long totalStake) {
+    BigInteger costBig = costExact(cost);
+    if (poolPot.compareTo(costBig) <= 0 || poolStake <= 0 || totalStake <= 0) {
+      return Ratio.ZERO;
+    }
+    BigInteger avail = poolPot.subtract(costBig);
+    return new Ratio(
+        margin.denominator().subtract(margin.numerator()).multiply(avail),
+        margin.denominator().multiply(BigInteger.valueOf(poolStake)));
+  }
+
+  /**
+   * A delegator's reward at a {@link #memberRewardRateExact} rate: {@code floor(rate·memberStake)};
+   * 0 for no stake or a non-positive rate.
+   */
+  static long memberRewardFromRate(Ratio rate, long memberStake) {
+    if (memberStake <= 0 || rate.numerator().signum() <= 0) {
+      return 0;
+    }
+    return rate.numerator()
+        .multiply(BigInteger.valueOf(memberStake))
+        .divide(rate.denominator())
+        .longValueExact();
+  }
+
+  /**
    * A delegator's reward from a wide {@link BigInteger} pot: {@code floor((1−m)·(pot−cost)·t/σ)}; 0
    * if {@code pot ≤ cost} (owners handled by the caller). The final in-range lovelace amount,
    * narrowed to a {@code long} here (task&nbsp;#54).
@@ -362,26 +395,8 @@ public final class Rewards {
       long memberStake,
       long poolStake,
       long totalStake) {
-    BigInteger costBig = costExact(cost);
-    if (poolPot.compareTo(costBig) <= 0) {
-      return 0;
-    }
-    // Degenerate denominators (task #56) — see leaderRewardExact. The reward divides by the pool's
-    // relative stake σ = poolStake/totalStake. On a valid ledger a pool reaching poolPot > cost has
-    // poolStake > 0 and totalStake > 0 (apparentPerformance is 0 for poolStake == 0 ⇒ poolPot == 0
-    // ≤ cost), so this is a no-op for every valid state and only bites degenerate inputs. A member
-    // of a pool with no relative stake earns no reward.
-    if (poolStake == 0 || totalStake <= 0) {
-      return 0;
-    }
-    Ratio sigma = Ratio.of(poolStake, totalStake);
-    Ratio memberRelative = Ratio.of(memberStake, totalStake);
-    return Ratio.ONE
-        .subtract(margin)
-        .multiply(new Ratio(poolPot.subtract(costBig), BigInteger.ONE))
-        .multiply(memberRelative)
-        .divide(sigma)
-        .floorToLong();
+    return memberRewardFromRate(
+        memberRewardRateExact(poolPot, cost, margin, poolStake, totalStake), memberStake);
   }
 
   /**

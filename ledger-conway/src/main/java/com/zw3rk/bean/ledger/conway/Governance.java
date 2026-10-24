@@ -431,6 +431,52 @@ public final class Governance {
     return new TxGovernance(acc.proposals, acc.votes, acc.voteAnchors);
   }
 
+  /**
+   * The governance carried by a transaction body from its already-cut key-19/key-20 items: {@code
+   * rawVotingProcedures} (key 19) and {@code rawProposalProcedures} (key 20), each {@code null}
+   * when the body does not carry it. Decodes them in exact encounter order ({@code proposalsFirst}
+   * when key 20 precedes key 19), the order {@link #fromTxBody} meets them in — so a body whose
+   * both parts are malformed fails on the same part either path reads. The items are the body's own
+   * (normalized) bytes, decoded in place without re-scanning the body map.
+   */
+  static TxGovernance fromTxParts(
+      byte[] rawVotingProcedures,
+      byte[] rawProposalProcedures,
+      boolean proposalsFirst,
+      Rules rules) {
+    List<ProposalProcedure> proposals = List.of();
+    Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
+    Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors = Map.of();
+    if (proposalsFirst) {
+      if (rawProposalProcedures != null) {
+        proposals =
+            decodeProposalProcedures(
+                new CborReader(MemorySegment.ofArray(rawProposalProcedures)), rules);
+      }
+      if (rawVotingProcedures != null) {
+        VotingProcedures vp =
+            decodeVotingProceduresWithAnchors(
+                new CborReader(MemorySegment.ofArray(rawVotingProcedures)), rules);
+        votes = vp.votes();
+        voteAnchors = vp.anchors();
+      }
+    } else {
+      if (rawVotingProcedures != null) {
+        VotingProcedures vp =
+            decodeVotingProceduresWithAnchors(
+                new CborReader(MemorySegment.ofArray(rawVotingProcedures)), rules);
+        votes = vp.votes();
+        voteAnchors = vp.anchors();
+      }
+      if (rawProposalProcedures != null) {
+        proposals =
+            decodeProposalProcedures(
+                new CborReader(MemorySegment.ofArray(rawProposalProcedures)), rules);
+      }
+    }
+    return new TxGovernance(proposals, votes, voteAnchors);
+  }
+
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
   public static List<ProposalProcedure> decodeProposalProcedures(CborReader r) {
     return decodeProposalProcedures(r, Rules.LENIENT);

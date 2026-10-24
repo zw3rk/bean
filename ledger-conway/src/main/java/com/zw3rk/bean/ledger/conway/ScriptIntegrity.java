@@ -148,17 +148,24 @@ public final class ScriptIntegrity {
    * testable.
    */
   public static byte[] preimage(byte[] redeemers, byte[] datums, byte[] languageViews) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    int total =
+        (redeemers != null ? redeemers.length : 0)
+            + (datums != null ? datums.length : 0)
+            + (languageViews != null ? languageViews.length : 0);
+    byte[] out = new byte[total];
+    int pos = 0;
     if (redeemers != null) {
-      writeAll(out, redeemers);
+      System.arraycopy(redeemers, 0, out, pos, redeemers.length);
+      pos += redeemers.length;
     }
     if (datums != null) {
-      writeAll(out, datums);
+      System.arraycopy(datums, 0, out, pos, datums.length);
+      pos += datums.length;
     }
     if (languageViews != null) {
-      writeAll(out, languageViews);
+      System.arraycopy(languageViews, 0, out, pos, languageViews.length);
     }
-    return out.toByteArray();
+    return out;
   }
 
   /**
@@ -204,9 +211,10 @@ public final class ScriptIntegrity {
         && languages.isEmpty()) {
       return Optional.empty();
     }
+    Map<Integer, long[]> byLang = costModels.byLanguage();
     Map<Language, long[]> views = new java.util.EnumMap<>(Language.class);
     for (Language lang : languages) {
-      views.put(lang, costModels.forLanguage((int) langTag(lang)).orElse(null));
+      views.put(lang, byLang.get((int) langTag(lang)));
     }
     byte[] redeemerBytes =
         redeemers != null ? redeemers : new byte[] {(byte) (protocolMajor >= 9 ? 0xA0 : 0x80)};
@@ -262,7 +270,7 @@ public final class ScriptIntegrity {
 
   /** A cost-model parameter array: indefinite (PlutusV1 legacy quirk) or definite (V2/V3). */
   private static byte[] costModelArray(long[] params, boolean indefinite) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream out = new ByteArrayOutputStream(params.length * 5 + 16);
     if (indefinite) {
       out.write(0x9F); // indefinite-length array start
       for (long p : params) {
@@ -270,7 +278,7 @@ public final class ScriptIntegrity {
       }
       out.write(0xFF); // break
     } else {
-      writeAll(out, majorHeader(4, params.length)); // definite array header
+      writeMajorHeader(out, 4, params.length); // definite array header
       for (long p : params) {
         writeAll(out, cborInt(p));
       }
@@ -280,8 +288,8 @@ public final class ScriptIntegrity {
 
   /** Wrap {@code bytes} in a CBOR byte-string (major type 2). */
   private static byte[] bstr(byte[] bytes) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    writeAll(out, majorHeader(2, bytes.length));
+    ByteArrayOutputStream out = new ByteArrayOutputStream(bytes.length + 5);
+    writeMajorHeader(out, 2, bytes.length);
     writeAll(out, bytes);
     return out.toByteArray();
   }
@@ -321,6 +329,40 @@ public final class ScriptIntegrity {
         (byte) (n >> 8),
         (byte) n
       };
+    }
+  }
+
+  /**
+   * Write a CBOR head for {@code major} with argument {@code n} directly (canonical minimal-length
+   * encoding) — the streaming form of {@link #majorHeader}.
+   */
+  private static void writeMajorHeader(ByteArrayOutputStream out, int major, long n) {
+    int mt = major << 5;
+    if (n < 24) {
+      out.write(mt | (int) n);
+    } else if (n < 0x100L) {
+      out.write(mt | 24);
+      out.write((int) n);
+    } else if (n < 0x10000L) {
+      out.write(mt | 25);
+      out.write((int) (n >> 8));
+      out.write((int) n);
+    } else if (n < 0x100000000L) {
+      out.write(mt | 26);
+      out.write((int) (n >> 24));
+      out.write((int) (n >> 16));
+      out.write((int) (n >> 8));
+      out.write((int) n);
+    } else {
+      out.write(mt | 27);
+      out.write((int) (n >> 56));
+      out.write((int) (n >> 48));
+      out.write((int) (n >> 40));
+      out.write((int) (n >> 32));
+      out.write((int) (n >> 24));
+      out.write((int) (n >> 16));
+      out.write((int) (n >> 8));
+      out.write((int) n);
     }
   }
 

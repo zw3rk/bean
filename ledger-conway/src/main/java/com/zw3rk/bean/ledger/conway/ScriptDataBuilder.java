@@ -20,7 +20,6 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.plutus.uplc.Builtins;
-import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -50,13 +49,79 @@ public final class ScriptDataBuilder {
 
   // ---- Plutus Data primitives ----------------------------------------------
 
-  /** {@code Constr tag fields}. */
-  public static byte[] constr(long tag, List<byte[]> fields) {
-    List<UplcAst.Const> consts = new ArrayList<>(fields.size());
-    for (byte[] f : fields) {
-      consts.add(new UplcAst.Const.DataValue(f));
+  /**
+   * The CBOR head size of a definite major-type {@code major} argument {@code len} (canonical
+   * minimal-length encoding).
+   */
+  private static int cborHeaderSize(int len) {
+    return len < 24 ? 1 : len < 256 ? 2 : len < 65536 ? 3 : 5;
+  }
+
+  /** Write a definite major-type {@code major} head with argument {@code len} at {@code pos}. */
+  private static void writeCborHeader(byte[] buf, int pos, int major, int len) {
+    int mt = major << 5;
+    if (len < 24) {
+      buf[pos] = (byte) (mt | len);
+    } else if (len < 256) {
+      buf[pos] = (byte) (mt | 24);
+      buf[pos + 1] = (byte) len;
+    } else if (len < 65536) {
+      buf[pos] = (byte) (mt | 25);
+      buf[pos + 1] = (byte) (len >> 8);
+      buf[pos + 2] = (byte) len;
+    } else {
+      buf[pos] = (byte) (mt | 26);
+      buf[pos + 1] = (byte) (len >> 24);
+      buf[pos + 2] = (byte) (len >> 16);
+      buf[pos + 3] = (byte) (len >> 8);
+      buf[pos + 4] = (byte) len;
     }
-    return Builtins.encodeCborConstr(BigInteger.valueOf(tag), new UplcAst.Const.ProtoList(consts));
+  }
+
+  /**
+   * {@code Constr tag fields}. Assembles the already-encoded field items directly into one
+   * exact-sized array — the same bytes {@code Builtins.encodeCborConstr} emits (compact tag {@code
+   * 121+t} for {@code 0 <= t < 7}, two-byte tag {@code 1280+(t-7)} for {@code 7 <= t < 128},
+   * general {@code tag 102} form otherwise), without re-scanning the children.
+   */
+  public static byte[] constr(long tag, List<byte[]> fields) {
+    int argsLen = 0;
+    for (byte[] f : fields) {
+      argsLen += f.length;
+    }
+    int n = fields.size();
+    int arrayHeader = cborHeaderSize(n);
+    byte[] cbor;
+    int pos;
+    if (tag >= 0 && tag < 7) {
+      cbor = new byte[2 + arrayHeader + argsLen];
+      cbor[0] = (byte) 0xD8; // CBOR tag (1-byte argument)
+      cbor[1] = (byte) (121 + tag); // tag 121+t
+      writeCborHeader(cbor, 2, 4, n); // array of fields
+      pos = 2 + arrayHeader;
+    } else if (tag >= 0 && tag < 128) {
+      int cborTag = 1280 + ((int) tag - 7);
+      cbor = new byte[3 + arrayHeader + argsLen];
+      cbor[0] = (byte) 0xD9; // CBOR tag (2-byte argument)
+      cbor[1] = (byte) (cborTag >> 8);
+      cbor[2] = (byte) cborTag;
+      writeCborHeader(cbor, 3, 4, n); // array of fields
+      pos = 3 + arrayHeader;
+    } else {
+      byte[] tagCbor = i(tag);
+      cbor = new byte[3 + tagCbor.length + arrayHeader + argsLen];
+      cbor[0] = (byte) 0xD8; // CBOR tag
+      cbor[1] = (byte) 102; // tag 102
+      cbor[2] = (byte) 0x82; // array of 2
+      System.arraycopy(tagCbor, 0, cbor, 3, tagCbor.length);
+      writeCborHeader(cbor, 3 + tagCbor.length, 4, n); // array of fields
+      pos = 3 + tagCbor.length + arrayHeader;
+    }
+    for (byte[] f : fields) {
+      System.arraycopy(f, 0, cbor, pos, f.length);
+      pos += f.length;
+    }
+    return cbor;
   }
 
   /** Integer ({@code I}). */
@@ -74,26 +139,47 @@ public final class ScriptDataBuilder {
     return Builtins.encodeCborByteString(bytes);
   }
 
-  /** {@code Data} list node from already-encoded element {@code Data}. */
+  /**
+   * {@code Data} list node from already-encoded element {@code Data}: the indefinite-length array
+   * ({@code 0x9f … 0xff}) the list builtin emits, assembled directly.
+   */
   public static byte[] list(List<byte[]> items) {
-    List<UplcAst.Const> consts = new ArrayList<>(items.size());
+    int totalLen = 2;
     for (byte[] item : items) {
-      consts.add(new UplcAst.Const.DataValue(item));
+      totalLen += item.length;
     }
-    return Builtins.encodeCborList(new UplcAst.Const.ProtoList(consts));
+    byte[] cbor = new byte[totalLen];
+    int pos = 0;
+    cbor[pos++] = (byte) 0x9f; // indefinite array
+    for (byte[] item : items) {
+      System.arraycopy(item, 0, cbor, pos, item.length);
+      pos += item.length;
+    }
+    cbor[pos] = (byte) 0xff; // break
+    return cbor;
   }
 
   /**
-   * {@code Data} map node from already-encoded (key, value) {@code Data} pairs, in caller order.
+   * {@code Data} map node from already-encoded (key, value) {@code Data} pairs, in caller order:
+   * the definite major-type-5 map the map builtin emits, assembled directly.
    */
   public static byte[] map(List<byte[][]> pairs) {
-    List<UplcAst.Const.ProtoPair> pl = new ArrayList<>(pairs.size());
+    int n = pairs.size();
+    int header = cborHeaderSize(n);
+    int totalLen = header;
     for (byte[][] kv : pairs) {
-      pl.add(
-          new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.DataValue(kv[0]), new UplcAst.Const.DataValue(kv[1])));
+      totalLen += kv[0].length + kv[1].length;
     }
-    return Builtins.encodeCborMap(pl);
+    byte[] cbor = new byte[totalLen];
+    writeCborHeader(cbor, 0, 5, n);
+    int pos = header;
+    for (byte[][] kv : pairs) {
+      System.arraycopy(kv[0], 0, cbor, pos, kv[0].length);
+      pos += kv[0].length;
+      System.arraycopy(kv[1], 0, cbor, pos, kv[1].length);
+      pos += kv[1].length;
+    }
+    return cbor;
   }
 
   /** {@code Bool}: False=Constr 0, True=Constr 1. */

@@ -226,6 +226,9 @@ public final class RewardsCalculator {
     // combined into the final per-credential reward before narrowing (task #54).
     // Only the pools that made blocks have an entry: upstream's blockProducingPoolInfo.
     Map<String, BigInteger> poolPots = new HashMap<>(pools.size() * 2);
+    // The per-pool member rate, computed once per block-producing pool instead of once per
+    // delegator below: memberRewardFromRate(rate, stake) == memberRewardExact(pot, ...) exactly.
+    Map<String, Ratio> poolMemberRates = new HashMap<>(pools.size() * 2);
 
     // PERF-DS-R4-02: each pool's owner set is built once here and reused by the member loop
     // below, instead of rebuilding (leader loop) and linearly scanning (member loop) it per
@@ -273,6 +276,8 @@ public final class RewardsCalculator {
       // every pool with stake, and a pot kept here would be paid out to its members (P11).
       if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
         poolPots.put(poolId, pot);
+        poolMemberRates.put(
+            poolId, Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake));
         if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
           continue; // T3: no leader reward; the pool's delegators are still paid from its pot
         }
@@ -307,14 +312,7 @@ public final class RewardsCalculator {
       if (pot == null) {
         continue;
       }
-      long member =
-          Rewards.memberRewardExact(
-              pot,
-              pp.cost(),
-              pp.margin(),
-              e.getValue(),
-              poolStake.getOrDefault(poolId, 0L),
-              totalStake);
+      long member = Rewards.memberRewardFromRate(poolMemberRates.get(poolId), e.getValue());
       if (member > 0) {
         if (prefilter && !registeredAtPulserStart.contains(cred)) {
           continue; // T3: no member reward
