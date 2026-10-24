@@ -239,6 +239,64 @@ final class LeiosVoteLedgerTest {
     assertEquals("true", row[VOTABLE]);
   }
 
+  /** Announce at 100, first seen at {@code seenAt}, closure held then, row finalized. */
+  private static String[] lateSighting(Harness h, int seed, long seenAt, String svc, boolean vote) {
+    byte[] rbHash = rb(seed);
+    h.ledger.onSlot(seenAt);
+    h.ledger.onAnnouncement(rbHash, eb(seed), 100);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(seed)), "OFFER");
+    if (vote) {
+      h.ledger.onVoteCast(rbHash, 4);
+    }
+    if (svc != null) {
+      h.ledger.onMissClassified(rbHash, svc);
+    }
+    h.ledger.onSlot(108);
+    return h.onlyRowFor(rbHash);
+  }
+
+  @Test
+  void firstSeenInDeadlineSlotWindowMissedIsLateAnnounceSpecNonVote() {
+    // Live 2026-10-24: announce 520866 first reached us in its deadline slot 520873 (+7).
+    Harness h = new Harness();
+    String[] row = lateSighting(h, 40, 107, "window-missed", false);
+    assertEquals("LATE_ANNOUNCE", row[MISS_REASON]);
+    assertEquals("false", row[VOTABLE]);
+    assertTrue(row[DETAIL].contains("window-missed"), row[DETAIL]);
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("votable=0 voted=0"), summary);
+    assertTrue(summary.contains("shutdown=0 late-announce=1"), summary);
+    assertTrue(summary.contains("other=0"), summary);
+  }
+
+  @Test
+  void firstSeenOneSlotBeforeDeadlineWindowMissedStaysActionableOther() {
+    Harness h = new Harness();
+    String[] row = lateSighting(h, 41, 106, "window-missed", false);
+    assertEquals("OTHER", row[MISS_REASON]);
+    assertEquals("true", row[VOTABLE]);
+    String summary = h.ledger.summaryLine();
+    assertTrue(summary.contains("late-announce=0"), summary);
+    assertTrue(summary.contains("other=1"), summary);
+  }
+
+  @Test
+  void firstSeenInDeadlineSlotNoLocalSeatStaysOther() {
+    Harness h = new Harness();
+    String[] row = lateSighting(h, 42, 107, "no-local-seat", false);
+    assertEquals("OTHER", row[MISS_REASON]);
+    assertEquals("true", row[VOTABLE]);
+  }
+
+  @Test
+  void firstSeenInDeadlineSlotButVotedIsAVotedRow() {
+    Harness h = new Harness();
+    String[] row = lateSighting(h, 43, 107, "window-missed", true);
+    assertEquals("", row[MISS_REASON]);
+    assertEquals("true", row[VOTED]);
+    assertTrue(h.ledger.summaryLine().contains("late-announce=0"), h.ledger.summaryLine());
+  }
+
   @Test
   void chainMovedPastTipNotAnnouncerIsASpecNonVoteNotAMiss() {
     // Upstream LeiosVoting.hs: tip-equality is the deliberate current voting rule, and

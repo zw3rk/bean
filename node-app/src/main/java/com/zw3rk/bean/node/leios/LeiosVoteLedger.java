@@ -55,6 +55,14 @@ import java.util.function.Consumer;
  *       enumerates {@code ChainTipDoesNotAnnounce} ("chain has moved past") as a LEGITIMATE
  *       non-vote — so this is protocol-prescribed, <b>not votable</b> (excluded from the
  *       denominator exactly like {@code CATCHUP_EXPIRED}), never an actionable miss.
+ *   <li>{@code LATE_ANNOUNCE} — the announcement was first observed in its deadline slot itself
+ *       ({@code seenSlot == announce+7}) and the service labelled the non-vote {@code
+ *       window-missed}. Upstream {@code LeiosVoting.hs} measures the deadline as the instant
+ *       {@code onset(announce) + lHdrWait + lVoteWindow} (lines 206-207: 3 s + 4 s) and refuses a
+ *       vote when {@code now > deadline} (line 332, 374: {@code TooLate}); a block first seen
+ *       anywhere inside the deadline slot is already past that instant, so the non-vote is
+ *       spec-prescribed. Seen the slot before ({@code seenSlot == deadline-1}) it is still a
+ *       genuine {@code OTHER}. <b>Not votable</b>, like {@code CATCHUP_EXPIRED}.
  *   <li>{@code NO_CLOSURE_LADDER_EXHAUSTED} — every throwaway-connection rung failed (the puller
  *       gave up).
  *   <li>{@code NO_CLOSURE_TIMEOUT} — the closure never arrived by window close + the salvage
@@ -146,6 +154,7 @@ public final class LeiosVoteLedger
   enum MissReason {
     CATCHUP_EXPIRED,
     CHAIN_MOVED_PAST,
+    LATE_ANNOUNCE, // first seen in its deadline slot: TooLate upstream (spec-excluded)
     CLOSURE_INVALID, // ENFORCE refused the window before the seat gate ever ran (correct, not a
     // miss)
     NO_CLOSURE_LADDER_EXHAUSTED,
@@ -540,7 +549,8 @@ public final class LeiosVoteLedger
           new StringBuilder(
               String.format(
                   "🗳 vote-ledger: votable=%d voted=%d (%s) | spec-excluded: catchup=%d"
-                      + " moved-past=%d shutdown=%d | misses: no-closure-exhausted=%d"
+                      + " moved-past=%d shutdown=%d late-announce=%d"
+                      + " | misses: no-closure-exhausted=%d"
                       + " no-closure-timeout=%d too-late-closure=%d other=%d unknown-rb=%d"
                       + " | pending=%d",
                   votableCount,
@@ -549,6 +559,7 @@ public final class LeiosVoteLedger
                   count(MissReason.CATCHUP_EXPIRED),
                   count(MissReason.CHAIN_MOVED_PAST),
                   count(MissReason.SHUTDOWN),
+                  count(MissReason.LATE_ANNOUNCE),
                   count(MissReason.NO_CLOSURE_LADDER_EXHAUSTED),
                   count(MissReason.NO_CLOSURE_TIMEOUT),
                   count(MissReason.TOO_LATE_CLOSURE),
@@ -684,6 +695,13 @@ public final class LeiosVoteLedger
       // legitimate enumerated non-vote — a spec-prescribed outcome, excluded from the votable
       // denominator exactly like CATCHUP_EXPIRED.
       reason = MissReason.CHAIN_MOVED_PAST;
+      votable = false;
+    } else if (row.seenSlot == deadline && "window-missed".equals(row.svcReason)) {
+      // First seen in the deadline slot itself: upstream's deadline is the instant onset+7 s and
+      // a vote after it is TooLate (LeiosVoting.hs:332,374), so this is a spec non-vote, not an
+      // actionable miss. Narrow on purpose: only the generic window-missed label, only seen ==
+      // deadline; no-local-seat or an earlier sighting stay OTHER.
+      reason = MissReason.LATE_ANNOUNCE;
       votable = false;
     } else {
       // Closure held in-window, window passed, no vote — the blocker was a NON-closure gate;
