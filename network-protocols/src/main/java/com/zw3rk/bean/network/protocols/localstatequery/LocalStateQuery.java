@@ -90,6 +90,10 @@ public final class LocalStateQuery {
   public static LocalStateQueryMessage decode(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
+    if (Long.compareUnsigned(tag, 11) > 0) {
+      throw new ProtocolException(
+          "unknown LocalStateQuery message tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case 0 -> {
         if (arity != 2) throw new ProtocolException("Acquire expected arity 2, got " + arity);
@@ -106,7 +110,12 @@ public final class LocalStateQuery {
       }
       case 2 -> {
         if (arity != 2) throw new ProtocolException("Failure expected arity 2, got " + arity);
-        yield new LocalStateQueryMessage.Failure((int) r.readUInt());
+        long reason = r.readUInt();
+        if (reason != 0 && reason != 1) {
+          throw new ProtocolException(
+              "invalid LocalStateQuery Failure reason " + Long.toUnsignedString(reason));
+        }
+        yield new LocalStateQueryMessage.Failure((int) reason);
       }
       case 3 -> {
         if (arity != 2) throw new ProtocolException("Query expected arity 2, got " + arity);
