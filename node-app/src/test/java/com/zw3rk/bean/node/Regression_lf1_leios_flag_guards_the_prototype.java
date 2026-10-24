@@ -84,7 +84,7 @@ final class Regression_lf1_leios_flag_guards_the_prototype {
             "cardano.bean.leios.cert.structural.enforce",
             "cardano.bean.leios.vote.validate")) {
       String previous = System.getProperty(property);
-      System.setProperty(property, property.endsWith("prototype") ? "w36" : "true");
+      System.setProperty(property, property.endsWith("prototype") ? "w42" : "true");
       try {
         String message = refused("--network", "leios").getMessage();
         assertTrue(message.contains("-D" + property), "the refusal names it: " + message);

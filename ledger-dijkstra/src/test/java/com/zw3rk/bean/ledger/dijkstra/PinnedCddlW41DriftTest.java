@@ -99,19 +99,19 @@ final class PinnedCddlW41DriftTest {
     byte[] w36 = resource("/golden/dijkstra.cddl");
     byte[] w41 = resource("/golden/dijkstra-w41.cddl");
     assertFalse(PinnedCddl.matchesCddl(w36, LeiosPrototype.W42), "w36 CDDL under the W41 pin");
-    assertFalse(PinnedCddl.matchesCddl(w41, LeiosPrototype.W36), "W41 CDDL under the w36 pin");
-    assertFalse(PinnedCddl.matchesCddl(w41, LeiosPrototype.NONE), "W41 CDDL under the w35 pin");
-    assertFalse(PinnedCddl.matchesCddl(w41), "the one-argument form is the w36 pin");
+    assertFalse(
+        PinnedCddl.matchesCddl(w41, LeiosPrototype.NONE), "W41 CDDL under the below-W42 pin");
+    assertFalse(PinnedCddl.matchesCddl(w41), "the one-argument form is the below-W42 pin");
     byte[] mutated = w41.clone();
     mutated[mutated.length / 2] ^= 0x01;
     assertFalse(PinnedCddl.matchesCddl(mutated, LeiosPrototype.W42), "drift is detected");
   }
 
-  /** (+) W35 and W36 keep the pin they had, through both forms. */
+  /** (+) Below W42 the pin stays the one it had, through both forms. */
   @Test
-  void w35AndW36KeepTheirPin() {
+  void belowW42KeepsItsPin() {
     byte[] w36 = resource("/golden/dijkstra.cddl");
-    for (LeiosPrototype p : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype p : List.of(LeiosPrototype.NONE)) {
       assertEquals(PinnedCddl.CDDL_SHA256, PinnedCddl.cddlSha256(p));
       assertEquals(PinnedCddl.GOLDEN_TX_SHA256, PinnedCddl.goldenTxSha256(p));
       assertEquals(PinnedCddl.COMMIT, PinnedCddl.commit(p));

@@ -78,8 +78,8 @@ final class Regression_t15_applier_folds_sub_level_certificates {
    * entry is judged against.
    */
   @Test
-  void aW36SubLevelsCertificateAndProposalReachTheOverlays(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void aW42SubLevelsCertificateAndProposalReachTheOverlays(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     try (LsmUtxoStore store = seededBase(dir)) {
       LedgerHandleTxApplier applier = applier();
       byte[] subBody = subBodyWithCertAndProposal();

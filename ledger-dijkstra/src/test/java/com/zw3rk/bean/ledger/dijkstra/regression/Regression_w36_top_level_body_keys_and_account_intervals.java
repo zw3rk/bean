@@ -72,7 +72,9 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     w.writeUInt(2).writeUInt(170_000); // fee
   }
 
-  /** A top-level {@code transaction_body} with the mandatory keys plus whatever {@code extra} adds. */
+  /**
+   * A top-level {@code transaction_body} with the mandatory keys plus whatever {@code extra} adds.
+   */
   private static byte[] topLevelBody(int extraKeys, Consumer<CborWriter> extra) {
     CborWriter w = new CborWriter().writeMapHeader(3 + extraKeys);
     writeMandatory(w);
@@ -106,9 +108,11 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
   void w36AdmitsRequiredTopLevelGuardsAtTheTopLevel() {
     DijkstraTransaction body =
         DijkstraTx.decodeBody(
-            topLevelBody(1, Regression_w36_top_level_body_keys_and_account_intervals
-                ::writeRequiredTopLevelGuards),
-            LeiosPrototype.W36);
+            topLevelBody(
+                1,
+                Regression_w36_top_level_body_keys_and_account_intervals
+                    ::writeRequiredTopLevelGuards),
+            LeiosPrototype.W42);
     assertTrue(
         body.requiredTopLevelGuards().isPresent(),
         "TxBody.hs:433 has no STopTx guard on key 24 — it is legal at both levels in w36");
@@ -117,8 +121,9 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
   @Test
   void w35StillRefusesRequiredTopLevelGuardsAtTheTopLevel() {
     byte[] raw =
-        topLevelBody(1, Regression_w36_top_level_body_keys_and_account_intervals
-            ::writeRequiredTopLevelGuards);
+        topLevelBody(
+            1,
+            Regression_w36_top_level_body_keys_and_account_intervals::writeRequiredTopLevelGuards);
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class, () -> DijkstraTx.decodeBody(raw, LeiosPrototype.NONE));
@@ -131,7 +136,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
   void w36AdmitsStartingAccountBalanceIntervals() {
     DijkstraTransaction body =
         DijkstraTx.decodeBody(
-            topLevelBody(1, w -> writeRewardAccountIntervals(w, 27)), LeiosPrototype.W36);
+            topLevelBody(1, w -> writeRewardAccountIntervals(w, 27)), LeiosPrototype.W42);
     assertTrue(body.startingAccountBalanceIntervals().isPresent());
     assertEquals(1, body.startingAccountBalanceIntervalsDecoded().orElseThrow().entries().size());
   }
@@ -151,12 +156,11 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
   void w36KeysIntervalsByRewardAccount() {
     DijkstraTransaction body =
         DijkstraTx.decodeBody(
-            topLevelBody(1, w -> writeRewardAccountIntervals(w, 26)), LeiosPrototype.W36);
+            topLevelBody(1, w -> writeRewardAccountIntervals(w, 26)), LeiosPrototype.W42);
     AccountBalanceIntervals intervals = body.accountBalanceIntervalsDecoded().orElseThrow();
     assertEquals(1, intervals.entries().size());
     assertTrue(
-        intervals.entries().get(0).account()
-            instanceof AccountBalanceIntervals.RewardAccountKey,
+        intervals.entries().get(0).account() instanceof AccountBalanceIntervals.RewardAccountKey,
         "w36 keys the map by reward_account, not credential");
   }
 
@@ -175,7 +179,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.W36));
+            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.W42));
     assertTrue(e.getMessage().contains("reward_account"), e.getMessage());
   }
 
@@ -193,8 +197,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
             .toByteArray();
     AccountBalanceIntervals decoded =
         AccountBalanceIntervals.decode(credentialKeyed, LeiosPrototype.NONE);
-    assertTrue(
-        decoded.entries().get(0).account() instanceof AccountBalanceIntervals.CredentialKey);
+    assertTrue(decoded.entries().get(0).account() instanceof AccountBalanceIntervals.CredentialKey);
 
     byte[] rewardKeyed =
         new CborWriter()
@@ -219,7 +222,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
             .writeBytes(filled(29, 0xE0))
             .writeUInt(4_200_000)
             .toByteArray();
-    AccountBalanceIntervals decoded = AccountBalanceIntervals.decode(value, LeiosPrototype.W36);
+    AccountBalanceIntervals decoded = AccountBalanceIntervals.decode(value, LeiosPrototype.W42);
     AccountBalanceIntervals.Interval interval = decoded.entries().get(0).interval();
     assertEquals(4_200_000, interval.exactBalance().orElseThrow());
     assertTrue(interval.contains(4_200_000));
@@ -256,7 +259,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
     IllegalStateException e =
         assertThrows(
             IllegalStateException.class,
-            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.W36));
+            () -> AccountBalanceIntervals.decode(value, LeiosPrototype.W42));
     assertTrue(e.getMessage().contains("duplicate"), e.getMessage());
   }
 }

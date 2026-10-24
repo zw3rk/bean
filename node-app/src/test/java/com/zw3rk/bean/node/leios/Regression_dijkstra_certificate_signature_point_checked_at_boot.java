@@ -56,7 +56,7 @@ final class Regression_dijkstra_certificate_signature_point_checked_at_boot {
 
   @BeforeEach
   void boot() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     DijkstraCertificateSlots.resetForTesting();
     LeiosPopVerifier.installProcessWide();
   }

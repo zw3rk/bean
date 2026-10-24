@@ -62,6 +62,7 @@ final class Regression_w36_gov_deposit_return_same_mark {
   private static final long DEPOSIT = 1_000L;
   private static final long UTXO = 100L;
   private static final long REWARD = 5L;
+
   /** The boundary the seeded deposit comes back at: {@code expiresAfter (= EPOCH_0) + 2}. */
   private static final long RETURN_EPOCH = EPOCH_0 + 2;
 
@@ -154,7 +155,7 @@ final class Regression_w36_gov_deposit_return_same_mark {
   /** (+) w36: the return precedes SNAP, so the boundary's own mark carries it. */
   @Test
   void aW36ExpiredDepositReturnIsInTheBoundarysOwnMark() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(); // enter 101 — the completed epoch (100) is not > expiresAfter (100)
     assertEquals(

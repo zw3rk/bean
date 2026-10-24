@@ -91,7 +91,7 @@ final class Regression_lcertfollow_c2_leios_key_frozen_and_stamped {
 
   private static LedgerState seeded() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W36);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     s.seedSnapshots(empty, empty, empty, SEED_EPOCH);
     return s;

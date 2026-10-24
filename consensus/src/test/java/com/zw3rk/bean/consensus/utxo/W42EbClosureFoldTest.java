@@ -104,11 +104,11 @@ final class W42EbClosureFoldTest {
             UtxoBlockDiff.of(
                 new ConwayBlockBody(List.of()), List.of(three), LEVELS, LeiosPrototype.W42));
 
-    Map<UtxoKey, UtxoLookup> w36 =
+    Map<UtxoKey, UtxoLookup> belowW42 =
         UtxoBlockDiff.of(
-            new ConwayBlockBody(List.of()), List.of(three), LEVELS, LeiosPrototype.W36);
-    assertSame(UtxoLookup.TOMBSTONE, w36.get(key(REGULAR_IN, 0)));
-    assertPresent(OUTPUT, w36.get(key(ConwayTx.txId(collateralBody()), 0)));
+            new ConwayBlockBody(List.of()), List.of(three), LEVELS, LeiosPrototype.NONE);
+    assertSame(UtxoLookup.TOMBSTONE, belowW42.get(key(REGULAR_IN, 0)));
+    assertPresent(OUTPUT, belowW42.get(key(ConwayTx.txId(collateralBody()), 0)));
   }
 
   @Test
@@ -116,7 +116,7 @@ final class W42EbClosureFoldTest {
     byte[] blockTx = TxEnvelope.blockInclusion(collateralBody(), WITS, null, false);
     Map<UtxoKey, UtxoLookup> skipped =
         UtxoBlockDiff.of(
-            new ConwayBlockBody(List.of()), List.of(blockTx), LEVELS, LeiosPrototype.W36);
+            new ConwayBlockBody(List.of()), List.of(blockTx), LEVELS, LeiosPrototype.NONE);
     assertTrue(skipped.isEmpty());
   }
 

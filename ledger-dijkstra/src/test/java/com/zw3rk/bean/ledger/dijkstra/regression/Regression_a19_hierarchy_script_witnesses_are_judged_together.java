@@ -135,7 +135,7 @@ final class Regression_a19_hierarchy_script_witnesses_are_judged_together {
     assertDoesNotThrow(
         () ->
             HierarchyWire.validator(utxo)
-                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
   }
 
   private static void assertRefused(
@@ -145,7 +145,7 @@ final class Regression_a19_hierarchy_script_witnesses_are_judged_together {
             ValidationException.class,
             () ->
                 HierarchyWire.validator(utxo)
-                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
     assertTrue(refused.getMessage().contains(failure), refused.getMessage());
   }
 

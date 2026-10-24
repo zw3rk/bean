@@ -90,7 +90,7 @@ final class Regression_j10_paid_direct_deposit_conserves_on_every_path {
     assertDoesNotThrow(
         () ->
             HierarchyWire.validator(HierarchyWire.utxo())
-                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
   }
 
   private static void assertNotConserved(byte[] tx) {
@@ -99,7 +99,7 @@ final class Regression_j10_paid_direct_deposit_conserves_on_every_path {
             ValidationException.class,
             () ->
                 HierarchyWire.validator(HierarchyWire.utxo())
-                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
     assertTrue(refused.getMessage().contains("not conserved"), refused.getMessage());
   }
 

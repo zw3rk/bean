@@ -35,10 +35,10 @@ import java.util.HexFormat;
  * integration half is {@code SyntheticLeiosEbDivergenceIT}.
  *
  * <p><b>One pin per generation.</b> {@link #COMMIT} and its two shas are the pin of {@link
- * LeiosPrototype#NONE} and {@link LeiosPrototype#W36}, unchanged. {@link LeiosPrototype#W42}
- * ({@code rc-2026w41}) has its own: {@link #W41_COMMIT}, {@link #W41_CDDL_SHA256} and {@link
- * #W41_GOLDEN_TX_SHA256}, over a second vendored CDDL and golden transaction. The {@code
- * LeiosPrototype} forms select the pin of a generation.
+ * LeiosPrototype#NONE}, unchanged. {@link LeiosPrototype#W42} ({@code rc-2026w41}) has its own:
+ * {@link #W41_COMMIT}, {@link #W41_CDDL_SHA256} and {@link #W41_GOLDEN_TX_SHA256}, over a second
+ * vendored CDDL and golden transaction. The {@code LeiosPrototype} forms select the pin of a
+ * generation.
  */
 public final class PinnedCddl {
 
@@ -100,8 +100,8 @@ public final class PinnedCddl {
    * {@code IntersectMBO/cardano-ledger} commit of the {@code rc-2026w41} Leios release
    * (cardano-node {@code 715b8d2a}, {@code cabal.project}; {@code reports/leios-w41-delta.md},
    * "Pins read"). Wire artifact {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl}. The {@link
-   * LeiosPrototype#W42} generation is read against it; {@link LeiosPrototype#NONE} and {@link
-   * LeiosPrototype#W36} keep {@link #COMMIT}.
+   * LeiosPrototype#W42} generation is read against it; {@link LeiosPrototype#NONE} keeps {@link
+   * #COMMIT}.
    *
    * <p>Against the CDDL of {@code d93c6546}, the ledger the w36 line runs, it changes the header
    * ({@code header_version_info}, {@code eb_references_announcement}) and adds the parameter-update
@@ -133,7 +133,7 @@ public final class PinnedCddl {
    */
   public static String commit(LeiosPrototype prototype) {
     return switch (prototype) {
-      case NONE, W36 -> COMMIT;
+      case NONE -> COMMIT;
       // W42's base is the rc-2026w41 pin. A later batch vendors the w42 CDDL.
       case W42 -> W41_COMMIT;
     };
@@ -144,7 +144,7 @@ public final class PinnedCddl {
    */
   public static String cddlSha256(LeiosPrototype prototype) {
     return switch (prototype) {
-      case NONE, W36 -> CDDL_SHA256;
+      case NONE -> CDDL_SHA256;
       case W42 -> W41_CDDL_SHA256;
     };
   }
@@ -152,7 +152,7 @@ public final class PinnedCddl {
   /** The pinned golden-transaction sha-256 of {@code prototype}. */
   public static String goldenTxSha256(LeiosPrototype prototype) {
     return switch (prototype) {
-      case NONE, W36 -> GOLDEN_TX_SHA256;
+      case NONE -> GOLDEN_TX_SHA256;
       case W42 -> W41_GOLDEN_TX_SHA256;
     };
   }

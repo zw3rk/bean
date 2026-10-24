@@ -112,10 +112,10 @@ final class LocalStateQueryDispatcherW41Test {
     assertEquals(W41_GOLDEN, answer(w41, () -> LeiosPrototype.W42));
   }
 
-  /** (-, the w36 neighbour) Before rc-2026w41 a 54-entry array is served as held, as today. */
+  /** (-, below W42) Before rc-2026w41 a 54-entry array is served as held, as today. */
   @Test
   void beforeRc2026w41A54EntryArrayIsServedAsHeld() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE)) {
       assertEquals(
           "81" + W41_NON_CANONICAL,
           answer(HEX.parseHex(W41_NON_CANONICAL), () -> generation),
@@ -124,8 +124,8 @@ final class LocalStateQueryDispatcherW41Test {
   }
 
   /**
-   * (+, the w36 neighbour) The 46-entry golden is served as before at every generation, and the
-   * generation is not even read for it: a Conway or w36 Dijkstra array never consults it.
+   * (+, at every generation) The 46-entry golden is served as before at every generation, and the
+   * generation is not even read for it: a Conway or pre-W42 Dijkstra array never consults it.
    */
   @Test
   void theW36GoldenIsServedWithoutReadingTheGeneration() {

@@ -107,8 +107,7 @@ final class Regression_w36_committee_top_n_by_count {
    */
   @Test
   void w36BreaksEqualStakeByAscendingPoolId() {
-    List<LeiosBlsStake> tied =
-        List.of(pool(9, 1, 4), pool(3, 1, 4), pool(7, 1, 4), pool(5, 1, 4));
+    List<LeiosBlsStake> tied = List.of(pool(9, 1, 4), pool(3, 1, 4), pool(7, 1, 4), pool(5, 1, 4));
     assertEquals(List.of(3, 5), seatedPoolIds(LeiosSeatCommittee.selectTopByCount(tied, 2)));
   }
 
@@ -142,14 +141,12 @@ final class Regression_w36_committee_top_n_by_count {
     assertEquals(
         List.of(1, 2, 3),
         seatedPoolIds(
-            LeiosSeatCommittee.select(
-                tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.W36)),
-        "w36 uses leiosCommitteeSize");
+            LeiosSeatCommittee.select(tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.W42)),
+        "w42 uses leiosCommitteeSize");
     assertEquals(
         seatedPoolIds(LeiosSeatCommittee.select(tenPools())),
         seatedPoolIds(
-            LeiosSeatCommittee.select(
-                tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.NONE)),
+            LeiosSeatCommittee.select(tenPools(), paramsWithCommitteeSize(3), LeiosPrototype.NONE)),
         "w35 ignores leiosCommitteeSize entirely and keeps the 99 % coverage rule");
   }
 }

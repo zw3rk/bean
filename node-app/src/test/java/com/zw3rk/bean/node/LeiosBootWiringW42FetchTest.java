@@ -52,20 +52,17 @@ final class LeiosBootWiringW42FetchTest {
 
   @BeforeEach
   void unarmed() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
   @Test
   @Timeout(20)
   void armedW42SweepRequestsStartWithTheW42BlockRequest() throws Exception {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] request = firstFetchRequest();
     assertTrue(request.length >= 2, Arrays.toString(request));

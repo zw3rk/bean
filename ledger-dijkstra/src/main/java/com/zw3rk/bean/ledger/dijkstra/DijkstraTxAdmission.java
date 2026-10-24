@@ -49,8 +49,8 @@ import java.util.Optional;
  *
  * <p><b>Single generation switch.</b> {@link #EARLIEST_ADMISSION_GENERATION} and {@link
  * #admitsIn(LeiosPrototype)} concentrate the generation gate in one decision: generations before
- * {@link LeiosPrototype#W42} ({@link LeiosPrototype#NONE} and {@link LeiosPrototype#W36}) return
- * {@code false}, leaving Conway, W35, and W36 mempool admission completely unchanged.
+ * {@link LeiosPrototype#W42} ({@link LeiosPrototype#NONE}) return {@code false}, leaving Conway and
+ * pre-W42 mempool admission completely unchanged.
  */
 public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
@@ -412,7 +412,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       List<TxLevelProjection.TxLevel> levels,
       Map<Transaction.Input, UtxoEntry> working,
       LeiosPrototype gen) {
-    if (!gen.atLeast(LeiosPrototype.W36)) {
+    if (!gen.atLeast(LeiosPrototype.W42)) {
       return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
     }
     boolean anyWithdrawal = false;

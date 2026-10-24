@@ -93,7 +93,7 @@ final class Phase2SemanticsVariantsFGTest {
 
   /**
    * (−) At ledger protocol version 12, W41 costs PlutusV1/V2 under F and PlutusV3/V4 under G; the
-   * live generations W35 and W36 keep D and E.
+   * unarmed generation (NONE) keeps D and E.
    */
   @Test
   void onlyW41SelectsFAndGAtProtocolVersion12() {
@@ -128,11 +128,12 @@ final class Phase2SemanticsVariantsFGTest {
   /**
    * (−) The cost model W41's phase 2 builds for a PlutusV3 script at ledger protocol version 12,
    * with the machine parameters it passes, fails {@code sha2_256} of 65,537 bytes and accepts
-   * 65,536; the cost model W36 builds (variant E, which plutus 1.68 bounds the same way, X56) too.
+   * 65,536; the cost model the unarmed generation builds (variant E, which plutus 1.68 bounds the
+   * same way, X56) too.
    */
   @Test
   void underW41AV3ScriptFailsOnABytestringAbove65536() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W36, LeiosPrototype.W42)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W42)) {
       PlutusRules rules = Phase2Validator.plutusRules(generation);
       int pv = rules.protocolVersion(12);
       CostModel at = Phase2Validator.costModelFor(Language.V3, deployed(), HUGE, pv);
@@ -161,29 +162,24 @@ final class Phase2SemanticsVariantsFGTest {
   }
 
   /**
-   * (−) Through the real phase-2 path, unarmed and with W36 armed, at ledger protocol version 11
-   * and 12, a PlutusV3 mint validator hashing 65,537 bytes fails: variant E bounds it as G does
-   * (X56; plutus 1.68 {@code 0768946c} and 1.63 {@code f92b7d7d}, {@code ensurable} = D, E).
+   * (−) Through the real phase-2 path, unarmed, at ledger protocol version 11 and 12, a PlutusV3
+   * mint validator hashing 65,537 bytes fails: variant E bounds it as G does (X56; plutus 1.68
+   * {@code 0768946c} and 1.63 {@code f92b7d7d}, {@code ensurable} = D, E).
    */
   @Test
   void onTheLiveNetworksAV3ScriptHashing65537BytesFails() {
     WitnessSet.PlutusScript script = script(hashing(65_537));
-    for (boolean armW36 : new boolean[] {false, true}) {
-      LeiosPrototype.resetForTesting();
-      if (armW36) {
-        LeiosPrototype.arm(LeiosPrototype.W36);
-      }
-      for (int pv : new int[] {11, 12}) {
-        Phase2Validator.Result r =
-            Phase2Validator.evaluateScripts(
-                mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv);
-        String where = "armW36=" + armW36 + " PV " + pv;
-        assertFalse(r.valid(), where);
-        assertFalse(
-            Phase2Validator.logicallyValidCounting(
-                mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv),
-            where + " counting");
-      }
+    LeiosPrototype.resetForTesting();
+    for (int pv : new int[] {11, 12}) {
+      Phase2Validator.Result r =
+          Phase2Validator.evaluateScripts(
+              mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv);
+      String where = "unarmed PV " + pv;
+      assertFalse(r.valid(), where);
+      assertFalse(
+          Phase2Validator.logicallyValidCounting(
+              mintTx(script), mintWitnesses(script), deployed(), Map.of(), null, pv),
+          where + " counting");
     }
   }
 

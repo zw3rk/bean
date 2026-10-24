@@ -116,24 +116,17 @@ final class Phase2ArgumentBoundsPv11Test {
   }
 
   /**
-   * (−) At protocol version 11, unarmed and with W36 armed (and with W36 at 12, which the Leios
-   * testnet reads as 11), a V3 script hashing 65,537 bytes or adding {@code 2^262143} is invalid.
+   * (−) At protocol version 11, unarmed (the Conway generation), a V3 script hashing 65,537 bytes
+   * or adding {@code 2^262143} is invalid.
    */
   @Test
   void atProtocolVersion11AV3ScriptBeyondABoundIsInvalid() {
     String overBytes = hashing(65_537);
     String overInteger = adding(MAX_INTEGER.add(BigInteger.ONE));
-    for (boolean armW36 : new boolean[] {false, true}) {
-      LeiosPrototype.resetForTesting();
-      if (armW36) {
-        LeiosPrototype.arm(LeiosPrototype.W36);
-      }
-      for (int pv : armW36 ? new int[] {11, 12} : new int[] {11}) {
-        String where = "armW36=" + armW36 + " PV " + pv;
-        assertFalse(valid(overBytes, pv), where + " sha2_256 of 65,537 bytes");
-        assertFalse(valid(overInteger, pv), where + " addInteger 2^262143");
-      }
-    }
+    LeiosPrototype.resetForTesting();
+    String where = "unarmed PV 11";
+    assertFalse(valid(overBytes, 11), where + " sha2_256 of 65,537 bytes");
+    assertFalse(valid(overInteger, 11), where + " addInteger 2^262143");
   }
 
   /**

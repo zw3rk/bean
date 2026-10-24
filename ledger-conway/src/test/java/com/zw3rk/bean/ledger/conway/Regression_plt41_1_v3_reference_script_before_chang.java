@@ -46,7 +46,7 @@ final class Regression_plt41_1_v3_reference_script_before_chang {
 
   private static final int BABBAGE_MAJOR = 8;
   private static final int BABBAGE_DECODER_VERSION = 8;
-  private static final LeiosPrototype GENERATION = LeiosPrototype.W36;
+  private static final LeiosPrototype GENERATION = LeiosPrototype.NONE;
 
   /** {@code [3, h'0102']}: a PlutusV3 {@code script_ref} payload. */
   private static final byte[] V3_REF = HexFormat.of().parseHex("8203420102");

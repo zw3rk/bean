@@ -260,10 +260,10 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
 
   // ---- the w36 line and earlier: deferred, unchanged ------------------------------------------
 
-  /** (+) W35 and W36: the same transactions stay deferred and name the guarding redeemer. */
+  /** (+) Below W42: the same transactions stay deferred and name the guarding redeemer. */
   @Test
   void beforeW41AGuardingRedeemerStaysDeferred() {
-    for (LeiosPrototype before : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype before : List.of(LeiosPrototype.NONE)) {
       for (byte[] tx : List.of(guardedTopLevel(referenceInput()), guardedSubLevel(collateral()))) {
         ValidationException deferred =
             assertThrows(ValidationException.class, () -> judge(before, tx), before.toString());

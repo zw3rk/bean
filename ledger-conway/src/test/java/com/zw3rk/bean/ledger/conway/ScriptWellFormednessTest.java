@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
 final class ScriptWellFormednessTest {
 
   private static final int PV10 = 10;
-  private static final LeiosPrototype GENERATION = LeiosPrototype.W36; // plutus 1.68 rules
+  private static final LeiosPrototype GENERATION = LeiosPrototype.NONE; // plutus 1.68 rules
 
   private static Transaction.Output outputWith(WitnessSet.PlutusScript reference) {
     return new Transaction.Output(

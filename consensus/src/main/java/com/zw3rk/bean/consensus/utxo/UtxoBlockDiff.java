@@ -116,10 +116,14 @@ public final class UtxoBlockDiff {
    * closure entries). In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first
    * trade-off.
    *
-   * <p><b>#172-B — best-effort per EB tx.</b> A single EB payload that fails to decode/apply (the
-   * magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway transaction)
-   * is <b>skipped</b>, never propagated: one poison tx must not tear down the follow (it would
-   * otherwise wedge the follower in a crash → reconnect → re-crash loop and drift the tip behind).
+   * <p><b>#172-B — whole-closure refusal under W42.</b> This overload delegates to {@link
+   * #of(ConwayBlockBody, List, TxLevelProjection, LeiosPrototype)} with {@link
+   * LeiosPrototype#active()}, so under W42 a closure entry that fails to decode/apply refuses the
+   * whole closure (never applied in part). Below W42 a single EB payload that fails to decode/apply
+   * (the magic-164 prototype diffuses synthetic load that hash-verifies but is not a Conway
+   * transaction) is <b>skipped</b>, never propagated: one poison tx must not tear down the follow
+   * (it would otherwise wedge the follower in a crash → reconnect → re-crash loop and drift the tip
+   * behind).
    */
   public static Map<UtxoKey, UtxoLookup> of(
       ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies) {

@@ -82,7 +82,12 @@ final class W42PoolVrfOccurrenceTest {
     Transaction tx = registration(POOL_A, VRF_K, 0x02, OUTPUT);
     LedgerValidator v =
         validator(
-            twoHolders(), activeOf(HEX_A, HEX_K), tx, OUTPUT + FEE, LeiosPrototype.W36, new int[1]);
+            twoHolders(),
+            activeOf(HEX_A, HEX_K),
+            tx,
+            OUTPUT + FEE,
+            LeiosPrototype.NONE,
+            new int[1]);
     assertDoesNotThrow(() -> v.applyTransaction(tx, new WitnessSet(List.of())));
   }
 
@@ -127,7 +132,12 @@ final class W42PoolVrfOccurrenceTest {
     Transaction tx = registration(POOL_A, VRF_K, 0x06, OUTPUT);
     LedgerValidator v =
         validator(
-            twoHolders(), activeOf(HEX_A, HEX_K), tx, OUTPUT + FEE, LeiosPrototype.W36, new int[1]);
+            twoHolders(),
+            activeOf(HEX_A, HEX_K),
+            tx,
+            OUTPUT + FEE,
+            LeiosPrototype.NONE,
+            new int[1]);
     assertDoesNotThrow(() -> v.applyBlockTransaction(block(tx), 0L));
     assertEquals(0, v.monitoredDivergenceCount(MonitoredRule.POOL_VRF_DUPLICATE));
     assertEquals(0, v.monitoredDivergenceCount(MonitoredRule.LEIOS_POOL_VRF_OCCURRENCE));
@@ -177,7 +187,7 @@ final class W42PoolVrfOccurrenceTest {
     assertDoesNotThrow(() -> w42.requireLevelStateRules(tx));
     assertDoesNotThrow(() -> w42.applyTransaction(tx, new WitnessSet(List.of())));
     LedgerValidator w36 =
-        validator(empty, staged, tx, OUTPUT + FEE, LeiosPrototype.W36, new int[1]);
+        validator(empty, staged, tx, OUTPUT + FEE, LeiosPrototype.NONE, new int[1]);
     ValidationException rejected =
         assertThrows(ValidationException.class, () -> w36.requireLevelStateRules(tx));
     assertTrue(rejected.getMessage().contains("VRFKeyHashAlreadyRegistered"));

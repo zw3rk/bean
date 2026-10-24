@@ -64,10 +64,10 @@ import java.util.Optional;
  * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. A file carrying some but not
  * all of them is a corrupt config. This reader says so instead of guessing.
  *
- * <p>The generation is the top-level key count, not a sentinel: 16 keys is W36 and 24 keys is W42.
- * Any other count parses when the groups it does carry are well formed, and {@link #prototype()}
- * then refuses it. The four ref-script caps are such a document: they are not a Leios generation.
- * W35 and W41 are not generations this node arms.
+ * <p>The generation is the top-level key count, not a sentinel: 24 keys is W42. Any other count
+ * parses when the groups it does carry are well formed, and {@link #prototype()} then refuses it.
+ * The four ref-script caps are such a document: they are not a Leios generation. W35, W36 and W41
+ * are not generations this node arms.
  *
  * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
  * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight keys with
@@ -254,17 +254,17 @@ public record DijkstraGenesis(
           "refInputsCostPerDatumByte");
 
   /**
-   * The generation this genesis declares, from {@link #topLevelKeys}: 16 is W36, 24 is W42. Any
-   * other count is refused. A document that parses (the four ref-script caps, for example) is not
-   * thereby a Leios generation.
+   * The generation this genesis declares, from {@link #topLevelKeys}: 24 is W42. Any other count is
+   * refused. A document that parses (the four ref-script caps, for example) is not thereby a Leios
+   * generation.
    */
   public LeiosPrototype prototype() {
     return LeiosPrototype.forDijkstraKeyCount(topLevelKeys);
   }
 
   /**
-   * The eight initial parameter entries (served indices 46–53) of a 24-key genesis. A 16-key
-   * document is W36 and does not carry them.
+   * The eight initial parameter entries (served indices 46–53) of a 24-key genesis. A document with
+   * any other key count is refused and does not carry them.
    *
    * @throws IllegalStateException when this document is not {@link LeiosPrototype#W42}
    */
@@ -312,9 +312,8 @@ public record DijkstraGenesis(
 
   /**
    * The generation a {@code dijkstra-genesis.json} document positively declares, or empty when the
-   * top-level key count is neither 16 nor 24. A caller that must not guess — the tag-19
-   * registration tool — refuses the empty result. A corrupt document still throws, as {@link
-   * #parse} does.
+   * top-level key count is not 24. A caller that must not guess — the tag-19 registration tool —
+   * refuses the empty result. A corrupt document still throws, as {@link #parse} does.
    */
   public static Optional<LeiosPrototype> recognisedPrototype(String json) {
     DijkstraGenesis genesis = parse(json);

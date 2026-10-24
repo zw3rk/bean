@@ -175,7 +175,7 @@ final class StockShapesW41Test {
     byte[] held = array(W41_GOLDEN);
     assertFalse(StockShapes.isProtocolParameters(held));
     assertThrows(CborException.class, () -> StockShapes.protocolParameters(held));
-    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE)) {
       assertFalse(StockShapes.isProtocolParameters(held, generation), generation.name());
       assertThrows(
           CborException.class,
@@ -205,10 +205,7 @@ final class StockShapesW41Test {
   @Test
   void beforeRc2026w41TheNewUpdateKeysStayUnknown() {
     for (StockCbor.Shape shape :
-        List.of(
-            StockShapes.PPARAMS_UPDATE,
-            StockShapes.pparamsUpdate(LeiosPrototype.NONE),
-            StockShapes.pparamsUpdate(LeiosPrototype.W36))) {
+        List.of(StockShapes.PPARAMS_UPDATE, StockShapes.pparamsUpdate(LeiosPrototype.NONE))) {
       for (int key = 49; key <= 56; key++) {
         byte[] update = HEX.parseHex("a118" + Integer.toHexString(key) + "00");
         assertThrows(CborException.class, () -> StockCbor.reencode(shape, update), "key " + key);

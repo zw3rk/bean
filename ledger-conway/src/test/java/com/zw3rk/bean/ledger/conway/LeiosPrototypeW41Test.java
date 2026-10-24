@@ -19,15 +19,14 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-10: the kept Leios generations are W36 and W42. A 24-key count is detected as W42 and {@link
- * LeiosPrototype#arm} accepts it. {@link LeiosPrototype#ALLOW_INCOMPLETE_W42} is ignored. A key
- * count other than 16 or 24 is refused. The assertion property does not select and does not arm.
+ * W42-10: the only kept Leios generation is W42. A 24-key count is detected as W42 and {@link
+ * LeiosPrototype#arm} accepts it. A key count other than 24 is refused. The assertion property does
+ * not select and does not arm.
  */
 final class LeiosPrototypeW41Test {
 
@@ -35,77 +34,51 @@ final class LeiosPrototypeW41Test {
   void disarm() {
     LeiosPrototype.resetForTesting();
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
   }
 
   @Test
-  void sixteenKeysDeclareW36AndTwentyFourDeclareW42() {
-    assertEquals(LeiosPrototype.W36, LeiosPrototype.forDijkstraKeyCount(16));
+  void sixteenKeysAreRefusedAndTwentyFourDeclareW42() {
     assertEquals(LeiosPrototype.W42, LeiosPrototype.forDijkstraKeyCount(24));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(16));
   }
 
   @Test
   void anyOtherKeyCountIsRefused() {
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(4));
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(15));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(16));
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.forDijkstraKeyCount(23));
   }
 
   @Test
   void retiredOverrideNamesAreRefused() {
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w35"));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w36"));
+    assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("2026w36"));
+    assertThrows(
+        IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("prototype-2026w36"));
     assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w41"));
     assertThrows(
         IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("rc-2026w41"));
     assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride("w42").orElseThrow());
   }
 
-  /** (+) Arming W42 needs no opt-in. {@code false} and {@code 1} do not refuse it. */
+  /** (+) Only W42 arms: a 24-key count arms, and any other count is refused. */
   @Test
-  void armingW42SucceedsWithoutTheIncompleteOptIn() {
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
+  void onlyW42Arms() {
     LeiosPrototype.arm(LeiosPrototype.W42);
     assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W36));
+    assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W42));
     LeiosPrototype.resetForTesting();
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "false");
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-    LeiosPrototype.resetForTesting();
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "1");
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-  }
-
-  /** (+) The old opt-in still arms W42, because the property is ignored. A later arm stays. */
-  @Test
-  void armingW42SucceedsWhenTheIncompleteOptInIsSet() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W36));
-    assertTrue(LeiosPrototype.W42.atLeast(LeiosPrototype.W42));
-    assertFalse(LeiosPrototype.W36.atLeast(LeiosPrototype.W42));
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-  }
-
-  @Test
-  void w36ArmsAndW42ArmsWithoutTheOptIn() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
-    assertEquals(LeiosPrototype.W36, LeiosPrototype.active());
-    LeiosPrototype.resetForTesting();
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosPrototype.arm(LeiosPrototype.forDijkstraKeyCount(16)));
   }
 
   @Test
   void anUnarmedReaderIgnoresTheAssertionProperty() {
     System.setProperty(LeiosPrototype.PROPERTY, "w42");
     assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
     assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 }

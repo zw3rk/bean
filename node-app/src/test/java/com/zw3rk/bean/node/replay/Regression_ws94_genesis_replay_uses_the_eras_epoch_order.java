@@ -101,7 +101,7 @@ final class Regression_ws94_genesis_replay_uses_the_eras_epoch_order {
   /** A W36 state at {@code epoch} with OWNER's output and one tracked proposal deposit. */
   private static LedgerState state(long epoch, long expiresAfter) {
     LedgerState state = new LedgerState();
-    state.setLeiosPrototype(LeiosPrototype.W36);
+    state.setLeiosPrototype(LeiosPrototype.W42);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     state.seedSnapshots(empty, empty, empty, epoch);
     state.seedDelegations(new HashMap<>(Map.of(OWNER, POOL)));

@@ -158,20 +158,20 @@ final class Regression_q20_collateral_return_is_no_pointer {
   /** (−) A pointer collateral return on a transaction with no sub-transactions. */
   @Test
   void aSingleLevelPointerCollateralReturnIsRefused() {
-    assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.W36);
+    assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.W42);
     assertRefused(singleLevel(pointerAddress(4)), LeiosPrototype.NONE);
   }
 
   /** (−) A pointer collateral return whose payment part is a script. */
   @Test
   void aScriptPaymentPointerCollateralReturnIsRefused() {
-    assertRefused(singleLevel(pointerAddress(5)), LeiosPrototype.W36);
+    assertRefused(singleLevel(pointerAddress(5)), LeiosPrototype.W42);
   }
 
   /** (−) A pointer collateral return on the parent of a hierarchy. */
   @Test
   void aHierarchyParentsPointerCollateralReturnIsRefused() {
-    assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.W36);
+    assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.W42);
     assertRefused(hierarchy(pointerAddress(4)), LeiosPrototype.NONE);
   }
 
@@ -180,8 +180,8 @@ final class Regression_q20_collateral_return_is_no_pointer {
   /** (+) An enterprise collateral return, with and without sub-transactions. */
   @Test
   void anEnterpriseCollateralReturnIsAccepted() {
-    assertAccepted(singleLevel(enterpriseAddress()), LeiosPrototype.W36);
-    assertAccepted(hierarchy(enterpriseAddress()), LeiosPrototype.W36);
+    assertAccepted(singleLevel(enterpriseAddress()), LeiosPrototype.W42);
+    assertAccepted(hierarchy(enterpriseAddress()), LeiosPrototype.W42);
   }
 
   /** (+) A pointer address in an ordinary output: the rule binds the collateral return alone. */
@@ -200,6 +200,6 @@ final class Regression_q20_collateral_return_is_no_pointer {
                 fee(FEE),
                 collateralInputs(),
                 collateralReturn(enterpriseAddress())));
-    assertAccepted(tx, LeiosPrototype.W36);
+    assertAccepted(tx, LeiosPrototype.W42);
   }
 }

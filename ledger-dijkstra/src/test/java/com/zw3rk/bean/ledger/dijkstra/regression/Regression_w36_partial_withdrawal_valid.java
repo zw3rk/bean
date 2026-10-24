@@ -66,9 +66,8 @@ final class Regression_w36_partial_withdrawal_valid {
     byte[] tx = withdrawalTx(INPUT, keyRewardAccount(), DECLARED);
     assertDoesNotThrow(
         () ->
-            validator(
-                    fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                .validate(decode(tx, LeiosPrototype.W36)),
+            validator(fundedUtxo(INPUT), registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
+                .validate(decode(tx, LeiosPrototype.W42)),
         "w36 judges a script-free withdrawal by declared <= balance (Entities.hs:288 non-legacy"
             + " branch), so a partial drain must be accepted");
   }
@@ -81,11 +80,11 @@ final class Regression_w36_partial_withdrawal_valid {
     RewardAccountView.Overlay pass =
         LedgerValidator.openAccountsPass(
             registeredAccounts(Map.of(keyRewardCredential(), BALANCE)),
-            List.of(DijkstraLedgerValidator.conwayProjection(decode(tx, LeiosPrototype.W36))));
-    pass.setWithdrawalPrototype(LeiosPrototype.W36);
+            List.of(DijkstraLedgerValidator.conwayProjection(decode(tx, LeiosPrototype.W42))));
+    pass.setWithdrawalPrototype(LeiosPrototype.W42);
     validator.pinAccounts(pass);
 
-    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W36)));
+    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W42)));
 
     assertEquals(
         BALANCE - DECLARED,

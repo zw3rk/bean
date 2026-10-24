@@ -164,7 +164,7 @@ final class Regression_w36_boundary_equivalence_when_quiet {
   @Test
   void aQuietBoundaryIsIdenticalUnderBothGenerations() {
     LedgerState w35 = quiet(LeiosPrototype.NONE);
-    LedgerState w36 = quiet(LeiosPrototype.W36);
+    LedgerState w36 = quiet(LeiosPrototype.W42);
 
     w35.tickEpoch();
     w36.tickEpoch();

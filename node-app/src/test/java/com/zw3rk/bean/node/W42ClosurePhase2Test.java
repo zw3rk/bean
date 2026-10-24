@@ -83,7 +83,7 @@ final class W42ClosurePhase2Test {
         validator.phase2Divergences(judgedTrue).stream()
             .noneMatch(line -> line.contains("is_valid=false")));
 
-    validator.setLeiosPrototype(LeiosPrototype.W36);
+    validator.setLeiosPrototype(LeiosPrototype.NONE);
     assertTrue(
         validator.phase2Divergences(judgedFalse).stream()
             .noneMatch(line -> line.contains("is_valid=false")));
@@ -92,9 +92,10 @@ final class W42ClosurePhase2Test {
   @Test
   void aThreeElementEntryIsJudgedBelowW42AndRefusedUnderW42() {
     byte[] three = TxEnvelope.dijkstra(BODY, WITS, null);
-    ConwayBlockBody w36 = BranchClosures.judgedTransactions(List.of(three), LeiosPrototype.W36);
-    assertEquals(1, w36.transactions().size());
-    assertTrue(w36.transactions().get(0).valid());
+    ConwayBlockBody belowW42 =
+        BranchClosures.judgedTransactions(List.of(three), LeiosPrototype.NONE);
+    assertEquals(1, belowW42.transactions().size());
+    assertTrue(belowW42.transactions().get(0).valid());
     assertThrows(
         IllegalStateException.class,
         () -> BranchClosures.judgedTransactions(List.of(three), LeiosPrototype.W42));
@@ -133,7 +134,8 @@ final class W42ClosurePhase2Test {
     assertFalse(judged.transactions().get(0).decoded());
     assertFalse(judged.transactions().get(0).valid());
 
-    ConwayBlockBody dropped = BranchClosures.judgedTransactions(List.of(entry), LeiosPrototype.W36);
+    ConwayBlockBody dropped =
+        BranchClosures.judgedTransactions(List.of(entry), LeiosPrototype.NONE);
     assertTrue(dropped.transactions().isEmpty());
   }
 }

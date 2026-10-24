@@ -109,40 +109,33 @@ final class Phase2PlcVersion120Test {
   }
 
   /**
-   * (+) Through the real phase-2 path, unarmed (the default generation) and with W36 armed, a
-   * PlutusV1, V2 or V3 script declaring 1.2.0 fails phase 2 at ledger protocol version 11 and 12,
-   * on the version gate, while the same script declaring 1.1.0 passes.
+   * (+) Through the real phase-2 path, unarmed (the default generation), a PlutusV1, V2 or V3
+   * script declaring 1.2.0 fails phase 2 at ledger protocol version 11 and 12, on the version gate,
+   * while the same script declaring 1.1.0 passes.
    */
   @Test
   void onTheLiveNetworksA120ScriptFailsPhase2AndA110OnePasses() {
-    for (boolean armW36 : new boolean[] {false, true}) {
-      LeiosPrototype.resetForTesting();
-      if (armW36) {
-        LeiosPrototype.arm(LeiosPrototype.W36);
-      }
-      for (WitnessSet.PlutusScript.Language language :
-          List.of(
-              WitnessSet.PlutusScript.Language.V1,
-              WitnessSet.PlutusScript.Language.V2,
-              WitnessSet.PlutusScript.Language.V3)) {
-        for (int pv : new int[] {11, 12}) {
-          String where = language + " armW36=" + armW36 + " PV " + pv;
-          Phase2Validator.Result refused =
-              evaluateMint(script(language, UplcAst.Version.V1_2_0), pv);
-          assertFalse(refused.valid(), where + " 1.2.0");
-          assertTrue(
-              refused.errors().stream().anyMatch(e -> e.contains("Plutus Core language version")),
-              () -> where + ": " + refused.errors());
-          assertFalse(
-              logicallyValid(script(language, UplcAst.Version.V1_2_0), pv),
-              where + " 1.2.0 counting");
-          Phase2Validator.Result passed =
-              evaluateMint(script(language, UplcAst.Version.V1_1_0), pv);
-          assertTrue(passed.valid(), () -> where + " 1.1.0: " + passed.errors());
-          assertTrue(
-              logicallyValid(script(language, UplcAst.Version.V1_1_0), pv),
-              where + " 1.1.0 counting");
-        }
+    LeiosPrototype.resetForTesting();
+    for (WitnessSet.PlutusScript.Language language :
+        List.of(
+            WitnessSet.PlutusScript.Language.V1,
+            WitnessSet.PlutusScript.Language.V2,
+            WitnessSet.PlutusScript.Language.V3)) {
+      for (int pv : new int[] {11, 12}) {
+        String where = language + " unarmed PV " + pv;
+        Phase2Validator.Result refused = evaluateMint(script(language, UplcAst.Version.V1_2_0), pv);
+        assertFalse(refused.valid(), where + " 1.2.0");
+        assertTrue(
+            refused.errors().stream().anyMatch(e -> e.contains("Plutus Core language version")),
+            () -> where + ": " + refused.errors());
+        assertFalse(
+            logicallyValid(script(language, UplcAst.Version.V1_2_0), pv),
+            where + " 1.2.0 counting");
+        Phase2Validator.Result passed = evaluateMint(script(language, UplcAst.Version.V1_1_0), pv);
+        assertTrue(passed.valid(), () -> where + " 1.1.0: " + passed.errors());
+        assertTrue(
+            logicallyValid(script(language, UplcAst.Version.V1_1_0), pv),
+            where + " 1.1.0 counting");
       }
     }
   }

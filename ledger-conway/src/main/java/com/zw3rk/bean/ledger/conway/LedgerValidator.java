@@ -16,11 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
-import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -781,7 +778,7 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * The Leios prototype generation whose WITHDRAWAL semantics this validator applies. Default
-   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W36)} and therefore
+   * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W42)} and therefore
    * Conway's unconditional exact drain. Every construction site that does not arm it stays
    * byte-identical to the previous W35 default, and the Conway era can never acquire the Dijkstra
    * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#NONE} or a later
@@ -790,9 +787,10 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
    * authoritative source is the DECODED BODY's own generation ({@code
    * DijkstraTransaction.prototype}) — per transaction, derived from the bytes, and therefore
-   * incapable of applying w36 semantics to a w35 or Conway transaction. Only the composition roots
-   * that have no decoded Dijkstra body in hand (the mempool, the dry run, the phase-1 follow
-   * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
+   * incapable of applying Leios (W42) semantics to a pre-W42 or Conway transaction. Only the
+   * composition roots that have no decoded Dijkstra body in hand (the mempool, the dry run, the
+   * phase-1 follow monitor) fall back to the armed value, exactly as the decoders do in {@code
+   * decode(byte[])}.
    */
   private LeiosPrototype withdrawalPrototype = LeiosPrototype.NONE;
 
@@ -875,15 +873,15 @@ public final class LedgerValidator implements AdmissionRules {
    * {@link #withdrawalRuleFor} against an explicit generation and resolved-input view.
    *
    * <pre>
-   *   mode(tx) = EXACT_DRAIN    when w35
-   *            = EXACT_DRAIN    when atLeast(w36) and plutusLegacyMode(tx)
-   *            = UP_TO_BALANCE  when atLeast(w36) and not plutusLegacyMode(tx)
+   *   mode(tx) = EXACT_DRAIN    when pre-W42
+   *            = EXACT_DRAIN    when atLeast(w42) and plutusLegacyMode(tx)
+   *            = UP_TO_BALANCE  when atLeast(w42) and not plutusLegacyMode(tx)
    * </pre>
    *
-   * The comparison is {@code atLeast(W36)}: the up-to-balance rule arrived in w36 and its
-   * successors keep it unless their own revision changes it, so a later generation is never read as
-   * w35 here (see {@link LeiosPrototype}, "Comparing generations"). A generation that changes the
-   * withdrawal semantics must change this test when it is implemented.
+   * The comparison is {@code atLeast(W42)}: the up-to-balance rule arrived in w36 and W42 keeps it
+   * unless its own revision changes it, so a later generation is never read as pre-W42 here (see
+   * {@link LeiosPrototype}, "Comparing generations"). A generation that changes the withdrawal
+   * semantics must change this test when it is implemented.
    */
   public static WithdrawalRule withdrawalRule(
       LeiosPrototype prototype,
@@ -903,7 +901,7 @@ public final class LedgerValidator implements AdmissionRules {
     // A transaction that withdraws nothing never reaches the amount test, so the needed-set scan
     // behind plutusLegacyMode would be built for a verdict nobody reads. Answering the trivial case
     // here keeps the mode a pure function of the transaction while leaving the common path alone.
-    if (tx.withdrawalEntries().isEmpty() || !prototype.atLeast(LeiosPrototype.W36)) {
+    if (tx.withdrawalEntries().isEmpty() || !prototype.atLeast(LeiosPrototype.W42)) {
       return WithdrawalRule.EXACT_DRAIN;
     }
     return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels)
@@ -2346,6 +2344,10 @@ public final class LedgerValidator implements AdmissionRules {
    * the era validators that own their own version state ({@code DijkstraLedgerValidator}). Only the
    * metadatum size bound and the distinct-label rule consult it; see the instance method's javadoc
    * for why.
+   *
+   * <p>The remaining rules are protocol-version gated (see {@link AuxiliaryDataRules}): {@code
+   * #6.259} auxiliary-map key {@code 5} ({@code plutus_v4_script}) is admitted only from protocol
+   * major 12, and a duplicate outer {@code #6.259} map key is refused from protocol major 12.
    */
   public static void requireAuxiliaryData(
       byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
@@ -2358,88 +2360,7 @@ public final class LedgerValidator implements AdmissionRules {
       // a non-hash32 there too, so propagating that refusal is the matching verdict.
       return;
     }
-    byte[] declared = ConwayTx.auxDataHash(bodyBytes);
-    if (rawAuxiliaryData == null) {
-      if (declared != null) {
-        throw new ValidationException(
-            "auxiliary_data_hash present but the tx carries no auxiliary data",
-            new ConwayApplyTxErr.MissingMetadata(declared));
-      }
-      return;
-    }
-    byte[] computed = Blake2b.hash256(rawAuxiliaryData);
-    if (declared == null) {
-      throw new ValidationException(
-          "auxiliary data present but the tx body declares no auxiliary_data_hash",
-          new ConwayApplyTxErr.MissingMetadataHash(computed));
-    }
-    if (!Arrays.equals(computed, declared)) {
-      throw new ValidationException(
-          "auxiliary_data_hash does not match the auxiliary data",
-          new ConwayApplyTxErr.ConflictingMetadataHash(declared, computed));
-    }
-    if (protocolMajor > 2) {
-      try {
-        ConwayTx.requireValidMetadata(rawAuxiliaryData);
-      } catch (RuntimeException badMetadata) {
-        throw new ValidationException(badMetadata.getMessage());
-      }
-      // CBOR6-2 (batch-2 half): the #6.259 auxiliary-data keys the ledger decodes. See
-      // requireAuxiliaryDataKeys.
-      requireAuxiliaryDataKeys(rawAuxiliaryData, protocolMajor);
-    }
-    if (protocolMajor >= MetadataLabels.DISTINCT_FROM_MAJOR) {
-      // E8: from decoder version 9 the metadata map fails on a repeated label (decodeMap,
-      // Decoding/Decoder.hs:800-819 at a8202cd7f3); before it the last value was kept.
-      OptionalLong repeated = MetadataLabels.firstRepeated(rawAuxiliaryData);
-      if (repeated.isPresent()) {
-        throw new ValidationException(
-            "duplicate metadata label "
-                + Long.toUnsignedString(repeated.getAsLong())
-                + ": the metadata map takes no repeated label from protocol major "
-                + MetadataLabels.DISTINCT_FROM_MAJOR);
-      }
-    }
-  }
-
-  /**
-   * CBOR6-2 (batch-2 half; batch 1 owns {@link ConwayTx#requireValidMetadata}): the {@code #6.259}
-   * auxiliary-data map takes only the keys the ledger decodes — {@code 0} (transaction metadata),
-   * {@code 1} (native scripts) and {@code 2} to {@code 5} (Plutus V1 to V4 scripts). Key {@code 5}
-   * (Plutus V4 scripts) is admitted only from protocol major 12, and a repeated key is refused from
-   * protocol major 12 (upstream {@code decodeAuxData}, cardano-ledger {@code Alonzo/TxAuxData.hs}).
-   * Any other key is refused at every version: the ledger has no decoder for it, so accepting it
-   * would admit auxiliary data the network drops at decode.
-   */
-  private static void requireAuxiliaryDataKeys(byte[] rawAuxiliaryData, int protocolMajor) {
-    CborReader reader = new CborReader(MemorySegment.ofArray(rawAuxiliaryData));
-    if (reader.peekMajorType() != 6) {
-      return;
-    }
-    if (reader.readTag() != 259) {
-      return;
-    }
-    if (reader.peekMajorType() != 5) {
-      // Not a map: requireValidMetadata already refused it above; nothing more to judge here.
-      return;
-    }
-    long n = reader.readMapHeader();
-    boolean indefinite = n < 0;
-    Set<Long> seenKeys = new HashSet<>();
-    for (long i = 0; indefinite ? !reader.tryReadBreak() : i < n; i++) {
-      long key = reader.readInt();
-      if (key < 0 || key > 5) {
-        throw new ValidationException("unknown auxiliary_data map key " + key);
-      }
-      if (key == 5 && protocolMajor < 12) {
-        throw new ValidationException(
-            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
-      }
-      if (protocolMajor >= 12 && !seenKeys.add(key)) {
-        throw new ValidationException("duplicate auxiliary_data map key " + key);
-      }
-      reader.skipValue();
-    }
+    AuxiliaryDataRules.requireAuxiliaryData(bodyBytes, rawAuxiliaryData, protocolMajor);
   }
 
   /**

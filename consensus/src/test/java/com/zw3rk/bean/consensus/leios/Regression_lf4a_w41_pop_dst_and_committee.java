@@ -65,13 +65,11 @@ final class Regression_lf4a_w41_pop_dst_and_committee {
     return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4, committeeSize, 10);
   }
 
-  /** (+) W41 proves possession under the dedicated PoP tag, as W36 does. */
+  /** (+) W41 proves possession under the dedicated PoP tag; unarmed keeps the signing tag. */
   @Test
   void w41UsesThePossessionProofTag() {
     assertEquals(BlsVote.PopDst.POP_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
-    assertEquals(
-        LeiosPopDst.forPrototype(LeiosPrototype.W36, null),
-        LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
+    assertEquals(BlsVote.PopDst.SIGNING_SUITE, LeiosPopDst.forPrototype(LeiosPrototype.NONE, null));
   }
 
   /** (−) The w35 tag stays w35's alone. */
@@ -82,15 +80,12 @@ final class Regression_lf4a_w41_pop_dst_and_committee {
         LeiosPopDst.forPrototype(LeiosPrototype.W42, null));
   }
 
-  /** (+) W41 seats the top N by count, exactly as W36. */
+  /** (+) W41 seats the top N by count. */
   @Test
   void w41SeatsTheTopNByCount() {
     LeiosParams three = paramsWithCommitteeSize(3);
     assertEquals(
         List.of(1, 2, 3),
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W42)));
-    assertEquals(
-        seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W36)),
         seatedPoolIds(LeiosSeatCommittee.select(tenPools(), three, LeiosPrototype.W42)));
   }
 

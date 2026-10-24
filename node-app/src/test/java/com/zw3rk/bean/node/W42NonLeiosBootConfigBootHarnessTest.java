@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
@@ -43,9 +44,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * W42-0-R1: a node without {@code --leios} is {@link LeiosPrototype#NONE}, so {@code atLeast(W36)}
- * and {@code atLeast(W42)} are false on mainnet, preview and preprod. A 16-key Leios genesis arms
- * W36. A 24-key one resolves to W42 and the boot arms it. The incomplete opt-in is ignored.
+ * W42-0-R1: a node without {@code --leios} is {@link LeiosPrototype#NONE}, so {@code atLeast(W42)}
+ * is false on mainnet, preview and preprod. A 16-key Leios genesis is refused. A 24-key one
+ * resolves to W42 and the boot arms it.
  *
  * <p>Runs in the boot-harness JVM: {@link BootConfigStage#resolve} arms process-wide latches.
  */
@@ -57,7 +58,6 @@ final class W42NonLeiosBootConfigBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
@@ -79,26 +79,27 @@ final class W42NonLeiosBootConfigBootHarnessTest {
     assertPublicNetworkStaysNonLeios("preprod", 1L);
   }
 
-  /** (+) Sixteen top-level keys, the live Musashi shape, arm W36 and not W42. */
+  /** (+) Sixteen top-level keys, the retired Musashi shape, refuse the boot. */
   @Test
-  void a16KeyLeiosGenesisArmsW36() throws Exception {
+  void a16KeyLeiosGenesisIsRefused() throws Exception {
     String sixteen = sixteenKeyGenesis();
     assertEquals(16, topLevelKeys(sixteen));
-    assertSame(LeiosPrototype.W36, DijkstraGenesis.parse(sixteen).prototype());
-    assertFalse(LeiosPrototype.W36.atLeast(LeiosPrototype.W42));
 
     Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
     Files.writeString(dir.resolve("dijkstra-genesis.json"), sixteen);
-    BootConfigStage.resolve(leiosArgs(shelley, true));
+    IllegalArgumentException refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> BootConfigStage.resolve(leiosArgs(shelley, true)));
+    assertTrue(refused.getMessage().contains("24"), refused.getMessage());
 
-    assertSame(LeiosPrototype.W36, LeiosPrototype.active());
-    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
     assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
   /**
-   * (+) Twenty-four top-level keys are detected as W42 and the boot arms them. The incomplete
-   * opt-in is not set. The banner names rc-2026w42.
+   * (+) Twenty-four top-level keys are detected as W42 and the boot arms them. The banner names
+   * rc-2026w42.
    */
   @Test
   void a24KeyLeiosGenesisIsDetectedAsW42AndArms() throws Exception {
@@ -111,23 +112,8 @@ final class W42NonLeiosBootConfigBootHarnessTest {
 
     Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
     Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
     BootConfigStage.resolve(leiosArgs(shelley, true));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
-    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
-    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
-  }
-
-  /** (+) The dev/test opt-in arms the same 24-key genesis as W42. */
-  @Test
-  void a24KeyLeiosGenesisArmsW42WhenTheIncompleteOptInIsSet() throws Exception {
-    String twentyFour = resource("/genesis/synthetic-dijkstra-genesis-w41.json");
-    Path shelley = copyResource("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
-    Files.writeString(dir.resolve("dijkstra-genesis.json"), twentyFour);
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    BootConfigStage.resolve(leiosArgs(shelley, true));
-    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
-    assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W36));
     assertTrue(LeiosPrototype.active().atLeast(LeiosPrototype.W42));
   }
 
@@ -141,20 +127,23 @@ final class W42NonLeiosBootConfigBootHarnessTest {
     BootConfigStage.BootConfig cfg = BootConfigStage.resolve(leiosArgs(shelley, false, network));
 
     assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), network);
-    assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W36), network);
     assertFalse(LeiosPrototype.NONE.atLeast(LeiosPrototype.W42), network);
-    assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W36), network);
     assertFalse(LeiosPrototype.active().atLeast(LeiosPrototype.W42), network);
     assertNull(cfg.refScriptCapSchedule(), network + " must not take the dijkstra sibling");
     assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active(), network);
   }
 
-  /** The synthetic w36 fixture is the 16-key Musashi shape, including {@code maxPledgeLeverage}. */
+  /**
+   * The synthetic w36 fixture is the retired 16-key Musashi shape, including {@code
+   * maxPledgeLeverage}.
+   */
   private static String sixteenKeyGenesis() throws IOException {
     String w36 = resource("/genesis/synthetic-dijkstra-genesis-w36.json");
     assertEquals(16, topLevelKeys(w36));
     assertTrue(w36.contains("\"maxPledgeLeverage\""));
-    assertSame(LeiosPrototype.W36, DijkstraGenesis.parse(w36).prototype());
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> DijkstraGenesis.parse(w36).prototype());
+    assertTrue(e.getMessage().contains("24"), e.getMessage());
     return w36;
   }
 

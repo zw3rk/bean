@@ -82,8 +82,8 @@ final class Regression_lf4_w41_forge_header_shape {
   }
 
   @Test
-  void aW36DijkstraForgeStillFollowsTheDetector() throws IOException {
-    ForgeLoop loop = loop("auto36", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.W36);
+  void aNonLeiosDijkstraForgeStillFollowsTheDetector() throws IOException {
+    ForgeLoop loop = loop("auto36", DIJKSTRA_MAJOR, LeiosHeaderMode.AUTO, LeiosPrototype.NONE);
     assertEquals(10, fieldCount(forge(loop)), "w36 AUTO with an empty detector forges 10");
   }
 
@@ -101,8 +101,8 @@ final class Regression_lf4_w41_forge_header_shape {
   }
 
   @Test
-  void aV1OverrideStillForcesTenFieldsUnderW36() throws IOException {
-    ForgeLoop loop = loop("v136", DIJKSTRA_MAJOR, LeiosHeaderMode.V1, LeiosPrototype.W36);
+  void aV1OverrideStillForcesTenFieldsWhenUnarmed() throws IOException {
+    ForgeLoop loop = loop("v136", DIJKSTRA_MAJOR, LeiosHeaderMode.V1, LeiosPrototype.NONE);
     assertEquals(10, fieldCount(forge(loop)));
   }
 

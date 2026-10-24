@@ -59,7 +59,7 @@ final class W42PoolReapBlsStampTest {
 
   @Test
   void belowW42TheSameKeyRenewsAtTheNextEpoch() {
-    LedgerState s = seeded(LeiosPrototype.W36);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     register(s, POOL, filled(32, 0x11), withKey(0x01));
     s.tickEpoch();
     s.tickEpoch();
@@ -164,7 +164,7 @@ final class W42PoolReapBlsStampTest {
   }
 
   @Test
-  void v14RoundTripsTheStampAndAW36CheckpointStaysBelowV14() {
+  void v14RoundTripsTheStampAndANonW42CheckpointStaysBelowV14() {
     LedgerState live = w42();
     register(live, POOL, filled(32, 0x11), withKey(0x01));
     byte[] v14 = LedgerStateCheckpointCodec.encode(live.snapshot());
@@ -177,10 +177,10 @@ final class W42PoolReapBlsStampTest {
     assertEquals(Optional.of(300L), restored.leiosKeyStampFor(POOL_HEX, 302L));
     assertArrayEquals(v14, LedgerStateCheckpointCodec.encode(restored.snapshot()));
 
-    LedgerState w36 = seeded(LeiosPrototype.W36);
-    register(w36, POOL, filled(32, 0x11), withKey(0x01));
-    byte[] older = LedgerStateCheckpointCodec.encode(w36.snapshot());
-    assertTrue(versionOf(older) < 14, "a W36 stamp set stays on the pre-v14 layout");
+    LedgerState preW42 = seeded(LeiosPrototype.NONE);
+    register(preW42, POOL, filled(32, 0x11), withKey(0x01));
+    byte[] older = LedgerStateCheckpointCodec.encode(preW42.snapshot());
+    assertTrue(versionOf(older) < 14, "a pre-W42 stamp set stays on the pre-v14 layout");
     LedgerState loaded = new LedgerState();
     loaded.restore(LedgerStateCheckpointCodec.decode(older));
     assertTrue(loaded.w42BlsStamp(POOL_HEX).isEmpty());
@@ -234,7 +234,7 @@ final class W42PoolReapBlsStampTest {
    */
   @Test
   void aSameKeyAdoptionKeepsAHistoricalStamp() {
-    LedgerState s = seeded(LeiosPrototype.W36);
+    LedgerState s = seeded(LeiosPrototype.NONE);
     register(s, POOL, filled(32, 0x11), withKey(0x01));
     assertEquals(Optional.of(300L), s.leiosKeyStampFor(POOL_HEX, EPOCH + 2));
     assertTrue(s.w42BlsStamp(POOL_HEX).isEmpty());

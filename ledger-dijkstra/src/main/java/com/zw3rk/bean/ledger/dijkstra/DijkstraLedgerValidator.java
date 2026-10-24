@@ -129,18 +129,20 @@ import java.util.Set;
  * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}); from {@code prototype-2026w36} on
  * it is also produced value of its level and is paid into the account after the level's
  * certificates (E17, {@link #appliedDirectDeposits}). {@code account_balance_intervals} gets its
- * <b>structural</b> check (well-formed interval, both bounds not nil) while the state-dependent
- * balance-bound — which is not even wired in the reference ledger at the pinned commit — is
- * deferred. Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule does.
+ * <b>structural</b> check (well-formed interval, both bounds not nil) and its reward-account
+ * <b>network-id check</b> here ({@link #requireIntervalNetwork}), while the state-dependent
+ * balance-bound ({@code lower <= resultingBalance < upper}) is enforced by {@link
+ * #requireAccountBalanceIntervals} when account state is available (on the phase-2-valid arm for
+ * hierarchies). Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule
+ * does.
  *
  * <h2>Deferred Dijkstra-only features</h2>
  *
- * Ref-script fee-tier protocol parameters (34-37) and the state-dependent {@code
- * account_balance_intervals} balance-bound remain out of scope. Phase 2 (Plutus evaluation, V4 and
- * guarding scripts included) is not this validator's: under rc-2026w41 the block path runs {@link
- * DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type defers the
- * whole transaction (below), except under rc-2026w41 a guarding redeemer or PlutusV4 witness
- * scripts, which are judged.
+ * Ref-script fee-tier protocol parameters (34-37) remain out of scope. Phase 2 (Plutus evaluation,
+ * V4 and guarding scripts included) is not this validator's: under rc-2026w41 the block path runs
+ * {@link DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type
+ * defers the whole transaction (below), except under rc-2026w41 a guarding redeemer or PlutusV4
+ * witness scripts, which are judged.
  *
  * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
  * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
@@ -773,7 +775,7 @@ public final class DijkstraLedgerValidator {
         new LevelState(certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, 0, prototype)));
     for (int i = 0; i < subConways.size(); i++) {
       Transaction sub = subConways.get(i);
-      if (!prototype.atLeast(LeiosPrototype.W36)) {
+      if (!prototype.atLeast(LeiosPrototype.W42)) {
         states.add(
             new LevelState(
                 certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, i + 1, prototype)));
@@ -814,7 +816,7 @@ public final class DijkstraLedgerValidator {
       return null;
     }
     CertState.DRepRegistrations dreps = new CertState.DRepRegistrations(drepSeed);
-    if (prototype.atLeast(LeiosPrototype.W36)) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
       for (int i = 0; i < subCount; i++) {
         dreps.applyValidated(subConways.get(i));
       }
@@ -939,7 +941,7 @@ public final class DijkstraLedgerValidator {
     List<TxLevelProjection.TxLevel> levels = new ArrayList<>(subs.size() + 1);
     for (SubTransaction sub : subs) {
       Transaction subConway = withGuards(sub.body());
-      if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
+      if (!parent.prototype().atLeast(LeiosPrototype.W42)) {
         // E16: from w36 on a sub level's withdrawal is folded, and taken from its account.
         requireNoUncheckedWithdrawals(subConway, "sub-transaction");
         // T15: from w36 on a sub level's certificates and governance are folded too.
@@ -1400,7 +1402,7 @@ public final class DijkstraLedgerValidator {
     // f3104f00) admits a sub-level withdrawal when delegated to a DRep (Rules/SubLedger.hs:257) and
     // never takes it from the account, so under w35 a sub-level withdrawal stays refused.
     if (phase2Valid) {
-      if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+      if (parent.prototype().atLeast(LeiosPrototype.W42)) {
         requireHierarchyWithdrawals(parentConway, parentWits, subs);
       } else {
         LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
@@ -1697,7 +1699,7 @@ public final class DijkstraLedgerValidator {
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
     // agree, and a hierarchy the closure applier would refuse there leaves nothing in the pass.
-    if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
+    if (!parent.prototype().atLeast(LeiosPrototype.W42)) {
       for (SubTransaction sub : subs) {
         requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
       }
@@ -1716,7 +1718,7 @@ public final class DijkstraLedgerValidator {
     if (phase2Valid) {
       if (pinnedAccounts != null) {
         for (Transaction subConway : subConways) {
-          if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+          if (parent.prototype().atLeast(LeiosPrototype.W42)) {
             pinnedAccounts.applyValidated(subConway);
           } else {
             pinnedAccounts.applyWithdrawals(subConway);
@@ -1726,7 +1728,7 @@ public final class DijkstraLedgerValidator {
       }
       recordAccountEffects(parentConway);
       if (pinnedDRepRegistrations != null) {
-        if (parent.prototype().atLeast(LeiosPrototype.W36)) {
+        if (parent.prototype().atLeast(LeiosPrototype.W42)) {
           for (Transaction subConway : subConways) {
             pinnedDRepRegistrations.applyValidated(subConway);
           }
@@ -1785,7 +1787,7 @@ public final class DijkstraLedgerValidator {
     }
     RewardAccountView.AccountFacts original = originalAccounts(parentConway, subConways);
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(original);
-    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    current.setWithdrawalPrototype(LeiosPrototype.W42);
     for (Transaction sub : subConways) {
       requireSubLevelWithdrawalAccounts(sub, original, current, parentConway);
       // Withdrawals, then the level's certificates (SUBCERTS, T15), then its deposits: the
@@ -1859,7 +1861,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
-    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    current.setWithdrawalPrototype(LeiosPrototype.W42);
     List<Transaction> inOrder = new ArrayList<>(subConways);
     inOrder.add(parentConway);
     for (Transaction level : inOrder) {
@@ -1897,8 +1899,8 @@ public final class DijkstraLedgerValidator {
    * com.zw3rk.bean.ledger.conway.Addresses#rewardAccountCredential}.
    *
    * <p>Judged only when the account state is wired (a pass overlay or an explicit reward view), on
-   * the phase-2-valid arm of a W36+ hierarchy — matching {@link #requireDirectDepositAccounts}, so
-   * bare structural unit tests without wired accounts stay untouched. Skipped entirely below W36
+   * the phase-2-valid arm of a W42 hierarchy — matching {@link #requireDirectDepositAccounts}, so
+   * bare structural unit tests without wired accounts stay untouched. Skipped entirely below W42
    * and whenever neither account source is wired.
    */
   private void requireAccountBalanceIntervals(
@@ -1906,7 +1908,7 @@ public final class DijkstraLedgerValidator {
       List<SubTransaction> subs,
       Transaction parentConway,
       List<Transaction> subConways) {
-    if (!parent.prototype().atLeast(LeiosPrototype.W36)) {
+    if (!parent.prototype().atLeast(LeiosPrototype.W42)) {
       return;
     }
     if (pinnedAccounts == null && rewardAccounts == null) {
@@ -1936,7 +1938,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
-    current.setWithdrawalPrototype(LeiosPrototype.W36);
+    current.setWithdrawalPrototype(LeiosPrototype.W42);
     for (int i = 0; i < subs.size(); i++) {
       checkIntervalBalances(subBounds.get(i), current, parentConway, "sub-tx");
       current.applyValidated(subConways.get(i));
@@ -2217,7 +2219,7 @@ public final class DijkstraLedgerValidator {
       boolean phase2Valid) {
     // w41 (cardano-ledger 505fa722, Rules/Utxo.hs:369-387): both conservation checks run only for a
     // phase-2-valid transaction; the caller gates that (validateWithSubTransactions, LF4).
-    if (!prototype.atLeast(LeiosPrototype.W36)
+    if (!prototype.atLeast(LeiosPrototype.W42)
         || !LedgerValidator.plutusLegacyMode(
             parentConway, parentWits, parentResolved, providedScriptsOf(subs))) {
       return;
@@ -2811,7 +2813,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
     List<Transaction> levels = new ArrayList<>();
-    if (prototype.atLeast(LeiosPrototype.W36)) {
+    if (prototype.atLeast(LeiosPrototype.W42)) {
       levels.addAll(subConways);
     }
     levels.add(parentConway);
@@ -3223,7 +3225,7 @@ public final class DijkstraLedgerValidator {
    * 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
    */
   private static List<Transaction.DirectDeposit> appliedDirectDeposits(DijkstraTransaction body) {
-    if (!body.prototype().atLeast(LeiosPrototype.W36)) {
+    if (!body.prototype().atLeast(LeiosPrototype.W42)) {
       return List.of();
     }
     return body.directDepositsDecoded()
@@ -3262,20 +3264,19 @@ public final class DijkstraLedgerValidator {
    * carries the entries in that case only ({@link #appliedDirectDeposits}), so Conway's
    * conservation, the aggregate, the pass overlay and the stake fold all read them from there.
    *
-   * <h2>account_balance_intervals (key 26) — structural check enforced; balance-bound deferred</h2>
+   * <h2>account_balance_intervals (key 26) — structural + network checks here; balance-bound in
+   * {@link #requireAccountBalanceIntervals}</h2>
    *
    * The interval's <b>structural</b> validity is enforced by decoding it ({@link
    * AccountBalanceIntervals#decode}): each interval is a well-formed 2-element {@code [lower/nil,
    * upper/nil]} with at least one bound present (the upstream {@code "Both interval bounds cannot
    * be nil."} invariant, {@code Dijkstra/Scripts.hs}). The <b>balance-bound</b> check itself
    * ({@code lower <= resultingBalance < upper}) is <em>state-dependent</em> (it needs the account's
-   * resulting balance, which bean does not track) AND is <em>not yet wired even in the reference
-   * ledger</em> at the pinned commit — {@code account_balance_intervals} appears in no UTXO /
-   * SubUtxo / Utxos {@code TransitionRule}; its only consumer is {@code
-   * guardDijkstraFeaturesForPlutusV1toV3} ({@code Dijkstra/TxInfo.hs}), which merely forbids it
-   * under a PlutusV1-V3 script context. bean therefore decodes + structurally-validates it and
-   * defers the bound check (graceful skip, not a false-reject), to be wired when account state
-   * lands.
+   * resulting balance): it is enforced by {@link #requireAccountBalanceIntervals}, which runs on
+   * the phase-2-valid arm once account state is available, checking every level's intervals against
+   * the accounts as the earlier levels leave them. This method performs the stateless half —
+   * structural validity plus the network check below — so a malformed interval or a wrong-network
+   * account is rejected as part of phase-1 on either arm.
    *
    * <p>The {@code prototype-2026w36} map is keyed by reward account, and its network is judged
    * here, as {@code WrongNetworkInAccountBalanceIntervals} (Q21, {@link #requireIntervalNetwork}):
@@ -3335,12 +3336,13 @@ public final class DijkstraLedgerValidator {
                     intervals, "WrongNetworkInStartingAccountBalanceIntervals", body);
               }
             });
-    // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) half of 26 is assert-absent,
-    // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
-    // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
-    // DijkstraDeferredSetTest. Key 25's account-state half is applied from w36 on (E17,
-    // appliedDirectDeposits), and its registered-account check (DirectDepositAccountsMissing,
-    // Q22) is requireDirectDepositAccounts: it needs the accounts after the level's certificates.
+    // The STATE-DEPENDENT half of 26 (account_balance_intervals' balance-bound `lower <=
+    // resultingBalance < upper`) is enforced by requireAccountBalanceIntervals when account state
+    // is available (phase-2-valid arm); without account state it stays a graceful skip, not a
+    // false-reject — pinned by DijkstraDeferredSetTest. Key 25's account-state half is applied
+    // from w36 on (E17, appliedDirectDeposits), and its registered-account check
+    // (DirectDepositAccountsMissing, Q22) is requireDirectDepositAccounts: it needs the accounts
+    // after the level's certificates.
   }
 
   /**
@@ -3355,8 +3357,9 @@ public final class DijkstraLedgerValidator {
    * accounts whose {@code aaNetworkId} differs ({@code Entities.hs:467-471}, {@code :481-513}). The
    * pin {@code a8202cd7f3} is the same ({@code Entities.hs:286-287}, {@code :417-460}). The w35
    * ledger {@code f3104f00} keys the map by credential and has no such rule; a w35 map names no
-   * network ({@link AccountBalanceIntervals#wrongNetworkAccounts}). The membership and
-   * balance-bound halves of the same rules stay deferred (see {@link
+   * network ({@link AccountBalanceIntervals#wrongNetworkAccounts}). The membership half of the same
+   * rules stays deferred; the balance-bound half is enforced by {@link
+   * #requireAccountBalanceIntervals} when account state is available (see {@link
    * #validateDirectDepositsAndIntervals}). A no-op when no network is configured.
    */
   private void requireIntervalNetwork(

@@ -62,7 +62,6 @@ final class W42EbClosureRefusalTest {
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -165,7 +164,6 @@ final class W42EbClosureRefusalTest {
   }
 
   private static void arm() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
   }
 

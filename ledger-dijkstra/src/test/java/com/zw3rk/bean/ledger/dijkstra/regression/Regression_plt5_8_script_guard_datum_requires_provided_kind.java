@@ -116,7 +116,7 @@ final class Regression_plt5_8_script_guard_datum_requires_provided_kind {
   }
 
   private static void validate(byte[] tx, Map<Transaction.Input, UtxoEntry> utxo) {
-    HierarchyWire.validator(utxo).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36));
+    HierarchyWire.validator(utxo).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
   }
 
   private static byte[] guarded(byte[] guardCred, byte[] datum) {

@@ -22,7 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Places the 16-key W36 dijkstra fixture beside a shelley genesis. A {@code --leios} boot refuses
+ * Places the 24-key W41 dijkstra fixture beside a shelley genesis. A {@code --leios} boot refuses
  * to start when that sibling is absent. A boot without {@code --leios} does not read it.
  */
 final class W36LeiosSibling {
@@ -31,9 +31,9 @@ final class W36LeiosSibling {
 
   static void writeBeside(Path shelleyGenesis) throws IOException {
     try (InputStream in =
-        W36LeiosSibling.class.getResourceAsStream("/genesis/synthetic-dijkstra-genesis-w36.json")) {
+        W36LeiosSibling.class.getResourceAsStream("/genesis/synthetic-dijkstra-genesis-w41.json")) {
       if (in == null) {
-        throw new IllegalStateException("missing /genesis/synthetic-dijkstra-genesis-w36.json");
+        throw new IllegalStateException("missing /genesis/synthetic-dijkstra-genesis-w41.json");
       }
       Files.write(shelleyGenesis.resolveSibling("dijkstra-genesis.json"), in.readAllBytes());
     }

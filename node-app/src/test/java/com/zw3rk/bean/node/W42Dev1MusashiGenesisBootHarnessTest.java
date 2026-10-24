@@ -104,7 +104,6 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
@@ -114,7 +113,6 @@ final class W42Dev1MusashiGenesisBootHarnessTest {
 
   @Test
   void devnetGenesisSuppliesTheClockTheScheduleAndTheHeaderParameters() throws Exception {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     BootConfigStage.BootConfig boot = BootConfigStage.resolve(devnetArgs());
     ShelleyGenesis genesis = boot.shelleyGenesis().orElseThrow();
 

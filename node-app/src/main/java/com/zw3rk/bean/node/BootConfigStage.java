@@ -187,7 +187,7 @@ final class BootConfigStage {
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
-    // 16 top-level keys is W36, 24 is W42, and any other count is refused.
+    // 24 top-level keys is W42, and any other count is refused.
     // -Dcardano.bean.leios.prototype
     // may only assert that count; a contradiction refuses boot.
     //
@@ -203,8 +203,8 @@ final class BootConfigStage {
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
     // armed: every reader of LeiosPrototype.active() falls back to NONE, the explicit non-Leios
-    // state below W36 (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so
-    // atLeast(W36) and atLeast(W42) stay false. The level projection stays the Conway identity,
+    // state (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so atLeast(W42) stays
+    // false. The level projection stays the Conway identity,
     // and no BLS backend is needed.
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
@@ -216,13 +216,12 @@ final class BootConfigStage {
                   () ->
                       new IllegalArgumentException(
                           "--leios requires dijkstra-genesis.json beside the shelley genesis:"
-                              + " 16 top-level keys is W36 and 24 is W42"));
+                              + " 24 top-level keys is W42"));
       LeiosPrototype.requireAssertionAgrees(leiosPrototype);
       // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
       // A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42. arm() accepts it. -Dcardano.bean.leios.w42.allowIncomplete is
-      // ignored.
+      // A 24-key genesis is W42. arm() accepts it.
       LeiosPrototype.arm(leiosPrototype);
       if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
@@ -273,7 +272,7 @@ final class BootConfigStage {
             .orElse(DEFAULT_MAX_RB_BODY_SIZE);
     final LeiosParams leiosParams =
         resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
-    // L-GOVPARAM: from w36 the Leios parameters are governed, so the genesis file is only where
+    // L-GOVPARAM: from W42 the Leios parameters are governed, so the genesis file is only where
     // they START. The schedule overlays every enacted ParameterChange (keys 40-48) per entering
     // epoch; the RATIFY monitor feeds it and the producer reads through it. Under w35 there is
     // nothing governed and the compiled parameters stand (identity source).

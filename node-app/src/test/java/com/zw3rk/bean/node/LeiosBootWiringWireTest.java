@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -60,43 +59,32 @@ final class LeiosBootWiringWireTest {
   @AfterEach
   void disarm() {
     LeiosPrototype.resetForTesting();
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     System.clearProperty(LeiosOfferIntake.INTAKE_PROPERTY);
   }
 
   @Test
-  void noneAndW36SpeakW36AndW42SpeaksW42() {
+  void noneSpeaksW36AndW42SpeaksW42() {
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(null));
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.NONE));
-    assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.W36));
     assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.W42));
   }
 
   /**
-   * An unarmed process speaks W36. Arming W42 needs no opt-in and speaks {@link
-   * WireGeneration#W42}. After a reset, W36 still speaks W36.
+   * An unarmed process speaks W36. Arming W42 speaks {@link WireGeneration#W42}. After a reset,
+   * NONE still speaks W36.
    */
   @Test
   void anUnarmedProcessStaysOnW36AndAnArmedW42SpeaksW42() {
     assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.active()));
 
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
     LeiosPrototype.arm(LeiosPrototype.W42);
     assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
     assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.active()));
 
     LeiosPrototype.resetForTesting();
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.NONE);
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.active()));
-  }
-
-  @Test
-  void anOptedInW42ArmMapsToTheW42Wire() {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    LeiosPrototype.arm(LeiosPrototype.W42);
-    assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
-    assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.active()));
   }
 
   @Test
@@ -136,7 +124,6 @@ final class LeiosBootWiringWireTest {
 
   @Test
   void theDemoWireServeStoresTheArmedGeneration() throws Exception {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     WireGeneration wire = LeiosBootWiring.wireOf(LeiosPrototype.active());
     LeiosRelayStore store = new LeiosRelayStore();

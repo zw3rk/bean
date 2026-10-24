@@ -210,7 +210,7 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
 
   @Test
   void aDijkstraBlockIsJudgedAtTheNamedGeneration() {
-    System.setProperty(LeiosPrototype.PROPERTY, "w36");
+    System.setProperty(LeiosPrototype.PROPERTY, "w42");
     assertEquals(
         LeiosPrototype.active(), HistoryBlockDecode.scanGeneration(BlockView.DIJKSTRA_BLOCK));
     System.setProperty(LeiosPrototype.PROPERTY, "not-a-generation");

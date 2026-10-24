@@ -262,7 +262,7 @@ final class Regression_t15_sub_level_certificates_are_applied {
   }
 
   private static DijkstraTx.DecodedTransaction w36(byte[] tx) {
-    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
   }
 
   // ---- state ------------------------------------------------------------------------------------
@@ -317,7 +317,7 @@ final class Regression_t15_sub_level_certificates_are_applied {
       projected.addAll(DijkstraLedgerValidator.levelProjections(tx));
     }
     RewardAccountView.Overlay overlay = LedgerValidator.openAccountsPass(view, projected);
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     for (DijkstraTx.DecodedTransaction tx : txs) {
       DijkstraLedgerValidator validator = HierarchyWire.validator(utxo());
       validator.pinAccounts(overlay);

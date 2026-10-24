@@ -84,7 +84,7 @@ final class Lf2DijkstraGenesisBootHarnessTest {
 
   private String[] args(boolean leios) throws IOException {
     Path genesis = copy("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
-    copy("/genesis/synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
+    copy("/genesis/synthetic-dijkstra-genesis-w41.json", "dijkstra-genesis.json");
     List<String> a =
         new ArrayList<>(
             List.of(

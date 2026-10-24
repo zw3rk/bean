@@ -1286,7 +1286,7 @@ public final class LedgerStateTracker
       // the two halves of one boundary can never disagree: a state folding W36 while this call site
       // read W35 would return the enacted deposits on the far side of the freeze from every other
       // boundary effect. In production the state carries no override and the two are identical.
-      if (ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36) && dijkstraBlock) {
+      if (ledgerState.leiosPrototype().atLeast(LeiosPrototype.W42) && dijkstraBlock) {
         // Dijkstra Epoch.hs:191-214 — return enacted ∪ removedDueToEnactment before SNAP.
         // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
         // that return, so the obligation moves before the freeze too.

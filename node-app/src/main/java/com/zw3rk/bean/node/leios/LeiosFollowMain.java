@@ -82,7 +82,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * --voter-id} are owner-gated — see {@code lode/plan/leios-participation.md}.) Usage:
  *
  * <pre>gradle :node-app:leiosFollow -PleiosArgs="[--host H] [--port P] [--magic N] [--db DIR] \
- *     [--listen PORT] [--wire w36|w42] [--pool-id HEX --voter-id N] [--committee-pool-ids HEX,HEX,…] \
+ *     [--listen PORT] [--wire w42] [--pool-id HEX --voter-id N] [--committee-pool-ids HEX,HEX,…] \
  *     [--vote-key DIR --voter-id N]"
  * </pre>
  *
@@ -113,12 +113,11 @@ public final class LeiosFollowMain {
   private static final java.util.concurrent.atomic.AtomicBoolean EB_TX_DUMPED =
       new java.util.concurrent.atomic.AtomicBoolean();
 
-  /** {@code --wire w36} or {@code --wire w42}. Anything else is an operator error. */
+  /** {@code --wire w42}. Anything else is an operator error: the w36 wire is retired. */
   private static WireGeneration wireArg(String raw) {
     return switch (raw) {
-      case "w36" -> WireGeneration.W36;
       case "w42" -> WireGeneration.W42;
-      default -> throw new IllegalArgumentException("--wire must be w36 or w42, not '" + raw + "'");
+      default -> throw new IllegalArgumentException("--wire must be w42, not '" + raw + "'");
     };
   }
 
@@ -132,9 +131,9 @@ public final class LeiosFollowMain {
     byte[] poolId = null; // our pool id (cold-key hash) — vote key is DERIVED from it (prototype)
     int voterId = 0; // our committee index (word16) — owner-supplied until the stake snapshot lands
     java.util.List<byte[]> committeePoolIds = new java.util.ArrayList<>(); // verify live votes
-    // This diagnostic follower reads no genesis. It speaks W36 unless the operator names the
-    // generation. The live testnet is W36; a w42 peer needs --wire w42.
-    WireGeneration wire = WireGeneration.W36;
+    // This diagnostic follower reads no genesis. It speaks W42 unless the operator names the
+    // generation (only w42 remains).
+    WireGeneration wire = WireGeneration.W42;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--host" -> host = args[++i];
@@ -311,7 +310,7 @@ public final class LeiosFollowMain {
     // depositing each verified EB/txs/vote into the relay store for onward serving (Level 1) and,
     // when a voting key is configured, casting + diffusing our own committee vote (Level 2).
     // This diagnostic follower reads no genesis. --wire selects the generation; the default is the
-    // w36-line LeiosNotify the live testnet runs.
+    // W42 LeiosNotify the live testnet runs.
     startEbLayer(mux, relayStore, voteCaster, voteVerifier, rbHashBySlot, running, wire);
 
     while (running.get()) {

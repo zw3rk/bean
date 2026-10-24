@@ -387,7 +387,7 @@ public final class StockShapes {
 
   /** Whether {@code held} is a Conway (31) or Dijkstra (46) parameter array, by its header. */
   public static boolean isProtocolParameters(byte[] held) {
-    return isProtocolParameters(held, LeiosPrototype.W36);
+    return isProtocolParameters(held, LeiosPrototype.NONE);
   }
 
   /**
@@ -412,7 +412,7 @@ public final class StockShapes {
    * 46; any other length is refused.
    */
   public static byte[] protocolParameters(byte[] held) {
-    return protocolParameters(held, LeiosPrototype.W36);
+    return protocolParameters(held, LeiosPrototype.NONE);
   }
 
   /**

@@ -164,7 +164,7 @@ final class Regression_q1_w36_withdrawal_coin_is_unsigned {
   /** A pass overlay that folds a withdrawal as {@code prototype-2026w36} does: it subtracts. */
   private static RewardAccountView.Overlay overlay(long balance) {
     RewardAccountView.Overlay overlay = new RewardAccountView.Overlay(accounts(balance));
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     return overlay;
   }
 
@@ -173,7 +173,7 @@ final class Regression_q1_w36_withdrawal_coin_is_unsigned {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(SPENT, UtxoEntry.ofCoin(INPUT_COIN));
     LedgerValidator validator = new LedgerValidator(utxo);
-    validator.setWithdrawalPrototype(LeiosPrototype.W36);
+    validator.setWithdrawalPrototype(LeiosPrototype.W42);
     validator.pinAccounts(overlay);
     return validator;
   }

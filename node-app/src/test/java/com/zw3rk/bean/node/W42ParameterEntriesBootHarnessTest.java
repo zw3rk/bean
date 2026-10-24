@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.PParamUpdateGrammar;
@@ -40,9 +41,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Boot installs the proto-devnet's entries 46–53 when {@link LeiosPrototype#arm} accepts W42. That
- * arm does not need {@link LeiosPrototype#ALLOW_INCOMPLETE_W42}. A W36 boot stores nothing and does
- * not widen update keys 49–56.
+ * Boot installs the proto-devnet's entries 46–53 when {@link LeiosPrototype#arm} accepts W42. A
+ * 16-key boot is refused before anything is stored and does not widen update keys 49–56.
  */
 final class W42ParameterEntriesBootHarnessTest {
 
@@ -54,17 +54,15 @@ final class W42ParameterEntriesBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  /** (+) A 24-key boot arms W42 with the property unset and stores entries 46–53. */
+  /** (+) A 24-key boot arms W42 and stores entries 46–53. */
   @Test
-  void aW42BootWithoutTheOptInStoresTheProtoDevnetEntries() throws Exception {
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
+  void aW42BootStoresTheProtoDevnetEntries() throws Exception {
     BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
     assertTrue(PParamUpdateGrammar.widerUpdateKeys());
@@ -75,23 +73,15 @@ final class W42ParameterEntriesBootHarnessTest {
     assertEquals("00 d81e820101 00 00 80 d81e820001 00 00", sb.toString().trim());
   }
 
+  /** (-) A 16-key boot is refused before anything is stored. */
   @Test
-  void anArmedW42BootStoresTheProtoDevnetEntries() throws Exception {
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
-    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w41.json"));
-    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
-    assertTrue(PParamUpdateGrammar.widerUpdateKeys());
-    StringBuilder sb = new StringBuilder();
-    for (byte[] entry : DijkstraW41Parameters.initialEntries()) {
-      sb.append(HEX.formatHex(entry)).append(' ');
-    }
-    assertEquals("00 d81e820101 00 00 80 d81e820001 00 00", sb.toString().trim());
-  }
-
-  @Test
-  void aW36BootDoesNotWidenTheKeySet() throws Exception {
-    BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w36.json"));
-    assertSame(LeiosPrototype.W36, LeiosPrototype.active());
+  void a16KeyBootIsRefusedBeforeAnythingIsStored() throws Exception {
+    Exception e =
+        assertThrows(
+            Exception.class,
+            () -> BootConfigStage.resolve(args(true, "synthetic-dijkstra-genesis-w36.json")));
+    assertChainMentions(e, "24");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active());
     assertFalse(PParamUpdateGrammar.widerUpdateKeys());
     assertEquals(List.of(), DijkstraW41Parameters.initialEntries());
   }
@@ -116,6 +106,14 @@ final class W42ParameterEntriesBootHarnessTest {
       a.add("--leios");
     }
     return a.toArray(String[]::new);
+  }
+
+  private static void assertChainMentions(Throwable e, String text) {
+    StringBuilder chain = new StringBuilder();
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      chain.append(t).append(" | ");
+    }
+    assertTrue(chain.toString().contains(text), chain.toString());
   }
 
   private Path copy(String resource, String name) throws IOException {

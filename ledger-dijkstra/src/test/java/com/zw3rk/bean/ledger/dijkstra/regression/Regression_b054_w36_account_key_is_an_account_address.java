@@ -52,7 +52,7 @@ class Regression_b054_w36_account_key_is_an_account_address {
             .writeUInt(1_000_000)
             .writeNull()
             .toByteArray();
-    return AccountBalanceIntervals.decode(value, LeiosPrototype.W36);
+    return AccountBalanceIntervals.decode(value, LeiosPrototype.W42);
   }
 
   /** P18: a key shorter or longer than header + hash28 is refused. */

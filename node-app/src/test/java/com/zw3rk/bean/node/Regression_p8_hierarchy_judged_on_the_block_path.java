@@ -324,10 +324,10 @@ final class Regression_p8_hierarchy_judged_on_the_block_path {
    */
   @Test
   void aBalancedHierarchyWithASubLevelCertificateIsNotRefused() {
-    // The rule this case states is the w36 one (d93c6546 applies sub-level certificates); an
+    // The rule this case states is the W42 one (d93c6546 applies sub-level certificates); an
     // unarmed
     // generation falls back to w35, which refuses them (b200, X42).
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] stakeKeyHash = Blake2b.hash224(Ed25519.derivePublicKey(SEED));
     byte[] sub =
         DijkstraSubTxWire.body(

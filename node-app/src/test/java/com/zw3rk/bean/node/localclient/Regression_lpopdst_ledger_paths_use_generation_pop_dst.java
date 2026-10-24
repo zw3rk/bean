@@ -59,13 +59,13 @@ import org.junit.jupiter.api.io.TempDir;
  * committee ({@code LeiosSeatCommittee}) resolves it by generation ({@code LeiosPopDst}: W35 →
  * SIGNING_SUITE, W36 → POP_SUITE). On the W36 chain every valid registration was judged invalid.
  *
- * <p>Authoritative tag: cardano-base {@code fbfb3f05d8092492f000264edca2d7a1a105741a} (the
- * {@code leios-prototype} merge of {@code perturbing/fix-bls-pop-dst}), {@code
+ * <p>Authoritative tag: cardano-base {@code fbfb3f05d8092492f000264edca2d7a1a105741a} (the {@code
+ * leios-prototype} merge of {@code perturbing/fix-bls-pop-dst}), {@code
  * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:255-259} {@code popDST}: for
  * the min-signature variant (keys in G2, proofs in G1 — Leios' 96-byte key, 48-byte proof) {@code
  * "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_"}, used by {@code createPossessionProofDSIGN} /
- * {@code verifyPossessionProofDSIGN} ({@code :577-586}). The pre-#695 pin ({@code 9c6078d9},
- * {@code Internal.hs:129-130} {@code minSigPoPDST}) used {@code "BLS_SIG_..."}.
+ * {@code verifyPossessionProofDSIGN} ({@code :577-586}). The pre-#695 pin ({@code 9c6078d9}, {@code
+ * Internal.hs:129-130} {@code minSigPoPDST}) used {@code "BLS_SIG_..."}.
  *
  * <p>Every site binds {@link LeiosPopVerifier}: Gate B ({@link LedgerHandleTxApplier}) directly,
  * and mempool / block apply through {@link LeiosPopVerifier#installProcessWide()}, which {@code
@@ -107,14 +107,14 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
   // ---- Gate B (LedgerHandleTxApplier) -----------------------------------------------------------
 
   @Test
-  void gateBW36AcceptsAPopSuiteProof(@TempDir Path dir) throws Exception {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void gateBW42AcceptsAPopSuiteProof(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     assertDoesNotThrow(() -> gateB(dir, PopDst.POP_SUITE));
   }
 
   @Test
-  void gateBW36RejectsASigningSuiteProof(@TempDir Path dir) {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void gateBW42RejectsASigningSuiteProof(@TempDir Path dir) {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     ValidationException e =
         assertThrows(ValidationException.class, () -> gateB(dir, PopDst.SIGNING_SUITE));
     assertTrue(e.getMessage().contains("BlsKeyPossessionProofInvalidPOOL"), e.getMessage());
@@ -137,11 +137,12 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
   // ---- mempool / block apply (the process-wide verifier) ----------------------------------------
 
   @Test
-  void installedVerifierW36AcceptsPopSuiteAndRejectsSigningSuite() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+  void installedVerifierW42AcceptsPopSuiteAndRejectsSigningSuite() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LeiosPopVerifier.installProcessWide();
     assertInstanceOf(Mempool.Accepted.class, mempoolAdmit(PopDst.POP_SUITE));
-    Mempool.Rejected r = assertInstanceOf(Mempool.Rejected.class, mempoolAdmit(PopDst.SIGNING_SUITE));
+    Mempool.Rejected r =
+        assertInstanceOf(Mempool.Rejected.class, mempoolAdmit(PopDst.SIGNING_SUITE));
     assertTrue(r.reason().contains("BlsKeyPossessionProofInvalidPOOL"), r.reason());
   }
 

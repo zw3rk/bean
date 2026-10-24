@@ -54,7 +54,7 @@ import org.junit.jupiter.api.io.TempDir;
  * remembered {@code -Dcardano.bean.leios.pop.dst=pop}. On the W36 chain that registers a proof the
  * network rejects and seats the pool KEYLESS, with no error anywhere.
  *
- * <p>Now: {@code --prototype w35|w36}, {@code --dijkstra-genesis FILE}, or {@code --shelley-genesis
+ * <p>Now: {@code --prototype w42}, {@code --dijkstra-genesis FILE}, or {@code --shelley-genesis
  * FILE} (its sibling {@code dijkstra-genesis.json}, the node's own convention) decide it. A
  * Dijkstra genesis that names no generation the tool knows, or that is corrupt, is refused rather
  * than defaulted to W35; an explicit {@code --prototype} that contradicts the genesis is refused.
@@ -76,18 +76,20 @@ final class Regression_keyreg_generation_from_genesis {
   // ---- (+) the generation decides the tag -------------------------------------------------------
 
   @Test
-  void explicitW36MakesAPopSuiteProof(@TempDir Path root) throws Exception {
+  void explicitW36IsRefused(@TempDir Path root) throws Exception {
     Run r = run(poolDir(root, 11), "--prototype", "w36");
-    assertEquals(0, r.status(), r.err());
-    assertProofUnder(r, PopDst.POP_SUITE);
+    assertNotEquals(0, r.status(), r.out());
+    assertTrue(r.err().contains("must be w42"), r.err());
+    assertFalse(r.out().contains("certificate           "), r.out());
   }
 
   @Test
-  void aW36DijkstraGenesisMakesAPopSuiteProof(@TempDir Path root) throws Exception {
+  void a16KeyDijkstraGenesisIsRefused(@TempDir Path root) throws Exception {
     Path genesis = resource(root, "synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
     Run r = run(poolDir(root, 13), "--dijkstra-genesis", genesis.toString());
-    assertEquals(0, r.status(), r.err());
-    assertProofUnder(r, PopDst.POP_SUITE);
+    assertNotEquals(0, r.status(), r.out());
+    assertTrue(r.err().contains("24 top-level keys is W42"), r.err());
+    assertFalse(r.out().contains("certificate           "), r.out());
   }
 
   @Test
@@ -100,7 +102,7 @@ final class Regression_keyreg_generation_from_genesis {
 
   @Test
   void theShelleyGenesisSiblingIsRead(@TempDir Path root) throws Exception {
-    resource(root, "synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
+    resource(root, "synthetic-dijkstra-genesis-w41.json", "dijkstra-genesis.json");
     Path shelley = Files.writeString(root.resolve("shelley-genesis.json"), "{}");
     Run r = run(poolDir(root, 19), "--shelley-genesis", shelley.toString());
     assertEquals(0, r.status(), r.err());
@@ -140,13 +142,13 @@ final class Regression_keyreg_generation_from_genesis {
     assertFalse(r.out().contains("certificate           "), r.out());
   }
 
-  /** The usage names the two generations this build registers under. */
+  /** The usage names the one generation this build registers under. */
   @Test
-  void theUsageNamesW36AndW42(@TempDir Path root) throws Exception {
+  void theUsageNamesW42Only(@TempDir Path root) throws Exception {
     Run r = run(poolDir(root, 43), "--prototype", "bogus");
     assertNotEquals(0, r.status(), r.out());
-    assertTrue(r.err().contains("w36|w42"), r.err());
-    assertTrue(r.err().contains("must be w36 or w42"), r.err());
+    assertTrue(r.err().contains("[--prototype w42]"), r.err());
+    assertTrue(r.err().contains("must be w42"), r.err());
   }
 
   // ---- (+) no Leios context: unchanged ----------------------------------------------------------

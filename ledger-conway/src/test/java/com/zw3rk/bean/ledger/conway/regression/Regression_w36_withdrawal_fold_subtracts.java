@@ -71,7 +71,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aW36FoldSubtractsTheDeclaredWithdrawal() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.applyTransaction(withdrawing(DECLARED));
     assertEquals(
         BALANCE - DECLARED,
@@ -95,7 +95,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aW36FoldOfAnExactDrainIsIndistinguishableFromZeroing() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.applyTransaction(withdrawing(BALANCE));
     assertEquals(
         0L,
@@ -108,7 +108,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void anOverdrawIsClampedToZeroAndCounted() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.applyTransaction(withdrawing(BALANCE + 1_000L));
     assertEquals(
         0L,
@@ -122,7 +122,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aHealthyFoldCountsNoOverdraws() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.applyTransaction(withdrawing(DECLARED));
     assertEquals(0L, state.withdrawalOverdrawals());
   }
@@ -131,7 +131,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aReorgRestoresTheBalanceExactlyUnderW36() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.enableJournal(10);
     state.beginBlock(new LedgerPoint(10L, filled(32, 0x01)));
     state.applyTransaction(withdrawing(DECLARED));
@@ -148,7 +148,7 @@ final class Regression_w36_withdrawal_fold_subtracts {
 
   @Test
   void aReorgRestoresTheBalanceExactlyAfterAClampedOverdraw() {
-    LedgerState state = seeded(LeiosPrototype.W36);
+    LedgerState state = seeded(LeiosPrototype.W42);
     state.enableJournal(10);
     state.beginBlock(new LedgerPoint(10L, filled(32, 0x01)));
     state.applyTransaction(withdrawing(BALANCE + 1_000L));
@@ -184,7 +184,9 @@ final class Regression_w36_withdrawal_fold_subtracts {
     return state;
   }
 
-  /** A transaction whose only account effect is a withdrawal of {@code coin} from {@link #ACCOUNT}. */
+  /**
+   * A transaction whose only account effect is a withdrawal of {@code coin} from {@link #ACCOUNT}.
+   */
   private static Transaction withdrawing(long coin) {
     byte[] account = new byte[29];
     account[0] = (byte) 0xE0;

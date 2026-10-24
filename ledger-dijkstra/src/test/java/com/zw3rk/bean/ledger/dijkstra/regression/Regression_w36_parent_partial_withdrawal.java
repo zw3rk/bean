@@ -41,9 +41,9 @@ import org.junit.jupiter.api.Test;
  * <p>{@code DijkstraLedgerValidator.validateWithSubTransactions} never enters Conway's {@code
  * applyTransaction}; it invokes the withdrawal rule itself against a parent-level validator
  * (BEAN-AR-20260818-28). Upstream's {@code scriptsNeeded} is computed per body ({@code
- * getDijkstraScriptsNeeded} does not recurse into sub-transactions, {@code Dijkstra/UTxO.hs:187-197}
- * at {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}), so the parent's mode is a function of the
- * PARENT body's needs and the parent witness set alone.
+ * getDijkstraScriptsNeeded} does not recurse into sub-transactions, {@code
+ * Dijkstra/UTxO.hs:187-197} at {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}), so the parent's
+ * mode is a function of the PARENT body's needs and the parent witness set alone.
  *
  * <p>Forgetting this call site is one of the two "too strict" failure modes: a partial withdrawal
  * the network accepts would keep failing whenever the transaction happens to carry a
@@ -60,21 +60,19 @@ final class Regression_w36_parent_partial_withdrawal {
 
   @Test
   void aParentPartialWithdrawalIsValidUnderW36() {
-    byte[] tx =
-        hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), DECLARED);
+    byte[] tx = hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), DECLARED);
     assertDoesNotThrow(
         () ->
             validator(
                     hierarchyUtxo(PARENT_IN, SUB_IN),
                     registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                .validate(decode(tx, LeiosPrototype.W36)),
+                .validate(decode(tx, LeiosPrototype.W42)),
         "the hierarchical path must run the same w36 rule the single-level path runs");
   }
 
   @Test
   void theSameHierarchyIsStillRejectedUnderW35() {
-    byte[] tx =
-        hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), DECLARED);
+    byte[] tx = hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), DECLARED);
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
@@ -90,8 +88,7 @@ final class Regression_w36_parent_partial_withdrawal {
 
   @Test
   void aParentOverdrawIsStillRejectedUnderW36() {
-    byte[] tx =
-        hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), BALANCE + 1);
+    byte[] tx = hierarchyWithParentWithdrawal(PARENT_IN, SUB_IN, keyRewardAccount(), BALANCE + 1);
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
@@ -99,7 +96,7 @@ final class Regression_w36_parent_partial_withdrawal {
                 validator(
                         hierarchyUtxo(PARENT_IN, SUB_IN),
                         registeredAccounts(Map.of(keyRewardCredential(), BALANCE)))
-                    .validate(decode(tx, LeiosPrototype.W36)),
+                    .validate(decode(tx, LeiosPrototype.W42)),
             "declared > balance is rejected on the hierarchical path too");
     assertInstanceOf(
         ConwayApplyTxErr.ExceededBalancesInWithdrawals.class,

@@ -125,7 +125,7 @@ final class Regression_ws92_conway_era_boundary_uses_conway_epoch_order {
 
     Fixture() {
       state.setLeiosPrototype(
-          LeiosPrototype.W36); // magic-164: dijkstra-genesis has leiosCommitteeSize
+          LeiosPrototype.W42); // magic-164: dijkstra-genesis has leiosCommitteeSize
       StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
       state.seedSnapshots(empty, empty, empty, 1L);
       state.seedDelegations(new HashMap<>(Map.of(OWNER, POOL_A90F)));

@@ -73,10 +73,10 @@ final class Lf2BootArmingBootHarnessTest {
   }
 
   /**
-   * (−) Without {@code --leios}, beside a dijkstra-genesis that declares w36: no generation is
-   * armed (every reader falls back to NONE, not a Leios generation), the level projection is
-   * Conway's, no BLS backend is touched, and a tag-19 certificate with a valid proof is refused,
-   * not admitted unverified.
+   * (−) Without {@code --leios}, beside a dijkstra-genesis that declares a retired generation: no
+   * generation is armed (every reader falls back to NONE, not a Leios generation), the level
+   * projection is Conway's, no BLS backend is touched, and a tag-19 certificate with a valid proof
+   * is refused, not admitted unverified.
    */
   @Test
   void withoutLeiosTheBootArmsNothingOfTheDijkstraEraAndRefusesTag19() throws Exception {
@@ -85,7 +85,7 @@ final class Lf2BootArmingBootHarnessTest {
     assertSame(
         LeiosPrototype.NONE,
         LeiosPrototype.active(),
-        "the w36 genesis beside the shelley genesis must not arm a generation without --leios");
+        "the retired genesis beside the shelley genesis must not arm a generation without --leios");
     assertSame(
         TxLevelProjection.CONWAY,
         TxLevelProjection.active(),
@@ -104,13 +104,13 @@ final class Lf2BootArmingBootHarnessTest {
     assertTrue(refused.getMessage().contains("--leios"), refused.getMessage());
   }
 
-  /** (+) With {@code --leios} the boot arms exactly what it armed before the flag existed. */
+  /** (+) With {@code --leios} the boot arms the W42 generation the genesis declares. */
   @Test
   void withLeiosTheBootArmsTheGenesisGenerationTheBlsVerifierAndTheDijkstraProjection()
       throws Exception {
     BootConfigStage.resolve(args(true));
 
-    assertSame(LeiosPrototype.W36, LeiosPrototype.active(), "the genesis decides the generation");
+    assertSame(LeiosPrototype.W42, LeiosPrototype.active(), "the genesis decides the generation");
     assertSame(DijkstraTxLevels.INSTANCE, TxLevelProjection.active());
     assertNotNull(DijkstraCertificateSlots.installed());
     BigInteger sk = BlsVote.secretKeyFromIetfKeygen(new byte[32]);
@@ -118,12 +118,12 @@ final class Lf2BootArmingBootHarnessTest {
     byte[] pop = BlsVote.possessionProof(sk, BlsVote.PopDst.POP_SUITE);
     assertTrue(
         LeiosKeyRegistrationRule.installed().verifies(pk, pop),
-        "the w36 proof verifies under the installed BLS verifier");
+        "the w42 proof verifies under the installed BLS verifier");
   }
 
   private String[] args(boolean leios) throws IOException {
     Path genesis = copy("/genesis/leios-164-shelley-genesis.json", "shelley-genesis.json");
-    copy("/genesis/synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
+    copy("/genesis/synthetic-dijkstra-genesis-w41.json", "dijkstra-genesis.json");
     List<String> a =
         new ArrayList<>(
             List.of(

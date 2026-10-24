@@ -129,7 +129,7 @@ final class Regression_vote_committee_frozen_keys {
    */
   private static LedgerStateTracker inEpoch302() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.W36);
+    s.setLeiosPrototype(LeiosPrototype.NONE);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     s.seedSnapshots(empty, empty, empty, 300);
     s.applyStakeCerts(register(A, VRF_A, Optional.of(K1)));

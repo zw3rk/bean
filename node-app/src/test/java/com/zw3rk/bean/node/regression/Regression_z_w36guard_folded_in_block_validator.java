@@ -59,17 +59,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Z-W36GUARD — under {@link LeiosPrototype#W36}, a single-level transaction whose witness set
+ * Z-W36GUARD — under {@link LeiosPrototype#W42}, a single-level transaction whose witness set
  * carries a guarding redeemer ({@code redeemer_tag = 6}) is kept as raw parts by the Conway decoder
- * ({@code !bt.decoded()}), claimed by the UTxO and σ folds ({@code W36.claimsRawParts == true}),
- * and not claimed by {@code W36.judgesRawParts}.
- *
- * <p>{@link BlockValidator} and {@link com.zw3rk.bean.node.BlockHierarchyJudge} monitor its
- * Phase-1 rules by default ({@link BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}), enforce
- * them when {@link BlockHierarchyJudge#W36_GUARD_BLOCK_ENFORCE_PROP} is enabled, and fold its body
- * into the block's sequential UTxO overlay, reward-account overlay, certificate/gov state, and
- * phase-2 working UTxO view so that later transactions in the same block (or leg) do not suffer
- * cascading false divergences.
+ * ({@code !bt.decoded()}), claimed and judged by the folds ({@code W42.claimsRawParts == true} and
+ * {@code W42.judgesRawParts == true}), and applied like any other Dijkstra transaction: its body is
+ * folded into the block's sequential UTxO overlay, reward-account overlay, certificate/gov state,
+ * and phase-2 working UTxO view so that later transactions in the same block (or leg) do not suffer
+ * cascading false divergences. The folded-only monitor ({@link
+ * BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}) stays quiet for it: there is no unjudged
+ * guard left to monitor.
  */
 final class Regression_z_w36guard_folded_in_block_validator {
 
@@ -119,14 +117,14 @@ final class Regression_z_w36guard_folded_in_block_validator {
   private static final long MEM = 14_000_000L;
   private static final long STEPS = 10_000_000_000L;
 
-  private static final TxLevelProjection W36 = DijkstraTxLevels.of(LeiosPrototype.W36);
+  private static final TxLevelProjection W42 = DijkstraTxLevels.of(LeiosPrototype.W42);
 
   @BeforeEach
-  void armW36() {
+  void armW42() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    LeiosPrototype.arm(LeiosPrototype.W36);
-    TxLevelProjection.arm(W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    TxLevelProjection.arm(W42);
   }
 
   @AfterEach
@@ -136,15 +134,14 @@ final class Regression_z_w36guard_folded_in_block_validator {
   }
 
   @Test
-  void w36SingleLevelGuardedTxIsFoldedIntoSubsequentBlockValidationAndPhase2() {
+  void w42SingleLevelGuardedTxIsJudgedAndFoldedIntoSubsequentBlockValidationAndPhase2() {
     BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body1 = guardedRegisteringBody();
     byte[] wit1 = guardingWitness(body1);
-    assertTrue(W36.claimsRawParts(body1, wit1), "W36 fold claims the single-level guarded tx");
-    assertFalse(
-        W36.judgesRawParts(body1, wit1),
-        "W36 projection leaves single-level tag-6 judgement to BlockHierarchyJudge's folded-only"
-            + " branch");
+    assertTrue(W42.claimsRawParts(body1, wit1), "W42 fold claims the single-level guarded tx");
+    assertTrue(
+        W42.judgesRawParts(body1, wit1),
+        "W42 judges the single-level tag-6 guard instead of leaving it to a folded-only branch");
 
     byte[] tx1 = DijkstraSubTxWire.tx3(body1, wit1);
     byte[] tx1Id = Blake2b.hash256(body1);
@@ -188,14 +185,13 @@ final class Regression_z_w36guard_folded_in_block_validator {
   }
 
   /**
-   * W4-C303-11: under W36, a single-level guarded transaction referencing a PlutusV3 guard script
+   * W4-C303-11: under W42, a single-level guarded transaction referencing a PlutusV3 guard script
    * passes Phase-1 witness presence and folds its UTxO/account/certState effects for subsequent
-   * transactions, while Phase-2 does not evaluate W36 raw-parts guarded transactions (known W36
-   * phase-2 gap; upstream refuses V1-V3 script-hash guards in CollectErrors, which bean evaluates
-   * from W41 on).
+   * transactions, and Phase-2 evaluates it (the W36 phase-2 gap is closed: upstream refuses V1-V3
+   * script-hash guards in CollectErrors, which bean evaluates from W41 on).
    */
   @Test
-  void w36SingleLevelPlutusV3GuardedTxIsFoldedWhileGuardPhase2RemainsW41OnlyGap() {
+  void w42SingleLevelPlutusV3GuardedTxIsJudgedAndFoldsItsEffects() {
     byte[] body1 = guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, INPUT_B, OUT);
     byte[] wit1 = guardingWitness(body1);
     byte[] tx1 = DijkstraSubTxWire.tx3(body1, wit1);
@@ -208,15 +204,15 @@ final class Regression_z_w36guard_folded_in_block_validator {
     assertEquals(
         List.of(),
         validator.divergences(SLOT, block),
-        "PlutusV3 guarded tx1 under W36 folds UTxO, reward accounts, and certState for tx2");
+        "PlutusV3 guarded tx1 under W42 folds UTxO, reward accounts, and certState for tx2");
     assertEquals(
         List.of(),
         validator.phase2Divergences(block),
-        "W36 runs no Phase-2 on raw-parts guarded tx1, and folds its output for tx2's Phase-2");
+        "W42 runs Phase-2 on judged tx1, and folds its output for tx2's Phase-2");
   }
 
   @Test
-  void w36ChainInvalidSingleLevelGuardedTxFoldsCollateralAndCollateralReturn() {
+  void w42ChainInvalidSingleLevelGuardedTxFoldsCollateralAndCollateralReturn() {
     byte[] body1 = guardedWithCollateralReturnBody();
     byte[] wit1 = guardingWitness(body1);
     byte[] tx1 = DijkstraSubTxWire.tx3(body1, wit1);
@@ -238,7 +234,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
   }
 
   @Test
-  void w36SingleLevelGuardedTxEnforcesPhase1Rules() {
+  void w42SingleLevelGuardedTxEnforcesPhase1Rules() {
     byte[] missingInputBody =
         guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, MISSING_INPUT, OUT);
     ConwayBlockBody missingInputBlock =
@@ -246,13 +242,15 @@ final class Regression_z_w36guard_folded_in_block_validator {
             List.of(DijkstraSubTxWire.tx3(missingInputBody, guardingWitness(missingInputBody))),
             List.of());
 
-    // Default count-only mode: counts W36_GUARD_PHASE1_MONITORED without refusing the block.
+    // Default mode: no folded-only monitor fires on W42 (the guard is judged, not merely folded),
+    // so the missing input diverges as a judged transaction.
     BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
-    assertEquals(
-        List.of(),
-        validatorWithConservedSetup().divergences(SLOT, missingInputBlock),
-        "Default count-only mode must count without diverging");
-    assertEquals(1L, BlockHierarchyJudge.w36GuardPhase1MonitoredCount());
+    List<String> countedDiv = validatorWithConservedSetup().divergences(SLOT, missingInputBlock);
+    assertEquals(1, countedDiv.size(), "Missing input in judged tx must diverge");
+    assertTrue(
+        countedDiv.get(0).contains("input not found in UTxO"),
+        "Expected BadInputsUTxO divergence, got: " + countedDiv.get(0));
+    assertEquals(0L, BlockHierarchyJudge.w36GuardPhase1MonitoredCount());
 
     String prev = System.getProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP);
     try {
@@ -267,7 +265,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
       assertEquals(
           List.of(),
           validatorWithConservedSetup().divergences(SLOT, validBlock),
-          "Valid W36 guarded tx must pass Phase-1 under enforce mode");
+          "Valid W42 guarded tx must pass Phase-1 under enforce mode");
       String prevPlan = System.getProperty("cardano.bean.script-plan.enforce");
       try {
         System.setProperty("cardano.bean.script-plan.enforce", "true");
@@ -286,7 +284,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
       // 1. Missing spending input -> BadInputsUTxO
       List<String> missingInputDiv =
           validatorWithConservedSetup().divergences(SLOT, missingInputBlock);
-      assertEquals(1, missingInputDiv.size(), "Missing input in W36 guarded tx must diverge");
+      assertEquals(1, missingInputDiv.size(), "Missing input in W42 guarded tx must diverge");
       assertTrue(
           missingInputDiv.get(0).contains("input not found in UTxO"),
           "Expected BadInputsUTxO divergence, got: " + missingInputDiv.get(0));
@@ -305,7 +303,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
       ConwayBlockBody missingWitBlock =
           block(List.of(DijkstraSubTxWire.tx3(validBody, noVkeyWit)), List.of());
       List<String> missingWitDiv = validatorWithConservedSetup().divergences(SLOT, missingWitBlock);
-      assertEquals(1, missingWitDiv.size(), "Missing VKey witness in W36 guarded tx must diverge");
+      assertEquals(1, missingWitDiv.size(), "Missing VKey witness in W42 guarded tx must diverge");
       assertTrue(
           missingWitDiv.get(0).contains("missing required vkey witness"),
           "Expected missing vkey witness divergence, got: " + missingWitDiv.get(0));
@@ -319,7 +317,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
               List.of());
       List<String> unconservedDiv =
           validatorWithConservedSetup().divergences(SLOT, unconservedBlock);
-      assertEquals(1, unconservedDiv.size(), "Unconserved value in W36 guarded tx must diverge");
+      assertEquals(1, unconservedDiv.size(), "Unconserved value in W42 guarded tx must diverge");
       assertTrue(
           unconservedDiv.get(0).contains("value not conserved"),
           "Expected ValueNotConservedUTxO divergence, got: " + unconservedDiv.get(0));
@@ -330,7 +328,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
       assertEquals(
           1,
           feeDiv.size(),
-          "Fee below minFee including guard ExUnits in W36 guarded tx must diverge");
+          "Fee below minFee including guard ExUnits in W42 guarded tx must diverge");
       assertTrue(
           feeDiv.get(0).contains("below min-fee"),
           "Expected FeeTooSmallUTxO divergence from guard ExUnits, got: " + feeDiv.get(0));
@@ -572,7 +570,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
       }
     }
     byte[] bytes = w.writeEncoded(txs.toByteArray()).writeNull().writeNull().toByteArray();
-    return ConwayBlockBody.decodeNonSegregated(bytes, 12, W36);
+    return ConwayBlockBody.decodeNonSegregated(bytes, 12, W42);
   }
 
   private static byte[] address() {

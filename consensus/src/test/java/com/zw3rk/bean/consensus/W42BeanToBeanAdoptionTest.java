@@ -18,8 +18,6 @@ package com.zw3rk.bean.consensus;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -57,7 +55,6 @@ final class W42BeanToBeanAdoptionTest {
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
   }
@@ -65,8 +62,6 @@ final class W42BeanToBeanAdoptionTest {
   @Test
   void w42ArmedBeanAdoptsAnotherBeansRankingBlockWithoutTheIncompleteOptIn(@TempDir Path dir)
       throws IOException {
-    assertNull(System.getProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42));
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
     LeiosPrototype.arm(LeiosPrototype.W42);
     assertEquals(LeiosPrototype.W42, LeiosPrototype.active());
     // A W42 boot installs the 12-field header rules. Forge and adopt under those rules.
@@ -94,7 +89,6 @@ final class W42BeanToBeanAdoptionTest {
     assertEquals(100, b.tip().orElseThrow().slotNo());
     assertArrayEquals(a.chainDb().tip().orElseThrow().hash(), b.tip().orElseThrow().hash());
     assertEquals(LeiosPrototype.W42, LeiosPrototype.active(), "adoption does not disarm W42");
-    assertNull(System.getProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42));
   }
 
   private static ForgeLoop beanA(Path dir) throws IOException {

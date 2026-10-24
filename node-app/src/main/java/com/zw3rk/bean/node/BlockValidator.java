@@ -3755,18 +3755,9 @@ public final class BlockValidator {
     if (divergences.isEmpty()) {
       return true;
     }
-    // The GOV ProposalDepositIncorrect check is REDUNDANT on the follow path: every proposal in an
-    // already-adopted block paid the deposit the node required, so this can only false-reject when
-    // bean's govActionDeposit is stale — and bean enacts pparam changes only at the FIRST
-    // post-snapshot boundary (later govActionDeposit changes are not yet tracked; recurring
-    // per-epoch enactment is a follow-up, see lode/reports/2026-06-16-oracle-match-validation.md).
-    // So it is monitor-only here (logged, never enforced) like phase-2; the mempool — which
-    // validates un-chained txs — still enforces it. Every other phase-1 divergence still halts an
-    // enforce-mode follower.
-    // HE-B1: with the recurring enactment applying, the served govActionDeposit is current, so the
-    // carve-out is removed and ProposalDepositIncorrect is enforced like every other phase-1 rule.
-    // Default (no recurring apply) keeps the carve-out — stale pparams would otherwise
-    // false-reject.
+    // ProposalDepositIncorrect is excluded from phase-1 enforcement only when recurring
+    // enactment (ratifyEnact) is disabled, when the served govActionDeposit may be stale; it is
+    // enforced normally, like every other phase-1 rule, when ratifyEnact is enabled.
     List<String> enforceable =
         ratifyEnact
             ? divergences

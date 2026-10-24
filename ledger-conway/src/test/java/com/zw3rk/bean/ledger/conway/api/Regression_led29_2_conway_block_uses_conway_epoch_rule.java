@@ -73,7 +73,7 @@ final class Regression_led29_2_conway_block_uses_conway_epoch_rule {
   @Test
   @DisplayName("W36-armed: a Conway boundary freezes the mark before POOLREAP")
   void w36ConwayBoundaryKeepsConwayOrder() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerAccountingProvider provider = providerAtSeedEpoch();
 
     provider.apply(block(RETIRE_EPOCH));
@@ -104,7 +104,7 @@ final class Regression_led29_2_conway_block_uses_conway_epoch_rule {
   @Test
   @DisplayName("a Dijkstra-era block never reaches the boundary fold")
   void dijkstraEraBlockIsRefusedBeforeAnyBoundary() {
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     LedgerAccountingProvider provider = providerAtSeedEpoch();
 
     assertThrows(

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -49,8 +50,8 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger trees the remediation pins hold the parameter as an unbounded {@code Word32}
  * ({@code a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:221, 350})
  * or not at all ({@code cardano-ledger-conway-1.22.1.0}). Upstream fails the node on an enacted
- * value; bean refuses the update, as it does every update it cannot convert (N36). The w36 schedule
- * is unchanged.
+ * value; bean refuses the update, as it does every update it cannot convert (N36). The below-W42
+ * (unarmed) schedule is unchanged: it carries no wire-limit cap.
  */
 final class LeiosW41EbReferencesWireLimitTest {
 
@@ -64,7 +65,7 @@ final class LeiosW41EbReferencesWireLimitTest {
   /** {@code { 45: 600000 }}. */
   private static final byte[] REFS_600_000 = HexFormat.of().parseHex("a1182d1a000927c0");
 
-  /** A synthetic genesis of {@code generation} ("w36" or "w41") with the parameter replaced. */
+  /** A synthetic genesis of {@code generation} ("w41") with the parameter replaced. */
   private static String genesis(String generation, long maxReferencesSize) throws IOException {
     try (InputStream in =
         LeiosW41EbReferencesWireLimitTest.class.getResourceAsStream(
@@ -99,8 +100,8 @@ final class LeiosW41EbReferencesWireLimitTest {
   }
 
   @Test
-  @DisplayName("(=) W36: an enacted 600,001 is in force, as before")
-  void w36ScheduleIsUnchanged() {
+  @DisplayName("(=) Below W42: an enacted 600,001 is in force, as before")
+  void nonLeiosScheduleIsUnchanged() {
     LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112);
     s.enact(5, List.of(REFS_600_001));
     assertEquals(600_001, s.paramsFor(5).sizeEb());
@@ -124,9 +125,8 @@ final class LeiosW41EbReferencesWireLimitTest {
   }
 
   @Test
-  @DisplayName("(=) W36 boot: a w36 genesis value of 600,001 is read as before")
-  void w36BootIsUnchanged() throws IOException {
-    LeiosParamsSchedule s = bootSchedule(LeiosPrototype.W36, genesis("w36", 600_001));
-    assertEquals(600_001, s.paramsFor(0).sizeEb());
+  @DisplayName("(=) Below W42 boot: no governed schedule is built, as before")
+  void nonLeiosBootBuildsNoSchedule() throws IOException {
+    assertNull(bootSchedule(LeiosPrototype.NONE, genesis("w41", 600_001)));
   }
 }

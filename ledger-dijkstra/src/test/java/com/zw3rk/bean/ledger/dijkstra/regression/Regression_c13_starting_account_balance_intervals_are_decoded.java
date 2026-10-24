@@ -113,7 +113,7 @@ final class Regression_c13_starting_account_balance_intervals_are_decoded {
             .writeNull()
             .toByteArray();
     // The body decodes: key 27 is kept as one raw item. What is judged below is validation.
-    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
   }
 
   private static DijkstraLedgerValidator validator() {

@@ -299,9 +299,6 @@ final class LedgerAccountingSnapshotSeed {
   }
 
   private static void requireArray(CborReader reader, long expected, String label) {
-    long actual = reader.readArrayHeader();
-    if (actual != expected) {
-      throw new IllegalStateException(label + " expected " + expected + " fields, got " + actual);
-    }
+    LedgerAccountingProvider.requireArray(reader, expected, label);
   }
 }

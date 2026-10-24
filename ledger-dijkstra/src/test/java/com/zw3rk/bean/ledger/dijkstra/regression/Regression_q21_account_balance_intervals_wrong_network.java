@@ -141,7 +141,7 @@ final class Regression_q21_account_balance_intervals_wrong_network {
     ValidationException refused =
         assertThrows(
             ValidationException.class,
-            () -> validator(0).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+            () -> validator(0).validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
     assertTrue(refused.getMessage().contains(failure), refused.getMessage());
   }
 
@@ -180,20 +180,20 @@ final class Regression_q21_account_balance_intervals_wrong_network {
             validator(0)
                 .validate(
                     DijkstraTx.decodeTransaction(
-                        singleLevel(intervals(26, rewardAccount(0))), LeiosPrototype.W36)));
+                        singleLevel(intervals(26, rewardAccount(0))), LeiosPrototype.W42)));
     assertDoesNotThrow(
         () ->
             validator(0)
                 .validate(
                     DijkstraTx.decodeTransaction(
-                        singleLevel(intervals(27, rewardAccount(0))), LeiosPrototype.W36)));
+                        singleLevel(intervals(27, rewardAccount(0))), LeiosPrototype.W42)));
     assertDoesNotThrow(
         () ->
             validator(0)
                 .validate(
                     DijkstraTx.decodeTransaction(
                         hierarchyWithSubLevel(intervals(26, rewardAccount(0))),
-                        LeiosPrototype.W36)));
+                        LeiosPrototype.W42)));
   }
 
   /** (+) With no network configured nothing is compared, as for every other network rule. */
@@ -204,7 +204,7 @@ final class Regression_q21_account_balance_intervals_wrong_network {
             validator(-1)
                 .validate(
                     DijkstraTx.decodeTransaction(
-                        singleLevel(intervals(26, rewardAccount(1))), LeiosPrototype.W36)));
+                        singleLevel(intervals(26, rewardAccount(1))), LeiosPrototype.W42)));
   }
 
   /** (+) A w35 interval is keyed by credential, which names no network. */

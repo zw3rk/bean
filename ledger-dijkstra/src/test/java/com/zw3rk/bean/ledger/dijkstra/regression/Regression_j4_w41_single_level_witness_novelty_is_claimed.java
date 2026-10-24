@@ -47,9 +47,8 @@ import org.junit.jupiter.api.Test;
  * level, so the folds and the block-path judge apply it as any other transaction. From W36 a
  * guarding redeemer is claimed the same way, so an adopted Conway body is folded instead of
  * quarantining σ; Plutus V4 key 8 stays W41. Before W36 a Conway-shaped body is claimed only when
- * it is a hierarchy. A body that itself carries a
- * Dijkstra-only key (23 to 27) is claimed by {@code foldsAsLevels} in every generation, hierarchy
- * or not.
+ * it is a hierarchy. A body that itself carries a Dijkstra-only key (23 to 27) is claimed by {@code
+ * foldsAsLevels} in every generation, hierarchy or not.
  *
  * <p><b>The rule.</b> BBODY runs LEDGERS over every transaction (cardano-ledger pin {@code
  * a8202cd7f3} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
@@ -124,27 +123,23 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
   }
 
   /**
-   * (+) W35, and an unarmed projection, still claim only a hierarchy. W36 claims the guarding
-   * redeemer so the body folds.
+   * (+) Below W42, and an unarmed projection, still claim only a hierarchy. W42 claims the guarding
+   * redeemer so the body folds, and judges it.
    */
   @Test
-  void beforeW36OnlyAHierarchyIsClaimedAndW36ClaimsAGuardingRedeemer() {
+  void beforeW42OnlyAHierarchyIsClaimedAndW42ClaimsAGuardingRedeemer() {
     byte[] body = guardedBody();
     byte[] wits = witnessSet(body, guardingRedeemer());
-    assertFalse(
-        DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(body, wits), "W35");
+    assertFalse(DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(body, wits), "below W42");
     assertTrue(
-        DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(body, wits),
-        "W36 folds a tag-6 body");
+        DijkstraTxLevels.of(LeiosPrototype.W42).claimsRawParts(body, wits),
+        "W42 folds a tag-6 body");
     assertFalse(DijkstraTxLevels.INSTANCE.claimsRawParts(body, wits), "the armed one (unarmed)");
-    assertFalse(
-        DijkstraTxLevels.of(LeiosPrototype.W36).judgesRawParts(body, wits),
-        "W36 folds the guard and does not judge it");
     assertTrue(
-        DijkstraTxLevels.of(LeiosPrototype.W42).judgesRawParts(body, wits), "W41 judges tag 6");
+        DijkstraTxLevels.of(LeiosPrototype.W42).judgesRawParts(body, wits), "W42 judges tag 6");
     byte[] sub = subBody();
     byte[] hierarchy = parentBody(subTransactions(transaction(sub, witnessSet(sub), null)));
-    assertTrue(DijkstraTxLevels.of(LeiosPrototype.W36).claimsRawParts(hierarchy, null));
+    assertTrue(DijkstraTxLevels.of(LeiosPrototype.W42).claimsRawParts(hierarchy, null));
   }
 
   /**
@@ -157,17 +152,17 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
     byte[] key8 = witnessSet(body, guardingRedeemer(), plutusV4Witness());
     byte[] unknown =
         witnessSet(
-            body,
-            guardingRedeemer(),
-            new Field(99, new CborWriter().writeUInt(0).toByteArray()));
-    TxLevelProjection w36 = DijkstraTxLevels.of(LeiosPrototype.W36);
-    assertFalse(w36.claimsRawParts(body, key8), "W36 key 8");
-    assertFalse(w36.claimsRawParts(body, unknown), "W36 key 99");
+            body, guardingRedeemer(), new Field(99, new CborWriter().writeUInt(0).toByteArray()));
+    TxLevelProjection preW42 = DijkstraTxLevels.of(LeiosPrototype.NONE);
+    assertFalse(preW42.claimsRawParts(body, key8), "below W42 key 8");
+    assertFalse(preW42.claimsRawParts(body, unknown), "below W42 key 99");
     assertFalse(W41.claimsRawParts(body, unknown), "W41 key 99");
     assertTrue(W41.claimsRawParts(body, key8), "W41 reads key 8");
   }
 
-  /** (+) W41 with no witness novelty is not claimed. A Dijkstra-only body key is, and is one level. */
+  /**
+   * (+) W41 with no witness novelty is not claimed. A Dijkstra-only body key is, and is one level.
+   */
   @Test
   void w41DoesNotClaimAConwayBodyWithoutNovelty() {
     byte[] body = guardedBody();

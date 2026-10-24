@@ -143,7 +143,7 @@ final class Regression_w36_reap_epoch_offbyone {
    */
   @Test
   void aW36ReapsExactlyThePoolRetiringIntoTheEnteredEpoch() {
-    LedgerState s = pools(LeiosPrototype.W36);
+    LedgerState s = pools(LeiosPrototype.W42);
 
     s.tickEpoch(); // 300 -> 301
 
@@ -163,7 +163,7 @@ final class Regression_w36_reap_epoch_offbyone {
   @Test
   void bothGenerationsReapAtTheSameBoundary() {
     LedgerState w35 = pools(LeiosPrototype.NONE);
-    LedgerState w36 = pools(LeiosPrototype.W36);
+    LedgerState w36 = pools(LeiosPrototype.W42);
 
     w35.tickEpoch();
     w36.tickEpoch();
@@ -188,7 +188,7 @@ final class Regression_w36_reap_epoch_offbyone {
    */
   @Test
   void aW36ExpiresAgainstTheCompletedEpochPreRotate() {
-    LedgerState s = deposits(LeiosPrototype.W36);
+    LedgerState s = deposits(LeiosPrototype.W42);
 
     s.tickEpoch(); // enter 101 — completed 100, not > 100
     assertEquals(
@@ -211,7 +211,7 @@ final class Regression_w36_reap_epoch_offbyone {
   @Test
   void bothGenerationsReturnAnExpiredDepositAtTheSameBoundary() {
     LedgerState w35 = deposits(LeiosPrototype.NONE);
-    LedgerState w36 = deposits(LeiosPrototype.W36);
+    LedgerState w36 = deposits(LeiosPrototype.W42);
 
     w35.tickEpoch();
     w36.tickEpoch();

@@ -90,15 +90,16 @@ final class DijkstraParamUpdateGateTest {
   }
 
   /** {@code {2: 90112, 10: 3/1000, 36: 1, 38: null}}: a key of the Dijkstra set included. */
-  private static final byte[] GOOD_UPDATE = hex("a4 02 1a00016000 0a d81e82031903e8 1824 01 1826 f6");
+  private static final byte[] GOOD_UPDATE =
+      hex("a4 02 1a00016000 0a d81e82031903e8 1824 01 1826 f6");
 
   private static byte[] txWithUpdate(byte[] update) {
     return txWithBody(bodyWith(20, arr(proposalProcedure(parameterChange(update)))));
   }
 
   @Test
-  void theDijkstraWireDecoderRefusesAMalformedUpdateUnderBothGenerations() {
-    for (LeiosPrototype prototype : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
+  void theDijkstraWireDecoderRefusesAMalformedUpdateBelowW42() {
+    for (LeiosPrototype prototype : List.of(LeiosPrototype.NONE)) {
       Governance.GovAction.ParameterChange held =
           assertInstanceOf(
               Governance.GovAction.ParameterChange.class,

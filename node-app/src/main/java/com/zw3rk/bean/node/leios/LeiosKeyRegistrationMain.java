@@ -130,15 +130,15 @@ public final class LeiosKeyRegistrationMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            return usage(err, "--prototype needs w36 or w42");
+            return usage(err, "--prototype needs w42");
           }
           try {
             explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
           } catch (IllegalArgumentException bad) {
-            return usage(err, "--prototype must be w36 or w42, got " + args[i]);
+            return usage(err, "--prototype must be w42, got " + args[i]);
           }
           if (explicitPrototype == null) {
-            return usage(err, "--prototype must be w36 or w42, got a blank value");
+            return usage(err, "--prototype must be w42, got a blank value");
           }
         }
         case "--dijkstra-genesis" -> {
@@ -222,8 +222,8 @@ public final class LeiosKeyRegistrationMain {
       out.println();
       out.println(
           "WARNING: the proof above uses the PRE-cardano-base#695 domain-separation tag. That is"
-              + " correct for a W35 network and WRONG on W36. Re-run with --prototype w36 (or w41),"
-              + " or with the network's dijkstra-genesis.json, if this network is W36.");
+              + " correct for a W35 network and WRONG on a Leios network. Re-run with --prototype"
+              + " w42, or with the network's dijkstra-genesis.json, if this network arms Leios.");
     }
 
     if (outFile != null) {
@@ -311,8 +311,8 @@ public final class LeiosKeyRegistrationMain {
                     () ->
                         new IllegalArgumentException(
                             dijkstraGenesis
-                                + " names no Leios generation this tool knows (16 top-level keys is"
-                                + " W36, 24 is W42). Refusing to guess: pass --prototype w36|w42"
+                                + " names no Leios generation this tool knows (24 top-level keys is"
+                                + " W42). Refusing to guess: pass --prototype w42"
                                 + " with a genesis that agrees"));
       } catch (IllegalArgumentException refused) {
         throw new IllegalArgumentException(
@@ -339,7 +339,7 @@ public final class LeiosKeyRegistrationMain {
     err.println(problem);
     err.println(
         "usage: bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]"
-            + " [--prototype w36|w42] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
+            + " [--prototype w42] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
     return 1;
   }
 }

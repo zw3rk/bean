@@ -99,7 +99,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
             () ->
                 validator(true)
                     .validate(
-                        DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.W36)));
+                        DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.W42)));
     assertTrue(
         refused.getMessage().contains("ValueNotConservedInLegacyMode"), refused.getMessage());
   }
@@ -113,7 +113,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
             () ->
                 validator(true)
                     .validate(
-                        DijkstraTx.decodeTransaction(hierarchy(-SHIFTED), LeiosPrototype.W36)));
+                        DijkstraTx.decodeTransaction(hierarchy(-SHIFTED), LeiosPrototype.W42)));
     assertTrue(
         refused.getMessage().contains("ValueNotConservedInLegacyMode"), refused.getMessage());
   }
@@ -126,7 +126,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
     assertDoesNotThrow(
         () ->
             validator(true)
-                .validate(DijkstraTx.decodeTransaction(hierarchy(0), LeiosPrototype.W36)));
+                .validate(DijkstraTx.decodeTransaction(hierarchy(0), LeiosPrototype.W42)));
   }
 
   /**
@@ -138,7 +138,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
     assertDoesNotThrow(
         () ->
             validator(false)
-                .validate(DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.W36)));
+                .validate(DijkstraTx.decodeTransaction(hierarchy(SHIFTED), LeiosPrototype.W42)));
   }
 
   /** (+) {@code prototype-2026w35} has no legacy mode: the shifted hierarchy is accepted. */
@@ -219,7 +219,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(input -> Optional.ofNullable(utxo.get(input)), PP);
     validator.setCertState(CertState.EMPTY);
-    validator.validate(DijkstraTx.decodeTransaction(hierarchy, LeiosPrototype.W36));
+    validator.validate(DijkstraTx.decodeTransaction(hierarchy, LeiosPrototype.W42));
   }
 
   private static Map<Transaction.Input, UtxoEntry> utxo(boolean scriptLocked) {

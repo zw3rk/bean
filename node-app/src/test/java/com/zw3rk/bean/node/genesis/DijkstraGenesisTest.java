@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -76,10 +75,11 @@ final class DijkstraGenesisTest {
   }
 
   @Test
-  void aGenesisCarryingTheLeiosParametersIsW36() throws IOException {
+  void a16KeyGenesisDeclaresNoSupportedGeneration() throws IOException {
     DijkstraGenesis g = w36();
-    assertEquals(LeiosPrototype.W36, g.prototype());
     assertTrue(g.leios().isPresent());
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, g::prototype);
+    assertTrue(e.getMessage().contains("24"), e.getMessage());
   }
 
   /**

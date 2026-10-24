@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,7 +60,6 @@ final class Lf4W41HeaderRulesBootHarnessTest {
   @AfterEach
   void disarm() {
     System.clearProperty(LeiosPrototype.PROPERTY);
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
@@ -78,36 +76,21 @@ final class Lf4W41HeaderRulesBootHarnessTest {
     assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused boot arms no generation");
   }
 
-  /** (+) A w36 genesis with {@code --leios-header-mode v1} boots, as before. */
+  /** (-) A 16-key genesis with {@code --leios-header-mode v1} is refused before any arming. */
   @Test
-  void aV1HeaderModeOnAW36NetworkStillBoots() throws Exception {
-    BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w36.json", "v1"));
-    assertSame(LeiosPrototype.W36, LeiosPrototype.active());
+  void aV1HeaderModeOnA16KeyGenesisIsRefused() throws Exception {
+    Exception e =
+        assertThrows(
+            Exception.class,
+            () -> BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w36.json", "v1")));
+    assertChainMentions(e, "24");
+    assertSame(LeiosPrototype.NONE, LeiosPrototype.active(), "a refused boot arms no generation");
   }
 
-  /** (+) The boot sets the codec's rules from the armed generation: w36 reads up to w36. */
-  @Test
-  void aW36BootSetsTheHeaderRulesOfW36() throws Exception {
-    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.W41); // what a stale latch would leave
-    BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w36.json", null));
-    assertSame(PraosHeaderCodec.Rules.UP_TO_W36, PraosHeaderCodec.rules());
-  }
-
-  /** (+) A 24-key genesis arms W42 and installs the 12-field header rules. No opt-in. */
+  /** (+) A 24-key genesis arms W42 and installs the 12-field header rules. */
   @Test
   void a24KeyGenesisArmsW42AndInstallsTheTwelveFieldHeaderRules() throws Exception {
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
-    assertFalse(LeiosPrototype.incompleteW42Allowed());
-    BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w41.json", null));
-    assertSame(LeiosPrototype.W42, LeiosPrototype.active());
-    assertSame(PraosHeaderCodec.Rules.W41, PraosHeaderCodec.rules());
-  }
-
-  /** (+) The opt-in arms W42 and selects the 12-field header rules. */
-  @Test
-  void a24KeyGenesisArmsW42AndTheTwelveFieldHeaderRulesWhenOptedIn() throws Exception {
-    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     BootConfigStage.resolve(args("synthetic-dijkstra-genesis-w41.json", null));
     assertSame(LeiosPrototype.W42, LeiosPrototype.active());
     assertSame(PraosHeaderCodec.Rules.W41, PraosHeaderCodec.rules());

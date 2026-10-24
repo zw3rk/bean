@@ -50,13 +50,11 @@ final class LeiosProducerServiceW42EbCapTest {
 
   @BeforeEach
   void unarmed() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
   @AfterEach
   void disarm() {
-    System.clearProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42);
     LeiosPrototype.resetForTesting();
   }
 
@@ -146,7 +144,6 @@ final class LeiosProducerServiceW42EbCapTest {
     Mempool txs = mempool();
     LeiosProducerService svc = producer(txs, sizeEb);
     assertEquals(WireGeneration.W36, svc.demoWireGeneration());
-    System.setProperty(LeiosPrototype.ALLOW_INCOMPLETE_W42, "true");
     LeiosPrototype.arm(LeiosPrototype.W42);
     long announced = announcedSize(svc.announceOverflow(SLOT, txs.snapshot()).orElseThrow());
     assertEquals(1 + 2 * item, announced);

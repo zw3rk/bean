@@ -141,10 +141,10 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   /**
    * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
    * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22) and a
-   * witness set of keys this generation reads. From {@link LeiosPrototype#W36} that novelty is a
-   * guarding redeemer ({@code redeemer_tag} 6). From {@link LeiosPrototype#W42} it is also Plutus
-   * V4 witness scripts (key 8). Such a transaction is applied as any other: BBODY runs LEDGERS over
-   * every transaction (cardano-ledger pin {@code a8202cd7f3} {@code
+   * witness set of keys this generation reads. From {@link LeiosPrototype#W42} that novelty is a
+   * guarding redeemer ({@code redeemer_tag} 6) or Plutus V4 witness scripts (key 8). Such a
+   * transaction is applied as any other: BBODY runs LEDGERS over every transaction (cardano-ledger
+   * pin {@code a8202cd7f3} {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
    * cardano-ledger-conway-1.22.1.0} {@code :342-345}), and its UTXO spends the inputs and creates
    * the outputs, or takes the collateral ({@code Dijkstra/Rules/Utxo.hs:456-457}; relays {@code
@@ -160,7 +160,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     if (foldsAsLevels(rawBody)) {
       return true;
     }
-    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W36);
+    return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W42);
   }
 
   /**
@@ -185,8 +185,9 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   private boolean witnessNoveltyClaim(
       byte[] rawBody, byte[] rawWitnessSet, LeiosPrototype earliest) {
     LeiosPrototype generation = generation();
-    // Tag 6 is recognised in every generation. The fold claims it from W36: magic-164 adopted one
-    // such transaction, and dropping it quarantines forging. The judge claims it only from W41.
+    // Tag 6 is recognised in every generation. The fold claims it from W42 (the W36-introduced
+    // gate W42 retains): magic-164 adopted one such transaction, and dropping it quarantines
+    // forging. The judge claims it only from W41.
     // Key 8 stays unrecognised before W41, so neither gate folds Plutus V4 scripts early, and a
     // witness that also carries a key this generation does not read is not claimed at all.
     if (rawWitnessSet == null

@@ -222,13 +222,6 @@ final class Regression_j4_w41_mempool_admission_seam {
     assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
     assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
 
-    // W36 posture: plain Conway tx is admitted; W41 hierarchy and V4/guard tx are rejected.
-    TxLevelProjection.resetForTesting();
-    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W36));
-    assertInstanceOf(Mempool.Accepted.class, newMempool().admit(plainConwayTx));
-    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41HierarchyTx));
-    assertInstanceOf(Mempool.Rejected.class, newMempool().admit(w41GuardV4Tx));
-
     // W41 posture: both plain Conway tx and W41 hierarchy tx are admitted on a Dijkstra tip.
     TxLevelProjection.resetForTesting();
     TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));

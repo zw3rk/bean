@@ -132,7 +132,6 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   private static final long STEPS = 10_000_000_000L;
 
   private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W42);
-  private static final TxLevelProjection W36 = DijkstraTxLevels.of(LeiosPrototype.W36);
 
   @AfterEach
   void restore() {
@@ -176,29 +175,26 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   }
 
   /**
-   * (+) Under w36 phase 1 is count-only by default on the untyped guard. The fold claims the body
-   * ({@code claimsRawParts}); any phase-1 refusal is counted ({@link
-   * BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}) without refusing a block the chain already
-   * adopted.
+   * (+) Under W42 phase 1 judges the guard: the fold claims the body ({@code claimsRawParts}) and
+   * judges it, so a phase-1 refusal diverges instead of being counted.
    */
   @Test
-  void underW36PhaseOneSkipsItAsBefore() {
+  void underW42PhaseOneJudgesIt() {
     BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body = guardedBody(address(), false);
     byte[] witness = guardingWitness(body, false);
-    assertTrue(W36.claimsRawParts(body, witness), "the fold claims the adopted body");
-    assertFalse(W36.judgesRawParts(body, witness), "phase 1 does not judge the untyped guard");
-    assertEquals(
-        List.of(),
+    assertTrue(W41.claimsRawParts(body, witness), "the fold claims the adopted body");
+    assertTrue(W41.judgesRawParts(body, witness), "phase 1 judges the guard");
+    List<String> divergences =
         phase1(
-            LeiosPrototype.W36,
-            W36,
-            block(List.of(DijkstraSubTxWire.tx3(body, witness)), List.of())),
-        "count-only by default: no refusal");
+            LeiosPrototype.W42,
+            W41,
+            block(List.of(DijkstraSubTxWire.tx3(body, witness)), List.of()));
+    assertEquals(1, divergences.size(), "the unbacked guard diverges: " + divergences);
     assertEquals(
-        1L,
+        0L,
         BlockHierarchyJudge.w36GuardPhase1MonitoredCount(),
-        "phase-1 refusal on W36 guarded tx is counted");
+        "no folded-only monitor fires on W42");
   }
 
   // ---- the σ fold -----------------------------------------------------------------------------
@@ -207,20 +203,6 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
   @Test
   void theSigmaFoldFoldsIt() {
     LedgerState state = sigmaFold(W41, guarded(OUT_ADDRESS, true, false));
-
-    assertTrue(state.sigmaFoldCensus().clean(), state.sigmaFoldCensus().statusLine());
-    assertEquals(TWO_ADA, state.utxoStakeOf(SPENT_STAKE), "the spend left σ, the collateral not");
-    assertEquals(OUT, state.utxoStakeOf(OUT_STAKE), "the output is in σ");
-    assertEquals(FEE, state.pots().orElseThrow().fees(), "the fee is taken");
-  }
-
-  /**
-   * (+) Under w36 the σ fold applies the body and does not count a drop. The guard stays untyped:
-   * this is the same apply path as {@link #theSigmaFoldFoldsIt}, not a PlutusV4 execution.
-   */
-  @Test
-  void underW36TheSigmaFoldAppliesTheBody() {
-    LedgerState state = sigmaFold(W36, guarded(OUT_ADDRESS, true, false));
 
     assertTrue(state.sigmaFoldCensus().clean(), state.sigmaFoldCensus().statusLine());
     assertEquals(TWO_ADA, state.utxoStakeOf(SPENT_STAKE), "the spend left σ, the collateral not");
@@ -260,13 +242,13 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
     assertEquals(TWO_ADA, balances.fees().get(0).coin());
   }
 
-  /** (+) Under w36 the UTxO fold applies the body, the same way the σ fold does. */
+  /** (+) Under W42 the UTxO fold applies the body, the same way the σ fold does. */
   @Test
-  void underW36TheUtxoFoldAppliesTheBody() {
+  void underW42TheUtxoFoldAppliesTheBody() {
     byte[] tx = guarded(address(), true, false);
     byte[] id = Blake2b.hash256(guardedBody(address(), true));
 
-    Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(block(List.of(tx), List.of()), W36);
+    Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(block(List.of(tx), List.of()), W41);
 
     assertEquals(UtxoLookup.TOMBSTONE, diff.get(new UtxoKey(INPUT_B, 0)), diff.toString());
     assertTrue(diff.get(new UtxoKey(id, 0)) instanceof UtxoLookup.Present, diff.toString());

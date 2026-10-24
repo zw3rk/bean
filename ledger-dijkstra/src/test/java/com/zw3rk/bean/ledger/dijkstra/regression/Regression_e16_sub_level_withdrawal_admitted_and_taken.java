@@ -163,7 +163,7 @@ final class Regression_e16_sub_level_withdrawal_admitted_and_taken {
   }
 
   private static DijkstraTx.DecodedTransaction w36(byte[] tx) {
-    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36);
+    return DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
   }
 
   // ---- state ----------------------------------------------------------------------------------
@@ -220,7 +220,7 @@ final class Regression_e16_sub_level_withdrawal_admitted_and_taken {
       projected.add(DijkstraLedgerValidator.conwayProjection(w36(tx)));
     }
     RewardAccountView.Overlay overlay = LedgerValidator.openAccountsPass(accounts(true), projected);
-    overlay.setWithdrawalPrototype(LeiosPrototype.W36);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
     for (byte[] tx : txs) {
       DijkstraLedgerValidator validator = HierarchyWire.validator(utxo());
       validator.pinAccounts(overlay);
@@ -258,7 +258,7 @@ final class Regression_e16_sub_level_withdrawal_admitted_and_taken {
   @Test
   void theFoldTakesTheSubLevelWithdrawal() {
     LedgerState state = new LedgerState();
-    state.setLeiosPrototype(LeiosPrototype.W36);
+    state.setLeiosPrototype(LeiosPrototype.W42);
     state.seedRegisteredStake(List.of(account()));
     state.seedRewards(Map.of(account(), BALANCE));
     for (TxLevelProjection.TxLevel level :

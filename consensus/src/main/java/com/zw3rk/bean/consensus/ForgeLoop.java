@@ -1225,13 +1225,13 @@ public final class ForgeLoop {
         // it comes from LeiosPrototype, whose value came from the network's dijkstra-genesis.json.
         // Getting it wrong does not misparse anything: it commits a block_body_hash over the wrong
         // array, and every peer rejects the block.
-        boolean w36 = leiosPrototype.get().atLeast(LeiosPrototype.W36);
+        boolean w42 = leiosPrototype.get().atLeast(LeiosPrototype.W42);
         List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
         List<Integer> invalidIndices = new java.util.ArrayList<>();
         for (int i = 0; i < bodyTxs.size(); i++) {
           RawTx tx = bodyTxs.get(i);
           wholeTxs.add(
-              w36
+              w42
                   ? NonSegregatedBlockBody.blockTransaction(
                       tx.body(), tx.witnessSet(), tx.auxiliaryData(), tx.valid())
                   : NonSegregatedBlockBody.transaction(
@@ -1241,7 +1241,7 @@ public final class ForgeLoop {
           }
         }
         nonSegBody =
-            w36
+            w42
                 ? NonSegregatedBlockBody.assembleW36(
                     wholeTxs, respinCert, Optional.empty()) // peras_certificate stays nil
                 : NonSegregatedBlockBody.assemble(

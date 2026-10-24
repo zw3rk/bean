@@ -975,7 +975,7 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
     // keeps the rest, so one account can be withdrawn from twice in one block. The worker does not
     // know the balance after the payout; whatever stands in for it must pass both withdrawals. The
     // first declared amount alone would leave the second judged against zero.
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     AfterBoundary after = afterBoundary();
     long first = 1_000_000L;
     long second = 2_000_000L;

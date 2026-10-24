@@ -149,18 +149,20 @@ final class DijkstraGenesisW41PlutusV4CostModelTest {
     assertEquals(Long.MAX_VALUE, v4.get(1));
   }
 
-  /** (+) A w36 genesis reads as before: its {@code plutusV4CostModel} is not modelled. */
+  /** (+) A 16-key genesis parses as before, declares no generation, and models no V4 costs. */
   @Test
-  void aW36GenesisIsReadAsBefore() throws IOException {
+  void a16KeyGenesisHasNoModelledV4CostModel() throws IOException {
     String w36;
     try (InputStream in =
         DijkstraGenesisW41PlutusV4CostModelTest.class.getResourceAsStream(
             "/genesis/synthetic-dijkstra-genesis-w36.json")) {
       w36 = new String(in.readAllBytes(), StandardCharsets.UTF_8);
     }
-    assertTrue(w36.contains("\"plutusV4CostModel\": [0, 0, 0]"), "the w36 fixture keeps 3 values");
+    assertTrue(
+        w36.contains("\"plutusV4CostModel\": [0, 0, 0]"), "the 16-key fixture keeps 3 values");
     DijkstraGenesis g = DijkstraGenesis.parse(w36);
-    assertEquals("W36", g.prototype().name());
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, g::prototype);
+    assertTrue(e.getMessage().contains("24"), e.getMessage());
     assertTrue(g.w41().isEmpty());
   }
 

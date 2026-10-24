@@ -83,9 +83,9 @@ final class Regression_lf4_w41_conservation_only_when_phase2_valid {
     assertTrue(refused.getMessage().contains("not conserved"), refused.getMessage());
   }
 
-  /** (+) W36 is unchanged: conservation binds on both arms. */
+  /** (+) Below W42 conservation binds on both arms, as W36 did. */
   @Test
-  void w36StillRefusesAChainInvalidHierarchyThatDoesNotConserve() {
+  void belowW42StillRefusesAChainInvalidHierarchyThatDoesNotConserve() {
     for (boolean phase2Valid : new boolean[] {true, false}) {
       ValidationException refused =
           assertThrows(
@@ -93,7 +93,7 @@ final class Regression_lf4_w41_conservation_only_when_phase2_valid {
               () ->
                   validator(utxo())
                       .validate(
-                          DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.W36),
+                          DijkstraTx.decodeTransaction(unbalanced(), LeiosPrototype.NONE),
                           -1L,
                           phase2Valid));
       assertTrue(refused.getMessage().contains("not conserved"), refused.getMessage());

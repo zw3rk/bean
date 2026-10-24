@@ -147,7 +147,7 @@ final class Regression_djk23_1_hierarchy_native_script_plan_scoping {
     assertDoesNotThrow(
         () ->
             HierarchyWire.validator(utxo)
-                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
   }
 
   private static void assertRefused(
@@ -157,7 +157,7 @@ final class Regression_djk23_1_hierarchy_native_script_plan_scoping {
             ValidationException.class,
             () ->
                 HierarchyWire.validator(utxo)
-                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36)));
+                    .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42)));
     assertTrue(refused.getMessage().contains(failure), refused.getMessage());
   }
 

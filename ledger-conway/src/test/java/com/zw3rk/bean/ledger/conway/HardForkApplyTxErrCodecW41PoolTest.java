@@ -62,7 +62,7 @@ final class HardForkApplyTxErrCodecW41PoolTest {
   void w41RetirementWrongEpochNestsBothMismatches() {
     ConwayApplyTxErr failure = new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(100, 50, 118);
     assertEquals(failure, roundTrip(failure, LeiosPrototype.W42, "830182183218648218321876"));
-    assertEquals(failure, roundTrip(failure, LeiosPrototype.W36, "8401186418321876"));
+    assertEquals(failure, roundTrip(failure, LeiosPrototype.NONE, "8401186418321876"));
     // two different supplied epochs cannot be one StakePoolRetirementWrongEpoch: unmodelled
     assertTrue(
         HardForkApplyTxErrCodec.decodePoolFailure(
@@ -75,14 +75,14 @@ final class HardForkApplyTxErrCodecW41PoolTest {
   void w41CostTooLowNestsTheMismatch() {
     ConwayApplyTxErr failure = new ConwayApplyTxErr.StakePoolCostTooLow(100, 170_000_000);
     assertEquals(failure, roundTrip(failure, LeiosPrototype.W42, "82038218641a0a21fe80"));
-    assertEquals(failure, roundTrip(failure, LeiosPrototype.W36, "830318641a0a21fe80"));
+    assertEquals(failure, roundTrip(failure, LeiosPrototype.NONE, "830318641a0a21fe80"));
   }
 
   /** (−) W41 nests the network mismatch as {@code [supplied, expected]} before the pool id. */
   @Test
   void w41WrongNetworkNestsTheMismatchSuppliedFirst() {
     ConwayApplyTxErr failure = new ConwayApplyTxErr.WrongNetworkPool(1, 0, POOL);
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W42, LeiosPrototype.W36)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.W42, LeiosPrototype.NONE)) {
       ConwayApplyTxErr.WrongNetworkPool decoded =
           (ConwayApplyTxErr.WrongNetworkPool)
               roundTrip(
@@ -112,16 +112,16 @@ final class HardForkApplyTxErrCodecW41PoolTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> HardForkApplyTxErrCodec.encodePoolFailure(failure, LeiosPrototype.W36));
+        () -> HardForkApplyTxErrCodec.encodePoolFailure(failure, LeiosPrototype.NONE));
     assertThrows(IllegalArgumentException.class, () -> HardForkApplyTxErrCodec.encode(failure));
     byte[] w41 = HardForkApplyTxErrCodec.encodePoolFailure(failure, LeiosPrototype.W42);
-    assertTrue(HardForkApplyTxErrCodec.decodePoolFailure(w41, LeiosPrototype.W36).isEmpty());
+    assertTrue(HardForkApplyTxErrCodec.decodePoolFailure(w41, LeiosPrototype.NONE).isEmpty());
   }
 
   /** (+) Tags 0, 5 and 6 are the same bytes in both shapes. */
   @Test
   void tagsZeroFiveAndSixAreUnchanged() {
-    for (LeiosPrototype generation : List.of(LeiosPrototype.W36, LeiosPrototype.W42)) {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W42)) {
       roundTrip(new ConwayApplyTxErr.PoolNotRegistered(POOL), generation, "8200" + KH);
       roundTrip(
           new ConwayApplyTxErr.PoolMetadataHashTooBig(POOL, 33), generation, "8305" + KH + "1821");
@@ -132,7 +132,7 @@ final class HardForkApplyTxErrCodecW41PoolTest {
     }
   }
 
-  /** (+) W36 and W35 are the bytes the Conway envelope has always carried. */
+  /** (+) Below W42 the pool bytes are the envelope's bytes, as W35 carried them. */
   @Test
   void beforeW41ThePoolBytesAreTheEnvelopesBytes() {
     List<ConwayApplyTxErr> failures =
@@ -145,13 +145,11 @@ final class HardForkApplyTxErrCodecW41PoolTest {
             new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(POOL, VRF));
     for (ConwayApplyTxErr failure : failures) {
       byte[] envelope = HardForkApplyTxErrCodec.encode(failure);
-      for (LeiosPrototype generation : List.of(LeiosPrototype.NONE, LeiosPrototype.W36)) {
-        byte[] pool = HardForkApplyTxErrCodec.encodePoolFailure(failure, generation);
-        assertArrayEquals(
-            pool,
-            Arrays.copyOfRange(envelope, envelope.length - pool.length, envelope.length),
-            failure + " under " + generation);
-      }
+      byte[] pool = HardForkApplyTxErrCodec.encodePoolFailure(failure, LeiosPrototype.NONE);
+      assertArrayEquals(
+          pool,
+          Arrays.copyOfRange(envelope, envelope.length - pool.length, envelope.length),
+          failure + " under NONE");
       assertArrayEquals(
           envelope,
           HardForkApplyTxErrCodec.encode(
@@ -172,7 +170,7 @@ final class HardForkApplyTxErrCodecW41PoolTest {
     for (String nested :
         new String[] {"830182183218648218321876", "82038218641a0a21fe80", "8304820001" + KH}) {
       assertTrue(
-          HardForkApplyTxErrCodec.decodePoolFailure(HEX.parseHex(nested), LeiosPrototype.W36)
+          HardForkApplyTxErrCodec.decodePoolFailure(HEX.parseHex(nested), LeiosPrototype.NONE)
               .isEmpty(),
           nested);
     }

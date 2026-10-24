@@ -91,7 +91,6 @@ final class DijkstraWitnessSetPlutusV4TypedTest {
   /** (+) Before W41 key 8 is not a field: nothing is typed; no key 8: nothing either. */
   @Test
   void beforeW41OrWithoutKey8NothingIsTyped() {
-    assertTrue(DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.W36).isEmpty());
     assertTrue(DijkstraWitnessSet.plutusV4Scripts(witnessSet(), LeiosPrototype.NONE).isEmpty());
     assertTrue(
         DijkstraWitnessSet.plutusV4Scripts(HEX.parseHex("a10480"), LeiosPrototype.W42).isEmpty());

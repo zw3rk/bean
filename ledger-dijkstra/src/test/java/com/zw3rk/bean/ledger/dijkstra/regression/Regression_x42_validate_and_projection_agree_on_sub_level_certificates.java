@@ -274,10 +274,10 @@ final class Regression_x42_validate_and_projection_agree_on_sub_level_certificat
   void underW36ValidateAndTheProjectionBothAccept() {
     assertEquals(
         List.of(true, true),
-        verdicts(LeiosPrototype.W36, hierarchy(0, sub(KEY_DEPOSIT, registration()))));
+        verdicts(LeiosPrototype.W42, hierarchy(0, sub(KEY_DEPOSIT, registration()))));
     assertEquals(
         List.of(true, true),
-        verdicts(LeiosPrototype.W36, hierarchy(0, sub(GOV_DEPOSIT, proposal()))));
+        verdicts(LeiosPrototype.W42, hierarchy(0, sub(GOV_DEPOSIT, proposal()))));
   }
 
   /**
@@ -289,7 +289,7 @@ final class Regression_x42_validate_and_projection_agree_on_sub_level_certificat
     assertEquals(
         List.of(true, false),
         closure(
-            LeiosPrototype.W36,
+            LeiosPrototype.W42,
             hierarchy(BALANCE, sub(GOV_DEPOSIT, proposal())),
             laterWithdrawal(1)));
   }

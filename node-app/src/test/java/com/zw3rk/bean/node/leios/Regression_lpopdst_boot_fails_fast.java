@@ -61,14 +61,14 @@ final class Regression_lpopdst_boot_fails_fast {
   @Test
   void aBadOverrideFailsTheInstallAtBoot() {
     System.setProperty(BlsVote.POP_DST_PROPERTY, "bogus");
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     assertThrows(IllegalArgumentException.class, LeiosPopVerifier::installProcessWide);
   }
 
   @Test
   void theInstallReturnsTheGenerationsTagAndLeavesAVerifierInstalled() {
     System.clearProperty(BlsVote.POP_DST_PROPERTY);
-    LeiosPrototype.arm(LeiosPrototype.W36);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     assertSame(BlsVote.PopDst.POP_SUITE, LeiosPopVerifier.installProcessWide());
     assertNotNull(LeiosKeyRegistrationRule.installed());
   }

@@ -109,14 +109,16 @@ final class Regression_lf4_w41_pool_pop_goldenspec_key {
     }
   }
 
-  /** (+) Before W41 the corrupted proof is not judged: the w36 POOL rule stores it unverified. */
+  /**
+   * (+) Before W41 the corrupted proof is not judged: the below-W42 POOL rule stores it unverified.
+   */
   @Test
-  void w36DoesNotJudgeTheProof() {
+  void belowW42DoesNotJudgeTheProof() {
     byte[] garbage = new byte[48];
     assertDoesNotThrow(
         () ->
             LedgerValidator.requirePoolBlsKeyPossession(
-                LeiosPrototype.W36, registration(), body(GOLDEN_VK, garbage), W41_VERIFIER));
+                LeiosPrototype.NONE, registration(), body(GOLDEN_VK, garbage), W41_VERIFIER));
   }
 
   private static Transaction registration() {

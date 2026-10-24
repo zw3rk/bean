@@ -37,10 +37,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Finding 1, test 2 — the LARGEST of the three genuine differences. Under {@code
- * prototype-2026w36} the mark frozen at a reap boundary carries NEITHER the reaped pool's entry NOR
- * its delegators' stake, so a surviving pool's σ uses the smaller denominator one epoch earlier
- * than Conway.
+ * Finding 1, test 2 — the LARGEST of the three genuine differences. Under {@code prototype-2026w36}
+ * the mark frozen at a reap boundary carries NEITHER the reaped pool's entry NOR its delegators'
+ * stake, so a surviving pool's σ uses the smaller denominator one epoch earlier than Conway.
  *
  * <p>Both halves of Shelley's POOLREAP feed SNAP: {@code removeStakePoolDelegations (delegsToClear
  * cs retired)} and the removal of the pool from {@code psStakePools} ({@code
@@ -151,7 +150,7 @@ final class Regression_w36_poolreap_before_snap_pool_and_delegators_excluded {
    */
   @Test
   void aW36MarkFrozenAtTheReapBoundaryExcludesThePoolAndItsDelegators() {
-    LedgerState s = scenario(LeiosPrototype.W36);
+    LedgerState s = scenario(LeiosPrototype.W42);
 
     s.tickEpoch(); // 300 -> 301: POOLREAP, THEN SNAP
 

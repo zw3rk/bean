@@ -79,12 +79,13 @@ import java.util.function.Supplier;
  * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next step),
  * and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver (#47).
  *
- * <p><b>Scope (this increment):</b> the boundary rotation here is the <em>non-reward</em> {@code
- * tickEpoch()} — it rotates the stake snapshots correctly (era-agnostic, already tested) but does
- * not yet credit rewards. The reward-bearing tick ({@code computeRewardUpdate} + {@code
- * tickEpoch(update)}), which needs the per-epoch reward constants and the pre-Conway {@code
- * d}-parameter, is layered with #42. Stake-fold era scope follows {@link MultiEraStakingReplay}
- * (Praos eras today).
+ * <p><b>Boundary rotation modes:</b> the default is the <em>non-reward</em> {@code tickEpoch()} —
+ * it rotates the stake snapshots correctly (era-agnostic, already tested) but does not credit
+ * rewards. Arming {@link #enableRewards} switches to the reward-crediting mode: each boundary then
+ * computes the epoch's reward update ({@code computeRewardUpdate} + {@code tickEpoch(update)},
+ * monetary expansion plus pool/member rewards and treasury/reserve deltas) and credits it, so the
+ * new mark reflects credited rewards (stake = UTxO + rewards). Stake-fold era scope follows {@link
+ * MultiEraStakingReplay} (Praos eras today).
  *
  * <p>Holds mutable {@link LedgerState} + {@link GovernanceTracker} (the documented replay exception
  * to the immutable default); not thread-safe — drive from a single replay thread.
@@ -632,8 +633,8 @@ public final class GenesisStakingReplay {
    * Rotate the stake snapshots for every epoch boundary between the current epoch and the epoch of
    * {@code slot}. A no-op without an epoch schedule or before genesis is seeded ({@code
    * currentEpoch < 0}); the loop also spans a multi-epoch gap. Package-visible for unit testing
-   * without a full block. (Non-reward rotation for now — see the class doc; #42 adds the
-   * reward-bearing tick.)
+   * without a full block. No-reward rotation by default; when {@link #enableRewards} armed the same
+   * boundaries credit the epoch reward update (see the class doc).
    */
   void advanceEpochTo(long slot) {
     advanceEpochTo(slot, true);
@@ -654,7 +655,7 @@ public final class GenesisStakingReplay {
       return;
     }
     boolean dijkstraEpochRule =
-        ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36) && dijkstraBlock;
+        ledgerState.leiosPrototype().atLeast(LeiosPrototype.W42) && dijkstraBlock;
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
       if (rewardMaxSupply > 0) {
@@ -686,13 +687,13 @@ public final class GenesisStakingReplay {
   }
 
   /**
-   * Whether {@code rawBlock}, about to cross an epoch boundary on a W36 network, is a Dijkstra
+   * Whether {@code rawBlock}, about to cross an epoch boundary on a Leios network, is a Dijkstra
    * block. Decoded only there (elsewhere the answer cannot change the order); an undecodable block
    * answers {@code true}, the generation-only choice of before.
    */
   private boolean crossingBlockIsDijkstra(LedgerPoint point, byte[] rawBlock) {
     if (epochs == null
-        || !ledgerState.leiosPrototype().atLeast(LeiosPrototype.W36)
+        || !ledgerState.leiosPrototype().atLeast(LeiosPrototype.W42)
         || epochs.epochOf(point.slot()) <= ledgerState.currentEpoch()) {
       return true;
     }

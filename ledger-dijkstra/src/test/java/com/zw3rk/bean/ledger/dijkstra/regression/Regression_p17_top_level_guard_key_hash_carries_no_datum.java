@@ -62,7 +62,7 @@ final class Regression_p17_top_level_guard_key_hash_carries_no_datum {
 
   private static void validate(byte[] tx) {
     HierarchyWire.validator(HierarchyWire.utxo())
-        .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W36));
+        .validate(DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42));
   }
 
   /** A transaction with no sub-transactions whose key 24 maps the signing key hash to a datum. */
