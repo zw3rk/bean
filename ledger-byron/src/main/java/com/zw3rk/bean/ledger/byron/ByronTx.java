@@ -33,8 +33,8 @@ import java.util.List;
  *   block body  = [txPayload, sscPayload, dlgPayload, updPayload]
  *   txPayload   = [* [tx, [* witness]]]            ; per tx: the tx + its witnesses
  *   tx          = [[+ txin], [+ txout], attributes]
- *   txin        = [0, #6.24(bstr .cbor [txid, u32])]   ; the common "regular" input
- *   txout       = [address, u64]                       ; address = the Byron [#6.24(...), crc] form
+ *   txin        = [0, #6.24(bstr .cbor [txid, Word16])] ; the common "regular" input (0..65535)
+ *   txout       = [address, u64]                         ; address = the Byron [#6.24(...), crc] form
  * </pre>
  *
  * <p><b>TxId</b> = {@code Blake2b256(verbatim tx bytes)} (cardano-ledger {@code
@@ -74,10 +74,12 @@ public record ByronTx(
    *     boundary (tag 0) and main (tag 1) arms exist, so any other tag is corruption — returning an
    *     empty list for it would make a corrupted block a silent no-op in the UTxO fold, i.e. a
    *     block whose transactions are dropped rather than rejected. Also thrown for a transaction
-   *     input whose tag is not 0, or whose tx id is not 32 bytes; for a transaction that is not a
+   *     input whose tag is not 0, whose tx id is not 32 bytes, whose index is not a Word16
+   *     (0..65535), or whose envelope carries anything past {@code [txid, index]}; for a
+   *     transaction, input, output, witness, or witness-payload item that is not a 2-element array,
+   *     or a transaction with anything past its attributes; for a transaction that is not a
    *     3-element array or has empty inputs or outputs; and for a witness whose tag is not 0 or 2,
-   *     whose payload is not a 2-element {@code [key, sig]} array, or whose key/sig lengths are
-   *     wrong (64-byte XPub / 32-byte redeem key, 64-byte signature).
+   *     or whose key/sig lengths are wrong (64-byte XPub / 32-byte redeem key, 64-byte signature).
    */
   public static List<ByronTx> decodeBlockTxs(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
@@ -99,7 +101,9 @@ public record ByronTx(
     StrictCborReader.forEachItem(
         br,
         () -> {
-          br.readArrayHeader(); // [tx, witnesses]
+          if (br.readArrayHeader() != 2) {
+            throw new CborException("Byron TxAux must be a 2-element array");
+          }
           byte[] txBytes = CborSegments.bytes(br.readRawItem());
           List<ByronWitness> witnesses = decodeWitnesses(br.readRawItem());
           txs.add(decodeTx(txBytes, witnesses));
@@ -117,7 +121,9 @@ public record ByronTx(
     StrictCborReader.forEachItem(
         wr,
         () -> {
-          wr.readArrayHeader(); // [tag, payload]
+          if (wr.readArrayHeader() != 2) {
+            throw new CborException("Byron TxInWitness must be a 2-element array");
+          }
           long tag = wr.readUInt();
           if (tag != 0 && tag != 2) {
             throw new CborException(
@@ -161,13 +167,17 @@ public record ByronTx(
     StrictCborReader.forEachItem(
         tr,
         () -> {
-          tr.readArrayHeader(); // txin = [tag, …]
+          if (tr.readArrayHeader() != 2) {
+            throw new CborException("Byron TxIn must be a 2-element array");
+          }
           long tag = tr.readUInt();
           if (tag == 0) {
             // readCborInCbor enforces the #6.24 tag on the input envelope (it was previously read
             // and discarded, so any tag passed).
             CborReader er = new CborReader(tr.readCborInCbor());
-            er.readArrayHeader(); // [txid, index]
+            if (er.readArrayHeader() != 2) {
+              throw new CborException("Byron TxIn payload must be a 2-element array");
+            }
             byte[] inputTxId = CborSegments.bytes(er.readByteString());
             if (inputTxId.length != 32) {
               // T16: the id is a Hash Tx, a Blake2b-256 digest, and the node fails any other
@@ -177,9 +187,13 @@ public record ByronTx(
               throw new CborException(
                   "Byron TxIn: the tx id must be 32 bytes, got " + inputTxId.length);
             }
-            // Byron's txin index is a u32 (see the CDDL above); an unbounded read would accept an
-            // index no Byron transaction can carry and silently widen the UTxO key domain.
-            long index = new StrictCborReader(er).readUInt32Exact();
+            // Byron's txin index is a Word16 (see the CDDL above, 0..65535); an unbounded read
+            // would accept an index no Byron transaction can carry and silently widen the UTxO
+            // key domain.
+            long index = new StrictCborReader(er).readUInt16Exact();
+            if (er.hasRemaining()) {
+              throw new CborException("Trailing bytes in Byron TxIn payload");
+            }
             inputs.add(new Input(inputTxId, index));
           } else {
             // C9: TxIn has the one constructor, tag 0. The node fails every other tag as
@@ -198,7 +212,9 @@ public record ByronTx(
     StrictCborReader.forEachItem(
         tr,
         () -> {
-          tr.readArrayHeader(); // txout = [address, coin]
+          if (tr.readArrayHeader() != 2) {
+            throw new CborException("Byron TxOut must be a 2-element array");
+          }
           byte[] address = CborSegments.bytes(tr.readRawItem()); // verbatim Byron address item
           long coin = tr.readUInt();
           if (coin < 0 || coin > MAX_LOVELACE) {
@@ -214,6 +230,9 @@ public record ByronTx(
       throw new CborException("Byron Tx outputs must not be empty");
     }
     tr.skipValue(); // attributes
+    if (tr.hasRemaining()) {
+      throw new CborException("Trailing bytes in Byron Tx");
+    }
 
     return new ByronTx(txId, inputs, outputs, witnesses);
   }

@@ -226,13 +226,24 @@ final class TxPartGrammarChunkedStringsTest {
     }
   }
 
-  /** Plus: the definite twin of every case, and the chunked form at version 12, are accepted. */
+  /**
+   * Plus: the definite twin of every case, and the chunked form at version 12, are accepted —
+   * except the tag-259 PlutusV1 entry at version 2, which the {@code guardPlutus} gate (Alonzo,
+   * decoder version 5) refuses in the block walk as in the standalone aux reader (SEC-A-1).
+   */
   @Test
   void theDefiniteSpellingIsAcceptedAtEveryVersionAndTheChunkedOneFrom12() {
     for (Pos p : POSITIONS) {
       String definite = p.build().apply(false);
       String chunked = p.build().apply(true);
       for (int v : new int[] {2, 7, CONWAY, DIJKSTRA}) {
+        if (v == 2 && p.name().equals("aux tag 259 plutus script")) {
+          assertThrows(
+              CborException.class,
+              () -> check(definite, p.part(), v),
+              "definite " + p.name() + " @" + v + " is behind guardPlutus (>= 5)");
+          continue;
+        }
         assertDoesNotThrow(() -> check(definite, p.part(), v), "definite " + p.name() + " @" + v);
       }
       assertDoesNotThrow(() -> check(chunked, p.part(), DIJKSTRA), "chunked " + p.name() + " @12");

@@ -261,9 +261,9 @@ public final class TxPartGrammar {
    * The tag the relays run, {@code cardano-ledger-conway-1.22.1.0}, has the same rule ({@code
    * Decoding/Decoder.hs:823-843, :1021-1026}).
    *
-   * <p>The gate is on the version the caller passes. bean reads every Shelley-family body before
-   * Dijkstra at version 9 ({@link #decoderVersionOfBlockArm}), so a Shelley-to-Babbage body is held
-   * to the Conway rule here, where upstream reads it at 2 to 8 and keeps the last pair.
+   * <p>The gate is on the version the caller passes. bean reads every Shelley-family body at its
+   * era version ({@link #decoderVersionOfBlockArm}), so a Shelley-to-Babbage body is held to the
+   * pre-Conway rule here, where upstream reads it at 2 to 8 and keeps the last pair.
    */
   public static Map<Integer, byte[]> auxiliaryDataSet(byte[] segment, int decoderVersion) {
     CborReader r = reader(segment);
@@ -319,16 +319,21 @@ public final class TxPartGrammar {
   /** The {@code cardanoBlock} union arm of the first Shelley-family era (0 EBB, 1 Byron). */
   private static final long SHELLEY_BLOCK_ARM = 2;
 
-  /** The {@code cardanoBlock} union arm of Dijkstra (7 is Conway). */
-  private static final long DIJKSTRA_BLOCK_ARM = 8;
-
   /**
    * The decoder version a block of {@code cardanoBlock} arm {@code blockArm} is decoded at, as far
-   * as this grammar is concerned: Dijkstra (arm 8) and later at 12, every Shelley-family era before
-   * it below 12 (they frame the records alike; Conway's {@code eraProtVerLow} is 9).
+   * as this grammar is concerned: each Shelley-family era at its own {@code eraProtVerLow} (2
+   * Shelley, 3 Allegra, 4 Mary, 5 Alonzo, 7 Babbage, 9 Conway), Dijkstra (arm 8) and later at 12.
    */
   public static int decoderVersionOfBlockArm(long blockArm) {
-    return blockArm >= DIJKSTRA_BLOCK_ARM ? RECORD_FIELDS_INSIDE_VERSION : 9;
+    return switch ((int) blockArm) {
+      case 2 -> 2; // Shelley
+      case 3 -> 3; // Allegra
+      case 4 -> 4; // Mary
+      case 5 -> 5; // Alonzo
+      case 6 -> 7; // Babbage
+      case 7 -> TxEnvelope.CONWAY_DECODER_VERSION; // Conway (9)
+      default -> blockArm >= 8 ? TxEnvelope.DIJKSTRA_DECODER_VERSION : 2;
+    };
   }
 
   /**
@@ -1140,7 +1145,9 @@ public final class TxPartGrammar {
           } else if (key == 1) {
             nativeScripts();
           } else if (!any() && key >= 2 && key <= 5) {
-            // [PlutusBinary] (Alonzo/TxAuxData.hs:277-321), as the standalone aux reader reads it.
+            // [PlutusBinary] (Alonzo/TxAuxData.hs:277-321), as the standalone aux reader reads it,
+            // behind the same guardPlutus gate.
+            TxAuxDataGrammar.guardPlutusAuxKey((int) key, version);
             TxAuxDataGrammar.plutusScripts(r, version);
           } else {
             typed(); // Plutus script bytes

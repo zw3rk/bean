@@ -39,7 +39,7 @@ import org.junit.jupiter.api.Test;
  * <p>The synthetic-block cases at the end cover malformed input the decoder used to wave through:
  * an unknown era tag (which returned an empty transaction list, making a corrupted block a silent
  * no-op in the UTxO fold), a wrong CBOR-in-CBOR tag on the input and witness envelopes (the {@code
- * #6.24} tag was read and its value discarded), and an input index beyond the Byron {@code u32}
+ * #6.24} tag was read and its value discarded), and an input index beyond the Byron {@code Word16}
  * domain.
  */
 final class ByronTxTest {
@@ -232,14 +232,17 @@ final class ByronTxTest {
   }
 
   @Test
-  void rejectsAnInputIndexAboveTheByronU32Domain() {
-    // The Byron CDDL says the txin index is a u32 (see ByronTx's CDDL comment); an unbounded read
-    // accepted 2^32 and above.
+  void rejectsAnInputIndexAboveTheByronWord16Domain() {
+    // The Byron CDDL says the txin index is a Word16 (see ByronTx's CDDL comment); an unbounded
+    // read accepted 2^16 and above.
     assertThrows(
-        CborException.class, () -> ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 1L << 32))));
+        CborException.class, () -> ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 1L << 16))));
+    assertThrows(
+        CborException.class,
+        () -> ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 0xFFFFFFFFL))));
     // The domain's top value is still accepted.
-    List<ByronTx> txs = ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 0xFFFFFFFFL)));
-    assertEquals(0xFFFFFFFFL, txs.get(0).inputs().get(0).index());
+    List<ByronTx> txs = ByronTx.decodeBlockTxs(blockWithTx(txSpending(24, 0xFFFFL)));
+    assertEquals(0xFFFFL, txs.get(0).inputs().get(0).index());
   }
 
   // ── the txin grammar: tag 0 and nothing else ──────────────────────────────
