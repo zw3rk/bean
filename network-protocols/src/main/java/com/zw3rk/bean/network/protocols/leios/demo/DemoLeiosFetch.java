@@ -325,11 +325,16 @@ public sealed interface DemoLeiosFetch {
    * is a protocol error upstream). Indices must be non-negative.
    */
   static List<ChunkBitmap> selectIndices(java.util.Collection<Integer> indices) {
+    return selectIndices(indices, LeiosResourceLimits.WireGeneration.W36);
+  }
+
+  static List<ChunkBitmap> selectIndices(
+      java.util.Collection<Integer> indices, LeiosResourceLimits.WireGeneration wire) {
+    int max = wire.maxTxsPerEb();
     java.util.TreeMap<Integer, Long> chunks = new java.util.TreeMap<>();
     for (int index : indices) {
-      if (index < 0 || index >= MAX_BLOCK_TRANSACTIONS) {
-        throw new IllegalArgumentException(
-            "tx index must be in [0," + MAX_BLOCK_TRANSACTIONS + "): " + index);
+      if (index < 0 || index >= max) {
+        throw new IllegalArgumentException("tx index must be in [0," + max + "): " + index);
       }
       chunks.merge(index >>> 6, 1L << (63 - (index & 63)), (a, b) -> a | b);
     }
