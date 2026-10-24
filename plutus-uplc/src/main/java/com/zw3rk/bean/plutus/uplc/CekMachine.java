@@ -751,7 +751,7 @@ public final class CekMachine {
         };
       }
 
-      case CekValue.BuiltinApp(var builtin, var args, var f) -> {
+      case CekValue.BuiltinApp app -> {
         // P-FORCE. A builtin may take a term argument only once every type argument it expects has
         // been supplied. Upstream's `applyEvaluate` matches the runtime against
         // `BuiltinExpectArgument` and otherwise throws UnexpectedBuiltinTermArgumentMachineError
@@ -759,6 +759,9 @@ public final class CekMachine {
         // noticing at saturation — or, for a never-saturated builtin, at halt — let a mis-forced
         // builtin be discarded unchecked and the script succeed. Checked before `withArg` so the
         // error is raised where upstream raises it, whatever happens to the value afterwards.
+        var builtin = app.builtin();
+        var args = app.args();
+        var f = app.forces();
         int reqForces = requiredForceCount(builtin);
         if (f != reqForces) {
           yield new CekState.Error(
@@ -769,28 +772,43 @@ public final class CekMachine {
                   + " force(s) before its arguments but got "
                   + f);
         }
-        var saturated = new CekValue.BuiltinApp(builtin, args, f).withArg(arg);
-        if (saturated.args().size() == builtin.arity()) {
-          try {
-            CekValue r = evalBuiltin(builtin, saturated.args(), costModel);
-            if (TRACE) {
-              traceBuiltin(builtin, saturated.args(), r);
-            }
-            yield new CekState.Returning(r);
-          } catch (CostModel.BudgetExhausted e) {
-            // A builtin's cost is charged inside evalBuiltin (before it allocates — U-5), so the
-            // overrun surfaces here. Budget exhaustion is NOT a builtin failure: re-throw so it
-            // propagates out of the CEK loop as BudgetExhausted (its documented contract), exactly
-            // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
-            // failed".
-            throw e;
-          } catch (UnsupportedOperationException e) {
-            yield new CekState.Error("Builtin not implemented: " + builtin.name());
-          } catch (RuntimeException e) {
-            yield new CekState.Error("Builtin " + builtin.name() + " failed: " + e.getMessage());
-          }
+        if (args.size() + 1 != builtin.arity()) {
+          // Still unsaturated (or over-applied, which the machine carries as before): collect the
+          // argument onto the existing value without allocating a throwaway intermediate.
+          yield new CekState.Returning(app.withArg(arg));
         }
-        yield new CekState.Returning(saturated);
+        // Saturated: build the final argument list directly, without the intermediate BuiltinApp.
+        List<CekValue> saturatedArgs =
+            switch (args.size()) {
+              case 0 -> List.of(arg);
+              case 1 -> List.of(args.get(0), arg);
+              case 2 -> List.of(args.get(0), args.get(1), arg);
+              case 3 -> List.of(args.get(0), args.get(1), args.get(2), arg);
+              default -> {
+                var next = new ArrayList<CekValue>(args.size() + 1);
+                next.addAll(args);
+                next.add(arg);
+                yield next;
+              }
+            };
+        try {
+          CekValue r = evalBuiltin(builtin, saturatedArgs, costModel);
+          if (TRACE) {
+            traceBuiltin(builtin, saturatedArgs, r);
+          }
+          yield new CekState.Returning(r);
+        } catch (CostModel.BudgetExhausted e) {
+          // A builtin's cost is charged inside evalBuiltin (before it allocates — U-5), so the
+          // overrun surfaces here. Budget exhaustion is NOT a builtin failure: re-throw so it
+          // propagates out of the CEK loop as BudgetExhausted (its documented contract), exactly
+          // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
+          // failed".
+          throw e;
+        } catch (UnsupportedOperationException e) {
+          yield new CekState.Error("Builtin not implemented: " + builtin.name());
+        } catch (RuntimeException e) {
+          yield new CekState.Error("Builtin " + builtin.name() + " failed: " + e.getMessage());
+        }
       }
 
       default ->

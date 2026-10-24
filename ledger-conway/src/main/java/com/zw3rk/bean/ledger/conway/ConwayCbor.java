@@ -85,7 +85,7 @@ final class ConwayCbor {
    * the matching per-site {@code seen}-set check rather than assuming duplicates are tolerated.
    */
   static void forEachMapEntryNoDuplicateKeys(CborReader r, EntryReader entry) {
-    StrictCborReader.forEachKeyedEntry(
+    StrictCborReader.forEachIntKeyedEntry(
         r,
         () -> readIntKey(r),
         DuplicateKeyPolicy.REJECT,

@@ -22,6 +22,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import org.bouncycastle.crypto.digests.KeccakDigest;
+import org.bouncycastle.crypto.digests.RIPEMD160Digest;
 
 /**
  * Cryptographic-hash and signature-verification builtins (sha2_256, sha3_256, blake2b_256/224,
@@ -44,6 +45,10 @@ final class BuiltinCrypto {
       ThreadLocal.withInitial(() -> newDigest("SHA-256"));
   private static final ThreadLocal<MessageDigest> SHA3_256 =
       ThreadLocal.withInitial(() -> newDigest("SHA3-256"));
+  private static final ThreadLocal<RIPEMD160Digest> RIPEMD160_DIGEST =
+      ThreadLocal.withInitial(RIPEMD160Digest::new);
+  private static final ThreadLocal<KeccakDigest> KECCAK_256_DIGEST =
+      ThreadLocal.withInitial(() -> new KeccakDigest(256));
 
   private static MessageDigest newDigest(String algorithm) {
     try {
@@ -88,7 +93,8 @@ final class BuiltinCrypto {
   static UplcAst.Const ripemd160(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("ripemd160"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "ripemd160");
-    var digest = new org.bouncycastle.crypto.digests.RIPEMD160Digest();
+    RIPEMD160Digest digest = RIPEMD160_DIGEST.get();
+    digest.reset();
     byte[] hash = new byte[digest.getDigestSize()];
     digest.update(data, 0, data.length);
     digest.doFinal(hash, 0);
@@ -98,7 +104,8 @@ final class BuiltinCrypto {
   static UplcAst.Const keccak_256(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("keccak_256"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "keccak_256");
-    KeccakDigest digest = new KeccakDigest(256);
+    KeccakDigest digest = KECCAK_256_DIGEST.get();
+    digest.reset();
     digest.update(data, 0, data.length);
     byte[] hash = new byte[32];
     digest.doFinal(hash, 0);

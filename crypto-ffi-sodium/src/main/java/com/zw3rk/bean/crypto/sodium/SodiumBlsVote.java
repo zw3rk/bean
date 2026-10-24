@@ -115,12 +115,8 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   @Override
   public boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
     try {
-      byte[] pk = validG2(publicKey);
-      byte[] sig = validG1(signature);
-      byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
-      byte[] lhs = Bls12381.millerLoop(h, pk);
-      byte[] rhs = Bls12381.millerLoop(sig, G2_GENERATOR);
-      return Bls12381.finalVerify(lhs, rhs);
+      return Bls12381.verifyPairingUnderDst(
+          publicKey, concat(aug, message), LEIOS_DST, signature, G2_GENERATOR);
     } catch (RuntimeException e) {
       return false;
     }
@@ -197,11 +193,7 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   private static boolean verifyUnderDst(
       byte[] publicKey, byte[] message, byte[] signature, byte[] dst) {
     try {
-      byte[] pk = validG2(publicKey);
-      byte[] sig = validG1(signature);
-      byte[] h = Bls12381.g1HashToGroup(message, dst);
-      return Bls12381.finalVerify(
-          Bls12381.millerLoop(h, pk), Bls12381.millerLoop(sig, G2_GENERATOR));
+      return Bls12381.verifyPairingUnderDst(publicKey, message, dst, signature, G2_GENERATOR);
     } catch (RuntimeException e) {
       return false;
     }
@@ -379,22 +371,12 @@ public final class SodiumBlsVote implements BlsVote.Backend {
 
   /** {@code Σ scalars[i] · points[i]} in G1 — each point validated (subgroup) before use. */
   private static byte[] transformedSumG1(List<byte[]> points, BigInteger[] scalars) {
-    byte[] acc = null;
-    for (int i = 0; i < points.size(); i++) {
-      byte[] term = Bls12381.g1ScalarMul(validG1(points.get(i)), scalars[i]);
-      acc = (acc == null) ? term : Bls12381.g1Add(acc, term);
-    }
-    return acc;
+    return Bls12381.transformedSumValidG1(points, scalars);
   }
 
   /** {@code Σ scalars[i] · points[i]} in G2 — each point validated (subgroup) before use. */
   private static byte[] transformedSumG2(List<byte[]> points, BigInteger[] scalars) {
-    byte[] acc = null;
-    for (int i = 0; i < points.size(); i++) {
-      byte[] term = Bls12381.g2ScalarMul(validG2(points.get(i)), scalars[i]);
-      acc = (acc == null) ? term : Bls12381.g2Add(acc, term);
-    }
-    return acc;
+    return Bls12381.transformedSumValidG2(points, scalars);
   }
 
   private static MessageDigest newSha256() {
@@ -459,27 +441,13 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     if (points.isEmpty()) {
       throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
     }
-    byte[] acc = validG1(points.get(0));
-    for (int i = 1; i < points.size(); i++) {
-      acc = Bls12381.g1Add(acc, validG1(points.get(i)));
-    }
-    if ((acc[0] & INFINITY_FLAG) != 0) {
-      return null;
-    }
-    return acc;
+    return Bls12381.foldValidG1(points);
   }
 
   private static byte[] foldG2(List<byte[]> points, String what) {
     if (points.isEmpty()) {
       throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
     }
-    byte[] acc = validG2(points.get(0));
-    for (int i = 1; i < points.size(); i++) {
-      acc = Bls12381.g2Add(acc, validG2(points.get(i)));
-    }
-    if ((acc[0] & INFINITY_FLAG) != 0) {
-      return null;
-    }
-    return acc;
+    return Bls12381.foldValidG2(points);
   }
 }
