@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -231,14 +232,14 @@ public final class GovState {
     if (!any) {
       return this;
     }
-    // Structural sharing: shallow-copy the outer maps, then attach one immutable vote overlay per
-    // touched action for the whole batch. This avoids cloning a hot action's full voter map on
-    // every
-    // block while keeping prior GovState values rollback-safe.
-    Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
-    Map<GovActionId, VoteTable> newVotes = new LinkedHashMap<>(votes);
-    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
-    Map<GovActionId, Map<Voter, Vote>> changedVotes = new LinkedHashMap<>();
+    // Structural sharing with lazy copy-on-write: each outer map is shallow-copied only when it
+    // is actually mutated, then one immutable vote overlay per touched action is attached for the
+    // whole batch. This avoids cloning a hot action's full voter map on every block while keeping
+    // prior GovState values rollback-safe. When nothing changed, returns `this`.
+    Map<GovActionId, ProposalProcedure> newTabled = null;
+    Map<GovActionId, VoteTable> newVotes = null;
+    Map<GovActionId, ProposalMeta> newMeta = null;
+    Map<GovActionId, Map<Voter, Vote>> changedVotes = null;
     for (TxGov t : txs) {
       TxGovernance gov = t.gov();
       if (gov.isEmpty()) {
@@ -246,6 +247,9 @@ public final class GovState {
       }
       for (int i = 0; i < gov.proposals().size(); i++) {
         GovActionId id = new GovActionId(t.txId(), i);
+        if (newTabled == null) {
+          newTabled = new LinkedHashMap<>(tabled);
+        }
         newTabled.put(id, gov.proposals().get(i));
         // Record the per-proposal meta a byte-exact GovActionState needs, when the fold supplied it
         // (proposedIn ≥ 0 and a parallel verbatim procedure for this proposal index).
@@ -253,6 +257,9 @@ public final class GovState {
         // = proposedIn + govActionLifetime (cardano-ledger Gov.addAction). Insertion-ordered so the
         // served Seq appends post-snapshot proposals in tabling order (proposalsActions order).
         if (t.proposedIn() >= 0 && i < t.rawProcedures().size()) {
+          if (newMeta == null) {
+            newMeta = new LinkedHashMap<>(proposalMeta);
+          }
           newMeta.put(
               id,
               new ProposalMeta(
@@ -261,32 +268,50 @@ public final class GovState {
                   t.rawProcedures().get(i)));
         }
       }
-      gov.votes()
-          .forEach(
-              (voter, perAction) ->
-                  perAction.forEach(
-                      (id, vote) ->
-                          changedVotes
-                              .computeIfAbsent(id, ignored -> new LinkedHashMap<>())
-                              .put(voter, vote)));
+      if (!gov.votes().isEmpty()) {
+        if (changedVotes == null) {
+          changedVotes = new LinkedHashMap<>();
+        }
+        Map<GovActionId, Map<Voter, Vote>> acc = changedVotes;
+        gov.votes()
+            .forEach(
+                (voter, perAction) ->
+                    perAction.forEach(
+                        (id, vote) ->
+                            acc.computeIfAbsent(id, ignored -> new LinkedHashMap<>())
+                                .put(voter, vote)));
+      }
     }
-    changedVotes.forEach(
-        (id, updates) -> {
-          // L-GOV2: attach votes only to a known action. Upstream adds a vote only when its id is
-          // in `proposalsActionsMap proposals`, after the transaction's own proposals are folded
-          // (proposalsAddVote is an OMap.adjust, a no-op for an absent id —
-          // Conway/Rules/Gov.hs:569-613). An orphan table for an action never tabled is never
-          // pruned: removeProposals only drops ids that were tabled. Judged against the whole
-          // batch's proposals, not per transaction, so this adds no order dependency between the
-          // transactions of one fold (an RB's own and its Endorser Block's); a chain-valid block
-          // never votes before its action is tabled, so the two readings agree on valid input.
-          if (!newTabled.containsKey(id)) {
-            return;
-          }
-          VoteTable existing = newVotes.get(id);
-          newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(updates));
-        });
-    return new GovState(newTabled, newVotes, newMeta, drepActivity);
+    if (changedVotes != null) {
+      // L-GOV2: attach votes only to a known action. Upstream adds a vote only when its id is
+      // in `proposalsActionsMap proposals`, after the transaction's own proposals are folded
+      // (proposalsAddVote is an OMap.adjust, a no-op for an absent id —
+      // Conway/Rules/Gov.hs:569-613). An orphan table for an action never tabled is never
+      // pruned: removeProposals only drops ids that were tabled. Judged against the whole
+      // batch's proposals, not per transaction, so this adds no order dependency between the
+      // transactions of one fold (an RB's own and its Endorser Block's); a chain-valid block
+      // never votes before its action is tabled, so the two readings agree on valid input.
+      Map<GovActionId, ProposalProcedure> tabledView = newTabled != null ? newTabled : tabled;
+      for (Map.Entry<GovActionId, Map<Voter, Vote>> e : changedVotes.entrySet()) {
+        GovActionId id = e.getKey();
+        if (!tabledView.containsKey(id)) {
+          continue;
+        }
+        if (newVotes == null) {
+          newVotes = new LinkedHashMap<>(votes);
+        }
+        VoteTable existing = newVotes.get(id);
+        newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(e.getValue()));
+      }
+    }
+    if (newTabled == null && newVotes == null && newMeta == null) {
+      return this;
+    }
+    return new GovState(
+        newTabled != null ? newTabled : tabled,
+        newVotes != null ? newVotes : votes,
+        newMeta != null ? newMeta : proposalMeta,
+        drepActivity);
   }
 
   /**
@@ -654,8 +679,24 @@ public final class GovState {
 
     @Override
     public Map<Voter, Vote> toMap() {
-      Map<Voter, Vote> out = base.toMap();
-      out.putAll(latest);
+      // Iterative single-map replay: walk the overlay chain pushing each `latest` layer, then
+      // copy the root table once and replay the layers oldest-to-newest — one allocation no
+      // matter how deep the chain is, instead of one intermediate map per overlay level.
+      ArrayDeque<Map<Voter, Vote>> layers = new ArrayDeque<>();
+      VoteTable root = this;
+      while (root instanceof OverlayVoteTable o) {
+        layers.push(o.latest);
+        root = o.base;
+      }
+      Map<Voter, Vote> out = LinkedHashMap.newLinkedHashMap(this.size);
+      if (root instanceof FlatVoteTable f) {
+        out.putAll(f.votes);
+      } else {
+        out.putAll(root.toMap());
+      }
+      while (!layers.isEmpty()) {
+        out.putAll(layers.pop());
+      }
       return out;
     }
 

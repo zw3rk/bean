@@ -728,8 +728,7 @@ public final class Phase2Validator {
   /** Whether {@code pparams} deploy a cost-model vector for {@code language}'s cost model id. */
   public static boolean hasCostModel(
       WitnessSet.PlutusScript.Language language, ProtocolParams pparams) {
-    return pparams != null
-        && pparams.costModels().forLanguage(costModelLanguageId(language)).isPresent();
+    return pparams != null && pparams.costModels().containsLanguage(costModelLanguageId(language));
   }
 
   /**

@@ -83,6 +83,11 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
     return v == null ? Optional.empty() : Optional.of(v.clone());
   }
 
+  /** Whether a cost-model vector is deployed for {@code language}, without cloning it. */
+  public boolean containsLanguage(int language) {
+    return byLanguage.containsKey(language);
+  }
+
   public boolean isEmpty() {
     return byLanguage.isEmpty();
   }

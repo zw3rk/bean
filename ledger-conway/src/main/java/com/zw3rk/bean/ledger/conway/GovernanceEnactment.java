@@ -170,14 +170,14 @@ public final class GovernanceEnactment {
               dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
       Ratio spoRatio =
           VoteTally.spoAcceptedRatio(
-              poolVotes(inputs.spoStakes(), votes.poolVotes()),
+              inputs.spoStakes(),
+              votes.poolVotes(),
               inputs.totalActiveStake(),
               hardFork,
               noConfidence,
               bootstrap); // non-voting SPOs abstain during the Conway bootstrap phase
       Ratio committeeRatio =
-          VoteTally.committeeAcceptedRatio(
-              committeeVotes(inputs.committee(), votes.committeeVotes()));
+          VoteTally.committeeAcceptedRatio(inputs.committee(), votes.committeeVotes());
 
       proposals.add(
           new RatifyLoop.Proposal(
@@ -228,6 +228,19 @@ public final class GovernanceEnactment {
           }
           return cachedThresholds[0];
         };
+    // Same reference-identity memoizer for the bootstrap flag: the decode is a pure function of
+    // the bytes, and RatifyLoop passes the same array reference back-to-back, swapping it only
+    // when a ParameterChange is enacted.
+    final byte[][] cachedBootstrapPp = {null};
+    final boolean[] cachedBootstrap = {false};
+    java.util.function.Predicate<byte[]> bootstrapOf =
+        pp -> {
+          if (pp != cachedBootstrapPp[0]) {
+            cachedBootstrap[0] = isBootstrap(pp);
+            cachedBootstrapPp[0] = pp;
+          }
+          return cachedBootstrap[0];
+        };
     return RatifyLoop.ratify(
         proposals,
         pparams,
@@ -247,7 +260,7 @@ public final class GovernanceEnactment {
         status,
         pp -> thresholdsFor.apply(pp).dRep(),
         pp -> thresholdsFor.apply(pp).pool(),
-        GovernanceEnactment::isBootstrap,
+        bootstrapOf,
         inputs.treasury());
   }
 

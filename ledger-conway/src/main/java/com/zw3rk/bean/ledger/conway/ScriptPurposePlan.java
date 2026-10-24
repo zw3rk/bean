@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -442,15 +443,16 @@ public final class ScriptPurposePlan {
       redeemers.put(new Pointer(redeemer.tag(), redeemer.index()), redeemer);
     }
 
-    Set<String> datumHashes = new HashSet<>();
+    Map<String, byte[]> datumsByHash = HashMap.newHashMap(witnesses.plutusDatums().size());
     for (byte[] datum : witnesses.plutusDatums()) {
-      datumHashes.add(HEX.formatHex(Blake2b.hash256(datum)));
+      datumsByHash.putIfAbsent(HEX.formatHex(Blake2b.hash256(datum)), datum);
     }
+    Set<String> datumHashes = datumsByHash.keySet();
     Set<String> allowedDatumHashes = allowedDatumHashes(tx, resolved);
     allowedDatumHashes.addAll(extraSupplementalDatumHashes);
     List<Purpose> purposes = new ArrayList<>(needs.size());
     Set<Pointer> consumedRedeemers = new HashSet<>();
-    Set<String> signers = Witnessing.presentKeyHashHexes(witnesses);
+    Set<BytesKey> signers = Witnessing.presentKeyHashes(witnesses);
 
     for (Need need : needs) {
       String hash = HEX.formatHex(need.hash());
@@ -507,12 +509,13 @@ public final class ScriptPurposePlan {
                   new ConwayApplyTxErr.MissingRequiredDatums(
                       List.of(datum.hash()), datumHashes.stream().map(HEX::parseHex).toList()));
             }
-            spendingDatum = datumByHash(witnesses, datum.hash());
+            spendingDatum = datumsByHash.get(required);
           }
         }
       } else if (!provider
           .nativeScript()
-          .satisfied(signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
+          .satisfiedBytes(
+              signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
         throw new ValidationException(
             "native script not satisfied for " + need.pointer() + " in tx " + id(tx),
             new ConwayApplyTxErr.FailingNativeScripts(List.of(need.hash())));
@@ -1121,15 +1124,6 @@ public final class ScriptPurposePlan {
         hashes.add(HEX.formatHex(datum.hash()));
       }
     }
-  }
-
-  private static byte[] datumByHash(WitnessSet witnesses, byte[] target) {
-    for (byte[] datum : witnesses.plutusDatums()) {
-      if (Arrays.equals(Blake2b.hash256(datum), target)) {
-        return datum;
-      }
-    }
-    return null;
   }
 
   private static String id(Transaction tx) {

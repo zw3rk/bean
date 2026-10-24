@@ -322,6 +322,8 @@ public final class LedgerState implements RewardAccountView {
   private volatile CachedDistribution cachedGoDistribution;
   private volatile CachedDistribution cachedSetDistribution;
   private volatile CachedDistribution cachedMarkDistribution;
+  private volatile CachedDistribution cachedLeiosSetDistribution;
+  private volatile CachedDistribution cachedLeiosMarkDistribution;
 
   /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
   private Pots pots;
@@ -2690,6 +2692,8 @@ public final class LedgerState implements RewardAccountView {
     this.cachedGoDistribution = null;
     this.cachedSetDistribution = null;
     this.cachedMarkDistribution = null;
+    this.cachedLeiosSetDistribution = null;
+    this.cachedLeiosMarkDistribution = null;
   }
 
   /**
@@ -4398,15 +4402,31 @@ public final class LedgerState implements RewardAccountView {
       return Optional.empty();
     }
     long current = snapshots.currentEpoch();
+    final StakeSnapshot snap;
+    final boolean isSet;
     if (epoch == current) {
-      return Optional.of(
-          StakeSnapshots.leiosCandidateDistributionOf(snapshots.set(), registeredPools));
+      snap = snapshots.set();
+      isSet = true;
+    } else if (epoch == current + 1) {
+      snap = snapshots.mark();
+      isSet = false;
+    } else {
+      return Optional.empty();
     }
-    if (epoch == current + 1) {
-      return Optional.of(
-          StakeSnapshots.leiosCandidateDistributionOf(snapshots.mark(), registeredPools));
+    CachedDistribution cached = isSet ? cachedLeiosSetDistribution : cachedLeiosMarkDistribution;
+    if (cached != null
+        && cached.snapshot() == snap
+        && cached.poolsVersion() == registeredPoolsVersion) {
+      return Optional.of(cached.distribution());
     }
-    return Optional.empty();
+    PoolDistribution computed = StakeSnapshots.leiosCandidateDistributionOf(snap, registeredPools);
+    CachedDistribution fresh = new CachedDistribution(snap, registeredPoolsVersion, computed);
+    if (isSet) {
+      cachedLeiosSetDistribution = fresh;
+    } else {
+      cachedLeiosMarkDistribution = fresh;
+    }
+    return Optional.of(computed);
   }
 
   /**
@@ -5074,6 +5094,8 @@ public final class LedgerState implements RewardAccountView {
     cachedGoDistribution = null;
     cachedSetDistribution = null;
     cachedMarkDistribution = null;
+    cachedLeiosSetDistribution = null;
+    cachedLeiosMarkDistribution = null;
     rewardBalances.clear();
     rewardBalances.putAll(snap.rewardBalances());
     bumpAccountsVersion();

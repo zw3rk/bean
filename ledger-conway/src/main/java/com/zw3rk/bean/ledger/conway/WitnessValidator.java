@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -173,7 +174,7 @@ final class WitnessValidator {
     final List<Transaction.Input> spendable = spendableInputs(tx);
     Set<String> bootstrapNeededSigners = requireBootstrapWitnesses(tx, witnessSet, spendable);
     HexFormat hex = HEX;
-    Set<String> nativeScriptSigners = Witnessing.presentKeyHashHexes(witnessSet);
+    Set<BytesKey> presentKeyHashes = Witnessing.presentKeyHashes(witnessSet);
     NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
     List<byte[]> requiredKeys = new ArrayList<>();
     // L-COLW / catalogue UTX-32. The vkey-need set is `spendableInputsTxBodyF` = inputs ∪
@@ -202,8 +203,8 @@ final class WitnessValidator {
       if (cred != null && cred.isScript()) {
         NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
         if (script != null
-            && !script.satisfied(
-                nativeScriptSigners,
+            && !script.satisfiedBytes(
+                presentKeyHashes,
                 tx.validityInterval().start(),
                 tx.validityInterval().end(),
                 guards)) {
@@ -224,32 +225,34 @@ final class WitnessValidator {
     // minting policies (a Plutus script is provided, or none) are deferred, not rejected,
     // mirroring the script-locked-input treatment above.
     requireNativeScriptCredentials(
-        tx, mintPolicyHashes(tx), nativeByHash, nativeScriptSigners, "minting policy");
+        tx, mintPolicyHashes(tx), nativeByHash, presentKeyHashes, "minting policy");
     // TX-9: a script-credential reward account's native script must likewise be satisfied
     // (cardano-ledger getRewardingScriptsNeeded). The script hashes are the 28-byte tails of the
     // withdrawal reward accounts whose header carries the script bit (0x10); key-credential reward
     // accounts are handled via requiredKeyWitnesses below. Plutus reward scripts defer.
     requireNativeScriptCredentials(
-        tx, rewardScriptHashes(tx), nativeByHash, nativeScriptSigners, "reward account");
+        tx, rewardScriptHashes(tx), nativeByHash, presentKeyHashes, "reward account");
     // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
     // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed). The
     // hashes are captured at decode (cert authorizing credentials, committee/DRep script voters,
     // parameter-change/treasury-withdrawal guardrail policies). Plutus scripts defer.
     requireNativeScriptCredentials(
-        tx, scriptCredentialNeeds(tx), nativeByHash, nativeScriptSigners, "script credential");
+        tx, scriptCredentialNeeds(tx), nativeByHash, presentKeyHashes, "script credential");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
     requiredKeys.addAll(tx.requiredKeyWitnesses());
-    Set<String> neededKeySigners = new HashSet<>(nativeScriptSigners);
-    neededKeySigners.addAll(bootstrapNeededSigners);
-    List<String> missing = Witnessing.missingKeyHashHexes(neededKeySigners, requiredKeys);
-    if (!missing.isEmpty()) {
+    Set<BytesKey> neededKeySigners = new HashSet<>(presentKeyHashes);
+    for (String bootstrapHex : bootstrapNeededSigners) {
+      neededKeySigners.add(BytesKey.fromHex(bootstrapHex));
+    }
+    List<byte[]> missingHashes = Witnessing.missingKeyHashes(neededKeySigners, requiredKeys);
+    if (!missingHashes.isEmpty()) {
       // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
       // verification-key hashes that did not sign (#102).
-      List<byte[]> missingHashes = missing.stream().map(HEX::parseHex).toList();
+      List<String> missing = missingHashes.stream().map(HEX::formatHex).toList();
       throw new ValidationException(
           "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx),
           new ConwayApplyTxErr.MissingSignatories(missingHashes));
@@ -529,12 +532,12 @@ final class WitnessValidator {
       Transaction tx,
       Set<String> neededHashes,
       NeededNativeScripts nativeByHash,
-      Set<String> signers,
+      Set<BytesKey> signers,
       String what) {
     for (String hash : neededHashes) {
       NativeScript script = nativeByHash.get(hash);
       if (script != null
-          && !script.satisfied(
+          && !script.satisfiedBytes(
               signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
         // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the failing native policy/credential
         // script by its 28-byte hash (#102).
