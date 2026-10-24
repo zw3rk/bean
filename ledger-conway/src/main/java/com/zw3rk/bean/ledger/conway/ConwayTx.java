@@ -1419,23 +1419,28 @@ public final class ConwayTx {
             }
             case 5 -> {
               // genesis_key_delegation [5, genesishash, genesis_delegate_hash, vrf_keyhash] —
-              // Shelley→Babbage only (removed in Conway). No deposit; not modelled for
-              // conservation.
+              // Shelley→Babbage only (removed in Conway). No deposit; the position is modelled
+              // (PLT37-1: DCertGenesis, Plutus Constr 5 []) so V1/V2 txInfoDCert keeps its 1:1
+              // order, while conservation still ignores it.
               if (!preConway) {
                 throw new IllegalStateException(
                     "certificate tag 5 (genesis_key_delegation) is not valid in Conway");
               }
               skipUnmodelledCertificate(r, fields, 4, exactSize);
+              certs.add(new Cert.GenesisDelegCert());
             }
             case 6 -> {
               // move_instantaneous_rewards [6, {pot, {credential => coin}}] — Shelley→Babbage only
               // (removed in Conway). Moves reserves/treasury into reward accounts; no tx UTxO
-              // deposit, so it does not enter the (UTxO) value-conservation balance.
+              // deposit, so it does not enter the (UTxO) value-conservation balance. The
+              // position is modelled (PLT37-1: DCertMir, Plutus Constr 6 []) so V1/V2
+              // txInfoDCert keeps its 1:1 order.
               if (!preConway) {
                 throw new IllegalStateException(
                     "certificate tag 6 (move_instantaneous_rewards) is not valid in Conway");
               }
               skipMirCertificate(r, fields, exactSize);
+              certs.add(new Cert.MirCert());
             }
             case 19 -> {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)

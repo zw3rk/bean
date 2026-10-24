@@ -245,6 +245,57 @@ final class Regression_v1v2_txinfo_dcert {
         "combined register+delegate (RegDeleg) has no legacy DCert — the node errors");
   }
 
+  // ---- PLT37-1: pre-Conway genesis-deleg and MIR map 1:1, in position ----
+
+  @Test
+  void v2DcertListHasGenesisAndMirAtPositions() {
+    // [genesis-deleg, mir, registration] → [DCertGenesis (5), DCertMir (6), DCertDelegRegKey
+    // (0)]: the 1:1 order Plutus V1/V2 Certifying purposes index into.
+    Credential stake = Credential.scriptHash(STAKE_SCRIPT);
+    Certificates certs =
+        new Certificates(
+            1,
+            0,
+            false,
+            0,
+            0,
+            List.of(
+                new Cert.GenesisDelegCert(),
+                new Cert.MirCert(),
+                new Cert.RegStaking(stake, OptionalLong.empty())));
+    Arr dcert = dcertList(buildV2(txWithCerts(certs), wsWithCertRedeemer(0)));
+    assertEquals(3, dcert.elements.size(), "three on-chain certs → three legacy DCerts (1:1)");
+    Constr genesis = assertInstanceOf(Constr.class, dcert.elements.get(0));
+    assertEquals(5, genesis.tag, "genesis_key_delegation → DCertGenesis (Constr 5)");
+    assertEquals(0, genesis.fields.size(), "DCertGenesis carries no fields");
+    Constr mir = assertInstanceOf(Constr.class, dcert.elements.get(1));
+    assertEquals(6, mir.tag, "move_instantaneous_rewards → DCertMir (Constr 6)");
+    assertEquals(0, mir.fields.size(), "DCertMir carries no fields");
+    Constr reg = assertInstanceOf(Constr.class, dcert.elements.get(2));
+    assertEquals(0, reg.tag, "the shifted registration is still DCertDelegRegKey (Constr 0)");
+  }
+
+  @Test
+  void v2CertifyingPurposeAtIndexOneIsTheMir() {
+    Credential stake = Credential.scriptHash(STAKE_SCRIPT);
+    Certificates certs =
+        new Certificates(
+            1,
+            0,
+            false,
+            0,
+            0,
+            List.of(
+                new Cert.GenesisDelegCert(),
+                new Cert.MirCert(),
+                new Cert.RegStaking(stake, OptionalLong.empty())));
+    byte[] ctx = buildV2(txWithCerts(certs), wsWithCertRedeemer(1));
+    Constr scriptContext = (Constr) parse(ctx);
+    Constr purpose = (Constr) scriptContext.fields.get(1);
+    assertEquals(3, purpose.tag, "Certifying purpose is Constr 3 [DCert]");
+    assertEquals(6, ((Constr) purpose.fields.get(0)).tag, "index 1 → DCertMir (Constr 6)");
+  }
+
   // ---- supported pool certs map 1:1 ----------------------------------------
 
   @Test

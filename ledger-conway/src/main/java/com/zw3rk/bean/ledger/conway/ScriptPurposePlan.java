@@ -872,6 +872,10 @@ public final class ScriptPurposePlan {
       // cold key is the only witness and a script credential can never authorise one, so it is
       // never a Certifying script purpose.
       case Cert.LeiosKeyRegister ignored -> null;
+      // PLT37-1: pre-Conway genesis delegation and MIR are key-only historical certs, never
+      // script-guarded, so never a Certifying script purpose.
+      case Cert.GenesisDelegCert ignored -> null;
+      case Cert.MirCert ignored -> null;
     };
   }
 

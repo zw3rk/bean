@@ -146,6 +146,8 @@ final class CertStateBatchFoldTest {
           case Cert.AuthHotCommittee ignored -> {}
           case Cert.ResignColdCommittee ignored -> {}
           case Cert.LeiosKeyRegister ignored -> {}
+          case Cert.GenesisDelegCert ignored -> {}
+          case Cert.MirCert ignored -> {}
         }
       }
     }

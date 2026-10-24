@@ -123,6 +123,25 @@ public sealed interface Cert {
   record UnRegDRep(Credential drep, long refund) implements Cert {}
 
   /**
+   * {@code DCertGenesis} — the pre-Conway {@code genesis_key_delegation} certificate (on-chain tag
+   * 5, {@code Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:359-366}): {@code [genesishash,
+   * genesis_delegate_hash, vrf_keyhash]}. Removed in Conway; carried only by Shelley→Babbage
+   * transactions. The decoder keeps the fields' bytes out of the model (as it does for the MIR
+   * payload beyond the pot) and records the certificate's <em>position</em> so Plutus V1/V2 {@code
+   * txInfoDCert} keeps its 1:1 transaction order ({@code DCertGenesis} is Plutus {@code Constr 5
+   * []}).
+   */
+  record GenesisDelegCert() implements Cert {}
+
+  /**
+   * {@code DCertMir} — the pre-Conway {@code move_instantaneous_rewards} certificate (on-chain tag
+   * 6, {@code Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:423-432}): {@code [pot, distribution]}.
+   * Removed in Conway; carried only by Shelley→Babbage transactions. Like {@link GenesisDelegCert}
+   * only its position is modelled ({@code DCertMir} is Plutus {@code Constr 6 []}).
+   */
+  record MirCert() implements Cert {}
+
+  /**
    * {@code TxCertPoolRegister poolId vrfKeyHash} — Plutus tag 7 (on-chain tag 3). {@code poolId}
    * (28-byte operator key-hash) and {@code vrfKeyHash} (32-byte VRF key-hash) are bare {@code
    * PubKeyHash} on the Plutus side. {@code metadata} is the registration's optional off-chain

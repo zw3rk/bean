@@ -624,6 +624,16 @@ public final class V4TxInfoBuilder {
           PlutusV4Data.txCertAuthHotCommittee(credential(a.cold()), credential(a.hot()));
       case Cert.ResignColdCommittee a ->
           PlutusV4Data.txCertResignColdCommittee(credential(a.cold()));
+      // PLT37-1: tags 5 and 6 do not exist in Dijkstra (DijkstraTxCert has no such
+      // constructors), so a V4 context over a transaction carrying one is refused.
+      case Cert.GenesisDelegCert ignored ->
+          throw new IllegalStateException(
+              "PlutusV4 context: pre-Conway genesis_key_delegation (on-chain tag 5) is not a"
+                  + " Dijkstra certificate at cardano-ledger 505fa722");
+      case Cert.MirCert ignored ->
+          throw new IllegalStateException(
+              "PlutusV4 context: pre-Conway move_instantaneous_rewards (on-chain tag 6) is not a"
+                  + " Dijkstra certificate at cardano-ledger 505fa722");
       case Cert.LeiosKeyRegister ignored ->
           throw new IllegalStateException(
               "PlutusV4 context: a Leios BLS key registration is not a Dijkstra certificate at"
