@@ -962,6 +962,9 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Read a 258-tagged set of TxIns — definite or indefinite — the inverse of {@link #writeTxInSet}.
+   * Upstream also produces the untagged {@code NonEmpty} list form ({@code
+   * Cardano/Ledger/Conway/TxInfo.hs:197, 268-287}), so the set tag is consumed only when one is
+   * present — never unconditionally.
    */
   private static List<Transaction.Input> readTxInSet(CborReader r) {
     r.readTag(); // 258 (set)
@@ -1505,8 +1508,11 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(6).writeBytes(dsp.poolKeyHash()); // [6, KeyHash]
       }
       case ConwayApplyTxErr.DelegDepositMismatch ddm -> {
+        // DepositIncorrectDELEG (constructor tag 7) carries a nested Mismatch [provided,
+        // expected] (Mismatch Word64, Conway/Rules/Deleg.hs:143-157).
         beginDelegFailure(w);
-        w.writeArrayHeader(3).writeUInt(7).writeUInt(ddm.provided()).writeUInt(ddm.expected());
+        w.writeArrayHeader(2).writeUInt(7);
+        writeMismatch(w, ddm.provided(), ddm.expected());
       }
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginPoolFailure(w);
@@ -2010,10 +2016,19 @@ public final class HardForkApplyTxErrCodec {
    */
   private static Optional<ConwayApplyTxErr> decodeDelegFailure(
       CborReader r, long delegTag, long delegLen) {
-    if (delegTag == 7 && delegLen == 3) { // DepositIncorrectDELEG [7, provided, expected] (ToGroup)
-      long provided = r.readUInt();
-      long expected = r.readUInt();
-      return Optional.of(new ConwayApplyTxErr.DelegDepositMismatch(provided, expected));
+    if (delegTag == 7) {
+      // DepositIncorrectDELEG [7, [provided, expected]] (nested Mismatch). The historical flat
+      // [7, provided, expected] encoding stays readable.
+      if (delegLen == 2) {
+        long[] mm = readMismatch(r);
+        return Optional.of(new ConwayApplyTxErr.DelegDepositMismatch(mm[0], mm[1]));
+      }
+      if (delegLen == 3) { // legacy flat form (ToGroup)
+        long provided = r.readUInt();
+        long expected = r.readUInt();
+        return Optional.of(new ConwayApplyTxErr.DelegDepositMismatch(provided, expected));
+      }
+      return Optional.empty();
     }
     if (delegLen != 2) {
       return Optional.empty();
@@ -2274,6 +2289,14 @@ public final class HardForkApplyTxErrCodec {
       throw new IllegalArgumentException("a Mismatch is [supplied, expected]");
     }
     return new long[] {r.readUInt(), r.readUInt()};
+  }
+
+  /**
+   * {@code EncCBOR (Mismatch r a)}: {@code RecD Mismatch <! From <! From}, {@code [supplied,
+   * expected]} — the inverse of {@link #readMismatch}.
+   */
+  private static void writeMismatch(CborWriter w, long supplied, long expected) {
+    w.writeArrayHeader(2).writeUInt(supplied).writeUInt(expected);
   }
 
   /** Write the {@code ConwayCertsFailure(2) → CertFailure(1) → PoolFailure(2)} envelope prefix. */
