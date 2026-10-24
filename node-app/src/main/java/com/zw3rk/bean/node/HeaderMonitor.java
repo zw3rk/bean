@@ -1286,6 +1286,17 @@ public final class HeaderMonitor {
     return history.stream().anyMatch(checkpoint -> checkpoint.point().equals(point));
   }
 
+  /**
+   * Whether the live header state can be rewound to {@code point} — either nothing was folded above
+   * it (an at-or-ahead target is a no-op rewind) or its exact post-header checkpoint is still
+   * retained. The {@code RollBackward} guard's pre-mutation check: it must agree with {@link
+   * #rollbackTo} without mutating, so a point the monitor cannot rewind fails closed before the
+   * chain store or the ledger is touched.
+   */
+  synchronized boolean canRollbackTo(LedgerPoint point) {
+    return lastFoldedSlot <= point.slot() || hasCheckpoint(point);
+  }
+
   /** Publish a previously validated candidate only after the chain/sinks successfully switch. */
   synchronized void commitCandidate(Candidate candidate) {
     while (!history.isEmpty() && history.peekLast().point().slot() > candidate.anchor().slot()) {
@@ -1402,7 +1413,7 @@ public final class HeaderMonitor {
   }
 
   private void trimHistory() {
-    while (history.size() > maxHistory) {
+    while (history.size() > maxHistory + 1) {
       history.removeFirst();
     }
   }

@@ -890,6 +890,12 @@ public final class NodeFollower {
                 batch.clear();
               }
             } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
+              // A-HIGH-05 / CON24-1: fail closed BEFORE mutating the chain store or the ledger
+              // when the header monitor cannot rewind to the rollback point (its state there is
+              // no longer retained). Rolling back first and asking the monitor after would
+              // leave the ChainDb and the ledger rewound while the header state still carries
+              // the rolled-off blocks — a desync no reconnect heals.
+              guardHeaderStateRewindable(headerMonitor, rollBackward.point());
               // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
               // so
               // discard them WITHOUT adopting; the remaining in-flight requests deliver the new
@@ -2186,6 +2192,25 @@ public final class NodeFollower {
       return false;
     }
     return chainDb.rollbackTo(point.hash());
+  }
+
+  /**
+   * CON24-1: the {@code RollBackward} branch's pre-mutation guard. Throws {@link ProtocolException}
+   * when the {@link HeaderMonitor} cannot rewind to {@code point} — so the follow fails closed
+   * before {@link #rollBackTo} or the ledger sink is mutated. A no-op when no monitor is wired (the
+   * follow's monitors are optional) or for a rollback to ORIGIN. Package-private for the
+   * regression.
+   */
+  static void guardHeaderStateRewindable(HeaderMonitor headerMonitor, Point point) {
+    if (!point.isOrigin()
+        && headerMonitor != null
+        && !headerMonitor.canRollbackTo(new LedgerPoint(point.slotNo(), point.hash()))) {
+      throw new ProtocolException(
+          "peer rolled back to "
+              + point
+              + " but the header monitor's state at that point is no longer retained — resyncing"
+              + " rather than folding the replacement branch onto stale η (A-HIGH-05)");
+    }
   }
 
   /**
