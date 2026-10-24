@@ -69,9 +69,8 @@ public final class PulserFreezeSidecarStore {
    * under-credit into the freeze a TRUST resume restores. Production nodes upgrade from format-1
    * sidecars (already refused above), so this costs production no extra refold; it protects only a
    * dev/soak box that ran an intermediate integration build between WS48 and WS44.
-   */
-  /**
-   * NDC-B11: 5, an additive bump. Format 4 stored only the PRESENT committee hot keys, so the
+   *
+   * <p>NDC-B11: 5, an additive bump. Format 4 stored only the PRESENT committee hot keys, so the
    * {@code CommitteeMemberResigned} marker of a member that resigned was lost on every TRUST
    * resume, and a resigned member's re-authorisation would read as a first one (GOVCERT's {@code
    * ConwayCommitteeHasPreviouslyResigned} then never fires). Format 5 stores the marker too (a pair

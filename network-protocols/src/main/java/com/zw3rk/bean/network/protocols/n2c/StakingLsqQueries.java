@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.n2c;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -181,22 +182,10 @@ public final class StakingLsqQueries {
    */
   private static final java.util.Comparator<Credential> CREDENTIAL_ORD =
       java.util.Comparator.comparing(Credential::script, java.util.Comparator.reverseOrder())
-          .thenComparing(Credential::hash, StakingLsqQueries::compareUnsigned);
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
 
   /** Unsigned lexicographic byte-array order. */
-  private static final java.util.Comparator<byte[]> UNSIGNED_BYTES =
-      StakingLsqQueries::compareUnsigned;
-
-  private static int compareUnsigned(byte[] a, byte[] b) {
-    int n = Math.min(a.length, b.length);
-    for (int i = 0; i < n; i++) {
-      int d = (a[i] & 0xff) - (b[i] & 0xff);
-      if (d != 0) {
-        return d;
-      }
-    }
-    return a.length - b.length;
-  }
+  private static final java.util.Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
 
   /**
    * A {@code Maybe (Set (KeyHash StakePool))} = {@code Nothing} (all pools). The {@code fromCBOR}

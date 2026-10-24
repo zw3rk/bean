@@ -984,7 +984,7 @@ public final class OutboundN2nCaptureTransport
       synchronized (fetchLock) {
         List<byte[]> blocks =
             new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
-                .fetchRange(toInternal(point), toInternal(point));
+                .fetchRange(ApiPoints.toInternal(point), ApiPoints.toInternal(point));
         return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst().clone());
       }
     }
@@ -1061,7 +1061,7 @@ public final class OutboundN2nCaptureTransport
                 new Event.RollForward(
                     peer,
                     N2nResponderSession.Point.at(header.slot(), header.headerHash()),
-                    fromInternal(forward.tip()),
+                    ApiPoints.fromInternal(forward.tip()),
                     forward.header(),
                     Instant.now()));
           }
@@ -1070,8 +1070,8 @@ public final class OutboundN2nCaptureTransport
               events.emit(
                   new Event.Rollback(
                       peer,
-                      fromInternal(rollback.point()),
-                      fromInternal(rollback.tip()),
+                      ApiPoints.fromInternal(rollback.point()),
+                      ApiPoints.fromInternal(rollback.tip()),
                       Instant.now()));
             } else {
               positioned = true;
@@ -1192,21 +1192,6 @@ public final class OutboundN2nCaptureTransport
       case ChainSyncMessage.IntersectNotFound notFound -> notFound.tip();
       default -> throw new ProtocolException("expected intersection reply, got " + result);
     };
-  }
-
-  private static N2nResponderSession.Point fromInternal(
-      com.zw3rk.bean.network.protocols.Point point) {
-    return ApiPoints.fromInternal(point);
-  }
-
-  private static N2nResponderSession.Tip fromInternal(
-      com.zw3rk.bean.network.protocols.Tip tip) {
-    return ApiPoints.fromInternal(tip);
-  }
-
-  private static com.zw3rk.bean.network.protocols.Point toInternal(
-      N2nResponderSession.Point point) {
-    return ApiPoints.toInternal(point);
   }
 
   private static void join(Thread task, Duration timeout) {

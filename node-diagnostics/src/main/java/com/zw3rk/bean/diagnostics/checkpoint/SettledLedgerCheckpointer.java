@@ -497,11 +497,6 @@ public final class SettledLedgerCheckpointer {
     }
   }
 
-  /** The settled slot the on-disk bundle currently covers, or empty before the first write. */
-  public Optional<Long> checkpointedSlot() {
-    return lastWrittenSlot == Long.MIN_VALUE ? Optional.empty() : Optional.of(lastWrittenSlot);
-  }
-
   private static AdvanceResult result(Optional<Long> writtenSlot, ScanBudget budget) {
     return new AdvanceResult(writtenSlot, budget.blocks, budget.bytes);
   }
