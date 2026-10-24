@@ -730,7 +730,6 @@ public final class InboundN2nListener {
     private boolean closing;
     private boolean terminated;
     private RuntimeException closeFailure;
-    private Thread closeTask;
 
     private RelayController(
         Settings settings,
@@ -864,7 +863,6 @@ public final class InboundN2nListener {
                     // WS78: the listener's own shutdown: an Error in it is node-wide.
                     .uncaughtExceptionHandler(NodeFatal.HANDLER)
                     .unstarted(this::finishCloseWithoutThrowing);
-            closeTask = task;
             task.start();
             return;
           }
@@ -1006,55 +1004,59 @@ public final class InboundN2nListener {
       public com.zw3rk.bean.network.protocols.Tip tip() {
         N2nResponderSession.Tip tip = chain.tip();
         return new com.zw3rk.bean.network.protocols.Tip(
-            toInternal(tip.point()), tip.blockNumber());
+            ApiPoints.toInternal(tip.point()), tip.blockNumber());
       }
 
       @Override
       public Optional<com.zw3rk.bean.network.protocols.Point> findIntersect(
           List<com.zw3rk.bean.network.protocols.Point> points) {
         List<N2nResponderSession.Point> external =
-            points.stream().map(InboundN2nListener::fromInternal).toList();
-        return chain.findIntersect(external).map(InboundN2nListener::toInternal);
+            points.stream().map(ApiPoints::fromInternal).toList();
+        return chain.findIntersect(external).map(ApiPoints::toInternal);
       }
 
       @Override
       public Optional<ServedHeader> nextHeader(com.zw3rk.bean.network.protocols.Point cursor) {
         return chain
-            .nextHeader(fromInternal(cursor))
-            .map(header -> new ServedHeader(toInternal(header.point()), header.rawCbor().clone()));
+            .nextHeader(ApiPoints.fromInternal(cursor))
+            .map(
+                header ->
+                    new ServedHeader(
+                        ApiPoints.toInternal(header.point()), header.rawCbor().clone()));
       }
 
       @Override
       public Optional<byte[]> block(com.zw3rk.bean.network.protocols.Point point) {
-        return chain.block(fromInternal(point)).map(byte[]::clone);
+        return chain.block(ApiPoints.fromInternal(point)).map(byte[]::clone);
       }
 
       @Override
       public Optional<byte[]> peekBlock(com.zw3rk.bean.network.protocols.Point point) {
-        return chain.peekBlock(fromInternal(point)).map(byte[]::clone);
+        return chain.peekBlock(ApiPoints.fromInternal(point)).map(byte[]::clone);
       }
 
       @Override
       public Optional<com.zw3rk.bean.network.protocols.Point> rollbackPoint(
           com.zw3rk.bean.network.protocols.Point cursor) {
-        return chain.rollbackPoint(fromInternal(cursor)).map(InboundN2nListener::toInternal);
+        return chain.rollbackPoint(ApiPoints.fromInternal(cursor)).map(ApiPoints::toInternal);
       }
 
       @Override
       public boolean servesCursor(com.zw3rk.bean.network.protocols.Point cursor) {
-        return chain.servesCursor(fromInternal(cursor));
+        return chain.servesCursor(ApiPoints.fromInternal(cursor));
       }
 
       @Override
       public void onUnserveableCursor(com.zw3rk.bean.network.protocols.Point cursor) {
-        chain.onUnserveableCursor(fromInternal(cursor));
+        chain.onUnserveableCursor(ApiPoints.fromInternal(cursor));
       }
 
       @Override
       public void onServedForward(com.zw3rk.bean.network.protocols.Point point) {
-        chain.onServedForward(fromInternal(point));
+        chain.onServedForward(ApiPoints.fromInternal(point));
         events.accept(
-            new N2nResponderSession.Event.HeaderServed(peer, fromInternal(point), Instant.now()));
+            new N2nResponderSession.Event.HeaderServed(
+                peer, ApiPoints.fromInternal(point), Instant.now()));
       }
 
       @Override
@@ -1076,15 +1078,18 @@ public final class InboundN2nListener {
       public Optional<ServedHeader> awaitNextHeader(
           com.zw3rk.bean.network.protocols.Point cursor, Duration timeout) {
         return chain
-            .awaitNextHeader(fromInternal(cursor), timeout)
-            .map(header -> new ServedHeader(toInternal(header.point()), header.rawCbor().clone()));
+            .awaitNextHeader(ApiPoints.fromInternal(cursor), timeout)
+            .map(
+                header ->
+                    new ServedHeader(
+                        ApiPoints.toInternal(header.point()), header.rawCbor().clone()));
       }
 
       @Override
       public List<byte[]> blockRange(
           com.zw3rk.bean.network.protocols.Point from,
           com.zw3rk.bean.network.protocols.Point to) {
-        return chain.blockRange(fromInternal(from), fromInternal(to)).stream()
+        return chain.blockRange(ApiPoints.fromInternal(from), ApiPoints.fromInternal(to)).stream()
             .map(byte[]::clone)
             .toList();
       }
@@ -1099,16 +1104,6 @@ public final class InboundN2nListener {
     return peers.subList(0, Math.min(limit, peers.size())).stream()
         .map(InboundN2nListener::toInternalPeer)
         .toList();
-  }
-
-  private static com.zw3rk.bean.network.protocols.Point toInternal(
-      N2nResponderSession.Point point) {
-    return ApiPoints.toInternal(point);
-  }
-
-  private static N2nResponderSession.Point fromInternal(
-      com.zw3rk.bean.network.protocols.Point point) {
-    return ApiPoints.fromInternal(point);
   }
 
   private static com.zw3rk.bean.network.protocols.peersharing.PeerAddress toInternalPeer(

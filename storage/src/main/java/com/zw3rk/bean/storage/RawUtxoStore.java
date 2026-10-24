@@ -30,6 +30,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
@@ -138,7 +139,7 @@ public final class RawUtxoStore implements AutoCloseable {
       }
     }
 
-    index.sort(Comparator.comparing(r -> r.key, RawUtxoStore::compareKey));
+    index.sort(Comparator.comparing(r -> r.key, Arrays::compareUnsigned));
 
     try (DataOutputStream out =
         new DataOutputStream(
@@ -360,17 +361,6 @@ public final class RawUtxoStore implements AutoCloseable {
       k[39 - b] = (byte) (ix >>> (8 * b)); // big-endian so byte order == numeric order (ix >= 0)
     }
     return k;
-  }
-
-  /** Unsigned lexicographic comparison of two equal-length keys (txId ‖ ix-BE). */
-  private static int compareKey(byte[] a, byte[] b) {
-    for (int i = 0; i < a.length; i++) {
-      int d = (a[i] & 0xFF) - (b[i] & 0xFF);
-      if (d != 0) {
-        return d;
-      }
-    }
-    return 0;
   }
 
   @Override
