@@ -160,7 +160,7 @@ import java.util.Set;
  * Conway witness decode {@link Optional#empty()}; this validator requires each level's typed
  * witness set to be present (a Conway-typed witness set, optionally carrying a {@code
  * script_require_guard} native arm), so such a transaction is deferred. <b>J4, Plutus V4 step
- * L6:</b> under {@link LeiosPrototype#W41} or later a guarding redeemer and the PlutusV4 witness
+ * L6:</b> under {@link LeiosPrototype#W42} or later a guarding redeemer and the PlutusV4 witness
  * scripts of key 8 are typed by the W41 decoder ({@link WitnessSet.Redeemer.Tag#GUARD}, {@link
  * DijkstraWitnessSet#plutusV4Scripts}) and the transaction is judged at every level ({@code
  * w41Witnesses}), key 8 counted by the TX-10 script-witness rules; the w35 and w36 generations keep
@@ -168,7 +168,7 @@ import java.util.Set;
  * {@code transaction_witness_set} has no V4 key (keys 0-7, as Conway); a {@code plutus_v4_script}
  * appears only in a reference / aux-data {@code script}. The rc-2026w41 CDDL adds {@code ? 8 :
  * nonempty_set<plutus_v4_script>}. CDDL pinned: {@link PinnedCddl#COMMIT}; for {@link
- * LeiosPrototype#W41}, {@link PinnedCddl#W41_COMMIT}.
+ * LeiosPrototype#W42}, {@link PinnedCddl#W41_COMMIT}.
  */
 public final class DijkstraLedgerValidator {
 
@@ -1014,7 +1014,7 @@ public final class DijkstraLedgerValidator {
    * ^. isPhase2ValidTxL == Phase2Valid)}). The w36 line ({@code d93c6546}, {@code :360-378}), the
    * pin ({@code a8202cd7f3}, {@code :402-423}) and the relays ({@code
    * cardano-ledger-conway-1.22.1.0}, {@code :280-285}) judge them on both arms. So under {@link
-   * LeiosPrototype#W41} or later a chain-invalid hierarchy is not held to conservation, and every
+   * LeiosPrototype#W42} or later a chain-invalid hierarchy is not held to conservation, and every
    * earlier generation is judged as before. The flag gates only the hierarchy's conservation: a
    * single-level chain-invalid transaction is judged on {@link LedgerValidator}'s block path, whose
    * invalid arm consumes the collateral alone.
@@ -2601,7 +2601,7 @@ public final class DijkstraLedgerValidator {
    * level ({@link LedgerValidator#requirePoolBlsKeyPossession(LeiosPrototype, Transaction, byte[],
    * LeiosKeyRegistrationRule.PossessionProofVerifier)}), with this validator's verifier or else the
    * process-wide one, as {@link #requireLeiosKeyRegistrations(Transaction, CertState)} picks it.
-   * Inert before {@link LeiosPrototype#W41}.
+   * Inert before {@link LeiosPrototype#W42}.
    */
   private void requirePoolBlsKeyPossession(
       LeiosPrototype prototype, Transaction level, byte[] rawLevelBody) {
@@ -3492,8 +3492,8 @@ public final class DijkstraLedgerValidator {
    *       is judged with the native scripts, so this arm is recognised here only beside another
    *       construct that decoder refuses, in a malformed witness set;
    *   <li>a {@code guarding} redeemer (redeemer_tag 6) — a Plutus guard, deferred before {@link
-   *       LeiosPrototype#W41} and judged from it ({@link #w41Witnesses});
-   *   <li>PlutusV4 witness scripts (key 8, from {@link LeiosPrototype#W41}) — judged with it;
+   *       LeiosPrototype#W42} and judged from it ({@link #w41Witnesses});
+   *   <li>PlutusV4 witness scripts (key 8, from {@link LeiosPrototype#W42}) — judged with it;
    *   <li>anything else that fails to type — a genuinely malformed/unsupported witness set.
    * </ul>
    *
@@ -3528,7 +3528,7 @@ public final class DijkstraLedgerValidator {
 
   /**
    * J4, Plutus V4 step L6: a level's witness set, typed. The Conway decoder's typing ({@code
-   * conwayTyped}) when it has one; else, under {@link LeiosPrototype#W41} or later, a witness set
+   * conwayTyped}) when it has one; else, under {@link LeiosPrototype#W42} or later, a witness set
    * whose novelty is a guarding redeemer or PlutusV4 witness scripts (key 8) is typed by the W41
    * decoder ({@link DijkstraPhase2.Witnesses#of}: redeemer tag 6 is {@link
    * WitnessSet.Redeemer.Tag#GUARD}; key 8 is read by {@link DijkstraWitnessSet#plutusV4Scripts},

@@ -105,7 +105,7 @@ import java.util.TreeSet;
  *       </ul>
  * </ol>
  *
- * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W41} (plutus 1.71) only: the pin {@code
+ * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W42} (plutus 1.71) only: the pin {@code
  * a8202cd7f3} and the live testnet's {@code d93c6546} never build a {@code TopTxInfo} ({@code
  * GuardingScript ix Nothing}, "TODO TopTxInfo should be set"), and the latter runs no V4 script. A
  * top level decoded under an earlier generation is refused.
@@ -165,7 +165,7 @@ public final class V4TopTxInfoBuilder {
   /**
    * The {@code TopTxInfo} of a top-level guarding script ({@code transGuardingTopTxInfo}).
    *
-   * @param top the top level (its body of {@link LeiosPrototype#W41} or later)
+   * @param top the top level (its body of {@link LeiosPrototype#W42} or later)
    * @param topTxInfo the top level's V4 {@code TxInfo}, {@link V4TxInfoBuilder#txInfo} of {@code
    *     top} (upstream passes it in, built once for every script of the transaction)
    * @param subTransactions the sub-transaction levels in {@code sub_transactions} order, the one at

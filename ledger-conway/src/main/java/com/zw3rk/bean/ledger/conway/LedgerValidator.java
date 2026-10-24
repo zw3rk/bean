@@ -785,7 +785,7 @@ public final class LedgerValidator implements AdmissionRules {
    * {@link LeiosPrototype#NONE} — not a Leios generation, so {@code !atLeast(W36)} and therefore
    * Conway's unconditional exact drain. Every construction site that does not arm it stays
    * byte-identical to the previous W35 default, and the Conway era can never acquire the Dijkstra
-   * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#W35} or a later
+   * rule by accident. A decoded Dijkstra body still passes {@link LeiosPrototype#NONE} or a later
    * generation explicitly.
    *
    * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
@@ -5719,7 +5719,7 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>The rule is new in rc-2026w41. The Leios testnet's {@code d93c6546}, the pin {@code
    * a8202cd7f3} and the relays' {@code cardano-ledger-conway-1.22.1.0} store the key unverified
    * (their POOL is Shelley's, {@code Shelley/Rules/Pool.hs}), so it binds under {@link
-   * LeiosPrototype#W41} or later only. The proof is checked under the w41 tag, which {@code
+   * LeiosPrototype#W42} or later only. The proof is checked under the w41 tag, which {@code
    * LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO
    * _POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
    * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}).

@@ -263,7 +263,7 @@ public final class DijkstraTx {
 
   /**
    * {@link #typeWitnessSet(byte[])} for a transaction of the generation {@code prototype}. From
-   * {@link LeiosPrototype#W41} witness-set key 8, {@code plutus_v4_script}, is a field
+   * {@link LeiosPrototype#W42} witness-set key 8, {@code plutus_v4_script}, is a field
    * (cardano-ledger {@code 505fa722}, {@code
    * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}) the Conway decoder cannot type: it
    * is recognised ({@link DijkstraWitnessSet.Novelty#PLUTUS_V4_SCRIPTS}), read as that decoder

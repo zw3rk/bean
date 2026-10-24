@@ -35,8 +35,8 @@ import java.util.HexFormat;
  * integration half is {@code SyntheticLeiosEbDivergenceIT}.
  *
  * <p><b>One pin per generation.</b> {@link #COMMIT} and its two shas are the pin of {@link
- * LeiosPrototype#W35} and {@link LeiosPrototype#W36}, unchanged. {@link LeiosPrototype#W41} ({@code
- * rc-2026w41}) has its own: {@link #W41_COMMIT}, {@link #W41_CDDL_SHA256} and {@link
+ * LeiosPrototype#NONE} and {@link LeiosPrototype#W36}, unchanged. {@link LeiosPrototype#W42}
+ * ({@code rc-2026w41}) has its own: {@link #W41_COMMIT}, {@link #W41_CDDL_SHA256} and {@link
  * #W41_GOLDEN_TX_SHA256}, over a second vendored CDDL and golden transaction. The {@code
  * LeiosPrototype} forms select the pin of a generation.
  */
@@ -100,7 +100,7 @@ public final class PinnedCddl {
    * {@code IntersectMBO/cardano-ledger} commit of the {@code rc-2026w41} Leios release
    * (cardano-node {@code 715b8d2a}, {@code cabal.project}; {@code reports/leios-w41-delta.md},
    * "Pins read"). Wire artifact {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl}. The {@link
-   * LeiosPrototype#W41} generation is read against it; {@link LeiosPrototype#W35} and {@link
+   * LeiosPrototype#W42} generation is read against it; {@link LeiosPrototype#NONE} and {@link
    * LeiosPrototype#W36} keep {@link #COMMIT}.
    *
    * <p>Against the CDDL of {@code d93c6546}, the ledger the w36 line runs, it changes the header

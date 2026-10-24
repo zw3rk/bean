@@ -114,7 +114,7 @@ import java.util.Set;
  * ReferenceInputsNotDisjointFromInputs}). {@code TimeTranslationPastHorizon} is not modelled:
  * bean's {@link SlotTime} is a fixed schedule, as for the V1-V3 contexts.
  *
- * <p><b>Generation.</b> This is a rule of {@link LeiosPrototype#W41} (plutus 1.71); the live
+ * <p><b>Generation.</b> This is a rule of {@link LeiosPrototype#W42} (plutus 1.71); the live
  * testnet's {@code d93c6546} has no V4 script on chain ({@code eraMaxLanguage = PlutusV3}) and an
  * older {@code PV4.TxInfo} shape. A level decoded under an earlier generation is refused.
  *
@@ -328,7 +328,7 @@ public final class V4TxInfoBuilder {
   /**
    * The V4 {@code TxInfo} of {@code level}.
    *
-   * @param level the level (its body must be of {@link LeiosPrototype#W41} or later)
+   * @param level the level (its body must be of {@link LeiosPrototype#W42} or later)
    * @param utxo the UTxO the inputs and reference inputs are resolved in (for a sub-transaction,
    *     the transaction's original UTxO, {@code Dijkstra.hs:134-139})
    * @param slotTime the slot schedule of the validity interval

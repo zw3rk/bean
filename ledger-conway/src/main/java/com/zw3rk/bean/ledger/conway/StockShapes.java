@@ -47,7 +47,7 @@ import java.util.TreeMap;
  *
  * <p>Citations are cardano-ledger {@code a8202cd7f3} unless marked {@code d93c6546} (the Leios pin,
  * for the Dijkstra-only parameters bean serves on magic-164) or {@code 505fa722} (rc-2026w41, whose
- * eight added parameters are served only under {@link LeiosPrototype#W41}).
+ * eight added parameters are served only under {@link LeiosPrototype#W42}).
  */
 public final class StockShapes {
 
@@ -393,7 +393,7 @@ public final class StockShapes {
   /**
    * Whether {@code held} is a parameter array of {@code generation}, by its header: Conway (31) and
    * Dijkstra (46) at every generation, and the rc-2026w41 Dijkstra array (54) from {@link
-   * LeiosPrototype#W41}.
+   * LeiosPrototype#W42}.
    */
   public static boolean isProtocolParameters(byte[] held, LeiosPrototype generation) {
     if (held == null || held.length == 0) {
@@ -416,7 +416,7 @@ public final class StockShapes {
   }
 
   /**
-   * {@link #protocolParameters(byte[])} at {@code generation}: from {@link LeiosPrototype#W41} the
+   * {@link #protocolParameters(byte[])} at {@code generation}: from {@link LeiosPrototype#W42} the
    * 54-entry rc-2026w41 array too ({@code 505fa722} {@code Core/PParams.hs:204-209}); any other
    * length is refused.
    */

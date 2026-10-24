@@ -45,11 +45,11 @@ import java.util.Optional;
  * The Dijkstra implementation of {@link TxAdmissionSeam}: judges a Dijkstra hierarchy (key 23),
  * guard (tag 6 / script-hash guard credential), or PlutusV4 script (key 8) transaction with phase 1
  * ({@link DijkstraLedgerValidator}) and phase 2 ({@link DijkstraPhase2}) against the mempool's
- * working UTxO under {@link LeiosPrototype#W41}.
+ * working UTxO under {@link LeiosPrototype#W42}.
  *
  * <p><b>Single generation switch.</b> {@link #EARLIEST_ADMISSION_GENERATION} and {@link
  * #admitsIn(LeiosPrototype)} concentrate the generation gate in one decision: generations before
- * {@link LeiosPrototype#W41} ({@link LeiosPrototype#W35} and {@link LeiosPrototype#W36}) return
+ * {@link LeiosPrototype#W42} ({@link LeiosPrototype#NONE} and {@link LeiosPrototype#W36}) return
  * {@code false}, leaving Conway, W35, and W36 mempool admission completely unchanged.
  */
 public final class DijkstraTxAdmission implements TxAdmissionSeam {

@@ -48,7 +48,7 @@ import java.util.OptionalLong;
  * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code
  * LeiosPrototype} ({@link LeiosPrototype#active()}), read at every call: it is the instance the
  * boot sequence arms. {@link #of(LeiosPrototype)} fixes the generation instead, for a caller that
- * judges a generation it cannot arm ({@link LeiosPrototype#W41} until its rules are all
+ * judges a generation it cannot arm ({@link LeiosPrototype#W42} until its rules are all
  * implemented); in production the two decode alike.
  *
  * <p>Stateless and thread-safe; production holds {@link #INSTANCE}.
@@ -80,7 +80,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
 
   /**
    * The projection that decodes under {@code generation} whatever this process armed. Used where a
-   * generation is judged that cannot be armed yet ({@link LeiosPrototype#W41}); the same instance
+   * generation is judged that cannot be armed yet ({@link LeiosPrototype#W42}); the same instance
    * for the same generation.
    */
   public static DijkstraTxLevels of(LeiosPrototype generation) {
@@ -104,9 +104,9 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * At W42, the redeemers of each sub-transaction, in wire order. Below W42, and for a body that
-   * is not a hierarchy, empty: {@code getTotalExUnits} sums the top only until then ({@code
-   * 9df9f98c} {@code Dijkstra/Tx.hs:417-422}). A hierarchy this generation cannot decode throws.
+   * At W42, the redeemers of each sub-transaction, in wire order. Below W42, and for a body that is
+   * not a hierarchy, empty: {@code getTotalExUnits} sums the top only until then ({@code 9df9f98c}
+   * {@code Dijkstra/Tx.hs:417-422}). A hierarchy this generation cannot decode throws.
    */
   @Override
   public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
@@ -142,7 +142,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
    * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22) and a
    * witness set of keys this generation reads. From {@link LeiosPrototype#W36} that novelty is a
-   * guarding redeemer ({@code redeemer_tag} 6). From {@link LeiosPrototype#W41} it is also Plutus
+   * guarding redeemer ({@code redeemer_tag} 6). From {@link LeiosPrototype#W42} it is also Plutus
    * V4 witness scripts (key 8). Such a transaction is applied as any other: BBODY runs LEDGERS over
    * every transaction (cardano-ledger pin {@code a8202cd7f3} {@code
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Bbody.hs:358-366}; {@code
@@ -164,7 +164,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * Phase 1 judges a body {@link #foldsAsLevels} routes, and from {@link LeiosPrototype#W41} the
+   * Phase 1 judges a body {@link #foldsAsLevels} routes, and from {@link LeiosPrototype#W42} the
    * same witness novelty {@link #claimsRawParts} folds. Before W41 a guarding redeemer is folded
    * and not judged: {@code requireTypedWitnessSet} still defers the untyped guard, and reporting
    * that deferral would refuse a block the chain already adopted.
@@ -205,11 +205,11 @@ public final class DijkstraTxLevels implements TxLevelProjection {
 
   /**
    * The largest {@code transaction_witness_set} key the Conway decoder reads (key 7, Plutus V3).
-   * Key 8 is Plutus V4 and is readable only from {@link LeiosPrototype#W41}.
+   * Key 8 is Plutus V4 and is readable only from {@link LeiosPrototype#W42}.
    */
   private static final long LAST_CONWAY_WITNESS_KEY = 7;
 
-  /** Witness-set key 8, {@code plutus_v4_script}, readable from {@link LeiosPrototype#W41}. */
+  /** Witness-set key 8, {@code plutus_v4_script}, readable from {@link LeiosPrototype#W42}. */
   private static final long PLUTUS_V4_WITNESS_KEY = 8;
 
   /** Whether every top-level key of {@code rawBody} is a Conway one; false when it is no map. */
