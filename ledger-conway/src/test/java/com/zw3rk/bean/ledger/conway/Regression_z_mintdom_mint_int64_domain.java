@@ -84,12 +84,12 @@ final class Regression_z_mintdom_mint_int64_domain {
           CborException.class,
           () ->
               ConwayOutputCodec.decodeMultiAsset(
-                  new CborReader(MemorySegment.ofArray(map)), true, false));
+                  new CborReader(MemorySegment.ofArray(map)), true, false, true));
       assertThrows(
           CborException.class,
           () ->
               ConwayOutputCodec.decodeMultiAsset(
-                  new CborReader(MemorySegment.ofArray(map)), true, true));
+                  new CborReader(MemorySegment.ofArray(map)), true, true, true));
     }
   }
 
@@ -104,12 +104,12 @@ final class Regression_z_mintdom_mint_int64_domain {
           CborException.class,
           () ->
               ConwayOutputCodec.decodeMultiAsset(
-                  new CborReader(MemorySegment.ofArray(map)), true, false));
+                  new CborReader(MemorySegment.ofArray(map)), true, false, true));
       assertThrows(
           CborException.class,
           () ->
               ConwayOutputCodec.decodeMultiAsset(
-                  new CborReader(MemorySegment.ofArray(map)), true, true));
+                  new CborReader(MemorySegment.ofArray(map)), true, true, true));
     }
   }
 
@@ -119,7 +119,7 @@ final class Regression_z_mintdom_mint_int64_domain {
     assertThrows(RuntimeException.class, () -> ConwayTx.decodeBody(body, false));
     MultiAsset preConwayMint =
         ConwayOutputCodec.decodeMultiAsset(
-            new CborReader(MemorySegment.ofArray(mintMap("00"))), true, true);
+            new CborReader(MemorySegment.ofArray(mintMap("00"))), true, true, true);
     assertTrue(preConwayMint.isEmpty());
   }
 

@@ -691,7 +691,7 @@ public final class ConwayTx {
           }
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
-            case 1 -> outputs.addAll(decodeOutputs(r, preConway));
+            case 1 -> outputs.addAll(decodeOutputs(r, preConway, !word64RatioTerms));
             case 2 -> {
               // HIGH-02: a coin >= 2^63 lands negative; no legal fee approaches max supply
               // (~45e15 < 2^63). The node reads Coin=Word64->Integer and would reject it at
@@ -757,7 +757,8 @@ public final class ConwayTx {
               }
               validityStart[0] = invalidBefore;
             }
-            case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
+            case 9 -> // mint/burn (mint domain: empty-map rule does not apply)
+                mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
             // ScriptIntegrityHash = SafeHash, 32 bytes (Alonzo/TxBody.hs:125, Conway/TxBody.hs:136,
             // a8202cd7f3); UTXOW checks it against the computed one (L-SDH).
             case 11 -> ConwayCbor.readHash(r, 32, "script_data_hash");
@@ -785,7 +786,8 @@ public final class ConwayTx {
             }
             case 16 ->
                 collateralReturn[0] =
-                    ConwayOutputCodec.decodeSizedOutput(r, preConway); // collateral return
+                    ConwayOutputCodec.decodeSizedOutput(
+                        r, preConway, !word64RatioTerms); // collateral return
             // total_collateral: a Coin, decoded through Word64 with no version gate (cardano-ledger
             // a8202cd7f3, Conway/TxBody.hs:235; Coin.hs:108-112; Dijkstra at d93c6546,
             // Dijkstra/TxBody.hs:406-408). A value of 2^63 or more is kept as its raw 64 bits --
@@ -2264,9 +2266,14 @@ public final class ConwayTx {
     return inputs;
   }
 
-  private static List<Transaction.Output> decodeOutputs(CborReader r, boolean preConway) {
+  private static List<Transaction.Output> decodeOutputs(
+      CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
     List<Transaction.Output> outputs = new ArrayList<>();
-    forEachItem(r, () -> outputs.add(ConwayOutputCodec.decodeSizedOutput(r, preConway)));
+    forEachItem(
+        r,
+        () ->
+            outputs.add(
+                ConwayOutputCodec.decodeSizedOutput(r, preConway, allowEmptyMultiAssetTop)));
     return outputs;
   }
 

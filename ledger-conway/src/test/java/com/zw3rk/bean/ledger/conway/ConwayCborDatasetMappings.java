@@ -244,7 +244,7 @@ final class ConwayCborDatasetMappings {
           r.readMapHeader();
           r.readUInt();
           r.readArrayHeader();
-          Transaction.Output out = ConwayOutputCodec.decodeSizedOutput(r, false);
+          Transaction.Output out = ConwayOutputCodec.decodeSizedOutput(r, false, true);
           if (r.hasRemaining()) {
             throw new IllegalStateException("bytes after the value item");
           }
