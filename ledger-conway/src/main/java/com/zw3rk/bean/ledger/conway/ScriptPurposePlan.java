@@ -237,6 +237,36 @@ public final class ScriptPurposePlan {
       Set<Credential> guards,
       List<Credential> orderedGuards,
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
+    return enforce(
+        tx,
+        witnesses,
+        utxo,
+        enforce,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        null);
+  }
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int, Set, Set, List, Collection)} where
+   * {@code hierarchyNativeScripts} are the native scripts the whole Dijkstra hierarchy provides by
+   * hex script hash (DJK23-1 — {@code null} outside a hierarchy). See {@link #build(Transaction,
+   * WitnessSet, Map, int, Set, Set, List, Collection, Map)}.
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts) {
     return enforce
         ? build(
             tx,
@@ -246,7 +276,8 @@ public final class ScriptPurposePlan {
             extraSupplementalDatumHashes,
             guards,
             orderedGuards,
-            plutusV4WitnessScripts)
+            plutusV4WitnessScripts,
+            hierarchyNativeScripts)
         : null;
   }
 
@@ -343,6 +374,39 @@ public final class ScriptPurposePlan {
       Set<Credential> guards,
       List<Credential> orderedGuards,
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
+    return build(
+        tx,
+        witnesses,
+        utxo,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        null);
+  }
+
+  /**
+   * {@link #build(Transaction, WitnessSet, Map, int, Set, Set, List, Collection)} for one level of
+   * a Dijkstra hierarchy, where {@code hierarchyNativeScripts} are the native scripts the whole
+   * hierarchy provides by hex script hash (DJK23-1 — {@code null} outside a hierarchy).
+   *
+   * <p>On a hierarchy level the missing- and extraneous-script tests are one equality over every
+   * level ({@code Utxow.hs:252-277}), judged by {@code requireHierarchyScriptWitnesses} — so the
+   * per-level {@code rejectExtraneousWitness} loops are skipped, and a needed native script the
+   * level itself does not witness falls back to the hierarchy-wide map (evaluated on this level,
+   * against its own signers and validity interval, per {@code Utxow.hs:260}).
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -357,11 +421,16 @@ public final class ScriptPurposePlan {
       neededHashes.add(HEX.formatHex(need.hash()));
     }
 
-    for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
-      rejectExtraneousWitness(nativeWitness.scriptHash(), neededHashes, referenceHashes);
-    }
-    for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
-      rejectExtraneousWitness(script.scriptHash(), neededHashes, referenceHashes);
+    // DJK23-1: on a hierarchy level the extraneous-script test is the hierarchy-wide equality in
+    // requireHierarchyScriptWitnesses, so the per-level loops are skipped (a script another level
+    // provides is not extraneous here, and a script this level needs may live on another level).
+    if (hierarchyNativeScripts == null) {
+      for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
+        rejectExtraneousWitness(nativeWitness.scriptHash(), neededHashes, referenceHashes);
+      }
+      for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
+        rejectExtraneousWitness(script.scriptHash(), neededHashes, referenceHashes);
+      }
     }
 
     Map<Pointer, WitnessSet.Redeemer> redeemers = new LinkedHashMap<>();
@@ -386,6 +455,15 @@ public final class ScriptPurposePlan {
     for (Need need : needs) {
       String hash = HEX.formatHex(need.hash());
       Provider provider = supplied.get(hash);
+      // DJK23-1: a needed native script another hierarchy level provides resolves from the
+      // hierarchy-wide map (evaluated below on this level, against its own signers and validity
+      // interval).
+      if (provider == null && hierarchyNativeScripts != null) {
+        NativeScript hierarchyScript = hierarchyNativeScripts.get(hash);
+        if (hierarchyScript != null) {
+          provider = new Provider(ProviderSource.WITNESS, null, hierarchyScript, need.hash());
+        }
+      }
       if (provider == null) {
         throw new ValidationException(
             "missing script " + hash + " for " + need.pointer() + " in tx " + id(tx),
@@ -458,7 +536,10 @@ public final class ScriptPurposePlan {
           "extraneous redeemer pointer(s) " + extraRedeemers + " in tx " + id(tx),
           new ConwayApplyTxErr.ExtraneousRedeemers(
               extraRedeemers.stream()
-                  .map(p -> new ConwayApplyTxErr.RedeemerPointer(p.tag().ordinal(), p.index()))
+                  .map(
+                      p ->
+                          new ConwayApplyTxErr.RedeemerPointer(
+                              p.tag().ordinal(), Integer.toUnsignedLong(p.index())))
                   .toList()));
     }
 

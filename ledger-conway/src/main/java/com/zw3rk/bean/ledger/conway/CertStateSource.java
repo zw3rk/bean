@@ -35,8 +35,8 @@ public interface CertStateSource {
   CertState snapshot(Collection<Credential> credentials, Collection<String> poolIds);
 
   /**
-   * Credentials whose parent state can affect these transactions: stake credentials (membership
-   * and deposit) and, since L-REFUND-DREPSEED, DRep credentials (the recorded deposit a {@code
+   * Credentials whose parent state can affect these transactions: stake credentials (membership and
+   * deposit) and, since L-REFUND-DREPSEED, DRep credentials (the recorded deposit a {@code
    * unreg_drep_cert} must refund exactly). One collection serves both: a projection resolves each
    * requested credential against the stake and the DRep records independently.
    */
@@ -59,6 +59,16 @@ public interface CertStateSource {
         Credential credential = Addresses.rewardAccountCredential(proposal.rewardAccount());
         if (credential != null) {
           credentials.add(credential);
+        }
+        // GOV23-1: a TreasuryWithdrawals action pays its beneficiary accounts, so their
+        // registration is judged too — project every beneficiary credential as well.
+        if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
+          for (byte[] target : withdrawals.rewardAccounts()) {
+            Credential beneficiary = Addresses.rewardAccountCredential(target);
+            if (beneficiary != null) {
+              credentials.add(beneficiary);
+            }
+          }
         }
       }
     }

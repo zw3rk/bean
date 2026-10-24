@@ -221,6 +221,47 @@ public final class GovStateChecks {
   }
 
   /**
+   * Treasury-withdrawal beneficiary registration ({@code
+   * TreasuryWithdrawalReturnAccountsDoNotExist}): outside the Conway bootstrap phase every
+   * beneficiary account a {@code TreasuryWithdrawals} action pays must be a registered stake
+   * account. A {@code null} proposals list or {@code null} {@link CertState} disables this pure
+   * helper; armed production validators reject missing certificate state before calling it.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:509-520}: {@code
+   * TreasuryWithdrawalReturnAccountsDoNotExist}, the per-target form of the deposit-return-account
+   * rule ({@link #unregisteredReturnAccounts}). Bytes that are no account address are flagged too:
+   * they name no account, so none is registered under them.
+   */
+  public static List<Divergence> unregisteredTreasuryWithdrawalAccounts(
+      List<ProposalProcedure> proposals, CertState certState) {
+    List<Divergence> out = new ArrayList<>();
+    if (proposals == null || certState == null) {
+      return out;
+    }
+    for (ProposalProcedure p : proposals) {
+      if (!(p.action() instanceof GovAction.TreasuryWithdrawals withdrawals)) {
+        continue;
+      }
+      for (byte[] target : withdrawals.rewardAccounts()) {
+        if (!Addresses.isAccountAddress(target)) {
+          out.add(
+              new Divergence(
+                  "TreasuryWithdrawalReturnAccountsDoNotExist",
+                  "treasury withdrawal target is not an account address (29 bytes, header e0,"
+                      + " e1, f0 or f1), so no account is registered under it"));
+        } else if (!certState.isStakeRegistered(Addresses.rewardAccountCredential(target))) {
+          out.add(
+              new Divergence(
+                  "TreasuryWithdrawalReturnAccountsDoNotExist",
+                  "treasury withdrawal target stake credential not registered"));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * {@code pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL}: the first protocol major at
    * which a parameter change may not set {@code nOpt} to 0.
    */
