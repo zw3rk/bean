@@ -112,6 +112,12 @@ public final class RelayBlockPush {
   public static Request decodeRequest(CborReader r) {
     long n = r.readArrayHeader();
     long tag = r.readUInt();
+    // NET30-1: compare the full 64-bit tag: a bare (int) narrowing aliases 2^32 + 0 to Push and
+    // 2^32 + 2 to Done (unlike decodeAck, which already compares the full long).
+    if (Long.compareUnsigned(tag, 2L) > 0) {
+      throw new ProtocolException(
+          "unexpected RelayBlockPush request tag " + Long.toUnsignedString(tag));
+    }
     return switch ((int) tag) {
       case 0 -> {
         if (n != 3) {

@@ -576,16 +576,29 @@ public final class EbTxStore implements AutoCloseable {
       Files.move(
           staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       forceDirectory(dir);
-      FileChannel reopened =
-          FileChannel.open(
-              dataFile,
-              StandardOpenOption.READ,
-              StandardOpenOption.WRITE,
-              LinkOption.NOFOLLOW_LINKS);
+      final FileChannel reopened;
+      try {
+        reopened =
+            FileChannel.open(
+                dataFile,
+                StandardOpenOption.READ,
+                StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS);
+      } catch (IOException reopenFailed) {
+        // The rename above already published the compacted file, so the old channel now dangles
+        // on the unlinked inode: any later put through it would vanish silently. Close it and
+        // invalidate the snapshot so no later put can write to the dead inode — the next put (or
+        // read) self-heals by reopening the live file (reopenAfterClose).
+        closeQuietly(current.channel());
+        snapshot = new Snapshot(current.channel(), new ConcurrentHashMap<>());
+        throw new StorageException("pruning EB tx bodies " + what + " in " + dir, reopenFailed);
+      }
       Snapshot rewritten = new Snapshot(reopened, new ConcurrentHashMap<>());
       writeOffset = scan(rewritten); // index the survivors at their new offsets BEFORE publishing
       snapshot = rewritten;
-      current.channel().close(); // only now: a reader caught on it retries on the fresh snapshot
+      // Only now: a reader caught on the old channel retries on the fresh snapshot. Quiet: the
+      // prune already succeeded, so a close failure must not fail it.
+      closeQuietly(current.channel());
     } catch (IOException e) {
       throw new StorageException("pruning EB tx bodies " + what + " in " + dir, e);
     }
@@ -595,6 +608,18 @@ public final class EbTxStore implements AutoCloseable {
   private void requireOpen(String operation) {
     if (closed) {
       throw new StorageException("EbTxStore at " + dir + " is closed; refusing to " + operation);
+    }
+  }
+
+  /**
+   * Best-effort close: a close failure must never fail an already-published prune. Package-visible
+   * so the regression test can prove a close failure stays quiet.
+   */
+  static void closeQuietly(FileChannel channel) {
+    try {
+      channel.close();
+    } catch (IOException ignored) {
+      // The channel is unusable either way; the snapshot already points elsewhere.
     }
   }
 

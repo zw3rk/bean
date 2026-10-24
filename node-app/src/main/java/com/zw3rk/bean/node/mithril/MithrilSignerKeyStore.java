@@ -38,9 +38,9 @@ import java.util.regex.Pattern;
  * signer <b>must reuse the exact BLS key it registered two epochs earlier</b>; if a restart
  * mid-warm-up regenerated a different key and re-registered it, the key the aggregator has for the
  * signing epoch would no longer match the one bean signs with, and every single signature would be
- * rejected. The stock signer persists this in a SQLite {@code protocol_initializer} table
- * ({@code mithril-signer/src/database/record/protocol_initializer_record.rs}); bean uses a simple
- * on-disk file keystore, one file per epoch, under the node's {@code --db-dir}.
+ * rejected. The stock signer persists this in a SQLite {@code protocol_initializer} table ({@code
+ * mithril-signer/src/database/record/protocol_initializer_record.rs}); bean uses a simple on-disk
+ * file keystore, one file per epoch, under the node's {@code --db-dir}.
  *
  * <h2>Layout &amp; durability</h2>
  *
@@ -48,20 +48,20 @@ import java.util.regex.Pattern;
  *   <li>One file per epoch: {@code <dir>/bls-epoch-<N>.key}, holding the raw 32-byte BLS secret-key
  *       scalar ({@code BlsSigningKey::to_bytes}). Restoring the same scalar re-derives the same vk
  *       and the same {@code /register-signer} body, so registration is idempotent across restarts.
- *   <li><b>Atomic writes</b> — a key is written to a sibling {@code .tmp} file, {@code fsync}'d, then
- *       {@code ATOMIC_MOVE}'d into place, so a crash mid-write can never leave a half-written key (a
- *       reader sees either the old file or the whole new one, never a torn one).
+ *   <li><b>Atomic writes</b> — a key is written to a sibling {@code .tmp} file, {@code fsync}'d,
+ *       then {@code ATOMIC_MOVE}'d into place, so a crash mid-write can never leave a half-written
+ *       key (a reader sees either the old file or the whole new one, never a torn one).
  *   <li><b>{@code 0600} where the platform supports POSIX perms</b> — the BLS key is low-value (it
  *       certifies snapshots, not blocks, is capped by stake, and rotates every epoch) but is still
- *       secret material, so it is written owner-only, mirroring the forge hot-key custody discipline.
- *       It lives under {@code --db-dir} (runtime state, gitignored by construction) and is scoped per
- *       network by the db dir.
+ *       secret material, so it is written owner-only, mirroring the forge hot-key custody
+ *       discipline. It lives under {@code --db-dir} (runtime state, gitignored by construction) and
+ *       is scoped per network by the db dir.
  * </ul>
  *
  * <p>This class only persists the low-value BLS key. The sensitive KES hot key is <b>never</b>
- * persisted by the signer — {@link MithrilSignerKeyCustody} signs on an ephemeral evolved copy of the
- * forge KES key and discards it (research §4). Thread-safe: all mutation is a single atomic move; the
- * in-memory cache lives in {@link MithrilSignerKeyCustody}, not here.
+ * persisted by the signer — {@link MithrilSignerKeyCustody} signs on an ephemeral evolved copy of
+ * the forge KES key and discards it (research §4). Thread-safe: all mutation is a single atomic
+ * move; the in-memory cache lives in {@link MithrilSignerKeyCustody}, not here.
  */
 final class MithrilSignerKeyStore {
 
@@ -75,7 +75,8 @@ final class MithrilSignerKeyStore {
 
   /**
    * @param dir the keystore directory (created if absent) — in the live node {@code
-   *     <db-dir>/mithril-signer}, so it is per-network-isolated and lives beside the other db state.
+   *     <db-dir>/mithril-signer}, so it is per-network-isolated and lives beside the other db
+   *     state.
    */
   MithrilSignerKeyStore(Path dir) {
     this.dir = dir;
@@ -92,10 +93,10 @@ final class MithrilSignerKeyStore {
   }
 
   /**
-   * The persisted 32-byte BLS secret key for {@code epoch}, or empty if none has been stored (a fresh
-   * epoch not yet registered, or a store from before this signer ran). A file whose length is not
-   * exactly 32 bytes is treated as corrupt and ignored (empty) so a truncated write can never be
-   * silently used as a key.
+   * The persisted 32-byte BLS secret key for {@code epoch}, or empty if none has been stored (a
+   * fresh epoch not yet registered, or a store from before this signer ran). A file whose length is
+   * not exactly 32 bytes is treated as corrupt and ignored (empty) so a truncated write can never
+   * be silently used as a key.
    */
   Optional<byte[]> load(long epoch) {
     Path f = fileFor(epoch);
@@ -128,7 +129,8 @@ final class MithrilSignerKeyStore {
     try {
       writeOwnerOnly(tmp, sk32);
       try {
-        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        Files.move(
+            tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       } catch (java.nio.file.AtomicMoveNotSupportedException noAtomic) {
         // Rare on odd filesystems — fall back to a plain replace (still crash-safe modulo the
         // narrow window a torn move exposes; the length check on load rejects a partial file).
@@ -152,10 +154,10 @@ final class MithrilSignerKeyStore {
   }
 
   /**
-   * Delete every persisted epoch key strictly below {@code minEpoch} — retention housekeeping so the
-   * keystore does not grow without bound. The warm-up needs only the current epoch plus the two it is
-   * warming up for, so the caller keeps a small trailing window. Best-effort: a delete failure is
-   * ignored (the stale key is harmless — it is only ever read by its own epoch).
+   * Delete every persisted epoch key strictly below {@code minEpoch} — retention housekeeping so
+   * the keystore does not grow without bound. The warm-up needs only the current epoch plus the two
+   * it is warming up for, so the caller keeps a small trailing window. Best-effort: a delete
+   * failure is ignored (the stale key is harmless — it is only ever read by its own epoch).
    */
   void pruneBelow(long minEpoch) {
     try (var stream = Files.list(dir)) {
@@ -163,7 +165,15 @@ final class MithrilSignerKeyStore {
           p -> {
             Matcher m = EPOCH_FILE.matcher(p.getFileName().toString());
             if (m.matches()) {
-              long epoch = Long.parseLong(m.group(1));
+              // NOD30-3: a stray over-long digit run (20+ digits, e.g. a foreign file dropped
+              // into the directory) overflows long — skipping it must not abort retention for
+              // every other key.
+              final long epoch;
+              try {
+                epoch = Long.parseLong(m.group(1));
+              } catch (NumberFormatException notAnEpoch) {
+                return;
+              }
               if (epoch < minEpoch) {
                 try {
                   Files.deleteIfExists(p);
@@ -181,23 +191,23 @@ final class MithrilSignerKeyStore {
   /**
    * Write {@code bytes} to {@code file}, owner-only <b>from the moment the file exists</b>.
    *
-   * <p>The previous form was {@code Files.write} followed by a {@code chmod}: the secret was written
-   * into a file created under the process umask (0644 on a stock box) and only narrowed afterwards,
-   * at a fully predictable path — {@code bls-epoch-<N>.key.tmp} beside the keystore. Two consequences,
-   * both closed here:
+   * <p>The previous form was {@code Files.write} followed by a {@code chmod}: the secret was
+   * written into a file created under the process umask (0644 on a stock box) and only narrowed
+   * afterwards, at a fully predictable path — {@code bls-epoch-<N>.key.tmp} beside the keystore.
+   * Two consequences, both closed here:
    *
    * <ul>
    *   <li>the 0600 mode is now a <b>creation attribute</b>, so there is no window in which the key
    *       file is group/world readable;
    *   <li>{@code CREATE_NEW} means the open fails on an existing path — including a symlink planted
-   *       at the predictable temp name, which {@code Files.write} would have followed, writing the key
-   *       through it. The stale-temp delete is the store's own leftover cleanup, and it unlinks the
-   *       link itself, never its target.
+   *       at the predictable temp name, which {@code Files.write} would have followed, writing the
+   *       key through it. The stale-temp delete is the store's own leftover cleanup, and it unlinks
+   *       the link itself, never its target.
    * </ul>
    *
    * <p>On a platform without POSIX permissions the creation attribute is unavailable, so it falls
-   * back to create-then-narrow — the same best-effort posture as before, with the {@code CREATE_NEW}
-   * protection retained.
+   * back to create-then-narrow — the same best-effort posture as before, with the {@code
+   * CREATE_NEW} protection retained.
    */
   private static void writeOwnerOnly(Path file, byte[] bytes) throws IOException {
     Files.deleteIfExists(file); // our own leftover temp; unlinks a planted symlink, not its target
@@ -213,8 +223,7 @@ final class MithrilSignerKeyStore {
     }
     if (posix) {
       try (var ch =
-          Files.newByteChannel(
-              file, create, PosixFilePermissions.asFileAttribute(ownerOnly))) {
+          Files.newByteChannel(file, create, PosixFilePermissions.asFileAttribute(ownerOnly))) {
         ch.write(java.nio.ByteBuffer.wrap(bytes));
         force(ch);
       }

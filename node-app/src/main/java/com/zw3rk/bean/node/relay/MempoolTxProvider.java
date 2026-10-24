@@ -163,6 +163,19 @@ public final class MempoolTxProvider implements TxProvider {
     mempool.markDiffused(txId);
   }
 
+  /**
+   * NET29-1: withdraw an announcement the serve round could not fit in its reply. The id leaves the
+   * announced set so a later round re-announces it, and the scan cursor is invalidated (with the
+   * fast-path version reset) so that round rescans from the start instead of short-circuiting on a
+   * version it had already claimed fully served.
+   */
+  @Override
+  public synchronized void unannounce(byte[] txId) {
+    announced.remove(new TxKey(txId));
+    cursorUsable = false;
+    fullyServedVersion = -1;
+  }
+
   @Override
   public List<Entry> entriesFrom(int fromIndex, int max) {
     // #23 liveness shed: while the follow loop is shedding best-effort load (a self-inflicted
@@ -209,7 +222,9 @@ public final class MempoolTxProvider implements TxProvider {
     int withheld = 0;
     long generation = view.generation(); // same object as the snapshot — cannot skew
     int index =
-        (generation == cursorGeneration && cursorUsable) ? Math.min(cursorIndex, snapshot.size()) : 0;
+        (generation == cursorGeneration && cursorUsable)
+            ? Math.min(cursorIndex, snapshot.size())
+            : 0;
     for (; index < snapshot.size(); index++) {
       Mempool.Tx tx = snapshot.get(index);
       byte[] txId = tx.transaction().txId();

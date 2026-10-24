@@ -368,7 +368,11 @@ public final class TxSubmission2Client {
     }
     List<byte[]> txs = new ArrayList<>(request.txIds().size());
     long bytes = 0;
-    for (byte[] txId : request.txIds()) {
+    List<byte[]> ids = request.txIds();
+    int i = 0;
+    boolean truncated = false;
+    for (; i < ids.size(); i++) {
+      byte[] txId = ids.get(i);
       String k = key(txId);
       TxProvider.Entry e = outstanding.get(k);
       if (e == null) {
@@ -378,13 +382,24 @@ public final class TxSubmission2Client {
       }
       bytes += e.tx().length;
       if (bytes > MAX_REPLY_BYTES) {
-        break; // bound the reply; the remainder stays unrequested and can be re-requested
+        truncated = true; // bound the reply; the tail below is withdrawn and re-served
+        break;
       }
       txs.add(e.tx());
       markOneServed(k);
       // I1: the body is on its way to the peer — the network has it. Marked here, not at
       // announcement, because an announced-but-never-requested id was never diffused.
       provider.markServed(e.txId());
+    }
+    if (truncated) {
+      // NET29-1: the consumer treats requested-but-omitted ids as dropped and acknowledges the
+      // whole batch, so a truncated tail left announced-but-unserved would never be re-announced.
+      // Withdraw each omitted id so the provider re-announces it, and rewind the mempool cursor
+      // so a positional provider re-serves it on the next round.
+      for (int j = i; j < ids.size(); j++) {
+        provider.unannounce(ids.get(j));
+      }
+      cursor = Math.max(0, cursor - (ids.size() - i));
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
     int arm = eraIndex.getAsInt();

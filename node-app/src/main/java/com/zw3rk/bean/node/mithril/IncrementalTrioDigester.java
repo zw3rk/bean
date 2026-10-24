@@ -348,11 +348,18 @@ public final class IncrementalTrioDigester {
 
   /**
    * The first element of a stored block's {@code [arm, eraBlock]} body, without decoding either.
+   * NOD30-3: saturate out-of-int 64-bit era tags at {@link Integer#MAX_VALUE} instead of narrowing:
+   * a bare {@code (int)} cast aliases {@code 2^32 + k} to {@code k} and wraps tags {@code >= 2^31}
+   * negative.
    */
   private static int leadingArm(byte[] body) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     r.readArrayHeader();
-    return (int) r.readUInt();
+    long raw = r.readUInt();
+    if (Long.compareUnsigned(raw, Integer.MAX_VALUE) > 0) {
+      return Integer.MAX_VALUE;
+    }
+    return (int) raw;
   }
 
   private boolean isSealedAndReconstructable(ImmutableDb db, long chunkNo) {

@@ -23,6 +23,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -801,8 +802,23 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     List<MithrilMmr.Peak> rebuilt = List.of();
     int pos = 0;
     for (long i = 0; i < snapshotRecordCount; i++) {
+      // NOD30-2: the committed prefix was validated at open, but a corrupt rootLen byte must
+      // still fail closed here — never zero-pad via copyOfRange past the buffer, and never let a
+      // short read surface as ArrayIndexOutOfBoundsException.
+      if (pos + 9 > buf.length) {
+        throw new IllegalStateException(
+            "rebuildPeaksAt: record " + i + " prefix overruns the committed data");
+      }
       long start = readLongBE(buf, pos);
       int rootLen = buf[pos + 8] & 0xFF;
+      if (rootLen != HASH_SIZE && rootLen != RAW_SINGLE_LEAF_SIZE) {
+        throw new IllegalStateException(
+            "rebuildPeaksAt: record " + i + " has an invalid root length " + rootLen);
+      }
+      if (pos + 9 + rootLen > buf.length) {
+        throw new IllegalStateException(
+            "rebuildPeaksAt: record " + i + " root overruns the committed data");
+      }
       if (start >= prefixEnd) {
         break; // records are ascending by start — nothing further can satisfy start < prefixEnd
       }
@@ -908,12 +924,18 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       Path checkpointPath, Checkpoint checkpoint, Faults faults) throws IOException {
     faults.at("ckpt.write");
     Path tmp = checkpointPath.resolveSibling(checkpointPath.getFileName() + ".tmp");
+    // NOD30-2: never write through a pre-existing symlink at the temp path (an attacker-planted
+    // link would redirect the checkpoint write onto its target). NOFOLLOW_LINKS makes the open
+    // itself refuse a link with an IOException instead of following it — while a stale regular
+    // temp file (a crash between create and rename) is truncated and reused exactly as before,
+    // and a non-creatable path still fails loudly.
     try (java.nio.channels.FileChannel tmpChannel =
         java.nio.channels.FileChannel.open(
             tmp,
             StandardOpenOption.CREATE,
             StandardOpenOption.WRITE,
-            StandardOpenOption.TRUNCATE_EXISTING)) {
+            StandardOpenOption.TRUNCATE_EXISTING,
+            LinkOption.NOFOLLOW_LINKS)) {
       writeFully(tmpChannel, 0, checkpoint.encode());
       faults.at("ckpt.force");
       tmpChannel.force(true);
