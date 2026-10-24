@@ -690,9 +690,15 @@ public final class ConwayTx {
     // parameter-change/treasury-withdrawal guardrail policies.
     List<byte[]> requiredScriptWitnesses = new ArrayList<>();
     // Whether the tx carries governance actions (voting/proposal procedures, keys 19/20). When set,
-    // the structured votes/proposals are decoded from the body (Governance.fromTxBody) below — that
+    // the structured votes/proposals are decoded from the body (Governance.fromTxParts) below —
+    // that
     // populates Transaction.governance, which the phase-2 TxInfo votes map (B5a) reads.
     boolean[] hasGovernanceActions = {false};
+    // The key-19/key-20 items as cut, in wire order, for the single-pass governance decode below.
+    // proposalsFirst records the encounter order (key 20 before key 19).
+    byte[][] rawVotes = {null};
+    byte[][] rawProposals = {null};
+    boolean[] proposalsFirst = {false};
     // The withdrawals (reward account ‖ coin): the network-id check (TX-6, phase-1) needs the
     // account headers; the phase-2 TxInfo withdrawals map needs the per-account coin (B3).
     List<Transaction.Withdrawal> withdrawalEntries = new ArrayList<>();
@@ -820,12 +826,17 @@ public final class ConwayTx {
                     decodeInputs(r, preConway)); // reference_inputs (read, not spent)
             case 19 -> { // voting_procedures: script voters (committee/drep) are scripts needed
               hasGovernanceActions[0] = true;
-              collectVotingScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
+              rawVotes[0] = bytes(r.readRawItem());
+              collectVotingScriptNeeds(rawVotes[0], requiredScriptWitnesses);
             }
             case 20 -> { // proposal_procedures: parameter-change/treasury-withdrawal guardrail
               // policy
               hasGovernanceActions[0] = true;
-              collectProposalScriptNeeds(bytes(r.readRawItem()), requiredScriptWitnesses);
+              if (rawVotes[0] == null) {
+                proposalsFirst[0] = true;
+              }
+              rawProposals[0] = bytes(r.readRawItem());
+              collectProposalScriptNeeds(rawProposals[0], requiredScriptWitnesses);
             }
             // current_treasury_value: a Coin, decoded through Word64 with no version gate
             // (cardano-ledger a8202cd7f3, Conway/TxBody.hs:254; Coin.hs:108-112; Dijkstra at
@@ -892,11 +903,12 @@ public final class ConwayTx {
                     ? java.util.OptionalLong.of(validityEnd[0])
                     : java.util.OptionalLong.empty());
     // GOV: when the tx carries governance procedures, decode the structured proposals + votes for
-    // per-tx GOV validation. Reuses Governance.fromTxBody — the same decoder GovState applies to
-    // followed blocks — so it is exercised only for governance txs.
+    // per-tx GOV validation from the key-19/key-20 items cut above, in their encounter order —
+    // the same decode GovState applies to followed blocks — so it is exercised only for
+    // governance txs.
     Governance.TxGovernance governance =
         hasGovernanceActions[0]
-            ? Governance.fromTxBody(body, rules)
+            ? Governance.fromTxParts(rawVotes[0], rawProposals[0], proposalsFirst[0], rules)
             : Governance.TxGovernance.EMPTY;
     return new Transaction(
         Blake2b.hash256(body),

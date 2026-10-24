@@ -56,8 +56,13 @@ public record MultiAsset(Map<AssetId, BigInteger> quantities) {
    */
   public void addInto(Map<AssetId, BigInteger> accumulator, int sign) {
     for (Map.Entry<AssetId, BigInteger> entry : quantities.entrySet()) {
-      BigInteger signed = sign < 0 ? entry.getValue().negate() : entry.getValue();
-      accumulator.merge(entry.getKey(), signed, BigInteger::add);
+      BigInteger q = entry.getValue();
+      accumulator.compute(
+          entry.getKey(),
+          (k, prior) ->
+              prior == null
+                  ? (sign < 0 ? q.negate() : q)
+                  : (sign < 0 ? prior.subtract(q) : prior.add(q)));
     }
   }
 

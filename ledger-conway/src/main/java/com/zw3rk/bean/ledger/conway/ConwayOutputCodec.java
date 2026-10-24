@@ -146,9 +146,12 @@ final class ConwayOutputCodec {
    */
   static Transaction.Output decodeSizedOutput(
       CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
-    byte[] raw = bytes(r.readRawItem());
-    DecodedOutput decoded = decodeOutputWithRefSize(raw, preConway, false, allowEmptyMultiAssetTop);
-    Transaction.Output o = decoded.output();
+    long start = r.position();
+    int[] refScriptSize = {0};
+    Transaction.Output o =
+        decodeOutput(r, preConway, false, allowEmptyMultiAssetTop, refScriptSize);
+    int rawLen = Math.toIntExact(r.position() - start);
+    DecodedOutput decoded = new DecodedOutput(o, refScriptSize[0]);
     // Keep the value's own size (TX-8) alongside the whole-output size + the phase-2 fields (B1),
     // and the reference script's originalBytes size (TX-3) — measured from the raw bytes so it is
     // present for native ref scripts too (referenceScript() is null for those). A block-created
@@ -157,7 +160,7 @@ final class ConwayOutputCodec {
     return new Transaction.Output(
         o.address(),
         o.value(),
-        raw.length,
+        rawLen,
         o.valueSize(),
         o.referenceScript(),
         o.referenceNativeScript(),
@@ -407,13 +410,9 @@ final class ConwayOutputCodec {
               case 0 -> address[0] = bytes(r.readByteString());
               case 1 -> {
                 // Capture the value's serialized byte size for the maxValueSize check (TX-8).
-                byte[] rawValue = bytes(r.readRawItem());
-                value[0] =
-                    decodeValue(
-                        new CborReader(MemorySegment.ofArray(rawValue)),
-                        preConway,
-                        allowEmptyMultiAssetTop);
-                valueSize[0] = rawValue.length;
+                long valStart = r.position();
+                value[0] = decodeValue(r, preConway, allowEmptyMultiAssetTop);
+                valueSize[0] = Math.toIntExact(r.position() - valStart);
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
               case 3 -> {
@@ -457,10 +456,9 @@ final class ConwayOutputCodec {
       throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
     }
     byte[] address = bytes(r.readByteString());
-    byte[] rawValue = bytes(r.readRawItem());
-    Transaction.Value value =
-        decodeValue(
-            new CborReader(MemorySegment.ofArray(rawValue)), preConway, allowEmptyMultiAssetTop);
+    long valStart = r.position();
+    Transaction.Value value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
+    int rawValueLen = Math.toIntExact(r.position() - valStart);
     Transaction.Output.OutputDatum datum = null;
     if (len < 0) {
       // Indefinite: upstream reads the datum hash iff decodeBreakOr finds no break after the
@@ -479,7 +477,7 @@ final class ConwayOutputCodec {
         r.skipValue(); // only a stored output reaches here with more than 3 terms
       }
     }
-    return new Transaction.Output(address, value, 0, rawValue.length, null, null, null, datum, 0);
+    return new Transaction.Output(address, value, 0, rawValueLen, null, null, null, datum, 0);
   }
 
   /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */
