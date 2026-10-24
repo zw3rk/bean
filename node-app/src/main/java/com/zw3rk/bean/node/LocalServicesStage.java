@@ -192,11 +192,21 @@ final class LocalServicesStage {
     // is
     // our UTxO-overlay checkpoint slot, so we never prune the point a restart resumes from.
     final LiveUtxo overlayForPrune = snapshotUtxo;
+    // STO25-1: a snapshot-less (from-genesis) node seeds CertState/GovernanceState at GENESIS and
+    // every boot replays the chain from block 0 (FromGenesisCertStateReplay) — there is no settled
+    // ledger checkpoint flooring the pruner on that path. Unless this node is a pure relay with no
+    // ledger state to rebuild (no overlay), pin the prune floor at 0L so HistoryRetention retains
+    // the genesis prefix the replay needs instead of pruning it away.
+    final boolean replaysFromGenesis = snapshotStateBytes == null && overlayForPrune != null;
     final java.util.function.LongSupplier foldFrontierSlot =
-        () ->
-            overlayForPrune != null && overlayForPrune.currentPoint() != null
-                ? overlayForPrune.currentPoint().slot()
-                : Long.MAX_VALUE;
+        () -> {
+          if (replaysFromGenesis) {
+            return 0L;
+          }
+          return overlayForPrune != null && overlayForPrune.currentPoint() != null
+              ? overlayForPrune.currentPoint().slot()
+              : Long.MAX_VALUE;
+        };
     HistoryRetention.startPruner(
         HistoryRetention.policy(cfg.historyRetention(), target),
         chainDb,
