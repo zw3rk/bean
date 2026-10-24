@@ -202,7 +202,8 @@ public sealed interface DemoLeiosFetch {
    * calling {@code error} on the hash check, tearing down that peer's fetch client and connection.
    */
   static byte[] encodeEbBody(List<TxRef> references) {
-    CborWriter w = new CborWriter();
+    // bstr32 (2-byte head + 32 bytes) + minimal-width size uint per entry.
+    CborWriter w = new CborWriter(9 + references.size() * 39);
     w.writeMapHeader(references.size());
     for (TxRef r : references) {
       w.writeBytes(r.txHash());
@@ -369,13 +370,28 @@ public sealed interface DemoLeiosFetch {
     return encode(WireGeneration.W36);
   }
 
+  /** Pre-size the {@link #encode} writer so the byte-carrying shapes never regrow. */
+  private int encodeCapacity() {
+    return switch (this) {
+      case Block m -> 16 + m.ebBytes().length;
+      case BlockTxs m -> {
+        int total = 64 + m.bitmaps().size() * 16;
+        for (byte[] tx : m.txs()) {
+          total += tx.length + 8;
+        }
+        yield total;
+      }
+      default -> 64;
+    };
+  }
+
   /**
    * Encode on {@code wire}'s tag table, refusing what {@code wire}'s decoder would refuse by count:
    * the EB reference range, the reply's transaction count and the bitmap domain.
    */
   default byte[] encode(WireGeneration wire) {
     int key = key(this, wire);
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter(encodeCapacity());
     switch (this) {
       case BlockRequest m -> {
         w.writeArrayHeader(2).writeUInt(key);
@@ -593,7 +609,10 @@ public sealed interface DemoLeiosFetch {
    */
   private static BlockTxs readPublishedBlockTxs(DemoCbor r, WireGeneration wire) {
     BlockTxs txs = readBlockTxs(r, wire);
-    int bits = selectedIndices(txs.bitmaps()).size();
+    int bits = 0;
+    for (ChunkBitmap cb : txs.bitmaps()) {
+      bits += Long.bitCount(cb.bitmap());
+    }
     if (txs.txs().size() != bits) {
       throw new IllegalStateException(
           "MsgLeiosBlockTxs: tx count "

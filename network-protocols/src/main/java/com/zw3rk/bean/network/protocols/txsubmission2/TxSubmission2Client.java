@@ -136,6 +136,14 @@ public final class TxSubmission2Client {
       return new TxKey(copy, Arrays.hashCode(copy));
     }
 
+    /**
+     * A lookup-only key over {@code txId} without cloning it. For read-only map lookups only; the
+     * announce path (which retains keys) keeps using {@link #of}.
+     */
+    static TxKey wrap(byte[] txId) {
+      return new TxKey(txId, Arrays.hashCode(txId));
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof TxKey k && Arrays.equals(bytes, k.bytes);
@@ -391,9 +399,9 @@ public final class TxSubmission2Client {
       throw new ProtocolException(
           "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
     }
-    LinkedHashMap<TxKey, Integer> need = new LinkedHashMap<>();
+    LinkedHashMap<TxKey, Integer> need = LinkedHashMap.newLinkedHashMap(request.txIds().size());
     for (byte[] txId : request.txIds()) {
-      need.merge(key(txId), 1, Integer::sum);
+      need.merge(TxKey.wrap(txId), 1, Integer::sum);
     }
     for (var want : need.entrySet()) {
       int have = unrequested.getOrDefault(want.getKey(), 0);
@@ -415,7 +423,7 @@ public final class TxSubmission2Client {
     boolean truncated = false;
     for (; i < ids.size(); i++) {
       byte[] txId = ids.get(i);
-      TxKey k = key(txId);
+      TxKey k = TxKey.wrap(txId);
       TxProvider.Entry e = outstanding.get(k);
       if (e == null) {
         // Unreachable: validated above (an unrequested copy implies a live announcement slot,

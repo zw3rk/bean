@@ -225,8 +225,7 @@ public final class EbCertVerifier {
       }
       allPks.add(pk.get());
       // a persistent id always resolves to a registered pool, so the stake is present
-      signedStake =
-          Math.addExact(signedStake, registry.stake(registry.persistentPool(id).get()).orElse(0));
+      signedStake = Math.addExact(signedStake, registry.persistentStake(id));
     }
 
     // Non-persistent signers: key + candidate + sortition. nonPersPks/sigmaEids stay aligned (one

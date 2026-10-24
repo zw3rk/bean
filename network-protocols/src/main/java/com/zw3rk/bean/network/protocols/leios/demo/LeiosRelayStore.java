@@ -841,10 +841,23 @@ public final class LeiosRelayStore implements LeiosServable {
   @Override
   public List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
     List<byte[]> all = ebTxs.getOrDefault(point, List.of());
-    List<byte[]> out = new ArrayList<>();
-    for (int idx : DemoLeiosFetch.selectedIndices(bitmaps)) {
-      if (idx >= 0 && idx < all.size()) {
-        out.add(all.get(idx));
+    int total = 0;
+    for (DemoLeiosFetch.ChunkBitmap cb : bitmaps) {
+      total += Long.bitCount(cb.bitmap());
+    }
+    List<byte[]> out = new ArrayList<>(total);
+    for (DemoLeiosFetch.ChunkBitmap cb : bitmaps) {
+      // MSB-first within a chunk (bit 63-j ⇒ index chunk*64+j): reversing puts chunk bit j at
+      // position j, so trailing-zero iteration visits indices ascending, exactly the order
+      // DemoLeiosFetch.selectedIndices yields.
+      long reversed = Long.reverse(cb.bitmap());
+      while (reversed != 0) {
+        int j = Long.numberOfTrailingZeros(reversed);
+        reversed &= reversed - 1;
+        int idx = cb.chunk() * 64 + j;
+        if (idx >= 0 && idx < all.size()) {
+          out.add(all.get(idx));
+        }
       }
     }
     return out;
