@@ -99,14 +99,6 @@ final class MithrilSnapshotVerification {
     }
   }
 
-  static SnapshotBundleLoader.VerifiedBundle verifyOrWarn(
-      Path snapshotState, Path vkeyOverride, boolean insecure) throws IOException {
-    return verify(
-        snapshotState,
-        vkeyOverride,
-        insecure ? VerificationPolicy.INSECURE_DEV_OVERRIDE : VerificationPolicy.WARN_ONLY);
-  }
-
   static SnapshotBundleLoader.VerifiedBundle verify(
       Path snapshotState, Path vkeyOverride, VerificationPolicy policy) throws IOException {
     return verify(snapshotState, vkeyOverride, policy, null);

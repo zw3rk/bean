@@ -264,11 +264,6 @@ final class SettledNonceCheckpointer {
     }
   }
 
-  /** The settled point the checkpoint currently covers, or empty before the first fold. */
-  Optional<Long> checkpointedSlot() {
-    return cursorBlockNo == Long.MIN_VALUE ? Optional.empty() : Optional.of(cursorSlot);
-  }
-
   /**
    * A snapshot of the per-issuer op-cert counters folded so far — bean's real, current {@code
    * ocertCounters} for the SETTLED (never-rolled-back) chain, the same map {@link #advance}

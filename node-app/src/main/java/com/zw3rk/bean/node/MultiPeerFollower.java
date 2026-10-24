@@ -1290,11 +1290,6 @@ public final class MultiPeerFollower {
    */
   private volatile NetworkDeliveryStamp vetoDeliveryAnchor;
 
-  /** Test seam: the delivery-anchored veto drought clock (null ⇒ no baseline delivery yet). */
-  NetworkDeliveryStamp vetoDeliveryAnchorStamp() {
-    return vetoDeliveryAnchor;
-  }
-
   /**
    * Partition forge-veto baseline (PROBLEM-1 fix): has at least ONE genuine network delivery been
    * observed since process start? Before any delivery — cold-boot initial catch-up — {@code

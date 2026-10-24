@@ -94,14 +94,4 @@ final class OutputCredential {
     ofAddress(address, credential, 0);
     return credential;
   }
-
-  /** The credential of a Byron address given by its root. */
-  static byte[] ofByronRoot(byte[] root) {
-    byte[] credential = new byte[CoinUtxoMap.CREDENTIAL_BYTES];
-    if (root.length == HASH_BYTES) {
-      credential[0] = BOOTSTRAP;
-      System.arraycopy(root, 0, credential, 1, HASH_BYTES);
-    }
-    return credential;
-  }
 }

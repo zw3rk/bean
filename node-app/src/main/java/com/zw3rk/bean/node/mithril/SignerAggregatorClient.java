@@ -70,8 +70,8 @@ interface SignerAggregatorClient {
   void registerSigner(String jsonBody) throws IOException;
 
   /**
-   * {@code POST /register-signatures} with a {@link
-   * MithrilSignerWire#registerCardanoDatabaseSignatureBody} JSON body.
+   * {@code POST /register-signatures} with a {@link MithrilSignerWire#registerSignatureBody} JSON
+   * body.
    */
   SignatureOutcome registerSignatures(String jsonBody) throws IOException;
 

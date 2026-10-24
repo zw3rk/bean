@@ -310,10 +310,6 @@ public final class PinnedHttpsTransport implements PinnedTransport {
     }
   }
 
-  static Map<String, List<String>> readHeaders(InputStream in) throws IOException {
-    return readHeadersCounted(in).headers();
-  }
-
   /** A parsed header block with its wire size, so callers can budget across blocks (STO3-1). */
   record CountedHeaders(Map<String, List<String>> headers, int bytes, int lines) {}
 
