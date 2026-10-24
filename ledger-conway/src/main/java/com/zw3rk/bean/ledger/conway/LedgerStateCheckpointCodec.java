@@ -307,8 +307,16 @@ public final class LedgerStateCheckpointCodec {
     };
   }
 
-  /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
-  public static final Comparator<Credential> CRED_ORDER = Credential.LEDGER_ORDER;
+  /**
+   * Total order over credentials: key hash ({@code isScript == false}) before script hash, then
+   * unsigned-lexicographic hash. This is the ledger's historical checkpoint order — NOT {@link
+   * Credential#LEDGER_ORDER} (script-first), which would silently rewrite every checkpoint's bytes.
+   */
+  public static final Comparator<Credential> CRED_ORDER =
+      (a, b) -> {
+        int c = Boolean.compare(a.isScript(), b.isScript());
+        return c != 0 ? c : a.compareHashUnsigned(b);
+      };
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
   public static final Comparator<Governance.GovActionId> GOV_ACTION_ORDER =

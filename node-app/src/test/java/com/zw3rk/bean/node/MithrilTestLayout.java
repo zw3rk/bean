@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import java.nio.charset.StandardCharsets;
@@ -97,7 +98,10 @@ final class MithrilTestLayout {
         "{\"hash\":\"genesis\",\"previous_hash\":\"\",\"epoch\":1,"
             + "\"signed_entity_type\":{\"CardanoDatabase\":{\"epoch\":1,"
             + "\"immutable_file_number\":41}},"
-            + "\"metadata\":{\"parameters\":{\"k\":5,\"m\":100,\"phi_f\":0.2}},"
+            + "\"metadata\":{\"network\":\"preview\",\"version\":\"0.1.0\","
+            + "\"initiated_at\":\"2026-01-01T00:00:00Z\","
+            + "\"sealed_at\":\"2026-01-01T00:00:01Z\","
+            + "\"parameters\":{\"k\":5,\"m\":100,\"phi_f\":0.2},\"signers\":[]},"
             + "\"protocol_message\":{\"message_parts\":{\"current_epoch\":\"1\","
             + "\"cardano_database_merkle_root\":\""
             + root
@@ -107,7 +111,13 @@ final class MithrilTestLayout {
             + "\"genesis_signature\":\""
             + HEX.formatHex(genesisSig)
             + "\"}";
-    Files.writeString(base.resolve("certificate-chain.json"), "[" + certificate + "]");
+    // The synthetic certificate now carries complete metadata, so its hash recomputes: parse
+    // once and store the real hash so cert.matchesComputedHash() succeeds.
+    String computedHash =
+        MithrilCertificate.parse(certificate.getBytes(StandardCharsets.UTF_8)).computedHash();
+    String chained =
+        certificate.replace("\"hash\":\"genesis\"", "\"hash\":\"" + computedHash + "\"");
+    Files.writeString(base.resolve("certificate-chain.json"), "[" + chained + "]");
     Files.writeString(
         base.resolve("genesis.vkey"), HEX.formatHex(Ed25519.derivePublicKey(genesisSecret)));
     return ledger;

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
@@ -153,7 +154,11 @@ final class Regression_t15_applier_folds_sub_level_certificates {
                 1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), 1_800_000)),
                 2, new CborWriter().writeUInt(200_000).toByteArray(),
                 23, DijkstraSubTxWire.subTransactionSet(List.of(signed(rawSubBody)))));
-    return signed(parent);
+    // W42: the top-level closure entry is a 4-element block_transaction; below W42 the gate
+    // reads a 3-element envelope. Sub-transactions in key 23 stay 3-element signed(sub).
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+        ? TxEnvelope.blockInclusionOf(signed(parent))
+        : signed(parent);
   }
 
   /** Key 20: one {@code info_action} returning its deposit to the signing key's account. */

@@ -76,7 +76,7 @@ final class Regression_con19_mithril_pinned_fetch {
 
   static {
     try {
-      CHECKED = InetAddress.getByName("203.0.113.7");
+      CHECKED = InetAddress.getByName("93.184.216.34");
       REBOUND = InetAddress.getByName("198.51.100.9");
     } catch (Exception e) {
       throw new IllegalStateException(e);
@@ -171,7 +171,13 @@ final class Regression_con19_mithril_pinned_fetch {
 
   @Test
   void validateCarriesEveryCheckedAddress() throws IOException {
-    HostResolver two = host -> new InetAddress[] {InetAddress.getByName("203.0.113.7"), REBOUND};
+    // Two public unicast addresses: the documentation range REBOUND would be filtered by
+    // SEC-F-4's isPublicUnicast, leaving one address.
+    HostResolver two =
+        host ->
+            new InetAddress[] {
+              InetAddress.getByName("93.184.216.34"), InetAddress.getByName("1.1.1.1")
+            };
     ValidatedFetch target =
         MithrilFetchPolicy.validate(URI.create("https://cdn.example:8443/o"), two);
     assertEquals("cdn.example", target.host());

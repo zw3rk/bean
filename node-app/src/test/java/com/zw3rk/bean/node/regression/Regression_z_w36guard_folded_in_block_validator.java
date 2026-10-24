@@ -97,6 +97,15 @@ final class Regression_z_w36guard_folded_in_block_validator {
       new WitnessSet.PlutusScript(
           WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
 
+  /** {@code alwaysFailsNoDatum SPlutusV4}. */
+  private static final WitnessSet.PlutusScript FAILS =
+      new WitnessSet.PlutusScript(
+          WitnessSet.PlutusScript.Language.V4,
+          HexFormat.of()
+              .parseHex(
+                  "584c0102009800aba1ab9cabd84888a64cc00920043758003223293370e90014800c880094a19900191000a45"
+                      + "32601200328009805000a50024928d280375400499319801a49035054350049a931"));
+
   private static final byte[] SEED = DijkstraSubTxWire.filled(32, 0x5C);
   private static final byte[] KEY_HASH = Blake2b.hash224(Ed25519.derivePublicKey(SEED));
   private static final Credential KEY_CRED = Credential.keyHash(KEY_HASH);
@@ -370,6 +379,8 @@ final class Regression_z_w36guard_folded_in_block_validator {
             PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
+    // No V4 param-order resource exists: V4 shares the variant-E V3 vector (j4 pattern).
+    models.put(CostModels.PLUTUS_V4, v3.clone());
     return new ProtocolParams(
         0,
         0,
@@ -443,11 +454,11 @@ final class Regression_z_w36guard_folded_in_block_validator {
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeUInt(1)
-            .writeBytes(WELLFORMED.scriptHash())
+            .writeBytes(FAILS.scriptHash())
             .toByteArray());
     fields.put(16, DijkstraSubTxWire.txOut(scriptAddress(V3_SUCCEEDS.scriptHash()), OUT));
     fields.put(17, new CborWriter().writeUInt(FEE).toByteArray());
-    fields.put(18, DijkstraSubTxWire.inputSet(REF_WELLFORMED, 0));
+    fields.put(18, DijkstraSubTxWire.inputSet(REF_FAILS, 0));
     return DijkstraSubTxWire.body(fields);
   }
 
@@ -608,8 +619,13 @@ final class Regression_z_w36guard_folded_in_block_validator {
     view.put(
         new Transaction.Input(REF_WELLFORMED, 0),
         new UtxoEntry(TWO_ADA, KEY_CRED, MultiAsset.EMPTY, WELLFORMED));
+    view.put(
+        new Transaction.Input(REF_FAILS, 0),
+        new UtxoEntry(TWO_ADA, KEY_CRED, MultiAsset.EMPTY, FAILS));
     return view;
   }
+
+  private static final byte[] REF_FAILS = DijkstraSubTxWire.filled(32, 0xE6);
 
   private static final byte[] REF_V3_GUARD = DijkstraSubTxWire.filled(32, 0xE5);
   private static final byte[] MISSING_INPUT = DijkstraSubTxWire.filled(32, 0xFA);

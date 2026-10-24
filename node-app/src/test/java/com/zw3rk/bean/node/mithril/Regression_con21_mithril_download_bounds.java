@@ -43,7 +43,7 @@ final class Regression_con21_mithril_download_bounds {
 
   static {
     try {
-      PUBLIC = InetAddress.getByName("203.0.113.7");
+      PUBLIC = InetAddress.getByName("93.184.216.34");
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }

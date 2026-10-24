@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.BlsVote.PopDst;
@@ -159,13 +160,19 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
 
   private static void gateB(Path dir, PopDst dst) throws Exception {
     byte[] body = body(BlsVote.possessionProof(BLS_SK, dst));
-    byte[] tx =
+    byte[] envelope =
         new CborWriter()
             .writeArrayHeader(3)
             .writeEncoded(body)
             .writeEncoded(wits(body))
             .writeNull()
             .toByteArray();
+    // W42: the gate reads 4-element block transactions; below W42 it reads the 3-element
+    // mempool envelope.
+    byte[] tx =
+        LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+            ? TxEnvelope.blockInclusionOf(envelope)
+            : envelope;
     try (LsmUtxoStore s = LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
       s.put(INPUT_TX, 0, txOut(enterprise(POOL_ID), 1_170_000), 5);
       s.flush(5);
