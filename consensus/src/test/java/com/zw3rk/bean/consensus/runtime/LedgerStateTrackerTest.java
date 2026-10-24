@@ -616,4 +616,68 @@ final class LedgerStateTrackerTest {
     assertFalse(
         t.historyPinStale(null).getAsBoolean(), "no point pinned at all ⇒ never reported stale");
   }
+
+  /**
+   * CON39-1: the {@code historyPinStale} supplier evaluates under the tracker's monitor, so its
+   * journal walks cannot race a follower-thread {@code rollbackTo} mutating {@code
+   * LedgerState.history} mid-iteration ({@code ConcurrentModificationException} / torn deque
+   * reads). Each round races one full-journal walk (a never-matching hash forces the O(k) walk to
+   * run to the end) against one through-the-monitor rollback; any overlap without the fix throws,
+   * while with the fix the two simply serialize.
+   */
+  @Test
+  void historyPinStaleRacesRollbackWithoutThrowing() throws Exception {
+    LedgerState ls = new LedgerState();
+    LedgerStateTracker t =
+        new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"), 0, 0, 0, 20_000);
+    long base = 1_000_000L;
+    int frames = 15_000;
+    long slot = base;
+    for (int i = 0; i < frames; i++, slot++) {
+      ls.beginBlock(new LedgerPoint(slot, filled(32, i & 0xFF)));
+      ls.commitBlock();
+    }
+    // A slot the journal always retains (the oldest frame is never popped here) with a hash no
+    // frame carries, so every evaluation walks the whole journal.
+    java.util.function.BooleanSupplier stale =
+        t.historyPinStale(new LedgerPoint(base, filled(32, 0x77)));
+    java.util.concurrent.ExecutorService exec =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      for (int round = 0; round < 10; round++) {
+        LedgerPoint target =
+            new LedgerPoint(base + frames - 1_000L * (round + 1), filled(32, 0x78));
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.Future<Boolean> walk =
+            exec.submit(
+                () -> {
+                  latch.await();
+                  return stale.getAsBoolean();
+                });
+        java.util.concurrent.Future<?> mut =
+            exec.submit(
+                () -> {
+                  latch.await();
+                  t.rollbackTo(target);
+                  return null;
+                });
+        latch.countDown();
+        join(walk);
+        join(mut);
+      }
+    } finally {
+      exec.shutdownNow();
+    }
+  }
+
+  /** Join a raced future, surfacing the worker's failure instead of its wrapper. */
+  private static <T> T join(java.util.concurrent.Future<T> future) {
+    try {
+      return future.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (java.util.concurrent.ExecutionException e) {
+      throw new AssertionError("concurrent evaluation threw", e.getCause());
+    } catch (InterruptedException | java.util.concurrent.TimeoutException e) {
+      throw new RuntimeException(e);
+    }
+  }
 }

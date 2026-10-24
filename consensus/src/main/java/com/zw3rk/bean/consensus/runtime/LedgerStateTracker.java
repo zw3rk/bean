@@ -1821,13 +1821,19 @@ public final class LedgerStateTracker
       return () -> false;
     }
     return () -> {
-      if (point.equals(appliedPoint().orElse(null))) {
-        return false;
+      // CON39-1: the journal walks below iterate LedgerState.history, which onBlockAdopted and
+      // onRollback mutate on the follower thread — hold this tracker's monitor for the whole
+      // evaluation so the walk cannot race a mutation (ConcurrentModificationException / torn
+      // ArrayDeque reads on the monitor worker).
+      synchronized (LedgerStateTracker.this) {
+        if (point.equals(appliedPoint().orElse(null))) {
+          return false;
+        }
+        if (!ledgerState.journalRetains(point)) {
+          return true;
+        }
+        return !ledgerState.journalRetainsExactly(point);
       }
-      if (!ledgerState.journalRetains(point)) {
-        return true;
-      }
-      return !ledgerState.journalRetainsExactly(point);
     };
   }
 
