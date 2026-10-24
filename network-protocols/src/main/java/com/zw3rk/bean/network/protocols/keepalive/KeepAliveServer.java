@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.keepalive;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
 
@@ -53,6 +54,7 @@ public final class KeepAliveServer {
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
   private final long idleTimeoutMillis;
+  private final int maxRounds;
 
   public KeepAliveServer(MuxChannel channel) {
     this(channel, "?", ProtocolViolationLog.shared());
@@ -73,33 +75,65 @@ public final class KeepAliveServer {
    */
   public KeepAliveServer(
       MuxChannel channel, String peer, ProtocolViolationLog violations, long idleTimeoutMillis) {
+    this(channel, peer, violations, idleTimeoutMillis, KeepAliveValidation.MAX_ROUNDS);
+  }
+
+  /**
+   * As above, with an explicit bound on the answered probes (NET26-1). Package-visible so the bound
+   * is unit-tested directly; production uses {@link KeepAliveValidation#MAX_ROUNDS}.
+   */
+  KeepAliveServer(
+      MuxChannel channel,
+      String peer,
+      ProtocolViolationLog violations,
+      long idleTimeoutMillis,
+      int maxRounds) {
     this.channel = channel;
     this.peer = peer;
     this.violations = violations;
     this.idleTimeoutMillis = idleTimeoutMillis;
+    this.maxRounds = maxRounds;
   }
 
   /** Answer probes until the peer is done or the channel closes. */
   public void run() {
     try {
-      while (true) {
-        KeepAlive.Request request =
-            idleTimeoutMillis > 0
-                ? channel.receive(KeepAlive::decodeRequest, millisToNanos(idleTimeoutMillis))
-                : channel.receive(KeepAlive::decodeRequest);
-        switch (request) {
-          case KeepAlive.Request.Probe probe -> channel.send(KeepAlive.response(probe.cookie()));
-          case KeepAlive.Request.Done ignored -> {
-            return;
-          }
-        }
-      }
+      serve();
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed (also a send after the peer left) — expected, quiet
     } catch (RuntimeException violation) {
       // F1: malformed / out-of-protocol message from the untrusted peer — end cleanly (MUX-W2),
       // attributing the violation to the peer so it is logged + counted (peer de-peerable).
       Responders.endOnViolation(violations, peer, "keep-alive", violation);
+    }
+  }
+
+  /**
+   * NET26-1: the responder loop — answer probes until the peer is done or the channel closes, and
+   * enforce {@link KeepAliveValidation#MAX_ROUNDS}: once {@code rounds >= maxRounds} the protocol
+   * ends with a {@link ProtocolException} instead of serving an unbounded session. The probe that
+   * reaches the bound is still answered; {@code run} converts the throw into the clean
+   * violation-attributed end above.
+   */
+  void serve() {
+    int rounds = 0;
+    while (true) {
+      KeepAlive.Request request =
+          idleTimeoutMillis > 0
+              ? channel.receive(KeepAlive::decodeRequest, millisToNanos(idleTimeoutMillis))
+              : channel.receive(KeepAlive::decodeRequest);
+      switch (request) {
+        case KeepAlive.Request.Probe probe -> {
+          channel.send(KeepAlive.response(probe.cookie()));
+          if (++rounds >= maxRounds) {
+            throw new ProtocolException(
+                "keep-alive: peer exceeded " + maxRounds + " answered probes");
+          }
+        }
+        case KeepAlive.Request.Done ignored -> {
+          return;
+        }
+      }
     }
   }
 }
