@@ -16,19 +16,13 @@
  */
 package com.zw3rk.bean.node.sync;
 
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.ReorgCoordinator;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -269,17 +263,17 @@ public final class SettledCatchUpStore implements SyncStore {
               + "; folding over the difference would leave a wrong state, so the stage stores"
               + " nothing and the follower heals it");
     }
-    List<Meta> metas = new ArrayList<>(eraTaggedBlocks.size());
+    List<StoredSegwitBlockMeta> metas = new ArrayList<>(eraTaggedBlocks.size());
     SyncTimers.Span decodeSpan = timers.start();
     for (byte[] block : eraTaggedBlocks) {
-      metas.add(decodeMeta(block));
+      metas.add(StoredSegwitBlockMeta.decode(block));
     }
     timers.stop(SyncTimers.Phase.STAGE_DECODE, decodeSpan, metas.size());
     // The first block off the snapshot anchor must be block snapshotHeight + 1. The height came
     // from the peers' headers, which nothing had checked; a majority holds this block by (slot,
     // hash), so its number is the authenticated one. A mismatch stores nothing.
     if (snapshotHeight >= 0 && chainDb.tip().isEmpty() && !metas.isEmpty()) {
-      long first = metas.get(0).blockNo;
+      long first = metas.get(0).blockNo();
       if (first != snapshotHeight + 1) {
         throw new Refusal(
             SettledCatchUpMetrics.Reason.SNAPSHOT_HEIGHT_MISMATCH,
@@ -300,23 +294,23 @@ public final class SettledCatchUpStore implements SyncStore {
             : chainDb
                 .extensionParent(lastHash)
                 .orElseGet(() -> ChainExtension.Parent.hashOnly(lastHash));
-    for (Meta m : metas) {
+    for (StoredSegwitBlockMeta m : metas) {
       if (parent != null
           && !ChainExtension.isExtension(
               parent,
-              m.blockNo,
-              m.slot,
-              m.prevHash,
+              m.blockNo(),
+              m.slot(),
+              m.prevHash(),
               chainDb.enforcesExactChainExtensions(),
               parent.positioned())) {
         chainLinkViolations++;
         throw new Refusal(
             SettledCatchUpMetrics.Reason.CHAIN_LINK,
             "settled catch-up chain-link break at block "
-                + m.blockNo
+                + m.blockNo()
                 + ": it does not extend the previous block (hash link or block number)");
       }
-      parent = new ChainExtension.Parent(m.blockNo, m.slot, m.hash);
+      parent = new ChainExtension.Parent(m.blockNo(), m.slot(), m.hash());
     }
     timers.stop(SyncTimers.Phase.STAGE_DECODE, linkSpan, 0);
     // R2: only the prefix of the batch that a strict majority of the probed peers hold, by (slot,
@@ -324,10 +318,10 @@ public final class SettledCatchUpStore implements SyncStore {
     // over a block the majority does not hold.
     // The settled boundary is a block number: no block above it is checked, stored or folded.
     int allowed = 0;
-    while (allowed < metas.size() && metas.get(allowed).blockNo <= boundary) {
+    while (allowed < metas.size() && metas.get(allowed).blockNo() <= boundary) {
       allowed++;
     }
-    List<Meta> eligible = metas.subList(0, allowed);
+    List<StoredSegwitBlockMeta> eligible = metas.subList(0, allowed);
     SyncTimers.Span confirmSpan = timers.start();
     int confirmed = confirmedPrefix(eligible);
     timers.stop(SyncTimers.Phase.STAGE_CONFIRM, confirmSpan, eligible.size());
@@ -342,9 +336,9 @@ public final class SettledCatchUpStore implements SyncStore {
       throw new Refusal(
           SettledCatchUpMetrics.Reason.BOUNDARY_UNCONFIRMED,
           "settled catch-up: a strict majority of the probed peers does not hold block "
-              + metas.get(confirmed).blockNo
+              + metas.get(confirmed).blockNo()
               + " (slot "
-              + metas.get(confirmed).slot
+              + metas.get(confirmed).slot()
               + "); stored the "
               + confirmed
               + " confirmed block(s) of this batch");
@@ -353,7 +347,7 @@ public final class SettledCatchUpStore implements SyncStore {
       throw new Refusal(
           SettledCatchUpMetrics.Reason.ABOVE_SETTLED_BOUNDARY,
           "settled catch-up: block "
-              + metas.get(allowed).blockNo
+              + metas.get(allowed).blockNo()
               + " is above the settled boundary (block "
               + boundary
               + " = quorum tip - k); stored the "
@@ -389,7 +383,7 @@ public final class SettledCatchUpStore implements SyncStore {
    * is held (the normal case); else a binary search, which assumes what Praos gives: peers share
    * every block below their fork point.
    */
-  private int confirmedPrefix(List<Meta> metas) {
+  private int confirmedPrefix(List<StoredSegwitBlockMeta> metas) {
     int n = metas.size();
     if (n == 0 || confirmer.confirm(point(metas.get(n - 1)))) {
       return n;
@@ -407,38 +401,38 @@ public final class SettledCatchUpStore implements SyncStore {
     return lo;
   }
 
-  private static Point point(Meta m) {
-    return Point.at(m.slot, m.hash);
+  private static Point point(StoredSegwitBlockMeta m) {
+    return Point.at(m.slot(), m.hash());
   }
 
   /** Check, judge, then store and fold one chunk. A failed check stores nothing of the chunk. */
-  private void storeChunk(List<Meta> metas, List<byte[]> blocks) {
+  private void storeChunk(List<StoredSegwitBlockMeta> metas, List<byte[]> blocks) {
     List<ChainDb.Block> stored = new ArrayList<>(metas.size());
     for (int i = 0; i < metas.size(); i++) {
-      Meta m = metas.get(i);
+      StoredSegwitBlockMeta m = metas.get(i);
       byte[] block = blocks.get(i);
       BlockHeader header;
       SyncTimers.Span headerDecode = timers.start();
       try {
-        header = BlockHeader.decode(m.ns8Header);
+        header = BlockHeader.decode(m.ns8Header());
       } catch (RuntimeException failed) {
         headerRefusals++;
         throw new Refusal(
             SettledCatchUpMetrics.Reason.HEADER_REFUSED,
-            "the header of block " + m.blockNo + " does not decode: " + failed,
+            "the header of block " + m.blockNo() + " does not decode: " + failed,
             failed);
       }
       timers.stop(SyncTimers.Phase.STAGE_DECODE, headerDecode, 0);
       // The block is stored under the fields of the light reader; the follower uses the typed
       // header. They must be the same block.
-      if (header.blockNo() != m.blockNo
-          || header.slot() != m.slot
-          || !java.util.Arrays.equals(header.prevHash(), m.prevHash)
-          || !java.util.Arrays.equals(header.headerHash(), m.hash)) {
+      if (header.blockNo() != m.blockNo()
+          || header.slot() != m.slot()
+          || !java.util.Arrays.equals(header.prevHash(), m.prevHash())
+          || !java.util.Arrays.equals(header.headerHash(), m.hash())) {
         headerRefusals++;
         throw new Refusal(
             SettledCatchUpMetrics.Reason.HEADER_REFUSED,
-            "the typed header and the light reader disagree on block " + m.blockNo);
+            "the typed header and the light reader disagree on block " + m.blockNo());
       }
       if (checks.body() != null) {
         SyncTimers.Span bodySpan = timers.start();
@@ -449,7 +443,7 @@ public final class SettledCatchUpStore implements SyncStore {
           bodyRefusals++;
           throw new Refusal(
               SettledCatchUpMetrics.Reason.BODY_REFUSED,
-              "the body of block " + m.blockNo + " failed the follower's fetch check: " + failed,
+              "the body of block " + m.blockNo() + " failed the follower's fetch check: " + failed,
               failed);
         }
       }
@@ -462,11 +456,12 @@ public final class SettledCatchUpStore implements SyncStore {
           headerRefusals++;
           throw new Refusal(
               SettledCatchUpMetrics.Reason.HEADER_REFUSED,
-              "the header of block " + m.blockNo + " failed validation: " + failed,
+              "the header of block " + m.blockNo() + " failed validation: " + failed,
               failed);
         }
       }
-      stored.add(new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
+      stored.add(
+          new ChainDb.Block(m.blockNo(), m.slot(), m.hash(), m.prevHash(), m.ns8Header(), block));
     }
     // R3: the same judge as the follower's gate, synchronous, over every block, before the block is
     // stored. Never dropped: judged blocks equal stored blocks. A chunk is judged in LEGS of one
@@ -487,7 +482,7 @@ public final class SettledCatchUpStore implements SyncStore {
         List<ReorgCoordinator.ForkBlock> rest = branch.subList(from, stored.size());
         int leg = Math.max(1, Math.min(rest.size(), checks.ledger().judgeablePrefix(rest)));
         to = from + leg;
-        judgeLeg(branch.subList(from, to), metas.get(from).blockNo);
+        judgeLeg(branch.subList(from, to), metas.get(from).blockNo());
       }
       applyLeg(stored, blocks, from, to);
       from = to;
@@ -581,33 +576,5 @@ public final class SettledCatchUpStore implements SyncStore {
   @Override
   public long ledgerRefusals() {
     return ledgerRefusals;
-  }
-
-  /** One block's chain metadata and its ns8 era-tagged header, the form the ChainDb stores. */
-  private record Meta(long blockNo, long slot, byte[] hash, byte[] prevHash, byte[] ns8Header) {}
-
-  /**
-   * Extract the metadata of an era-tagged segwit block. The residue is post-Conway (arm 2 or
-   * higher) by construction, so an earlier arm is a hard error.
-   */
-  private static Meta decodeMeta(byte[] eraTaggedBlock) {
-    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
-    r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
-    if (arm < 2) {
-      throw new ProtocolException(
-          "unexpected pre-segwit (Byron) block arm " + arm + " in a Conway-snapshot residue");
-    }
-    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
-    byte[] bareHeader = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, bareHeader);
-    int telescopeIndex = Era.forBlockArm(arm).map(Era::telescopeIndex).orElse(arm);
-    byte[] ns8Header =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(telescopeIndex)
-            .writeCborInCbor(bareHeader)
-            .toByteArray();
-    return new Meta(p.blockNo(), p.slot(), p.headerHash(), p.prevHash(), ns8Header);
   }
 }

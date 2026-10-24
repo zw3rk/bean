@@ -16,18 +16,12 @@
  */
 package com.zw3rk.bean.node.sync;
 
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ChainDb;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.List;
 
@@ -180,12 +174,12 @@ public final class ResidueLedgerStore implements SyncStore {
     // the nonce before the ChainDb refused it. It now links only where the anchor itself is the
     // empty hash (cardano-ledger prtlSeqChecks, TPraos/Rules/Prtcl.hs).
     for (byte[] block : eraTaggedBlocks) {
-      Meta m = decodeMeta(block);
-      if (lastHash != null && !Arrays.equals(m.prevHash, lastHash)) {
+      StoredSegwitBlockMeta m = StoredSegwitBlockMeta.decode(block);
+      if (lastHash != null && !Arrays.equals(m.prevHash(), lastHash)) {
         chainLinkViolations++;
         throw new ProtocolException(
             "settled-residue chain-link break at block "
-                + m.blockNo
+                + m.blockNo()
                 + " — its prev_hash does not link onto the stored tip; halting turbo before folding"
                 + " the nonce over a gap (the follower re-validates from the tip)");
       }
@@ -194,7 +188,8 @@ public final class ResidueLedgerStore implements SyncStore {
       nonceFold.fold(block);
       boolean linked =
           chainDb.addBlock(
-              new ChainDb.Block(m.blockNo, m.slot, m.hash, m.prevHash, m.ns8Header, block));
+              new ChainDb.Block(
+                  m.blockNo(), m.slot(), m.hash(), m.prevHash(), m.ns8Header(), block));
       if (!linked) {
         // Unreachable given the prev_hash check above (the ChainDb tip == lastHash on the turbo
         // path), but a defensive halt: never fold the UTxO / advance past a block the ChainDb
@@ -203,12 +198,12 @@ public final class ResidueLedgerStore implements SyncStore {
         chainLinkViolations++;
         throw new ProtocolException(
             "settled-residue block "
-                + m.blockNo
+                + m.blockNo()
                 + " did not extend the live ChainDb — halting"
                 + " turbo (the follower re-validates from the tip)");
       }
-      utxo.applyBlock(new LedgerPoint(m.slot, m.hash), block);
-      lastHash = m.hash;
+      utxo.applyBlock(new LedgerPoint(m.slot(), m.hash()), block);
+      lastHash = m.hash();
       storedBlocks++;
     }
   }
@@ -239,45 +234,5 @@ public final class ResidueLedgerStore implements SyncStore {
   @Override
   public long witnessViolations() {
     return witnessViolations;
-  }
-
-  /**
-   * One settled block's chain metadata: network block number, slot, hashes, and the <b>ns8
-   * era-tagged</b> header ({@code [telescopeIndex, #6.24(header)]}) stored in the {@link ChainDb}.
-   */
-  private record Meta(long blockNo, long slot, byte[] hash, byte[] prevHash, byte[] ns8Header) {}
-
-  /**
-   * Extract (blockNo, slot, hash, prevHash, ns8Header) from an era-tagged <b>segwit</b> block. The
-   * snapshot-residue is post-Conway (arm ≥ 2) by construction — a Byron block cannot appear after a
-   * Conway snapshot — so a pre-segwit arm is a hard error rather than a silent skip.
-   *
-   * <p>The header is re-wrapped into the ns8 form the live follower stores ({@code
-   * MultiPeerFollower.ns8Wrap}) rather than the bare {@code eraBlock[0]} Praos header, so every
-   * ChainDb reader — the ChainSync re-serve, {@code chainDbTipView}, and the settled-nonce /
-   * multi-peer #78 checkpoint folds — can {@link
-   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#decode} it uniformly (a bare header
-   * throws on the era {@code readUInt}). The {@code cardanoBlock} arm (Conway 7) is one above the
-   * ns8 telescope index (Conway 6), so it is converted via {@link Era#forBlockArm}.
-   */
-  private static Meta decodeMeta(byte[] eraTaggedBlock) {
-    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
-    r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
-    if (arm < 2) {
-      throw new ProtocolException(
-          "unexpected pre-segwit (Byron) block arm " + arm + " in a Conway-snapshot residue");
-    }
-    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
-    byte[] bareHeader = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, bareHeader);
-    int telescopeIndex = Era.forBlockArm(arm).map(Era::telescopeIndex).orElse(arm);
-    byte[] ns8Header =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(telescopeIndex)
-            .writeCborInCbor(bareHeader)
-            .toByteArray();
-    return new Meta(p.blockNo(), p.slot(), p.headerHash(), p.prevHash(), ns8Header);
   }
 }
