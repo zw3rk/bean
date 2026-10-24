@@ -459,6 +459,13 @@ final class ProducerWiring {
   }
 
   /**
+   * One-shot probe invoked at the start of {@link #packForForgeRechecked}. Production leaves it
+   * null. A test arms a protocol-parameter rebuild here to show the body supplier must not return a
+   * snapshot copied before that rebuild.
+   */
+  static Runnable forgePackProbe;
+
+  /**
    * Pack the body, then re-judge the packed <b>subset</b> before it is signed — see {@link
    * Mempool#retainForgeable} for what can go wrong and why the held set's own invariants do not
    * carry over to a subset of it.
@@ -471,13 +478,6 @@ final class ProducerWiring {
    * ancestor of every candidate. A pre-filtered list must first pass {@link
    * #withholdDescendantsOfWithheld} (M-FORGEDEP).
    */
-  /**
-   * One-shot probe invoked at the start of {@link #packForForgeRechecked}. Production leaves it
-   * null. A test arms a protocol-parameter rebuild here to show the body supplier must not return a
-   * snapshot copied before that rebuild.
-   */
-  static Runnable forgePackProbe;
-
   static BlockPacker.Packed<Mempool.Tx> packForForgeRechecked(
       List<Mempool.Tx> snapshot,
       BlockPacker.Limits limits,

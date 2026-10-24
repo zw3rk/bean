@@ -158,18 +158,6 @@ public final class ReorgCoordinator {
   }
 
   /**
-   * As {@link #reorg(byte[], LedgerPoint, List, boolean)}, but a branch block whose sink apply
-   * throws is REPORTED instead of thrown, after the same per-block rollback of the store and the
-   * sinks. Everything else still throws exactly as {@code reorg} does: an {@link Error}, a failure
-   * that is node-wide wherever it occurs (a storage failure), a refused chain rollback ({@link
-   * ChainRollbackRefusedException}), and a failure of the heal, of the sink rollback or of the
-   * batch close — none of those says anything about the candidate's block.
-   *
-   * <p>Upstream: a block that fails validation ends its candidate and chain selection goes on with
-   * the others ({@code ouroboros-consensus Storage/ChainDB/Impl/ChainSel.hs:1160-1183, :1313-1344}
-   * at {@code release-ouroboros-consensus-4.2.0.0}); only storage failures are node-wide.
-   */
-  /**
    * CON-17: as {@link #reorgReporting(byte[], LedgerPoint, List, boolean)}, but the FOLLOW-5 commit
    * guard is re-checked and the displaced suffix is snapshotted atomically with the store switch —
    * under this coordinator's monitor <em>and</em> the chain store's monitor together. A locally
@@ -207,6 +195,18 @@ public final class ReorgCoordinator {
     }
   }
 
+  /**
+   * As {@link #reorg(byte[], LedgerPoint, List, boolean)}, but a branch block whose sink apply
+   * throws is REPORTED instead of thrown, after the same per-block rollback of the store and the
+   * sinks. Everything else still throws exactly as {@code reorg} does: an {@link Error}, a failure
+   * that is node-wide wherever it occurs (a storage failure), a refused chain rollback ({@link
+   * ChainRollbackRefusedException}), and a failure of the heal, of the sink rollback or of the
+   * batch close — none of those says anything about the candidate's block.
+   *
+   * <p>Upstream: a block that fails validation ends its candidate and chain selection goes on with
+   * the others ({@code ouroboros-consensus Storage/ChainDB/Impl/ChainSel.hs:1160-1183, :1313-1344}
+   * at {@code release-ouroboros-consensus-4.2.0.0}); only storage failures are node-wide.
+   */
   public synchronized SwitchResult reorgReporting(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,

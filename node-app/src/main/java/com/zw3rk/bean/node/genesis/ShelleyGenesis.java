@@ -211,18 +211,6 @@ public record ShelleyGenesis(
   }
 
   /**
-   * The genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} — the ONLY
-   * authoritative pparams a snapshot-less from-genesis node has before an on-chain update is folded
-   * (bean does not yet fold pparam-update governance live; the Shelley scalars are the deployed
-   * values on a fresh {@code create-testnet-data} net like magic-164). Populates what {@code
-   * Mempool.setFullValidation}'s {@code LedgerValidator} + the forge's {@code BlockPacker} consume:
-   * min-fee A/B, deposits, maxTxSize and maxBlockBodySize. The Babbage/Conway-era additions
-   * (coinsPerUtxoByte, collateral, exUnits, govActionDeposit, cost models, prices) are ABSENT from
-   * a shelley-genesis and left 0/empty — those checks pass trivially (the same posture the relaxed
-   * mempool had for them), never falsely reject. NOTE (Dijkstra pv12): bean decodes no on-chain
-   * Dijkstra pparams here — this is a genesis seed, flagged as such.
-   */
-  /**
    * The genesis-time Shelley protocol parameters for {@code GetGenesisConfig}'s embedded {@code
    * sgProtocolParams} ({@code CompactGenesis}), in field order: the scalar fees/sizes/deposits from
    * {@code protocolParams}, the exact monetary rationals, and the protocol version.
@@ -268,6 +256,18 @@ public record ShelleyGenesis(
         pparamScalars.getOrDefault("minPoolCost", 0L));
   }
 
+  /**
+   * The genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} — the ONLY
+   * authoritative pparams a snapshot-less from-genesis node has before an on-chain update is folded
+   * (bean does not yet fold pparam-update governance live; the Shelley scalars are the deployed
+   * values on a fresh {@code create-testnet-data} net like magic-164). Populates what {@code
+   * Mempool.setFullValidation}'s {@code LedgerValidator} + the forge's {@code BlockPacker} consume:
+   * min-fee A/B, deposits, maxTxSize and maxBlockBodySize. The Babbage/Conway-era additions
+   * (coinsPerUtxoByte, collateral, exUnits, govActionDeposit, cost models, prices) are ABSENT from
+   * a shelley-genesis and left 0/empty — those checks pass trivially (the same posture the relaxed
+   * mempool had for them), never falsely reject. NOTE (Dijkstra pv12): bean decodes no on-chain
+   * Dijkstra pparams here — this is a genesis seed, flagged as such.
+   */
   public com.zw3rk.bean.ledger.conway.ProtocolParams protocolParams() {
     java.util.function.ToLongFunction<String> scalar = key -> pparamScalars.getOrDefault(key, 0L);
     return new com.zw3rk.bean.ledger.conway.ProtocolParams(

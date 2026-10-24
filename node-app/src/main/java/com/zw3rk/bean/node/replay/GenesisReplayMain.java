@@ -637,9 +637,6 @@ public final class GenesisReplayMain {
     return a == null ? null : MemorySegment.ofArray(a);
   }
 
-  /**
-   * Read chunk {@code c}'s bytes, or {@code null} if it does not exist (end of the ImmutableDB).
-   */
   /** A genesis file as text; a {@code .gz} file is gunzipped (the vendored mainnet Byron one). */
   static String readGenesisText(Path file) throws IOException {
     if (file.getFileName().toString().endsWith(".gz")) {
@@ -650,6 +647,9 @@ public final class GenesisReplayMain {
     return Files.readString(file, StandardCharsets.UTF_8);
   }
 
+  /**
+   * Read chunk {@code c}'s bytes, or {@code null} if it does not exist (end of the ImmutableDB).
+   */
   private static byte[] readChunkOrNull(Path dir, int c) throws IOException {
     Path p = dir.resolve(String.format("%05d.chunk", c));
     return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;

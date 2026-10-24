@@ -53,28 +53,6 @@ public final class SecurityParam {
   public static final int PREVIEW_SECURITY_PARAM_K = 432;
 
   /**
-   * The k a published Cardano network declares, or empty for any other magic. Mainnet and preprod
-   * coincide with {@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}, which is why the compiled
-   * constant never surfaced there.
-   */
-  /**
-   * OWNER DECISION 2026-09-24: <b>no network has an assumable k any more.</b>
-   *
-   * <p>This previously returned mainnet/preprod's 2160 and preview's 432 so a node could boot
-   * without a genesis file. That is the shape of the defect K-KPARAM fixed — a compiled constant
-   * standing in for a per-network protocol parameter — just narrowed to the no-genesis path. A
-   * value that is "as published as the magic" is still a value nobody checked against the network
-   * the node is actually on, and the failure is silent: 2160 on a k=108 net accepts a rollback 20×
-   * deeper than the protocol permits, and nothing logs.
-   *
-   * <p>So it is empty for every magic and {@link #resolve} fails the boot instead. The cost is
-   * real and deliberate: every deployment must now pass {@code --shelley-genesis}, including
-   * mainnet.
-   *
-   * @return always empty; retained so callers read as "is there an assumable k?" rather than
-   *     inlining the answer
-   */
-  /**
    * The k a published Cardano network is known to declare, if this magic is one — a <b>cross-check
    * only</b>, never a fallback.
    *

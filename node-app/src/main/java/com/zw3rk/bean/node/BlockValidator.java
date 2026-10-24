@@ -791,17 +791,17 @@ public final class BlockValidator {
     }
   }
 
+  /** Whether a phase-2 divergence rejects (see {@link #setPhase2Enforce}). */
+  public boolean phase2Enforce() {
+    return phase2Enforce;
+  }
+
   /**
    * Enable phase-2 enforce (HE-C6): recompute every Plutus tx's validity and REJECT a block whose
    * {@code is_valid} disagrees with bean's verdict, instead of trusting the flag. Separate from
    * {@link #enforcing}; the FullNodeMain wiring sets it from the enforce posture by default (HE-C6
    * flipped 2026-06-27, HE-C5 discharged). Also set directly by tests.
    */
-  /** Whether a phase-2 divergence rejects (see {@link #setPhase2Enforce}). */
-  public boolean phase2Enforce() {
-    return phase2Enforce;
-  }
-
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
   }

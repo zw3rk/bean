@@ -141,18 +141,6 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
-   * The transaction ids confirmed by a raw ranking block — Conway <em>or</em> Dijkstra (arm-8
-   * Leios); empty for any other era or an undecodable block. Dijkstra is the magic-164 tip: gating
-   * on {@code isConway()} alone returned no ids for every Dijkstra block, so the follow path never
-   * pruned confirmed txs and the mempool grew unbounded to its byte budget and wedged admission
-   * (#133).
-   *
-   * <p>Accepts <b>both</b> block byte shapes that reach a drain: the era-wrapped {@code
-   * cardanoBlock} union arm the follow path delivers (optionally still tag-24 wrapped), and the
-   * <b>bare</b> {@code conway_block} the Conway forge path's {@code Forged.block()} carries (#199 —
-   * see {@link #eraWrapped(byte[])}).
-   */
-  /**
    * R1: the inputs the ranking block's own transactions spent, or {@code null} when that set cannot
    * be proven COMPLETE.
    *
@@ -254,6 +242,18 @@ public final class MempoolPruneBlockSink implements BlockSink {
     return closureEntryTx(entry).inputs();
   }
 
+  /**
+   * The transaction ids confirmed by a raw ranking block — Conway <em>or</em> Dijkstra (arm-8
+   * Leios); empty for any other era or an undecodable block. Dijkstra is the magic-164 tip: gating
+   * on {@code isConway()} alone returned no ids for every Dijkstra block, so the follow path never
+   * pruned confirmed txs and the mempool grew unbounded to its byte budget and wedged admission
+   * (#133).
+   *
+   * <p>Accepts <b>both</b> block byte shapes that reach a drain: the era-wrapped {@code
+   * cardanoBlock} union arm the follow path delivers (optionally still tag-24 wrapped), and the
+   * <b>bare</b> {@code conway_block} the Conway forge path's {@code Forged.block()} carries (#199 —
+   * see {@link #eraWrapped(byte[])}).
+   */
   public static List<byte[]> blockTxIds(byte[] rawBlock) {
     BlockView block = BlockView.decode(eraWrapped(rawBlock));
     if (!block.isParsed()) { // parsed == Conway or Dijkstra; other eras carry no Conway body here
@@ -481,12 +481,6 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
-   * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
-   * instead of pruning per block, until {@link #endReorgBatch()}. Clears any prior accumulation so
-   * a batch always starts clean (a preceding batch that failed and was rolled back leaves nothing
-   * to leak). {@link ReorgCoordinator#reorg} brackets its per-block loop with this + endReorgBatch.
-   */
-  /**
    * #204 readiness, with the one number the 2026-08-28 flood proved we were missing.
    *
    * <p>While readiness is withdrawn the producer CANNOT forge — correctly, because the held set
@@ -528,6 +522,12 @@ public final class MempoolPruneBlockSink implements BlockSink {
     mempool.publishRevalidatedAt(point);
   }
 
+  /**
+   * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
+   * instead of pruning per block, until {@link #endReorgBatch()}. Clears any prior accumulation so
+   * a batch always starts clean (a preceding batch that failed and was rolled back leaves nothing
+   * to leak). {@link ReorgCoordinator#reorg} brackets its per-block loop with this + endReorgBatch.
+   */
   @Override
   public void beginReorgBatch() {
     batching = true;

@@ -92,17 +92,16 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   private final EpochSchedule epochs;
 
   /**
-   * K-ETASWALLOW: slots of adopted blocks whose VRF contribution is NOT in the fold — a fold that
-   * threw, or a post-Byron era the fold cannot read. A hole in epoch e leaves η for epochs ≤ e
+   * Adopted slots whose VRF contribution was not folded, mapped to that block's stability window.
+   * {@link #UNKNOWN_STABILITY_WINDOW} means the bytes had no era word: the hole vetoes. A decoded
+   * era word keeps that era's window even when the rest of the block does not parse.
+   *
+   * <p>K-ETASWALLOW: slots of adopted blocks whose VRF contribution is NOT in the fold — a fold
+   * that threw, or a post-Byron era the fold cannot read. A hole in epoch e leaves η for epochs ≤ e
    * exact (they froze from earlier blocks) but taints every η after e, so {@link #forEpoch} refuses
    * those until a store refold closes the hole. Kept rather than thrown: this sink sits inside the
    * all-or-nothing {@code CompositeBlockSink}, and a deterministic fold failure that rejected the
    * block would wedge adoption on every re-delivery (and fail the boot rebuild).
-   */
-  /**
-   * Adopted slots whose VRF contribution was not folded, mapped to that block's stability window.
-   * {@link #UNKNOWN_STABILITY_WINDOW} means the bytes had no era word: the hole vetoes. A decoded
-   * era word keeps that era's window even when the rest of the block does not parse.
    */
   private final TreeMap<Long, Long> holes = new TreeMap<>();
 

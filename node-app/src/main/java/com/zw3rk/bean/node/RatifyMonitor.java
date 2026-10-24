@@ -1828,10 +1828,6 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * Proposals in the pulser stored for {@code epoch}. The next boundary ratifies the pulser stored
-   * for the epoch before it. Package-visible so a regression can see a pruned sibling.
-   */
-  /**
    * DRep stake in the pulser stored for {@code epoch}. Zero when that freeze is absent. The stake
    * is the distribution {@link #assemble} wrote, not the governance snapshot.
    */
@@ -1843,6 +1839,10 @@ public final class RatifyMonitor implements BlockSink {
     return stored.inputs().dRepDistribution().stakeOf(drep);
   }
 
+  /**
+   * Proposals in the pulser stored for {@code epoch}. The next boundary ratifies the pulser stored
+   * for the epoch before it. Package-visible so a regression can see a pruned sibling.
+   */
   synchronized Set<GovActionId> frozenProposalIds(long epoch) {
     PulserFreeze stored = rememberedFreeze(epoch);
     if (stored == null || stored.gov() == null) {

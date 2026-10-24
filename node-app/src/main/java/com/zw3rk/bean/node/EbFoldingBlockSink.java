@@ -213,20 +213,6 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * <b>Gate B (M9.2 P2 §6.3)</b> — the authoritative phase-1 validation of a certified EB's tx
-   * closure, consulted <b>after</b> the closure has been obtained (a missing/unobtainable closure
-   * never reaches here — that is the WP9 availability fallback above, always body-only, never a
-   * park).
-   *
-   * <p>It <b>measures</b>; it does not route. Every obtained closure is folded — a rejection is
-   * counted and made sticky, not acted on, because the closure is quorum-certified (see {@link
-   * #foldOnCertificate}). The verdict is the divergence signal a future enforce flip needs, and the
-   * PARK verdict is the one place it still halts, and only inside the fallback guard's window. The
-   * concrete validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate} (dual-state
-   * apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for the off-Leios
-   * / no-multi-fork paths and every existing test.
-   */
-  /**
    * The outcome of checking an on-chain Leios certificate against bean's own committee (L-CERT).
    * Three states, not two: <b>being unable to check</b> is not a verdict.
    *
@@ -315,6 +301,20 @@ public final class EbFoldingBlockSink implements BlockSink {
     default void rollbackTo(long slot) {}
   }
 
+  /**
+   * <b>Gate B (M9.2 P2 §6.3)</b> — the authoritative phase-1 validation of a certified EB's tx
+   * closure, consulted <b>after</b> the closure has been obtained (a missing/unobtainable closure
+   * never reaches here — that is the WP9 availability fallback above, always body-only, never a
+   * park).
+   *
+   * <p>It <b>measures</b>; it does not route. Every obtained closure is folded — a rejection is
+   * counted and made sticky, not acted on, because the closure is quorum-certified (see {@link
+   * #foldOnCertificate}). The verdict is the divergence signal a future enforce flip needs, and the
+   * PARK verdict is the one place it still halts, and only inside the fallback guard's window. The
+   * concrete validator is {@link com.zw3rk.bean.node.leios.LeiosEbValidatingGate} (dual-state
+   * apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for the off-Leios
+   * / no-multi-fork paths and every existing test.
+   */
   @FunctionalInterface
   public interface ClosureValidator {
 
