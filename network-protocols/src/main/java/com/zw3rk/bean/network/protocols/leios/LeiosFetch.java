@@ -38,7 +38,8 @@ import java.util.List;
  *   StIdle --MsgDone--&gt; StDone
  * </pre>
  *
- * Transactions are addressed by their sequence index within the EB. The freshest-first fetch policy (M8.5) decides which outstanding offer to request next.
+ * Transactions are addressed by their sequence index within the EB. The freshest-first fetch policy
+ * (M8.5) decides which outstanding offer to request next.
  *
  * <p><b>PIN-AT-BUILD (pre-freeze):</b> wire tags + mux id are bean's working convention (round-trip
  * tested). The real index requests use roaring-bitmap compression (digest §7); this uses a plain
@@ -49,7 +50,11 @@ public sealed interface LeiosFetch {
   /** {@code [0, [*eb_hash]]} — request these EBs (with all the transactions they reference). */
   record MultiBlockRequest(List<byte[]> ebHashes) implements LeiosFetch {
     public MultiBlockRequest {
-      ebHashes = copyOf(ebHashes);
+      List<byte[]> checked = new ArrayList<>(ebHashes.size());
+      for (byte[] h : ebHashes) {
+        checked.add(LeiosCbor.requireHash32(h, "eb_hash").clone());
+      }
+      ebHashes = List.copyOf(checked);
     }
   }
 
@@ -66,7 +71,7 @@ public sealed interface LeiosFetch {
   /** {@code [3, eb_hash, [*idx]]} — request specific transactions of an EB by sequence index. */
   record BlockTxsRequest(byte[] ebHash, List<Integer> indices) implements LeiosFetch {
     public BlockTxsRequest {
-      ebHash = ebHash.clone();
+      ebHash = LeiosCbor.requireHash32(ebHash, "eb_hash").clone();
       indices = List.copyOf(indices);
     }
 
@@ -157,7 +162,7 @@ public sealed interface LeiosFetch {
     long len = requireDeclaredCount(r.readArrayHeader(), "index");
     List<Integer> out = new ArrayList<>((int) len);
     for (long i = 0; i < len; i++) {
-      out.add(Math.toIntExact(r.readUInt()));
+      out.add(LeiosCbor.readBoundedUInt(r, LeiosCbor.MAX_LIST_ITEMS, "index"));
     }
     return out;
   }

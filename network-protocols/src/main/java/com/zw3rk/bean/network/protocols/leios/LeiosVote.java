@@ -220,7 +220,7 @@ public sealed interface LeiosVote permits LeiosVote.Persistent, LeiosVote.NonPer
         throw new CborException("persistent_vote must have 5 elements, found " + n);
       }
       byte[] eid = readBytes(r);
-      int pid = Math.toIntExact(r.readUInt());
+      int pid = LeiosCbor.readBoundedUInt(r, MAX_PERSISTENT_VOTER_ID, "persistent_voter_id");
       byte[] eb = readBytes(r);
       byte[] sig = readBytes(r);
       return new Persistent(eid, pid, eb, sig);

@@ -401,6 +401,72 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     }
   }
 
+  // ---- SEC-E-3: connect/disconnect/drop churn logging is rate-limited, not per-connection ----
+  //
+  // The handshake-OK, disconnect and connection-dropped lines below used to emit one line per
+  // connection. A churning peer (or a scanner sweeping the port) drives thousands of
+  // connects/disconnects per minute — the same disk-exhaustion shape N-ACCLOG fixed for refusals.
+  // The first event of each kind logs immediately, because an operator needs to see the condition
+  // start; the rest are counted and summarised at most once per interval.
+
+  /** How often a churn summary may be emitted, once the first line has been logged. */
+  private static final long CHURN_LOG_INTERVAL_NANOS = 60L * 1_000_000_000L;
+
+  /** One kind's window: the last emission time and the lines suppressed since. */
+  private static final class ChurnWindow {
+    final AtomicLong lastEmitNanos = new AtomicLong(Long.MIN_VALUE);
+    final AtomicLong suppressed = new AtomicLong();
+  }
+
+  /**
+   * The per-kind churn windows. Only three kinds ever exist ({@code handshake-ok}, {@code
+   * disconnect}, {@code connection-dropped}), so the map is bounded by construction — no eviction.
+   */
+  private final java.util.concurrent.ConcurrentHashMap<String, ChurnWindow> churnWindows =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** How many churn lines this relay has actually emitted (the SEC-E-3 bound, for tests). */
+  private final AtomicLong churnLogLines = new AtomicLong();
+
+  /** How many churn lines this relay has emitted (tests). */
+  long churnLogLineCount() {
+    return churnLogLines.get();
+  }
+
+  /**
+   * Log the first event of {@code kind} per interval immediately; count the rest and emit a summary
+   * when the next interval's first event arrives.
+   */
+  void logChurn(String kind, System.Logger.Level level, String line) {
+    ChurnWindow window = churnWindows.computeIfAbsent(kind, k -> new ChurnWindow());
+    long now = System.nanoTime();
+    long last = window.lastEmitNanos.get();
+    boolean first = last == Long.MIN_VALUE;
+    if (!first && now - last < CHURN_LOG_INTERVAL_NANOS) {
+      window.suppressed.incrementAndGet(); // counted, not logged — this is the flood path
+      return;
+    }
+    if (!window.lastEmitNanos.compareAndSet(last, now)) {
+      window.suppressed.incrementAndGet(); // another thread is emitting this interval's line
+      return;
+    }
+    long dropped = window.suppressed.getAndSet(0);
+    if (!first && dropped > 0) {
+      churnLogLines.incrementAndGet();
+      LOG.log(
+          level,
+          "relay: suppressed "
+              + dropped
+              + " further '"
+              + kind
+              + "' line(s) in the last "
+              + (CHURN_LOG_INTERVAL_NANOS / 1_000_000_000L)
+              + "s");
+    }
+    churnLogLines.incrementAndGet();
+    LOG.log(level, line);
+  }
+
   /** Total connections refused at the global cap since start (diagnostics / tests). */
   public long refusedAtCapCount() {
     return refusedAtCap.get();
@@ -1132,7 +1198,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // spawning unbounded per-connection threads/buffers.
         if (!connectionSlots.tryAcquire()) {
           evictLongestParkedAtTip(); // NET-3: a newcomer arrived; retire the longest-idle parked
-                                     // peer first
+          // peer first
           refusedAtCap.incrementAndGet();
           recordRefusal("at connection cap " + maxConnections, socket.getInetAddress());
           closeQuietly(socket);
@@ -1399,12 +1465,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // Local (UNKNOWN/LOCAL health check) or Absent (un-proxied sibling / loopback): keep
           // the socket address as the identity, exactly as an un-proxied listener does.
         } catch (ProxyProtocolException e) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "relay: rejecting "
-                  + socket.getRemoteSocketAddress()
-                  + " — malformed PROXY protocol header: "
-                  + e.getMessage());
+          // SEC-E-3: a malformed PROXY header is a refusal like any cap refusal — counted and
+          // summarised, not one WARNING per spoofed connection.
+          recordRefusal(
+              "malformed PROXY protocol header: " + e.getMessage(),
+              socket.getRemoteSocketAddress());
           return; // the finally closes the socket + releases the per-IP/global slots
         }
       }
@@ -1468,14 +1533,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       final int maxServing = b.maxServing(); // local copy: b is reassigned, not lambda-capturable
       Semaphore serving = servingSlots.computeIfAbsent(b.magic(), m -> new Semaphore(maxServing));
       if (!serving.tryAcquire()) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "relay: network magic "
-                + b.magic()
-                + " is at its serving cap ("
-                + b.maxServing()
-                + "), refusing peer "
-                + peer);
+        // SEC-E-3: a serving-cap refusal is a refusal like any cap refusal — counted and
+        // summarised, not one WARNING per refused connection.
+        recordRefusal(
+            "network magic " + b.magic() + " at its serving cap (" + b.maxServing() + ")", peer);
         // A bare socket close would leave the peer to guess why; refusing with VersionMismatch is
         // protocol-imperfect for "merely full" (a future MsgRefuse(Refused) variant could say so
         // precisely) but it is the only refuse this codec encodes, and a deterministic answer beats
@@ -1512,7 +1573,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
           // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
           socket.setSoTimeout(steadyStateReadTimeoutMillis);
-          LOG.log(
+          // SEC-E-3: a scanner sweeping the port drives one line per connect — rate-limited.
+          logChurn(
+              "handshake-ok",
               System.Logger.Level.INFO,
               String.format(
                   "🤝 [diffuse] %s handshake OK (v%d, magic %d) — serving our chain",
@@ -1686,7 +1749,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             leiosNotify.interrupt();
             leiosNotify.join();
           }
-          LOG.log(
+          // SEC-E-3: churning peers drive one line per disconnect — rate-limited.
+          logChurn(
+              "disconnect",
               System.Logger.Level.INFO,
               String.format("📥 %s disconnected (was syncing magic %d)", peer, b.magic()));
         } else if (handshake instanceof HandshakeResult.Refused refused) {
@@ -1709,7 +1774,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // A peer connection error (typically the peer disconnecting) — drop just this connection;
       // the finally closes the mux + socket. Do not interrupt this serving thread. A one-line trace
       // distinguishes a genuine I/O fault (e.g. a malformed message) from a clean disconnect.
-      LOG.log(
+      // SEC-E-3: a flapping peer drives one line per drop — rate-limited.
+      logChurn(
+          "connection-dropped",
           System.Logger.Level.WARNING,
           "relay peer connection dropped: "
               + (e.getMessage() != null ? e.getMessage() : e.toString()));

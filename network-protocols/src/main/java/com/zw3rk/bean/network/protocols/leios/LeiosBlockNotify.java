@@ -46,7 +46,7 @@ public sealed interface LeiosBlockNotify {
   /** {@code [1, slot, eb_hash, eb_size]} — an EB body is available; {@code ebSize} is a uint32. */
   record BlockOffer(long slot, byte[] ebHash, long ebSize) implements LeiosBlockNotify {
     public BlockOffer {
-      ebHash = ebHash.clone();
+      ebHash = LeiosCbor.requireHash32(ebHash, "eb_hash").clone();
       if (ebSize < 0 || ebSize > LeiosRbFields.MAX_EB_SIZE) {
         throw new IllegalArgumentException("eb_size out of uint32 range: " + ebSize);
       }
@@ -65,7 +65,7 @@ public sealed interface LeiosBlockNotify {
    */
   record BlockTxsOffer(byte[] ebHash, long txCount) implements LeiosBlockNotify {
     public BlockTxsOffer {
-      ebHash = ebHash.clone();
+      ebHash = LeiosCbor.requireHash32(ebHash, "eb_hash").clone();
       if (txCount < 0) {
         throw new IllegalArgumentException("tx_count must be non-negative: " + txCount);
       }
@@ -107,7 +107,11 @@ public sealed interface LeiosBlockNotify {
     int tag = (int) r.readUInt();
     return switch (tag) {
       case 0 ->
-          LeiosCbor.requireArity(n, 2, "LeiosBlockNotify", new RequestNext((int) r.readUInt()));
+          LeiosCbor.requireArity(
+              n,
+              2,
+              "LeiosBlockNotify",
+              new RequestNext(LeiosCbor.readBoundedUInt(r, Integer.MAX_VALUE, "credit")));
       case 1 ->
           LeiosCbor.requireArity(
               n,

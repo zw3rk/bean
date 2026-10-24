@@ -179,18 +179,37 @@ public record PraosNonceCheckpoint(
         ch.force(true); // data + metadata durable before the publish
       }
       Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-      Path parent = file.toAbsolutePath().getParent();
-      if (parent != null) {
-        try (FileChannel dir = FileChannel.open(parent, StandardOpenOption.READ)) {
-          dir.force(true); // the rename's directory entry must survive a crash too
-        } catch (IOException ignored) {
-          // Some filesystems refuse to open a directory for fsync; the file force above is the
-          // load-bearing durability. Best-effort, like ImmutableDb's directory sync.
-        }
-      }
+      forceDirectory(file.toAbsolutePath().getParent());
     } catch (IOException e) {
       throw new UncheckedIOException("writing Praos nonce checkpoint to " + file + " failed", e);
     }
+  }
+
+  /**
+   * SEC-D-4: fsync {@code directory} so the checkpoint rename's directory entry survives a crash
+   * too. A {@code force(true)} failure propagates: silently swallowing it would declare a
+   * checkpoint durable that a power loss can still tear away. Only opening the directory is
+   * best-effort (some filesystems refuse to open a directory at all), mirroring {@code
+   * EbTxStore}/{@code ImmutableDb}.
+   */
+  static void forceDirectory(Path directory) throws IOException {
+    if (directory == null) {
+      return;
+    }
+    final FileChannel opened;
+    try {
+      opened = FileChannel.open(directory, StandardOpenOption.READ);
+    } catch (IOException | RuntimeException unsupported) {
+      return; // opening a directory for fsync is unsupported here; the file force above stands
+    }
+    try (FileChannel dirChannel = opened) {
+      forceChannel(dirChannel);
+    }
+  }
+
+  /** SEC-D-4: the fsync itself — any failure reaches the caller. */
+  static void forceChannel(FileChannel channel) throws IOException {
+    channel.force(true);
   }
 
   /**
