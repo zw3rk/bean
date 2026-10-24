@@ -1333,6 +1333,17 @@ public final class Mempool {
    */
   private final Map<Transaction.Input, Set<String>> watchedInputRefs = new HashMap<>();
 
+  /**
+   * PERF-DS-1: sub-level tx-id hex → the held {@link Tx} owning that level. A hierarchical
+   * transaction's sub levels carry their own tx ids, which are NOT keys of {@link #accepted} (that
+   * map only keys top-level ids), so {@link #survivingHeldOutput} used to scan all held txs on
+   * every base-UTxO input during incremental eviction and block pruning. This index answers in
+   * O(1). Maintained under the monitor, exclusively in the putAccepted/removeAccepted/clearAccepted
+   * funnels (via {@link #indexHeld}/{@link #unindexHeld} plus the clear path), so it can never
+   * drift from the held set.
+   */
+  private final Map<String, Tx> subLevelOwnerById = new HashMap<>();
+
   /** Held finite {@code invalid_hereafter} bounds, bucketed (count per slot); min = firstKey. */
   private final java.util.TreeMap<Long, Integer> expiryBuckets = new java.util.TreeMap<>();
 
@@ -4025,17 +4036,23 @@ public final class Mempool {
     return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
   }
 
+  /**
+   * PERF-DS-1: the surviving held output for a producer id, or {@code null} when no held tx
+   * produces it. The top-level fast path is unchanged; the former O(pool) scan over {@code
+   * accepted.values()} for a sub-level producer is an O(1) lookup in {@link #subLevelOwnerById}.
+   * Callers exclude removal-set producers before calling (intra-set spends are skipped via {@code
+   * removedLevelIds}), so no evicted-entry check is needed here.
+   */
   private UtxoEntry survivingHeldOutput(String producerHex, byte[] txId, int index) {
     Tx topProducer = accepted.get(producerHex);
     if (topProducer != null) {
       return LedgerValidator.entryOf(topProducer.transaction().outputs().get(index));
     }
-    for (Tx candidate : accepted.values()) {
-      if (candidate.levels().size() > 1) {
-        for (TxLevelProjection.TxLevel level : candidate.levels()) {
-          if (Arrays.equals(level.txId(), txId)) {
-            return LedgerValidator.entryOf(level.outputs().get(index));
-          }
+    Tx subOwner = subLevelOwnerById.get(producerHex);
+    if (subOwner != null) {
+      for (TxLevelProjection.TxLevel level : subOwner.levels()) {
+        if (Arrays.equals(level.txId(), txId)) {
+          return LedgerValidator.entryOf(level.outputs().get(index));
         }
       }
     }
@@ -7867,6 +7884,12 @@ public final class Mempool {
     if (isAccountRelevant(tx)) {
       accountRelevantHeld++;
     }
+    // PERF-DS-1: index every level id (level 0 is the top-level id for a single-level tx, which
+    // survivingHeldOutput resolves via `accepted` first — registering it too keeps put/remove
+    // symmetric without changing any lookup outcome).
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      subLevelOwnerById.put(HEX.formatHex(level.txId()), tx);
+    }
   }
 
   /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
@@ -7889,6 +7912,11 @@ public final class Mempool {
     }
     if (isAccountRelevant(tx)) {
       accountRelevantHeld--;
+    }
+    // PERF-DS-1: remove only this tx's own registrations (value-guarded, mirroring the
+    // putAccepted replaced-entry path, which unindexes the old tx before indexing the new one).
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      subLevelOwnerById.remove(HEX.formatHex(level.txId()), tx);
     }
   }
 
@@ -8032,6 +8060,7 @@ public final class Mempool {
       watchedInputRefs.clear();
       expiryBuckets.clear();
       startBuckets.clear();
+      subLevelOwnerById.clear(); // PERF-DS-1: an emptied held set has an empty sub-level index
       accountRelevantHeld = 0;
       contentVersion++;
       publishAppendOnly = false;
