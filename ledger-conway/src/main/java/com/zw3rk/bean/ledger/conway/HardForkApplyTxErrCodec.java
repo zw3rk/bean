@@ -88,7 +88,8 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Encode a single predicate failure in {@code generation}'s {@code HardForkApplyTxErr} envelope:
-   * {@link #encodeDijkstra} under {@link LeiosPrototype#W41} or later, {@link #encode} otherwise.
+   * {@link #encodeDijkstra} when {@code generation} is {@link LeiosPrototype#W42} or later, {@link
+   * #encode} otherwise (including a {@code null} generation).
    */
   public static byte[] encode(ConwayApplyTxErr failure, LeiosPrototype generation) {
     return encode(List.of(failure), generation);
@@ -96,8 +97,9 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Encode a non-empty list of predicate failures in {@code generation}'s {@code
-   * HardForkApplyTxErr} envelope: {@link #encodeDijkstra(List)} under {@link LeiosPrototype#W41} or
-   * later, {@link #encode(List)} otherwise.
+   * HardForkApplyTxErr} envelope: {@link #encodeDijkstra(List)} when {@code generation} is {@link
+   * LeiosPrototype#W42} or later, {@link #encode(List)} otherwise (including a {@code null}
+   * generation).
    */
   public static byte[] encode(List<ConwayApplyTxErr> failures, LeiosPrototype generation) {
     return generation != null && generation.atLeast(LeiosPrototype.W42)
