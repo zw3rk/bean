@@ -5985,8 +5985,15 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void requireCertificateDeposits(Transaction tx) {
+    // LED34-1: a governed keyDeposit of 0 is a real parameter, not an unset one. RegStaking,
+    // RegDeleg and UnRegStaking are judged whenever keyDeposit > 0, or keyDeposit == 0 with a
+    // CertState wired (so c == 0 / the recorded refund is enforced); only the synthetic
+    // deposit-unaware shape (keyDeposit == 0 with no CertState) stays unchecked.
+    boolean keyDepositEnforced =
+        pparams != null
+            && (pparams.keyDeposit() > 0 || (pparams.keyDeposit() == 0 && certState != null));
     if (pparams == null
-        || (pparams.keyDeposit() <= 0 && pparams.drepDeposit() <= 0)
+        || (!keyDepositEnforced && pparams.drepDeposit() <= 0)
         || tx.certificates().certs().isEmpty()) {
       return;
     }
@@ -6009,14 +6016,14 @@ public final class LedgerValidator implements AdmissionRules {
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegStaking r -> {
-          if (keyDeposit > 0 && r.deposit().isPresent()) {
+          if (keyDepositEnforced && r.deposit().isPresent()) {
             requireDeclaredDeposit(tx, r.deposit().getAsLong(), keyDeposit);
           }
           registeredInTx.add(r.stake());
           unregisteredInTx.remove(r.stake());
         }
         case Cert.RegDeleg r -> {
-          if (keyDeposit > 0) {
+          if (keyDepositEnforced) {
             requireDeclaredDeposit(tx, r.deposit(), keyDeposit);
           }
           registeredInTx.add(r.stake());
@@ -6037,7 +6044,10 @@ public final class LedgerValidator implements AdmissionRules {
                     + id(tx),
                 new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(u.stake())));
           }
-          if (keyDeposit > 0 && u.refund().isPresent()) {
+          // LED34-1: the recorded deposit is always consulted when a refund is declared —
+          // even with keyDeposit == 0 — so a recorded deposit is checked against the refund
+          // unconditionally; keyDeposit only bounds the no-record fallback (and the same-tx tier).
+          if (u.refund().isPresent()) {
             long refund = u.refund().getAsLong();
             if (registeredHere) {
               if (refund != keyDeposit) {
@@ -6057,7 +6067,13 @@ public final class LedgerValidator implements AdmissionRules {
               // L-REFUND, cross-transaction: the credential was registered by an EARLIER
               // transaction. Consult the record first, fall back to the parameter bound. See the
               // two-tier rule in this method's javadoc — both tiers are load-bearing.
-              OptionalLong recorded = recordedStakeDeposit(u.stake());
+              // LED34-1: the record is consulted unconditionally — even with keyDeposit == 0 —
+              // so a recorded deposit is always checked. keyDeposit only supplies the fallback
+              // when no CertState is wired (never when one is, even a governed zero).
+              OptionalLong recorded =
+                  certState != null
+                      ? certState.stakeDeposit(u.stake())
+                      : (keyDeposit > 0 ? OptionalLong.of(keyDeposit) : OptionalLong.empty());
               if (recorded.isPresent()) {
                 // Upstream's checkInvalidRefund verbatim (Deleg.hs:242-259): the declared refund
                 // must equal `accountState ^. depositAccountStateL`. This is strictly sharper than
