@@ -155,6 +155,19 @@ public final class LedgerValidator implements AdmissionRules {
   private boolean scriptWellFormedMonitored;
 
   /**
+   * NDC-A14: the last {@link Transaction} reference judged by {@link #judgeScriptsWellFormed} in
+   * admission mode ({@code !scriptWellFormedMonitored}), with its {@link WitnessSet} reference.
+   * {@code Mempool.validate} calls {@link #requireScriptsWellFormed} and then {@link
+   * #applyTransaction} on the same validator instance with the same references; the second
+   * judgement would flat-decode the same scripts again, so a reference-identity hit skips it.
+   * Reference equality only — an equal-but-rebuilt transaction is re-judged.
+   */
+  private Transaction lastWellFormedTx;
+
+  /** NDC-A14: the {@link WitnessSet} reference judged alongside {@link #lastWellFormedTx}. */
+  private WitnessSet lastWellFormedWitness;
+
+  /**
    * NDC-2: the PlutusV4 witness scripts of the judged level ({@link WitnessSet} does not carry
    * them), judged by {@link ScriptWellFormedness} like any other witness script. Empty before
    * rc-2026w41.
@@ -2446,7 +2459,14 @@ public final class LedgerValidator implements AdmissionRules {
           MonitoredRule.SCRIPT_WELL_FORMED, () -> judgeScriptsWellFormed(tx, witnessSet, true));
     } else {
       // Admission: enforced, and no counter touched (admission validators may be shared).
+      // NDC-A14: Mempool.validate judges and then applyTransaction re-judges the same references
+      // on this instance — a reference-identity hit skips the second flat-decode.
+      if (tx == lastWellFormedTx && witnessSet == lastWellFormedWitness) {
+        return;
+      }
       judgeScriptsWellFormed(tx, witnessSet, false);
+      lastWellFormedTx = tx;
+      lastWellFormedWitness = witnessSet;
     }
   }
 
@@ -2491,6 +2511,9 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setScriptWellFormedMonitored(boolean monitored) {
     this.scriptWellFormedMonitored = monitored;
+    // NDC-A14: the cached admission judgement was made under the other mode — drop it.
+    this.lastWellFormedTx = null;
+    this.lastWellFormedWitness = null;
   }
 
   /**
@@ -6537,7 +6560,14 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private ConstitutionalCommitteeState committeeForAdmission(Transaction tx, String what) {
     ConstitutionalCommitteeState committee = wiredCommittee();
-    if (committee == null && UNKNOWN_COMMITTEE_WARNED.compareAndSet(false, true)) {
+    // NDC-FIX4-LOG: the "not wired" warning fires only for a genuinely UNWIRED committee. A
+    // BOUNDARY_PENDING or FALLBACK view is also unjudged (wiredCommittee returns null for both),
+    // but it is a transient fuel/retention state, not a missing wiring — warning there would cry
+    // wolf on every epoch-boundary backlog.
+    boolean unwired =
+        certState != null
+            && certState.committee().posture() == ConstitutionalCommitteeState.Posture.UNWIRED;
+    if (committee == null && unwired && UNKNOWN_COMMITTEE_WARNED.compareAndSet(false, true)) {
       LOG.log(
           System.Logger.Level.WARNING,
           "committee state is not wired: the committee rules ("

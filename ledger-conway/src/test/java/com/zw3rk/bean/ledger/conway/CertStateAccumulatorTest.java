@@ -247,6 +247,37 @@ final class CertStateAccumulatorTest {
     assertFalse(view.isStakeRegistered(a));
   }
 
+  /** NDC-C10: {@code detached()} on a value is the value itself. */
+  @Test
+  void detachedOnAValueIsTheValue() {
+    CertState value = CertState.EMPTY.registerStakeKey(cred(0x58), KEY_DEPOSIT);
+    assertFalse(value.isLive());
+    assertSame(value, value.detached());
+  }
+
+  /**
+   * NDC-C10: {@code detached()} on a live accumulator view is an immutable snapshot: it carries
+   * what was applied so far and never follows the accumulator's later folds.
+   */
+  @Test
+  void detachedOnALiveViewIsAnIsolatedSnapshot() {
+    Credential a = cred(0x59);
+    Credential b = cred(0x5A);
+    CertState.Accumulator acc = new CertState.Accumulator(CertState.EMPTY);
+    acc.apply(
+        certs(new Cert.RegStaking(a, OptionalLong.of(KEY_DEPOSIT))), KEY_DEPOSIT, POOL_DEPOSIT, 0L);
+    CertState held = acc.state();
+    assertTrue(held.isLive());
+    CertState detached = held.detached();
+    assertFalse(detached.isLive(), "a detached state is a value");
+    assertTrue(detached.isStakeRegistered(a), "it carries what was applied so far");
+    acc.apply(
+        certs(new Cert.RegStaking(b, OptionalLong.of(KEY_DEPOSIT))), KEY_DEPOSIT, POOL_DEPOSIT, 0L);
+    assertTrue(held.isStakeRegistered(b), "the live view follows the later fold");
+    assertFalse(
+        detached.isStakeRegistered(b), "the detached snapshot does not follow it across passes");
+  }
+
   /** An accumulator over another accumulator's view is detached from it, both ways. */
   @Test
   void anAccumulatorOverALiveViewIsDetached() {
