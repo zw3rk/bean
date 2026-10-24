@@ -297,7 +297,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return rawBlock; // already the cardanoBlock union arm: [eraIdx (uint), eraBlock]
     }
     // Bare Conway forge block ([header, ...segments]) — re-add the era envelope it lacks.
-    return new CborWriter()
+    return new CborWriter(2 + rawBlock.length)
         .writeArrayHeader(2)
         .writeUInt(BlockView.CONWAY_BLOCK)
         .writeEncoded(rawBlock)

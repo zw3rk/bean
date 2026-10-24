@@ -119,6 +119,23 @@ final class MithrilSingleSignature {
       String partyId) {
     MithrilAvk.Avk avk = MithrilAvk.build(signerSet);
     int signerIndex = MithrilAvk.signerIndex(avk, ownVk96);
+    return build(entityTypeJson, protocolMessage, blsSecretKey, params, partyId, avk, signerIndex);
+  }
+
+  /**
+   * {@link #build(String, ProtocolMessage, List, byte[], byte[],
+   * SignerAggregatorClient.ProtocolParams, String)} over a precomputed aggregate verification key
+   * and signer index — for callers that already hold the epoch's cached AVK (the AVK build walks
+   * the whole signer set, so rebuilding it every signing tick is pure overhead).
+   */
+  static Optional<String> build(
+      String entityTypeJson,
+      ProtocolMessage protocolMessage,
+      byte[] blsSecretKey,
+      SignerAggregatorClient.ProtocolParams params,
+      String partyId,
+      MithrilAvk.Avk avk,
+      int signerIndex) {
     long ownStake = avk.ordered().get(signerIndex).stake();
 
     String signedMessageHex = protocolMessage.computeHash();

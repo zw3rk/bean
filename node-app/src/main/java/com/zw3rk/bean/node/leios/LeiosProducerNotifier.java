@@ -106,6 +106,14 @@ public final class LeiosProducerNotifier {
       return new Key(copy, Arrays.hashCode(copy));
     }
 
+    /**
+     * A lookup-only key over {@code id} without cloning it. For read-only map/set lookups only;
+     * paths that retain keys ({@link #reserve}, {@link #commit}) keep using {@link #of}.
+     */
+    static Key wrap(byte[] id) {
+      return new Key(id, Arrays.hashCode(id));
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof Key k && Arrays.equals(bytes, k.bytes);
@@ -370,19 +378,19 @@ public final class LeiosProducerNotifier {
       return false;
     }
     for (Transaction.Input in : tx.transaction().inputs()) {
-      if (skippedTxIds.contains(Key.of(in.txId()))) {
+      if (skippedTxIds.contains(Key.wrap(in.txId()))) {
         return true;
       }
     }
     for (Transaction.Input in : tx.transaction().referenceInputs()) {
-      if (skippedTxIds.contains(Key.of(in.txId()))) {
+      if (skippedTxIds.contains(Key.wrap(in.txId()))) {
         return true;
       }
     }
     Transaction.Collateral collateral = tx.transaction().collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {
-        if (skippedTxIds.contains(Key.of(in.txId()))) {
+        if (skippedTxIds.contains(Key.wrap(in.txId()))) {
           return true;
         }
       }
@@ -413,7 +421,7 @@ public final class LeiosProducerNotifier {
    * Release a pre-append reservation after body/signing/append failure. The txs never left mempool.
    */
   public synchronized void abort(byte[] ebId) {
-    release(Key.of(ebId));
+    release(Key.wrap(ebId));
   }
 
   /**
@@ -448,7 +456,7 @@ public final class LeiosProducerNotifier {
     // tightest deadline decide it; past the tightest deadline fall back to the per-reservation
     // scan for the exact answer.
     PublishedReservations pub = publishedReservations;
-    Key id = Key.of(txId);
+    Key id = Key.wrap(txId);
     if (slot <= pub.minDeadlineSlot()) {
       return pub.allTxIds().contains(id);
     }

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.Collection;
@@ -83,13 +84,13 @@ public final class LeiosSeatEvidence {
   /** No evidence yet about the committee whose seat keys are {@code committeeKeys}. */
   public static LeiosSeatEvidence none(List<byte[]> committeeKeys) {
     int n = committeeKeys.size();
-    Map<String, Integer> counts = new HashMap<>();
+    Map<BytesKey, Integer> counts = HashMap.newHashMap(n);
     for (byte[] k : committeeKeys) {
-      counts.merge(Arrays.toString(k), 1, Integer::sum);
+      counts.merge(BytesKey.of(k), 1, Integer::sum);
     }
     boolean[] unique = new boolean[n];
     for (int i = 0; i < n; i++) {
-      unique[i] = counts.get(Arrays.toString(committeeKeys.get(i))) == 1;
+      unique[i] = counts.get(BytesKey.of(committeeKeys.get(i))) == 1;
     }
     return new LeiosSeatEvidence(
         fingerprint(committeeKeys), n, new int[n], new boolean[n], unique, 0);
@@ -121,20 +122,26 @@ public final class LeiosSeatEvidence {
    * — its signer seats. Seats outside the committee are ignored.
    */
   public LeiosSeatEvidence with(Collection<Integer> signers) {
-    Set<Integer> in = new HashSet<>(signers);
+    boolean[] member = new boolean[size];
+    for (int s : signers) {
+      if (s >= 0 && s < size) {
+        member[s] = true;
+      }
+    }
     int[] next = new int[size];
     boolean[] cov = covered.clone();
-    Map<Long, Integer> remap = new HashMap<>();
+    int[] remap = new int[size * 2];
+    Arrays.fill(remap, -1);
+    int ids = 0;
     for (int k = 0; k < size; k++) {
-      boolean member = in.contains(k);
-      long key = ((long) atom[k] << 1) | (member ? 1L : 0L);
-      Integer id = remap.get(key);
-      if (id == null) {
-        id = remap.size();
-        remap.put(key, id);
+      int key = atom[k] * 2 + (member[k] ? 1 : 0);
+      int id = remap[key];
+      if (id < 0) {
+        id = ids++;
+        remap[key] = id;
       }
       next[k] = id;
-      cov[k] |= member;
+      cov[k] |= member[k];
     }
     return new LeiosSeatEvidence(fingerprint, size, next, cov, uniqueKey, certificates + 1);
   }
@@ -149,22 +156,23 @@ public final class LeiosSeatEvidence {
    * atom is in {@code bits}.
    */
   public Set<Integer> provable(Collection<Integer> bits) {
-    Set<Integer> in = new HashSet<>(bits);
-    Map<Integer, Integer> atomSize = new HashMap<>();
-    Map<Integer, Integer> atomIn = new HashMap<>();
+    boolean[] in = new boolean[size];
+    for (int b : bits) {
+      if (b >= 0 && b < size) {
+        in[b] = true;
+      }
+    }
+    int[] atomSize = new int[size];
+    int[] atomIn = new int[size];
     for (int k = 0; k < size; k++) {
-      atomSize.merge(atom[k], 1, Integer::sum);
-      if (in.contains(k)) {
-        atomIn.merge(atom[k], 1, Integer::sum);
+      atomSize[atom[k]]++;
+      if (in[k]) {
+        atomIn[atom[k]]++;
       }
     }
     Set<Integer> out = new HashSet<>();
-    for (int k : in) {
-      if (k >= 0
-          && k < size
-          && covered[k]
-          && uniqueKey[k]
-          && atomIn.get(atom[k]).intValue() == atomSize.get(atom[k]).intValue()) {
+    for (int k = 0; k < size; k++) {
+      if (in[k] && covered[k] && uniqueKey[k] && atomIn[atom[k]] == atomSize[atom[k]]) {
         out.add(k);
       }
     }

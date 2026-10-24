@@ -75,6 +75,14 @@ public final class LeiosProducerStore
       return new EbKey(copy, Arrays.hashCode(copy));
     }
 
+    /**
+     * A lookup-only key over {@code ebHash} without cloning it. For read-only map lookups only;
+     * paths that retain keys keep using {@link #of}.
+     */
+    static EbKey wrap(byte[] ebHash) {
+      return new EbKey(ebHash, Arrays.hashCode(ebHash));
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof EbKey k && Arrays.equals(bytes, k.bytes);
@@ -246,12 +254,12 @@ public final class LeiosProducerStore
 
   @Override
   public Optional<LeiosFetch.Block> block(byte[] ebHash) {
-    return Optional.ofNullable(ebs.get(EbKey.of(ebHash)));
+    return Optional.ofNullable(ebs.get(EbKey.wrap(ebHash)));
   }
 
   @Override
   public List<byte[]> txs(byte[] ebHash, List<Integer> indices) {
-    LeiosFetch.Block held = ebs.get(EbKey.of(ebHash));
+    LeiosFetch.Block held = ebs.get(EbKey.wrap(ebHash));
     if (held == null) {
       return List.of();
     }

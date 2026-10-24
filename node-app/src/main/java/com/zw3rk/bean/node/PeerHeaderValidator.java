@@ -611,7 +611,6 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // adopted nothing (the committed tip froze; the single-peer HeaderMonitor is monitor-only so it
     // did not regress). #110.
     long slot = header.slot();
-    String issuerHex = HEX.formatHex(header.issuerVkeyHash());
     long counter = header.opcertCounter();
 
     // BEAN-AR-20260818-01, defence in depth: refuse an implausibly-far-future slot before the tick
@@ -698,7 +697,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                       "[multipeer] LEIOS_CERT_CROSS_EPOCH: header at slot %d issuer %s — %s"
                           + " (D2, count only; -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true"
                           + " refuses)",
-                      slot, issuerHex, detail));
+                      slot, HEX.formatHex(header.issuerVkeyHash()), detail));
             });
     if (leios.refused()) {
       // W42-DEV-2: PARAMETERS_UNKNOWN means this validator was given no schedule. The issuer did
@@ -721,7 +720,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       }
       violations.record(
           new ProtocolViolation(
-              "issuer:" + issuerHex,
+              "issuer:" + HEX.formatHex(header.issuerVkeyHash()),
               ProtocolViolationType.HEADER_CRYPTO,
               "header slot "
                   + slot
@@ -740,7 +739,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     tickTo(epochs.epochOf(slot));
 
     // CONS-5: the operational-cert counter must satisfy m ≤ n ≤ m+1 against this issuer's last
-    // counter (a smaller n is a replayed/rotated-out KES key; a larger one skips ahead).
+    // counter (a smaller n is a replayed/rotated-out KES key; a larger one skips ahead). The hex
+    // issuer key is formatted here — after the cheap slot/height/prev-hash and Leios checks above
+    // — so refused headers never pay for it.
+    String issuerHex = HEX.formatHex(header.issuerVkeyHash());
     Long m = opcertCounters.get(issuerHex);
     // CON-12: the counter is a word64 on the wire. `m + 1` in signed `long` arithmetic overflows
     // at `Long.MAX_VALUE` (and signed `<` mishandles counters with bit 63 set), so the rule is
@@ -769,7 +771,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       // leadership in force, so a header from an unregistered pool is refused (VRFKeyUnknown)
       // instead of skipping both the absent-issuer and leadership checks.
       distributionInForce = true;
-      stake = livePd.get().poolForId(issuerHex);
+      stake = livePd.get().poolForId(header.issuerVkeyHash());
     } else if (currentEpoch == snapshotEpoch) {
       // CON3-3: the snapshot-epoch fallback reads the explicitly supplied snapshot map — an
       // empty snapshot is a settled empty distribution, not an unavailable one.

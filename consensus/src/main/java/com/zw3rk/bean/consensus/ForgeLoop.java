@@ -1372,7 +1372,7 @@ public final class ForgeLoop {
       if (forgeLeiosHeader) {
         // Respin non-segwit block: splice the SAME raw body bytes the block_body_hash committed to.
         cardanoBlock =
-            new CborWriter()
+            new CborWriter(3 + header.length + nonSegBody.length)
                 .writeArrayHeader(2)
                 .writeUInt(Era.DIJKSTRA.blockArm())
                 .writeArrayHeader(2)
@@ -1398,7 +1398,7 @@ public final class ForgeLoop {
       } else {
         block = BlockForge.assembleBlock(header, body);
         cardanoBlock =
-            new CborWriter()
+            new CborWriter(2 + block.length)
                 .writeArrayHeader(2)
                 .writeUInt(Era.CONWAY.blockArm())
                 .writeEncoded(block)

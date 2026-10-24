@@ -2655,7 +2655,8 @@ public final class LeiosProducerService {
 
       @Override
       public void ebFetched(EndorserBlock eb, List<byte[]> referencedTxs) {
-        Long slot = announceSlotByEbHash.get(eb.id());
+        byte[] ebId = eb.id();
+        Long slot = announceSlotByEbHash.get(ebId);
         if (slot == null) {
           // No announcement (slot unknown) ⇒ we cannot derive the election id consistently; skip.
           // (LeiosBlockNotify.BlockOffer also carries the slot; LeiosFollow drives announce first.)
@@ -2667,12 +2668,12 @@ public final class LeiosProducerService {
         // only for voting) so the RB-adoption path can fold this EB's carried spends into the
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
-        ebTxsByHash.put(eb.id(), captured);
+        ebTxsByHash.put(ebId, captured);
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
         // timing).
-        ebTxObserver.onEbTxs(slot, eb.id(), captured);
+        ebTxObserver.onEbTxs(slot, ebId, captured);
       }
 
       @Override
@@ -2701,12 +2702,13 @@ public final class LeiosProducerService {
     forged.ifPresent(
         eb -> {
           ebsForged.incrementAndGet();
-          announceSlotByEbHash.put(eb.id(), slot);
+          byte[] ebId = eb.id();
+          announceSlotByEbHash.put(ebId, slot);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(
                   "🌿 forged Leios EB %s at slot %d: %d tx ref(s), %d B",
-                  shortHex(eb.id()), slot, eb.referenceCount(), eb.totalTxBytes()));
+                  shortHex(ebId), slot, eb.referenceCount(), eb.totalTxBytes()));
           // #116: when the demo wire is on (magic-164), mirror the forged EB into the demo store so
           // a prototype peer can pull it over DemoLeiosNotify(18)/DemoLeiosFetch(19). A vote for
           // our own EB must wait for OUR announcing RB to be adopted (onRbAnnouncement) — bean does

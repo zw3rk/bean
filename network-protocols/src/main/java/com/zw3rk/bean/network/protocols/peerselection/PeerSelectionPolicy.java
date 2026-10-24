@@ -90,20 +90,47 @@ public interface PeerSelectionPolicy {
   /**
    * A stable total order over peer addresses (IPv4 &lt; IPv6, then by address words, then port).
    */
-  Comparator<PeerAddress> STABLE_ORDER = Comparator.comparing(PeerSelectionPolicy::sortKey);
+  Comparator<PeerAddress> STABLE_ORDER = PeerSelectionPolicy::compareStable;
 
   /**
-   * A fixed-width string key whose lexicographic order matches the intended numeric order: a kind
-   * tag (0=IPv4, 1=IPv6), the four 32-bit address words (IPv4's single word last), then the port —
-   * all zero-padded hex, so string comparison equals field-by-field numeric comparison.
+   * A direct zero-allocation comparison whose order matches the intended numeric order: IPv4 before
+   * IPv6, then the four 32-bit address words (IPv4's single word last), then the port. Address
+   * words are unsigned 32-bit values held in a {@code long}; all are non-negative, so {@link
+   * Long#compare} equals unsigned comparison.
    */
-  private static String sortKey(PeerAddress p) {
-    long[] w =
-        switch (p) {
-          case PeerAddress.Ipv4 v4 -> new long[] {0, 0, 0, v4.addr()};
-          case PeerAddress.Ipv6 v6 -> new long[] {v6.w1(), v6.w2(), v6.w3(), v6.w4()};
-        };
-    int kind = p instanceof PeerAddress.Ipv4 ? 0 : 1;
-    return String.format("%d-%08x%08x%08x%08x-%04x", kind, w[0], w[1], w[2], w[3], p.port());
+  static int compareStable(PeerAddress a, PeerAddress b) {
+    boolean a4 = a instanceof PeerAddress.Ipv4;
+    boolean b4 = b instanceof PeerAddress.Ipv4;
+    if (a4 != b4) {
+      return a4 ? -1 : 1;
+    }
+    if (a4) {
+      PeerAddress.Ipv4 x = (PeerAddress.Ipv4) a;
+      PeerAddress.Ipv4 y = (PeerAddress.Ipv4) b;
+      int c = Long.compare(x.addr(), y.addr());
+      if (c != 0) {
+        return c;
+      }
+    } else {
+      PeerAddress.Ipv6 x = (PeerAddress.Ipv6) a;
+      PeerAddress.Ipv6 y = (PeerAddress.Ipv6) b;
+      int c = Long.compare(x.w1(), y.w1());
+      if (c != 0) {
+        return c;
+      }
+      c = Long.compare(x.w2(), y.w2());
+      if (c != 0) {
+        return c;
+      }
+      c = Long.compare(x.w3(), y.w3());
+      if (c != 0) {
+        return c;
+      }
+      c = Long.compare(x.w4(), y.w4());
+      if (c != 0) {
+        return c;
+      }
+    }
+    return Integer.compare(a.port(), b.port());
   }
 }

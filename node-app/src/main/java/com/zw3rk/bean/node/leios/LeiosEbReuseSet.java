@@ -149,7 +149,7 @@ public final class LeiosEbReuseSet {
   public Unseen unseen(List<byte[]> closure) {
     List<byte[]> keep = new ArrayList<>(closure.size());
     List<byte[]> hashes = new ArrayList<>(closure.size());
-    Set<Key> withinThisClosure = new HashSet<>();
+    Set<Key> withinThisClosure = HashSet.newHashSet(closure.size());
     for (byte[] tx : closure) {
       byte[] hash = Blake2b.hash256(tx);
       Key key = Key.of(hash);

@@ -101,9 +101,7 @@ final class StakingQueryCodec {
    * Haskell {@code Ord (Credential kr)}: {@code ScriptHashObj} (constructor 0) precedes {@code
    * KeyHashObj} (constructor 1); within a constructor, by the (unsigned) 28-byte hash.
    */
-  static final Comparator<Credential> CREDENTIAL_ORD =
-      Comparator.comparing(Credential::isScript, Comparator.reverseOrder()) // script (true) first
-          .thenComparing(Credential::hash, UNSIGNED_BYTES);
+  static final Comparator<Credential> CREDENTIAL_ORD = Credential.LEDGER_ORDER;
 
   // ---- query-argument decoders ------------------------------------------------------------------
 

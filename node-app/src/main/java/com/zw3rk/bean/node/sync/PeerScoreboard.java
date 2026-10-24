@@ -158,18 +158,20 @@ public final class PeerScoreboard<P> {
    * merely auditioned first. A wholly unknown peer scores 0.
    */
   public double score(P peer) {
-    return stats(peer)
-        .map(
-            s -> {
-              double base =
-                  s.samples() > 0
-                      ? s.throughputBytesPerSec()
-                      : (s.latencyEwmaNanos() > 0
-                          ? LATENCY_PREF_WEIGHT / (s.latencyEwmaNanos() / 1e6)
-                          : 0.0);
-              return base / (1.0 + s.failures());
-            })
-        .orElse(0.0);
+    return stats(peer).map(PeerScoreboard::score).orElse(0.0);
+  }
+
+  /**
+   * The score of one stats snapshot (higher = prefer): the same EWMA-throughput / latency-scorecard
+   * rule {@link #score(Object)} applies per peer. Package-private so callers that already hold the
+   * snapshot score it directly without a second board lookup.
+   */
+  static double score(Stats s) {
+    double base =
+        s.samples() > 0
+            ? s.throughputBytesPerSec()
+            : (s.latencyEwmaNanos() > 0 ? LATENCY_PREF_WEIGHT / (s.latencyEwmaNanos() / 1e6) : 0.0);
+    return base / (1.0 + s.failures());
   }
 
   /** All known peers, best score first. */

@@ -231,7 +231,15 @@ public record NonSegregatedBlockBody(
    * may be {@code null} (⇒ the {@code / nil} arm), matching {@code RawTx.auxiliaryData()}.
    */
   public static byte[] transaction(byte[] body, byte[] witnessSet, byte[] auxiliaryData) {
-    CborWriter w = new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnessSet);
+    CborWriter w =
+        new CborWriter(
+                1
+                    + body.length
+                    + witnessSet.length
+                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
+            .writeArrayHeader(3)
+            .writeEncoded(body)
+            .writeEncoded(witnessSet);
     if (auxiliaryData == null) {
       w.writeNull();
     } else {
@@ -267,7 +275,15 @@ public record NonSegregatedBlockBody(
    */
   public static byte[] blockTransaction(
       byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean isValid) {
-    CborWriter w = new CborWriter().writeArrayHeader(4).writeEncoded(body).writeEncoded(witnessSet);
+    CborWriter w =
+        new CborWriter(
+                2
+                    + body.length
+                    + witnessSet.length
+                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnessSet);
     if (auxiliaryData == null) {
       w.writeNull();
     } else {

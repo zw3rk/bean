@@ -383,7 +383,13 @@ public final class BlockForge {
       byte[] txWitnessSets,
       byte[] auxiliaryData,
       byte[] invalidTransactions) {
-    return new CborWriter()
+    return new CborWriter(
+            1
+                + header.length
+                + txBodies.length
+                + txWitnessSets.length
+                + auxiliaryData.length
+                + invalidTransactions.length)
         .writeArrayHeader(5)
         .writeEncoded(header)
         .writeEncoded(txBodies)

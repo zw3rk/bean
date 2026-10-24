@@ -51,6 +51,16 @@ public final class LeiosSeatEvidenceBook {
 
   private long newestEpoch = Long.MIN_VALUE;
 
+  // PERF-ALLOC-S2-04: a 1-entry cache over the last evidenceFor answer. The producer polls
+  // evidenceFor every forge tick while record/rollbackTo run only when the follow adopts or rolls
+  // back, so the cache turns the per-tick O(entries) scan into an O(1) fingerprint comparison.
+  // LeiosSeatEvidence is immutable, so handing out the cached instance is safe.
+  private boolean hasCache;
+  private long cachedEpoch;
+  private byte[] cachedFingerprint;
+  private long cachedImmutableSlot;
+  private LeiosSeatEvidence cachedEvidence;
+
   /**
    * Record a certificate that verified under this node's committee for {@code epoch}.
    *
@@ -68,6 +78,7 @@ public final class LeiosSeatEvidenceBook {
     entries.put(
         HexFormat.of().formatHex(parentHash),
         new Entry(epoch, fingerprint.clone(), certifyingSlot, List.copyOf(signers)));
+    hasCache = false;
     if (epoch > newestEpoch) {
       newestEpoch = epoch;
       entries.values().removeIf(e -> e.epoch() < newestEpoch - KEEP_EPOCHS);
@@ -77,6 +88,7 @@ public final class LeiosSeatEvidenceBook {
   /** The chain rolled back to {@code slot}: forget every certificate in a block after it. */
   public synchronized void rollbackTo(long slot) {
     entries.values().removeIf(e -> e.certifyingSlot() > slot);
+    hasCache = false;
   }
 
   /**
@@ -88,6 +100,12 @@ public final class LeiosSeatEvidenceBook {
       long epoch, List<byte[]> committeeKeys, long immutableSlot) {
     LeiosSeatEvidence evidence = LeiosSeatEvidence.none(committeeKeys);
     byte[] fingerprint = evidence.fingerprint();
+    if (hasCache
+        && cachedEpoch == epoch
+        && cachedImmutableSlot == immutableSlot
+        && Arrays.equals(cachedFingerprint, fingerprint)) {
+      return cachedEvidence;
+    }
     List<Entry> usable = new ArrayList<>();
     for (Entry e : entries.values()) {
       if (e.epoch() == epoch
@@ -99,6 +117,11 @@ public final class LeiosSeatEvidenceBook {
     for (Entry e : usable) {
       evidence = evidence.with(e.signers());
     }
+    hasCache = true;
+    cachedEpoch = epoch;
+    cachedFingerprint = fingerprint;
+    cachedImmutableSlot = immutableSlot;
+    cachedEvidence = evidence;
     return evidence;
   }
 

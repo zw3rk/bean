@@ -55,7 +55,6 @@ import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1845,10 +1844,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // than relying on the caller passing an ordered map; the callers here build LinkedHashMaps in
     // scan order and decodeTxInSet hands back a HashSet.
     List<Map.Entry<Transaction.Input, byte[]>> ordered = new ArrayList<>(utxo.entrySet());
-    ordered.sort(
-        Comparator.<Map.Entry<Transaction.Input, byte[]>, byte[]>comparing(
-                e -> e.getKey().txId(), Arrays::compareUnsigned)
-            .thenComparingLong(e -> e.getKey().index()));
+    ordered.sort(Map.Entry.comparingByKey());
     for (Map.Entry<Transaction.Input, byte[]> e : ordered) {
       Transaction.Input in = e.getKey();
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key

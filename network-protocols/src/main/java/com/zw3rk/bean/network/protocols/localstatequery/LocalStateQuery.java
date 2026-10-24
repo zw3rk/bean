@@ -53,7 +53,11 @@ public final class LocalStateQuery {
 
   /** {@code [4, result]} — a result (the result appended verbatim as one CBOR item). */
   public static byte[] result(byte[] resultCbor) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(4).writeEncoded(resultCbor).toByteArray();
+    return new CborWriter(resultCbor.length + 2)
+        .writeArrayHeader(2)
+        .writeUInt(4)
+        .writeEncoded(resultCbor)
+        .toByteArray();
   }
 
   /** {@code [5]} — release. */

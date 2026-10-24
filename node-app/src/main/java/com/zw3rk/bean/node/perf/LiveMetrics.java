@@ -20,7 +20,6 @@ import com.zw3rk.bean.observability.Cdf;
 import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import jdk.jfr.consumer.RecordedEvent;
@@ -49,8 +48,8 @@ public final class LiveMetrics implements AutoCloseable {
   private final long magicFilter;
   private final Map<String, Instant> noticedAt = boundedMap();
   private final Map<String, Instant> fetchedAt = boundedMap();
-  private final ArrayDeque<Long> noticedToAdoptedNs = new ArrayDeque<>();
-  private final ArrayDeque<Long> fetchedToAdoptedNs = new ArrayDeque<>();
+  private final LongRing noticedToAdoptedNs;
+  private final LongRing fetchedToAdoptedNs;
   private long noticedCount;
   private long adoptedCount;
   private long lastAdoptedSlot = -1;
@@ -70,6 +69,50 @@ public final class LiveMetrics implements AutoCloseable {
   public LiveMetrics(int window, long magicFilter) {
     this.window = Math.max(1, window);
     this.magicFilter = magicFilter;
+    this.noticedToAdoptedNs = new LongRing(this.window);
+    this.fetchedToAdoptedNs = new LongRing(this.window);
+  }
+
+  /**
+   * A primitive insertion-ordered ring buffer of latency samples with a cached {@link Cdf}: {@link
+   * #push} appends (dropping the oldest past capacity, ignoring negative intervals exactly as the
+   * old boxed deque did) and {@link #cdf} rebuilds the summary only after a push since the last
+   * call — so repeated {@link #snapshot}s over an unchanged window are O(1).
+   */
+  private static final class LongRing {
+    private final long[] buf;
+    private int start;
+    private int size;
+    private Cdf cached;
+
+    LongRing(int capacity) {
+      buf = new long[Math.max(1, capacity)];
+    }
+
+    void push(long v) {
+      if (v < 0) {
+        return; // ignore a negative interval (clock step-back / out-of-order delivery)
+      }
+      if (size < buf.length) {
+        buf[(start + size) % buf.length] = v;
+        size++;
+      } else {
+        buf[start] = v;
+        start = (start + 1) % buf.length;
+      }
+      cached = null;
+    }
+
+    Cdf cdf() {
+      if (cached == null) {
+        long[] samples = new long[size];
+        for (int i = 0; i < size; i++) {
+          samples[i] = buf[(start + i) % buf.length];
+        }
+        cached = Cdf.of(samples);
+      }
+      return cached;
+    }
   }
 
   private static Map<String, Instant> boundedMap() {
@@ -105,15 +148,8 @@ public final class LiveMetrics implements AutoCloseable {
     }
   }
 
-  private void push(ArrayDeque<Long> ring, long v) {
-    if (v < 0) {
-      return; // ignore a negative interval (clock step-back / out-of-order delivery) — not a
-      // latency
-    }
-    ring.addLast(v);
-    while (ring.size() > window) {
-      ring.removeFirst();
-    }
+  private void push(LongRing ring, long v) {
+    ring.push(v);
   }
 
   /**
@@ -152,8 +188,8 @@ public final class LiveMetrics implements AutoCloseable {
         noticedCount,
         adoptedCount,
         lastAdoptedSlot,
-        Cdf.of(noticedToAdoptedNs),
-        Cdf.of(fetchedToAdoptedNs),
+        noticedToAdoptedNs.cdf(),
+        fetchedToAdoptedNs.cdf(),
         r.totalMemory() - r.freeMemory());
   }
 

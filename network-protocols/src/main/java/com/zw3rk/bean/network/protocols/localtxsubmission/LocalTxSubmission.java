@@ -28,7 +28,11 @@ public final class LocalTxSubmission {
 
   /** {@code [0, tx]} — submit the era-wrapped GenTx (appended verbatim as one CBOR item). */
   public static byte[] submitTx(byte[] txCbor) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(0).writeEncoded(txCbor).toByteArray();
+    return new CborWriter(txCbor.length + 2)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeEncoded(txCbor)
+        .toByteArray();
   }
 
   /** {@code [1]} — accept. */
@@ -38,7 +42,11 @@ public final class LocalTxSubmission {
 
   /** {@code [2, rejectReason]} — reject, with the era error appended verbatim as one CBOR item. */
   public static byte[] rejectTx(byte[] reasonCbor) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(2).writeEncoded(reasonCbor).toByteArray();
+    return new CborWriter(reasonCbor.length + 2)
+        .writeArrayHeader(2)
+        .writeUInt(2)
+        .writeEncoded(reasonCbor)
+        .toByteArray();
   }
 
   /** {@code [3]} — done. */
