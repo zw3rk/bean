@@ -102,9 +102,13 @@ import java.util.function.Supplier;
  * enforcement.
  *
  * <p>Validation is read-only: it runs over a throwaway {@link OverlayUtxoMap} layered on the live
- * view, never mutating it (the actual application stays the {@code BlockSink}'s job). Plutus {@code
- * is_valid} is trusted here (bean cannot run phase-2 yet), which is only sound once header
- * validation (CONS-1) guarantees the block was legitimately produced.
+ * view, never mutating it (the actual application stays the {@code BlockSink}'s job). Phase-2
+ * scripts are evaluated ({@link Phase2Validator}) over an evolving working overlay that folds each
+ * transaction's outputs in turn, so intra-block Plutus spends resolve. Whether a phase-2
+ * disagreement rejects the block is configured separately ({@link #setPhase2Enforce}; production
+ * wiring resolves it in {@code SnapshotBoot} via {@code EnforcementPosture}): a plainly constructed
+ * validator is monitor-only and trusts the chain's {@code is_valid} flag, which is only sound once
+ * header validation (CONS-1) guarantees the block was legitimately produced.
  */
 public final class BlockValidator {
 
@@ -3091,11 +3095,12 @@ public final class BlockValidator {
    * scripts/redeemers, bean evaluates the scripts ({@link Phase2Validator}) and compares its
    * verdict to the chain's {@code is_valid} flag; a mismatch (bean would accept a tx the chain
    * failed, or vice versa) is the M5.5 cross-check signal — it pinpoints where bean's {@code
-   * ScriptContext} / evaluation diverges from the node. <b>Always monitor-only</b> (never
-   * thrown/enforced): bean's phase-2 is not yet node-verified, so this only measures. Scripts are
-   * resolved against the live view (the UTxO entering the block) — exact for the common case
-   * (Plutus txs spend pre-existing outputs); an evolving-overlay refinement for intra-block Plutus
-   * spends is a follow-up.
+   * ScriptContext} / evaluation diverges from the node. This method itself only measures (it
+   * returns the divergences and never throws); scripts are evaluated over an evolving working
+   * overlay that folds each transaction's outputs in turn, so intra-block Plutus spends resolve
+   * against the producing transaction rather than the pre-block view. Enforcement — rejecting the
+   * block on a non-empty result — is the separately configured {@link #check} path (see {@link
+   * #setPhase2Enforce}).
    */
   public List<String> phase2Divergences(ConwayBlockBody body) {
     return phase2DivergencesOver(liveView, liveRules(), OptionalLong.empty(), body);
@@ -3659,8 +3664,9 @@ public final class BlockValidator {
    * Check an adopted block: in monitor mode, log any divergences and return {@code true} (allow
    * adoption); in enforce mode, throw {@link ValidationException} on the first divergence so the
    * follower rejects the block. Returns {@code true} when bean's phase-1 agrees with the network.
-   * Phase-2 divergences are always logged but never enforced (monitor-only — see {@link
-   * #phase2Divergences}).
+   * Phase-2 divergences are always logged; they additionally reject the block when phase-2
+   * enforcement is configured (see {@link #setPhase2Enforce}), while a monitor-only construction
+   * keeps trusting the chain's {@code is_valid} flag.
    *
    * @param blockHash the rejected/judged block's header hash, for the WS64 rejection forensics line
    *     — {@code null} when the caller has no block identity in scope (every pre-WS64 call site)
