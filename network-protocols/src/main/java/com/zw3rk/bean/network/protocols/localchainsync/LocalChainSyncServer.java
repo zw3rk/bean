@@ -65,6 +65,8 @@ public final class LocalChainSyncServer {
     // receives an indefinite-corrupted body over LocalChainSync — the same healer BlockFetch-serve
     // applies (BlockFetchServer#serveRange). A no-op for Conway / segregated / already-consistent
     // blocks. See BlockView#canonicalBareBlock.
-    return new CborWriter().writeCborInCbor(BlockView.canonicalBareBlock(block)).toByteArray();
+    // Pre-size for the tag-24 wrapper around the block: no buffer regrow on the serve path.
+    byte[] canonical = BlockView.canonicalBareBlock(block);
+    return new CborWriter(canonical.length + 16).writeCborInCbor(canonical).toByteArray();
   }
 }

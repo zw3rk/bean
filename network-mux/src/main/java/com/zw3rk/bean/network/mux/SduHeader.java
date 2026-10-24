@@ -58,6 +58,27 @@ public record SduHeader(int transmissionTimeMicros, int protocolId, boolean resp
 
   /** Encode the 8-byte header directly into {@code dst} at {@code offset}. */
   public void encodeInto(byte[] dst, int offset) {
+    encodeInto(dst, offset, transmissionTimeMicros, protocolId, responder, length);
+  }
+
+  /**
+   * Encode an SDU header directly into {@code dst} at {@code offset} without allocating a {@link
+   * SduHeader}: the egress hot path's per-chunk header. Enforces the same range checks as the
+   * record constructor, so an out-of-range caller fails identically with or without the object.
+   */
+  public static void encodeInto(
+      byte[] dst,
+      int offset,
+      int transmissionTimeMicros,
+      int protocolId,
+      boolean responder,
+      int length) {
+    if (protocolId < 0 || protocolId > 0x7FFF) {
+      throw new IllegalArgumentException("protocolId out of range: " + protocolId);
+    }
+    if (length < 0 || length > 0xFFFF) {
+      throw new IllegalArgumentException("SDU length out of range: " + length);
+    }
     int conv = (responder ? 0x8000 : 0) | (protocolId & 0x7FFF);
     dst[offset] = (byte) (transmissionTimeMicros >>> 24);
     dst[offset + 1] = (byte) (transmissionTimeMicros >>> 16);

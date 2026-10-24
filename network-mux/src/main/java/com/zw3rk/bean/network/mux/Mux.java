@@ -94,6 +94,23 @@ public final class Mux implements AutoCloseable {
   private static final int LEIOS_PROTOCOL_MAX = 19;
 
   /**
+   * Pre-boxed {@code channels} keys for every admittable protocol id in both directions: the demux
+   * and every send path look the same few ids up per SDU, and boxing them once (rather than per
+   * lookup) keeps the hot path allocation-free. Ids outside {@code 0..MAX} (never admittable today)
+   * fall back to a fresh box in {@link #boxedKey}.
+   */
+  private static final Integer[] INITIATOR_KEYS = new Integer[LEIOS_PROTOCOL_MAX + 1];
+
+  private static final Integer[] RESPONDER_KEYS = new Integer[LEIOS_PROTOCOL_MAX + 1];
+
+  static {
+    for (int i = 0; i <= LEIOS_PROTOCOL_MAX; i++) {
+      INITIATOR_KEYS[i] = key(i, false);
+      RESPONDER_KEYS[i] = key(i, true);
+    }
+  }
+
+  /**
    * N-SINK — the channel <b>direction(s)</b> this side of a bearer actually drains.
    *
    * <p>A mini-protocol runs in two independent instances on a duplex connection, told apart by the
@@ -750,11 +767,27 @@ public final class Mux implements AutoCloseable {
     return responder ? (protocolId | 0x1_0000) : protocolId;
   }
 
+  /** The pre-boxed {@link #channels} key when admittable, a fresh box otherwise. */
+  private static Integer boxedKey(int protocolId, boolean responder) {
+    if (protocolId >= 0 && protocolId <= LEIOS_PROTOCOL_MAX) {
+      return responder ? RESPONDER_KEYS[protocolId] : INITIATOR_KEYS[protocolId];
+    }
+    return key(protocolId, responder);
+  }
+
   private MuxChannel channelFor(int protocolId, boolean responder) {
-    MuxChannel channel =
-        channels.computeIfAbsent(
-            key(protocolId, responder),
-            k -> new MuxChannel(this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
+    // Fast path first: a plain get on the pre-boxed key resolves every established channel
+    // without boxing or allocating the creation lambda; only a miss falls into computeIfAbsent.
+    Integer k = boxedKey(protocolId, responder);
+    MuxChannel channel = channels.get(k);
+    if (channel == null) {
+      channel =
+          channels.computeIfAbsent(
+              k,
+              kk ->
+                  new MuxChannel(
+                      this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
+    }
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
     if (closed) {
@@ -1307,8 +1340,9 @@ public final class Mux implements AutoCloseable {
       int protocolId, boolean responder, byte[] payload, int pos, int chunk) {
     int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
     // PERF: encode into the shared egress frame (held under begin..end) instead of allocating one
-    // array per SDU chunk; the framed bytes on the wire are unchanged.
-    new SduHeader(timestamp, protocolId, responder, chunk).encodeInto(egressFrame, 0);
+    // array per SDU chunk; the framed bytes on the wire are unchanged. The shared frame already
+    // covers a full-size chunk (header + MAX_SDU_PAYLOAD), so no per-chunk frame is allocated.
+    SduHeader.encodeInto(egressFrame, 0, timestamp, protocolId, responder, chunk);
     if (chunk > 0) {
       System.arraycopy(payload, pos, egressFrame, SduHeader.SIZE, chunk);
     }

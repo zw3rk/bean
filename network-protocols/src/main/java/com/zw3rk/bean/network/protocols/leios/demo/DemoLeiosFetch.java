@@ -228,7 +228,7 @@ public sealed interface DemoLeiosFetch {
   }
 
   /** Upstream {@code cborIntBytesSize}: the minimal CBOR uint encoding width incl. the head. */
-  private static long cborIntBytesSize(long n) {
+  static long cborIntBytesSize(long n) {
     if (n < 24) {
       return 1;
     }
@@ -308,13 +308,12 @@ public sealed interface DemoLeiosFetch {
   /** Select transaction indices {@code 0 .. count-1} for download (MSB-first within each chunk). */
   static List<ChunkBitmap> selectFirst(int count) {
     requireCollectionSize(count, MAX_BLOCK_TRANSACTIONS, "LeiosFetch transaction selection");
-    List<ChunkBitmap> out = new ArrayList<>();
+    // Pre-size for the chunk count; each full chunk's bitmap is -1L (all 64 bits) in O(1).
+    List<ChunkBitmap> out = new ArrayList<>((count + 63) / 64);
     for (int chunk = 0; chunk * 64 < count; chunk++) {
       int base = chunk * 64;
-      long bitmap = 0;
-      for (int j = 0; j < 64 && base + j < count; j++) {
-        bitmap |= 1L << (63 - j); // MSB-first: index base+j is bit 63-j
-      }
+      int remaining = count - base;
+      long bitmap = remaining >= 64 ? -1L : (-1L << (64 - remaining)); // MSB-first top bits
       out.add(new ChunkBitmap(chunk, bitmap));
     }
     return out;
@@ -384,6 +383,30 @@ public sealed interface DemoLeiosFetch {
       while (bits != 0) {
         int j = Long.numberOfLeadingZeros(bits);
         indices.add(cb.chunk() * 64 + j);
+        bits &= ~Long.highestOneBit(bits);
+      }
+    }
+    return indices;
+  }
+
+  /**
+   * The {@link #selectedIndices} set as a packed array: the pull loop's size check and accept walk
+   * the same indices without boxing one {@link Integer} per transaction.
+   */
+  static int[] selectedIndicesArray(List<ChunkBitmap> bitmaps) {
+    validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
+    int total = 0;
+    for (ChunkBitmap cb : bitmaps) {
+      total += Long.bitCount(cb.bitmap());
+    }
+    int[] indices = new int[total];
+    int p = 0;
+    for (ChunkBitmap cb : bitmaps) {
+      // Highest set bit first: bit 63-j of chunk c is index c*64+j, ascending per chunk.
+      long bits = cb.bitmap();
+      while (bits != 0) {
+        int j = Long.numberOfLeadingZeros(bits);
+        indices[p++] = cb.chunk() * 64 + j;
         bits &= ~Long.highestOneBit(bits);
       }
     }

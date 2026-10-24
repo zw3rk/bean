@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -497,10 +498,15 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
     List<byte[]> copy = new ArrayList<>(txsInReferenceOrder.size());
+    // Weight the stored list while cloning it: the sum of the stored lengths, exactly what
+    // weightOfTxs would rescan for below — without the second pass.
+    long storedWeight = 0;
     for (byte[] t : txsInReferenceOrder) {
-      copy.add(t.clone());
+      byte[] c = t.clone();
+      storedWeight += c.length;
+      copy.add(c);
     }
-    List<byte[]> stored = List.copyOf(copy);
+    List<byte[]> stored = Collections.unmodifiableList(copy);
     synchronized (this) {
       List<byte[]> previous = ebTxs.put(point, stored);
       haveTxs.add(point);
@@ -509,7 +515,7 @@ public final class LeiosRelayStore implements LeiosServable {
       // deposit REPLACES the stored list, so it must replace its weight too — charging the
       // difference, never the whole list again, or the running total would drift upward and start
       // evicting live EBs on an honest net.
-      chargeRetention(point, weightOfTxs(stored) - (previous == null ? 0L : weightOfTxs(previous)));
+      chargeRetention(point, storedWeight - (previous == null ? 0L : weightOfTxs(previous)));
       evictOldestBeyondRetention();
       // The charge above may have pushed THIS point (the oldest in retention order) out. Offering
       // it would announce bytes no longer held: the downstream BlockRequest would find no body and

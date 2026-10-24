@@ -379,7 +379,9 @@ public final class BlockFetchServer {
             points.size());
       }
     }
-    return new RangePreflight.Serve(List.copyOf(points), bodyBytes);
+    // `points` is built fresh in this method and only iterated by the Serve consumer, so hand it
+    // over directly instead of copying it into an unmodifiable wrapper first.
+    return new RangePreflight.Serve(points, bodyBytes);
   }
 
   /**

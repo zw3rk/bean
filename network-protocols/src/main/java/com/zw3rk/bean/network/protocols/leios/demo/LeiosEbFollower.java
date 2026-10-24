@@ -1456,6 +1456,11 @@ public final class LeiosEbFollower {
       LeiosRelayStore store) {
     java.util.Set<java.nio.ByteBuffer> seenTxHashes =
         new java.util.HashSet<>(Math.max(16, eb.references().size() * 2));
+    // One pass over the reference list: the duplicate-hash check plus the announced-size and
+    // closure-byte accumulations (the same sums announcedEbSize/totalTxBytes compute), so a body
+    // with a repeated hash fails before any sizing work and a good body is sized while scanning.
+    long size = DemoLeiosFetch.cborIntBytesSize(eb.references().size());
+    long closure = 0;
     for (DemoLeiosFetch.TxRef ref : eb.references()) {
       if (!seenTxHashes.add(java.nio.ByteBuffer.wrap(ref.txHash()))) {
         throw w41BodyRejected(
@@ -1464,9 +1469,9 @@ public final class LeiosEbFollower {
                 + java.util.HexFormat.of().formatHex(ref.txHash())
                 + " (MsgLeiosBlock duplicate tx hashes)");
       }
+      size += 34 + DemoLeiosFetch.cborIntBytesSize(ref.txSize());
+      closure += ref.txSize();
     }
-    long size = DemoLeiosFetch.announcedEbSize(eb.references());
-    long closure = eb.totalTxBytes();
     boolean wrongSize = offeredSize != NO_OFFERED_SIZE && size != offeredSize;
     boolean tooBig = closure > maxEbTxsSize;
     if (wrongSize) {
@@ -2313,8 +2318,7 @@ public final class LeiosEbFollower {
                         && reply.shape() == DemoLeiosFetch.BlockTxsShape.PUBLISHED) {
                       // R3-S3-012: decode the bitmaps once — shared by the size check and
                       // the accept below.
-                      java.util.List<Integer> replyIndices =
-                          DemoLeiosFetch.selectedIndices(reply.bitmaps());
+                      int[] replyIndices = DemoLeiosFetch.selectedIndicesArray(reply.bitmaps());
                       verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
                       return acceptPublishedClosureIndices(
                           point, sent, replyIndices, reply, eb.references(), bodies);
@@ -2337,14 +2341,14 @@ public final class LeiosEbFollower {
           // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
           // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
           // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
-          java.util.List<Integer> replyIndices =
-              checkBody(point, () -> DemoLeiosFetch.selectedIndices(reply.bitmaps()));
-          if (wire.atLeast(WireGeneration.W41) && replyIndices.size() == reply.txs().size()) {
+          int[] replyIndices =
+              checkBody(point, () -> DemoLeiosFetch.selectedIndicesArray(reply.bitmaps()));
+          if (wire.atLeast(WireGeneration.W41) && replyIndices.length == reply.txs().size()) {
             verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
           }
-          int pairs = Math.min(replyIndices.size(), reply.txs().size());
+          int pairs = Math.min(replyIndices.length, reply.txs().size());
           for (int k = 0; k < pairs; k++) {
-            int idx = replyIndices.get(k);
+            int idx = replyIndices[k];
             byte[] tx = reply.txs().get(k);
             if (idx >= 0
                 && idx < n
@@ -2385,13 +2389,30 @@ public final class LeiosEbFollower {
       java.util.List<Integer> indices,
       java.util.List<byte[]> txs,
       java.util.List<DemoLeiosFetch.TxRef> refs) {
-    if (txs.size() != indices.size()) {
+    int[] packed = new int[indices.size()];
+    for (int k = 0; k < packed.length; k++) {
+      packed[k] = indices.get(k);
+    }
+    verifyBatchByteSize(point, packed, txs, refs);
+  }
+
+  /**
+   * {@link #verifyBatchByteSize(DemoPoint, java.util.List, java.util.List, java.util.List)} over a
+   * packed index array: the pull loop's bitmap decode is shared with the accept below, so neither
+   * boxes an {@link Integer} per transaction.
+   */
+  static void verifyBatchByteSize(
+      DemoPoint point,
+      int[] indices,
+      java.util.List<byte[]> txs,
+      java.util.List<DemoLeiosFetch.TxRef> refs) {
+    if (txs.size() != indices.length) {
       return;
     }
     long actualBytes = 0;
     long committedBytes = 0;
-    for (int k = 0; k < indices.size(); k++) {
-      int idx = indices.get(k);
+    for (int k = 0; k < indices.length; k++) {
+      int idx = indices[k];
       if (idx >= 0 && idx < refs.size()) {
         actualBytes += txs.get(k).length;
         committedBytes += refs.get(idx).txSize();
@@ -2460,7 +2481,7 @@ public final class LeiosEbFollower {
     return acceptPublishedClosureIndices(
         requestedPoint,
         requestedBitmaps,
-        DemoLeiosFetch.selectedIndices(reply.bitmaps()),
+        DemoLeiosFetch.selectedIndicesArray(reply.bitmaps()),
         reply,
         refs,
         bodies);
@@ -2477,6 +2498,26 @@ public final class LeiosEbFollower {
       DemoLeiosFetch.BlockTxs reply,
       java.util.List<DemoLeiosFetch.TxRef> refs,
       byte[][] bodies) {
+    int[] packed = new int[replyIndices.size()];
+    for (int k = 0; k < packed.length; k++) {
+      packed[k] = replyIndices.get(k);
+    }
+    return acceptPublishedClosureIndices(
+        requestedPoint, requestedBitmaps, packed, reply, refs, bodies);
+  }
+
+  /**
+   * {@link #acceptPublishedClosureIndices(DemoPoint, java.util.List, java.util.List,
+   * DemoLeiosFetch.BlockTxs, java.util.List, byte[][])} over a packed index array: the pull loop
+   * decodes the reply bitmaps once and shares the array with the byte-size check above.
+   */
+  static int acceptPublishedClosureIndices(
+      DemoPoint requestedPoint,
+      java.util.List<DemoLeiosFetch.ChunkBitmap> requestedBitmaps,
+      int[] replyIndices,
+      DemoLeiosFetch.BlockTxs reply,
+      java.util.List<DemoLeiosFetch.TxRef> refs,
+      byte[][] bodies) {
     if (reply.shape() != DemoLeiosFetch.BlockTxsShape.PUBLISHED
         || requestedPoint == null
         || !requestedPoint.equals(reply.point())
@@ -2485,9 +2526,9 @@ public final class LeiosEbFollower {
     }
     int accepted = 0;
     int n = bodies.length;
-    int pairs = Math.min(replyIndices.size(), reply.txs().size());
+    int pairs = Math.min(replyIndices.length, reply.txs().size());
     for (int k = 0; k < pairs; k++) {
-      int idx = replyIndices.get(k);
+      int idx = replyIndices[k];
       byte[] tx = reply.txs().get(k);
       if (idx >= 0
           && idx < n
