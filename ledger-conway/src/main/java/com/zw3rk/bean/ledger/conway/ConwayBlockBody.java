@@ -116,14 +116,14 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
      * Regression_min_fee_size_excludes_is_valid}).
      */
     public long size() {
-      CborWriter w =
-          new CborWriter().writeArrayHeader(3).writeEncoded(bodyBytes).writeEncoded(witnessBytes);
-      if (auxBytes != null) {
-        w.writeEncoded(auxBytes);
-      } else {
-        w.writeNull();
+      // O(1): 1-byte array header + verbatim bodies + verbatim witnesses + verbatim aux (or
+      // 1-byte null). No CborWriter allocation or copy.
+      final long auxLen = auxBytes != null ? auxBytes.length : 1L;
+      final long total = 1L + (long) bodyBytes.length + (long) witnessBytes.length + auxLen;
+      if (total > Integer.MAX_VALUE) {
+        throw new IllegalStateException("CBOR output exceeds maximum array size");
       }
-      return w.size();
+      return (int) total;
     }
   }
 

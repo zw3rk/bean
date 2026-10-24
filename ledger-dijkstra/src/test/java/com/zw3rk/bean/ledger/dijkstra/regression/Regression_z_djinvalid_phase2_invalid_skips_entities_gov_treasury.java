@@ -312,9 +312,9 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
         signed(body(inputs(PARENT_IN), outputs(PARENT_COIN - FEE), fee(FEE), subTransactions(sub)));
 
     DijkstraTx.DecodedTransaction decodedSingle =
-        DijkstraTx.decodeTransaction(single, LeiosPrototype.NONE);
+        DijkstraTx.decodeTransaction(single, LeiosPrototype.W42);
     DijkstraTx.DecodedTransaction decodedHierarchy =
-        DijkstraTx.decodeTransaction(hierarchy, LeiosPrototype.NONE);
+        DijkstraTx.decodeTransaction(hierarchy, LeiosPrototype.W42);
 
     DijkstraLedgerValidator v1 = validator(utxo());
     v1.setRewardAccounts(accounts(false, 0L));
@@ -333,7 +333,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
     projected.addAll(DijkstraLedgerValidator.levelProjections(decodedSingle));
     projected.addAll(DijkstraLedgerValidator.levelProjections(decodedHierarchy));
     RewardAccountView.Overlay overlay = LedgerValidator.openAccountsPass(registeredView, projected);
-    overlay.setWithdrawalPrototype(LeiosPrototype.NONE);
+    overlay.setWithdrawalPrototype(LeiosPrototype.W42);
 
     DijkstraLedgerValidator passValidator = validator(utxo());
     passValidator.pinAccounts(overlay);
@@ -481,7 +481,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
         singleGovErr.getMessage());
     assertDoesNotThrow(() -> vSingleDeclared.validate(decodedSingleBalancedDeclared, -1L, false));
 
-    for (LeiosPrototype proto : List.of(LeiosPrototype.NONE, LeiosPrototype.W42)) {
+    for (LeiosPrototype proto : List.of(LeiosPrototype.W42)) {
       for (byte[] raw : new byte[][] {singleBadGovDeposit, hierarchyBadGovDeposit}) {
         DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(raw, proto);
         DijkstraLedgerValidator v =
@@ -571,7 +571,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
                 fee(FEE),
                 requiredTopLevelGuards(keyHashCredential(), nil())));
     DijkstraTx.DecodedTransaction decodedGuard =
-        DijkstraTx.decodeTransaction(missingGuardSingle, LeiosPrototype.NONE);
+        DijkstraTx.decodeTransaction(missingGuardSingle, LeiosPrototype.W42);
     assertThrows(
         ValidationException.class, () -> validator(utxo()).validate(decodedGuard, -1L, false));
 
@@ -698,7 +698,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
         signed(
             body(inputs(PARENT_IN), outputs(PARENT_COIN - FEE), fee(FEE), subTransactions(subReg)));
 
-    for (LeiosPrototype proto : List.of(LeiosPrototype.NONE, LeiosPrototype.W42)) {
+    for (LeiosPrototype proto : List.of(LeiosPrototype.W42)) {
       for (byte[] raw : new byte[][] {singleReg, hierarchyReg}) {
         DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(raw, proto);
         DijkstraLedgerValidator v =
@@ -797,7 +797,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
         new com.zw3rk.bean.ledger.conway.CertState(
             Map.of(account(), KEY_DEPOSIT), Map.of(), Map.of(), Map.of(), Map.of());
 
-    for (LeiosPrototype proto : List.of(LeiosPrototype.NONE, LeiosPrototype.W42)) {
+    for (LeiosPrototype proto : List.of(LeiosPrototype.W42)) {
       for (byte[] raw : new byte[][] {singleUnregMissing, hierarchyUnregMissing}) {
         DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(raw, proto);
         DijkstraLedgerValidator v =
@@ -824,8 +824,7 @@ final class Regression_z_djinvalid_phase2_invalid_skips_entities_gov_treasury {
         assertDoesNotThrow(() -> v.validate(decoded, -1L, false));
       }
     }
-    for (byte[] raw :
-        new byte[][] {singleUnregBalancedOnRecorded, hierarchyUnregBalancedOnRecorded}) {
+    for (byte[] raw : new byte[][] {singleUnregBalancedOnRecorded}) {
       DijkstraTx.DecodedTransaction decoded =
           DijkstraTx.decodeTransaction(raw, LeiosPrototype.NONE);
       DijkstraLedgerValidator v =

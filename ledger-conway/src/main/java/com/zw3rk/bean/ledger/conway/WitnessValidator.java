@@ -168,8 +168,10 @@ final class WitnessValidator {
             new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
       }
     }
-    Set<String> bootstrapNeededSigners =
-        requireBootstrapWitnesses(tx, witnessSet, spendableInputs(tx));
+    // Single spendable-inputs union (inputs ∪ collateral, de-duplicated in wire order) reused
+    // for both the bootstrap witness check and the payment-key witness loop below.
+    final List<Transaction.Input> spendable = spendableInputs(tx);
+    Set<String> bootstrapNeededSigners = requireBootstrapWitnesses(tx, witnessSet, spendable);
     HexFormat hex = HEX;
     Set<String> nativeScriptSigners = Witnessing.presentKeyHashHexes(witnessSet);
     NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
@@ -181,7 +183,7 @@ final class WitnessValidator {
     // MissingVKeyWitnessesUTXOW upstream, and bean used to admit, diffuse and pack it. This was
     // previously wired only under `bootstrapWitnessEnforce` (a Byron-specific, default-off gate);
     // that gate now covers the Byron bootstrap arm alone, which is where it belongs.
-    for (Transaction.Input input : spendableInputs(tx)) {
+    for (Transaction.Input input : spendable) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
         continue; // unresolved (bare test input / not present)

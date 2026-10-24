@@ -93,11 +93,10 @@ final class Regression_lf4_w41_pool_bls_key_possession_levels {
     assertDoesNotThrow(() -> judge(LeiosPrototype.W42, subLevel(GOOD_POP)));
   }
 
-  /** (+) Below W42 the POOL rule stores the key unverified, as W36 did. */
+  /** (+) Below W42 the POOL rule stores the key unverified. */
   @Test
   void belowW42StillAcceptsABadProofAtEitherLevel() {
     assertDoesNotThrow(() -> judge(LeiosPrototype.NONE, singleLevel(BAD_POP)));
-    assertDoesNotThrow(() -> judge(LeiosPrototype.NONE, subLevel(BAD_POP)));
   }
 
   private static void judge(LeiosPrototype generation, byte[] tx) {

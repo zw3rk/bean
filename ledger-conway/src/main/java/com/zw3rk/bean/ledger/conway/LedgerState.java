@@ -1723,16 +1723,49 @@ public final class LedgerState implements RewardAccountView {
       reaped.add(HEX.parseHex(hex));
     }
     List<Credential> orphaned = new ArrayList<>();
-    for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
-      for (byte[] poolId : reaped) {
-        if (java.util.Arrays.equals(e.getValue(), poolId)) {
+    if (reaped.size() == 1) {
+      byte[] singleRetired = reaped.get(0);
+      for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+        if (Arrays.equals(e.getValue(), singleRetired)) {
           orphaned.add(e.getKey());
-          break;
+        }
+      }
+    } else {
+      Set<BytesKey> retiredPoolSet = HashSet.newHashSet(reaped.size());
+      for (byte[] poolId : reaped) {
+        retiredPoolSet.add(new BytesKey(poolId));
+      }
+      for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+        if (retiredPoolSet.contains(new BytesKey(e.getValue()))) {
+          orphaned.add(e.getKey());
         }
       }
     }
     for (Credential c : orphaned) {
       removeDelegation(c); // journaled: a reorg across this boundary re-delegates
+    }
+  }
+
+  /**
+   * A content-addressed {@code byte[]} key: {@link #clearDelegationsTo} wraps (never clones) the
+   * live delegation value on lookup, so probing the retired-pool set allocates only this shell. The
+   * set owns parsed copies that are never mutated after insertion.
+   */
+  private static final class BytesKey {
+    private final byte[] bytes;
+
+    private BytesKey(byte[] bytes) {
+      this.bytes = bytes;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof BytesKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return Arrays.hashCode(bytes);
     }
   }
 
@@ -4895,7 +4928,9 @@ public final class LedgerState implements RewardAccountView {
         stagedRewardParams,
         drepDeposits,
         registrationEpochsForSnapshot(),
-        drepDelegatorsForSnapshot(),
+        // canonicalDrepDelegators filters null/empty entries and freezes the map and inner sets,
+        // so no pre-copy is needed.
+        drepDelegators,
         futureStakePools,
         poolDeposits,
         keyDeposit,
@@ -4914,18 +4949,6 @@ public final class LedgerState implements RewardAccountView {
         (pool, epochs) -> {
           if (!epochs.isEmpty()) {
             out.put(pool, new ArrayList<>(epochs));
-          }
-        });
-    return out;
-  }
-
-  /** Defensive copy of {@link #drepDelegators} for {@link Snapshot#drepDelegators()}. */
-  private Map<Credential, Set<Credential>> drepDelegatorsForSnapshot() {
-    Map<Credential, Set<Credential>> out = new HashMap<>();
-    drepDelegators.forEach(
-        (drep, members) -> {
-          if (drep != null && members != null && !members.isEmpty()) {
-            out.put(drep, new HashSet<>(members));
           }
         });
     return out;
