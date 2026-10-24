@@ -17,13 +17,13 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 
 /**
  * The Mithril cardano-database <b>digests list</b> — one {@code SHA-256(file)} digest per immutable
@@ -60,10 +60,10 @@ public final class CardanoDatabaseDigests {
 
   /**
    * The <b>produce-side</b> root: compute the MMR root over an already-computed {@code
-   * immutable_file_name -> lowercase-hex SHA-256(file)} map — the same tree/leaf/ordering the verify
-   * side ({@link #rootHex}) uses, so the two can never diverge. Ordering is upstream's {@code
-   * ImmutableFile} order (by file number, then {@code .chunk < .primary < .secondary}); the leaf is
-   * the ASCII of the 64-char hex digest string (not the raw 32 bytes). Used by {@link
+   * immutable_file_name -> lowercase-hex SHA-256(file)} map — the same tree/leaf/ordering the
+   * verify side ({@link #rootHex}) uses, so the two can never diverge. Ordering is upstream's
+   * {@code ImmutableFile} order (by file number, then {@code .chunk < .primary < .secondary}); the
+   * leaf is the ASCII of the 64-char hex digest string (not the raw 32 bytes). Used by {@link
    * MithrilImmutableDigester} after it reconstructs and hashes each chunk trio from bean's store.
    */
   public static String rootHexFromDigests(Map<String, String> fileNameToDigestHex) {
@@ -88,6 +88,33 @@ public final class CardanoDatabaseDigests {
       leaves.add(e.digestHex().getBytes(StandardCharsets.US_ASCII));
     }
     return leaves;
+  }
+
+  /**
+   * SEC-F-1: the highest immutable-file number in the digests list — the beacon binding. Only
+   * {@code NNNNN.chunk} / {@code NNNNN.primary} / {@code NNNNN.secondary} entries count (the
+   * certified immutable files); empty when the list carries none.
+   */
+  public static OptionalLong maxImmutableNumber(byte[] digestsJson) {
+    OptionalLong max = OptionalLong.empty();
+    for (Entry e : parse(digestsJson)) {
+      String name = e.fileName();
+      int dot = name.indexOf('.');
+      String prefix = dot < 0 ? "" : name.substring(0, dot);
+      String suffix = dot < 0 ? "" : name.substring(dot + 1);
+      if (prefix.length() != 5
+          || !prefix.chars().allMatch(c -> c >= '0' && c <= '9')
+          || (!suffix.equals("chunk")
+              && !suffix.equals("primary")
+              && !suffix.equals("secondary"))) {
+        continue;
+      }
+      long n = Long.parseLong(prefix);
+      if (max.isEmpty() || n > max.getAsLong()) {
+        max = OptionalLong.of(n);
+      }
+    }
+    return max;
   }
 
   /** Parse the digests array into entries, extracting the immutable number from each file name. */

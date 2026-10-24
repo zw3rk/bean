@@ -416,6 +416,6 @@ final class MithrilSnapshotVerificationTest {
   }
 
   private static String tinyDigestsJson(String digest) {
-    return "[{\"immutable_file_name\":\"00000.chunk\",\"digest\":\"" + digest + "\"}]";
+    return "[{\"immutable_file_name\":\"00041.chunk\",\"digest\":\"" + digest + "\"}]";
   }
 }

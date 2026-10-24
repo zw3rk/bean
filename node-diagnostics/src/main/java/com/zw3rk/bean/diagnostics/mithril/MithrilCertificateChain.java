@@ -67,6 +67,9 @@ public final class MithrilCertificateChain {
     if (!genesis.isGenesis()) {
       return false;
     }
+    if (!genesis.matchesComputedHash()) {
+      return false; // SEC-F-1: the recorded hash must reproduce from the fields
+    }
     if (!genesis.signedMessage().equals(genesis.protocolMessage().computeHash())) {
       return false;
     }
@@ -89,6 +92,9 @@ public final class MithrilCertificateChain {
   public static boolean verifyStandard(MithrilCertificate cert) {
     if (cert.isGenesis()) {
       return false;
+    }
+    if (!cert.matchesComputedHash()) {
+      return false; // SEC-F-1: the recorded hash must reproduce from the fields
     }
     if (!cert.signedMessage().equals(cert.protocolMessage().computeHash())) {
       return false;

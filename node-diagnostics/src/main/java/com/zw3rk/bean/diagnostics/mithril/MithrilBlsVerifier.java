@@ -41,8 +41,8 @@ public final class MithrilBlsVerifier {
 
   /**
    * Reject the identity element before it reaches a pairing. {@code g1Uncompress}/{@code
-   * g2Uncompress} check encoding, on-curve and prime-order subgroup, but the identity <em>is</em> in
-   * the subgroup, so it passes all three. It cannot be allowed through: {@code e(H(m), O)} and
+   * g2Uncompress} check encoding, on-curve and prime-order subgroup, but the identity <em>is</em>
+   * in the subgroup, so it passes all three. It cannot be allowed through: {@code e(H(m), O)} and
    * {@code e(O, g2)} are both 1, so an identity verification key paired with an identity signature
    * makes {@code finalVerify} accept <em>every</em> message — a universal forgery, not a corner
    * case. {@code BlsVote.validG1}/{@code validG2} already reject it for the Leios path; this is the
@@ -102,26 +102,31 @@ public final class MithrilBlsVerifier {
             notTheIdentity(
                 verificationKeys.getFirst(), Bls12381.g2Uncompress(verificationKeys.getFirst()));
       } else {
-        ByteArrayOutputStream allSignatures = new ByteArrayOutputStream();
-        for (byte[] signature : signatures) {
-          allSignatures.writeBytes(signature);
+        // SEC-F-5: one O(N) scalar buffer, not N preimage streams. Every contributor's
+        // 48-byte signature is copied once into 0..size*48; each iteration overwrites only
+        // the final 8 bytes (bigEndianU64(i)) before the 128-bit hash.
+        byte[] scalarInput = new byte[size * 48 + 8];
+        for (int s = 0; s < size; s++) {
+          if (signatures.get(s).length != 48) {
+            return false; // malformed G1 signature (the uncompress below would reject it too)
+          }
+          System.arraycopy(signatures.get(s), 0, scalarInput, s * 48, 48);
         }
-        byte[] scalarBase = allSignatures.toByteArray();
         BigInteger[] scalars = new BigInteger[size];
         byte[][] signaturePoints = new byte[size][];
         byte[][] verificationKeyPoints = new byte[size][];
         for (int i = 0; i < size; i++) {
-          ByteArrayOutputStream preimage = new ByteArrayOutputStream();
-          preimage.writeBytes(scalarBase);
-          preimage.writeBytes(bigEndianU64(i));
-          scalars[i] = littleEndianScalar(Blake2b.hash128(preimage.toByteArray()));
+          byte[] indexBytes = bigEndianU64(i);
+          System.arraycopy(indexBytes, 0, scalarInput, size * 48, 8);
+          scalars[i] = littleEndianScalar(Blake2b.hash128(scalarInput));
           // Every contributor is checked, not just the aggregate: the rogue-key scalars make one
           // identity contributor hard to spot in the sum, and a signer set that admits one has
           // already lost the property the aggregate is supposed to carry.
           signaturePoints[i] =
               notTheIdentity(signatures.get(i), Bls12381.g1Uncompress(signatures.get(i)));
           verificationKeyPoints[i] =
-              notTheIdentity(verificationKeys.get(i), Bls12381.g2Uncompress(verificationKeys.get(i)));
+              notTheIdentity(
+                  verificationKeys.get(i), Bls12381.g2Uncompress(verificationKeys.get(i)));
         }
         aggregateSignaturePoint = Bls12381.g1MultiScalarMul(scalars, signaturePoints);
         aggregateVerificationKeyPoint = Bls12381.g2MultiScalarMul(scalars, verificationKeyPoints);

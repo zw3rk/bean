@@ -131,7 +131,9 @@ public final class MithrilFetchPolicy {
 
   /**
    * True only for a globally-routable unicast address. Rejects loopback, any-local, link-local,
-   * site-local (RFC-1918 / deprecated fec0::/10), IPv6 unique-local (fc00::/7) and multicast.
+   * site-local (RFC-1918 / deprecated fec0::/10), IPv6 unique-local (fc00::/7), multicast, CGNAT
+   * (100.64.0.0/10) and the other special-use IPv4/IPv6 ranges below (a resolved aggregator address
+   * in any of them is not the public aggregator — possible SSRF/DNS-rebinding).
    */
   static boolean isPublicUnicast(InetAddress addr) {
     if (addr.isLoopbackAddress()
@@ -141,10 +143,56 @@ public final class MithrilFetchPolicy {
         || addr.isMulticastAddress()) {
       return false;
     }
-    // IPv6 unique-local addresses (fc00::/7) are not covered by isSiteLocalAddress in the JDK.
     byte[] bytes = addr.getAddress();
-    if (bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC) {
-      return false;
+    if (bytes.length == 4) {
+      int b0 = bytes[0] & 0xFF;
+      int b1 = bytes[1] & 0xFF;
+      int b2 = bytes[2] & 0xFF;
+      // SEC-F-4: special-use IPv4 — 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 192.0.0.0/24,
+      // 192.0.2.0/24 (TEST-NET-1), 198.18.0.0/15 (benchmarking), 198.51.100.0/24 (TEST-NET-2),
+      // 203.0.113.0/24 (TEST-NET-3), 240.0.0.0/4 (reserved).
+      return b0 != 0
+          && (b0 != 100 || (b1 & 0xC0) != 64)
+          && (b0 != 192 || b1 != 0 || b2 != 0)
+          && (b0 != 192 || b1 != 0 || b2 != 2)
+          && (b0 != 198 || (b1 & 0xFE) != 18)
+          && (b0 != 198 || b1 != 51 || b2 != 100)
+          && (b0 != 203 || b1 != 0 || b2 != 113)
+          && (b0 & 0xF0) != 0xF0;
+    }
+    // IPv6 unique-local addresses (fc00::/7) are not covered by isSiteLocalAddress in the JDK.
+    if (bytes.length == 16) {
+      if ((bytes[0] & 0xFE) == 0xFC) {
+        return false;
+      }
+      // SEC-F-4: documentation (2001:db8::/32) and NAT64 (64:ff9b::/96, 64:ff9b:1::/48) ranges.
+      if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == (byte) 0xB8) {
+        return false;
+      }
+      boolean nat64WellKnown =
+          bytes[0] == 0x00
+              && bytes[1] == 0x64
+              && bytes[2] == (byte) 0xFF
+              && bytes[3] == (byte) 0x9B
+              && bytes[4] == 0x00
+              && bytes[5] == 0x00
+              && bytes[6] == 0x00
+              && bytes[7] == 0x00
+              && bytes[8] == 0x00
+              && bytes[9] == 0x00
+              && bytes[10] == 0x00
+              && bytes[11] == 0x00;
+      boolean nat64LocalUse =
+          bytes[0] == 0x00
+              && bytes[1] == 0x64
+              && bytes[2] == (byte) 0xFF
+              && bytes[3] == (byte) 0x9B
+              && bytes[4] == 0x00
+              && bytes[5] == 0x01;
+      if (nat64WellKnown || nat64LocalUse) {
+        return false;
+      }
+      return true;
     }
     return true;
   }
