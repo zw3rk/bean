@@ -84,7 +84,8 @@ public final class RelayBlockPush {
 
   /** Encode {@code msgPushBlock} — a forged block's ns8Header + cardanoBlock union-arm bytes. */
   public static byte[] pushBlock(byte[] ns8Header, byte[] cardanoBlock) {
-    return new CborWriter()
+    // PERF-ALLOC-4-4: size for both byte strings plus the array/bytes framing.
+    return new CborWriter(ns8Header.length + cardanoBlock.length + 24)
         .writeArrayHeader(3)
         .writeUInt(0)
         .writeBytes(ns8Header)

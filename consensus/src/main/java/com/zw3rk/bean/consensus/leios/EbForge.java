@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosRbFields;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
@@ -162,9 +163,12 @@ public final class EbForge {
 
   /** The EB of {@code packed} and the RB-header fields announcing it. */
   private static ForgeResult announce(List<EndorserBlock.TxRef> packed, boolean certifiesPrevious) {
+    // PERF-BYTES-4-4: encode once; the id and the announced size both come off these bytes.
     EndorserBlock eb = new EndorserBlock(packed);
-    long ebStructSize = eb.encode().length; // announced_eb_size (uint32)
-    LeiosRbFields rbFields = LeiosRbFields.announcing(eb.id(), ebStructSize, certifiesPrevious);
+    byte[] encoded = eb.encode();
+    long ebStructSize = encoded.length; // announced_eb_size (uint32)
+    LeiosRbFields rbFields =
+        LeiosRbFields.announcing(Blake2b.hash256(encoded), ebStructSize, certifiesPrevious);
     return new ForgeResult(eb, rbFields);
   }
 }

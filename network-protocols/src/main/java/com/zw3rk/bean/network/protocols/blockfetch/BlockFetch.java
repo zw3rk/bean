@@ -72,7 +72,8 @@ public final class BlockFetch {
 
   /** {@code block} is the era-tagged block bytes; sent wrapped as {@code #6.24(bytes)}. */
   public static byte[] block(byte[] block) {
-    return new CborWriter()
+    // PERF-ALLOC-4-4: size for the array head + tag-24 wrapper + the block itself.
+    return new CborWriter(block.length + 16)
         .writeArrayHeader(2)
         .writeUInt(MSG_BLOCK)
         .writeCborInCbor(block)

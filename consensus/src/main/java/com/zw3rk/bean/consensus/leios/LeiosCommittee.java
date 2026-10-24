@@ -21,7 +21,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -84,10 +86,36 @@ public final class LeiosCommittee {
   private final long totalActiveStake;
   private final long committeeStake;
 
+  /** PERF-DS-4-4: pool id → voter_id, pre-indexed in member order (first occurrence wins). */
+  private final Map<PoolKey, Integer> voterIdByPool;
+
+  /** A binary pool-id key (equality identical to comparing the raw id bytes). */
+  private record PoolKey(byte[] bytes, int hash) {
+    static PoolKey of(byte[] poolId) {
+      byte[] copy = poolId.clone();
+      return new PoolKey(copy, Arrays.hashCode(copy));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof PoolKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
   private LeiosCommittee(List<Member> members, long totalActiveStake, long committeeStake) {
     this.members = members;
     this.totalActiveStake = totalActiveStake;
     this.committeeStake = committeeStake;
+    Map<PoolKey, Integer> byPool = new HashMap<>(Math.max(16, members.size() * 2));
+    for (Member m : members) {
+      byPool.putIfAbsent(PoolKey.of(m.poolId()), m.voterId());
+    }
+    this.voterIdByPool = Map.copyOf(byPool);
   }
 
   /**
@@ -295,12 +323,8 @@ public final class LeiosCommittee {
 
   /** The {@code voter_id} of a pool, if it is on the committee. */
   public OptionalInt voterId(byte[] poolId) {
-    for (Member m : members) {
-      if (Arrays.equals(m.poolId, poolId)) {
-        return OptionalInt.of(m.voterId);
-      }
-    }
-    return OptionalInt.empty();
+    Integer id = voterIdByPool.get(PoolKey.of(poolId));
+    return id == null ? OptionalInt.empty() : OptionalInt.of(id);
   }
 
   /** The member at a given {@code voter_id}, if in range. */

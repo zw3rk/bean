@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -120,10 +121,32 @@ public final class TxSubmission2Client {
   // ledger as an era mismatch). A supplier so it tracks the tip across the fork.
   private final IntSupplier eraIndex;
   private int cursor; // mempool index of the next entry to announce
-  // announced-not-acknowledged entries keyed by hex txid for lookup, plus FIFO announce slots so
+  // announced-not-acknowledged entries keyed by txid for lookup, plus FIFO announce slots so
   // duplicate announcements of the same txid (e.g. re-admitted after a rollback) preserve exact
   // per-announcement acknowledgement accounting
-  private final LinkedHashMap<String, TxProvider.Entry> outstanding = new LinkedHashMap<>();
+  private final LinkedHashMap<TxKey, TxProvider.Entry> outstanding = new LinkedHashMap<>();
+
+  /**
+   * PERF-BYTES-4-2: a binary txid key (equality identical to the old hex-{@code String} keys; hex
+   * is formatted only in the two {@code ProtocolException} messages).
+   */
+  private record TxKey(byte[] bytes, int hash) {
+    static TxKey of(byte[] txId) {
+      byte[] copy = txId.clone();
+      return new TxKey(copy, Arrays.hashCode(copy));
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof TxKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
   // NET4-2: one slot per announcement, in announce order: the txid plus its per-slot request
   // state (false = announced but not yet requested). Each announcement is servable at most once:
   // a RequestTxs for an unknown id, or for more copies of an id than are currently unrequested,
@@ -131,15 +154,15 @@ public final class TxSubmission2Client {
   // shifting — and outstandingCounts drops the map entry in O(1) when the last slot for an id
   // leaves, instead of scanning the queue for a remaining occurrence.
   private final ArrayDeque<AnnouncementSlot> outstandingSlots = new ArrayDeque<>();
-  private final HashMap<String, Integer> outstandingCounts = new HashMap<>();
-  private final HashMap<String, Integer> unrequested = new HashMap<>();
+  private final HashMap<TxKey, Integer> outstandingCounts = new HashMap<>();
+  private final HashMap<TxKey, Integer> unrequested = new HashMap<>();
 
   /** One announced-but-unacknowledged txid, with its per-announcement request state. */
   private static final class AnnouncementSlot {
-    final String txId;
+    final TxKey txId;
     boolean served;
 
-    AnnouncementSlot(String txId) {
+    AnnouncementSlot(TxKey txId) {
       this.txId = txId;
     }
   }
@@ -289,12 +312,15 @@ public final class TxSubmission2Client {
       // hold the reply open — the protocol-correct behavior — polling until a transaction arrives
       // (e.g. one submitted over N2C) or the connection closes. Ending with Done here would mean a
       // tx submitted later on this same connection is never announced (no diffusion).
-      trace(
-          "[txsub] peer RequestTxIds(ack="
-              + request.ackNo()
-              + " req="
-              + request.reqNo()
-              + " blocking) — mempool empty; holding the reply open until a tx arrives");
+      // PERF-ALLOC-4-3: guard the concatenation so no argument is evaluated when off.
+      if (TXSUB_TRACE) {
+        trace(
+            "[txsub] peer RequestTxIds(ack="
+                + request.ackNo()
+                + " req="
+                + request.reqNo()
+                + " blocking) — mempool empty; holding the reply open until a tx arrives");
+      }
       while (channel.isOpen() && fresh.isEmpty()) {
         // Event-driven: capture the change-version, re-check, then block on the mempool's change
         // signal. A tx accepted after the check bumps the version, so awaitChange returns at once
@@ -314,7 +340,7 @@ public final class TxSubmission2Client {
     List<TxSubmission2Message.TxIdAndSize> announced = new ArrayList<>(fresh.size());
     for (TxProvider.Entry e : fresh) {
       cursor++;
-      String k = key(e.txId());
+      TxKey k = key(e.txId());
       outstandingSlots.addLast(new AnnouncementSlot(k));
       outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
@@ -332,7 +358,8 @@ public final class TxSubmission2Client {
               + " txids unacknowledged, exceeding "
               + MAX_OUTSTANDING);
     }
-    if (!announced.isEmpty()) {
+    // PERF-ALLOC-4-3: guard the idList hex rendering so it runs only when traced.
+    if (!announced.isEmpty() && TXSUB_TRACE) {
       // Debug: the peer pulled tx ids and we announced our mempool tx(s) for diffusion.
       trace(
           "[txsub] peer RequestTxIds(ack="
@@ -364,7 +391,7 @@ public final class TxSubmission2Client {
       throw new ProtocolException(
           "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
     }
-    LinkedHashMap<String, Integer> need = new LinkedHashMap<>();
+    LinkedHashMap<TxKey, Integer> need = new LinkedHashMap<>();
     for (byte[] txId : request.txIds()) {
       need.merge(key(txId), 1, Integer::sum);
     }
@@ -373,7 +400,7 @@ public final class TxSubmission2Client {
       if (want.getValue() > have) {
         throw new ProtocolException(
             "RequestTxs for txid "
-                + want.getKey()
+                + HexFormat.of().formatHex(want.getKey().bytes())
                 + " names "
                 + want.getValue()
                 + " copies with only "
@@ -388,7 +415,7 @@ public final class TxSubmission2Client {
     boolean truncated = false;
     for (; i < ids.size(); i++) {
       byte[] txId = ids.get(i);
-      String k = key(txId);
+      TxKey k = key(txId);
       TxProvider.Entry e = outstanding.get(k);
       if (e == null) {
         // Unreachable: validated above (an unrequested copy implies a live announcement slot,
@@ -418,13 +445,16 @@ public final class TxSubmission2Client {
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
     int arm = eraIndex.getAsInt();
-    trace(
-        "[txsub] peer RequestTxs("
-            + request.txIds().size()
-            + ") → serving "
-            + txs.size()
-            + ":"
-            + idList(request.txIds()));
+    // PERF-ALLOC-4-3: guard the idList hex rendering so it runs only when traced.
+    if (TXSUB_TRACE) {
+      trace(
+          "[txsub] peer RequestTxs("
+              + request.txIds().size()
+              + ") → serving "
+              + txs.size()
+              + ":"
+              + idList(request.txIds()));
+    }
     // LF-8 (#187): confirm the exact diffused wire form — inner-tx arity + the era arm we tag it
     // with + the raw hex — so a live capture proves a Dijkstra-tip producer serves a 3-element tx
     // under the Dijkstra arm (7), not Conway (6). Gated (off by default) to avoid per-pull hex
@@ -448,7 +478,7 @@ public final class TxSubmission2Client {
   }
 
   /** Mark the earliest unrequested announcement slot for {@code k} as served. */
-  private void markOneServed(String k) {
+  private void markOneServed(TxKey k) {
     for (AnnouncementSlot slot : outstandingSlots) {
       if (!slot.served && slot.txId.equals(k)) {
         slot.served = true;
@@ -457,14 +487,17 @@ public final class TxSubmission2Client {
       }
     }
     // Unreachable: serve validates the unrequested count before serving, single-threaded.
-    throw new ProtocolException("RequestTxs for txid " + k + " has no unrequested announcement");
+    throw new ProtocolException(
+        "RequestTxs for txid "
+            + HexFormat.of().formatHex(k.bytes())
+            + " has no unrequested announcement");
   }
 
   /**
    * Decrement the live announcement-slot multiplicity for {@code k}; returns true when no slot for
    * it remains, so the caller can drop the txid from {@link #outstanding} in O(1).
    */
-  private boolean decOutstandingCount(String k) {
+  private boolean decOutstandingCount(TxKey k) {
     Integer have = outstandingCounts.get(k);
     if (have == null || have <= 1) {
       outstandingCounts.remove(k);
@@ -475,7 +508,7 @@ public final class TxSubmission2Client {
   }
 
   /** Decrement the announced-and-unrequested multiplicity for {@code k}, dropping zero counts. */
-  private void decUnrequested(String k) {
+  private void decUnrequested(TxKey k) {
     Integer have = unrequested.get(k);
     if (have == null) {
       return;
@@ -489,14 +522,15 @@ public final class TxSubmission2Client {
 
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */
   private static String idList(List<byte[]> txIds) {
+    HexFormat hex = HexFormat.of();
     StringBuilder sb = new StringBuilder();
     for (byte[] id : txIds) {
-      sb.append(' ').append(key(id));
+      sb.append(' ').append(hex.formatHex(id));
     }
     return sb.toString();
   }
 
-  private static String key(byte[] txId) {
-    return HexFormat.of().formatHex(txId);
+  private static TxKey key(byte[] txId) {
+    return TxKey.of(txId);
   }
 }

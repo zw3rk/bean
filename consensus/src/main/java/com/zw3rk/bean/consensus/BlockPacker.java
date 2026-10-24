@@ -119,6 +119,13 @@ public final class BlockPacker {
     Limits effective = limits == null ? Limits.UNBOUNDED : limits;
     List<T> selected = new ArrayList<>();
     List<RawTx> selectedRaw = new ArrayList<>();
+    // PERF-ALLOC-4-1: the exact encoded body size below, tracked incrementally in O(1) per
+    // candidate (heads + spliced payload bytes, exactly what BlockForge.body writes) instead of
+    // re-encoding the whole body for every candidate.
+    int bodyN = 0;
+    int bodyWithAux = 0;
+    int bodyInvalid = 0;
+    long bodyPayload = 0;
     long bodySize = bodySize(selectedRaw, extraBodyBytes);
     long exUnitsMem = 0;
     long exUnitsSteps = 0;
@@ -130,6 +137,30 @@ public final class BlockPacker {
       if (tx == null) {
         continue;
       }
+      // M-PACKQ: reject what cannot possibly fit WITHOUT decoding the witness set. Appending
+      // a transaction grows the encoded body by at least its own bytes — the four segments splice
+      // body/witnessSet/auxiliaryData verbatim and the array/map headers framing them only ever
+      // widen — so a candidate whose own bytes already overflow the remaining room is out. Past
+      // the point where the block fills that is EVERY remaining candidate, and decoding each
+      // one's witness set (plus re-encoding the whole ~88 KiB body for each of them, before
+      // PERF-ALLOC-4-1) is what made one pack O(N × maxBlockBodySize): measured at the deployed
+      // limits, 44 MB allocated for a 250-transaction mempool and 4.35 GB for a 10 000-transaction
+      // one — producing the identical block (BlockPackerBench, gc.alloc.rate.norm).
+      // ProducerWiring.packForForgeRechecked can run it twice per tick. This runs BEFORE the
+      // ex-units decode so a full block rejects the tail in O(1) with ~zero allocation; it runs
+      // before the exact size below, which it can only agree with.
+      //
+      // The bound never over-estimates, so it can only reject what the exact size below would have
+      // rejected too: the selected set and the body size are unchanged, including the load-bearing
+      // "skip the oversized one, still take a later smaller one" rule. (A candidate over BOTH the
+      // size and ex-units budgets now counts as dropped-for-size rather than dropped-for-ex-units —
+      // no pinned test covers that double violation; every pinned counter is single-cause.)
+      if (effective.hasBodyLimit()
+          && Math.addExact(bodySize, minimumBodyIncrement(tx)) > effective.maxBlockBodySize()) {
+        droppedForSize++;
+        continue;
+      }
+
       ExUnits exUnits = declaredExUnits(tx);
       long nextMem = exUnitsMem + exUnits.mem;
       long nextSteps = exUnitsSteps + exUnits.steps;
@@ -142,33 +173,36 @@ public final class BlockPacker {
         continue;
       }
 
-      // M-PACKQ: reject what cannot possibly fit WITHOUT re-encoding the body. Appending a
-      // transaction grows the encoded body by at least its own bytes — the four segments splice
-      // body/witnessSet/auxiliaryData verbatim and the array/map headers framing them only ever
-      // widen — so a candidate whose own bytes already overflow the remaining room is out. Past
-      // the point where the block fills that is EVERY remaining candidate, and re-encoding the
-      // whole ~88 KiB body for each of them is what made one pack O(N × maxBlockBodySize):
-      // measured at the deployed limits, 44 MB allocated for a 250-transaction mempool and 4.35 GB
-      // for a 10 000-transaction one — producing the identical block (BlockPackerBench,
-      // gc.alloc.rate.norm). ProducerWiring.packForForgeRechecked can run it twice per tick.
-      //
-      // The bound never over-estimates, so it can only reject what the exact re-encode below would
-      // have rejected too: the selected set, the body size and both drop counters are unchanged,
-      // including the load-bearing "skip the oversized one, still take a later smaller one" rule.
-      if (effective.hasBodyLimit()
-          && Math.addExact(bodySize, minimumBodyIncrement(tx)) > effective.maxBlockBodySize()) {
+      // The exact encoded size with tx appended: both array headers widen to nextN, the
+      // aux/invalid headers to their new counts, and the payload grows by tx's spliced bytes plus
+      // its index heads — byte-identical to BlockForge.body(selectedRaw + tx).size().
+      int head = BlockForge.cborHeadBytes(bodyN);
+      int nextN = bodyN + 1;
+      int nextWithAux = bodyWithAux + (tx.auxiliaryData() != null ? 1 : 0);
+      int nextInvalid = bodyInvalid + (tx.valid() ? 0 : 1);
+      long nextPayload =
+          bodyPayload
+              + tx.body().length
+              + tx.witnessSet().length
+              + (tx.auxiliaryData() != null ? head + tx.auxiliaryData().length : 0)
+              + (tx.valid() ? 0 : head);
+      long nextBodySize =
+          Math.addExact(
+              2L * BlockForge.cborHeadBytes(nextN)
+                  + BlockForge.cborHeadBytes(nextWithAux)
+                  + BlockForge.cborHeadBytes(nextInvalid)
+                  + nextPayload,
+              extraBodyBytes);
+      if (effective.hasBodyLimit() && nextBodySize > effective.maxBlockBodySize()) {
         droppedForSize++;
         continue;
       }
 
       selectedRaw.add(tx);
-      long nextBodySize = bodySize(selectedRaw, extraBodyBytes);
-      if (effective.hasBodyLimit() && nextBodySize > effective.maxBlockBodySize()) {
-        selectedRaw.remove(selectedRaw.size() - 1);
-        droppedForSize++;
-        continue;
-      }
-
+      bodyN = nextN;
+      bodyWithAux = nextWithAux;
+      bodyInvalid = nextInvalid;
+      bodyPayload = nextPayload;
       selected.add(candidate);
       bodySize = nextBodySize;
       exUnitsMem = nextMem;

@@ -77,20 +77,36 @@ public final class BlockForge {
    * array of their indices. An empty list yields the empty body ({@code [] [] {} []}).
    */
   public static BlockBody body(List<RawTx> txs) {
-    CborWriter bodies = new CborWriter().writeArrayHeader(txs.size());
-    CborWriter witnessSets = new CborWriter().writeArrayHeader(txs.size());
+    // PERF-ALLOC-4-1: size every segment writer exactly (heads + spliced bytes) so none resizes.
+    int n = txs.size();
     int withAux = 0;
     int invalidCount = 0;
-    for (RawTx tx : txs) {
+    long bodiesBytes = 0;
+    long witnessBytes = 0;
+    long auxBytes = 0;
+    long invalidBytes = 0;
+    for (int i = 0; i < n; i++) {
+      RawTx tx = txs.get(i);
+      bodiesBytes += tx.body().length;
+      witnessBytes += tx.witnessSet().length;
       if (tx.auxiliaryData() != null) {
         withAux++;
+        auxBytes += (long) cborHeadBytes(i) + tx.auxiliaryData().length;
       }
       if (!tx.valid()) {
         invalidCount++;
+        invalidBytes += cborHeadBytes(i);
       }
     }
-    CborWriter auxiliary = new CborWriter().writeMapHeader(withAux);
-    CborWriter invalid = new CborWriter().writeArrayHeader(invalidCount);
+    CborWriter bodies =
+        new CborWriter(capacity((long) cborHeadBytes(n) + bodiesBytes)).writeArrayHeader(n);
+    CborWriter witnessSets =
+        new CborWriter(capacity((long) cborHeadBytes(n) + witnessBytes)).writeArrayHeader(n);
+    CborWriter auxiliary =
+        new CborWriter(capacity((long) cborHeadBytes(withAux) + auxBytes)).writeMapHeader(withAux);
+    CborWriter invalid =
+        new CborWriter(capacity((long) cborHeadBytes(invalidCount) + invalidBytes))
+            .writeArrayHeader(invalidCount);
     for (int i = 0; i < txs.size(); i++) {
       RawTx tx = txs.get(i);
       bodies.writeEncoded(tx.body());
@@ -107,6 +123,19 @@ public final class BlockForge {
         witnessSets.toByteArray(),
         auxiliary.toByteArray(),
         invalid.toByteArray());
+  }
+
+  /**
+   * The canonical shortest-form CBOR head length of a non-negative {@code int} (array/map headers
+   * and {@code writeUInt} indexes in {@link #body} all encode this way): 1, 2, 3 or 5 bytes.
+   */
+  static int cborHeadBytes(int v) {
+    return v < 24 ? 1 : v < 0x100 ? 2 : v < 0x10000 ? 3 : 5;
+  }
+
+  /** A writer capacity as an {@code int}, saturating past {@code 2^31 - 1} (never in practice). */
+  private static int capacity(long bytes) {
+    return (int) Math.min(Integer.MAX_VALUE, bytes);
   }
 
   /**
