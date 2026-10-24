@@ -113,9 +113,7 @@ final class BlockPackerTest {
 
     BlockPacker.Packed<RawTx> packed =
         BlockPacker.packRaw(
-            List.of(first, oversized, later),
-            new BlockPacker.Limits(limit, 0, 0),
-            extraBodyBytes);
+            List.of(first, oversized, later), new BlockPacker.Limits(limit, 0, 0), extraBodyBytes);
 
     assertEquals(List.of(first, later), packed.selected());
     assertEquals(limit, packed.bodySize());
@@ -123,8 +121,8 @@ final class BlockPackerTest {
   }
 
   /**
-   * A projection that reports one extra redeemer drops a transaction whose top alone fits the
-   * block cap. With the projection unarmed, the same transaction is packed.
+   * A projection that reports one extra redeemer drops a transaction whose top alone fits the block
+   * cap. With the projection unarmed, the same transaction is packed.
    */
   @Test
   void subTransactionRedeemersCountTowardTheBlockExUnitsLimit() {
@@ -163,6 +161,63 @@ final class BlockPackerTest {
         BlockPacker.packRaw(List.of(tx), new BlockPacker.Limits(1_000_000, 6, 10));
     assertEquals(List.of(tx), unarmed.selected());
     assertEquals(0, unarmed.droppedForExUnits());
+  }
+
+  /**
+   * FOR26-1: units are summed as 64-bit unsigned words — a candidate whose declaration wraps the
+   * running total is past every limit and must be skipped, never packed with a small wrapped sum.
+   * Two declarations of 2^63 mem units wrap a signed total to 0; the packer drops the second and
+   * still packs a later small transaction.
+   */
+  @Test
+  void aWrappedExUnitsSumSkipsTheCandidateInsteadOfPackingIt() {
+    RawTx first = tx(uintItem(1), redeemerWitness(Long.MIN_VALUE, 0));
+    RawTx wrapping = tx(uintItem(2), redeemerWitness(Long.MIN_VALUE, 0));
+    RawTx later = tx(uintItem(3), emptyWitness());
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(
+            List.of(first, wrapping, later), new BlockPacker.Limits(1_000_000, -2L, -2L));
+
+    assertEquals(List.of(first, later), packed.selected());
+    assertEquals(1, packed.droppedForExUnits());
+  }
+
+  /**
+   * FOR26-1: a single transaction whose own redeemers already overflow 64 bits (two near-maximum
+   * declarations) is beyond every block budget and is dropped, not packed with wrapped units.
+   */
+  @Test
+  void aSingleTransactionBeyondThe64BitWordIsDropped() {
+    byte[] wits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(5)
+            .writeMapHeader(2)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(-1L)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(-1L)
+            .writeUInt(0)
+            .toByteArray();
+    RawTx huge = tx(uintItem(1), wits);
+
+    BlockPacker.Packed<RawTx> packed =
+        BlockPacker.packRaw(List.of(huge), new BlockPacker.Limits(1_000_000, -2L, -2L));
+
+    assertEquals(List.of(), packed.selected());
+    assertEquals(1, packed.droppedForExUnits());
   }
 
   /** A projection that cannot read the body drops the transaction instead of wedging the forge. */
