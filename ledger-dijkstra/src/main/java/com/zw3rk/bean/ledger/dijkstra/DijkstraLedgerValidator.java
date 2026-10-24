@@ -1069,10 +1069,12 @@ public final class DijkstraLedgerValidator {
         // runs unconditionally. Under W42, validateAllRefScriptSize and the treasury check also
         // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
-        conwayValidator.setGuards(guardCredentials(body)); // T14
+        List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
+            orderedGuardCredentials(body);
+        conwayValidator.setGuards(Set.copyOf(orderedGuards)); // T14
         conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
         // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
-        conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
+        conwayValidator.setOrderedGuards(orderedGuards);
         conwayValidator.requireValidityInterval(conway, slot);
         conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
         conwayValidator.requireInputsAndWitnesses(
@@ -1112,11 +1114,13 @@ public final class DijkstraLedgerValidator {
       requireLeiosKeyRegistrations(conway);
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
-      conwayValidator.setGuards(guardCredentials(body)); // T14
+      List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
+          orderedGuardCredentials(body);
+      conwayValidator.setGuards(Set.copyOf(orderedGuards)); // T14
       // J4: the PlutusV4 witness scripts of key 8 (rc-2026w41; none before), for TX-10.
       conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
-      conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
+      conwayValidator.setOrderedGuards(orderedGuards);
       // NDC-5 O1 (00055-00057): LEDGER's validateAllRefScriptSize (Dijkstra Ledger.hs:423,
       // Phase2Valid
       // arm only, which is this arm) precedes every UTXO rule, so an over-cap transaction is
@@ -1467,10 +1471,12 @@ public final class DijkstraLedgerValidator {
         parent, true, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
     LedgerValidator parentValidator =
         conwayValidator(parentResolved, parent.prototype(), parentState);
-    parentValidator.setGuards(guardCredentials(parent)); // T14
+    List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
+        orderedGuardCredentials(parent);
+    parentValidator.setGuards(Set.copyOf(orderedGuards)); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
-    parentValidator.setOrderedGuards(orderedGuardCredentials(parent));
+    parentValidator.setOrderedGuards(orderedGuards);
     // NDC-2: the parent's PlutusV4 witness scripts are scripts of its UTXOW (well-formedness only;
     // the hierarchy's TX-10 rules are not given them here).
     parentValidator.setPlutusV4ScriptsForWellFormedness(parentV4);
@@ -1573,12 +1579,14 @@ public final class DijkstraLedgerValidator {
       requireLevelScriptIntegrity(
           subConway, sub.rawBody(), sub.rawWitnessSet(), subResolved, providedPlutusScripts);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
-      subValidator.setGuards(guardCredentials(sub.body())); // T14: the level's own guards
+      List<com.zw3rk.bean.ledger.conway.Credential> subOrderedGuards =
+          orderedGuardCredentials(sub.body());
+      subValidator.setGuards(Set.copyOf(subOrderedGuards)); // T14: the level's own guards
       // J4/PLT6-1: the sub level's own key-8 PlutusV4 witness scripts, like the top level's.
       subValidator.setPlutusV4WitnessScripts(subV4.get(i));
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
-      subValidator.setOrderedGuards(orderedGuardCredentials(sub.body()));
+      subValidator.setOrderedGuards(subOrderedGuards);
       // NDC-2: SUBUTXOW judges the sub level's own witness scripts, V4 of key 8 included.
       subValidator.setPlutusV4ScriptsForWellFormedness(subV4.get(i));
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @

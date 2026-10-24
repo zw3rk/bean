@@ -412,10 +412,11 @@ public final class ScriptPurposePlan {
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
     // of once per pass. `utxo` is not read again in this method.
-    Map<Transaction.Input, UtxoEntry> resolved = readSet(tx, utxo);
+    List<Transaction.Input> readInputs = utxo == null ? List.of() : tx.readInputs();
+    Map<Transaction.Input, UtxoEntry> resolved = readSet(readInputs, utxo);
     LinkedHashMap<String, Provider> supplied =
-        suppliedScripts(tx, witnesses, resolved, plutusV4WitnessScripts);
-    Set<String> referenceHashes = referenceScriptHashes(tx, resolved);
+        suppliedScripts(witnesses, resolved, readInputs, plutusV4WitnessScripts);
+    Set<String> referenceHashes = referenceScriptHashes(resolved, readInputs);
     List<Need> needs = scriptNeeds(tx, resolved, orderedGuards, protocolMajor);
     Set<String> neededHashes = new LinkedHashSet<>();
     for (Need need : needs) {
@@ -426,11 +427,10 @@ public final class ScriptPurposePlan {
     // requireHierarchyScriptWitnesses, so the per-level loops are skipped (a script another level
     // provides is not extraneous here, and a script this level needs may live on another level).
     if (hierarchyNativeScripts == null) {
-      for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
-        rejectExtraneousWitness(nativeWitness.scriptHash(), neededHashes, referenceHashes);
-      }
-      for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
-        rejectExtraneousWitness(script.scriptHash(), neededHashes, referenceHashes);
+      for (Provider provider : supplied.values()) {
+        if (provider.source() == ProviderSource.WITNESS) {
+          rejectExtraneousWitness(provider.hash(), neededHashes, referenceHashes);
+        }
       }
     }
 
@@ -616,11 +616,10 @@ public final class ScriptPurposePlan {
    * candidate went from 3 base lookups to 1.
    */
   private static Map<Transaction.Input, UtxoEntry> readSet(
-      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+      List<Transaction.Input> read, Map<Transaction.Input, UtxoEntry> utxo) {
     if (utxo == null) {
       return null;
     }
-    List<Transaction.Input> read = tx.readInputs();
     Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>(read.size() * 2);
     for (Transaction.Input input : read) {
       UtxoEntry entry = utxo.get(input);
@@ -706,43 +705,40 @@ public final class ScriptPurposePlan {
   }
 
   private static LinkedHashMap<String, Provider> suppliedScripts(
-      Transaction tx,
       WitnessSet witnesses,
       Map<Transaction.Input, UtxoEntry> utxo,
+      List<Transaction.Input> readInputs,
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts) {
     LinkedHashMap<String, Provider> supplied = new LinkedHashMap<>();
     for (WitnessSet.NativeScriptWitness nativeWitness : witnesses.nativeScripts()) {
+      byte[] hash = nativeWitness.scriptHash();
       supplied.putIfAbsent(
-          HEX.formatHex(nativeWitness.scriptHash()),
-          new Provider(
-              ProviderSource.WITNESS, null, nativeWitness.script(), nativeWitness.scriptHash()));
+          HEX.formatHex(hash),
+          new Provider(ProviderSource.WITNESS, null, nativeWitness.script(), hash));
     }
     for (WitnessSet.PlutusScript script : plutusWitnesses(witnesses, plutusV4WitnessScripts)) {
+      byte[] hash = script.scriptHash();
       supplied.putIfAbsent(
-          HEX.formatHex(script.scriptHash()),
-          new Provider(ProviderSource.WITNESS, script, null, script.scriptHash()));
+          HEX.formatHex(hash), new Provider(ProviderSource.WITNESS, script, null, hash));
     }
     if (utxo != null) {
-      for (Transaction.Input input : tx.readInputs()) {
+      for (Transaction.Input input : readInputs) {
         UtxoEntry entry = utxo.get(input);
         if (entry == null) {
           continue;
         }
         if (entry.referenceNativeScript() != null) {
           WitnessSet.NativeScriptWitness nativeScript = entry.referenceNativeScript();
+          byte[] hash = nativeScript.scriptHash();
           supplied.putIfAbsent(
-              HEX.formatHex(nativeScript.scriptHash()),
-              new Provider(
-                  ProviderSource.REFERENCE,
-                  null,
-                  nativeScript.script(),
-                  nativeScript.scriptHash()));
+              HEX.formatHex(hash),
+              new Provider(ProviderSource.REFERENCE, null, nativeScript.script(), hash));
         }
         if (entry.referenceScript() != null) {
           WitnessSet.PlutusScript script = entry.referenceScript();
+          byte[] hash = script.scriptHash();
           supplied.putIfAbsent(
-              HEX.formatHex(script.scriptHash()),
-              new Provider(ProviderSource.REFERENCE, script, null, script.scriptHash()));
+              HEX.formatHex(hash), new Provider(ProviderSource.REFERENCE, script, null, hash));
         }
       }
     }
@@ -762,12 +758,12 @@ public final class ScriptPurposePlan {
   }
 
   private static Set<String> referenceScriptHashes(
-      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+      Map<Transaction.Input, UtxoEntry> utxo, List<Transaction.Input> readInputs) {
     Set<String> hashes = new HashSet<>();
     if (utxo == null) {
       return hashes;
     }
-    for (Transaction.Input input : tx.readInputs()) {
+    for (Transaction.Input input : readInputs) {
       UtxoEntry entry = utxo.get(input);
       if (entry != null && entry.referenceScriptHash() != null) {
         hashes.add(HEX.formatHex(entry.referenceScriptHash()));

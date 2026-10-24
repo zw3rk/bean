@@ -565,12 +565,34 @@ final class WitnessValidator {
    * read input carries an unnamed reference script ({@code refScriptSize > 0} without a resolved
    * {@link #referenceScriptHashOf}) or a reference input is unresolved in {@code utxo}.
    */
+  /**
+   * TX-10 (missing + extraneous) in one pass over the shared sets: the needed script hashes and the
+   * provided witness-script hashes are computed once, then the Present check runs before the
+   * NoExtraneous check — the same order (and the same refusals) as calling {@link
+   * #requireScriptWitnessesPresent} followed by {@link #requireNoExtraneousScriptWitnesses}.
+   */
+  void requireScriptWitnesses(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    Set<String> needed = neededScriptHashes(tx, spentInputs);
+    Set<String> provided = providedScriptHashes(witnessSet);
+    requireScriptsPresent(tx, needed, provided, spentInputs);
+    requireNoExtraneousScripts(tx, needed, provided, spentInputs);
+  }
+
   void requireScriptWitnessesPresent(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    Set<String> provided = providedScriptHashes(witnessSet);
+    requireScriptsPresent(
+        tx, neededScriptHashes(tx, spentInputs), providedScriptHashes(witnessSet), spentInputs);
+  }
+
+  private void requireScriptsPresent(
+      Transaction tx,
+      Set<String> needed,
+      Set<String> provided,
+      List<Transaction.Input> spentInputs) {
     Set<String> references = null;
     boolean referencesNamed = true;
-    for (String hash : neededScriptHashes(tx, spentInputs)) {
+    for (String hash : needed) {
       if (provided.contains(hash)) {
         continue;
       }
@@ -643,11 +665,19 @@ final class WitnessValidator {
    */
   void requireNoExtraneousScriptWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    Set<String> needed = neededScriptHashes(tx, spentInputs);
+    requireNoExtraneousScripts(
+        tx, neededScriptHashes(tx, spentInputs), providedScriptHashes(witnessSet), spentInputs);
+  }
+
+  private void requireNoExtraneousScripts(
+      Transaction tx,
+      Set<String> needed,
+      Set<String> provided,
+      List<Transaction.Input> spentInputs) {
     // sRefs is read only for a witness script that is needed, so a transaction without one costs
     // no further UTxO lookup here.
     Set<String> references = null;
-    for (String hash : providedScriptHashes(witnessSet)) {
+    for (String hash : provided) {
       if (needed.contains(hash) && references == null) {
         List<Transaction.Input> read = new ArrayList<>(spentInputs);
         read.addAll(tx.referenceInputs());

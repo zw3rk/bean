@@ -451,6 +451,9 @@ public final class DijkstraPhase2 {
         batch.topUsed(), batch.topWitnesses().typed(), topContext, pparams, errors, collected);
     for (int i = 0; i < batch.subs().size(); i++) {
       SubLevel sub = batch.subs().get(i);
+      if (sub.used().isEmpty()) {
+        continue;
+      }
       collectLevel(
           sub.used(),
           sub.witnesses().typed(),
@@ -982,11 +985,12 @@ public final class DijkstraPhase2 {
    */
   private static final class SubContext implements LevelArgs {
     private final SubLevel sub;
+    private final int index;
     private final Map<Transaction.Input, UtxoEntry> utxo;
     private final SlotTime slotTime;
-    private final V4TxInfoBuilder.Level level;
-    private final V4TxInfoBuilder.LevelCache cache;
-    private final Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
+    private V4TxInfoBuilder.Level level;
+    private V4TxInfoBuilder.LevelCache cache;
+    private Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
 
     private PlutusV4Data.TxInfo v4TxInfo;
     private byte[] v4TxInfoData;
@@ -994,14 +998,21 @@ public final class DijkstraPhase2 {
 
     SubContext(SubLevel sub, int index, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
       this.sub = sub;
+      this.index = index;
       this.utxo = utxo;
       this.slotTime = slotTime;
-      WitnessSet typed = sub.witnesses().typed();
-      this.level =
-          new V4TxInfoBuilder.Level(
-              sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(index));
-      this.cache = V4TxInfoBuilder.LevelCache.of(sub.sub().body());
-      this.hashes = hashesUsed(sub.used());
+    }
+
+    /** The level, cache, and hashes, built on first use (only levels running scripts need them). */
+    private void ensureLevel() {
+      if (level == null) {
+        WitnessSet typed = sub.witnesses().typed();
+        level =
+            new V4TxInfoBuilder.Level(
+                sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(index));
+        cache = V4TxInfoBuilder.LevelCache.of(sub.sub().body());
+        hashes = hashesUsed(sub.used());
+      }
     }
 
     @Override
@@ -1019,6 +1030,7 @@ public final class DijkstraPhase2 {
      * binds them.
      */
     private byte[] v4Context(Used used, WitnessSet.Redeemer redeemer) {
+      ensureLevel();
       DijkstraTransaction body = sub.sub().body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
       V4TxInfoBuilder.scriptPurpose(pointer, cache, hashes);

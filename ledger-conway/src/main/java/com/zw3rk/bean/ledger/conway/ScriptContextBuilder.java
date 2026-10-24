@@ -356,6 +356,12 @@ public final class ScriptContextBuilder {
   private static final Comparator<Transaction.Input> TXIN_ORDER = Comparator.naturalOrder();
 
   /**
+   * The ledger's {@code TxIn} ordering, shared by the two-pointer disjoint-input scans here and in
+   * the Dijkstra context builder.
+   */
+  public static final Comparator<Transaction.Input> INPUT_ORDER = TXIN_ORDER;
+
+  /**
    * The inputs sorted into the ledger's {@code TxIn} order (ascending by txId bytes, then index) —
    * a fresh list. This is the order the ledger's redeemer pointer indexes (the {@code inputs} field
    * is a set), so both the {@code ScriptPurpose}/{@code ScriptInfo} here and {@link
@@ -417,6 +423,10 @@ public final class ScriptContextBuilder {
     private final int protocolMajor;
     private List<Transaction.Input> sortedInputs;
     private List<Transaction.Input> sortedRefInputs;
+    private Map<BytesKey, byte[]> datumByHash;
+    private List<byte[]> sortedMintPolicies;
+    private List<Credential> sortedWithdrawalCredentials;
+    private List<Governance.Voter> sortedVoters;
     private final Map<WitnessSet.PlutusScript.Language, byte[]> txInfo =
         new EnumMap<>(WitnessSet.PlutusScript.Language.class);
 
@@ -448,6 +458,42 @@ public final class ScriptContextBuilder {
     }
 
     /**
+     * A witness datum by its {@code Blake2b.hash256}, built once over the witness set. The first
+     * datum with a hash wins, exactly as the linear scan in {@link
+     * ScriptContextBuilder#resolveSpendingDatum} returns the first match.
+     */
+    byte[] datumByHash(byte[] hash) {
+      if (datumByHash == null) {
+        datumByHash = new HashMap<>();
+        for (byte[] d : ws.plutusDatums()) {
+          datumByHash.putIfAbsent(BytesKey.of(Blake2b.hash256(d)), d);
+        }
+      }
+      return hash == null ? null : datumByHash.get(BytesKey.of(hash));
+    }
+
+    List<byte[]> sortedMintPolicies() {
+      if (sortedMintPolicies == null) {
+        sortedMintPolicies = ScriptContextBuilder.sortedMintPolicies(tx);
+      }
+      return sortedMintPolicies;
+    }
+
+    List<Credential> sortedWithdrawalCredentials() {
+      if (sortedWithdrawalCredentials == null) {
+        sortedWithdrawalCredentials = ScriptContextBuilder.sortedWithdrawalCredentials(tx);
+      }
+      return sortedWithdrawalCredentials;
+    }
+
+    List<Governance.Voter> sortedVoters() {
+      if (sortedVoters == null) {
+        sortedVoters = ScriptContextBuilder.sortedVoters(tx);
+      }
+      return sortedVoters;
+    }
+
+    /**
      * The encoded {@code TxInfo} for {@code lang}, built once per language. The build keeps the
      * uncached validation order: the V1/V2 guard, then the {@code txInfo} construction (which is
      * what can throw a translation error), before the caller builds the per-redeemer purpose or
@@ -464,13 +510,13 @@ public final class ScriptContextBuilder {
           switch (lang) {
             case V1 -> {
               guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V1 TxInfo
-              yield txInfoV1(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+              yield txInfoV1(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
             }
             case V2 -> {
               guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V2 TxInfo
-              yield txInfoV2(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+              yield txInfoV2(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
             }
-            case V3 -> txInfoV3(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+            case V3 -> txInfoV3(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
             case V4 ->
                 throw new IllegalStateException(
                     "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps"
@@ -522,7 +568,7 @@ public final class ScriptContextBuilder {
     byte[] spendingDatum =
         lang == WitnessSet.PlutusScript.Language.V3
             ? null
-            : resolveSpendingDatum(redeemer, tx, utxo, ws);
+            : resolveSpendingDatum(redeemer, tx, utxo, ws, cache);
     UplcAst.Term ctxArg =
         dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, cache));
 
@@ -606,8 +652,10 @@ public final class ScriptContextBuilder {
     if (cache != null) {
       List<Transaction.Input> cachedInputs = cache.sortedInputs();
       return switch (lang) {
-        case V1 -> scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx));
-        case V2 -> scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx));
+        case V1 ->
+            scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx, cache));
+        case V2 ->
+            scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx, cache));
         case V3 ->
             scriptContextV3(
                 cache.txInfo(lang),
@@ -616,8 +664,9 @@ public final class ScriptContextBuilder {
                     redeemer,
                     cachedInputs,
                     tx,
-                    resolveSpendingDatum(redeemer, tx, utxo, ws),
-                    protocolMajor));
+                    resolveSpendingDatum(redeemer, tx, utxo, ws, cache),
+                    protocolMajor,
+                    cache));
         case V4 ->
             throw new IllegalStateException(
                 "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps L2-L4)");
@@ -631,18 +680,18 @@ public final class ScriptContextBuilder {
       case V1 -> {
         guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V1 TxInfo
         yield scriptContextV1V2(
-            txInfoV1(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
-            purposeV1V2(redeemer, sortedInputs, tx));
+            txInfoV1(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor, null),
+            purposeV1V2(redeemer, sortedInputs, tx, null));
       }
       case V2 -> {
         guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V2 TxInfo
         yield scriptContextV1V2(
-            txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
-            purposeV1V2(redeemer, sortedInputs, tx));
+            txInfoV2(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor, null),
+            purposeV1V2(redeemer, sortedInputs, tx, null));
       }
       case V3 ->
           scriptContextV3(
-              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
+              txInfoV3(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor, null),
               orUnit(redeemer.redeemerCbor()),
               // The V3 ScriptInfo.SpendingScript carries the SAME Maybe Datum the node feeds —
               // Conway
@@ -658,7 +707,8 @@ public final class ScriptContextBuilder {
                   sortedInputs,
                   tx,
                   resolveSpendingDatum(redeemer, tx, utxo, ws),
-                  protocolMajor));
+                  protocolMajor,
+                  null));
       // The PlutusV4 ScriptContext (a list-encoded record with a 19-field TxInfo, Plutus V4
       // specification section 3) is not built here: it is the Dijkstra context of steps L2 to L4.
       // Until then no V4 script reaches phase 2 (the Dijkstra validator defers witness-set key 8,
@@ -769,13 +819,16 @@ public final class ScriptContextBuilder {
 
   /** V1/V2 {@code ScriptPurpose} for a redeemer. */
   private static byte[] purposeV1V2(
-      WitnessSet.Redeemer redeemer, List<Transaction.Input> sortedInputs, Transaction tx) {
+      WitnessSet.Redeemer redeemer,
+      List<Transaction.Input> sortedInputs,
+      Transaction tx,
+      TxContextCache cache) {
     return switch (redeemer.tag()) {
       // V1/V2 Spending purpose: the TxOutRef's TxId is wrapped Constr 0 [B] (not the V3 bare B).
       case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs), true)));
-      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx, cache))));
       // Rewarding=Constr 2 [StakingCredential] — the withdrawn reward account (B3 sorted order).
-      case REWARD -> constr(2, List.of(stakingHash(rewardCred(redeemer, tx))));
+      case REWARD -> constr(2, List.of(stakingHash(rewardCred(redeemer, tx, cache))));
       // Certifying=Constr 3 [DCert] — the legacy V1/V2 DCert for the certificate the redeemer
       // indexes (like SPEND indexes an input). The cert→DCert translation is `transTxCertV1V2`,
       // matching the node exactly (see {@link #dcertV1V2}); a Conway-only cert (the unsupported
@@ -922,7 +975,8 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedInputs,
       Transaction tx,
       byte[] spendingDatum,
-      int protocolMajor) {
+      int protocolMajor,
+      TxContextCache cache) {
     return switch (redeemer.tag()) {
       case SPEND ->
           constr(
@@ -930,8 +984,9 @@ public final class ScriptContextBuilder {
               List.of(
                   txOutRef(spentInput(redeemer, sortedInputs)),
                   spendingDatum == null ? nothing() : just(spendingDatum)));
-      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
-      case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx)))); // bare cred (B3)
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx, cache))));
+      case REWARD ->
+          constr(2, List.of(credential(rewardCred(redeemer, tx, cache)))); // bare cred (B3)
       case CERT -> // CertifyingScript=Constr 3 [Integer idx, TxCert]
           constr(
               3,
@@ -939,7 +994,7 @@ public final class ScriptContextBuilder {
                   i(Integer.toUnsignedLong(redeemer.index())),
                   certAt(tx, redeemer.index(), protocolMajor)));
       // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
-      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
+      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index(), cache)));
       case PROPOSE ->
           constr(
               5,
@@ -965,7 +1020,11 @@ public final class ScriptContextBuilder {
    * agree, else a multi-policy mint runs the wrong script).
    */
   static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<byte[]> policies = sortedMintPolicies(tx);
+    return mintPolicy(redeemer, tx, null);
+  }
+
+  static byte[] mintPolicy(WitnessSet.Redeemer redeemer, Transaction tx, TxContextCache cache) {
+    List<byte[]> policies = cache != null ? cache.sortedMintPolicies() : sortedMintPolicies(tx);
     int index = redeemer.index();
     if (index < 0 || index >= policies.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.MINT, index);
@@ -995,7 +1054,12 @@ public final class ScriptContextBuilder {
 
   /** The reward-account credential a REWARD redeemer redeems (B3 sorted-withdrawal order). */
   static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<Credential> credentials = sortedWithdrawalCredentials(tx);
+    return rewardCred(redeemer, tx, null);
+  }
+
+  static Credential rewardCred(WitnessSet.Redeemer redeemer, Transaction tx, TxContextCache cache) {
+    List<Credential> credentials =
+        cache != null ? cache.sortedWithdrawalCredentials() : sortedWithdrawalCredentials(tx);
     int index = redeemer.index();
     if (index < 0 || index >= credentials.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.REWARD, index);
@@ -1009,7 +1073,11 @@ public final class ScriptContextBuilder {
    * voter (which carry no Plutus script).
    */
   static Credential voteCred(WitnessSet.Redeemer redeemer, Transaction tx) {
-    List<Governance.Voter> voters = sortedVoters(tx);
+    return voteCred(redeemer, tx, null);
+  }
+
+  static Credential voteCred(WitnessSet.Redeemer redeemer, Transaction tx, TxContextCache cache) {
+    List<Governance.Voter> voters = cache != null ? cache.sortedVoters() : sortedVoters(tx);
     int index = redeemer.index();
     if (index < 0 || index >= voters.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.VOTE, index);
@@ -1022,16 +1090,28 @@ public final class ScriptContextBuilder {
    * Whether {@code redeemer}'s index is within the bounds of its target collection in {@code tx}.
    */
   static boolean isRedeemerPointerInRange(WitnessSet.Redeemer redeemer, Transaction tx) {
+    return isRedeemerPointerInRange(redeemer, tx, null);
+  }
+
+  static boolean isRedeemerPointerInRange(
+      WitnessSet.Redeemer redeemer, Transaction tx, TxContextCache cache) {
     int index = redeemer.index();
     if (index < 0) {
       return false;
     }
     return switch (redeemer.tag()) {
-      case SPEND -> index < sortedInputs(tx.inputs()).size();
-      case MINT -> index < sortedMintPolicies(tx).size();
-      case REWARD -> index < sortedWithdrawalCredentials(tx).size();
+      case SPEND ->
+          index < (cache != null ? cache.sortedInputs() : sortedInputs(tx.inputs())).size();
+      case MINT ->
+          index < (cache != null ? cache.sortedMintPolicies() : sortedMintPolicies(tx)).size();
+      case REWARD ->
+          index
+              < (cache != null
+                      ? cache.sortedWithdrawalCredentials()
+                      : sortedWithdrawalCredentials(tx))
+                  .size();
       case CERT -> index < tx.certificates().certs().size();
-      case VOTE -> index < sortedVoters(tx).size();
+      case VOTE -> index < (cache != null ? cache.sortedVoters() : sortedVoters(tx)).size();
       case PROPOSE -> index < tx.governanceProposals().size();
       case GUARD -> false;
     };
@@ -1048,11 +1128,12 @@ public final class ScriptContextBuilder {
       WitnessSet.Redeemer redeemer,
       List<Transaction.Input> sortedInputs,
       Transaction tx,
-      int protocolMajor) {
+      int protocolMajor,
+      TxContextCache cache) {
     return switch (redeemer.tag()) {
       case SPEND -> constr(1, List.of(txOutRef(spentInput(redeemer, sortedInputs))));
-      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx))));
-      case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx))));
+      case MINT -> constr(0, List.of(b(mintPolicy(redeemer, tx, cache))));
+      case REWARD -> constr(2, List.of(credential(rewardCred(redeemer, tx, cache))));
       case CERT ->
           constr(
               3,
@@ -1060,7 +1141,7 @@ public final class ScriptContextBuilder {
                   i(Integer.toUnsignedLong(redeemer.index())),
                   certAt(tx, redeemer.index(), protocolMajor)));
       // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
-      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index())));
+      case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index(), cache)));
       case PROPOSE ->
           constr(
               5,
@@ -1089,22 +1170,26 @@ public final class ScriptContextBuilder {
    * V2 redeemers map: {@code Map ScriptPurpose Redeemer} (V1/V2 purpose key, redeemer Data value).
    */
   private static List<byte[][]> redeemersV2(
-      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs) {
+      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs, TxContextCache cache) {
     List<byte[][]> out = new ArrayList<>();
     for (WitnessSet.Redeemer r : sortedRedeemers(ws)) {
-      out.add(new byte[][] {purposeV1V2(r, sortedInputs, tx), orUnit(r.redeemerCbor())});
+      out.add(new byte[][] {purposeV1V2(r, sortedInputs, tx, cache), orUnit(r.redeemerCbor())});
     }
     return out;
   }
 
   /** V3 redeemers map: {@code Map ScriptPurpose Redeemer} (V3 purpose key, redeemer Data value). */
   private static List<byte[][]> redeemersV3(
-      Transaction tx, WitnessSet ws, List<Transaction.Input> sortedInputs, int protocolMajor) {
+      Transaction tx,
+      WitnessSet ws,
+      List<Transaction.Input> sortedInputs,
+      int protocolMajor,
+      TxContextCache cache) {
     List<byte[][]> out = new ArrayList<>();
     for (WitnessSet.Redeemer r : sortedRedeemers(ws)) {
       out.add(
           new byte[][] {
-            scriptPurposeV3(r, sortedInputs, tx, protocolMajor), orUnit(r.redeemerCbor())
+            scriptPurposeV3(r, sortedInputs, tx, protocolMajor, cache), orUnit(r.redeemerCbor())
           });
     }
     return out;
@@ -1195,11 +1280,10 @@ public final class ScriptContextBuilder {
    * inner ascending by {@code GovActionId} (the ledger Map order the translation preserves; the
    * anchor on each voting procedure is dropped).
    */
-  private static List<byte[][]> votesV3(Transaction tx) {
+  private static List<byte[][]> votesV3(Transaction tx, TxContextCache cache) {
     Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes =
         tx.governance().votes();
-    List<Governance.Voter> voters = new ArrayList<>(votes.keySet());
-    voters.sort(VOTER_ORDER);
+    List<Governance.Voter> voters = cache != null ? cache.sortedVoters() : sortedVoters(tx);
     List<byte[][]> out = new ArrayList<>();
     for (Governance.Voter v : voters) {
       out.add(new byte[][] {plutusVoter(v), map(innerVotes(votes.get(v)))});
@@ -1232,9 +1316,8 @@ public final class ScriptContextBuilder {
    * The Plutus {@code Voter} a VOTE redeemer redeems — the {@code voting_procedures} voter at the
    * redeemer index, in {@code Voter} {@code Ord} (the order the votes map iterates, B5a).
    */
-  private static byte[] voterAt(Transaction tx, int index) {
-    List<Governance.Voter> voters = new ArrayList<>(tx.governance().votes().keySet());
-    voters.sort(VOTER_ORDER);
+  private static byte[] voterAt(Transaction tx, int index, TxContextCache cache) {
+    List<Governance.Voter> voters = cache != null ? cache.sortedVoters() : sortedVoters(tx);
     if (index < 0 || index >= voters.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.VOTE, index);
     }
@@ -1437,7 +1520,8 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedInputs,
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
-      int protocolMajor) {
+      int protocolMajor,
+      TxContextCache cache) {
     if (!sortedRefInputs.isEmpty() && protocolMajor >= BABBAGE_PV && protocolMajor < CONWAY_PV) {
       throw contextError(
           ContextError.Reason.REFERENCE_INPUTS_NOT_SUPPORTED,
@@ -1473,7 +1557,8 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedInputs,
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
-      int protocolMajor) {
+      int protocolMajor,
+      TxContextCache cache) {
     byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
     return constr(
         0,
@@ -1487,7 +1572,7 @@ public final class ScriptContextBuilder {
             map(withdrawalsV2(tx)), // wdrl: Map StakingCredential Integer
             validRange,
             list(signatories(tx)),
-            map(redeemersV2(tx, ws, sortedInputs)), // redeemers: Map ScriptPurpose Redeemer
+            map(redeemersV2(tx, ws, sortedInputs, cache)), // redeemers: Map ScriptPurpose Redeemer
             map(datumMap(ws)), // data Map
             constr(0, List.of(b(tx.txId()))))); // id: V2 TxId = Constr 0 [B]
   }
@@ -1499,7 +1584,8 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sortedInputs,
       List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
-      int protocolMajor) {
+      int protocolMajor,
+      TxContextCache cache) {
     // Upstream evaluation order is preserved: transValidityInterval first (a past-horizon bound
     // wins over a missing input on every version), then the inputs, then the reference inputs.
     byte[] validRange = validityInterval(tx.validityInterval(), slotTime, protocolMajor);
@@ -1511,16 +1597,27 @@ public final class ScriptContextBuilder {
     // accepts the overlap (BabbageNonDisjointRefInputs is PV 9 and 10 only). Both lists arrive in
     // canonical TxIn order, so the intersection is reported in that order.
     if (protocolMajor >= 11 && !sortedInputs.isEmpty() && !sortedRefInputs.isEmpty()) {
-      Set<Transaction.Input> spent = HashSet.newHashSet(sortedInputs.size());
-      spent.addAll(sortedInputs);
-      Set<Transaction.Input> seen = new HashSet<>();
-      List<Transaction.Input> overlap = new ArrayList<>();
-      for (Transaction.Input in : sortedRefInputs) {
-        if (spent.contains(in) && seen.add(in)) {
-          overlap.add(in);
+      // Both lists arrive in canonical TxIn order: a two-pointer merge scan reports the
+      // intersection in that order, allocating the overlap list only when one is found.
+      List<Transaction.Input> overlap = null;
+      int i = 0;
+      int j = 0;
+      while (i < sortedInputs.size() && j < sortedRefInputs.size()) {
+        int cmp = INPUT_ORDER.compare(sortedInputs.get(i), sortedRefInputs.get(j));
+        if (cmp == 0) {
+          if (overlap == null) {
+            overlap = new ArrayList<>();
+          }
+          overlap.add(sortedRefInputs.get(j));
+          i++;
+          j++;
+        } else if (cmp < 0) {
+          i++;
+        } else {
+          j++;
         }
       }
-      if (!overlap.isEmpty()) {
+      if (overlap != null) {
         throw ContextError.referenceInputsNotDisjointFromInputs(overlap);
       }
     }
@@ -1538,10 +1635,10 @@ public final class ScriptContextBuilder {
             list(signatories(tx)),
             map(
                 redeemersV3(
-                    tx, ws, sortedInputs, protocolMajor)), // redeemers: Map Purpose Redeemer
+                    tx, ws, sortedInputs, protocolMajor, cache)), // redeemers: Map Purpose Redeemer
             map(datumMap(ws)),
             b(tx.txId()),
-            map(votesV3(tx)), // votes: Map Voter (Map GovActionId Vote)
+            map(votesV3(tx, cache)), // votes: Map Voter (Map GovActionId Vote)
             list(proposalsV3(tx)), // proposalProcedures (B5b)
             // Maybe Coin: upstream hands the script the unsigned Word64 value, so 2^63 or more is
             // `Just 9223372036854775808`, never Nothing and never a negative integer.
@@ -2076,8 +2173,18 @@ public final class ScriptContextBuilder {
       Transaction tx,
       Map<Transaction.Input, UtxoEntry> utxo,
       WitnessSet ws) {
+    return resolveSpendingDatum(redeemer, tx, utxo, ws, null);
+  }
+
+  static byte[] resolveSpendingDatum(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessSet ws,
+      TxContextCache cache) {
     if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && utxo != null) {
-      List<Transaction.Input> sorted = sortedInputs(tx.inputs());
+      List<Transaction.Input> sorted =
+          cache != null ? cache.sortedInputs() : sortedInputs(tx.inputs());
       if (redeemer.index() >= 0 && redeemer.index() < sorted.size()) {
         UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
         Transaction.Output.OutputDatum datum = e == null ? null : e.datum();
@@ -2087,6 +2194,9 @@ public final class ScriptContextBuilder {
             return inline;
           }
           byte[] hash = datum.hash();
+          if (cache != null) {
+            return cache.datumByHash(hash);
+          }
           if (hash != null) {
             for (byte[] d : ws.plutusDatums()) {
               if (Arrays.equals(Blake2b.hash256(d), hash)) {
