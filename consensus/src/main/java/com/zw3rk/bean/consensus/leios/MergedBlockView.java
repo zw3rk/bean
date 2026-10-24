@@ -23,10 +23,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The <b>merged block view</b> a Node-to-Client consumer sees for a certified Ranking Block (CIP-0164
- * "merged block for client interfaces"; M8.1 "serve merged N2C"): the RB's own transactions followed
- * by the transactions of the EB it certifies. A client (e.g. {@code cardano-cli} over LocalChainSync)
- * sees one block carrying both, even though on the wire they diffuse separately.
+ * The <b>merged block view</b> a Node-to-Client consumer sees for a certified Ranking Block
+ * (CIP-0164 "merged block for client interfaces"; M8.1 "serve merged N2C"): the RB's own
+ * transactions followed by the transactions of the EB it certifies. A client (e.g. {@code
+ * cardano-cli} over LocalChainSync) sees one block carrying both, even though on the wire they
+ * diffuse separately.
  *
  * <p>Pure list logic, freeze-independent. <b>PIN-AT-BUILD:</b> the exact client-facing ordering and
  * the merged-block CDDL are set with the testnet release; this concatenates RB txs then the
@@ -36,10 +37,12 @@ public final class MergedBlockView {
 
   private MergedBlockView() {}
 
-  /** The RB's transactions, then the certified EB's transactions not already present (by content). */
+  /**
+   * The RB's transactions, then the certified EB's transactions not already present (by content).
+   */
   public static List<byte[]> merged(List<byte[]> rbTxs, List<byte[]> certifiedEbTxs) {
     List<byte[]> out = new ArrayList<>(rbTxs.size() + certifiedEbTxs.size());
-    Set<ByteBuffer> seen = new HashSet<>();
+    Set<ByteBuffer> seen = HashSet.newHashSet(rbTxs.size() + certifiedEbTxs.size());
     for (byte[] tx : rbTxs) {
       if (seen.add(ByteBuffer.wrap(tx))) {
         out.add(tx);

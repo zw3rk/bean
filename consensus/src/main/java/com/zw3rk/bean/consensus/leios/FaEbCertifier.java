@@ -167,7 +167,8 @@ public final class FaEbCertifier {
     if (!hasQuorum()) {
       return Optional.empty();
     }
-    List<byte[]> allSigmaM = new ArrayList<>(persistentSigmaM.values());
+    List<byte[]> allSigmaM = new ArrayList<>(persistentSigmaM.size() + nonPersistent.size());
+    allSigmaM.addAll(persistentSigmaM.values());
     List<NonPersistentSigner> npSigners = new ArrayList<>(nonPersistent.size());
     for (var e : nonPersistent.entrySet()) {
       npSigners.add(new NonPersistentSigner(e.getKey(), e.getValue()[0])); // sigma_eid

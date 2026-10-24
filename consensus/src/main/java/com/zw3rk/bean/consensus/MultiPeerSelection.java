@@ -16,11 +16,12 @@
  */
 package com.zw3rk.bean.consensus;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
 
 /**
  * Stage E2: chain selection across many peers — pick the best of {our chain} ∪ {all peers'
@@ -311,9 +312,14 @@ public final class MultiPeerSelection {
    * truth).
    */
   public Optional<String> strictBestCandidate(Map<String, SelectView> candidateTips) {
+    if (candidateTips.isEmpty()) {
+      return Optional.empty();
+    }
     String best = null;
     SelectView bestView = null;
-    for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
+    List<Map.Entry<String, SelectView>> ordered = new ArrayList<>(candidateTips.entrySet());
+    ordered.sort(Map.Entry.comparingByKey());
+    for (Map.Entry<String, SelectView> e : ordered) {
       // CON36-1: candidate-vs-candidate ranking is unrestricted (deterministic under any iteration
       // order); the restricted window gates only comparisons against our own chain.
       if (bestView == null || UNRESTRICTED_ORDER.preferCandidate(bestView, e.getValue())) {
@@ -333,9 +339,14 @@ public final class MultiPeerSelection {
    */
   public Optional<String> strictBestCandidate(
       SelectView ourTip, Map<String, SelectView> candidateTips) {
+    if (candidateTips.isEmpty()) {
+      return Optional.empty();
+    }
     String best = null;
     SelectView bestView = null;
-    for (Map.Entry<String, SelectView> e : new TreeMap<>(candidateTips).entrySet()) {
+    List<Map.Entry<String, SelectView>> ordered = new ArrayList<>(candidateTips.entrySet());
+    ordered.sort(Map.Entry.comparingByKey());
+    for (Map.Entry<String, SelectView> e : ordered) {
       if (!order.preferCandidate(ourTip, e.getValue())) {
         continue; // not eligible: our chain stays preferred over this candidate
       }

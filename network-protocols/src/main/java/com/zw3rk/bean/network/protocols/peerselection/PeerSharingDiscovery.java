@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -142,15 +143,18 @@ public final class PeerSharingDiscovery {
     Set<PeerAddress> selfNow = self.get();
     // NET2-1: never let stale pool entries pin the pool at maxPool forever — drop pooled entries
     // that have since become established/known or our own address before admitting.
-    List<PeerAddress> stale = new ArrayList<>();
+    Set<PeerAddress> stale = null;
     for (PeerAddress p : discovered) {
       if (knownNow.contains(p) || selfNow.contains(p)) {
+        if (stale == null) {
+          stale = new HashSet<>();
+        }
         stale.add(p);
       }
     }
-    if (!stale.isEmpty()) {
+    if (stale != null) {
       discovered.removeAll(stale);
-      admissionOrder.removeAll(stale);
+      admissionOrder.removeIf(stale::contains);
     }
     List<PeerAddress> shared = safeRequest(asker, amount);
     if (shared.isEmpty()) {

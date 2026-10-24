@@ -55,7 +55,11 @@ public final class LocalTxMonitor {
 
   /** {@code [6, tx]} — the next transaction (era-wrapped GenTx, appended verbatim). */
   public static byte[] replyNextTx(byte[] txCbor) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(6).writeEncoded(txCbor).toByteArray();
+    return new CborWriter(txCbor.length + 2)
+        .writeArrayHeader(2)
+        .writeUInt(6)
+        .writeEncoded(txCbor)
+        .toByteArray();
   }
 
   /** {@code [6]} — no more transactions in the snapshot. */
@@ -65,7 +69,11 @@ public final class LocalTxMonitor {
 
   /** {@code [7, txId]} — does the snapshot hold this (era-wrapped) GenTxId? */
   public static byte[] hasTx(byte[] txIdCbor) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(7).writeEncoded(txIdCbor).toByteArray();
+    return new CborWriter(txIdCbor.length + 2)
+        .writeArrayHeader(2)
+        .writeUInt(7)
+        .writeEncoded(txIdCbor)
+        .toByteArray();
   }
 
   /** {@code [8, bool]} — presence. */

@@ -163,7 +163,11 @@ public final class TxSubmission2Client {
   // leaves, instead of scanning the queue for a remaining occurrence.
   private final ArrayDeque<AnnouncementSlot> outstandingSlots = new ArrayDeque<>();
   private final HashMap<TxKey, Integer> outstandingCounts = new HashMap<>();
-  private final HashMap<TxKey, Integer> unrequested = new HashMap<>();
+  // PERF-ALLOC-S3-02: per-txid queues of announced-but-unrequested slots, so markOneServed and ack
+  // removal of unserved slots are O(1) per txid instead of an O(W) linear scan over
+  // outstandingSlots. The deque for a txid holds its unrequested slots in announce order; both
+  // serve (earliest unrequested) and ack (head removal in announce order) consume from the head.
+  private final HashMap<TxKey, ArrayDeque<AnnouncementSlot>> unrequestedSlots = new HashMap<>();
 
   /** One announced-but-unacknowledged txid, with its per-announcement request state. */
   private static final class AnnouncementSlot {
@@ -281,10 +285,10 @@ public final class TxSubmission2Client {
     for (int i = 0; i < request.ackNo(); i++) {
       AnnouncementSlot acked = outstandingSlots.removeFirst();
       // NET4-2: an acked announcement slot leaves the unacknowledged window; if it was never
-      // requested its unrequested copy is gone with it (a served slot already decremented the
-      // count when it was served).
+      // requested its unrequested copy is gone with it (a served slot already left the per-txid
+      // queue when it was served).
       if (!acked.served) {
-        decUnrequested(acked.txId);
+        removeUnrequestedSlot(acked);
       }
       // The map entry lives while any announcement slot for the id remains (duplicate
       // announcements of the same txid preserve per-announcement accounting); the counts drop
@@ -349,10 +353,11 @@ public final class TxSubmission2Client {
     for (TxProvider.Entry e : fresh) {
       cursor++;
       TxKey k = key(e.txId());
-      outstandingSlots.addLast(new AnnouncementSlot(k));
+      AnnouncementSlot slot = new AnnouncementSlot(k);
+      outstandingSlots.addLast(slot);
       outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
-      unrequested.merge(k, 1, Integer::sum);
+      unrequestedSlots.computeIfAbsent(k, x -> new ArrayDeque<>()).addLast(slot);
       outstanding.put(k, e);
       announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
     }
@@ -404,7 +409,8 @@ public final class TxSubmission2Client {
       need.merge(TxKey.wrap(txId), 1, Integer::sum);
     }
     for (var want : need.entrySet()) {
-      int have = unrequested.getOrDefault(want.getKey(), 0);
+      ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(want.getKey());
+      int have = queue == null ? 0 : queue.size();
       if (want.getValue() > have) {
         throw new ProtocolException(
             "RequestTxs for txid "
@@ -485,20 +491,42 @@ public final class TxSubmission2Client {
     channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), arm));
   }
 
-  /** Mark the earliest unrequested announcement slot for {@code k} as served. */
+  /** Mark the earliest unrequested announcement slot for {@code k} as served (O(1)). */
   private void markOneServed(TxKey k) {
-    for (AnnouncementSlot slot : outstandingSlots) {
-      if (!slot.served && slot.txId.equals(k)) {
-        slot.served = true;
-        decUnrequested(k);
-        return;
-      }
+    ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(k);
+    AnnouncementSlot slot = queue == null ? null : queue.pollFirst();
+    if (slot == null) {
+      // Unreachable: serve validates the unrequested count before serving, single-threaded.
+      throw new ProtocolException(
+          "RequestTxs for txid "
+              + HexFormat.of().formatHex(k.bytes())
+              + " has no unrequested announcement");
     }
-    // Unreachable: serve validates the unrequested count before serving, single-threaded.
-    throw new ProtocolException(
-        "RequestTxs for txid "
-            + HexFormat.of().formatHex(k.bytes())
-            + " has no unrequested announcement");
+    slot.served = true;
+    if (queue.isEmpty()) {
+      unrequestedSlots.remove(k);
+    }
+  }
+
+  /**
+   * Drop an acked-but-never-served slot from its txid's unrequested queue (O(1)). The acked slot is
+   * the queue head: per-txid queues preserve announce order, acks drain in announce order, and
+   * serve consumes from the head — so the first unserved slot acked for a txid is its earliest
+   * unserved announcement.
+   */
+  private void removeUnrequestedSlot(AnnouncementSlot acked) {
+    ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(acked.txId);
+    if (queue == null) {
+      return;
+    }
+    if (queue.peekFirst() == acked) {
+      queue.removeFirst();
+    } else {
+      queue.remove(acked);
+    }
+    if (queue.isEmpty()) {
+      unrequestedSlots.remove(acked.txId);
+    }
   }
 
   /**
@@ -513,19 +541,6 @@ public final class TxSubmission2Client {
     }
     outstandingCounts.put(k, have - 1);
     return false;
-  }
-
-  /** Decrement the announced-and-unrequested multiplicity for {@code k}, dropping zero counts. */
-  private void decUnrequested(TxKey k) {
-    Integer have = unrequested.get(k);
-    if (have == null) {
-      return;
-    }
-    if (have > 1) {
-      unrequested.put(k, have - 1);
-    } else {
-      unrequested.remove(k);
-    }
   }
 
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */
