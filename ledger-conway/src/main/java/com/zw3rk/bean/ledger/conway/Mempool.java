@@ -6328,8 +6328,9 @@ public final class Mempool {
           continue;
         }
         Tx tx = d.tx();
-        if (bytes + tx.size() > maxBytes) {
-          continue; // no room right now; leave buffered for a later attempt
+        if (bytes + tx.size() > maxBytes || (maxTxCount > 0 && accepted.size() >= maxTxCount)) {
+          continue; // no room right now (or the tx-count cap is reached); leave buffered for a
+          // later attempt
         }
         if (validate(tx).isPresent()) {
           // Its input was spent by the winning fork (it really landed) or it is otherwise no longer
