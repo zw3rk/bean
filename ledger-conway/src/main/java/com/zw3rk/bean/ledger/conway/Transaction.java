@@ -421,8 +421,12 @@ public record Transaction(
         new ValidityInterval(OptionalLong.empty(), OptionalLong.empty());
   }
 
-  /** A transaction input: a reference to a prior output {@code (txId, index)}. */
-  public record Input(byte[] txId, long index) {
+  /**
+   * A transaction input: a reference to a prior output {@code (txId, index)}. The natural order is
+   * the ledger's {@code TxIn} ordering (ascending by txId bytes, then index); it compares the
+   * backing arrays directly without cloning.
+   */
+  public record Input(byte[] txId, long index) implements Comparable<Input> {
     public Input {
       txId = txId.clone();
     }
@@ -430,6 +434,12 @@ public record Transaction(
     @Override
     public byte[] txId() {
       return txId.clone();
+    }
+
+    @Override
+    public int compareTo(Input other) {
+      final int cmp = Arrays.compareUnsigned(this.txId, other.txId);
+      return cmp != 0 ? cmp : Long.compare(this.index, other.index);
     }
 
     @Override
