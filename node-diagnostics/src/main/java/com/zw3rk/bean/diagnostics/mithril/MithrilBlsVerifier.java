@@ -18,9 +18,7 @@ package com.zw3rk.bean.diagnostics.mithril;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.sodium.Bls12381;
-import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -77,12 +75,19 @@ public final class MithrilBlsVerifier {
    * index_le64 || signature)}.
    */
   public static byte[] evaluateDenseMapping(byte[] signature, byte[] message, long index) {
-    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-    buffer.writeBytes("map".getBytes(StandardCharsets.US_ASCII));
-    buffer.writeBytes(message);
-    buffer.writeBytes(littleEndianU64(index));
-    buffer.writeBytes(signature);
-    return Blake2b.hash512(buffer.toByteArray());
+    // R5-S3-12: assemble the "map" || message || index_le64 || signature preimage directly into
+    // one byte array — no ByteArrayOutputStream, no intermediate index/signature copies.
+    byte[] preimage = new byte[3 + message.length + 8 + signature.length];
+    preimage[0] = 'm';
+    preimage[1] = 'a';
+    preimage[2] = 'p';
+    System.arraycopy(message, 0, preimage, 3, message.length);
+    int off = 3 + message.length;
+    for (int i = 0; i < 8; i++) {
+      preimage[off + i] = (byte) (index >>> (8 * i));
+    }
+    System.arraycopy(signature, 0, preimage, off + 8, signature.length);
+    return Blake2b.hash512(preimage);
   }
 
   /** Verify Mithril's rogue-key-safe aggregate of min-sig BLS signatures. */
@@ -116,8 +121,11 @@ public final class MithrilBlsVerifier {
         byte[][] signaturePoints = new byte[size][];
         byte[][] verificationKeyPoints = new byte[size][];
         for (int i = 0; i < size; i++) {
-          byte[] indexBytes = bigEndianU64(i);
-          System.arraycopy(indexBytes, 0, scalarInput, size * 48, 8);
+          // R5-S3-16: write the 8 big-endian index bytes directly into scalarInput — no
+          // per-iteration index array.
+          for (int b = 0; b < 8; b++) {
+            scalarInput[size * 48 + b] = (byte) (i >>> (8 * (7 - b)));
+          }
           scalars[i] = littleEndianScalar(Blake2b.hash128(scalarInput));
           // Every contributor is checked, not just the aggregate: the rogue-key scalars make one
           // identity contributor hard to spot in the sum, and a signer set that admits one has
@@ -140,27 +148,13 @@ public final class MithrilBlsVerifier {
         Bls12381.millerLoop(aggregateSignaturePoint, Bls12381.g2Generator()));
   }
 
-  private static byte[] littleEndianU64(long value) {
-    byte[] bytes = new byte[8];
-    for (int i = 0; i < bytes.length; i++) {
-      bytes[i] = (byte) (value >>> (8 * i));
-    }
-    return bytes;
-  }
-
-  private static byte[] bigEndianU64(long value) {
-    byte[] bytes = new byte[8];
-    for (int i = 0; i < bytes.length; i++) {
-      bytes[7 - i] = (byte) (value >>> (8 * i));
-    }
-    return bytes;
-  }
-
   private static BigInteger littleEndianScalar(byte[] littleEndian) {
-    byte[] bigEndian = new byte[littleEndian.length];
-    for (int i = 0; i < littleEndian.length; i++) {
-      bigEndian[i] = littleEndian[littleEndian.length - 1 - i];
+    // R5-S3-16: reverse the fresh hash output in place instead of allocating a big-endian copy.
+    for (int i = 0, j = littleEndian.length - 1; i < j; i++, j--) {
+      byte tmp = littleEndian[i];
+      littleEndian[i] = littleEndian[j];
+      littleEndian[j] = tmp;
     }
-    return new BigInteger(1, bigEndian);
+    return new BigInteger(1, littleEndian);
   }
 }

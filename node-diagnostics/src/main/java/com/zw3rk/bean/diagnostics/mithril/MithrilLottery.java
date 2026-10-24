@@ -52,11 +52,33 @@ public final class MithrilLottery {
     if (Math.abs(phiF - 1.0) < EPSILON) {
       return true; // phi_f == 1 ⇒ every ticket wins
     }
+    return isWonWithExponent(signerExponent(lnOneMinusPhiF(phiF), stake, totalStake), ev);
+  }
+
+  /**
+   * R5-S3-13: {@code c = ln(1 − phi_f)} (< 0), hoistable per certificate since it depends only on
+   * phi_f.
+   */
+  static Ratio lnOneMinusPhiF(double phiF) {
+    return Ratio.fromDouble(Math.log(1.0 - phiF));
+  }
+
+  /**
+   * R5-S3-13: {@code x = −w·c} (> 0) with {@code w = stake / totalStake}, hoistable per signer
+   * since it is constant across that signer's lottery indices.
+   */
+  static Ratio signerExponent(Ratio c, long stake, long totalStake) {
+    return new Ratio(BigInteger.valueOf(stake), BigInteger.valueOf(totalStake))
+        .multiply(c)
+        .negate();
+  }
+
+  /**
+   * R5-S3-13: whether the eval {@code ev} (64 bytes, little-endian) wins under exponent {@code x}.
+   */
+  static boolean isWonWithExponent(Ratio x, byte[] ev) {
     BigInteger evValue = evToBigInteger(ev);
     Ratio q = new Ratio(EV_MAX, EV_MAX.subtract(evValue)); // ev_max / (ev_max − ev) = 1/(1−p)
-    Ratio c = Ratio.fromDouble(Math.log(1.0 - phiF)); // c = ln(1 − phi_f) (< 0)
-    Ratio w = new Ratio(BigInteger.valueOf(stake), BigInteger.valueOf(totalStake));
-    Ratio x = w.multiply(c).negate(); // x = −w·c (> 0)
     return taylorComparison(1000, q, x);
   }
 

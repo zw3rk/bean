@@ -79,15 +79,18 @@ public final class MithrilMerkle {
     Deque<byte[]> queue = new ArrayDeque<>(values); // proof values, consumed front-to-back
     byte[] zero = Blake2b.hash256(new byte[] {0});
 
+    // R5-S3-17: reuse the two index buffers across tree levels instead of allocating
+    // Arrays.copyOf(newIndices, newCount) per level; only the live prefix [0, orderedLen) is valid.
+    int orderedLen = ordered.length;
+    int[] nextOrdered = new int[orderedLen];
     int idx = ordered[0];
     while (idx > 0) {
-      List<byte[]> newHashes = new ArrayList<>();
-      int[] newIndices = new int[ordered.length];
+      List<byte[]> newHashes = new ArrayList<>(orderedLen);
       int newCount = 0;
       idx = parent(idx);
       int i = 0;
-      while (i < ordered.length) {
-        newIndices[newCount++] = parent(ordered[i]);
+      while (i < orderedLen) {
+        nextOrdered[newCount++] = parent(ordered[i]);
         if ((ordered[i] & 1) == 0) {
           // even node = right child: its left sibling comes from the proof values.
           if (queue.isEmpty()) {
@@ -96,7 +99,7 @@ public final class MithrilMerkle {
           newHashes.add(hashNode(queue.removeFirst(), leaves.get(i)));
         } else {
           int sibling = ordered[i] + 1; // left child: right sibling
-          if (i < ordered.length - 1 && ordered[i + 1] == sibling) {
+          if (i < orderedLen - 1 && ordered[i + 1] == sibling) {
             newHashes.add(hashNode(leaves.get(i), leaves.get(i + 1)));
             i++;
           } else if (sibling < nrNodes) {
@@ -111,7 +114,10 @@ public final class MithrilMerkle {
         i++;
       }
       leaves = newHashes;
-      ordered = Arrays.copyOf(newIndices, newCount);
+      int[] swap = ordered;
+      ordered = nextOrdered;
+      nextOrdered = swap;
+      orderedLen = newCount;
     }
     return queue.isEmpty() && leaves.size() == 1 && Arrays.equals(leaves.get(0), root);
   }
