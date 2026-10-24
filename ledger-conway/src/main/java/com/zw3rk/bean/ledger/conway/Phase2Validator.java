@@ -28,6 +28,7 @@ import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -240,6 +241,11 @@ public final class Phase2Validator {
           return Result.planInvalid(errors, failed);
         }
         CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
+        // Upstream scope check (UPLC.checkScope via mkTermToEvaluate) before CEK evaluation: a
+        // dormant free variable must fail phase 2 even when the evaluator would never force it.
+        // Inside the try so DeBruijnError lands in catch (Throwable) as an ordinary phase-2
+        // failure, not a planInvalid / CollectErrors failure.
+        checkScope(applied);
         CekMachine.EvalResult result =
             CekMachine.evaluateWithinBudget(
                 applied,
@@ -447,6 +453,55 @@ public final class Phase2Validator {
   }
 
   /**
+   * Upstream's scope check ({@code UntypedPlutusCore/Check/Scope.hs:28-55}), run by {@code
+   * mkTermToEvaluate} ({@code PlutusLedgerApi/Common/Eval.hs:270-275}) before the CEK machine runs:
+   * every de Bruijn variable must resolve to an enclosing lambda, and every lambda binder must
+   * carry index 0. A dormant free variable inside an unevaluated {@code Delay} (or an unused
+   * argument) must still fail: the CEK machine would never look it up, so without this check such a
+   * script would wrongly succeed.
+   *
+   * <p>Iterative over an explicit work stack so even a 100,000-deep term cannot overflow the call
+   * stack. {@code Constr} and {@code Case} subtrees are not traversed (upstream's {@code _ -> pure
+   * ()} wildcard), so this is never stricter than {@code cardano-node} there.
+   *
+   * @throws IllegalArgumentException {@code DeBruijnError: FreeIndex i} on the first out-of-scope
+   *     variable or non-zero binder
+   */
+  static void checkScope(UplcAst.Term root) {
+    record Frame(UplcAst.Term term, int level) {}
+    ArrayDeque<Frame> stack = new ArrayDeque<>();
+    stack.push(new Frame(root, 0));
+    while (!stack.isEmpty()) {
+      Frame frame = stack.pop();
+      UplcAst.Term term = frame.term();
+      int level = frame.level();
+      switch (term) {
+        case UplcAst.Term.Variable(var name) -> {
+          int idx = name.deBruijnIndex();
+          if (idx <= 0 || idx > level) {
+            throw new IllegalArgumentException("DeBruijnError: FreeIndex " + idx);
+          }
+        }
+        case UplcAst.Term.Lambda(var name, var body) -> {
+          if (name.isDeBruijn() && name.deBruijnIndex() != 0) {
+            throw new IllegalArgumentException("DeBruijnError: FreeIndex " + name.deBruijnIndex());
+          }
+          stack.push(new Frame(body, level + 1));
+        }
+        case UplcAst.Term.Apply(var function, var argument) -> {
+          stack.push(new Frame(argument, level));
+          stack.push(new Frame(function, level));
+        }
+        case UplcAst.Term.Force(var body) -> stack.push(new Frame(body, level));
+        case UplcAst.Term.Delay(var body) -> stack.push(new Frame(body, level));
+        default -> {
+          // Constant, Builtin, Error, Constr, Case: nothing to check (upstream wildcard).
+        }
+      }
+    }
+  }
+
+  /**
    * Upstream's {@code EvaluationError} constructor {@code InvalidReturnValue}: the evaluation
    * finished, but the result is not one the script's language accepts. The message is upstream's
    * {@code Pretty} text ({@code PlutusLedgerApi/Common/Eval.hs:77-80} at {@code 0768946c}).
@@ -533,6 +588,8 @@ public final class Phase2Validator {
                 ? new ExBudget(pparams.maxTxExUnitsSteps(), pparams.maxTxExUnitsMem())
                 : new ExBudget(10_000_000_000L, 14_000_000L);
         CostModel counting = costModelFor(script.language(), pparams, ceiling, plutusMajor);
+        // Same upstream scope check as the restricting path (evaluateScriptCounting).
+        checkScope(applied);
         CekMachine.MachineParameters parameters =
             new CekMachine.MachineParameters(rules, plutusMajor, program.version());
         // Upstream's evaluateScriptCounting runs the same result check as the restricting mode.
@@ -603,6 +660,8 @@ public final class Phase2Validator {
                 applied, new UplcAst.Term.Constant(new UplcAst.Const.DataValue(argument)));
       }
       CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
+      // Same upstream scope check as evaluateScripts (fail closed inside the try).
+      checkScope(applied);
       CekMachine.EvalResult result =
           CekMachine.evaluateWithinBudget(
               applied,
