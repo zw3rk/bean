@@ -895,7 +895,15 @@ public final class UtxoRun implements AutoCloseable {
 
   /** The 3-state lookup at {@code (txId, ix)}: present value, tombstone, or absent. */
   public UtxoLookup get(byte[] txId, long ix) {
-    byte[] k = key(txId, ix);
+    return getPacked(packKey(txId, ix));
+  }
+
+  /**
+   * The 3-state lookup at an already-packed 40-byte key. Callers probing several runs share one
+   * {@link #packKey} allocation across the runs.
+   */
+  UtxoLookup getPacked(byte[] packedKey) {
+    byte[] k = packedKey;
     // The three run files have no cross-bound integrity metadata yet, so a parse-valid Bloom cannot
     // be trusted to rule a key out. Confirm every answer against the authoritative sorted index;
     // this avoids both false negatives and an O(total-records) eager validation scan at startup.
@@ -1013,6 +1021,15 @@ public final class UtxoRun implements AutoCloseable {
 
   /** The 40-byte lookup key: the 32-byte txId followed by the index as big-endian u64. */
   static byte[] key(byte[] txId, long ix) {
+    return packKey(txId, ix);
+  }
+
+  /**
+   * Packs {@code (txId, ix)} into a fresh 40-byte lookup key: the 32-byte txId followed by the
+   * index as big-endian u64. Package-private so multi-run probers can pack once and share the array
+   * across {@link #getPacked} calls.
+   */
+  static byte[] packKey(byte[] txId, long ix) {
     if (txId == null || txId.length != 32) {
       throw new IllegalArgumentException(
           "txId must be 32 bytes, got " + (txId == null ? "null" : txId.length));
