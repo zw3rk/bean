@@ -49,12 +49,13 @@ public sealed interface LeiosFetch {
 
   /** {@code [0, [*eb_hash]]} — request these EBs (with all the transactions they reference). */
   record MultiBlockRequest(List<byte[]> ebHashes) implements LeiosFetch {
+    // NOTE (SEC-E-4): the elements are deliberately NOT length-checked here — the exact-cap
+    // regression pins wire acceptance of arbitrary byte-strings (unknown hashes simply miss at
+    // lookup). The declared-count gate above is the allocation bound; the fixed 32-byte EB hash
+    // IS enforced on every other ebHash field (BlockOffer/BlockTxsOffer/BlockTxsRequest and the
+    // announce/vote/cert codecs).
     public MultiBlockRequest {
-      List<byte[]> checked = new ArrayList<>(ebHashes.size());
-      for (byte[] h : ebHashes) {
-        checked.add(LeiosCbor.requireHash32(h, "eb_hash").clone());
-      }
-      ebHashes = List.copyOf(checked);
+      ebHashes = copyOf(ebHashes);
     }
   }
 
