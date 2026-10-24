@@ -221,6 +221,11 @@ final class W36WithdrawalFixtures {
         .toByteArray();
   }
 
+  /** Both vkey witnesses over the body id, with no Plutus scripts. */
+  static byte[] witnessSet(byte[] bodyId) {
+    return witnessSet(bodyId, List.of());
+  }
+
   /** Both vkey witnesses over the body id, plus the (optional) Plutus V3 scripts at key 7. */
   private static byte[] witnessSet(byte[] bodyId, List<WitnessSet.PlutusScript> scripts) {
     CborWriter w =
