@@ -109,8 +109,7 @@ import java.util.TreeSet;
  * GuardingScript ix Nothing}, "TODO TopTxInfo should be set"), and the latter runs no V4 script. A
  * top level decoded under an earlier generation is refused.
  *
- * <p>No production caller yet: Dijkstra phase 2 (L5) builds a top-level guard's {@code
- * ScriptContext} with it.
+ * <p>Dijkstra phase 2 (L5) builds a top-level guard's {@code ScriptContext} with it.
  */
 public final class V4TopTxInfoBuilder {
 
@@ -453,7 +452,7 @@ public final class V4TopTxInfoBuilder {
     List<List<Account>> directDeposits = new ArrayList<>();
     OptionalLong lower = OptionalLong.empty();
     OptionalLong upper = OptionalLong.empty();
-    TreeSet<Credential> requiredGuards = new TreeSet<>(V4TxInfoBuilder.CREDENTIAL_ORDER);
+    TreeSet<Credential> requiredGuards = new TreeSet<>(Credential.LEDGER_ORDER);
     TreeSet<byte[]> redeemerHashes = new TreeSet<>(Arrays::compareUnsigned);
     List<byte[]> datums = new ArrayList<>();
     Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes = new HashMap<>();

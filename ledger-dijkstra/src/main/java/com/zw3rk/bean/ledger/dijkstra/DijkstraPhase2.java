@@ -1036,10 +1036,6 @@ public final class DijkstraPhase2 {
   private static final int LENGTH_THRESHOLD = 23;
   private static final long SET_TAG = 258;
 
-  private static final Comparator<Credential> CREDENTIAL_ORDER =
-      Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
-
   private static final Comparator<byte[]> ACCOUNT_ADDRESS_ORDER =
       (a, b) -> {
         int netCmp = Integer.compare(a[0] & 0x0f, b[0] & 0x0f);
@@ -1135,7 +1131,8 @@ public final class DijkstraPhase2 {
                     .map(RequiredTopLevelGuards::entries)
                     .orElse(List.of()));
         entries.sort(
-            Comparator.comparing(RequiredTopLevelGuards.Entry::credential, CREDENTIAL_ORDER));
+            Comparator.comparing(
+                RequiredTopLevelGuards.Entry::credential, Credential.LEDGER_ORDER));
         w.writeArrayHeader(2).writeUInt(23);
         // Phase 2 already requires a W42 transaction prototype (requireW41). The W41 map is the
         // bytes while this process has not armed W42. cardano-ledger 9df9f98c Dijkstra/TxInfo.hs

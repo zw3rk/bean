@@ -1344,23 +1344,13 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * The ledger's derived {@code Ord Credential}: {@code ScriptHashObj} before {@code KeyHashObj},
-   * then the hash (cardano-ledger {@code a8202cd7f3} {@code
-   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101}; {@code :92-95} at {@code
-   * cardano-ledger-conway-1.22.1.0}): the order of a {@code Set} or {@code Map} of credentials.
-   */
-  private static final Comparator<Credential> LEDGER_CREDENTIAL_ORDER =
-      Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
-          .thenComparing(Credential::compareHashUnsigned);
-
-  /**
-   * {@code Set.toList ccToRemove}: the removed cold credentials in {@link
-   * #LEDGER_CREDENTIAL_ORDER}, not in the order the transaction wrote them ({@code
-   * Conway/TxInfo.hs:708}; relays {@code :673}).
+   * {@code Set.toList ccToRemove}: the removed cold credentials in {@link Credential#LEDGER_ORDER},
+   * not in the order the transaction wrote them ({@code Conway/TxInfo.hs:708}; relays {@code
+   * :673}).
    */
   private static List<byte[]> removedMembersList(List<Credential> removed) {
     List<Credential> sorted = new ArrayList<>(removed);
-    sorted.sort(LEDGER_CREDENTIAL_ORDER);
+    sorted.sort(Credential.LEDGER_ORDER);
     List<byte[]> out = new ArrayList<>(sorted.size());
     for (Credential c : sorted) {
       out.add(credential(c));
@@ -1369,14 +1359,14 @@ public final class ScriptContextBuilder {
   }
 
   /**
-   * {@code transMap … ccToAdd}: the added members in {@link #LEDGER_CREDENTIAL_ORDER} of their cold
+   * {@code transMap … ccToAdd}: the added members in {@link Credential#LEDGER_ORDER} of their cold
    * credential, the order of {@code Map.toList} ({@code Conway/TxInfo.hs:709, :726-728}; relays
    * {@code :674, :691-693}).
    */
   private static List<byte[][]> addedMembersMap(List<Governance.CommitteeMember> added) {
     List<Governance.CommitteeMember> sorted = new ArrayList<>(added);
     sorted.sort(
-        Comparator.comparing(Governance.CommitteeMember::coldCredential, LEDGER_CREDENTIAL_ORDER));
+        Comparator.comparing(Governance.CommitteeMember::coldCredential, Credential.LEDGER_ORDER));
     List<byte[][]> out = new ArrayList<>(sorted.size());
     for (Governance.CommitteeMember m : sorted) {
       out.add(
@@ -1391,7 +1381,7 @@ public final class ScriptContextBuilder {
    * {@code :665-668}), so in the order of the ledger's {@code Map AccountAddress Coin}: the derived
    * {@code Ord AccountAddress} compares the network first ({@code Testnet < Mainnet}, the low
    * nibble of the header, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:183-190},
-   * {@code BaseTypes.hs:885-888}), then the credential ({@link #LEDGER_CREDENTIAL_ORDER}); the key
+   * {@code BaseTypes.hs:885-888}), then the credential ({@link Credential#LEDGER_ORDER}); the key
    * keeps only the credential ({@code Plutus/TxInfo.hs:157-158}).
    *
    * <p>The coin is emitted through its exact <em>unsigned</em> 64-bit magnitude: a {@code coin} is
@@ -1408,7 +1398,7 @@ public final class ScriptContextBuilder {
     order.sort(
         Comparator.<Integer>comparingInt(k -> tw.rewardAccounts().get(k)[0] & 0x0F)
             .thenComparing(
-                k -> accountCredential(tw.rewardAccounts().get(k)), LEDGER_CREDENTIAL_ORDER));
+                k -> accountCredential(tw.rewardAccounts().get(k)), Credential.LEDGER_ORDER));
     List<byte[][]> out = new ArrayList<>(order.size());
     for (int k : order) {
       out.add(
