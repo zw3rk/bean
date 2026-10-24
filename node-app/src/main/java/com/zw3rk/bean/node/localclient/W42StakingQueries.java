@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -242,12 +243,12 @@ final class W42StakingQueries {
 
   static byte[] encodeStakePoolState(List<StakePoolRow> rows) {
     List<StakePoolRow> sorted = new ArrayList<>(rows);
-    sorted.sort(Comparator.comparing(StakePoolRow::poolId, UNSIGNED));
+    sorted.sort((a, b) -> Arrays.compareUnsigned(a.poolId, b.poolId));
     CborWriter w = new CborWriter();
     writeMapHeader(w, sorted.size());
     for (StakePoolRow row : sorted) {
-      w.writeBytes(row.poolId());
-      writeStakePoolState(w, row.state());
+      w.writeBytes(row.poolId);
+      writeStakePoolState(w, row.state);
     }
     finishMap(w, sorted.size());
     return w.toByteArray();
@@ -278,11 +279,11 @@ final class W42StakingQueries {
     w.writeArrayHeader(seats.size());
     for (Seat seat : seats) {
       w.writeArrayHeader(2);
-      writeRatio(w, seat.weight());
-      if (seat.verificationKey() == null) {
+      writeRatio(w, seat.weight);
+      if (seat.verificationKey == null) {
         w.writeArrayHeader(0);
       } else {
-        w.writeArrayHeader(1).writeBytes(seat.verificationKey());
+        w.writeArrayHeader(1).writeBytes(seat.verificationKey);
       }
     }
   }
@@ -324,18 +325,18 @@ final class W42StakingQueries {
   }
 
   private static void writeStakePoolState(CborWriter w, StakePoolState s) {
-    w.writeArrayHeader(14).writeBytes(s.vrf());
-    writeNullMaybe(w, s.bls(), W42StakingQueries::writeBlsKeyState);
-    w.writeInteger(s.pledge()).writeInteger(s.cost());
-    writeRatio(w, s.margin());
-    writeCredential(w, s.account());
-    writeHashSet(w, s.owners());
-    writeRawItems(w, s.relays());
-    writeNullMaybe(w, s.metadata(), W42StakingQueries::writeMetadata);
-    w.writeInteger(s.deposit()).writeInteger(s.numDelegators());
-    writeNullMaybe(w, s.delegators(), W42StakingQueries::writeCredentialSet);
-    writeNullMaybe(w, s.retiring(), CborWriter::writeInteger);
-    writeNullMaybe(w, s.future(), W42StakingQueries::writeFutureParams);
+    w.writeArrayHeader(14).writeBytes(s.vrf);
+    writeNullMaybe(w, s.bls, W42StakingQueries::writeBlsKeyState);
+    w.writeInteger(s.pledge).writeInteger(s.cost);
+    writeRatio(w, s.margin);
+    writeCredential(w, s.account);
+    writeHashSet(w, s.owners);
+    writeRawItems(w, s.relays);
+    writeNullMaybe(w, s.metadata, W42StakingQueries::writeMetadata);
+    w.writeInteger(s.deposit).writeInteger(s.numDelegators);
+    writeNullMaybe(w, s.delegators, W42StakingQueries::writeCredentialSet);
+    writeNullMaybe(w, s.retiring, CborWriter::writeInteger);
+    writeNullMaybe(w, s.future, W42StakingQueries::writeFutureParams);
   }
 
   private static BlsKeyState readBlsKeyState(CborReader r) {
@@ -353,9 +354,9 @@ final class W42StakingQueries {
   private static void writeBlsKeyState(CborWriter w, BlsKeyState key) {
     w.writeArrayHeader(2)
         .writeArrayHeader(2)
-        .writeBytes(key.publicKey())
-        .writeBytes(key.possessionProof())
-        .writeInteger(key.epoch());
+        .writeBytes(key.publicKey)
+        .writeBytes(key.possessionProof)
+        .writeInteger(key.epoch);
   }
 
   private static PoolMetadata readMetadata(CborReader r) {
@@ -367,7 +368,7 @@ final class W42StakingQueries {
   }
 
   private static void writeMetadata(CborWriter w, PoolMetadata metadata) {
-    w.writeArrayHeader(2).writeText(metadata.url()).writeBytes(metadata.hash());
+    w.writeArrayHeader(2).writeText(metadata.url).writeBytes(metadata.hash);
   }
 
   private static FuturePoolParams readFutureParams(CborReader r) {
@@ -414,20 +415,20 @@ final class W42StakingQueries {
   }
 
   private static void writeFutureParams(CborWriter w, FuturePoolParams p) {
-    boolean leios = p.leiosPublicKey() != null;
-    w.writeArrayHeader(leios ? 10 : 9).writeBytes(p.poolId()).writeBytes(p.vrf());
+    boolean leios = p.leiosPublicKey != null;
+    w.writeArrayHeader(leios ? 10 : 9).writeBytes(p.poolId).writeBytes(p.vrf);
     if (leios) {
-      w.writeArrayHeader(2).writeBytes(p.leiosPublicKey()).writeBytes(p.leiosProof());
+      w.writeArrayHeader(2).writeBytes(p.leiosPublicKey).writeBytes(p.leiosProof);
     }
-    w.writeInteger(p.pledge()).writeInteger(p.cost());
-    writeRatio(w, p.margin());
-    w.writeBytes(p.rewardAccount());
-    writeHashSet(w, p.owners());
-    writeRawItems(w, p.relays());
-    if (p.metadata() == null) {
+    w.writeInteger(p.pledge).writeInteger(p.cost);
+    writeRatio(w, p.margin);
+    w.writeBytes(p.rewardAccount);
+    writeHashSet(w, p.owners);
+    writeRawItems(w, p.relays);
+    if (p.metadata == null) {
       w.writeNull();
     } else {
-      writeMetadata(w, p.metadata());
+      writeMetadata(w, p.metadata);
     }
   }
 
