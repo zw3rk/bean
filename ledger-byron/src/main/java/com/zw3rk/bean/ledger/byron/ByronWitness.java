@@ -117,17 +117,25 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
     return Blake2b.hash224(Sha3.hash256(addrPrime));
   }
 
-  /** Minimal-form CBOR unsigned integer, via the shared {@link CborWriter} codec. */
-  private static byte[] cborUInt(long v) {
+  /**
+   * Minimal-form CBOR unsigned integer, via the shared {@link CborWriter} codec. Package-visible:
+   * the Byron helpers ({@link ByronObft}) build the same wire shapes, so they share this one
+   * instead of carrying a duplicate.
+   */
+  static byte[] cborUInt(long v) {
     return new CborWriter().writeUInt(v).toByteArray();
   }
 
-  /** Definite-length CBOR byte-string (minimal length header ‖ bytes), via the shared codec. */
-  private static byte[] cborByteString(byte[] bytes) {
+  /**
+   * Definite-length CBOR byte-string (minimal length header ‖ bytes), via the shared codec.
+   * Package-visible, shared with {@link ByronObft} like {@link #cborUInt}.
+   */
+  static byte[] cborByteString(byte[] bytes) {
     return new CborWriter().writeBytes(bytes).toByteArray();
   }
 
-  private static byte[] concat(byte[]... parts) {
+  /** Concatenation. Package-visible, shared with {@link ByronObft} and {@link ByronGenesisUtxo}. */
+  static byte[] concat(byte[]... parts) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     for (byte[] p : parts) {
       out.writeBytes(p);

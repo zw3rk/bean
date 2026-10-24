@@ -39,15 +39,15 @@ import java.util.List;
  * <p><b>Relationship to the {@code :cbor} module (DRY-13).</b> This is <em>not</em> a duplicate of
  * {@code CborReader}/{@code CborWriter}: the two implement deliberately different CBOR profiles.
  * {@code :cbor} is the Cardano-ledger wire profile (canonical encode, width-lenient decode,
- * fail-loud truncation, CBOR-6 canonical-simple rejection, iterative skip with a 65 536 depth cap,
- * {@code CborException} taxonomy); this class is the Plutus-{@code Data} cborg-plain profile pinned
- * to {@code PlutusCore.Data} at plutus rev {@code 252301cbb7} (truncation-lenient structural skip
- * with the {@link #MAX_DATA_DEPTH} recursive cap, Constr tags 121/1280/102, 64-byte bytestring
- * chunking, indefinite non-empty arrays, {@code IllegalArgumentException} contract pinned by the
- * AR2-24/AR42/C1 regressions). Only where the profiles provably coincide is code shared: plain
- * integer encoding delegates to {@link CborWriter#writeInteger} (byte-equivalence proven by
- * BuiltinCborCrossCodecTest before the local copy was removed). Do not "unify" the rest — the
- * differences are the point.
+ * fail-loud truncation, CBOR-6 canonical-simple rejection, iterative skip bounded by the remaining
+ * input length, {@code CborException} taxonomy); this class is the Plutus-{@code Data} cborg-plain
+ * profile pinned to {@code PlutusCore.Data} at plutus rev {@code 252301cbb7} (truncation-lenient
+ * structural skip with the {@link #MAX_DATA_DEPTH} recursive cap, Constr tags 121/1280/102, 64-byte
+ * bytestring chunking, indefinite non-empty arrays, {@code IllegalArgumentException} contract
+ * pinned by the AR2-24/AR42/C1 regressions). Only where the profiles provably coincide is code
+ * shared: plain integer encoding delegates to {@link CborWriter#writeInteger} (byte-equivalence
+ * proven by BuiltinCborCrossCodecTest before the local copy was removed). Do not "unify" the rest —
+ * the differences are the point.
  */
 final class BuiltinCbor {
 

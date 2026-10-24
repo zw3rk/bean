@@ -93,13 +93,39 @@ final class TxAuxDataGrammar {
    */
   static void read(CborReader r, byte[] src, int version) {
     switch (r.peekMajorType()) {
-      case 5 -> metadata(r, src);
+      case 5 -> metadata(r, src, version);
       case 4 -> record(r, src, version);
       case 6 -> alonzo(r, src, version);
       default ->
           throw new CborException(
               "auxiliary_data is neither a map, a list nor a tag (Failed to decode"
                   + " AlonzoTxAuxData)");
+    }
+  }
+
+  /**
+   * The {@code guardPlutus} gate for tag-259 Plutus script entries ({@code
+   * Alonzo/TxAuxData.hs:277-321}): key 2 (PlutusV1) needs decoder version 5 (Alonzo), key 3
+   * (PlutusV2) version 7 (Babbage), key 4 (PlutusV3) version 9 (Conway), key 5 (PlutusV4) version
+   * 12 (Dijkstra). Package-visible: the transaction-part walk applies the same gate to a block's
+   * auxiliary-data Plutus entries ({@link TxPartGrammar}).
+   */
+  static void guardPlutusAuxKey(int key, int version) throws CborException {
+    int minVersion =
+        switch (key) {
+          case 2 -> 5; // PlutusV1 (Alonzo)
+          case 3 -> 7; // PlutusV2 (Babbage)
+          case 4 -> TxEnvelope.CONWAY_DECODER_VERSION; // PlutusV3 (Conway, 9)
+          case 5 -> TxEnvelope.DIJKSTRA_DECODER_VERSION; // PlutusV4 (Dijkstra, 12)
+          default -> 0;
+        };
+    if (version < minVersion) {
+      throw new CborException(
+          "PlutusV"
+              + (key - 1)
+              + " is not supported until major protocol version "
+              + minVersion
+              + " (guardPlutus)");
     }
   }
 
@@ -120,7 +146,7 @@ final class TxAuxDataGrammar {
           "Excess terms in array: before decoder version 12 the auxiliary_data record [metadata,"
               + " scripts] reads its break before its fields (RecD)");
     }
-    metadata(r, src);
+    metadata(r, src, version);
     nativeScripts(r, version);
     if (n < 0 && !headerFirst && !r.tryReadBreak()) {
       throw new CborException("excess terms in the auxiliary_data record");
@@ -146,27 +172,27 @@ final class TxAuxDataGrammar {
       }
       seen[(int) key] = true;
       switch ((int) key) {
-        case 0 -> metadata(r, src);
+        case 0 -> metadata(r, src, version);
         case 1 -> nativeScripts(r, version);
-        case 5 -> {
-          if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION) {
-            throw new CborException(
-                "PlutusV4 is not supported until major protocol version 12 (guardPlutus)");
-          }
+        case 2, 3, 4, 5 -> {
+          guardPlutusAuxKey((int) key, version);
           plutusScripts(r, version);
         }
-        default -> plutusScripts(r, version); // V1 (>= 5), V2 (>= 7), V3 (>= 9)
+        default -> plutusScripts(r, version); // unreachable: keys are validated to 0..5 above
       }
     }
   }
 
-  /** {@code Map Word64 Metadatum}, no duplicate labels. */
-  private static void metadata(CborReader r, byte[] src) {
+  /**
+   * {@code Map Word64 Metadatum}: duplicate labels fail from decoder version 9 ({@code decodeMap}
+   * at {@code Decoding/Decoder.hs:805-811}); below 9 the last pair wins ({@code IntMap.fromList}).
+   */
+  private static void metadata(CborReader r, byte[] src, int version) {
     long n = r.readMapHeader();
     Set<Long> labels = new HashSet<>();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       long label = word(r, "metadata label");
-      if (!labels.add(label)) {
+      if (!labels.add(label) && version >= TxEnvelope.CONWAY_DECODER_VERSION) {
         throw new CborException("duplicate metadata label " + Long.toUnsignedString(label));
       }
       metadatum(r, src);

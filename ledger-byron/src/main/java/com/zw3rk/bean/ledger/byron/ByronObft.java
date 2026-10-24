@@ -18,11 +18,9 @@ package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sha3;
-import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.util.Optional;
 
@@ -113,10 +111,10 @@ public final class ByronObft {
      * The header's {@code protocolMagic} is not this network's (BEAN-AR-20260818-27) — the block
      * belongs to a different chain.
      *
-     * <p>Kept distinct from {@link InvalidSignature} for the reason upstream keeps
-     * {@code ChainValidationProtocolMagicMismatch} distinct: the magic is <b>not</b> part of the
-     * signed bytes, so the cryptography can verify perfectly on a block from another network. Only
-     * an explicit comparison rejects it, which is why upstream's {@code updateBlock} performs one
+     * <p>Kept distinct from {@link InvalidSignature} for the reason upstream keeps {@code
+     * ChainValidationProtocolMagicMismatch} distinct: the magic is <b>not</b> part of the signed
+     * bytes, so the cryptography can verify perfectly on a block from another network. Only an
+     * explicit comparison rejects it, which is why upstream's {@code updateBlock} performs one
      * before anything else.
      */
     record WrongProtocolMagic() implements ObftResult {}
@@ -168,8 +166,8 @@ public final class ByronObft {
    *   <li>the header's genesis key is the round-robin <b>slot leader</b>: its key hash {@code
    *       Blake2b224(SHA3-256(CBOR(genesisXPub)))} equals {@code sortedGenesisKeyHashes} at index
    *       {@code absSlot mod N} (ouroboros-consensus PBFT {@code n mod numCoreNodes}). This
-   *       subsumes "is a registered genesis delegate": the compared hash is drawn from that list, so
-   *       matching it is membership.
+   *       subsumes "is a registered genesis delegate": the compared hash is drawn from that list,
+   *       so matching it is membership.
    * </ol>
    *
    * EBBs (tag 0) are deterministic boundary blocks with no leader signature → {@code true}.
@@ -205,8 +203,7 @@ public final class ByronObft {
           "no genesis delegate key hashes — Byron OBFT needs at least one");
     }
     byte[] leader =
-        sortedGenesisKeyHashes.get(
-            leaderIndex(p.epoch(), p.slotInEpoch(), byronSlotsPerEpoch, n));
+        sortedGenesisKeyHashes.get(leaderIndex(p.epoch(), p.slotInEpoch(), byronSlotsPerEpoch, n));
     // Matching the slot's leader also settles membership: `leader` was drawn from the list, so
     // equality with it *is* the "registered genesis delegate" check — a separate `contains` call
     // could never fail once this one passed, and the version that made it a second conjunct only
@@ -236,8 +233,8 @@ public final class ByronObft {
    * <b>signed</b> long, so for any absolute slot ≥ 2^63 it picks a different delegate than the
    * unsigned {@code mod} upstream performs. {@link Long#remainderUnsigned} is the faithful one, and
    * is non-negative for {@code n > 0} (the caller rejects {@code n == 0}), so it indexes safely.
-   * Real Byron never left epoch 208, so this is a hardening of an unreachable corner, not a fix to a
-   * live verdict.
+   * Real Byron never left epoch 208, so this is a hardening of an unreachable corner, not a fix to
+   * a live verdict.
    */
   static int leaderIndex(long epoch, long slotInEpoch, long byronSlotsPerEpoch, int n) {
     long absSlot = epoch * byronSlotsPerEpoch + slotInEpoch; // mod 2^64, exactly as upstream
@@ -288,13 +285,13 @@ public final class ByronObft {
       return new ObftResult.InvalidDelegation();
     }
     byte[] blockTag =
-        concat(
+        ByronWitness.concat(
             new byte[] {0x30, 0x31},
             p.headerGenesisKey(),
             new byte[] {0x09},
-            cborUInt(protocolMagic));
+            ByronWitness.cborUInt(protocolMagic));
     if (!Ed25519.verify(
-        ed25519Key(bs.delegateVk()), concat(blockTag, p.toSign()), bs.signature())) {
+        ed25519Key(bs.delegateVk()), ByronWitness.concat(blockTag, p.toSign()), bs.signature())) {
       return new ObftResult.InvalidSignature();
     }
     return verifyCertificate(bs, protocolMagic)
@@ -366,7 +363,8 @@ public final class ByronObft {
     long epoch = sr.readUInt();
     long slotInEpoch = sr.readUInt();
 
-    byte[] toSign = concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
+    byte[] toSign =
+        ByronWitness.concat(new byte[] {(byte) 0x85}, prev, proof, slot, difficulty, extra);
     return Optional.of(
         new Parsed(
             false, toSign, headerGenesisKey, sig.get(), epoch, slotInEpoch, headerProtocolMagic));
@@ -374,7 +372,7 @@ public final class ByronObft {
 
   /** The genesis-key hash: {@code Blake2b224(SHA3-256(CBOR(xpub)))} (Byron {@code hashKey}). */
   private static byte[] genesisKeyHash(byte[] xpub) {
-    return Blake2b.hash224(Sha3.hash256(cborByteString(xpub)));
+    return Blake2b.hash224(Sha3.hash256(ByronWitness.cborByteString(xpub)));
   }
 
   /**
@@ -385,9 +383,11 @@ public final class ByronObft {
    * without it the block signature alone proves nothing.
    */
   public static boolean verifyCertificate(BlockSignature bs, long protocolMagic) {
-    byte[] body = concat(new byte[] {0x30, 0x30}, bs.delegateVk(), cborUInt(bs.delegationEpoch()));
-    byte[] certTag = concat(new byte[] {0x0a}, cborUInt(protocolMagic));
-    byte[] message = concat(certTag, cborByteString(body));
+    byte[] body =
+        ByronWitness.concat(
+            new byte[] {0x30, 0x30}, bs.delegateVk(), ByronWitness.cborUInt(bs.delegationEpoch()));
+    byte[] certTag = ByronWitness.concat(new byte[] {0x0a}, ByronWitness.cborUInt(protocolMagic));
+    byte[] message = ByronWitness.concat(certTag, ByronWitness.cborByteString(body));
     return Ed25519.verify(ed25519Key(bs.issuerVk()), message, bs.certificate());
   }
 
@@ -416,23 +416,5 @@ public final class ByronObft {
     byte[] key = new byte[32];
     System.arraycopy(xpub, 0, key, 0, 32);
     return key;
-  }
-
-  /** Canonical CBOR of an unsigned integer (protocol magic, epoch), via the shared codec. */
-  private static byte[] cborUInt(long v) {
-    return new CborWriter().writeUInt(v).toByteArray();
-  }
-
-  /** CBOR byte-string (major type 2): minimal length header followed by the bytes. */
-  private static byte[] cborByteString(byte[] x) {
-    return new CborWriter().writeBytes(x).toByteArray();
-  }
-
-  private static byte[] concat(byte[]... parts) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    for (byte[] p : parts) {
-      out.writeBytes(p);
-    }
-    return out.toByteArray();
   }
 }

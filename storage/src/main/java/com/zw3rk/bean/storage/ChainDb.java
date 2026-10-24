@@ -152,6 +152,12 @@ public final class ChainDb implements AutoCloseable {
 
   static final long SETTLE_RETRY_BACKOFF_MAX_MS = 1000;
 
+  /**
+   * Close-drain settle retries after the first failure before the drain gives up and records the
+   * terminal failure for {@link #close} ({@link #settleLoop}).
+   */
+  private static final int CLOSE_DRAIN_MAX_RETRIES = 10;
+
   private final ImmutableDb immutable;
   private final int k;
 
@@ -270,6 +276,13 @@ public final class ChainDb implements AutoCloseable {
   // fence — SECURITY CON-1.) Written under `this`; volatile so the off-monitor settle fence
   // (#197) reads it without the monitor.
   private volatile boolean settleInFlight;
+
+  /**
+   * A close-drain settle failure that survived the bounded close-drain retries ({@link
+   * #settleLoop}): the drain stopped with the fragment still past {@code k}. Rethrown by {@link
+   * #close} after the stores are shut, so the caller learns the close was not clean.
+   */
+  private volatile RuntimeException closeDrainFailure;
 
   // Count of fenced re-anchors currently PAUSING the settler (rollbackTo / switchToFork past
   // the volatile fragment, between beginReanchor and endReanchor). While > 0 the settler will
@@ -858,17 +871,38 @@ public final class ChainDb implements AutoCloseable {
       }
     }
     // Close drain: settle every block past k so it is durable on disk, then the thread exits. A
-    // late
-    // settle failure here must NOT abort the JVM (this runs on the settler thread) — stop draining
-    // and let close() proceed; immutable.close()'s force is the durability backstop.
-    try {
-      while (settleOldestBeyondK()) {
-        // keep draining until the fragment is back to <= k
+    // late settle failure here must NOT abort the JVM (this runs on the settler thread) — a
+    // transient failure is retried with a bounded backoff, and only a terminal one stops the
+    // drain: it is recorded in closeDrainFailure for close() to rethrow, with
+    // immutable.close()'s force as the durability backstop.
+    int drainFailures = 0; // consecutive close-drain settle failures; progress clears it
+    long drainBackoffMs = 0;
+    while (true) {
+      try {
+        if (!settleOldestBeyondK()) {
+          break; // drained back to <= k
+        }
+        drainFailures = 0;
+        drainBackoffMs = 0;
+      } catch (RuntimeException settleFailed) {
+        drainFailures++;
+        if (drainFailures > CLOSE_DRAIN_MAX_RETRIES) {
+          closeDrainFailure = settleFailed;
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "chaindb-settler: close-drain settle failed terminally (drain stopped): "
+                  + settleFailed);
+          break;
+        }
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "chaindb-settler: close-drain settle failed (retrying): " + settleFailed);
+        drainBackoffMs =
+            Math.min(
+                drainBackoffMs == 0 ? SETTLE_RETRY_BACKOFF_MIN_MS : drainBackoffMs * 2,
+                SETTLE_RETRY_BACKOFF_MAX_MS);
+        parkQuietly(drainBackoffMs);
       }
-    } catch (RuntimeException settleFailed) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "chaindb-settler: close-drain settle failed: " + settleFailed);
     }
   }
 
@@ -1026,16 +1060,20 @@ public final class ChainDb implements AutoCloseable {
    * <em>not</em> on any hot path. Returns promptly once quiescent or the db is closed.
    */
   public void awaitSettled() {
-    // fragment.count() > k is the quiescence predicate: the settler appends then removes the over-k
-    // block under the monitor (size drops to k) in one step, so size == k means every past-k block
-    // is readable from immutable and its pending-force signal is already published. #197: re-poll
+    // fragment.count() <= k AND no settle in flight is the quiescence predicate: the settler
+    // appends then removes the over-k block under the monitor (size drops to k) in one step, so
+    // size == k with the fence clear means every past-k block is readable from immutable and its
+    // pending-force signal is already published. #197: re-poll
     // via Thread.sleep OFF the monitor (same 1 ms cadence as the previous wait(1)) rather than a
     // timed Object.wait — sleep parks through LockSupport, the designed virtual-thread yield point,
     // so a vthread caller can never pin its carrier here.
     while (!closed) {
       boolean quiescent;
       synchronized (this) {
-        quiescent = fragment.count() <= k;
+        // The count alone is not the barrier: an in-flight settle has appended but not yet
+        // removed its block, so size == k can still hide one unsettled block. Wait for the
+        // fence too (SECURITY CON-1: the flag is cleared under this monitor after the removal).
+        quiescent = fragment.count() <= k && !settleInFlight;
       }
       if (quiescent) {
         sync(); // force off the instance monitor so adoption never waits for storage latency
@@ -2024,6 +2062,11 @@ public final class ChainDb implements AutoCloseable {
       interrupted |= stopSyncer();
       interrupted |= Thread.interrupted();
       immutable.close();
+      // The close drain gave up with the fragment still past k: the stores are shut, so surface
+      // the terminal failure now rather than reporting a clean close.
+      if (closeDrainFailure != null) {
+        throw closeDrainFailure;
+      }
     } finally {
       boolean interruptedDuringClose = Thread.interrupted();
       if (interrupted || interruptedDuringClose) {
@@ -2224,6 +2267,21 @@ public final class ChainDb implements AutoCloseable {
                       volatileRecoveryParent == null
                           ? new byte[0]
                           : volatileRecoveryParent.hash().clone());
+    }
+    if (snapshot.size() > k) {
+      // The close drain failed partway (see closeDrainFailure): a > k fragment would write a
+      // sidecar reloadVolatileFragment rejects (it reads with maximumBlocks k), i.e. a file that
+      // can never resume and would shadow nothing. Leave any earlier sidecar alone — the reload
+      // validates its anchor, so a stale one is discarded safely — and let the next restart
+      // re-follow the window.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "↻ fast-restart: skipping the volatile-fragment sidecar (fragment "
+              + snapshot.size()
+              + " > k "
+              + k
+              + " after a failed close drain): the next restart re-follows the window");
+      return;
     }
     try {
       VolatileFragmentStore.write(volatileFragmentFile, anchorHash, snapshot);

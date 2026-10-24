@@ -241,23 +241,6 @@ final class ExMemory {
   // value never disagree on a Data shape.
 
   /**
-   * Nesting backstop for the recursive {@code Data} measures, shared with the three structurally
-   * identical sibling walkers ({@link BuiltinCbor#skipCborValue}, {@code
-   * BuiltinCbor.canonicalizeData}, {@code BuiltinData.dataStructEquals}) — all use the same {@link
-   * BuiltinCbor#MAX_DATA_DEPTH}. These measures run on attacker-controlled {@code Data} as a
-   * cost-function <em>input</em>, computed <em>before</em> the budget is checked.
-   *
-   * <p>Defense-in-depth / parity (PLUTUS-4). In practice a pathological nesting already fails
-   * closed <em>in the decoder</em>: the per-node {@code decodeCborConstr}/{@code decodeCborList}/
-   * {@code decodeCborMap} calls slice elements via {@link BuiltinCbor#skipCborValue}, which caps at
-   * this same {@code MAX_DATA_DEPTH}, so the top-level decode throws before the measure recurses
-   * deep. This cap gives {@code dataSize}/{@code dataNodeCount} the SAME explicit self-bound their
-   * sibling walkers carry, so the measure stays bounded even if a decoder path ever stopped
-   * pre-capping — it does not change any within-cap measure.
-   */
-  private static final int MAX_DATA_DEPTH = BuiltinCbor.MAX_DATA_DEPTH;
-
-  /**
    * The default {@code Data} memory usage: 4 words per node, plus the integer word-size of each
    * {@code I} leaf and the byte-string word-size of each {@code B} leaf. ({@code equalsData},
    * {@code serialiseData}.)

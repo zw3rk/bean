@@ -58,7 +58,7 @@ public final class BuiltinCostModel {
   /**
    * Build a builtin cost model from an already-parsed object — the same shape {@link #load} parses
    * from JSON. Shared so a model reconstructed from an on-chain flat vector ({@link
-   * CostModelFromFlat}) is built through the identical {@link CostingFun#fromJson} path as the
+   * CostModelFromFlat}) is built through the identical {@link CostingFun#parse} path as the
    * vendored variant-E JSON.
    */
   static BuiltinCostModel fromObject(Map<String, Object> obj) {
@@ -286,14 +286,6 @@ public final class BuiltinCostModel {
    * CostRose} and {@code runOneArgumentModel (ModelOneArgumentConstantCost c) = lazy $ \_ ->
    * CostLast c} discards the thunk unforced.
    */
-  private static long[] argSizes(
-      UplcAst.BuiltinFunction fn,
-      List<UplcAst.Const> args,
-      int argMask,
-      CostModelFromFlat.CostModelTemplate variant) {
-    return argSizes(fn, args, argMask, variant.textCostedByByteLength());
-  }
-
   private static long[] argSizes(
       UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int argMask, boolean textByBytes) {
     long[] sizes = new long[args.size()];

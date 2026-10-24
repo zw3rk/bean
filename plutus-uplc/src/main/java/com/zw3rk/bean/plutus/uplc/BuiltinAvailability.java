@@ -56,9 +56,12 @@ import java.util.TreeMap;
  * {@code serialiseData}, a batch-2 builtin PlutusV1 does not get until PV11), so it is not an
  * availability oracle.
  *
- * <p>Note that at van Rossem (PV11) upstream enables <b>every</b> builtin in <b>every</b> language,
- * so this gate is a no-op at PV≥11 and only constrains earlier protocol versions — including PV10,
- * the currently deployed mainnet one. That mirrors upstream exactly.
+ * <p>Note that at van Rossem (PV11) upstream enables every released builtin through batch 6 (tags
+ * 0..100, the whole of this table) in <b>every</b> language, so this gate is a no-op at PV≥11 and
+ * only constrains earlier protocol versions — including PV10, the currently deployed mainnet one.
+ * Later upstream batches (batch 7: tags 101+ such as MultiIndexArray and Policies) are not
+ * canonical at this pin and stay ungated here only because {@code UplcAst} rejects those tags
+ * outright before this gate is ever consulted. That mirrors upstream exactly.
  */
 public final class BuiltinAvailability {
 

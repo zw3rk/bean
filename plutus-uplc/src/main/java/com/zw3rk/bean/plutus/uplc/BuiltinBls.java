@@ -245,7 +245,8 @@ final class BuiltinBls {
 
   // BLS12-381 multi-scalar multiplication (CIP-133, VanRossum/PV11):
   // [Integer] -> [G_element] -> G_element, computing Σ scalars[i]·points[i].
-  // The two lists must be non-empty and of equal length, else evaluation fails.
+  // Both lists are fully type-checked up front; MSM zip-truncates to min(scalars.size(),
+  // points.size()), and an empty pair returns the group identity element.
   static UplcAst.Const blsG1MultiScalarMul(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_multiScalarMul"), args, 2);
     // Both lists are unlifted by type ([Integer], [G1.Element]) before any element is looked at,

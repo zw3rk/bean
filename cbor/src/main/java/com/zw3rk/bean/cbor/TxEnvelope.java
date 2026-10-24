@@ -138,11 +138,25 @@ public final class TxEnvelope {
   /** The decoder version for a Dijkstra-era transaction ({@code eraProtVerLow} = 12). */
   public static final int DIJKSTRA_DECODER_VERSION = 12;
 
-  /** The decoder version of the era a protocol major belongs to: Dijkstra from 12, else Conway. */
+  /**
+   * The decoder version of the era a protocol major belongs to ({@code eraProtVerLow}, {@code
+   * Core/Era.hs:259-260}): 2 for Shelley, 3 for Allegra, 4 for Mary, 5 for Alonzo (5..6), 7 for
+   * Babbage (7..8), {@link #CONWAY_DECODER_VERSION} (9) for Conway (9..11) and for {@code <= 0}
+   * sentinels, {@link #DIJKSTRA_DECODER_VERSION} (12) for Dijkstra ({@code >= 12}).
+   */
   public static int decoderVersionFor(int protocolMajor) {
-    return protocolMajor >= DIJKSTRA_DECODER_VERSION
-        ? DIJKSTRA_DECODER_VERSION
-        : CONWAY_DECODER_VERSION;
+    return switch (protocolMajor) {
+      case 2 -> 2; // Shelley
+      case 3 -> 3; // Allegra
+      case 4 -> 4; // Mary
+      case 5, 6 -> 5; // Alonzo
+      case 7, 8 -> 7; // Babbage
+      case 9, 10, 11 -> CONWAY_DECODER_VERSION; // Conway
+      default ->
+          protocolMajor >= DIJKSTRA_DECODER_VERSION
+              ? DIJKSTRA_DECODER_VERSION
+              : CONWAY_DECODER_VERSION;
+    };
   }
 
   /**

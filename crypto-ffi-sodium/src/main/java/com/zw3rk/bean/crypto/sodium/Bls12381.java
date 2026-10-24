@@ -312,12 +312,14 @@ public final class Bls12381 {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment acc = arena.allocate(P1); // zeroed blst_p1 == point at infinity (identity)
       int n = Math.min(scalars.length, points.length); // doc contract: truncate to the shorter
+      MemorySegment term = n > 0 ? arena.allocate(P1) : null;
+      MemorySegment next = n > 0 ? arena.allocate(P1) : null;
       for (int i = 0; i < n; i++) {
-        MemorySegment term = arena.allocate(P1);
         P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
-        MemorySegment sum = arena.allocate(P1);
-        P1_ADD.invokeExact(sum, acc, term);
-        acc = sum;
+        P1_ADD.invokeExact(next, acc, term);
+        MemorySegment tmp = acc;
+        acc = next;
+        next = tmp;
       }
       return compressG1(arena, acc);
     } catch (Throwable t) {
@@ -455,12 +457,14 @@ public final class Bls12381 {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment acc = arena.allocate(P2); // zeroed blst_p2 == point at infinity (identity)
       int n = Math.min(scalars.length, points.length); // doc contract: truncate to the shorter
+      MemorySegment term = n > 0 ? arena.allocate(P2) : null;
+      MemorySegment next = n > 0 ? arena.allocate(P2) : null;
       for (int i = 0; i < n; i++) {
-        MemorySegment term = arena.allocate(P2);
         P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarLE(arena, scalars[i]), 255L);
-        MemorySegment sum = arena.allocate(P2);
-        P2_ADD.invokeExact(sum, acc, term);
-        acc = sum;
+        P2_ADD.invokeExact(next, acc, term);
+        MemorySegment tmp = acc;
+        acc = next;
+        next = tmp;
       }
       return compressG2(arena, acc);
     } catch (Throwable t) {

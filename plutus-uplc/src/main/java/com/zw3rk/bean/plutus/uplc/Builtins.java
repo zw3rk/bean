@@ -923,9 +923,12 @@ public final class Builtins {
   }
 
   /**
-   * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString. First arg: Integer value. Second
-   * arg: Integer minimum width (bytes). Output is always unsigned big-endian, padded with leading
-   * zeros as needed; if negative, outputs twos-complement representation.
+   * INTEGER_TO_BYTE_STRING: converts an Integer to a ByteString. {@code arg0}: {@code Bool}
+   * endianness ({@code true} big-endian, {@code false} little-endian). {@code arg1}: {@code
+   * Integer} output width in bytes, in {@code [0, 8192]} (0 means unbounded). {@code arg2}:
+   * non-negative {@code Integer} value (zero yields {@code width} zero bytes). The value must fit
+   * the width; the output is the minimal bytes padded with leading zeros (then byte-reversed for
+   * little-endian).
    */
   private static UplcAst.Const integerToByteString(List<UplcAst.Const> args) {
     checkArgCount(builtinName("integerToByteString"), args, 3);
