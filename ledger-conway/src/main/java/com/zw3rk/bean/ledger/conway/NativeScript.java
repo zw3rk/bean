@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -128,12 +129,12 @@ public sealed interface NativeScript {
       boolean ok =
           switch (n) {
             case Signature s -> signerKeyHashHex.contains(HexFormat.of().formatHex(s.keyHash()));
-            case All a -> a.scripts().stream().allMatch(sat::get);
-            case Any a -> a.scripts().stream().anyMatch(sat::get);
+            case All a -> allSatisfied(a.scripts(), sat);
+            case Any a -> anySatisfied(a.scripts(), sat);
             // cardano-ledger evalTimelock: `m <= satisfiedCount`. count() is a small long and
             // m.required() is the full signed 64-bit threshold, so the comparison is done as
             // longs — a huge threshold is unsatisfiable, a negative one trivially satisfied.
-            case MOf m -> m.scripts().stream().filter(sat::get).count() >= m.required();
+            case MOf m -> countSatisfied(m.scripts(), sat) >= m.required();
             // invalid_before slot: tx is invalid before `slot`, so its start must be >= slot.
             // UNSIGNED: SlotNo is Word64 and the decoder reads these with readUInt(), which —
             // unlike the readInt() guarding the MOf threshold above — admits the full unsigned
@@ -154,6 +155,90 @@ public sealed interface NativeScript {
       sat.put(n, ok);
     }
     return sat.get(this);
+  }
+
+  /**
+   * Whether this script is satisfied by the given set of signer key-hashes (binary content keys)
+   * and the transaction's validity interval — the same verdicts as {@link #satisfied(Set,
+   * OptionalLong, OptionalLong, Set)} without hex-encoding each signature key hash.
+   */
+  default boolean satisfiedBytes(
+      Set<BytesKey> signerKeyHashes,
+      OptionalLong validityStart,
+      OptionalLong validityEnd,
+      Set<Credential> guards) {
+    // Iterative post-order evaluation (CBOR-DEPTH), as in {@link #satisfied} above.
+    Deque<NativeScript> toVisit = new ArrayDeque<>();
+    Deque<NativeScript> postOrder = new ArrayDeque<>();
+    toVisit.push(this);
+    while (!toVisit.isEmpty()) {
+      NativeScript n = toVisit.pop();
+      postOrder.push(n);
+      switch (n) {
+        case All a -> a.scripts().forEach(toVisit::push);
+        case Any a -> a.scripts().forEach(toVisit::push);
+        case MOf m -> m.scripts().forEach(toVisit::push);
+        default -> {
+          /* leaf — no children */
+        }
+      }
+    }
+    // postOrder now holds children above their parents, so popping evaluates children first.
+    Map<NativeScript, Boolean> sat = new IdentityHashMap<>();
+    while (!postOrder.isEmpty()) {
+      NativeScript n = postOrder.pop();
+      boolean ok =
+          switch (n) {
+            case Signature s -> signerKeyHashes.contains(BytesKey.of(s.keyHash()));
+            case All a -> allSatisfied(a.scripts(), sat);
+            case Any a -> anySatisfied(a.scripts(), sat);
+            // cardano-ledger evalTimelock: `m <= satisfiedCount` — longs, as above.
+            case MOf m -> countSatisfied(m.scripts(), sat) >= m.required();
+            // invalid_before slot: tx is invalid before `slot`, so its start must be >= slot
+            // (UNSIGNED comparison, as above).
+            case InvalidBefore b ->
+                validityStart.isPresent()
+                    && Long.compareUnsigned(b.slot(), validityStart.getAsLong()) <= 0;
+            // invalid_hereafter slot: tx is invalid at/after `slot`, so its end must be <= slot.
+            case InvalidHereafter h ->
+                validityEnd.isPresent()
+                    && Long.compareUnsigned(validityEnd.getAsLong(), h.slot()) <= 0;
+            case RequireGuard g -> guards.contains(g.credential());
+          };
+      sat.put(n, ok);
+    }
+    return sat.get(this);
+  }
+
+  /** Direct loop for {@code All}: every child satisfied (vacuously true when empty). */
+  private static boolean allSatisfied(List<NativeScript> scripts, Map<NativeScript, Boolean> sat) {
+    for (NativeScript child : scripts) {
+      if (!sat.get(child)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Direct loop for {@code Any}: some child satisfied (false when empty). */
+  private static boolean anySatisfied(List<NativeScript> scripts, Map<NativeScript, Boolean> sat) {
+    for (NativeScript child : scripts) {
+      if (sat.get(child)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Direct loop for {@code MOf}: the count of satisfied children. */
+  private static long countSatisfied(List<NativeScript> scripts, Map<NativeScript, Boolean> sat) {
+    long count = 0;
+    for (NativeScript child : scripts) {
+      if (sat.get(child)) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /**

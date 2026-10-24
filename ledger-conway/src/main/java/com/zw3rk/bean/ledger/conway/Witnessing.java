@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.crypto.Ed25519;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -299,6 +300,35 @@ public final class Witnessing {
       String h = hex.formatHex(required);
       if (!presentKeyHashHexes.contains(h)) {
         missing.add(h);
+      }
+    }
+    return missing;
+  }
+
+  /**
+   * The Blake2b-224 hashes of the vkeys present as witnesses (the signers), as binary content keys
+   * — the same set as {@link #presentKeyHashHexes} without hex-encoding each hash.
+   */
+  public static Set<BytesKey> presentKeyHashes(WitnessSet witnessSet) {
+    List<WitnessSet.VkeyWitness> vkeys = witnessSet.vkeyWitnesses();
+    Set<BytesKey> present = HashSet.newHashSet(vkeys.size());
+    for (WitnessSet.VkeyWitness witness : vkeys) {
+      present.add(BytesKey.of(Blake2b.hash224(witness.vkey())));
+    }
+    return present;
+  }
+
+  /**
+   * All required key-hashes absent from {@code presentKeyHashes}, as defensive clones in encounter
+   * order — the same verdicts as {@link #missingKeyHashHexes} without the hex round-trip. Returns
+   * an empty list when all required signers are present.
+   */
+  public static List<byte[]> missingKeyHashes(
+      Set<BytesKey> presentKeyHashes, List<byte[]> requiredKeyHashes) {
+    List<byte[]> missing = new ArrayList<>();
+    for (byte[] required : requiredKeyHashes) {
+      if (!presentKeyHashes.contains(BytesKey.of(required))) {
+        missing.add(required.clone());
       }
     }
     return missing;
