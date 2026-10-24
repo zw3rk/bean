@@ -276,11 +276,22 @@ public final class CostModel {
 
   /**
    * Add {@code delta} to the running budget; in restricting mode, abort if either CPU or memory now
-   * exceeds the ceiling (the node fails on either).
+   * exceeds the ceiling (the node fails on either), or if a positive charge overflowed {@code long}
+   * and saturated the budget at {@code Long.MAX_VALUE} (which no strict comparison with a {@code
+   * Long.MAX_VALUE} ceiling can catch).
    */
   private void charge(ExBudget delta) {
+    // A positive charge past Long.MAX_VALUE saturates the running budget at Long.MAX_VALUE, which
+    // is never strictly greater than a Long.MAX_VALUE ceiling (ExBudgetMode.hs:125-172 fails as
+    // soon as the remaining budget goes negative instead). Detect the overflow first.
+    boolean cpuOverflow = delta.cpu() > 0 && budget.cpu() > Long.MAX_VALUE - delta.cpu();
+    boolean memOverflow = delta.memory() > 0 && budget.memory() > Long.MAX_VALUE - delta.memory();
     budget = budget.add(delta);
-    if (ceiling != null && (budget.cpu() > ceiling.cpu() || budget.memory() > ceiling.memory())) {
+    if (ceiling != null
+        && (budget.cpu() > ceiling.cpu()
+            || budget.memory() > ceiling.memory()
+            || cpuOverflow
+            || memOverflow)) {
       throw new BudgetExhausted(budget, ceiling);
     }
   }
