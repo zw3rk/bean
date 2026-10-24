@@ -636,9 +636,9 @@ public final class LeiosProducerService {
   private final AtomicLong certifyEmbeds = new AtomicLong();
 
   /**
-   * Leader slots declined because a plain RB would have ended an open EB. Incremented only when
-   * the forge asks {@link #declineKillingPlainRb} and that answer is yes, so a decision that is
-   * still going to embed, or a parent that did not announce, does not count.
+   * Leader slots declined because a plain RB would have ended an open EB. Incremented only when the
+   * forge asks {@link #declineKillingPlainRb} and that answer is yes, so a decision that is still
+   * going to embed, or a parent that did not announce, does not count.
    */
   private final AtomicLong killingChildSkips = new AtomicLong();
 
@@ -2669,11 +2669,12 @@ public final class LeiosProducerService {
   }
 
   /**
-   * On a forge tick for {@code slot}: forge an EB from the live mempool and publish it (announce +
-   * serve), then register its voting context and immediately try to vote for it (if the
-   * equivocation window has already elapsed — at forge time it generally has not, so the vote lands
-   * on a later tick via {@link #tryVotePending}). Returns the forged EB, or empty when the mempool
-   * is empty.
+   * On a forge tick for {@code slot}: first pulse the existing voting contexts ({@link
+   * #onVoteTick}, which drives {@link #tryVoteRespin}), then forge an EB from the live mempool and
+   * publish/announce it, recording its announce slot and mirroring it to the demo store. A vote for
+   * our own EB is not cast here: it must wait for our announcing RB to be adopted (see {@link
+   * #onRbAnnouncement}), which establishes the EB's voting context through the announcing-RB
+   * observation path. Returns the forged EB, or empty when the mempool is empty.
    */
   public Optional<EndorserBlock> onForgeTick(long slot) {
     // Also run the vote gate on the forge tick (the dedicated startVotePulse thread is the primary
