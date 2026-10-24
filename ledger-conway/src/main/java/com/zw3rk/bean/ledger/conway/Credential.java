@@ -46,6 +46,15 @@ public record Credential(boolean isScript, byte[] hash) {
     return hash.clone();
   }
 
+  /**
+   * Unsigned lexicographic comparison of the 28-byte hashes (a zero-clone {@link
+   * Arrays#compareUnsigned} over the internal arrays). Returns 0 if and only if the hashes are
+   * content-equal, consistent with {@link #equals}.
+   */
+  public int compareHashUnsigned(Credential other) {
+    return Arrays.compareUnsigned(this.hash, other.hash);
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof Credential c && c.isScript == isScript && Arrays.equals(c.hash, hash);

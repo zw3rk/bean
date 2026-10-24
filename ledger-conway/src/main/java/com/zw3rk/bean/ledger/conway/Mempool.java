@@ -395,9 +395,11 @@ public final class Mempool {
      * treats an empty result as "not packable".
      */
     public Optional<RawTx> toRawTx() {
+      // Pass the private fields directly: RawTx's compact constructor performs the single
+      // defensive copy (the accessors would clone first, doubling the copy).
       return rawBody == null || !valid
           ? Optional.empty()
-          : Optional.of(new RawTx(rawBody(), rawWitnessSet(), rawAuxiliaryData(), valid));
+          : Optional.of(new RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
     }
 
     /**
@@ -6646,7 +6648,7 @@ public final class Mempool {
    * Validation-only transactions (no raw bytes) are skipped.
    */
   public synchronized List<RawTx> bodyTxs() {
-    List<RawTx> out = new ArrayList<>();
+    List<RawTx> out = new ArrayList<>(accepted.size());
     for (Tx tx : accepted.values()) {
       tx.toRawTx().ifPresent(out::add);
     }
