@@ -1196,16 +1196,16 @@ public final class LedgerStateTracker
   }
 
   /**
+   * Runaway-loop backstop for {@link #advanceEpochTo} (MEDIUM-07): a never-legitimate epoch gap.
+   */
+  private static final long MAX_EPOCH_ADVANCE = 100_000L;
+
+  /**
    * Freeze + rotate the stake snapshots for every epoch boundary between the current epoch and the
    * epoch of {@code slot}. A no-op without an epoch schedule or before the snapshots are seeded (a
    * fresh chain / unit test). Normally advances by one epoch; the loop also handles a multi-epoch
    * gap (e.g. resuming after downtime). Package-visible for unit testing without a full block.
    */
-  /**
-   * Runaway-loop backstop for {@link #advanceEpochTo} (MEDIUM-07): a never-legitimate epoch gap.
-   */
-  private static final long MAX_EPOCH_ADVANCE = 100_000L;
-
   synchronized void advanceEpochTo(long slot) {
     advanceEpochTo(slot, true);
   }

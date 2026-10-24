@@ -433,6 +433,24 @@ public final class HeaderValidator {
   }
 
   /**
+   * Whether {@code header} passes {@link #verify}'s structural decode — the wire-shape half of the
+   * verdict, apart from every cryptographic check. For tests that pin real headers as well-formed
+   * without holding the epoch nonce their VRF proof needs.
+   */
+  static boolean isWellFormed(byte[] header) {
+    return decodeHeader(header).isPresent();
+  }
+
+  /** {@link #isWellFormed(byte[])} for a header of one era: the exact reader of that era. */
+  static boolean isWellFormed(byte[] header, int eraIndex) {
+    try {
+      return accept(PraosHeaderCodec.read(reader(header), eraIndex)).isPresent();
+    } catch (CborException refused) {
+      return false;
+    }
+  }
+
+  /**
    * Decode {@code [header_body, kes_signature]} and the 10- or 12-field {@code header_body} into
    * the fields {@link #verify} needs. Empty when the header is structurally malformed — the
    * decode-boundary checks, kept apart from the cryptographic trust-chain checks.
@@ -478,24 +496,6 @@ public final class HeaderValidator {
    * {@code false} is what the follow path's fail-open machinery is built to detect and alert on,
    * whereas an escaping throw is silent.
    */
-  /**
-   * Whether {@code header} passes {@link #verify}'s structural decode — the wire-shape half of the
-   * verdict, apart from every cryptographic check. For tests that pin real headers as well-formed
-   * without holding the epoch nonce their VRF proof needs.
-   */
-  static boolean isWellFormed(byte[] header) {
-    return decodeHeader(header).isPresent();
-  }
-
-  /** {@link #isWellFormed(byte[])} for a header of one era: the exact reader of that era. */
-  static boolean isWellFormed(byte[] header, int eraIndex) {
-    try {
-      return accept(PraosHeaderCodec.read(reader(header), eraIndex)).isPresent();
-    } catch (CborException refused) {
-      return false;
-    }
-  }
-
   private static Optional<PraosHeaderCodec.Header> decodeHeader(byte[] header) {
     try {
       return readHeaderFields(header);

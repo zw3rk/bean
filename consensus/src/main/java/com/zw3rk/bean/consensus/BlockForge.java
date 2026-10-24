@@ -28,10 +28,10 @@ import java.util.List;
 
 /**
  * Forges a Conway block header: decide slot leadership with the VRF, then assemble and KES-sign the
- * {@code header_body}. The block-producer's core, tying together the VRF ({@link Vrf} /
- * {@link LeaderElection}), the operational certificate ({@link OperationalCert}) and the KES key
- * ({@link Sum6Kes}). (Placed with the Praos pieces in ledger-conway; a consensus module is the
- * eventual home. The mempool-fed block body and network diffusion are the surrounding forge loop.)
+ * {@code header_body}. The block-producer's core, tying together the VRF ({@link Vrf} / {@link
+ * LeaderElection}), the operational certificate ({@link OperationalCert}) and the KES key ({@link
+ * Sum6Kes}). (Placed with the Praos pieces in ledger-conway; a consensus module is the eventual
+ * home. The mempool-fed block body and network diffusion are the surrounding forge loop.)
  *
  * <p>Layout per conway.cddl: {@code header_body} is the 10-field array {@code [block_number, slot,
  * prev_hash/null, issuer_vkey, vrf_vkey, vrf_cert=[output, proof], block_body_size,
@@ -69,15 +69,6 @@ public final class BlockForge {
       proof = proof.clone();
     }
   }
-
-  /**
-   * The four parallel segments of a Conway block body, each already CBOR-encoded: {@code
-   * transaction_bodies} and {@code transaction_witness_sets} (arrays, one entry per transaction in
-   * order), {@code auxiliary_data_set} (a map {@code index → aux} for the transactions that carry
-   * aux) and {@code invalid_transactions} (the array of phase-2-invalid indices). These feed {@link
-   * #bodyHash(BlockBody)} and {@link #assembleBlock(byte[], BlockBody)} directly.
-   */
-  /** The {@link com.zw3rk.bean.ledger.conway.BlockBody} record. */
 
   /**
    * Assemble a Conway block body from transactions: the bodies and witness sets become parallel
@@ -227,9 +218,9 @@ public final class BlockForge {
    * 10-field one — an upgraded network node <em>rejects</em> a 10-field forge, and bean cannot
    * forge a 12-field header a still-10-field node would accept. This encoder is therefore selected
    * by the {@code --leios-header-mode} gate ({@link ForgeLoop#setLeiosHeaderMode}, #168): in {@code
-   * auto} the {@link LeiosHeaderFormatDetector} switches to it only once the network has definitively
-   * adopted the new format; {@code v1}/{@code v2} force it. Byte-exact against the #2102 {@code
-   * Header_Dijkstra} golden.
+   * auto} the {@link LeiosHeaderFormatDetector} switches to it only once the network has
+   * definitively adopted the new format; {@code v1}/{@code v2} force it. Byte-exact against the
+   * #2102 {@code Header_Dijkstra} golden.
    *
    * <p>{@code leiosAnnouncement} is the <b>raw CBOR</b> of a present {@code [announced_eb, size]}
    * array, or {@code empty} for the {@code / nil} arm — spliced verbatim (no re-encode), matching

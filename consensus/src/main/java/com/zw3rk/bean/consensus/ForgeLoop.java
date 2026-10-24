@@ -58,8 +58,8 @@ import java.util.function.Supplier;
  * spinning gate and no future adoption-side acquisition of this monitor can deadlock against it;
  * phase C then RE-CHECKS the KES window under the re-acquired monitor and runs the key evolution,
  * the signing, and the append as one atomic step. Forward security survives every interleaving: a
- * key that advanced past the slot's period while the gate waited is refused by the re-check
- * ({@code KES_EXPIRED}), never re-signed.
+ * key that advanced past the slot's period while the gate waited is refused by the re-check ({@code
+ * KES_EXPIRED}), never re-signed.
  *
  * <p>The block body is assembled from the transactions passed to {@link #forgeSlot} (typically
  * {@code mempool.bodyTxs()}); an empty list yields an empty block. Byte-exact acceptance by a stock
@@ -69,9 +69,6 @@ public final class ForgeLoop {
 
   private static final System.Logger LOG = System.getLogger(ForgeLoop.class.getName());
 
-  /**
-   * A forged block: its chain position, hash, raw {@code [header_body, kes_signature]}, and block.
-   */
   /**
    * A forged block: its position + bytes, plus the {@code vrfOutput} and {@code prevHash} a
    * producer needs to fold it into the maintained Praos nonces ({@code PraosNonces.applyBlock}) so
@@ -111,17 +108,7 @@ public final class ForgeLoop {
         byte[] prevHash,
         long bodySize,
         int txCount) {
-      this(
-          blockNo,
-          slot,
-          hash,
-          header,
-          block,
-          block,
-          vrfOutput,
-          prevHash,
-          bodySize,
-          txCount);
+      this(blockNo, slot, hash, header, block, block, vrfOutput, prevHash, bodySize, txCount);
     }
 
     /**
@@ -331,10 +318,10 @@ public final class ForgeLoop {
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> — in
    * its unsynchronized bridge between the leadership/KES phase and the signing phase, so a gate
-   * that blocks (the producer's ENFORCE late-spin) never holds the ForgeLoop monitor — and hands
-   * it here; the gate decides whether to forge and on WHICH tip to build. The default forges on
-   * the passed tip. The producer's ENFORCE late-spin may instead wait for a fresher adopted tip
-   * and return that, so the block is built on the freshest parent without a second {@code
+   * that blocks (the producer's ENFORCE late-spin) never holds the ForgeLoop monitor — and hands it
+   * here; the gate decides whether to forge and on WHICH tip to build. The default forges on the
+   * passed tip. The producer's ENFORCE late-spin may instead wait for a fresher adopted tip and
+   * return that, so the block is built on the freshest parent without a second {@code
    * chainDb.tip()} read on the forge path (a tip that moves after the verdict is caught by the
    * append's linkage check — {@code TIP_MOVED}). Never a correctness input to leadership (that is
    * already decided) — only fork-choice liveness. See event-driven-forge-veto.md.
@@ -371,8 +358,8 @@ public final class ForgeLoop {
      *
      * <p>For when the mempool cannot safely supply a body but the CHAIN is settled: a body drawn
      * from state that predates the selected tip forges an invalid block (#204), yet an empty body
-     * is valid against any tip. Skipping in that situation forfeits a won slot to keep
-     * transactions that were never going to make it into this block anyway.
+     * is valid against any tip. Skipping in that situation forfeits a won slot to keep transactions
+     * that were never going to make it into this block anyway.
      */
     public static Verdict forgeEmptyOn(Optional<StoredBlock> tip) {
       return new Verdict(true, tip, true);
@@ -512,15 +499,15 @@ public final class ForgeLoop {
   private volatile LeiosCertifySource leiosCertifySource = LeiosCertifySource.NONE;
 
   /**
-   * Leios-testnet respin — the <b>EB announcement</b> source consulted on every v2 (12-field-header)
-   * Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted AFTER the body
-   * snapshot: the announcing RB carries a full normal tx body (rbCap); the EB carries only the
-   * mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the provider forges the EB
-   * from that overflow (persisting it into the local store BEFORE this header diffuses) and returns
-   * the raw CBOR {@code leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)]} to
-   * embed as header field 11, or empty when there is no overflow (no EB ⇒ nil announcement — the
-   * upstream mkAndStoreEb rule). A plain functional type so consensus takes no upward dependency on
-   * the node's EB producer.
+   * Leios-testnet respin — the <b>EB announcement</b> source consulted on every v2
+   * (12-field-header) Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted
+   * AFTER the body snapshot: the announcing RB carries a full normal tx body (rbCap); the EB
+   * carries only the mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the
+   * provider forges the EB from that overflow (persisting it into the local store BEFORE this
+   * header diffuses) and returns the raw CBOR {@code leios_announcement = [announced_eb(hash32),
+   * announced_eb_size(uint32)]} to embed as header field 11, or empty when there is no overflow (no
+   * EB ⇒ nil announcement — the upstream mkAndStoreEb rule). A plain functional type so consensus
+   * takes no upward dependency on the node's EB producer.
    */
   @FunctionalInterface
   public interface LeiosAnnounceSource {
@@ -695,10 +682,10 @@ public final class ForgeLoop {
    * #137/#133: install the leader-only {@link ForgeableGate} (default: forge on the read tip). It
    * is consulted inside {@link #forgeSlot} <em>after</em> the leadership + KES checks — with the
    * ForgeLoop monitor released, so a blocking gate never stalls {@link #warmKesKey} or any other
-   * synchronized entry — is handed the single tip read, and returns the tip to build on, so a
-   * gate that blocks (the producer's event-driven late-spin) waits for a fresh tip and the forge
-   * builds on the one it returns. {@code null} restores the default. Set once at wiring; never
-   * per slot. See event-driven-forge-veto.md.
+   * synchronized entry — is handed the single tip read, and returns the tip to build on, so a gate
+   * that blocks (the producer's event-driven late-spin) waits for a fresh tip and the forge builds
+   * on the one it returns. {@code null} restores the default. Set once at wiring; never per slot.
+   * See event-driven-forge-veto.md.
    */
   public void setForgeableGate(ForgeableGate gate) {
     this.forgeableGate = gate == null ? ForgeableGate.ALWAYS : gate;
@@ -966,14 +953,13 @@ public final class ForgeLoop {
       long tKesCheck) {}
 
   /**
-   * Phase A of {@link #forgeSlot} ({@code synchronized}): leadership — the slot's VRF cert
-   * against the stake threshold — and the KES-window check. Returns the {@link LeaderPlan} phase
-   * C signs with, or empty when the slot is already decided (NOT_LED / KES_EXPIRED; {@link
-   * #lastDecision} and the logs are emitted here, byte-identical to the pre-split forge).
-   * Deliberately does NOT
+   * Phase A of {@link #forgeSlot} ({@code synchronized}): leadership — the slot's VRF cert against
+   * the stake threshold — and the KES-window check. Returns the {@link LeaderPlan} phase C signs
+   * with, or empty when the slot is already decided (NOT_LED / KES_EXPIRED; {@link #lastDecision}
+   * and the logs are emitted here, byte-identical to the pre-split forge). Deliberately does NOT
    * evolve the KES key: evolution is needed only before SIGNING, so it lives in phase C — a
-   * forgeable-gate veto therefore leaves the key untouched (pre-split, a veto in a later period
-   * had already evolved it).
+   * forgeable-gate veto therefore leaves the key untouched (pre-split, a veto in a later period had
+   * already evolved it).
    */
   private synchronized Optional<LeaderPlan> decideLeadershipAndKes(
       long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
@@ -1071,15 +1057,15 @@ public final class ForgeLoop {
 
   /**
    * Phase C of {@link #forgeSlot} ({@code synchronized}): re-check the KES window, evolve the key,
-   * build the body, sign the header, append to the ChainDB, and publish — everything that ran
-   * after the gate before the 2026-08-24 split, unchanged. The window RE-check is the one
-   * addition: between phase A and here the monitor was released for the (possibly blocking) gate
-   * consult, so {@link #warmKesKey} may have evolved the key — normally to exactly this slot's
-   * period (the warm targets the current wall slot; the evolveTo below is then a no-op), but a
-   * KES-period boundary landing inside the gate wait leaves the key PAST this slot's period, and
-   * signing then would stamp a wrong-period signature the network rejects (and forward security
-   * forbids re-signing the spent period). Refusing here ({@code KES_EXPIRED}) is the verdict the
-   * phase-A check would have produced over the same state.
+   * build the body, sign the header, append to the ChainDB, and publish — everything that ran after
+   * the gate before the 2026-08-24 split, unchanged. The window RE-check is the one addition:
+   * between phase A and here the monitor was released for the (possibly blocking) gate consult, so
+   * {@link #warmKesKey} may have evolved the key — normally to exactly this slot's period (the warm
+   * targets the current wall slot; the evolveTo below is then a no-op), but a KES-period boundary
+   * landing inside the gate wait leaves the key PAST this slot's period, and signing then would
+   * stamp a wrong-period signature the network rejects (and forward security forbids re-signing the
+   * spent period). Refusing here ({@code KES_EXPIRED}) is the verdict the phase-A check would have
+   * produced over the same state.
    */
   private synchronized Optional<Forged> evolveBuildSignAppend(
       long slot,
@@ -1609,16 +1595,16 @@ public final class ForgeLoop {
    * the ~30 ms that dominated the {@code kes} stage on a just-restarted node. Warming does exactly
    * that evolution, earlier and not on the critical path.
    *
-   * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}'s two synchronized phases,
-   * so a concurrent leadership check or signing phase just waits out the warm-up — never a torn
-   * key. The forgeable-gate consult between those phases runs with the monitor released, so a
-   * blocking ENFORCE gate never stalls this warm; a warm landing inside that window is benign —
-   * it evolves to the current wall slot's period, the period the forge itself targets, and the rare
+   * <p>{@code synchronized} on the same monitor as {@link #forgeSlot}'s two synchronized phases, so
+   * a concurrent leadership check or signing phase just waits out the warm-up — never a torn key.
+   * The forgeable-gate consult between those phases runs with the monitor released, so a blocking
+   * ENFORCE gate never stalls this warm; a warm landing inside that window is benign — it evolves
+   * to the current wall slot's period, the period the forge itself targets, and the rare
    * boundary-crossing case is refused by the forge's phase-C window re-check, never mis-signed.
-   * Pure forward evolution and a no-op outside
-   * the valid window {@code (kesKeyPeriod, maxKesEvolutions)}: it never evolves backwards (a spent
-   * period can't be re-signed) nor to/ past the opcert's end (that key can't sign there, and
-   * over-evolving would burn the remaining periods). No correctness change — only timing.
+   * Pure forward evolution and a no-op outside the valid window {@code (kesKeyPeriod,
+   * maxKesEvolutions)}: it never evolves backwards (a spent period can't be re-signed) nor to/ past
+   * the opcert's end (that key can't sign there, and over-evolving would burn the remaining
+   * periods). No correctness change — only timing.
    *
    * @param slot the current wall-clock slot to warm the key up to
    * @return the number of periods evolved (0 if already current or the window forbids it)
@@ -1646,8 +1632,9 @@ public final class ForgeLoop {
    * ({@code keyPeriod < 0}, e.g. a preprod opcert mistakenly loaded by the lower-slot preview).
    *
    * <p>{@code keyPeriod}/{@code periodsRemaining} are <b>saturating</b> reports of a {@code long}
-   * computation (see {@link #kesStatus}): the flags are always computed from the exact values, so an
-   * absurd period difference reads as a clamped extreme rather than wrapping into the healthy window.
+   * computation (see {@link #kesStatus}): the flags are always computed from the exact values, so
+   * an absurd period difference reads as a clamped extreme rather than wrapping into the healthy
+   * window.
    */
   public record KesStatus(
       int keyPeriod, int maxPeriods, int periodsRemaining, boolean expired, boolean expiringSoon) {}
@@ -1656,12 +1643,13 @@ public final class ForgeLoop {
    * Compute the {@link KesStatus} for {@code slot} from the opcert's KES window.
    *
    * <p>The period arithmetic is done in {@code long}, exactly as the forge path does it — this line
-   * used to narrow {@code blockKesPeriod - opcert.kesPeriod()} with an unchecked {@code (int)} cast,
-   * so a wildly mis-dated opcert (a wrong-network key, a corrupt {@code kesPeriod}) could wrap the
-   * difference back into {@code [0, maxKesEvolutions)} and print "opcert ok" for a key that cannot
-   * sign anything. The verdicts below are therefore computed from the un-narrowed values; only the
-   * reported numbers are saturated into the record's {@code int} fields (telemetry, and the record's
-   * shape is public API), so a wrapped period can never masquerade as a healthy one.
+   * used to narrow {@code blockKesPeriod - opcert.kesPeriod()} with an unchecked {@code (int)}
+   * cast, so a wildly mis-dated opcert (a wrong-network key, a corrupt {@code kesPeriod}) could
+   * wrap the difference back into {@code [0, maxKesEvolutions)} and print "opcert ok" for a key
+   * that cannot sign anything. The verdicts below are therefore computed from the un-narrowed
+   * values; only the reported numbers are saturated into the record's {@code int} fields
+   * (telemetry, and the record's shape is public API), so a wrapped period can never masquerade as
+   * a healthy one.
    */
   public KesStatus kesStatus(long slot) {
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
