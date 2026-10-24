@@ -133,20 +133,75 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
   }
 
   /**
-   * Minimal-form CBOR unsigned integer, via the shared {@link CborWriter} codec. Package-visible:
-   * the Byron helpers ({@link ByronObft}) build the same wire shapes, so they share this one
-   * instead of carrying a duplicate.
+   * Minimal-form CBOR unsigned integer, encoded directly in one allocation: the exact bytes {@link
+   * CborWriter#writeUInt} produced (unsigned comparison, so a high-bit {@code long} still encodes
+   * as the 9-byte major-0 form). Package-visible: the Byron helpers ({@link ByronObft}) build the
+   * same wire shapes, so they share this one instead of carrying a duplicate.
    */
   static byte[] cborUInt(long v) {
-    return new CborWriter().writeUInt(v).toByteArray();
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      return new byte[] {(byte) v};
+    }
+    if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      return new byte[] {(byte) 0x18, (byte) v};
+    }
+    if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      return new byte[] {(byte) 0x19, (byte) (v >> 8), (byte) v};
+    }
+    if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      return new byte[] {
+        (byte) 0x1A, (byte) (v >> 24), (byte) (v >> 16), (byte) (v >> 8), (byte) v
+      };
+    }
+    return new byte[] {
+      (byte) 0x1B,
+      (byte) (v >> 56),
+      (byte) (v >> 48),
+      (byte) (v >> 40),
+      (byte) (v >> 32),
+      (byte) (v >> 24),
+      (byte) (v >> 16),
+      (byte) (v >> 8),
+      (byte) v
+    };
   }
 
   /**
-   * Definite-length CBOR byte-string (minimal length header ‖ bytes), via the shared codec.
-   * Package-visible, shared with {@link ByronObft} like {@link #cborUInt}.
+   * Definite-length CBOR byte-string (minimal length header ‖ bytes), encoded directly in one
+   * allocation: the exact bytes {@link CborWriter#writeBytes} produced. Package-visible, shared
+   * with {@link ByronObft} like {@link #cborUInt}.
    */
   static byte[] cborByteString(byte[] bytes) {
-    return new CborWriter(9 + bytes.length).writeBytes(bytes).toByteArray();
+    int n = bytes.length;
+    if (n < 24) {
+      byte[] out = new byte[1 + n];
+      out[0] = (byte) (0x40 | n);
+      System.arraycopy(bytes, 0, out, 1, n);
+      return out;
+    }
+    if (n <= 0xFF) {
+      byte[] out = new byte[2 + n];
+      out[0] = (byte) 0x58;
+      out[1] = (byte) n;
+      System.arraycopy(bytes, 0, out, 2, n);
+      return out;
+    }
+    if (n <= 0xFFFF) {
+      byte[] out = new byte[3 + n];
+      out[0] = (byte) 0x59;
+      out[1] = (byte) (n >> 8);
+      out[2] = (byte) n;
+      System.arraycopy(bytes, 0, out, 3, n);
+      return out;
+    }
+    byte[] out = new byte[5 + n];
+    out[0] = (byte) 0x5A;
+    out[1] = (byte) (n >> 24);
+    out[2] = (byte) (n >> 16);
+    out[3] = (byte) (n >> 8);
+    out[4] = (byte) n;
+    System.arraycopy(bytes, 0, out, 5, n);
+    return out;
   }
 
   /** Concatenation. Package-visible, shared with {@link ByronObft} and {@link ByronGenesisUtxo}. */

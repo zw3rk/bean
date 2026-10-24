@@ -44,25 +44,25 @@ import java.util.concurrent.atomic.AtomicReference;
  * aggregate shape — front, tip, length — is published as an immutable {@link View} swapped
  * atomically into an {@link AtomicReference}, exactly as {@code LsmUtxoStore} publishes its
  * immutable run list. {@link ChainDb#tip()} reads it with no lock: the forge path, the late-forge
- * spin and every fork-choice comparison ask for the tip constantly, and a monitor read there
- * queues them behind block adoption and the settler for no benefit — the tip moves again the
- * instant the monitor is released, so blocking never bought a fresher answer, only contention.
+ * spin and every fork-choice comparison ask for the tip constantly, and a monitor read there queues
+ * them behind block adoption and the settler for no benefit — the tip moves again the instant the
+ * monitor is released, so blocking never bought a fresher answer, only contention.
  *
  * <p><b>The bulk barrier — a reorg publishes once.</b> A fork switch is a rollback followed by N
  * appends. Applied naively that would publish N+1 views, so a lock-free tip reader could observe
- * the chain part-way through a reorg — a state that never existed as a chain the node had
- * selected. {@link #beginBulk}/{@link #endBulk} suppress publication for the duration, so the
- * whole switch becomes ONE swap: a reader sees the pre-switch chain or the post-switch chain and
- * nothing between. This is the property that used to hold only <em>incidentally</em>, because
- * every reader happened to take the same monitor the switch held; it is now a property of the
- * type, and it survives readers that do not take the monitor.
+ * the chain part-way through a reorg — a state that never existed as a chain the node had selected.
+ * {@link #beginBulk}/{@link #endBulk} suppress publication for the duration, so the whole switch
+ * becomes ONE swap: a reader sees the pre-switch chain or the post-switch chain and nothing
+ * between. This is the property that used to hold only <em>incidentally</em>, because every reader
+ * happened to take the same monitor the switch held; it is now a property of the type, and it
+ * survives readers that do not take the monitor.
  *
- * <p><b>Threading.</b> {@link #view()} is safe from any thread and takes no lock. Everything else
- * — every mutator, the two index probes, and the ordered-scan accessors — requires the caller to
- * hold {@link ChainDb}'s instance monitor, which is also what keeps a composite reader such as
- * {@code ChainDb.size()} atomic against the settler. The index probes deliberately stay
- * monitor-guarded: a concurrent index would resolve a single key atomically but would expose the
- * half-applied reorg the barrier exists to hide.
+ * <p><b>Threading.</b> {@link #view()} is safe from any thread and takes no lock. Everything else —
+ * every mutator, the two index probes, and the ordered-scan accessors — requires the caller to hold
+ * {@link ChainDb}'s instance monitor, which is also what keeps a composite reader such as {@code
+ * ChainDb.size()} atomic against the settler. The index probes deliberately stay monitor-guarded: a
+ * concurrent index would resolve a single key atomically but would expose the half-applied reorg
+ * the barrier exists to hide.
  */
 final class VolatileFragment {
 
@@ -130,8 +130,8 @@ final class VolatileFragment {
 
   /**
    * The oldest block actually held right now, or {@code null} — the live deque, not the published
-   * view, so writer-side logic inside a bulk sees the chain as it stands rather than as it was
-   * last published.
+   * view, so writer-side logic inside a bulk sees the chain as it stands rather than as it was last
+   * published.
    */
   StoredBlock liveFront() {
     return blocks.peekFirst();
@@ -169,19 +169,30 @@ final class VolatileFragment {
     return new ArrayList<>(blocks);
   }
 
-  /** The blocks strictly after {@code ancestorHash}, oldest-first; empty when it is the tip. */
+  /**
+   * The blocks strictly after {@code ancestorHash}, oldest-first; empty when it is the tip. The
+   * anchor is usually near the tip, so the tail-first walk stops at the boundary instead of
+   * scanning the whole fragment.
+   */
   List<StoredBlock> suffixAfter(byte[] ancestorHash) {
-    List<StoredBlock> suffix = new ArrayList<>();
-    boolean past = false;
-    for (StoredBlock block : blocks) {
-      if (past) {
-        suffix.add(block);
-      }
-      if (Arrays.equals(block.hash(), ancestorHash)) {
-        past = true;
-      }
+    if (ancestorHash == null
+        || blocks.isEmpty()
+        || !byHash.containsKey(new HashKey(ancestorHash))) {
+      return List.of();
     }
-    return suffix;
+    if (Arrays.equals(blocks.peekLast().hash(), ancestorHash)) {
+      return List.of();
+    }
+    List<StoredBlock> suffix = new ArrayList<>();
+    for (var it = blocks.descendingIterator(); it.hasNext(); ) {
+      StoredBlock block = it.next();
+      if (Arrays.equals(block.hash(), ancestorHash)) {
+        java.util.Collections.reverse(suffix);
+        return suffix;
+      }
+      suffix.add(block);
+    }
+    return List.of();
   }
 
   // ---- mutators (caller holds ChainDb's instance monitor) ------------------------------------
@@ -247,8 +258,8 @@ final class VolatileFragment {
 
   /**
    * Begin a multi-step chain change (a fork switch: one rollback plus N appends). Publication is
-   * suppressed until the matching {@link #endBulk}, so the whole change reaches readers as a
-   * single atomic swap. Must be balanced in a {@code finally}.
+   * suppressed until the matching {@link #endBulk}, so the whole change reaches readers as a single
+   * atomic swap. Must be balanced in a {@code finally}.
    */
   void beginBulk() {
     bulkDepth++;

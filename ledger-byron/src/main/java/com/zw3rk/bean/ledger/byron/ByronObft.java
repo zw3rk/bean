@@ -300,6 +300,12 @@ public final class ByronObft {
         : new ObftResult.InvalidSignature();
   }
 
+  /** Copy a verbatim raw-item slice into {@code dst} at {@code pos}, returning past the end. */
+  private static int copyRaw(MemorySegment seg, int len, byte[] dst, int pos) {
+    MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0, dst, pos, len);
+    return pos + len;
+  }
+
   /** Parse a Byron block's header into its to-sign, signature, and decoded epoch/slot. */
   private static Optional<Parsed> parse(byte[] rawBlock) {
     // AR4-13: a malformed CBOR blob must map to the Malformed verdict (Optional.empty), not throw
@@ -364,14 +370,22 @@ public final class ByronObft {
     long epoch = sr.readUInt();
     long slotInEpoch = sr.readUInt();
 
-    byte[] toSign =
-        ByronWitness.concat(
-            new byte[] {(byte) 0x85},
-            CborSegments.bytes(prev),
-            CborSegments.bytes(proof),
-            slot.toArray(ValueLayout.JAVA_BYTE),
-            CborSegments.bytes(difficulty),
-            CborSegments.bytes(extra));
+    // The to-sign is the 5-element header array head (0x85) followed by the five verbatim
+    // field encodings: assemble it directly from the raw-item slices, without converting each
+    // one to a byte[] first.
+    int prevLen = Math.toIntExact(prev.byteSize());
+    int proofLen = Math.toIntExact(proof.byteSize());
+    int slotLen = Math.toIntExact(slot.byteSize());
+    int diffLen = Math.toIntExact(difficulty.byteSize());
+    int extraLen = Math.toIntExact(extra.byteSize());
+    byte[] toSign = new byte[1 + prevLen + proofLen + slotLen + diffLen + extraLen];
+    toSign[0] = (byte) 0x85;
+    int pos = 1;
+    pos = copyRaw(prev, prevLen, toSign, pos);
+    pos = copyRaw(proof, proofLen, toSign, pos);
+    pos = copyRaw(slot, slotLen, toSign, pos);
+    pos = copyRaw(difficulty, diffLen, toSign, pos);
+    copyRaw(extra, extraLen, toSign, pos);
     return Optional.of(
         new Parsed(
             false, toSign, headerGenesisKey, sig.get(), epoch, slotInEpoch, headerProtocolMagic));
