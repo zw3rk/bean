@@ -94,7 +94,8 @@ public final class FetchedBlockVerifier {
               + expectedHeader.eraIndex()
               + ")");
     }
-    verifyPointMatchesHeader(point, expectedHeader);
+    byte[] expectedHash = expectedHeader.headerHash();
+    verifyPointMatchesHeader(point, expectedHeader, expectedHash);
 
     BlockView view;
     try {
@@ -113,7 +114,7 @@ public final class FetchedBlockVerifier {
     }
 
     verifyEra(point, expectedHeader, view);
-    verifyHeaderIdentity(point, expectedHeader, view);
+    verifyHeaderIdentity(point, expectedHeader, view, expectedHash);
     verifyHeaderFields(point, expectedHeader, view.header());
     verifyActualBodySizeCeiling(point, view, maxBlockBodySize);
     verifyBodyHash(point, expectedHeader, view);
@@ -125,12 +126,12 @@ public final class FetchedBlockVerifier {
    * D-BSIZE (partial): apply the AR4-02 ceiling to the ACTUAL body length, not only to the declared
    * one.
    *
-   * <p>The ceiling above compares {@code maxBlockBodySize} against {@code expectedHeader.bodySize()}
-   * — a number the block's own author chose. A leader declaring {@code block_body_size = 1} while
-   * shipping a megabyte-sized body passes it, and passes the body-hash check too, because the hash
-   * commits to the body's bytes and not to the declared length. The receive-side bound was
-   * therefore bypassable by under-declaring, which is the half of D-BSIZE this closes: the bound now
-   * also binds the bytes actually delivered.
+   * <p>The ceiling above compares {@code maxBlockBodySize} against {@code
+   * expectedHeader.bodySize()} — a number the block's own author chose. A leader declaring {@code
+   * block_body_size = 1} while shipping a megabyte-sized body passes it, and passes the body-hash
+   * check too, because the hash commits to the body's bytes and not to the declared length. The
+   * receive-side bound was therefore bypassable by under-declaring, which is the half of D-BSIZE
+   * this closes: the bound now also binds the bytes actually delivered.
    *
    * <p><b>Why this bounds the received bytes and not the declared-size equality.</b> The received
    * length is not upstream's comparand: `rb-67555-dijkstra-nonseg-330tx.cbor` declares 66 007, the
@@ -193,7 +194,8 @@ public final class FetchedBlockVerifier {
     }
   }
 
-  private static void verifyPointMatchesHeader(Point point, BlockHeader expectedHeader) {
+  private static void verifyPointMatchesHeader(
+      Point point, BlockHeader expectedHeader, byte[] expectedHash) {
     if (point.isOrigin()) {
       return;
     }
@@ -201,7 +203,7 @@ public final class FetchedBlockVerifier {
       throw new ProtocolException(
           "block-fetch request point slot does not match ChainSync header at " + point);
     }
-    if (!Arrays.equals(point.hash(), expectedHeader.headerHash())) {
+    if (!Arrays.equals(point.hash(), expectedHash)) {
       throw new ProtocolException(
           "block-fetch request point hash does not match ChainSync header at " + point);
     }
@@ -227,8 +229,8 @@ public final class FetchedBlockVerifier {
   }
 
   private static void verifyHeaderIdentity(
-      Point point, BlockHeader expectedHeader, BlockView view) {
-    if (!Arrays.equals(view.headerHash(), expectedHeader.headerHash())) {
+      Point point, BlockHeader expectedHeader, BlockView view, byte[] expectedHash) {
+    if (!Arrays.equals(view.headerHash(), expectedHash)) {
       throw new ProtocolException("block-fetch returned the wrong block at " + point);
     }
   }

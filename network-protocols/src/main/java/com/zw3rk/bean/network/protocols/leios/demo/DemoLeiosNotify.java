@@ -291,7 +291,7 @@ public sealed interface DemoLeiosNotify {
    */
   default byte[] encode(WireGeneration wire) {
     int key = key(this, wire);
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter(encodeCapacity());
     switch (this) {
       case RequestNext ignored -> w.writeArrayHeader(1).writeUInt(key);
       case BlockAnnouncement m -> {
@@ -340,6 +340,22 @@ public sealed interface DemoLeiosNotify {
    * {@code m}'s tag on {@code wire}'s table: W36 = ouroboros-consensus {@code 7db3f7c0} / {@code
    * cbd10033} {@code LeiosDemoOnlyTestNotify.hs:263-290}; W41 = {@code 5cc95f4c} {@code :303-336}.
    */
+  /** Pre-size the encode writer so the byte-carrying shapes never regrow. */
+  private int encodeCapacity() {
+    return switch (this) {
+      case RequestNext ignored -> 8;
+      case BlockAnnouncement m ->
+          m.hasRbHeader() ? 16 + m.rbHeader().length : 64 + m.announcement().ebHash().length;
+      case BlockOffer ignored -> 80;
+      case BlockTxsOffer ignored -> 64;
+      // One array head plus, per vote, the [rbHash32, voterId, sig48] triple.
+      case Votes m -> 16 + m.votes().size() * 104;
+      case Done ignored -> 8;
+      case Quit ignored -> 8;
+      case Canceled ignored -> 8;
+    };
+  }
+
   private static int key(DemoLeiosNotify m, WireGeneration wire) {
     return switch (wire) {
       case W36 ->

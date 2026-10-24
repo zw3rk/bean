@@ -66,8 +66,12 @@ import java.util.concurrent.locks.ReentrantLock;
 final class EgressScheduler {
 
   private final ReentrantLock lock = new ReentrantLock();
-  // Signalled whenever the bearer frees up (end / shutdown) so waiters re-evaluate their gate.
-  private final Condition available = lock.newCondition();
+  // Signalled when the bearer frees up for a HIGH waiter (end / shutdown). Split from
+  // lowAvailable so waking one class never stamps the other awake.
+  private final Condition highAvailable = lock.newCondition();
+  // Signalled when the bearer frees up for a LOW waiter (end / shutdown). LOW additionally yields
+  // to any waiting HIGH, so a HIGH arrival still jumps the LOW backlog.
+  private final Condition lowAvailable = lock.newCondition();
 
   // True while a writer holds the bearer. The core mutual-exclusion flag.
   private boolean busy;
@@ -108,16 +112,23 @@ final class EgressScheduler {
         // race can never let a LOW writer slip past a still-waiting HIGH one.
         if (high) {
           while (busy && !closed) {
-            available.awaitUninterruptibly();
+            highAvailable.awaitUninterruptibly();
           }
         } else {
           while ((busy || waitingHigh > 0) && !closed) {
-            available.awaitUninterruptibly();
+            lowAvailable.awaitUninterruptibly();
           }
         }
         if (closed) {
           // Never grant a slot on a torn-down bearer: fail fast without marking busy, so we cannot
-          // start two concurrent writes into a half-closed bearer during teardown.
+          // start two concurrent writes into a half-closed bearer during teardown. Wake one waiter
+          // so a thread parked after shutdown's broadcast still fails fast instead of hanging on a
+          // bearer that will never free up.
+          if (waitingHigh > 0) {
+            highAvailable.signal();
+          } else if (waitingLow > 0) {
+            lowAvailable.signal();
+          }
           throw new MuxException("mux egress scheduler closed");
         }
         busy = true;
@@ -141,9 +152,14 @@ final class EgressScheduler {
     lock.lock();
     try {
       busy = false;
-      // Wake everyone; each re-checks its own class gate, so a waiting HIGH writer wins the race
-      // against any LOW writer for the freed bearer.
-      available.signalAll();
+      // Wake a single waiter — a HIGH one if any is parked, else a LOW one. The woken thread
+      // re-checks its own class gate, so a waiting HIGH writer still wins the race against any LOW
+      // writer for the freed bearer, with one wakeup instead of a stampede.
+      if (waitingHigh > 0) {
+        highAvailable.signal();
+      } else if (waitingLow > 0) {
+        lowAvailable.signal();
+      }
     } finally {
       lock.unlock();
     }
@@ -158,7 +174,8 @@ final class EgressScheduler {
     lock.lock();
     try {
       closed = true;
-      available.signalAll();
+      highAvailable.signalAll();
+      lowAvailable.signalAll();
     } finally {
       lock.unlock();
     }

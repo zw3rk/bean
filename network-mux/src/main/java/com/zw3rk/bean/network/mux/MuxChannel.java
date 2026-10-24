@@ -807,7 +807,11 @@ public final class MuxChannel {
     }
     System.arraycopy(data, off, buf, writePos, len);
     writePos += len;
+    int before = bufferedBytes;
     bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
+    if (mux != null) {
+      mux.addBufferedIngressBytes((long) bufferedBytes - before);
+    }
   }
 
   /**
@@ -852,6 +856,7 @@ public final class MuxChannel {
       writePos -= readPos;
       readPos = 0;
     }
+    int before = bufferedBytes;
     bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
     resetFrame(); // the framed item is gone; frame the next message from the new readPos
     // NET3-1: the drain above lowered this bearer's backlog without a new inbound SDU, so the
@@ -860,6 +865,7 @@ public final class MuxChannel {
     // null
     // guard keeps the established unit-test seam (channels built with a null mux).
     if (mux != null) {
+      mux.addBufferedIngressBytes((long) bufferedBytes - before);
       mux.noteDrained();
     }
   }
