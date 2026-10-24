@@ -581,14 +581,23 @@ final class ConwayOutputCodec {
       throw new CborException("Empty Assets are not allowed");
     }
     Map<AssetId, BigInteger> quantities = new HashMap<>();
+    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>();
     for (var policyEntry : policyMap.entrySet()) {
       byte[] policyId = policyEntry.getKey().array();
       for (var assetEntry : policyEntry.getValue().entrySet()) {
         BigInteger amount = assetEntry.getValue();
         if (amount.signum() != 0) {
           quantities.put(new AssetId(policyId, assetEntry.getKey().array()), amount);
+          nonEmptyPolicies.add(policyEntry.getKey());
         }
       }
+    }
+    // CBOR-35 / FEE-09 / RUL-26: upstream `isMultiAssetSmallEnough` decoder check
+    // (Mary/Value.hs:341, 743-745) — 44 bytes per asset plus 28 bytes per policy, bounded by
+    // a Word16 representation.
+    long repOverhead = 44L * quantities.size() + 28L * nonEmptyPolicies.size();
+    if (repOverhead > 65535L) {
+      throw new CborException("MultiAsset exceeds max representation overhead: " + repOverhead);
     }
     return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
   }
