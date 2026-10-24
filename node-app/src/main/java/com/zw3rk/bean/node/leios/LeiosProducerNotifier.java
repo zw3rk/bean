@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.leios.EbForge;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TransactionRef;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -221,10 +222,16 @@ public final class LeiosProducerNotifier {
     boolean boundExUnits = maxEbExUnitsMem != Long.MAX_VALUE || maxEbExUnitsSteps != Long.MAX_VALUE;
     long usedMem = 0;
     long usedSteps = 0;
+    // LEI44-1: ids of overflow candidates skipped above (reserved, unreadable, or over budget).
+    // A later candidate spending, referencing, or collateral-consuming a skipped candidate's
+    // output could never validate without its parent, so it is skipped too — cascading down the
+    // overflow list — instead of being packed into an EB whose closure cannot resolve it.
+    Set<String> skippedTxIds = new HashSet<>();
     List<Mempool.Tx> snapshot = new ArrayList<>(Math.min(candidates.size(), MAX_TXS_PER_EB));
     for (Mempool.Tx tx : candidates) {
       String id = java.util.HexFormat.of().formatHex(tx.transaction().txId());
-      if (reservedTxIds.contains(id)) {
+      if (reservedTxIds.contains(id) || dependsOnSkipped(tx, skippedTxIds)) {
+        skippedTxIds.add(id);
         continue;
       }
       if (boundExUnits) {
@@ -232,6 +239,7 @@ public final class LeiosProducerNotifier {
         if (units == null) {
           // A held body the projection cannot read carries unbudgetable execution units: skip it
           // rather than pack past the governed budget (BlockPacker drops it the same way).
+          skippedTxIds.add(id);
           continue;
         }
         long nextMem = saturatingAdd(usedMem, units[0]);
@@ -240,7 +248,9 @@ public final class LeiosProducerNotifier {
         // budget rather than a small wrapped one.
         if (Long.compareUnsigned(nextMem, maxEbExUnitsMem) > 0
             || Long.compareUnsigned(nextSteps, maxEbExUnitsSteps) > 0) {
-          continue; // over budget: skip, and keep considering smaller subsequent candidates
+          // over budget: skip, and keep considering smaller subsequent candidates
+          skippedTxIds.add(id);
+          continue;
         }
         usedMem = nextMem;
         usedSteps = nextSteps;
@@ -319,6 +329,37 @@ public final class LeiosProducerNotifier {
       }
     }
     return new long[] {mem, steps};
+  }
+
+  /**
+   * Whether {@code tx} spends, reads, or collateral-consumes an output of a transaction already
+   * recorded in {@code skippedTxIds}. Inputs name the spent output's creating transaction by id, so
+   * a match means the parent is absent from this EB and the child could never resolve.
+   */
+  private static boolean dependsOnSkipped(Mempool.Tx tx, Set<String> skippedTxIds) {
+    if (skippedTxIds.isEmpty()) {
+      return false;
+    }
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    for (Transaction.Input in : tx.transaction().inputs()) {
+      if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+        return true;
+      }
+    }
+    for (Transaction.Input in : tx.transaction().referenceInputs()) {
+      if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+        return true;
+      }
+    }
+    Transaction.Collateral collateral = tx.transaction().collateral();
+    if (collateral != null) {
+      for (Transaction.Input in : collateral.inputs()) {
+        if (skippedTxIds.contains(hex.formatHex(in.txId()))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Unsigned saturating addition over 64-bit words: a sum past {@code 2^64 - 1} stays there. */
