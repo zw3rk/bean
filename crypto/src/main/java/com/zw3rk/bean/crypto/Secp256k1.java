@@ -73,16 +73,12 @@ public final class Secp256k1 {
    *   <li>the signature verifies against {@code publicKey} for {@code message}.
    * </ul>
    *
-   * <p>This is a fail-closed boolean predicate: any non-canonical input returns {@code false}. The
-   * one exception is a 33-byte key with a valid {@code 0x02}/{@code 0x03} prefix whose x-coordinate
-   * is not on the curve — that is a bad public-key <em>encoding</em> (not a non-verifying
-   * signature), which the Plutus builtin must report as a script error, so it throws {@link
-   * IllegalArgumentException} for {@code BuiltinCrypto.verifyEcdsaSecp256k1} to translate. It does
-   * not otherwise distinguish "malformed" from "well-formed but not verifying" — a caller that
-   * needs the Plutus error-vs-False distinction (a script ERROR on a bad length/range vs the
-   * boolean False on a high-S / non-verifying sig) layers that on top, as {@code
-   * BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected by this
-   * method's existence).
+   * <p>This is a total, fail-closed boolean predicate: any malformed or non-canonical input returns
+   * {@code false} (it never throws). It does not distinguish "malformed" from "well-formed but not
+   * verifying" — a caller that needs the Plutus error-vs-False distinction (a script ERROR on a bad
+   * length/range vs the boolean False on a high-S / non-verifying sig) layers that on top, as
+   * {@code BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected
+   * by this method's existence).
    *
    * @param publicKey the 33-byte compressed public key (upstream pins {@code
    *     SECP256K1_ECDSA_PUBKEY_BYTES = 33}; the 65-byte uncompressed form is non-canonical → false)
@@ -113,27 +109,19 @@ public final class Secp256k1 {
     if (r.signum() <= 0 || r.compareTo(n) >= 0 || s.signum() <= 0 || s.compareTo(n) >= 0) {
       return false;
     }
-    // A 33-byte key with a valid prefix whose x-coordinate is not on the curve: the Plutus
-    // builtin reports this as a script error (a bad public-key encoding), so surface it as an
-    // exception for BuiltinCrypto to translate; every other non-canonical shape above is false.
-    final ECPoint q;
-    try {
-      q = DOMAIN.getCurve().decodePoint(publicKey);
-    } catch (IllegalArgumentException notOnCurve) {
-      throw new IllegalArgumentException("Invalid compressed secp256k1 public key", notOnCurve);
-    }
-    if (q.isInfinity()) {
-      throw new IllegalArgumentException("Invalid compressed secp256k1 public key");
-    }
     // BIP-62 low-S canonicality: reject s > N/2.
     if (s.compareTo(N_HALF) > 0) {
       return false;
     }
-    // The single ECPoint decompression above feeds the vetted BouncyCastle verify; fail closed on
-    // any signer-level refusal.
+    // Single ECPoint decompression feeding the vetted BouncyCastle verify; fail closed on any
+    // malformed public key or signer-level refusal.
     try {
+      ECPoint q = DOMAIN.getCurve().decodePoint(publicKey);
+      if (q.isInfinity()) {
+        return false;
+      }
       return verifyPoint(q, message, r, s);
-    } catch (RuntimeException badSignature) {
+    } catch (RuntimeException badKeyOrSignature) {
       return false;
     }
   }

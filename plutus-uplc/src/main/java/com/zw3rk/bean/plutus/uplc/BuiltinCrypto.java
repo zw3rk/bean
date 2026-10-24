@@ -117,6 +117,7 @@ final class BuiltinCrypto {
   private static final java.math.BigInteger SECP256K1_N =
       new java.math.BigInteger(
           "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
+  private static final java.math.BigInteger SECP256K1_N_HALF = SECP256K1_N.shiftRight(1);
 
   static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
@@ -148,11 +149,9 @@ final class BuiltinCrypto {
     // Upstream (PlutusCore/Crypto/Secp256k1.hs) parses and validates the public key FIRST
     // (EvaluationFailure on a bad key) and only afterwards inspects the signature: a bad key
     // must abort even when the signature would otherwise evaluate to False (out-of-range or
-    // high-S).
-    // Upstream validates the key encoding (not just its width) before looking at the signature,
-    // so a bad key aborts even when the signature would otherwise evaluate to False: check the
-    // compressed prefix here, and let verifyCanonical's single ECPoint decompression reject an
-    // x-coordinate that is not on the curve below.
+    // high-S). Check the compressed prefix up front; verifyOrThrow (or validateCompressedPublicKey
+    // on the high-S early-return branch) performs the single ECPoint decompression before any
+    // False return.
     if (publicKey[0] != 0x02 && publicKey[0] != 0x03)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
     java.math.BigInteger r = new java.math.BigInteger(1, signature, 0, 32);
@@ -162,16 +161,27 @@ final class BuiltinCrypto {
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
     if (s.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
+    // Reject high-S signatures (BIP62 low-S rule): validate the key point first (PLT5-5), then
+    // return False without running ECDSASigner.
+    if (s.compareTo(SECP256K1_N_HALF) > 0) {
+      try {
+        com.zw3rk.bean.crypto.Secp256k1.validateCompressedPublicKey(publicKey);
+      } catch (IllegalArgumentException e) {
+        throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
+      }
+      return new UplcAst.Const.BoolValue(false);
+    }
     try {
-      // Single decode: verifyCanonical decompresses the key once, parses r‖s from the same slices,
-      // and returns false (does not throw) for a high-S or otherwise non-verifying signature —
-      // including r==0 / s==0 — matching libsecp256k1. It throws IllegalArgumentException only for
-      // an undecodable key, which is the invalid-public-key script error above.
+      // Single decode: verifyOrThrow decompresses publicKey once BEFORE checking r/s <= 0, so an
+      // off-curve key with r==0 / s==0 still throws IllegalArgumentException (PLT5-5), while a
+      // valid key with r==0 / s==0 returns false.
       boolean valid =
-          com.zw3rk.bean.crypto.Secp256k1.verifyCanonical(publicKey, message, signature);
+          com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
       return new UplcAst.Const.BoolValue(valid);
     } catch (IllegalArgumentException e) {
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
+    } catch (java.io.IOException e) {
+      throw new RuntimeException("secp256k1 signature decoding failed", e);
     }
   }
 
