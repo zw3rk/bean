@@ -555,7 +555,6 @@ public final class Governance {
       Map<Voter, Map<GovActionId, Vote>> votes,
       Map<Voter, Map<GovActionId, Cert.Anchor>> anchors) {}
 
-  /** Back-compat: voter → action → vote only (each vote's optional anchor is discarded). */
   /**
    * Decode {@code voting_procedures = {+ voter => {+ gov_action_id => voting_procedure}}} (key 19)
    * into voter → action → vote (the anchor on each voting_procedure is discarded).
