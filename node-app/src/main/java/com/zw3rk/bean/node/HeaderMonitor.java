@@ -41,6 +41,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.LongFunction;
 
@@ -219,6 +220,14 @@ public final class HeaderMonitor {
    * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
    */
   private final Map<String, Long> ocertCounters;
+
+  /**
+   * PERF-DS-R2-01: cached immutable snapshot of {@link #ocertCounters}, rebuilt only when a
+   * key/value mapping actually changes. {@link #validationState()} hands this same instance to
+   * every checkpoint until the next real advance, instead of {@code Map.copyOf} per checkpoint.
+   * Null means stale — the next capture rebuilds it.
+   */
+  private Map<String, Long> cachedOcertSnapshot = Map.of();
 
   /**
    * Highest protocol major version seen on the followed chain; -1 before the first header
@@ -491,6 +500,7 @@ public final class HeaderMonitor {
       stakeByPoolId.put(HexFormat.of().formatHex(p.poolId()), p);
     }
     this.ocertCounters = new HashMap<>(initialOcertCounters);
+    this.cachedOcertSnapshot = null; // lazily built by the first validationState()
     this.nonceVerifyStateFile = System.getProperty("cardano.bean.nonce.verify.statefile");
     this.nonceVerifySlot = Long.getLong("cardano.bean.nonce.verify.slot", -1L);
   }
@@ -537,6 +547,9 @@ public final class HeaderMonitor {
     this.currentEpoch = state.currentEpoch();
     this.lastFoldedSlot = state.lastFoldedSlot();
     this.ocertCounters = new HashMap<>(state.ocertCounters());
+    // The fork starts from the anchor's exact snapshot; the state's map is immutable (built by
+    // validationState), so it doubles as this fork's cache until its first real advance.
+    this.cachedOcertSnapshot = state.ocertCounters();
     this.maxProtocolMajor = state.maxProtocolMajor();
     this.leiosPredecessor = state.leiosPredecessor();
     this.nonceVerifyStateFile = null;
@@ -1033,7 +1046,7 @@ public final class HeaderMonitor {
     boolean opcertValid = true;
     Long m = ocertCounters.get(issuerHex);
     if (m == null) {
-      ocertCounters.put(issuerHex, opcertCounter);
+      putOcertCounter(issuerHex, opcertCounter);
       if (!loggedUnknownOcertIssuer) {
         loggedUnknownOcertIssuer = true;
         LOG.log(
@@ -1085,7 +1098,7 @@ public final class HeaderMonitor {
                   + " (CONS-5)");
         }
       } else {
-        ocertCounters.put(issuerHex, opcertCounter); // advance only on a valid counter
+        putOcertCounter(issuerHex, opcertCounter); // advance only on a valid counter
       }
     }
 
@@ -1298,6 +1311,19 @@ public final class HeaderMonitor {
     } else {
       ocertCounters.put(issuerHex, preCheckOcertCounter);
     }
+    cachedOcertSnapshot = null; // the unwind rewrote the mapping — recapture on next capture
+  }
+
+  /**
+   * PERF-DS-R2-01: record an issuer's counter, invalidating the cached snapshot only when the
+   * mapping actually changes (a same-value re-put keeps the previously captured instance, so
+   * repeated headers from one issuer cost no copy).
+   */
+  private void putOcertCounter(String issuerHex, long counter) {
+    Long prev = ocertCounters.put(issuerHex, counter);
+    if (!Objects.equals(prev, counter)) {
+      cachedOcertSnapshot = null;
+    }
   }
 
   /**
@@ -1412,11 +1438,14 @@ public final class HeaderMonitor {
   }
 
   private ValidationState validationState() {
+    if (cachedOcertSnapshot == null) {
+      cachedOcertSnapshot = Map.copyOf(ocertCounters);
+    }
     return new ValidationState(
         nonces,
         currentEpoch,
         lastFoldedSlot,
-        Map.copyOf(ocertCounters),
+        cachedOcertSnapshot,
         maxProtocolMajor,
         leiosPredecessor);
   }
@@ -1427,6 +1456,9 @@ public final class HeaderMonitor {
     lastFoldedSlot = state.lastFoldedSlot();
     ocertCounters.clear();
     ocertCounters.putAll(state.ocertCounters());
+    // The restored state's map is immutable (built by validationState), so it doubles as the
+    // cache until the next real advance.
+    cachedOcertSnapshot = state.ocertCounters();
     maxProtocolMajor = state.maxProtocolMajor();
     leiosPredecessor = state.leiosPredecessor();
   }

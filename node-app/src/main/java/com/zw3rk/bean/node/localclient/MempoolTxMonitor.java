@@ -63,12 +63,53 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
     return ByteBuffer.wrap(GenTx.normalizeGenTxId(rawTxIdCbor));
   }
 
+  /**
+   * PERF-DS-R2-04: block until the mempool snapshot differs from {@code previous} (or {@code
+   * previous} is null), then return the fresh snapshot — but poll the cheap observation ({@link
+   * Mempool#snapshotWithCapacity} reference + slot) every 10ms and only re-encode the held
+   * transactions when the published {@code PrefixList} reference or the slot actually moved. An
+   * unchanged mempool therefore costs no per-transaction clone/encode per poll, while the returned
+   * {@link Snapshot} is identical (same content, same timing-visible behaviour) to the default
+   * re-encoding poll.
+   */
+  @Override
+  public Snapshot awaitSnapshot(Snapshot previous) throws InterruptedException {
+    Mempool.SnapshotWithCapacity prevRaw = mempool.snapshotWithCapacity();
+    long prevSlot = mempool.currentSlot();
+    Snapshot candidate = snapshotFrom(prevRaw, prevSlot);
+    if (!Snapshot.isSameSnapshot(previous, candidate)) {
+      return candidate;
+    }
+    while (true) {
+      Thread.sleep(10);
+      Mempool.SnapshotWithCapacity curRaw = mempool.snapshotWithCapacity();
+      long curSlot = mempool.currentSlot();
+      if (curSlot == prevSlot && curRaw.txs() == prevRaw.txs()) {
+        continue; // same published PrefixList, same slot — nothing to re-encode
+      }
+      prevRaw = curRaw;
+      prevSlot = curSlot;
+      candidate = snapshotFrom(curRaw, curSlot);
+      if (!Snapshot.isSameSnapshot(previous, candidate)) {
+        return candidate;
+      }
+    }
+  }
+
   @Override
   public Snapshot snapshot() {
     // NET5-2: the transaction list and the byte total come from one lock acquisition
     // (snapshotWithCapacity), so the snapshot pairs one mempool state instead of straddling an
     // admission between two acquisitions.
     Mempool.SnapshotWithCapacity captured = mempool.snapshotWithCapacity();
+    return snapshotFrom(captured, mempool.currentSlot());
+  }
+
+  /**
+   * Materialize a {@link Snapshot} from one already-captured mempool observation and its slot, so
+   * both {@link #snapshot()} and {@link #awaitSnapshot} encode the same point in time.
+   */
+  private Snapshot snapshotFrom(Mempool.SnapshotWithCapacity captured, long currentSlot) {
     List<Mempool.Tx> txs = captured.txs();
     List<byte[]> genTxs = new ArrayList<>(txs.size());
     List<byte[]> genTxIds = new ArrayList<>(txs.size());
@@ -87,7 +128,7 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
     }
     // Report the followed tip slot as the acquire slot (POOL-8), matching a synced node; -1 (no tip
     // known yet) is reported as origin (0).
-    long slot = Math.max(0L, mempool.currentSlot());
+    long slot = Math.max(0L, currentSlot);
     if (TRACE) {
       // LF-7 (#186): pin whether LocalTxMonitor (query tx-mempool) sees the mempool. `held` is the
       // mempool's own count; `visible` is what we report (a validation-only tx with no standalone
