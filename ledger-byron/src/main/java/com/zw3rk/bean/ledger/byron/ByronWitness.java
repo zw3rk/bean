@@ -107,6 +107,22 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
    *     0xa0})
    */
   public byte[] derivedAddressRoot(byte[] attributesCbor) {
+    // A 24..255-byte key encodes as a 2-byte-header byte string (0x58 ‖ len), so spendingData is
+    // [0x82, tag, 0x58, len, key...] (4 + key.length bytes) and Address' = [0x83, addrType,
+    // spendingData..., attrs...] assembles directly into 6 + key.length + attrs bytes.
+    if (key.length >= 24 && key.length <= 255) {
+      byte[] addrPrime = new byte[6 + key.length + attributesCbor.length];
+      addrPrime[0] = (byte) 0x83;
+      addrPrime[1] = (byte) addrType();
+      addrPrime[2] = (byte) 0x82;
+      addrPrime[3] = (byte) (redeem ? 0x02 : 0x00);
+      addrPrime[4] = (byte) 0x58;
+      addrPrime[5] = (byte) key.length;
+      System.arraycopy(key, 0, addrPrime, 6, key.length);
+      System.arraycopy(attributesCbor, 0, addrPrime, 6 + key.length, attributesCbor.length);
+      return Blake2b.hash224(Sha3.hash256(addrPrime));
+    }
+    // Non-standard key length (a 1- or 3+-byte CBOR header): fall back to generic concatenation.
     // spendingData = [tag, bstr(key)] with tag 0/2 matching the AddrType.
     byte[] spendingData =
         concat(new byte[] {(byte) 0x82, (byte) (redeem ? 0x02 : 0x00)}, cborByteString(key));
@@ -130,7 +146,7 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
    * Package-visible, shared with {@link ByronObft} like {@link #cborUInt}.
    */
   static byte[] cborByteString(byte[] bytes) {
-    return new CborWriter().writeBytes(bytes).toByteArray();
+    return new CborWriter(9 + bytes.length).writeBytes(bytes).toByteArray();
   }
 
   /** Concatenation. Package-visible, shared with {@link ByronObft} and {@link ByronGenesisUtxo}. */

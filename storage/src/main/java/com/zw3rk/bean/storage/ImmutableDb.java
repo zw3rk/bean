@@ -463,7 +463,7 @@ public final class ImmutableDb implements AutoCloseable {
     Entry e = byHash.get(new HashKey(hash));
     return e == null
         ? Optional.empty()
-        : Optional.of(new ChainExtension.Parent(e.blockNo(), e.slotNo(), e.hash().clone()));
+        : Optional.of(new ChainExtension.Parent(e.blockNo(), e.slotNo(), e.hash()));
   }
 
   /**
@@ -566,7 +566,7 @@ public final class ImmutableDb implements AutoCloseable {
     Entry t = tip;
     return t == null
         ? Optional.empty()
-        : Optional.of(new ChainExtension.Parent(t.blockNo(), t.slotNo(), t.hash().clone()));
+        : Optional.of(new ChainExtension.Parent(t.blockNo(), t.slotNo(), t.hash()));
   }
 
   /**

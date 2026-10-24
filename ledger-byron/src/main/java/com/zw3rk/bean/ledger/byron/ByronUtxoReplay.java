@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.ledger.byron;
 
-import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,9 +63,30 @@ import java.util.Map;
 public final class ByronUtxoReplay {
 
   /**
-   * A UTxO key: a transaction id and an output index. {@link ByteBuffer} gives content equality.
+   * A UTxO key: a transaction id and an output index, with a cached hash. Content equality over the
+   * id bytes plus the index.
    */
-  private record OutRef(ByteBuffer txId, long index) {}
+  private static final class OutRef {
+    final byte[] txId;
+    final long index;
+    final int hash;
+
+    OutRef(byte[] txId, int txIdHash, long index) {
+      this.txId = txId;
+      this.index = index;
+      this.hash = 31 * txIdHash + Long.hashCode(index);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof OutRef r && index == r.index && java.util.Arrays.equals(txId, r.txId);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
 
   /**
    * A running coin sum that never wraps. {@code representable} goes false — and stays false — as
@@ -107,7 +127,8 @@ public final class ByronUtxoReplay {
    * both AVVM and non-AVVM tx ids).
    */
   public void seedOutput(byte[] txId, long index, long coin) {
-    utxo.put(new OutRef(ByteBuffer.wrap(txId.clone()), index), coin);
+    byte[] copy = txId.clone();
+    utxo.put(new OutRef(copy, java.util.Arrays.hashCode(copy), index), coin);
   }
 
   /** Seed a single genesis balance (AVVM redeem key → lovelace). */
@@ -140,26 +161,37 @@ public final class ByronUtxoReplay {
     CoinSum inputs = CoinSum.ZERO;
     // Byron treats a tx's inputs as a set (Validation.hs: S.fromList (txInputs tx)): a repeated
     // input is one spend and counts once in the fee and in the dangling tally.
-    java.util.Set<OutRef> distinct = java.util.LinkedHashSet.newLinkedHashSet(tx.inputs().size());
-    for (ByronTx.Input in : tx.inputs()) {
-      distinct.add(ref(in));
-    }
-    for (OutRef r : distinct) {
-      Long coin = utxo.remove(r);
+    List<ByronTx.Input> ins = tx.inputs();
+    if (ins.size() == 1) {
+      Long coin = utxo.remove(ref(ins.get(0)));
       if (coin == null) {
         dangling++;
       } else {
         inputs = inputs.plus(coin);
       }
+    } else {
+      java.util.Set<OutRef> distinct = java.util.HashSet.newHashSet(ins.size());
+      for (ByronTx.Input in : ins) {
+        distinct.add(ref(in));
+      }
+      for (OutRef r : distinct) {
+        Long coin = utxo.remove(r);
+        if (coin == null) {
+          dangling++;
+        } else {
+          inputs = inputs.plus(coin);
+        }
+      }
     }
     List<ByronTx.Output> outs = tx.outputs();
     CoinSum outputs = CoinSum.ZERO;
-    for (ByronTx.Output out : outs) {
-      outputs = outputs.plus(out.coin());
-    }
-    ByteBuffer txIdBuf = ByteBuffer.wrap(tx.txId());
+    // One tx id (and its hash) shared by every output of this transaction.
+    byte[] txId = tx.txId();
+    int txIdHash = java.util.Arrays.hashCode(txId);
     for (int i = 0; i < outs.size(); i++) {
-      utxo.put(new OutRef(txIdBuf, i), outs.get(i).coin());
+      ByronTx.Output out = outs.get(i);
+      outputs = outputs.plus(out.coin());
+      utxo.put(new OutRef(txId, txIdHash, i), out.coin());
     }
     // Conservation is only decidable when every input resolved: otherwise the input sum understates
     // the true consumed value and any tx would read as value creation.
@@ -218,6 +250,7 @@ public final class ByronUtxoReplay {
   }
 
   private static OutRef ref(ByronTx.Input in) {
-    return new OutRef(ByteBuffer.wrap(in.txId()), in.index());
+    byte[] txId = in.txId();
+    return new OutRef(txId, java.util.Arrays.hashCode(txId), in.index());
   }
 }

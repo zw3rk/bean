@@ -432,12 +432,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     if (runs.get().isEmpty()) {
       return UtxoLookup.ABSENT;
     }
-    // One packed key shared across every run probe and every reclaim retry.
-    final byte[] packed = UtxoRun.packKey(txId, ix);
     for (int attempt = 0; ; attempt++) {
       try {
         for (RunRef rr : runs.get()) { // newest-first
-          UtxoLookup l = rr.run().getPacked(packed);
+          UtxoLookup l = rr.run().get(txId, ix);
           if (!(l instanceof UtxoLookup.Absent)) {
             return l;
           }

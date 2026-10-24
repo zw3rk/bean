@@ -918,7 +918,29 @@ public final class UtxoRun implements AutoCloseable {
 
   /** The 3-state lookup at {@code (txId, ix)}: present value, tombstone, or absent. */
   public UtxoLookup get(byte[] txId, long ix) {
-    return getPacked(packKey(txId, ix));
+    validateKeyArgs(txId, ix);
+    // The 40-byte key is five big-endian words (txId ‖ ix-BE); extract them once and search
+    // word-wise, without materialising a packed key.
+    long w0 = (long) BA_LONG_BE.get(txId, 0);
+    long w1 = (long) BA_LONG_BE.get(txId, 8);
+    long w2 = (long) BA_LONG_BE.get(txId, 16);
+    long w3 = (long) BA_LONG_BE.get(txId, 24);
+    long rec = find(w0, w1, w2, w3, ix);
+    if (rec < 0) {
+      return UtxoLookup.ABSENT;
+    }
+    return valueAt(rec);
+  }
+
+  /** The argument checks {@link #packKeyInto} enforces, for the allocation-free lookup path. */
+  private static void validateKeyArgs(byte[] txId, long ix) {
+    if (txId == null || txId.length != TX_ID_BYTES) {
+      throw new IllegalArgumentException(
+          "txId must be 32 bytes, got " + (txId == null ? "null" : txId.length));
+    }
+    if (ix < 0) {
+      throw new IllegalArgumentException("ix must be >= 0, got " + ix);
+    }
   }
 
   /**
@@ -1026,6 +1048,53 @@ public final class UtxoRun implements AutoCloseable {
       }
     }
     return -1;
+  }
+
+  /**
+   * Binary search for the five big-endian key words {@code (txId ‖ ix-BE)}; the record index, or -1
+   * if absent. Word-wise comparison is exactly byte-wise order (every word is big-endian), so this
+   * resolves identically to the packed-key search, without materialising the 40-byte key.
+   */
+  private long find(long w0, long w1, long w2, long w3, long w4) {
+    long lo = 0;
+    long hi = count - 1;
+    while (lo <= hi) {
+      long mid = (lo + hi) >>> 1;
+      int cmp = compareRecordKey(mid, w0, w1, w2, w3, w4);
+      if (cmp < 0) {
+        lo = mid + 1;
+      } else if (cmp > 0) {
+        hi = mid - 1;
+      } else {
+        return mid;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Unsigned comparison of record {@code i}'s 40-byte key against five big-endian key words — the
+   * word twin of {@link #compareRecordKey(long, byte[])}'s five-word fast path.
+   */
+  private int compareRecordKey(long i, long w0, long w1, long w2, long w3, long w4) {
+    long base = HEADER_BYTES + i * RECORD_BYTES;
+    int c = Long.compareUnsigned(index.get(LONG_BE, base), w0);
+    if (c != 0) {
+      return c;
+    }
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 8), w1);
+    if (c != 0) {
+      return c;
+    }
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 16), w2);
+    if (c != 0) {
+      return c;
+    }
+    c = Long.compareUnsigned(index.get(LONG_BE, base + 24), w3);
+    if (c != 0) {
+      return c;
+    }
+    return Long.compareUnsigned(index.get(LONG_BE, base + 32), w4);
   }
 
   /**
