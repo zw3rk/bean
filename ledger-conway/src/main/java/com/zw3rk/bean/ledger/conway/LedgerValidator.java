@@ -5635,15 +5635,21 @@ public final class LedgerValidator implements AdmissionRules {
         || tx.certificates().certs().isEmpty()) {
       return;
     }
-    Map<String, String> activeVrf =
-        certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
-    Map<String, String> futureVrf =
-        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
+    Map<String, String> activeVrf = null;
+    Map<String, String> futureVrf = null;
     for (Cert c : tx.certificates().certs()) {
       if (!(c instanceof Cert.PoolRegister reg)) {
         continue;
       }
+      if (activeVrf == null) {
+        activeVrf =
+            certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
+        futureVrf =
+            certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
+      }
       noteJudged(MonitoredRule.POOL_VRF_DUPLICATE);
+      final Map<String, String> active = activeVrf;
+      final Map<String, String> future = futureVrf;
       String poolIdHex = HEX.formatHex(reg.poolId());
       String vrfHex = HEX.formatHex(reg.vrfKeyHash());
       String myActiveVrf = activeVrf.get(poolIdHex);
@@ -5653,7 +5659,7 @@ public final class LedgerValidator implements AdmissionRules {
         Optional<String> otherAtTip = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
         if (claimedInPass || otherAtTip.isPresent()) {
           String owner =
-              otherAtTip.orElseGet(() -> otherVrfClaimant(activeVrf, futureVrf, vrfHex, poolIdHex));
+              otherAtTip.orElseGet(() -> otherVrfClaimant(active, future, vrfHex, poolIdHex));
           throw new ValidationException(
               "pool "
                   + poolIdHex
@@ -5694,13 +5700,17 @@ public final class LedgerValidator implements AdmissionRules {
         || tx.certificates().certs().isEmpty()) {
       return;
     }
-    Map<String, String> activeVrf =
-        certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
-    Map<String, String> futureVrf =
-        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
+    Map<String, String> activeVrf = null;
+    Map<String, String> futureVrf = null;
     for (Cert c : tx.certificates().certs()) {
       if (!(c instanceof Cert.PoolRegister reg)) {
         continue;
+      }
+      if (activeVrf == null) {
+        activeVrf =
+            certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
+        futureVrf =
+            certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
       }
       String poolIdHex = HEX.formatHex(reg.poolId());
       String vrfHex = HEX.formatHex(reg.vrfKeyHash());
@@ -7904,17 +7914,18 @@ public final class LedgerValidator implements AdmissionRules {
     // resolves must contribute to that transaction's min-fee surcharge — dropping the size here
     // (the former coin/credential/value-only entry) under-charged a tx referencing a script
     // produced after the snapshot.
+    byte[] address = output.address();
     return new UtxoEntry(
         output.value().coin(),
-        Addresses.paymentCredentialOf(output.address()),
-        Addresses.stakeCredentialOf(output.address()),
+        Addresses.paymentCredentialOf(address),
+        Addresses.stakeCredentialOf(address),
         output.value().multiAsset(),
         output.referenceScript(),
         output.referenceNativeScript(),
         output.referenceScriptHash(),
         output.datum(),
         output.refScriptSize(),
-        Addresses.decodePaymentAddress(output.address()));
+        Addresses.decodePaymentAddress(address));
   }
 
   /** Package-private: {@link WitnessValidator} renders reject messages through the same helper. */

@@ -834,13 +834,18 @@ public final class ScriptContextBuilder {
    * script-purpose plan and ScriptContext cannot assign different redeemer indexes.
    */
   public static List<byte[]> sortedMintPolicies(Transaction tx) {
+    if (tx.mint().quantities().isEmpty()) {
+      return List.of();
+    }
     List<byte[]> policies = new ArrayList<>();
+    Set<BytesKey> seen = HashSet.newHashSet(tx.mint().quantities().size());
     for (AssetId aid : tx.mint().quantities().keySet()) {
-      if (policies.stream().noneMatch(p -> Arrays.equals(p, aid.policyId()))) {
-        policies.add(aid.policyId());
+      byte[] policy = aid.policyId();
+      if (seen.add(BytesKey.of(policy))) {
+        policies.add(policy);
       }
     }
-    policies.sort((x, y) -> Arrays.compareUnsigned(x, y));
+    policies.sort(Arrays::compareUnsigned);
     return policies;
   }
 
@@ -1202,7 +1207,7 @@ public final class ScriptContextBuilder {
    */
   private static final Comparator<Credential> LEDGER_CREDENTIAL_ORDER =
       Comparator.<Credential>comparingInt(c -> c.isScript() ? 0 : 1)
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+          .thenComparing(Credential::compareHashUnsigned);
 
   /**
    * {@code Set.toList ccToRemove}: the removed cold credentials in {@link
@@ -1450,7 +1455,7 @@ public final class ScriptContextBuilder {
     }
     out.sort(
         Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() == keyFirst ? 1 : 0)
-            .thenComparing(e -> e.cred().hash(), (x, y) -> Arrays.compareUnsigned(x, y)));
+            .thenComparing((a, b) -> a.cred().compareHashUnsigned(b.cred())));
     return out;
   }
 
