@@ -172,17 +172,6 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
     return decode(directory.root, directory.root.resolve(FILE).toString(), encoded);
   }
 
-  static boolean inspectTemporary(RollbackUtxoStoreSupport.SecureDirectory directory) {
-    String temporary = FILE + ".tmp";
-    if (!directory.exists(temporary)) {
-      return false;
-    }
-    byte[] encoded =
-        directory.readRegular(temporary, 0, MAXIMUM_BYTES, "provider manifest temporary");
-    decode(directory.root, directory.root.resolve(temporary).toString(), encoded);
-    return true;
-  }
-
   private static Manifest decode(Path dir, String label, byte[] rawBytes) {
     byte[] encoded = verifiedBody(label, rawBytes);
     long fileSize = encoded.length;
