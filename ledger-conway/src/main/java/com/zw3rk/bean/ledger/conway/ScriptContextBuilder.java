@@ -25,6 +25,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -399,6 +400,88 @@ public final class ScriptContextBuilder {
   }
 
   /**
+   * Per-transaction {@code ScriptContext} memo: the redeemer-independent inputs (the sorted input
+   * lists and the encoded {@code TxInfo} {@code byte[]} per language) computed once and shared
+   * across every redeemer of the same transaction. The {@code TxInfo} encoding still runs its
+   * validation first ({@link #guardConwayFeaturesForPlutusV1V2} then the {@code txInfo} build,
+   * before the per-redeemer purpose/{@code scriptInfo}), so a cached hit is indistinguishable from
+   * a fresh build — including which arm throws first. One instance per transaction: the cached
+   * bytes are only valid for the ({@code tx}, {@code ws}, {@code utxo}, {@code slotTime}, {@code
+   * protocolMajor}) it was created with.
+   */
+  static final class TxContextCache {
+    private final Transaction tx;
+    private final WitnessSet ws;
+    private final Map<Transaction.Input, UtxoEntry> utxo;
+    private final SlotTime slotTime;
+    private final int protocolMajor;
+    private List<Transaction.Input> sortedInputs;
+    private List<Transaction.Input> sortedRefInputs;
+    private final Map<WitnessSet.PlutusScript.Language, byte[]> txInfo =
+        new EnumMap<>(WitnessSet.PlutusScript.Language.class);
+
+    TxContextCache(
+        Transaction tx,
+        WitnessSet ws,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        SlotTime slotTime,
+        int protocolMajor) {
+      this.tx = tx;
+      this.ws = ws;
+      this.utxo = utxo;
+      this.slotTime = slotTime;
+      this.protocolMajor = protocolMajor;
+    }
+
+    List<Transaction.Input> sortedInputs() {
+      if (sortedInputs == null) {
+        sortedInputs = ScriptContextBuilder.sortedInputs(tx.inputs());
+      }
+      return sortedInputs;
+    }
+
+    List<Transaction.Input> sortedRefInputs() {
+      if (sortedRefInputs == null) {
+        sortedRefInputs = ScriptContextBuilder.sortedInputs(tx.referenceInputs());
+      }
+      return sortedRefInputs;
+    }
+
+    /**
+     * The encoded {@code TxInfo} for {@code lang}, built once per language. The build keeps the
+     * uncached validation order: the V1/V2 guard, then the {@code txInfo} construction (which is
+     * what can throw a translation error), before the caller builds the per-redeemer purpose or
+     * {@code scriptInfo}.
+     */
+    byte[] txInfo(WitnessSet.PlutusScript.Language lang) {
+      byte[] cached = txInfo.get(lang);
+      if (cached != null) {
+        return cached;
+      }
+      List<Transaction.Input> si = sortedInputs();
+      List<Transaction.Input> sri = sortedRefInputs();
+      byte[] encoded =
+          switch (lang) {
+            case V1 -> {
+              guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V1 TxInfo
+              yield txInfoV1(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+            }
+            case V2 -> {
+              guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V2 TxInfo
+              yield txInfoV2(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+            }
+            case V3 -> txInfoV3(tx, ws, utxo, si, sri, slotTime, protocolMajor);
+            case V4 ->
+                throw new IllegalStateException(
+                    "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps"
+                        + " L2-L4)");
+          };
+      txInfo.put(lang, encoded);
+      return encoded;
+    }
+  }
+
+  /**
    * As above, with the per-block {@code protocolMajor} version. It controls the V3 {@code
    * txInfoTxCerts} deposit translation: a deposit-carrying stake (de)registration's {@code Maybe
    * Lovelace} is {@code Nothing} during the Conway bootstrap phase ({@code protocolMajor == 9}) and
@@ -414,11 +497,34 @@ public final class ScriptContextBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor) {
+    return apply(program, lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, null);
+  }
+
+  /**
+   * As above, sharing the redeemer-independent {@code TxInfo} (and sorted inputs) across the
+   * redeemers of one transaction through {@code cache} (a per-transaction {@link TxContextCache};
+   * {@code null} builds everything fresh). The V3 arm skips the pre-{@code buildContext} {@link
+   * #resolveSpendingDatum} call: the V3 script takes a single argument (the datum is never a
+   * separate script arg) and {@code buildContext} already resolves it inside {@code scriptInfoV3}.
+   */
+  public static UplcAst.Term apply(
+      UplcAst.Program program,
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      TxContextCache cache) {
 
     byte[] redeemerData = redeemer.redeemerCbor();
-    byte[] spendingDatum = resolveSpendingDatum(redeemer, tx, utxo, ws);
+    byte[] spendingDatum =
+        lang == WitnessSet.PlutusScript.Language.V3
+            ? null
+            : resolveSpendingDatum(redeemer, tx, utxo, ws);
     UplcAst.Term ctxArg =
-        dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor));
+        dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, cache));
 
     return switch (lang) {
       case V1, V2 -> {
@@ -479,6 +585,44 @@ public final class ScriptContextBuilder {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor) {
+    return buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, null);
+  }
+
+  /**
+   * As above, sharing the redeemer-independent {@code TxInfo} (and sorted inputs) across the
+   * redeemers of one transaction through {@code cache} (a per-transaction {@link TxContextCache};
+   * {@code null} builds everything fresh). The validation order is unchanged: the V1/V2 guard and
+   * the {@code txInfo} build run before the per-redeemer purpose/{@code scriptInfo}.
+   */
+  public static byte[] buildContext(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      TxContextCache cache) {
+    if (cache != null) {
+      List<Transaction.Input> cachedInputs = cache.sortedInputs();
+      return switch (lang) {
+        case V1 -> scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx));
+        case V2 -> scriptContextV1V2(cache.txInfo(lang), purposeV1V2(redeemer, cachedInputs, tx));
+        case V3 ->
+            scriptContextV3(
+                cache.txInfo(lang),
+                orUnit(redeemer.redeemerCbor()),
+                scriptInfoV3(
+                    redeemer,
+                    cachedInputs,
+                    tx,
+                    resolveSpendingDatum(redeemer, tx, utxo, ws),
+                    protocolMajor));
+        case V4 ->
+            throw new IllegalStateException(
+                "the PlutusV4 ScriptContext is not built by this builder (Plutus V4 steps L2-L4)");
+      };
+    }
 
     List<Transaction.Input> sortedInputs = sortedInputs(tx.inputs());
     List<Transaction.Input> sortedRefInputs = sortedInputs(tx.referenceInputs());
@@ -1759,7 +1903,8 @@ public final class ScriptContextBuilder {
       if (protocolMajor >= BABBAGE_PV && o.datum() != null && o.datum().inline() != null) {
         throw contextErrorFromOutput(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, ix);
       }
-      Credential pay = Addresses.paymentCredentialOf(o.address());
+      byte[] address = o.address();
+      Credential pay = Addresses.paymentCredentialOf(address);
       if (pay == null) {
         if (protocolMajor < BABBAGE_PV) {
           continue; // Alonzo drops a Byron output rather than failing or fabricating one.
@@ -1768,10 +1913,7 @@ public final class ScriptContextBuilder {
       }
       out.add(
           txOutV1(
-              address(
-                  pay,
-                  Addresses.stakeCredentialOf(o.address()),
-                  Addresses.stakePointerOf(o.address())),
+              address(pay, Addresses.stakeCredentialOf(address), Addresses.stakePointerOf(address)),
               value(o.value().coin(), o.value().multiAsset(), true),
               maybeDatumHashV1(o.datum())));
     }
@@ -1802,7 +1944,8 @@ public final class ScriptContextBuilder {
    * {@code null} hash at this point genuinely means "no datum".
    */
   private static byte[] maybeDatumHashV1(Transaction.Output.OutputDatum d) {
-    return d != null && d.hash() != null ? just(b(d.hash())) : nothing();
+    byte[] hash = d == null ? null : d.hash();
+    return hash != null ? just(b(hash)) : nothing();
   }
 
   /**
@@ -1813,11 +1956,13 @@ public final class ScriptContextBuilder {
     if (d == null) {
       return noOutputDatum();
     }
-    if (d.inline() != null) {
-      return outputDatumInline(d.inline());
+    byte[] inline = d.inline();
+    if (inline != null) {
+      return outputDatumInline(inline);
     }
-    if (d.hash() != null) {
-      return outputDatumHash(d.hash());
+    byte[] hash = d.hash();
+    if (hash != null) {
+      return outputDatumHash(hash);
     }
     return noOutputDatum();
   }
@@ -1841,12 +1986,12 @@ public final class ScriptContextBuilder {
    * {@link #outputsV1}.)
    */
   private static byte[] outputAddress(Transaction.Output o, int index) {
-    Credential pay = Addresses.paymentCredentialOf(o.address());
+    byte[] address = o.address();
+    Credential pay = Addresses.paymentCredentialOf(address);
     if (pay == null) {
       throw contextErrorFromOutput(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, index);
     }
-    return address(
-        pay, Addresses.stakeCredentialOf(o.address()), Addresses.stakePointerOf(o.address()));
+    return address(pay, Addresses.stakeCredentialOf(address), Addresses.stakePointerOf(address));
   }
 
   /** Required-signer key hashes, ascending — {@code txInfoSignatories}. */
@@ -1944,13 +2089,16 @@ public final class ScriptContextBuilder {
       List<Transaction.Input> sorted = sortedInputs(tx.inputs());
       if (redeemer.index() >= 0 && redeemer.index() < sorted.size()) {
         UtxoEntry e = utxo.get(sorted.get(redeemer.index()));
-        if (e != null && e.datum() != null) {
-          if (e.datum().inline() != null) {
-            return e.datum().inline();
+        Transaction.Output.OutputDatum datum = e == null ? null : e.datum();
+        if (datum != null) {
+          byte[] inline = datum.inline();
+          if (inline != null) {
+            return inline;
           }
-          if (e.datum().hash() != null) {
+          byte[] hash = datum.hash();
+          if (hash != null) {
             for (byte[] d : ws.plutusDatums()) {
-              if (Arrays.equals(Blake2b.hash256(d), e.datum().hash())) {
+              if (Arrays.equals(Blake2b.hash256(d), hash)) {
                 return d;
               }
             }

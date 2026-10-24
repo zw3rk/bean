@@ -34,7 +34,6 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Bridge between the ledger and the UPLC evaluator for phase-2 script validation.
@@ -175,6 +174,11 @@ public final class Phase2Validator {
       requireCollectableLegacyContexts(tx, plan, slotTime);
     }
 
+    // One redeemer-independent TxInfo (+ sorted inputs) build per language per transaction: the
+    // context prefix is identical for every redeemer, so share it through a per-transaction cache.
+    ScriptContextBuilder.TxContextCache txContexts =
+        new ScriptContextBuilder.TxContextCache(tx, witnessSet, utxo, slotTime, protocolMajor);
+
     // Evaluate each redeemer
     List<String> errors = new ArrayList<>();
     BitSet failed = new BitSet();
@@ -251,7 +255,8 @@ public final class Phase2Validator {
                 witnessSet,
                 utxo,
                 slotTime,
-                protocolMajor);
+                protocolMajor,
+                txContexts);
 
         // Evaluate within the redeemer's DECLARED budget (restricting mode): a script that
         // overruns its declared exUnits aborts (BudgetExhausted, caught below → failed), exactly
@@ -854,6 +859,48 @@ public final class Phase2Validator {
    * the {@code Text} measure mode chosen (NDC-1). The variant-E fallback (bean holds no cost
    * models) measures text by bytes in either mode.
    */
+  /**
+   * Memoized reconstruction of the deployed cost model: rebuilding {@link
+   * CostModelFromFlat.CostModelParts} from the flat on-chain vector on every redeemer dominates
+   * multi-script transactions, but the result depends only on the ({@code CostModels} content,
+   * protocol major, language) triple — which is constant across a transaction's redeemers (and
+   * usually across whole blocks). A single volatile entry is enough: concurrent rebuilds are benign
+   * (the holder is immutable and safely published), and a miss simply rebuilds.
+   */
+  private static final class CostModelCache {
+    final WitnessSet.PlutusScript.Language language;
+    final int protocolMajor;
+    final CostModelFromFlat.CostModelTemplate template;
+    final long[] flatVector;
+    final CostModelFromFlat.CostModelParts parts;
+
+    CostModelCache(
+        WitnessSet.PlutusScript.Language language,
+        int protocolMajor,
+        CostModelFromFlat.CostModelTemplate template,
+        long[] flatVector,
+        CostModelFromFlat.CostModelParts parts) {
+      this.language = language;
+      this.protocolMajor = protocolMajor;
+      this.template = template;
+      this.flatVector = flatVector;
+      this.parts = parts;
+    }
+
+    boolean matches(
+        WitnessSet.PlutusScript.Language language,
+        int protocolMajor,
+        CostModelFromFlat.CostModelTemplate template,
+        long[] flatVector) {
+      return this.language == language
+          && this.protocolMajor == protocolMajor
+          && this.template == template
+          && Arrays.equals(this.flatVector, flatVector);
+    }
+  }
+
+  private static volatile CostModelCache COST_MODEL_CACHE;
+
   static CostModel costModelFor(
       WitnessSet.PlutusScript.Language language,
       ProtocolParams pparams,
@@ -862,10 +909,10 @@ public final class Phase2Validator {
       CostModel.TextMeasureMode textMeasure) {
     int langId = costModelLanguageId(language);
     // A null pparams (or no cost models at all) keeps the variant-E default — several callers pass
-    // null, and the eval path uses pparams only for the cost model.
-    Optional<long[]> deployed =
-        pparams == null ? Optional.empty() : pparams.costModels().forLanguage(langId);
-    if (deployed.isEmpty()) {
+    // null, and the eval path uses pparams only for the cost model. Read the vector straight out
+    // of the map (no per-call clone); it is never mutated, only hashed and compared.
+    long[] flat = pparams == null ? null : pparams.costModels().byLanguage().get(langId);
+    if (flat == null) {
       if (costModelsKnown(pparams)) {
         throw new IllegalStateException(
             "NoCostModel: no deployed cost model for Plutus" + language);
@@ -881,8 +928,14 @@ public final class Phase2Validator {
     // integer-division leaves, so there is no maxBound padding (the G4 fix).
     CostModelFromFlat.CostModelTemplate template =
         CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(order, protocolMajor);
-    CostModelFromFlat.CostModelParts parts =
-        CostModel.fromFlatList(order, deployed.get(), template);
+    CostModelCache cached = COST_MODEL_CACHE;
+    CostModelFromFlat.CostModelParts parts;
+    if (cached != null && cached.matches(language, protocolMajor, template, flat)) {
+      parts = cached.parts;
+    } else {
+      parts = CostModel.fromFlatList(order, flat, template);
+      COST_MODEL_CACHE = new CostModelCache(language, protocolMajor, template, flat.clone(), parts);
+    }
     // Carry the same PV-keyed template as the builtin-SEMANTICS variant, not just the cost-function
     // shape: consByteString's denotation wraps the byte mod 256 under PlutusV1/V2 (variants A/B/D)
     // and is strict [0,255] under PlutusV3 (C/E). A pre-Conway V2 script passing i>255 (or i<0)
