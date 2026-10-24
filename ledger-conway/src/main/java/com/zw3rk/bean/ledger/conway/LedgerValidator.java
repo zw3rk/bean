@@ -2926,10 +2926,24 @@ public final class LedgerValidator implements AdmissionRules {
    * #refScriptSizeCapPerBlock(int, ProtocolParams)}). The count is over the ranking block's own
    * transactions ({@code txSeqBlockBodyL}): sub-transactions and endorser-block transactions are
    * not in it. With no parameters there is no Dijkstra cap to judge against, so the block is not
-   * judged, the posture this validator takes for every parameter-dependent rule. An undecodable
-   * transaction cannot be measured and adds nothing.
+   * judged, the posture this validator takes for every parameter-dependent rule. A transaction
+   * neither decoder reads cannot be measured and adds nothing; a Dijkstra raw-parts transaction the
+   * level projection claims is measured at its top level (see {@link #checkBlockRefScriptSize(List,
+   * TxLevelProjection)}).
    */
   public void checkBlockRefScriptSize(List<ConwayBlockBody.BlockTransaction> txs) {
+    checkBlockRefScriptSize(txs, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #checkBlockRefScriptSize(List)}, projecting a Dijkstra block's raw-parts transactions
+   * through {@code levels}: a transaction the Conway decoder refused ({@code !decoded()}) but that
+   * era's decoder reads still resolves its top-level inputs and reference inputs, and still grows
+   * the block UTxO with its top-level outputs (valid) or collateral return (invalid) — exactly as
+   * {@code Bbody.hs:371-384} threads the top-level {@code txouts} / {@code collOuts}.
+   */
+  public void checkBlockRefScriptSize(
+      List<ConwayBlockBody.BlockTransaction> txs, TxLevelProjection levels) {
     if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR) {
       return;
     }
@@ -2938,7 +2952,7 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     long cap = dijkstra ? pparams.refScriptSizeCapPerBlock() : MAX_REF_SCRIPT_SIZE_PER_BLOCK;
-    long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get);
+    long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get, levels);
     noteJudged(MonitoredRule.REF_SCRIPT_BLOCK_CAP);
     blockMonitored(
         MonitoredRule.REF_SCRIPT_BLOCK_CAP,
@@ -2966,10 +2980,41 @@ public final class LedgerValidator implements AdmissionRules {
       int protocolMajor,
       List<ConwayBlockBody.BlockTransaction> txs,
       java.util.function.Function<Transaction.Input, UtxoEntry> parent) {
+    return totalRefScriptSizeInBlock(protocolMajor, txs, parent, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #checkBlockRefScriptSize(List, TxLevelProjection)}, the shared sum: decoded
+   * transactions tally as before; a raw-parts transaction ({@code !decoded()}) the projection
+   * {@link TxLevelProjection#claimsRawParts claims} is tallied at its top level ({@code
+   * Bbody.hs:371-384} sums over the block's top-level transaction sequence), so its reference
+   * scripts count and its outputs (valid) or collateral return (invalid) resolve for the
+   * transactions after it. A raw-parts transaction the projection does not claim, or whose levels
+   * do not project, still adds nothing.
+   */
+  static long totalRefScriptSizeInBlock(
+      int protocolMajor,
+      List<ConwayBlockBody.BlockTransaction> txs,
+      java.util.function.Function<Transaction.Input, UtxoEntry> parent,
+      TxLevelProjection levels) {
     BlockRefScriptTally tally = new BlockRefScriptTally(protocolMajor, parent);
+    TxLevelProjection projection = levels != null ? levels : TxLevelProjection.active();
     for (ConwayBlockBody.BlockTransaction bt : txs) {
       if (bt.decoded()) {
         tally.add(bt.tx(), bt.valid());
+      } else if (bt.bodyBytes() != null
+          && projection.claimsRawParts(bt.bodyBytes(), bt.witnessBytes())) {
+        List<TxLevelProjection.TxLevel> projected;
+        try {
+          projected = projection.levelsOf(bt.bodyBytes());
+        } catch (RuntimeException malformed) {
+          // A body the projection will not fold cannot be measured — counted as nothing, exactly
+          // as an undecodable transaction is.
+          continue;
+        }
+        if (!projected.isEmpty()) {
+          tally.add(projected.get(projected.size() - 1).conway(), bt.valid());
+        }
       }
     }
     return tally.total();

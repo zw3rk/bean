@@ -2040,6 +2040,17 @@ final class GovernanceBoot {
   }
 
   /**
+   * HDR27-1: the served {@code maxBlockHeaderSize} (positional pparams index 4), for the
+   * accept-side {@code HeaderSizeTooLarge} envelope check. Governance keeps the served pparams
+   * current ({@code GovernanceEnactor}), so this follows enactments that change the bound.
+   */
+  static java.util.function.LongSupplier maxBlockHeaderSize(SnapshotNodeQueryState served) {
+    return () ->
+        SnapshotLoader.protocolParamsFromArray(served.protocolParametersCbor())
+            .maxBlockHeaderSize();
+  }
+
+  /**
    * The protocol major an enacted pparams array carries, or {@code null} when it cannot be read —
    * the fork history then records no major for that epoch rather than a guess (L-A4r).
    */

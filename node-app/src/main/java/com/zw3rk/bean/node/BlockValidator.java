@@ -528,6 +528,29 @@ public final class BlockValidator {
     return p == null ? 0 : p.maxBlockBodySize();
   }
 
+  /**
+   * HDR27-1: the live {@code maxBlockHeaderSize} for the receive-side header-size envelope check
+   * ({@code HeaderSizeTooLarge}), or 0 when no pparams are wired (⇒ the check fails open, as
+   * before). Reads the volatile field so a recurring enactment that changed it is reflected.
+   */
+  public synchronized long maxBlockHeaderSize() {
+    ProtocolParams p = pparams;
+    return p == null ? 0 : p.maxBlockHeaderSize();
+  }
+
+  /**
+   * HDR27-1: the {@code maxBlockHeaderSize} the header at {@code slot} is judged under ({@link
+   * #rulesForSlot}), or 0 when no parameters are wired. The header's size is bounded by the
+   * parameters of the state ticked to its slot (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Chain.hs:71-80}), so the first header of an epoch that
+   * changes the bound is measured against the new one, not the live tip's. Without an epoch map
+   * this is {@link #maxBlockHeaderSize()}.
+   */
+  public long maxBlockHeaderSizeAt(long slot) {
+    ProtocolParams p = rulesForSlot(slot).params();
+    return p == null ? maxBlockHeaderSize() : p.maxBlockHeaderSize();
+  }
+
   /** D-BSIZE: whether a {@link MonitoredRule#BLOCK_BODY_SIZE} violation rejects the block. */
   private volatile boolean blockBodySizeEnforce =
       MonitoredRule.BLOCK_BODY_SIZE.enforcementConfigured();
@@ -2750,7 +2773,11 @@ public final class BlockValidator {
       // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
       // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
       try {
-        validator.checkBlockRefScriptSize(body.transactions());
+        // DJK27-1: measure the block's raw-parts Dijkstra transactions too, through the same
+        // projection the leg folds with. The hierarchy judge (when present) was built from
+        // TxLevelProjection.active() in openLeg, so the armed projection IS its levels — there is
+        // no second projection to thread, and a null judge still means the armed (CONWAY) one.
+        validator.checkBlockRefScriptSize(body.transactions(), TxLevelProjection.active());
       } catch (ValidationException rejected) {
         out.add("block: " + rejected.getMessage());
       }

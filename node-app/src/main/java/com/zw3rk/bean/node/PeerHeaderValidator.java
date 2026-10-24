@@ -339,6 +339,50 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.enactedProtocolMajor = source;
   }
 
+  // HDR27-1: the max block-header size in force at a header's slot, for upstream's
+  // HeaderSizeTooLarge envelope check (ehvHeaderSize <= ccMaxBHSize,
+  // EnvelopeChecks.hs:74-91). Unwired (both null) means unknown — the check fails open, exactly as
+  // before this fix. A boot that knows only one shape wires that one.
+  private java.util.function.LongSupplier maxBlockHeaderSize;
+  private java.util.function.LongUnaryOperator maxBlockHeaderSizeAt;
+
+  /**
+   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). A failing source
+   * reads as unset (0), never as a refusal.
+   */
+  public void setMaxBlockHeaderSize(java.util.function.LongSupplier source) {
+    this.maxBlockHeaderSize = source;
+  }
+
+  /**
+   * HDR27-1: wire the per-slot max block-header size (the block validator's view, which follows
+   * enactments per epoch). Takes precedence over {@link #setMaxBlockHeaderSize}.
+   */
+  public void setMaxBlockHeaderSizeAt(java.util.function.LongUnaryOperator source) {
+    this.maxBlockHeaderSizeAt = source;
+  }
+
+  /** HDR27-1: the header-size bound in force at {@code slot}, or 0 when unknown/unreadable. */
+  private long maxBlockHeaderSizeAt(long slot) {
+    java.util.function.LongUnaryOperator perSlot = maxBlockHeaderSizeAt;
+    if (perSlot != null) {
+      try {
+        return perSlot.applyAsLong(slot);
+      } catch (RuntimeException unavailable) {
+        return 0L; // an unreadable schedule never refuses an honest header
+      }
+    }
+    java.util.function.LongSupplier flat = maxBlockHeaderSize;
+    if (flat == null) {
+      return 0L;
+    }
+    try {
+      return flat.getAsLong();
+    } catch (RuntimeException unavailable) {
+      return 0L;
+    }
+  }
+
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch, for the Leios header checks
   // (HeaderValidator.leiosHeaderChecks). Unwired (null) under rc-2026w41 refuses every Dijkstra
   // header (PARAMETERS_UNKNOWN), so a boot that forgets the wiring cannot admit headers unjudged.
@@ -645,6 +689,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                     + " (K-OBSOLETE)",
                 enactedMajor, HeaderMonitor.supportedProtocolMajor(), slot));
       }
+      return false;
+    }
+
+    // HDR27-1: upstream's HeaderSizeTooLarge envelope check (ehvHeaderSize <= ccMaxBHSize,
+    // Ouroboros/Consensus/Shelley/Protocol/EnvelopeChecks.hs:74-91): the header's verbatim bytes
+    // against the bound in force at its slot. Before the Leios checks and before any state
+    // mutation, so an oversize header is refused with nothing to unwind — and never recorded as
+    // HEADER_CRYPTO (a bloated envelope is not a crypto failure, and must not de-peer the issuer).
+    // Unset (0) or unreadable fails open, exactly as before this fix.
+    long maxBhSize = maxBlockHeaderSizeAt(slot);
+    if (maxBhSize > 0 && header.rawHeader() != null && header.rawHeader().length > maxBhSize) {
       return false;
     }
 

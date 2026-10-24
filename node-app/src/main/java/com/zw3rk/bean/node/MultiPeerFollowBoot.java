@@ -21,6 +21,7 @@ import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
 import static com.zw3rk.bean.node.FullNodeMain.resumableCheckpoint;
 import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
+import static com.zw3rk.bean.node.GovernanceBoot.maxBlockHeaderSize;
 
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
@@ -221,6 +222,8 @@ final class MultiPeerFollowBoot {
       v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
       if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
         v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
+        // HDR27-1: upstream's HeaderSizeTooLarge envelope check.
+        v.setMaxBlockHeaderSize(maxBlockHeaderSize(snapshotQueryStateForOcert));
       }
       if (leiosParamsForEpoch != null) {
         v.setLeiosParams(leiosParamsForEpoch);
