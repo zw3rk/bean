@@ -92,14 +92,6 @@ public final class ForgeSyncGate {
    */
   static final long FORGE_MAX_SLOTS_BEHIND_WALLCLOCK = 45;
 
-  /**
-   * #137 default {@code W}: the late-spin window (millis) — how long past the leader slot bean
-   * waits for the follow to deliver a fresh tip before skipping. Configurable via {@code
-   * --forge-late-spin-ms}. ~2 s is the timing sweet spot, capped well under the Δ=5 s VRF-tiebreak
-   * window (a later block is a propagation handicap).
-   */
-  static final long FORGE_LATE_SPIN_WINDOW_MILLIS = 2_000;
-
   private ForgeSyncGate() {}
 
   /**

@@ -338,24 +338,6 @@ final class MithrilSignerWire {
         + "}";
   }
 
-  /** The {@code /register-signatures} body for a {@code CardanoDatabase} beacon. */
-  static String registerCardanoDatabaseSignatureBody(
-      long epoch,
-      long immutableFileNumber,
-      String partyId,
-      byte[] sigma48,
-      long[] wonIndexes,
-      long signerIndex,
-      String signedMessageHex) {
-    return registerSignatureBody(
-        entityTypeCardanoDatabaseJson(epoch, immutableFileNumber),
-        partyId,
-        sigma48,
-        wonIndexes,
-        signerIndex,
-        signedMessageHex);
-  }
-
   /**
    * The {@code /register-signatures} body for a {@code MithrilStakeDistribution} beacon (epoch).
    */

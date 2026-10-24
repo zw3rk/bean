@@ -232,12 +232,7 @@ public final class StateDigest {
   }
 
   public void write(Path file) throws IOException {
-    StringBuilder sb = new StringBuilder();
-    items.forEach((k, v) -> sb.append(k).append('=').append(v).append('\n'));
-    if (file.getParent() != null) {
-      Files.createDirectories(file.getParent());
-    }
-    Files.writeString(file, sb.toString());
+    Files.writeString(file, toString());
   }
 
   /** A text rendering for a report. The same text {@link #write(Path)} produces. */
@@ -563,9 +558,5 @@ public final class StateDigest {
   /** Text of a point for the report. */
   public static String text(Point p) {
     return p == null ? "none" : p.slotNo() + ":" + hex(p.hash());
-  }
-
-  static byte[] utf8(String s) {
-    return s.getBytes(StandardCharsets.UTF_8);
   }
 }

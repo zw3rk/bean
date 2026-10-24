@@ -1201,9 +1201,6 @@ public final class LeiosProducerService {
     volatile long announceSeenMillis;
     volatile long closureHeldMillis;
 
-    /** Wall-clock at which this RB's own tally first crossed tau (P3). 0 until it does. */
-    volatile long ownTallyCrossedMillis;
-
     RbContext(
         long announceSlot,
         byte[] rbHash,

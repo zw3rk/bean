@@ -146,7 +146,7 @@ public final class BlockHierarchyJudge {
 
   /**
    * The generation a hierarchy is decoded under: the armed one in production; a test may judge a
-   * leg under {@link LeiosPrototype#W41}, which cannot be armed yet (J4).
+   * leg under {@link LeiosPrototype#W42}, which cannot be armed yet (J4).
    */
   private final LeiosPrototype generation;
 

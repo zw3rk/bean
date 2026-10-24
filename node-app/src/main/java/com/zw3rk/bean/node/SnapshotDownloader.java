@@ -42,8 +42,8 @@ import java.util.Map;
  * utxo-hd snapshot-converter} (bean reads the restored mem-flavor directly). Trust anchors (the
  * genesis + ancillary vkeys) are <b>bundled</b> per-network as resources; the certificate chain,
  * digests, and manifest come from the aggregator. The layout produced is identical to {@code
- * fetch-snapshot.sh}'s, so the unchanged {@link MithrilSnapshotVerification#verifyOrWarn}
- * re-verifies it (and aborts on any failure).
+ * fetch-snapshot.sh}'s, so the unchanged {@link MithrilSnapshotVerification#verify} re-verifies it
+ * (and aborts on any failure).
  */
 public final class SnapshotDownloader {
 

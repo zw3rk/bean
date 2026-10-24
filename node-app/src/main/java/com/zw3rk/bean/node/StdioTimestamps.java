@@ -56,9 +56,6 @@ public final class StdioTimestamps {
       DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
           .withZone(java.time.ZoneOffset.UTC);
 
-  /** Bytes written per line beyond the payload: the stamp plus its trailing space. */
-  private static final int STAMP_BYTES = 25;
-
   private static boolean installed;
 
   private StdioTimestamps() {}
@@ -170,7 +167,7 @@ public final class StdioTimestamps {
       }
     }
 
-      private void writePrefix() throws IOException {
+    private void writePrefix() throws IOException {
       out.write(stamp());
       atLineStart = false;
     }

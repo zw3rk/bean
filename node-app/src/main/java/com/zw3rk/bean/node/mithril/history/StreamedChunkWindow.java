@@ -109,7 +109,6 @@ public final class StreamedChunkWindow implements AutoCloseable {
   private final VerifyingSpool spool;
   private final PrefetchingChunkSource prefetch;
   private final AutoCloseable[] resources;
-  private long next;
 
   private StreamedChunkWindow(
       Path dir,
@@ -211,13 +210,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
       return Files.readAllBytes(file);
     } finally {
       Files.deleteIfExists(file);
-      next = chunkNo + 1;
     }
-  }
-
-  /** The next chunk number the consumer has not yet taken (diagnostics, tests). */
-  long nextChunk() {
-    return next;
   }
 
   @Override

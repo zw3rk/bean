@@ -77,7 +77,7 @@ public final class LeiosParamsSchedule {
   }
 
   /**
-   * The schedule of the Leios generation {@code generation}. Under {@link LeiosPrototype#W41} a
+   * The schedule of the Leios generation {@code generation}. Under {@link LeiosPrototype#W42} a
    * {@code maxEndorserBlockReferencesSize} above 600,000 is refused ({@link
    * LeiosParams#fromDijkstraGenesis(LeiosPrototype, long, long, long, long, long, long, long, long,
    * long, long)}): in the genesis, this constructor throws, so the node does not start; in an
