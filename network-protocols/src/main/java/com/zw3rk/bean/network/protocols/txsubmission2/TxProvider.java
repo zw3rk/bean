@@ -49,9 +49,9 @@ public interface TxProvider {
   List<Entry> entriesFrom(int fromIndex, int max);
 
   /**
-   * I1: note that {@code txId}'s BODY has actually been handed to a peer, so the source may treat it
-   * as diffused. Called by the provider loop on each served transaction, once the network has taken
-   * it — announcing an id is not diffusion, delivering the body is.
+   * I1: note that {@code txId}'s BODY has actually been handed to a peer, so the source may treat
+   * it as diffused. Called by the provider loop on each served transaction, once the network has
+   * taken it — announcing an id is not diffusion, delivering the body is.
    *
    * <p>The shed policy uses this to prefer evicting a local transaction the network already has
    * over one it has never seen: dropping the former costs a re-request, dropping the latter can
@@ -59,6 +59,16 @@ public interface TxProvider {
    * an implementation MUST NOT block — this runs on the serve path.
    */
   default void markServed(byte[] txId) {}
+
+  /**
+   * NET29-1: withdraw a previous announcement the provider could not serve in its reply (the {@code
+   * MsgReplyTxs} byte cap truncated it). The consumer treats requested-but-omitted ids as dropped
+   * and acknowledges the whole batch, so without this the transaction would never be re-announced
+   * to that peer. The provider must make the id announceable again on a later round. Default no-op,
+   * so a static/test provider is unaffected; an implementation MUST NOT block — this runs on the
+   * serve path.
+   */
+  default void unannounce(byte[] txId) {}
 
   /**
    * A monotone version bumped whenever the underlying mempool gains a transaction. Capture it
