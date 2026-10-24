@@ -20,7 +20,6 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -33,7 +32,6 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -405,53 +403,14 @@ public class MempoolRevalidationBench {
   // ---- lookup-only TxIn -> UtxoEntry view over a LedgerHandle (the liveView shape) --------------
 
   private static Map<Transaction.Input, UtxoEntry> viewOf(LedgerHandle handle) {
-    return new AbstractMap<>() {
-      @Override
-      public UtxoEntry get(Object key) {
-        return key instanceof Transaction.Input in
-            ? handle.get(in.txId(), in.index()).map(ConwayTx::decodeTxOutEntry).orElse(null)
-            : null;
-      }
-
-      @Override
-      public boolean containsKey(Object key) {
-        return get(key) != null;
-      }
-
-      @Override
-      public int size() {
-        return Integer.MAX_VALUE >> 1; // lookup-only; validation never enumerates
-      }
-
-      @Override
-      public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
-        throw new UnsupportedOperationException("lookup-only ledger-handle view");
-      }
-    };
+    return MempoolBenchFixture.viewOf(handle);
   }
 
   // ---- wire builders (mirrored from LedgerHandleTxApplierTest) ----------------------------------
 
   private static byte[] conwayShapedBody(
       byte[] inputTxId, long index, byte[] address, long coin, long fee) {
-    return new CborWriter()
-        .writeMapHeader(3)
-        .writeUInt(0)
-        .writeTag(258)
-        .writeArrayHeader(1)
-        .writeArrayHeader(2)
-        .writeBytes(inputTxId)
-        .writeUInt(index)
-        .writeUInt(1)
-        .writeArrayHeader(1)
-        .writeMapHeader(2)
-        .writeUInt(0)
-        .writeBytes(address)
-        .writeUInt(1)
-        .writeUInt(coin)
-        .writeUInt(2)
-        .writeUInt(fee)
-        .toByteArray();
+    return MempoolBenchFixture.conwayShapedBody(inputTxId, index, address, coin, fee);
   }
 
   /** {@link #conwayShapedBody} plus key 4: one {@code stake_delegation = [2, [0, stake], pool]}. */
@@ -486,13 +445,7 @@ public class MempoolRevalidationBench {
   }
 
   private static byte[] txOut(byte[] address, long coin) {
-    return new CborWriter()
-        .writeMapHeader(2)
-        .writeUInt(0)
-        .writeBytes(address)
-        .writeUInt(1)
-        .writeUInt(coin)
-        .toByteArray();
+    return MempoolBenchFixture.txOut(address, coin);
   }
 
   private static byte[] vkeyWitnessSet(byte[] vkey, byte[] bodyId) {
@@ -534,13 +487,7 @@ public class MempoolRevalidationBench {
   }
 
   private static byte[] standaloneConwayTx(byte[] rawBody, byte[] rawWits) {
-    return new CborWriter()
-        .writeArrayHeader(4)
-        .writeEncoded(rawBody)
-        .writeEncoded(rawWits)
-        .writeBool(true)
-        .writeNull()
-        .toByteArray();
+    return MempoolBenchFixture.standaloneConwayTx(rawBody, rawWits);
   }
 
   private static byte[] filled(int n, int b) {
@@ -564,9 +511,6 @@ public class MempoolRevalidationBench {
 
   /** A 29-byte enterprise testnet address: header 0x60 (key-hash payment, no stake) ‖ hash. */
   private static byte[] enterprise(byte[] paymentKeyHash) {
-    byte[] addr = new byte[29];
-    addr[0] = 0x60;
-    System.arraycopy(paymentKeyHash, 0, addr, 1, 28);
-    return addr;
+    return MempoolBenchFixture.enterprise(paymentKeyHash);
   }
 }

@@ -29,8 +29,10 @@ import java.util.Arrays;
 
 /**
  * A streaming, zero-copy CBOR decoder over a {@link MemorySegment}. The segment may be heap- or
- * off-heap-backed (network/mmap), so the same reader serves wire decoding and on-disk reads. Byte
- * strings are returned as slices (no copy).
+ * off-heap-backed (network/mmap), so the same reader serves wire decoding and on-disk reads.
+ * Decoded byte-string payloads are zero-copy slices for the definite-length form and concatenated
+ * copies for the indefinite-length form ({@link #readByteString}); raw encoded items are always
+ * zero-copy slices over the original bytes ({@link #readRawItem}).
  *
  * <p>Decoding is <em>lenient</em> about minimal-length form: integer/length arguments encoded in a
  * wider-than-necessary form (non-canonical, e.g. {@code 1a 00 00 04 d2} for 1234) are accepted and
@@ -54,14 +56,16 @@ import java.util.Arrays;
  *
  * <h2>Slice lifetime — the aliasing contract (AR4 L-03)</h2>
  *
- * <p>{@link #readByteString()} and {@link #readRawItem()} return a <em>view</em> of the source for
- * the definite-length form and a <em>fresh copy</em> for the indefinite-length form. Callers must
- * therefore not reason about lifetime from the returned segment alone: the same call returns an
- * alias or a copy depending on what the wire happened to carry. <strong>A returned segment is only
- * guaranteed valid for the duration of the decode call that produced it.</strong> To retain bytes
- * beyond that, copy them with {@link CborSegments#bytes(MemorySegment)} — the module's single
- * owning-copy entry point. This is a contract, not a discipline note: {@code :cbor} is a published
- * artifact, so external consumers are bound by it.
+ * <p>{@link #readByteString()} returns a <em>view</em> of the source for the definite-length form
+ * and a <em>fresh copy</em> (concatenated chunks) for the indefinite-length form, while {@link
+ * #readRawItem()} always returns a <em>view</em> over the original encoded item bytes, including
+ * the indefinite-length framing. Callers must therefore not reason about lifetime from the returned
+ * segment alone: the same {@code readByteString} call returns an alias or a copy depending on what
+ * the wire happened to carry. <strong>A returned segment is only guaranteed valid for the duration
+ * of the decode call that produced it.</strong> To retain bytes beyond that, copy them with {@link
+ * CborSegments#bytes(MemorySegment)} — the module's single owning-copy entry point. This is a
+ * contract, not a discipline note: {@code :cbor} is a published artifact, so external consumers are
+ * bound by it.
  *
  * <p>Violating the contract fails <em>loudly</em>, not silently, for every backing this repository
  * actually uses. The off-heap readers map their source through an {@link java.lang.foreign.Arena}
@@ -356,8 +360,10 @@ public final class CborReader {
   }
 
   /**
-   * Read a CBOR-in-CBOR item — tag 24 wrapping a byte string — and return the inner encoded bytes
-   * as a zero-copy slice. The original bytes are preserved (never re-encoded), which is essential:
+   * Read a CBOR-in-CBOR item — tag 24 wrapping a byte string — and return the inner encoded bytes.
+   * This delegates to {@link #readByteString()} after the tag, so the result is a zero-copy slice
+   * when the inner byte string is definite-length and a concatenated copy when it is
+   * indefinite-length. The original bytes are preserved (never re-encoded), which is essential:
    * Cardano block/header hashes are computed over exactly these bytes.
    */
   public MemorySegment readCborInCbor() {

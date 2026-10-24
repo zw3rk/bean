@@ -21,6 +21,7 @@ import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.EraResult;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import com.zw3rk.bean.testkit.cbordataset.RuleResult;
+import com.zw3rk.bean.testkit.ledgerrules.Json;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -257,9 +258,9 @@ public final class CborPragmaReport {
     RuleResult r = result.rules().get(d.rule());
     String basis = r == null || r.mapping().reason() == null ? "" : r.mapping().reason();
     return "bean's decoder accepted this sample, but the production encoder returned no bytes for"
-               + " it (the cause of the refusal is not recorded for this rule): the sample is not"
-               + " re-encoded and does not score (the normaliser's \"truncated item\" is only the"
-               + " empty re-encoding). Rule basis: "
+        + " it (the cause of the refusal is not recorded for this rule): the sample is not"
+        + " re-encoded and does not score (the normaliser's \"truncated item\" is only the"
+        + " empty re-encoding). Rule basis: "
         + basis;
   }
 
@@ -318,24 +319,6 @@ public final class CborPragmaReport {
 
   /** {@code s} as a quoted JSON string. */
   static String quote(String s) {
-    StringBuilder b = new StringBuilder("\"");
-    for (int k = 0; k < s.length(); k++) {
-      char c = s.charAt(k);
-      switch (c) {
-        case '"' -> b.append("\\\"");
-        case '\\' -> b.append("\\\\");
-        case '\n' -> b.append("\\n");
-        case '\r' -> b.append("\\r");
-        case '\t' -> b.append("\\t");
-        default -> {
-          if (c < 0x20) {
-            b.append(String.format("\\u%04x", (int) c));
-          } else {
-            b.append(c);
-          }
-        }
-      }
-    }
-    return b.append('"').toString();
+    return Json.quote(s);
   }
 }

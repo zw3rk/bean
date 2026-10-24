@@ -86,11 +86,18 @@ public final class CostModel {
    * CostModelFromFlat.CostModelTemplate#VARIANT_E} (the strict PlutusV3 / conformance shape, so the
    * no-arg / ceiling-only / deployed-without-template constructors are byte-identical to before).
    * The deployed phase-2 path supplies the PV-keyed variant ({@link
-   * CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}) so variant-sensitive denotations —
-   * currently only {@code consByteString} (wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3)
-   * — match the chain. The cost-function <em>shape</em> still comes from {@link #builtins} / {@link
-   * #machine}; this field carries only the semantics signal the {@link CekMachine} threads to
-   * {@link Builtins#evaluateBuiltin(UplcAst.BuiltinFunction, java.util.List,
+   * CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}) so every variant-dependent builtin
+   * behaviour — {@code consByteString} (wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3),
+   * {@code constrData} (integer vs {@code Word64} index), {@code shiftByteString}/{@code
+   * rotateByteString} (amount type), BLS scalar multiplication (512-byte scalar bound),
+   * integer/byte-string argument bounds, and text cost-measurement/shadowing — matches the chain,
+   * via the predicates on {@link CostModelFromFlat.CostModelTemplate} ({@code
+   * consByteStringWrapsByte}, {@code constrDataIndexMustFitWord64}, {@code
+   * shiftAndRotateAmountIsInt}, {@code scalarMulEnforcesScalarBound}, {@code
+   * boundsIntegerArguments}, {@code boundsByteStringArguments}, {@code textCostedByByteLength}).
+   * The cost-function <em>shape</em> still comes from {@link #builtins} / {@link #machine}; this
+   * field carries only the semantics signal the {@link CekMachine} threads to {@link
+   * Builtins#evaluateBuiltin(UplcAst.BuiltinFunction, java.util.List,
    * CostModelFromFlat.CostModelTemplate)}.
    */
   private final CostModelFromFlat.CostModelTemplate variant;
@@ -171,7 +178,9 @@ public final class CostModel {
    * As {@link #CostModel(CostModelFromFlat.CostModelParts, ExBudget)}, but recording the
    * builtin-<em>semantics</em> {@code variant} the script is evaluated under (the deployed phase-2
    * path's PV-keyed variant). The cost-function shape still comes from {@code parts}; {@code
-   * variant} only selects variant-sensitive denotations (currently {@code consByteString}).
+   * variant} only selects the variant-sensitive denotations ({@code consByteString}, {@code
+   * constrData}, {@code shiftByteString}/{@code rotateByteString}, BLS scalar multiplication,
+   * integer/byte-string argument bounds, and text cost-measurement/shadowing).
    *
    * @param parts the reconstructed CEK machine costs + per-builtin cost functions
    * @param ceiling the restricting ceiling (the redeemer's declared {@code exUnits}), or {@code

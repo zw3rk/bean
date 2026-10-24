@@ -28,7 +28,6 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
@@ -43,9 +42,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p><b>Reads</b> ({@link #get}) are lock-free: consult the memtable, then each run
  * newest-to-oldest, stopping at the first {@link UtxoLookup.Present} or {@link
- * UtxoLookup.Tombstone}; a run's bloom skips it when the key cannot be there. A read may observe a
- * run being reclaimed by a concurrent compaction (an {@link IllegalStateException} from the closed
- * mapping); it simply retries with the fresh run list, which no longer contains that run.
+ * UtxoLookup.Tombstone}; each run lookup consults the run's authoritative sorted index directly
+ * (see {@link UtxoRun#get}). A read may observe a run being reclaimed by a concurrent compaction
+ * (an {@link IllegalStateException} from the closed mapping); it simply retries with the fresh run
+ * list, which no longer contains that run.
  *
  * <p><b>Writes</b> ({@link #put}/{@link #delete}) are single-writer (the block-application thread).
  * A delete of a key present in the memtable and written above the flushed frontier just removes it;
@@ -100,12 +100,12 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /**
    * Optional guard for the overlay-over-base composition. When this store is the LSM <b>overlay</b>
-   * above an immutable snapshot base ({@code SnapshotUtxoLsm}), its "oldest level" is <i>not</i> the
-   * true bottom — the base sits beneath it. A tombstone for a key
-   * still present in that base must therefore NOT be dropped during oldest-level compaction, or the
-   * spent base UTxO would be resurrected. This predicate reports which keys still have a base
-   * value; their tombstones are kept. Null for a standalone store (drop all oldest-level
-   * tombstones, the normal LSM behaviour). Set once at wiring; read on the compaction thread.
+   * above an immutable snapshot base ({@code SnapshotUtxoLsm}), its "oldest level" is <i>not</i>
+   * the true bottom — the base sits beneath it. A tombstone for a key still present in that base
+   * must therefore NOT be dropped during oldest-level compaction, or the spent base UTxO would be
+   * resurrected. This predicate reports which keys still have a base value; their tombstones are
+   * kept. Null for a standalone store (drop all oldest-level tombstones, the normal LSM behaviour).
+   * Set once at wiring; read on the compaction thread.
    */
   private volatile BaseFloor baseFloor;
 
@@ -871,96 +871,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   private static Iterator<UtxoRun.Entry> mergeIterator(
       List<RunRef> segment, boolean dropTombstones, BaseFloor baseFloor) {
-    return new Iterator<>() {
-      final PriorityQueue<Cursor> pq =
-          new PriorityQueue<>(
-              Comparator.<Cursor, byte[]>comparing(c -> c.currentKey, UtxoRun::compareKey)
-                  .thenComparingInt(c -> c.idx)); // ties: lowest idx = newest run wins
-      UtxoRun.Entry nextEntry;
-
-      {
-        for (int i = 0; i < segment.size(); i++) {
-          Cursor c = new Cursor(segment.get(i).run(), i);
-          if (c.hasCurrent()) {
-            pq.add(c);
-          }
-        }
-        advance();
-      }
-
-      @Override
-      public boolean hasNext() {
-        return nextEntry != null;
-      }
-
-      @Override
-      public UtxoRun.Entry next() {
-        if (nextEntry == null) {
-          throw new NoSuchElementException();
-        }
-        UtxoRun.Entry e = nextEntry;
-        advance();
-        return e;
-      }
-
-      private void advance() {
-        nextEntry = null;
-        while (!pq.isEmpty()) {
-          Cursor first = pq.poll(); // newest cursor at the smallest key
-          byte[] key = first.currentKey;
-          UtxoLookup winner = first.run.valueAt(first.pos);
-          first.step();
-          if (first.hasCurrent()) {
-            pq.add(first);
-          }
-          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().currentKey, key) == 0) {
-            Cursor shadowed = pq.poll(); // older entry for the same key — dropped
-            shadowed.step();
-            if (shadowed.hasCurrent()) {
-              pq.add(shadowed);
-            }
-          }
-          byte[] txId = UtxoRun.txIdOf(key);
-          long ix = UtxoRun.ixOf(key);
-          if (dropTombstones
-              && winner instanceof UtxoLookup.Tombstone
-              && (baseFloor == null || !baseFloor.shadowsBase(txId, ix))) {
-            continue; // oldest level and no base value beneath — drop the tombstone
-          }
-          nextEntry =
-              winner instanceof UtxoLookup.Present p
-                  ? UtxoRun.Entry.of(txId, ix, p.value())
-                  : UtxoRun.Entry.tombstone(txId, ix);
-          return;
-        }
-      }
-    };
-  }
-
-  /** A position in a run during a merge; caches the current key for the priority queue. */
-  private static final class Cursor {
-    final UtxoRun run;
-    final int idx; // position in the segment (0 = newest)
-    final long size;
-    long pos;
-    byte[] currentKey;
-
-    Cursor(UtxoRun run, int idx) {
-      this.run = run;
-      this.idx = idx;
-      this.size = run.size();
-      this.pos = 0;
-      this.currentKey = size > 0 ? run.keyAt(0) : null;
-    }
-
-    boolean hasCurrent() {
-      return pos < size;
-    }
-
-    void step() {
-      pos++;
-      currentKey = pos < size ? run.keyAt(pos) : null;
-    }
+    return LsmRunMerge.mergeIterator(segment, dropTombstones, baseFloor);
   }
 
   // ------------------------------------------------------------------ admin

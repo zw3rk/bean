@@ -56,16 +56,25 @@ public final class Builtins {
 
   /**
    * As {@link #evaluateBuiltin(UplcAst.BuiltinFunction, List)}, but with the builtin-semantics
-   * {@code variant} a script is evaluated under. Two builtin families are variant-keyed: {@code
-   * consByteString}'s integer-argument handling (wrap mod 256 under the PlutusV1/V2 "V1-meaning"
-   * variants A/B/D, strict {@code [0,255]} under the PlutusV3 "V2-meaning" variants C/E — see
-   * {@link CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()}), and {@code
+   * {@code variant} a script is evaluated under. The variant is the shared semantics selector
+   * governing every variant-dependent builtin behaviour: {@code consByteString}'s integer-argument
+   * handling (wrap mod 256 under the PlutusV1/V2 "V1-meaning" variants A/B/D, strict {@code
+   * [0,255]} under the PlutusV3 "V2-meaning" variants C/E — see {@link
+   * CostModelFromFlat.CostModelTemplate#consByteStringWrapsByte()}), {@code constrData}'s index
+   * type (see {@link CostModelFromFlat.CostModelTemplate#constrDataIndexMustFitWord64()}), {@code
+   * shiftByteString}/{@code rotateByteString}'s amount type (see {@link
+   * CostModelFromFlat.CostModelTemplate#shiftAndRotateAmountIsInt()}), {@code
    * bls12_381_G{1,2}_scalarMul}'s 512-byte scalar bound, which upstream enables only for the
    * "ensurable" variants D/E (see {@link
-   * CostModelFromFlat.CostModelTemplate#scalarMulEnforcesScalarBound()}). The {@link CekMachine}
-   * threads this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is
-   * evaluated with the wrapping denotation the chain accepted. Under the variants D to G the
-   * bytestring bounds of {@link #checkByteStringBounds} apply as well (see {@link
+   * CostModelFromFlat.CostModelTemplate#scalarMulEnforcesScalarBound()}), the integer and
+   * byte-string argument bounds (see {@link
+   * CostModelFromFlat.CostModelTemplate#boundsIntegerArguments()} and {@link
+   * CostModelFromFlat.CostModelTemplate#boundsByteStringArguments()}), and text
+   * cost-measurement/shadowing under the pre-van Rossem variants A-C (see {@link
+   * CostModelFromFlat.CostModelTemplate#textCostedByByteLength()}). The {@link CekMachine} threads
+   * this from the active {@link CostModel}'s variant so a pre-Conway V1/V2 script is evaluated with
+   * the wrapping denotation the chain accepted. Under the variants D to G the bytestring bounds of
+   * {@link #checkByteStringBounds} apply as well (see {@link
    * CostModelFromFlat.CostModelTemplate#boundsByteStringArguments()}), and under D and E the
    * integer bound of {@link #checkIntegerBounds} (see {@link
    * CostModelFromFlat.CostModelTemplate#boundsIntegerArguments()}).
@@ -623,7 +632,8 @@ public final class Builtins {
     }
     BigInteger count = countBI.max(BigInteger.ZERO).min(length.subtract(start));
 
-    // start < length <= Integer.MAX_VALUE, and 0 <= count <= length - start, so both narrow exactly.
+    // start < length <= Integer.MAX_VALUE, and 0 <= count <= length - start, so both narrow
+    // exactly.
     int from = start.intValueExact();
     int len = count.intValueExact();
     byte[] result = new byte[len];
