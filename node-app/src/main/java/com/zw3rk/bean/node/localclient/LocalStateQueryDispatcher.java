@@ -426,27 +426,66 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         : EpochSchedule.forMagic(networkMagic);
   }
 
+  /**
+   * N2C27-1: read a query tag as an unsigned 64-bit CBOR uint and narrow it only when it fits an
+   * {@code int}. A bare {@code (int)} cast lets a high-bit tag such as {@code (1L << 32) | 3} alias
+   * a valid tag; that aliasing is rejected here instead.
+   */
+  private static int readBoundedTag(CborReader r) {
+    long raw = r.readUInt();
+    if (Long.compareUnsigned(raw, Integer.MAX_VALUE) > 0) {
+      throw new IllegalArgumentException("query tag out of range: " + Long.toUnsignedString(raw));
+    }
+    return (int) raw;
+  }
+
+  /** N2C27-1: require an exact array arity, so trailing items cannot hide inside the envelope. */
+  private static void requireLen(long actual, long expected, String what) {
+    if (actual != expected) {
+      throw new IllegalArgumentException(what + " is length " + actual + ", not " + expected);
+    }
+  }
+
   @Override
   public byte[] answer(byte[] queryCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(queryCbor));
-    r.readArrayHeader();
-    long tag = r.readUInt();
-    return switch ((int) tag) {
-      case 1 -> systemStart(); // GetSystemStart
-      case 2 -> chainBlockNo(); // GetChainBlockNo
-      case 3 -> chainPoint(); // GetChainPoint
-      case 0 -> blockQuery(r); // BlockQuery → HardFork dispatch
-      default -> throw new UnsupportedOperationException("unsupported top-level query tag " + tag);
-    };
+    long outerLen = r.readArrayHeader();
+    int tag = readBoundedTag(r);
+    byte[] response =
+        switch (tag) {
+          case 1 -> {
+            requireLen(outerLen, 1, "GetSystemStart");
+            yield systemStart();
+          }
+          case 2 -> {
+            requireLen(outerLen, 1, "GetChainBlockNo");
+            yield chainBlockNo();
+          }
+          case 3 -> {
+            requireLen(outerLen, 1, "GetChainPoint");
+            yield chainPoint();
+          }
+          case 0 -> {
+            requireLen(outerLen, 2, "BlockQuery");
+            yield blockQuery(r);
+          }
+          default ->
+              throw new UnsupportedOperationException("unsupported top-level query tag " + tag);
+        };
+    if (r.hasRemaining()) {
+      throw new IllegalArgumentException("trailing bytes in LocalStateQuery query");
+    }
+    return response;
   }
 
   /**
    * Dispatch a HardFork block query: {@code [2, hfq]} QueryHardFork / {@code [0, ns]} IfCurrent.
    */
   private byte[] blockQuery(CborReader r) {
-    r.readArrayHeader();
-    long arm = r.readUInt();
-    return switch ((int) arm) {
+    long outerLen = r.readArrayHeader();
+    requireLen(outerLen, 2, "HardFork block query");
+    int arm = readBoundedTag(r);
+    return switch (arm) {
       case 2 -> queryHardFork(r);
       case 0 -> queryIfCurrent(r);
       default -> throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
@@ -471,7 +510,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * not a wrong answer).
    */
   private byte[] queryIfCurrent(CborReader r) {
-    r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
+    long nsLen = r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
+    requireLen(nsLen, 2, "QueryIfCurrent");
     long eraIndex = r.readUInt();
     // LF2 (gate G2): a process that does not run the Dijkstra era (--leios off) refuses an era-7
     // query by name; the server ends the connection, as for every era it does not serve.
@@ -498,36 +538,48 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
               + eraIndex);
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
-    long tag = r.readUInt();
+    int tag = readBoundedTag(r);
     // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
     // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
     // const True for both at that pin (:528-531): the prototype only negotiates
     // ShelleyNodeToClientVersion15. This dispatcher has no per-session version, and bean already
     // offers NodeToClient V23. A generation below W42 keeps the old refusal.
-    if (((int) tag == 40 || (int) tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
+    if ((tag == 40 || tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
       throw new UnsupportedOperationException(
           "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
     }
     byte[] arg;
     boolean includeDelegators = false;
-    if ((int) tag == 40) {
+    if (tag == 40) {
       if (innerLen != 3) {
         throw new UnsupportedOperationException(
             "GetStakePoolState is [40, maybe-set, bool], not length " + innerLen);
       }
       arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       includeDelegators = r.readBool();
-    } else if ((int) tag == 41) {
+    } else if (tag == 41) {
       if (innerLen != 1) {
         throw new UnsupportedOperationException(
             "GetLeiosCommittee is [41], not length " + innerLen);
       }
       arg = null;
     } else {
-      arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+      // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
+      // other arity is a malformed envelope, not a query with extra items to skip.
+      switch (tag) {
+        case 1, 3, 7, 11, 16, 37 -> {
+          requireLen(innerLen, 1, "Conway query tag " + tag);
+          arg = null;
+        }
+        case 6, 9, 10, 15, 17, 22, 28, 31 -> {
+          requireLen(innerLen, 2, "Conway query tag " + tag);
+          arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        }
+        default -> arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+      }
     }
     byte[] result =
-        switch ((int) tag) {
+        switch (tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
           // GetEpochNo (no arg) — the current epoch (bare EpochNo, a uint). `query
           // leadership-schedule` fires this after era/pparams/protocol-state/era-history.
@@ -695,10 +747,24 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private byte[] getCbor(byte[] innerQueryCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(innerQueryCbor));
-    long len = r.readArrayHeader(); // [tag] or [tag, arg]
-    long tag = r.readUInt();
-    byte[] arg = len >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
-    return switch ((int) tag) {
+    long innerLen = r.readArrayHeader(); // [tag] or [tag, arg]
+    int tag = readBoundedTag(r);
+    // N2C27-1: DebugChainDepState (13) takes no argument; GetPoolState (19) and
+    // GetStakeSnapshots (20) take exactly one (the optional pool-id set).
+    byte[] arg;
+    if (tag == 13) {
+      requireLen(innerLen, 1, "DebugChainDepState");
+      arg = null;
+    } else if (tag == 19 || tag == 20) {
+      requireLen(innerLen, 2, "GetCBOR query tag " + tag);
+      arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    } else {
+      arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalArgumentException("trailing bytes in GetCBOR query");
+    }
+    return switch (tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
       // DebugChainDepState — `query kes-period-info` / `query leadership-schedule` fire this
@@ -871,11 +937,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * {@code GetGenesisConfig} from the loaded {@code shelley-genesis.json}: the same 15-field
-   * {@code CompactGenesis} shape as the {@code GenesisConfigConstants} table above (including the
-   * nested 17-field Shelley {@code sgProtocolParams} and the sorted {@code genDelegs} map), with
-   * every genesis-carried constant taken from the file: the {@code systemStart} instant, the
-   * network magic/id, the exact {@code activeSlotsCoeff} (tag-30 {@code [num, den]}), {@code
+   * {@code GetGenesisConfig} from the loaded {@code shelley-genesis.json}: the same 15-field {@code
+   * CompactGenesis} shape as the {@code GenesisConfigConstants} table above (including the nested
+   * 17-field Shelley {@code sgProtocolParams} and the sorted {@code genDelegs} map), with every
+   * genesis-carried constant taken from the file: the {@code systemStart} instant, the network
+   * magic/id, the exact {@code activeSlotsCoeff} (tag-30 {@code [num, den]}), {@code
    * securityParam}, {@code epochLength}, {@code slotsPerKESPeriod}, {@code maxKESEvolutions}, the
    * slot length in microseconds, {@code updateQuorum}, {@code maxLovelaceSupply}, the genesis-time
    * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
@@ -912,8 +978,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private static List<GenesisConfigConstants.GenDelegate> genDelegsOf(ShelleyGenesis genesis) {
     HexFormat hex = HexFormat.of();
     List<GenesisConfigConstants.GenDelegate> out = new ArrayList<>();
-    for (java.util.Map.Entry<String, ShelleyGenesis.GenDelegate> e
-        : genesis.genDelegs().entrySet()) {
+    for (java.util.Map.Entry<String, ShelleyGenesis.GenDelegate> e :
+        genesis.genDelegs().entrySet()) {
       out.add(
           new GenesisConfigConstants.GenDelegate(
               hex.parseHex(e.getKey()),
@@ -1083,9 +1149,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code QueryHardFork}: {@code [1]} (tag 0) GetInterpreter, {@code [1]} (tag 1) GetCurrentEra.
    */
   private byte[] queryHardFork(CborReader r) {
-    r.readArrayHeader();
-    long hf = r.readUInt();
-    return switch ((int) hf) {
+    long qLen = r.readArrayHeader();
+    requireLen(qLen, 1, "QueryHardFork");
+    int hf = readBoundedTag(r);
+    return switch (hf) {
       case 0 -> interpreter(); // GetInterpreter (era history)
       // GetCurrentEra (bare era index) — the live tip era (Dijkstra after the hard fork).
       case 1 -> new CborWriter().writeUInt(currentEra.get().telescopeIndex()).toByteArray();
