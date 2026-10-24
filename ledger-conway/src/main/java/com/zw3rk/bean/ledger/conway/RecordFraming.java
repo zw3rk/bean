@@ -68,17 +68,4 @@ final class RecordFraming {
       r.skipValue();
     }
   }
-
-  /**
-   * As {@link #end}, for a variant that drops {@code expectedSkips} trailing elements unread (an
-   * anchor it does not model): an indefinite record has them skipped and then must break.
-   */
-  static void endAfterSkipping(CborReader r, long declared, long read, int expectedSkips) {
-    if (declared < 0) {
-      for (int i = 0; i < expectedSkips; i++) {
-        r.skipValue();
-      }
-    }
-    end(r, declared, read);
-  }
 }
