@@ -1143,7 +1143,7 @@ public final class ScriptContextBuilder {
             return s;
           }
         }
-        return Arrays.compareUnsigned(a.hash(), b.hash());
+        return a.compareHashUnsigned(b);
       };
 
   /**
@@ -1158,9 +1158,10 @@ public final class ScriptContextBuilder {
 
   /** {@code Ord GovActionId}: by transaction id bytes, then the action index. */
   public static final Comparator<Governance.GovActionId> GOV_ACTION_ID_ORDER =
-      Comparator.<Governance.GovActionId, byte[]>comparing(
-              Governance.GovActionId::txId, (x, y) -> Arrays.compareUnsigned(x, y))
-          .thenComparingInt(Governance.GovActionId::index);
+      (a, b) -> {
+        int c = a.compareTxIdUnsigned(b);
+        return c != 0 ? c : Integer.compare(a.index(), b.index());
+      };
 
   /**
    * A Plutus {@code Voter}: Committee=0[cred], DRep=1[cred], StakePool=2[PubKeyHash]. The V3 sum,

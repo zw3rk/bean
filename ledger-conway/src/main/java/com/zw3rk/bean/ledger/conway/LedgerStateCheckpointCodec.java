@@ -21,7 +21,6 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -309,14 +308,14 @@ public final class LedgerStateCheckpointCodec {
   }
 
   /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
-  public static final Comparator<Credential> CRED_ORDER =
-      Comparator.comparing(Credential::isScript)
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+  public static final Comparator<Credential> CRED_ORDER = Credential.LEDGER_ORDER;
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
   public static final Comparator<Governance.GovActionId> GOV_ACTION_ORDER =
-      Comparator.comparing(Governance.GovActionId::txId, Arrays::compareUnsigned)
-          .thenComparingInt(Governance.GovActionId::index);
+      (a, b) -> {
+        int c = a.compareTxIdUnsigned(b);
+        return c != 0 ? c : Integer.compare(a.index(), b.index());
+      };
 
   private LedgerStateCheckpointCodec() {}
 

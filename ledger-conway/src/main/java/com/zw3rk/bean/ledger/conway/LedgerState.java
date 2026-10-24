@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -1731,12 +1733,12 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     } else {
-      Set<BytesKey> retiredPoolSet = HashSet.newHashSet(reaped.size());
+      Set<RetiredPoolKey> retiredPoolSet = HashSet.newHashSet(reaped.size());
       for (byte[] poolId : reaped) {
-        retiredPoolSet.add(new BytesKey(poolId));
+        retiredPoolSet.add(new RetiredPoolKey(poolId));
       }
       for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
-        if (retiredPoolSet.contains(new BytesKey(e.getValue()))) {
+        if (retiredPoolSet.contains(new RetiredPoolKey(e.getValue()))) {
           orphaned.add(e.getKey());
         }
       }
@@ -1751,16 +1753,16 @@ public final class LedgerState implements RewardAccountView {
    * live delegation value on lookup, so probing the retired-pool set allocates only this shell. The
    * set owns parsed copies that are never mutated after insertion.
    */
-  private static final class BytesKey {
+  private static final class RetiredPoolKey {
     private final byte[] bytes;
 
-    private BytesKey(byte[] bytes) {
+    private RetiredPoolKey(byte[] bytes) {
       this.bytes = bytes;
     }
 
     @Override
     public boolean equals(Object o) {
-      return o instanceof BytesKey k && Arrays.equals(bytes, k.bytes);
+      return o instanceof RetiredPoolKey k && Arrays.equals(bytes, k.bytes);
     }
 
     @Override
@@ -2269,13 +2271,51 @@ public final class LedgerState implements RewardAccountView {
    * that mis-applied a delegation, before the next freeze turns it into a σ=0 leadership miss.
    */
   public int liveDelegatorCount(String poolIdHex) {
+    byte[] target = parsePoolId(poolIdHex);
+    if (target == null) {
+      return 0;
+    }
     int n = 0;
     for (byte[] pool : delegations.values()) {
-      if (HEX.formatHex(pool).equals(poolIdHex)) {
+      if (Arrays.equals(pool, target)) {
         n++;
       }
     }
     return n;
+  }
+
+  /**
+   * A canonical pool-id hex (28 bytes: 56 lowercase hex chars) as bytes, or {@code null} when
+   * {@code poolIdHex} is noncanonical (wrong length, uppercase, or unparseable) — a form no live
+   * pool id formats to, so the count query answers 0 without formatting every delegation.
+   */
+  private static byte[] parsePoolId(String poolIdHex) {
+    if (poolIdHex == null
+        || poolIdHex.length() != 56
+        || !poolIdHex.equals(poolIdHex.toLowerCase(Locale.ROOT))) {
+      return null;
+    }
+    try {
+      return HEX.parseHex(poolIdHex);
+    } catch (IllegalArgumentException nonHex) {
+      return null;
+    }
+  }
+
+  /**
+   * Any even-length all-lowercase hex string as bytes, or {@code null} when {@code hex} is
+   * noncanonical — a form no stored hash formats to, so the VRF query falls back to the per-entry
+   * hex comparison (or answers empty) instead of throwing on unparseable input.
+   */
+  private static byte[] parseLowerHex(String hex) {
+    if (hex == null || (hex.length() & 1) == 1 || !hex.equals(hex.toLowerCase(Locale.ROOT))) {
+      return null;
+    }
+    try {
+      return HEX.parseHex(hex);
+    } catch (IllegalArgumentException nonHex) {
+      return null;
+    }
   }
 
   /**
@@ -2285,17 +2325,37 @@ public final class LedgerState implements RewardAccountView {
    * map is safe to read after the caller's ledger lock is released.
    */
   public Map<String, List<Credential>> stakeDelegatorsByPool() {
-    Map<String, List<Credential>> out = new HashMap<>();
+    Map<BytesKey, List<Credential>> byBytes = new HashMap<>();
     for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
       byte[] pool = entry.getValue();
       if (pool == null || entry.getKey() == null) {
         continue;
       }
-      out.computeIfAbsent(HEX.formatHex(pool), k -> new ArrayList<>()).add(entry.getKey());
+      byBytes.computeIfAbsent(BytesKey.of(pool), k -> new ArrayList<>()).add(entry.getKey());
     }
-    Map<String, List<Credential>> frozen = HashMap.newHashMap(out.size());
-    out.forEach((pool, members) -> frozen.put(pool, List.copyOf(members)));
-    return Map.copyOf(frozen);
+    Map<String, List<Credential>> out = HashMap.newHashMap(byBytes.size());
+    byBytes.forEach((pool, members) -> out.put(pool.toHex(), List.copyOf(members)));
+    return Map.copyOf(out);
+  }
+
+  /**
+   * Live delegator counts per pool, keyed by lowercase pool-id hex. The count-only twin of {@link
+   * #stakeDelegatorsByPool}: the same guard (a delegation with a null pool or credential is not a
+   * delegator of any pool), the same keys, and each count agrees with the corresponding list size —
+   * so the row query can answer without materializing the member lists.
+   */
+  public Map<String, Integer> stakeDelegatorCountsByPool() {
+    Map<BytesKey, int[]> counts = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
+      byte[] pool = entry.getValue();
+      if (pool == null || entry.getKey() == null) {
+        continue;
+      }
+      counts.computeIfAbsent(BytesKey.of(pool), k -> new int[1])[0]++;
+    }
+    Map<String, Integer> out = HashMap.newHashMap(counts.size());
+    counts.forEach((pool, n) -> out.put(pool.toHex(), n[0]));
+    return Map.copyOf(out);
   }
 
   /**
@@ -2305,9 +2365,13 @@ public final class LedgerState implements RewardAccountView {
    * ({@link StakeSnapshots#distributionOf} drops a pool whose VRF key is unknown).
    */
   public long liveDelegatedStake(String poolIdHex) {
+    byte[] target = parsePoolId(poolIdHex);
+    if (target == null) {
+      return 0L;
+    }
     long total = 0;
     for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
-      if (HEX.formatHex(e.getValue()).equals(poolIdHex)) {
+      if (Arrays.equals(e.getValue(), target)) {
         total += stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);
       }
     }
@@ -2452,14 +2516,18 @@ public final class LedgerState implements RewardAccountView {
    * rule uses.
    */
   public java.util.Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
+    byte[] target = parseLowerHex(vrfHex);
+    if (target == null) {
+      return java.util.Optional.empty();
+    }
     for (java.util.Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
-      if (!e.getKey().equals(excludePoolIdHex) && HEX.formatHex(e.getValue()).equals(vrfHex)) {
+      if (!e.getKey().equals(excludePoolIdHex) && Arrays.equals(e.getValue(), target)) {
         return java.util.Optional.of(e.getKey());
       }
     }
     for (java.util.Map.Entry<String, FutureStakePool> e : futureStakePools.entrySet()) {
       if (!e.getKey().equals(excludePoolIdHex)
-          && HEX.formatHex(e.getValue().vrfKeyHash()).equals(vrfHex)) {
+          && Arrays.equals(e.getValue().vrfKeyHash(), target)) {
         return java.util.Optional.of(e.getKey());
       }
     }
@@ -2475,12 +2543,15 @@ public final class LedgerState implements RewardAccountView {
    */
   public int poolVrfKeyHashOccurrences(String vrfHex, Set<String> excludePoolIds) {
     Set<String> excluded = excludePoolIds == null ? Set.of() : excludePoolIds;
+    byte[] targetVrf = parseLowerHex(vrfHex);
     int n = 0;
     for (Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
       if (excluded.contains(e.getKey()) || e.getValue() == null) {
         continue;
       }
-      if (HEX.formatHex(e.getValue()).equals(vrfHex)) {
+      if (targetVrf != null
+          ? Arrays.equals(e.getValue(), targetVrf)
+          : HEX.formatHex(e.getValue()).equals(vrfHex)) {
         n++;
       }
     }
@@ -2493,7 +2564,9 @@ public final class LedgerState implements RewardAccountView {
       if (future == null || (active != null && Arrays.equals(active, future))) {
         continue;
       }
-      if (HEX.formatHex(future).equals(vrfHex)) {
+      if (targetVrf != null
+          ? Arrays.equals(future, targetVrf)
+          : HEX.formatHex(future).equals(vrfHex)) {
         n++;
       }
     }
@@ -4393,23 +4466,35 @@ public final class LedgerState implements RewardAccountView {
     // `delegations` map holds exactly the active (registered + delegated) credentials, so a pool is
     // emitted iff it has ≥ 1 entry here. (Pre-seeding every registered pool at 0 over-emitted the
     // zero-delegator pools — the #98 getStakeDistribution2 +45-pool divergence.)
-    Map<String, Long> perPool =
-        new HashMap<>(); // the encoder sorts by pool id, so order is moot here
+    // The registered pools as binary keys, parsed once: the delegations loop probes this set
+    // instead of formatting every delegation's pool id to hex for the membership test.
+    Set<BytesKey> registered = HashSet.newHashSet(registeredPools.size());
+    for (String poolHex : registeredPools.keySet()) {
+      registered.add(BytesKey.fromHex(poolHex));
+    }
+    Map<BytesKey, long[]> perPool =
+        HashMap.newHashMap(
+            registeredPools.size()); // the encoder sorts by pool id, so order is moot
 
     for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
-      String poolHex = HEX.formatHex(e.getValue());
-      if (!registeredPools.containsKey(poolHex)) {
-        continue; // delegated to an unregistered pool → not in the distribution
+      BytesKey pool = BytesKey.of(e.getValue());
+      long[] acc = perPool.get(pool);
+      if (acc == null) {
+        if (!registered.contains(pool)) {
+          continue; // delegated to an unregistered pool → not in the distribution
+        }
+        acc = new long[1];
+        perPool.put(pool, acc);
       }
-      long credStake = stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);
-      perPool.merge(poolHex, credStake, Long::sum);
+      acc[0] += stake.stakeOf(e.getKey()) + rewardBalances.getOrDefault(e.getKey(), 0L);
     }
     List<TotalStakePool> out = new ArrayList<>(perPool.size());
-    for (Map.Entry<String, Long> e : perPool.entrySet()) {
-      byte[] vrf = registeredPools.get(e.getKey());
+    for (Map.Entry<BytesKey, long[]> e : perPool.entrySet()) {
+      String poolHex = e.getKey().toHex();
+      byte[] vrf = registeredPools.get(poolHex);
       Optional<byte[]> blsKey =
-          currentPoolParametersOf(e.getKey()).flatMap(PoolParameters::rawLeiosKey);
-      out.add(new TotalStakePool(HEX.parseHex(e.getKey()), e.getValue(), vrf, blsKey));
+          currentPoolParametersOf(poolHex).flatMap(PoolParameters::rawLeiosKey);
+      out.add(new TotalStakePool(e.getKey().toBytes(), e.getValue()[0], vrf, blsKey));
     }
     return out;
   }
