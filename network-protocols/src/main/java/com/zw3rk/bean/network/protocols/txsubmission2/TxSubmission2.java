@@ -88,7 +88,12 @@ public final class TxSubmission2 {
               .writeUInt(r.reqNo())
               .toByteArray();
       case TxSubmission2Message.ReplyTxIds r -> {
-        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1).beginIndefiniteArray();
+        // [txId, size]: 2-array head + era arm (head + uint) + bstr32 + size uint.
+        CborWriter w =
+            new CborWriter(16 + r.txIds().size() * 40)
+                .writeArrayHeader(2)
+                .writeUInt(1)
+                .beginIndefiniteArray();
         for (TxSubmission2Message.TxIdAndSize e : r.txIds()) {
           w.writeArrayHeader(2); // [txId, size]
           writeTxId(w, e.txId(), eraIndex);
@@ -97,14 +102,25 @@ public final class TxSubmission2 {
         yield w.writeBreak().toByteArray();
       }
       case TxSubmission2Message.RequestTxs r -> {
-        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2).beginIndefiniteArray();
+        // [era, bstr32]: 2-array head + uint + 2-byte head + 32 bytes.
+        CborWriter w =
+            new CborWriter(8 + r.txIds().size() * 36)
+                .writeArrayHeader(2)
+                .writeUInt(2)
+                .beginIndefiniteArray();
         for (byte[] txId : r.txIds()) {
           writeTxId(w, txId, eraIndex);
         }
         yield w.writeBreak().toByteArray();
       }
       case TxSubmission2Message.ReplyTxs r -> {
-        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
+        // [era, #6.24(tx)]: 2-array head + uint + tag + bstr head + the tx bytes.
+        int capacity = 16;
+        for (byte[] tx : r.txs()) {
+          capacity += tx.length + 8;
+        }
+        CborWriter w =
+            new CborWriter(capacity).writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
         for (byte[] tx : r.txs()) {
           writeTx(w, tx, eraIndex);
         }

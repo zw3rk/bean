@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import java.util.ArrayList;
@@ -226,7 +225,12 @@ public final class LeiosVoteTally {
       throw new IllegalArgumentException(
           "announcing_rb_hash must be 32 bytes, got " + rbHash.length);
     }
-    return new CborWriter().writeBytes(rbHash).toByteArray();
+    // 0x58 0x20 is the CBOR head CborWriter.writeBytes emits for a 32-byte string.
+    byte[] out = new byte[34];
+    out[0] = (byte) 0x58;
+    out[1] = (byte) 0x20;
+    System.arraycopy(rbHash, 0, out, 2, 32);
+    return out;
   }
 
   /**
@@ -275,7 +279,8 @@ public final class LeiosVoteTally {
     if (signatures.containsKey(voterId)) {
       return false; // AlreadyKnown — one vote per network seat
     }
-    if (rejectedSignatures.containsKey(new RejectedSignature(copySignature(vote.signature())))) {
+    if (!rejectedSignatures.isEmpty()
+        && rejectedSignatures.containsKey(new RejectedSignature(vote.signature()))) {
       // CON-3: this exact signature already resolved INVALID on this tally (fixed preimage +
       // fixed committee, so the verdict cannot change) — drop the replay without spending a
       // pairing. Counted exactly like a fresh INVALID so the status-line rate stays truthful.

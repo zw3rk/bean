@@ -185,7 +185,8 @@ public sealed interface DemoLeiosNotify {
      * #164).
      */
     public byte[] encode() {
-      CborWriter w = new CborWriter();
+      // [bstr32, word16, sig48]: heads + payloads, no regrow.
+      CborWriter w = new CborWriter(96);
       w.writeArrayHeader(3).writeBytes(rbHash).writeUInt(voterId).writeBytes(signature);
       return w.toByteArray();
     }

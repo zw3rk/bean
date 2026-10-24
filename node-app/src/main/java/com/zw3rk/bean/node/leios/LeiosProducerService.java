@@ -461,8 +461,8 @@ public final class LeiosProducerService {
    */
   static final class BoundedEbMap<V> {
 
-    private final Map<String, V> entries = new java.util.LinkedHashMap<>();
-    private final Map<String, Long> weights = new java.util.HashMap<>();
+    private final Map<BytesKey, V> entries = new java.util.LinkedHashMap<>();
+    private final Map<BytesKey, Long> weights = new java.util.HashMap<>();
     private final java.util.function.ToLongFunction<V> weigher;
     private final long maxBytes;
     private long totalBytes;
@@ -478,7 +478,16 @@ public final class LeiosProducerService {
       this.maxBytes = maxBytes;
     }
 
+    /** Binary key (an EB hash): no hex formatting on the put path. */
+    synchronized void put(byte[] key, V value) {
+      put(BytesKey.of(key), value);
+    }
+
     synchronized void put(String key, V value) {
+      put(BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), value);
+    }
+
+    private void put(BytesKey key, V value) {
       forget(key); // re-insert: a repeat put counts as newest, not as its first sighting
       entries.put(key, value);
       if (weigher != null) {
@@ -486,13 +495,13 @@ public final class LeiosProducerService {
         weights.put(key, weight);
         totalBytes += weight;
       }
-      java.util.Iterator<String> oldest = entries.keySet().iterator();
+      java.util.Iterator<BytesKey> oldest = entries.keySet().iterator();
       // Never evict the entry just put (it is the last in insertion order), so an oversized closure
       // is retained alone instead of making the map permanently empty.
       while (entries.size() > 1
           && (entries.size() > EB_RETENTION || totalBytes > maxBytes)
           && oldest.hasNext()) {
-        String evicted = oldest.next();
+        BytesKey evicted = oldest.next();
         oldest.remove();
         Long weight = weights.remove(evicted);
         if (weight != null) {
@@ -501,7 +510,7 @@ public final class LeiosProducerService {
       }
     }
 
-    private void forget(String key) {
+    private void forget(BytesKey key) {
       if (entries.remove(key) != null) {
         Long weight = weights.remove(key);
         if (weight != null) {
@@ -510,12 +519,23 @@ public final class LeiosProducerService {
       }
     }
 
+    /** Binary key (an EB hash): no hex formatting on the read path. */
+    synchronized V get(byte[] key) {
+      return entries.get(BytesKey.of(key));
+    }
+
     synchronized V get(String key) {
-      return entries.get(key);
+      return entries.get(BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    /** Binary key (an EB hash): no hex formatting on the read path. */
+    synchronized boolean containsKey(byte[] key) {
+      return entries.containsKey(BytesKey.of(key));
     }
 
     synchronized boolean containsKey(String key) {
-      return entries.containsKey(key);
+      return entries.containsKey(
+          BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     synchronized int size() {
@@ -1705,9 +1725,10 @@ public final class LeiosProducerService {
     // Absolute stake per pool, for the quorum weights the downstream tally already uses. The w32
     // committee weights σ and bean's Σstake ≥ τ·total are the same predicate (σ = stake/total), so
     // the quorum arithmetic is deliberately left untouched.
-    Map<String, Long> stakeByPoolHex = new java.util.HashMap<>();
+    Map<BytesKey, Long> stakeByPool =
+        java.util.HashMap.newHashMap(w32Distribution.entries().size());
     for (LeiosBlsStake p : w32Distribution.entries()) {
-      stakeByPoolHex.put(HexFormat.of().formatHex(p.poolId()), p.stake());
+      stakeByPool.put(BytesKey.of(p.poolId()), p.stake());
     }
     // The quorum denominator is the LEDGER's total, carried in alongside the entries — never Σ over
     // the entries. distributionOf sums the total over every pool (StakeSnapshots.java:135) and only
@@ -1722,7 +1743,7 @@ public final class LeiosProducerService {
     long committeeStake = 0;
     for (int seat = 0; seat < seatCommittee.size(); seat++) {
       LeiosSeatCommittee.Seat s = seatCommittee.seats().get(seat);
-      long stake = stakeByPoolHex.getOrDefault(HexFormat.of().formatHex(s.poolId()), 0L);
+      long stake = stakeByPool.getOrDefault(BytesKey.of(s.poolId()), 0L);
       committeeStake = Math.addExact(committeeStake, stake);
       members.add(new LeiosCommittee.Member(s.poolId(), stake, seat));
       committeeKeys.add(s.keyed() ? s.verificationKey() : KEYLESS_SEAT_KEY.clone());
@@ -2571,7 +2592,7 @@ public final class LeiosProducerService {
    * is unknown). The returned list is immutable; its byte[] bodies must not be mutated.
    */
   public Optional<List<byte[]>> ebTxsForEbHash(byte[] ebHash) {
-    return Optional.ofNullable(ebTxsByHash.get(java.util.HexFormat.of().formatHex(ebHash)));
+    return Optional.ofNullable(ebTxsByHash.get(ebHash));
   }
 
   /**
@@ -2609,8 +2630,7 @@ public final class LeiosProducerService {
     if (ebHash == null) {
       return Optional.empty();
     }
-    String key = java.util.HexFormat.of().formatHex(ebHash);
-    List<byte[]> txs = ebTxsByHash.get(key);
+    List<byte[]> txs = ebTxsByHash.get(ebHash);
     if (txs == null) {
       return Optional.empty();
     }
@@ -2630,13 +2650,12 @@ public final class LeiosProducerService {
       public void announced(LeiosAnnounce.BlockAnnouncement announcement) {
         // Remember the EB's announce slot — the fetch callback below lacks it but the election id +
         // the equivocation window are slot-relative.
-        announceSlotByEbHash.put(
-            java.util.HexFormat.of().formatHex(announcement.ebHash()), announcement.slot());
+        announceSlotByEbHash.put(announcement.ebHash(), announcement.slot());
       }
 
       @Override
       public void ebFetched(EndorserBlock eb, List<byte[]> referencedTxs) {
-        Long slot = announceSlotByEbHash.get(java.util.HexFormat.of().formatHex(eb.id()));
+        Long slot = announceSlotByEbHash.get(eb.id());
         if (slot == null) {
           // No announcement (slot unknown) ⇒ we cannot derive the election id consistently; skip.
           // (LeiosBlockNotify.BlockOffer also carries the slot; LeiosFollow drives announce first.)
@@ -2648,7 +2667,7 @@ public final class LeiosProducerService {
         // only for voting) so the RB-adoption path can fold this EB's carried spends into the
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
-        ebTxsByHash.put(java.util.HexFormat.of().formatHex(eb.id()), captured);
+        ebTxsByHash.put(eb.id(), captured);
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
@@ -2682,7 +2701,7 @@ public final class LeiosProducerService {
     forged.ifPresent(
         eb -> {
           ebsForged.incrementAndGet();
-          announceSlotByEbHash.put(java.util.HexFormat.of().formatHex(eb.id()), slot);
+          announceSlotByEbHash.put(eb.id(), slot);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(
@@ -2757,7 +2776,7 @@ public final class LeiosProducerService {
    * (every adopted header whose {@code leios_announcement} is present); idempotent on re-delivery.
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
-    announceSlotByEbHash.put(java.util.HexFormat.of().formatHex(announcedEbHash), rbSlot);
+    announceSlotByEbHash.put(announcedEbHash, rbSlot);
     // Registration is a READ-side lifecycle operation: under the lock, the state this context is
     // born under is the state a concurrent refresh would have to replace, so the refresh either
     // runs first (and this context is born on the new generation) or second (and finds this context
@@ -3277,7 +3296,7 @@ public final class LeiosProducerService {
       // pull it the moment the announcing header lands.
       DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
       byte[] announcedHash = demoBlock.computeEbHash();
-      announceSlotByEbHash.put(java.util.HexFormat.of().formatHex(announcedHash), slot);
+      announceSlotByEbHash.put(announcedHash, slot);
       mirrorForgedEbToDemo(eb, slot);
       long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
       byte[] announcement =
@@ -3882,7 +3901,7 @@ public final class LeiosProducerService {
    * ({@link #onRbAnnouncement}) can ask the SAME question before an {@link RbContext} exists.
    */
   private boolean closureHeldFor(long announceSlot, byte[] ebHash) {
-    if (ebTxsByHash.containsKey(java.util.HexFormat.of().formatHex(ebHash))) {
+    if (ebTxsByHash.containsKey(ebHash)) {
       return true;
     }
     LeiosRelayStore ds = this.demoStore;
@@ -3897,7 +3916,7 @@ public final class LeiosProducerService {
    * #closureHeld} was already {@code true} at cast time).
    */
   private List<byte[]> heldClosureBytes(RbContext ctx) {
-    List<byte[]> viaCip = ebTxsByHash.get(java.util.HexFormat.of().formatHex(ctx.ebHash));
+    List<byte[]> viaCip = ebTxsByHash.get(ctx.ebHash);
     if (viaCip != null) {
       return viaCip;
     }

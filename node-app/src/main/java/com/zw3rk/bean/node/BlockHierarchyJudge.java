@@ -568,7 +568,11 @@ public final class BlockHierarchyJudge {
   static DijkstraTx.DecodedTransaction decode(
       ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
     CborWriter tx =
-        new CborWriter()
+        new CborWriter(
+                1
+                    + bt.bodyBytes().length
+                    + bt.witnessBytes().length
+                    + (bt.auxBytes() == null ? 1 : bt.auxBytes().length))
             .writeArrayHeader(3)
             .writeEncoded(bt.bodyBytes())
             .writeEncoded(bt.witnessBytes());

@@ -169,6 +169,16 @@ public record BlockView(
    * DijkstraNonSegregatedBody#bodyMatchingCommitment} (mirrors nfrisby's {@code LeiosWibble}).
    */
   public static byte[] canonicalBareBlock(byte[] bareBlock) {
+    // Fast path: a definite 2-element array (0x82) with a minimal (< 24) non-Dijkstra era tag is
+    // never a non-segregated Dijkstra body, so decode would return it untouched — skip the parse.
+    // Dijkstra (arm 8), tag-24-wrapped, indefinite, or non-minimal era encodings take the decode
+    // path unchanged.
+    if (bareBlock.length >= 2
+        && (bareBlock[0] & 0xFF) == 0x82
+        && (bareBlock[1] & 0xFF) < 0x18
+        && (bareBlock[1] & 0xFF) != DIJKSTRA_BLOCK) {
+      return bareBlock;
+    }
     BlockView view;
     try {
       view = decode(bareBlock);

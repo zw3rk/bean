@@ -1854,9 +1854,11 @@ public final class BlockValidator {
     boolean hierarchies = BlockHierarchyJudge.anyHierarchy(bodies, levels);
     List<Transaction> transactions = new ArrayList<>();
     List<Transaction> certJudgedTransactions = new ArrayList<>();
+    List<List<Transaction>> judgedPerBt = new ArrayList<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         List<Transaction> btTxs = BlockHierarchyJudge.judgedTransactions(bt, levels, generation);
+        judgedPerBt.add(btTxs);
         transactions.addAll(btTxs);
         if (!BlockHierarchyJudge.isFoldedOnly(bt, levels)) {
           certJudgedTransactions.addAll(btTxs);
@@ -1866,7 +1868,15 @@ public final class BlockValidator {
     // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
     // entered. Then the views below are the state AFTER the transition into that epoch.
     BoundaryViews boundary =
-        boundaryViews(firstSlot, bodies, transactions, certJudgedTransactions, rules, gov, levels);
+        boundaryViews(
+            firstSlot,
+            bodies,
+            transactions,
+            certJudgedTransactions,
+            judgedPerBt,
+            rules,
+            gov,
+            levels);
     if (boundary != null && boundary.unjudgeable != null) {
       return new Leg(null, 0, boundary.unjudgeable, null);
     }
@@ -2106,6 +2116,7 @@ public final class BlockValidator {
       List<ConwayBlockBody> bodies,
       List<Transaction> transactions,
       List<Transaction> certJudgedTransactions,
+      List<List<Transaction>> judgedPerBt,
       Rules rules,
       GovState gov,
       TxLevelProjection levels) {
@@ -2130,11 +2141,11 @@ public final class BlockValidator {
     int votes = 0;
     int treasuryDeclared = 0;
     int keyWithdrawals = 0;
-    LeiosPrototype generation = judgedGeneration();
+    int judgedCursor = 0;
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         boolean foldedOnly = BlockHierarchyJudge.isFoldedOnly(bt, levels);
-        for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels, generation)) {
+        for (Transaction tx : judgedPerBt.get(judgedCursor++)) {
           boolean keyWithdrawal = false;
           for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
             Credential c = Addresses.rewardAccountCredential(w.rewardAccount());

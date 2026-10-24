@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -96,6 +97,14 @@ public final class LeiosCommittee {
       return new PoolKey(copy, Arrays.hashCode(copy));
     }
 
+    /**
+     * A lookup-only key over {@code poolId} without cloning it. The caller must not mutate {@code
+     * poolId} while the key is in use; mutation paths keep using {@link #of}.
+     */
+    static PoolKey wrap(byte[] poolId) {
+      return new PoolKey(poolId, Arrays.hashCode(poolId));
+    }
+
     @Override
     public boolean equals(Object o) {
       return o instanceof PoolKey k && Arrays.equals(bytes, k.bytes);
@@ -113,7 +122,7 @@ public final class LeiosCommittee {
     this.committeeStake = committeeStake;
     Map<PoolKey, Integer> byPool = new HashMap<>(Math.max(16, members.size() * 2));
     for (Member m : members) {
-      byPool.putIfAbsent(PoolKey.of(m.poolId()), m.voterId());
+      byPool.putIfAbsent(PoolKey.wrap(m.poolId()), m.voterId());
     }
     this.voterIdByPool = Map.copyOf(byPool);
   }
@@ -323,7 +332,7 @@ public final class LeiosCommittee {
 
   /** The {@code voter_id} of a pool, if it is on the committee. */
   public OptionalInt voterId(byte[] poolId) {
-    Integer id = voterIdByPool.get(PoolKey.of(poolId));
+    Integer id = voterIdByPool.get(PoolKey.wrap(poolId));
     return id == null ? OptionalInt.empty() : OptionalInt.of(id);
   }
 
@@ -390,9 +399,9 @@ public final class LeiosCommittee {
    */
   private static List<PoolStake> dropDuplicatesKeepingFirst(Collection<PoolStake> distribution) {
     List<PoolStake> out = new ArrayList<>(distribution.size());
-    java.util.Set<String> seen = new java.util.HashSet<>(distribution.size() * 2);
+    java.util.Set<PoolKey> seen = HashSet.newHashSet(distribution.size());
     for (PoolStake p : distribution) {
-      if (seen.add(java.util.HexFormat.of().formatHex(p.poolId()))) {
+      if (seen.add(PoolKey.wrap(p.poolId()))) {
         out.add(p);
       }
     }

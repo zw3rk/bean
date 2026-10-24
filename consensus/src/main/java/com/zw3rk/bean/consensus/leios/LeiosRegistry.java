@@ -80,18 +80,27 @@ public final class LeiosRegistry {
   private final Map<ByteBuffer, Long> stakeByPool; // pool id -> active stake
   private final Map<ByteBuffer, FixedPoint> nonPersistentFraction; // pool id -> s (rho-normalised)
   private final long totalStake;
+  private final Map<ByteBuffer, Integer> persistentVoterIdByPool; // pool id -> persistent_voter_id
+  private final byte[][] persistentKeysById; // BLS key indexed by persistent_voter_id
+  private final long[] persistentStakeById; // active stake indexed by persistent_voter_id
 
   private LeiosRegistry(
       FaCommittee.Result fa,
       Map<ByteBuffer, byte[]> keyByPool,
       Map<ByteBuffer, Long> stakeByPool,
       Map<ByteBuffer, FixedPoint> nonPersistentFraction,
-      long totalStake) {
+      long totalStake,
+      Map<ByteBuffer, Integer> persistentVoterIdByPool,
+      byte[][] persistentKeysById,
+      long[] persistentStakeById) {
     this.fa = fa;
     this.keyByPool = keyByPool;
     this.stakeByPool = stakeByPool;
     this.nonPersistentFraction = nonPersistentFraction;
     this.totalStake = totalStake;
+    this.persistentVoterIdByPool = persistentVoterIdByPool;
+    this.persistentKeysById = persistentKeysById;
+    this.persistentStakeById = persistentStakeById;
   }
 
   /**
@@ -115,7 +124,19 @@ public final class LeiosRegistry {
     for (FaCommittee.NonPersistent np : fa.nonPersistent()) {
       fraction.put(bufKey(np.poolId()), np.stakeFraction());
     }
-    return new LeiosRegistry(fa, keyByPool, stakeByPool, fraction, total);
+    List<FaCommittee.Persistent> persistent = fa.persistent();
+    Map<ByteBuffer, Integer> voterIdByPool = new HashMap<>(Math.max(16, persistent.size() * 2));
+    byte[][] keysById = new byte[persistent.size()][];
+    long[] stakeById = new long[persistent.size()];
+    for (int i = 0; i < persistent.size(); i++) {
+      byte[] poolId = persistent.get(i).poolId();
+      voterIdByPool.put(bufKey(poolId), i);
+      keysById[i] = keyByPool.get(readKey(poolId));
+      Long stake = stakeByPool.get(readKey(poolId));
+      stakeById[i] = stake == null ? 0L : stake;
+    }
+    return new LeiosRegistry(
+        fa, keyByPool, stakeByPool, fraction, total, voterIdByPool, keysById, stakeById);
   }
 
   /** The committee size {@code voters} (the {@code votes} argument to {@link LeiosSortition}). */
@@ -135,11 +156,15 @@ public final class LeiosRegistry {
 
   /** A persistent voter's BLS key by its {@code persistent_voter_id}, if that id is in range. */
   public Optional<byte[]> persistentKey(int persistentVoterId) {
-    List<FaCommittee.Persistent> ps = fa.persistent();
-    if (persistentVoterId < 0 || persistentVoterId >= ps.size()) {
+    if (persistentVoterId < 0 || persistentVoterId >= persistentKeysById.length) {
       return Optional.empty();
     }
-    return Optional.of(keyByPool.get(bufKey(ps.get(persistentVoterId).poolId())));
+    return Optional.of(persistentKeysById[persistentVoterId]);
+  }
+
+  /** A persistent voter's active stake by its {@code persistent_voter_id}. */
+  public long persistentStake(int persistentVoterId) {
+    return persistentStakeById[persistentVoterId];
   }
 
   /** A persistent voter's pool id by its {@code persistent_voter_id}, if in range. */
@@ -153,12 +178,12 @@ public final class LeiosRegistry {
 
   /** Any registered pool's BLS key. */
   public Optional<byte[]> key(byte[] poolId) {
-    return Optional.ofNullable(keyByPool.get(bufKey(poolId)));
+    return Optional.ofNullable(keyByPool.get(readKey(poolId)));
   }
 
   /** Any registered pool's active stake. */
   public OptionalLong stake(byte[] poolId) {
-    Long s = stakeByPool.get(bufKey(poolId));
+    Long s = stakeByPool.get(readKey(poolId));
     return s == null ? OptionalLong.empty() : OptionalLong.of(s);
   }
 
@@ -168,18 +193,13 @@ public final class LeiosRegistry {
    * non-persistent committee candidate (it is persistent, has zero stake, or is unregistered).
    */
   public Optional<FixedPoint> nonPersistentStakeFraction(byte[] poolId) {
-    return Optional.ofNullable(nonPersistentFraction.get(bufKey(poolId)));
+    return Optional.ofNullable(nonPersistentFraction.get(readKey(poolId)));
   }
 
   /** The {@code persistent_voter_id} of a pool, if it is a persistent voter. */
   public OptionalInt persistentVoterId(byte[] poolId) {
-    List<FaCommittee.Persistent> ps = fa.persistent();
-    for (int i = 0; i < ps.size(); i++) {
-      if (ByteBuffer.wrap(ps.get(i).poolId()).equals(bufKey(poolId))) {
-        return OptionalInt.of(i);
-      }
-    }
-    return OptionalInt.empty();
+    Integer id = persistentVoterIdByPool.get(readKey(poolId));
+    return id == null ? OptionalInt.empty() : OptionalInt.of(id);
   }
 
   /** Total non-persistent stake ({@code rho_star} / {@code fa.rho}). */
@@ -189,5 +209,13 @@ public final class LeiosRegistry {
 
   private static ByteBuffer bufKey(byte[] poolId) {
     return ByteBuffer.wrap(poolId.clone());
+  }
+
+  /**
+   * A read-only lookup key over {@code poolId} without cloning it. The caller must not mutate
+   * {@code poolId} during the lookup; insertion paths keep using {@link #bufKey}.
+   */
+  private static ByteBuffer readKey(byte[] poolId) {
+    return ByteBuffer.wrap(poolId);
   }
 }

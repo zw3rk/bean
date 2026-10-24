@@ -322,7 +322,7 @@ final class StakingQueryCodec {
    * untagged byte string is wrong.
    */
   static byte[] wrapCbor(byte[] innerCbor) {
-    return new CborWriter().writeTag(24).writeBytes(innerCbor).toByteArray();
+    return new CborWriter(innerCbor.length + 10).writeTag(24).writeBytes(innerCbor).toByteArray();
   }
 
   /**
