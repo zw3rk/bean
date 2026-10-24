@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
@@ -699,7 +700,14 @@ public final class LedgerAccountingProvider {
         }
         long completedTransactions = txThisEpoch;
         txThisEpoch = 0;
-        ledger.tickEpoch(rewards);
+        // LED29-2: the EPOCH rule is the block's era's, not the prototype's alone. A W36+
+        // fold crossing a Conway boundary must run Conway's order (SNAP before POOLREAP);
+        // only a Dijkstra block takes the Dijkstra order (POOLREAP before SNAP).
+        ledger.tickEpoch(
+            rewards,
+            Map.of(),
+            List.of(),
+            ledger.leiosPrototype().atLeast(LeiosPrototype.W36) && "DIJKSTRA".equals(blockEra));
         transferPendingTreasuryDonation();
         if (completedMajor >= 0) {
           rewardPulser = rewardPulser.nextEpoch(completedMajor);

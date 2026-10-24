@@ -150,6 +150,11 @@ final class PulserFreezeSidecarCodec {
       Map<GovActionId, Boolean> yes = readYes(r);
       Map<GovActionId, Long> expiry = readExpiry(r);
       CommitteeMembership membership = arity == ARITY_WITH_COMMITTEE ? readMembership(r) : null;
+      // NOD30-1: a sidecar with trailing bytes is corrupt, not decodable: without this check
+      // the extra bytes are silently ignored and the freeze resumes from a truncated image.
+      if (r.hasRemaining()) {
+        return null;
+      }
       Inputs inputs =
           new Inputs(
               new DRepStakeDistribution(drep),
@@ -198,7 +203,26 @@ final class PulserFreezeSidecarCodec {
     if (n != 2) {
       throw new IllegalStateException("gov id");
     }
-    return Optional.of(new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()));
+    return Optional.of(readGovActionId(r));
+  }
+
+  /**
+   * NOD30-1: one validated {@code GovActionId} read shared by {@link #readId}, {@link #readYes} and
+   * {@link #readExpiry}. The transaction id is 32 bytes and the index is a {@code Word16} ({@code
+   * 0..65535}); narrowing an unchecked 64-bit uint would alias {@code 2^32 + k} to {@code k} (or
+   * wrap values {@code >= 2^31} negative) and accept a non-32-byte hash.
+   */
+  private static GovActionId readGovActionId(CborReader r) {
+    byte[] txId = CborSegments.bytes(r.readByteString());
+    if (txId.length != 32) {
+      throw new IllegalStateException("gov action txId must be 32 bytes, got " + txId.length);
+    }
+    long rawIx = r.readUInt();
+    if (rawIx < 0 || rawIx > 0xFFFFL) {
+      throw new IllegalStateException(
+          "gov action index out of Word16 range: " + Long.toUnsignedString(rawIx));
+    }
+    return new GovActionId(txId, (int) rawIx);
   }
 
   private static void writeDReps(
@@ -238,8 +262,14 @@ final class PulserFreezeSidecarCodec {
         Credential c = readCred(r);
         out.put(new DRep.Credentialed(c), r.readUInt());
       } else if (tag == 1) {
+        if (fields != 2) {
+          throw new IllegalStateException("drep abstain");
+        }
         out.put(new DRep.Abstain(), r.readUInt());
       } else if (tag == 2) {
+        if (fields != 2) {
+          throw new IllegalStateException("drep no-confidence");
+        }
         out.put(new DRep.NoConfidence(), r.readUInt());
       } else {
         throw new IllegalStateException("drep tag");
@@ -346,6 +376,9 @@ final class PulserFreezeSidecarCodec {
         Credential cred = script ? Credential.scriptHash(hash) : Credential.keyHash(hash);
         members.add(new CommitteeMember(Optional.of(cred), r.readBool()));
       } else {
+        if (fields != 2) {
+          throw new IllegalStateException("member");
+        }
         members.add(new CommitteeMember(Optional.empty(), r.readBool()));
       }
     }
@@ -374,9 +407,7 @@ final class PulserFreezeSidecarCodec {
       if (r.readArrayHeader() != 3) {
         throw new IllegalStateException("yes");
       }
-      out.put(
-          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()),
-          r.readBool());
+      out.put(readGovActionId(r), r.readBool());
     }
     return out;
   }
@@ -402,8 +433,7 @@ final class PulserFreezeSidecarCodec {
       if (r.readArrayHeader() != 3) {
         throw new IllegalStateException("expiry");
       }
-      out.put(
-          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()), r.readInt());
+      out.put(readGovActionId(r), r.readInt());
     }
     return out;
   }

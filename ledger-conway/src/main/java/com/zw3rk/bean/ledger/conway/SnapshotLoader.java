@@ -817,6 +817,16 @@ public final class SnapshotLoader {
     walkToNewEpochState(r);
     enterAndSkipTo(r, 5); // NewEpochState -> nesPd (skip EL, Bprev, Bcur, Es, Ru)
 
+    // SNAP29-1: pinned cardano-ledger (505fa722) writes a 6-field NewEpochState whose
+    // stashedAVVMAddresses field (index 5) is () — CBOR null (major type 7) — instead of the
+    // PoolDistr. Derive the distribution from the SetSnapShot then, as
+    // State/SnapShots.hs:501-505 does.
+    if (r.peekMajorType() == 7) {
+      StakeSnapshot set = loadStakeSnapshot(stateBytes, 1);
+      return StakeSnapshots.distributionOf(
+          set, set.poolVrfs() != null ? Map.of() : loadStakePoolVrfKeys(stateBytes));
+    }
+
     r.readArrayHeader(); // PoolDistr = [poolMap, totalActiveStake]
     List<PoolDistribution.PoolStake> pools = new ArrayList<>();
     long entries = r.readMapHeader();
