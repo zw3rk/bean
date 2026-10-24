@@ -217,4 +217,56 @@ final class ChainDbChainReaderTest {
           () -> reader.block(Point.at(0, hash(0))));
     }
   }
+
+  private static ChainDb threeBlockChain(Path dir) {
+    // A snapshot-bootstrapped chain rooted at block 10 (blocks 10/11/12 at slots 1000/1100/1200).
+    ChainDb db = open(dir, 2);
+    db.addBlock(new ChainDb.Block(10, 1000, hash(10), hash(9), new byte[] {110}, new byte[] {10}));
+    db.addBlock(new ChainDb.Block(11, 1100, hash(11), hash(10), new byte[] {111}, new byte[] {11}));
+    db.addBlock(new ChainDb.Block(12, 1200, hash(12), hash(11), new byte[] {112}, new byte[] {12}));
+    return db;
+  }
+
+  /**
+   * STO40-1 (+): a correctly paired {@code (slotNo, hash)} still intersects, remapped from our
+   * chain.
+   */
+  @Test
+  void findIntersectAcceptsASlotMatchingPoint(@TempDir Path dir) {
+    try (ChainDb db = threeBlockChain(dir)) {
+      ChainDbChainReader reader = new ChainDbChainReader(db);
+      Optional<Point> r = reader.findIntersect(List.of(Point.at(1100, hash(11))));
+      assertTrue(r.isPresent(), "a slot-matching offered point intersects");
+      assertEquals(1100L, r.get().slotNo());
+      assertArrayEquals(hash(11), r.get().hash());
+    }
+  }
+
+  /**
+   * STO40-1 (−): a known hash paired with a wrong slot is rejected — even when it names the newest
+   * block, the reader falls back to a valid offered point instead of returning the unoffered {@code
+   * (actualSlot, knownHash)}.
+   */
+  @Test
+  void findIntersectRejectsAKnownHashWithTheWrongSlot(@TempDir Path dir) {
+    try (ChainDb db = threeBlockChain(dir)) {
+      ChainDbChainReader reader = new ChainDbChainReader(db);
+      Optional<Point> r =
+          reader.findIntersect(List.of(Point.at(9999, hash(12)), Point.at(1100, hash(11))));
+      assertTrue(r.isPresent(), "the valid fallback still intersects");
+      assertEquals(1100L, r.get().slotNo(), "the wrong-slot hash must not win");
+      assertArrayEquals(hash(11), r.get().hash());
+    }
+  }
+
+  /** STO40-1 (−): a wrong-slot-only offer intersects nothing (and no origin was offered). */
+  @Test
+  void findIntersectWithOnlyAWrongSlotPointIsEmpty(@TempDir Path dir) {
+    try (ChainDb db = threeBlockChain(dir)) {
+      ChainDbChainReader reader = new ChainDbChainReader(db);
+      assertTrue(
+          reader.findIntersect(List.of(Point.at(9999, hash(12)))).isEmpty(),
+          "a known hash with the wrong slot is not an intersection");
+    }
+  }
 }
