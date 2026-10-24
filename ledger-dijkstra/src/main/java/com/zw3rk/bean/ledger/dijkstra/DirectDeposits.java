@@ -43,13 +43,15 @@ import java.util.Set;
  * <h2>Phase-1 semantics — grounded in cardano-ledger @ {@link PinnedCddl#COMMIT}</h2>
  *
  * <ul>
- *   <li><b>NOT a value-conservation term.</b> Unlike a certificate deposit, {@code direct_deposits}
- *       does <em>not</em> enter the UTXO value-conservation equality: none of {@code
- *       getConsumedDijkstraValue} / {@code dijkstraProducedValue} / {@code
- *       dijkstraSubTxProducedValue} / {@code getProducedDijkstraValue} (Dijkstra {@code UTxO.hs})
- *       reference {@code directDepositsTxBodyL}, and {@code dijkstraTotalDepositsTxBody} (Dijkstra
- *       {@code TxBody.hs}) sums only certificate + proposal deposits. The deposited coin is applied
- *       to <em>account state</em> by the post-UTXO state update, not balanced against the tx value.
+ *   <li><b>Produced value from {@code prototype-2026w36} on.</b> Unlike a certificate deposit, the
+ *       coin is produced value of the level that declares it (cardano-ledger {@code 1587f21a},
+ *       {@code UTxO.hs:145}: {@code localProducedValue} ends with {@code inject (fold
+ *       (unDirectDeposits ...))}) — added to the level's produced-value total in {@code
+ *       DijkstraLedgerValidator} and paid into the reward account directly after the level's
+ *       certificates ({@code d93c6546}, {@code Rules/Entities.hs:306-310} and {@code
+ *       Rules/SubEntities.hs:275-277}). Under {@code prototype-2026w35} (ledger {@code f3104f00})
+ *       it is no conservation term and no account is credited — only the network-id check below
+ *       applies.
  *   <li><b>Network-id check (the only phase-1 UTXO-rule check).</b> {@code
  *       validateWrongNetworkInDirectDeposit} (Dijkstra {@code Rules/Utxo.hs}) rejects the tx when
  *       any reward-account key is on the wrong network ({@code aaNetworkId a /= netId}) — exactly
@@ -64,8 +66,24 @@ public record DirectDeposits(List<Entry> entries) {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  /** Header byte plus 28-byte credential hash. */
-  private static final int ACCOUNT_ADDRESS_BYTES = 29;
+  /** A reward account address is a header byte plus a 28-byte credential hash. */
+  static final int REWARD_ACCOUNT_LEN = 29;
+
+  /**
+   * An account-address header byte satisfies {@code (header & 0xEE) == 0xE0} (one of {@code
+   * E0/E1/F0/F1}).
+   */
+  static final int REWARD_HEADER_MASK = 0xEE;
+
+  static final int REWARD_HEADER_BITS = 0xE0;
+
+  /**
+   * The network id in a reward account's header-byte low nibble (0 testnet, 1 mainnet), or {@code
+   * -1} when the account is empty — mirrors cardano-ledger {@code aaNetworkId}.
+   */
+  static int rewardAccountNetworkId(byte[] address) {
+    return address.length == 0 ? -1 : (address[0] & 0x0F);
+  }
 
   /**
    * One {@code reward_account =&gt; coin} entry. The 29-byte account address ‖ a non-negative coin.
@@ -83,7 +101,7 @@ public record DirectDeposits(List<Entry> entries) {
      * Conway withdrawal/proposal reward-account network check ({@code account[0] & 0x0F}).
      */
     public int networkId() {
-      return rewardAccount.length == 0 ? -1 : (rewardAccount[0] & 0x0F);
+      return rewardAccountNetworkId(rewardAccount);
     }
   }
 
@@ -119,14 +137,14 @@ public record DirectDeposits(List<Entry> entries) {
    * headerIsAccountAddress}, {@code :930-932}) followed by a 28-byte hash, nothing left over.
    */
   private static void requireAccountAddress(byte[] account) {
-    if (account.length != ACCOUNT_ADDRESS_BYTES) {
+    if (account.length != REWARD_ACCOUNT_LEN) {
       throw new IllegalStateException(
           "direct_deposits (body key 25) reward_account must be "
-              + ACCOUNT_ADDRESS_BYTES
+              + REWARD_ACCOUNT_LEN
               + " bytes, was "
               + account.length);
     }
-    if ((account[0] & 0xEE) != 0xE0) {
+    if ((account[0] & REWARD_HEADER_MASK) != REWARD_HEADER_BITS) {
       throw new IllegalStateException(
           "invalid account-address header in direct_deposits (body key 25): 0x"
               + HEX.toHexDigits(account[0]));

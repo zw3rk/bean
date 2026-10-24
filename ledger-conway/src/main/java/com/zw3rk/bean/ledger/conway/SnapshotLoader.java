@@ -2066,12 +2066,6 @@ public final class SnapshotLoader {
     }
   }
 
-  /**
-   * Load the UTxO from a UTxO-HD {@code tables/tvar} file. The file is {@code array(1)} wrapping a
-   * CBOR map whose keys are MemPack-encoded TxIns (32-byte tx id + big-endian index) and whose
-   * values are MemPack TxOuts. Each TxOut is decoded to its lovelace coin and payment credential
-   * (see {@link #txOut}). The file (hundreds of MB) is memory-mapped and read zero-copy.
-   */
   /** Load the snapshot UTxO with the testnet network id (Preview/Preprod); see the overload. */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile) {
     return loadUtxo(tvarFile, 0);
