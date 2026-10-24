@@ -1714,11 +1714,12 @@ public final class ChainDb implements AutoCloseable {
 
   /** Look a block up by header hash in either store. */
   public Optional<StoredBlock> get(byte[] hash) {
+    HashKey key = new HashKey(hash);
     StoredBlock v;
     synchronized (this) {
-      v = fragment.byHash(hash);
+      v = fragment.byHash(key);
     }
-    return v != null ? Optional.of(v) : immutable.get(hash);
+    return v != null ? Optional.of(v) : immutable.get(key);
   }
 
   /**
@@ -1729,12 +1730,13 @@ public final class ChainDb implements AutoCloseable {
     if (hash == null) {
       return false;
     }
+    HashKey key = new HashKey(hash);
     synchronized (this) {
-      if (fragment.byHash(hash) != null) {
+      if (fragment.byHash(key) != null) {
         return true;
       }
     }
-    return immutable.contains(hash);
+    return immutable.contains(key);
   }
 
   /**
@@ -1745,11 +1747,12 @@ public final class ChainDb implements AutoCloseable {
     if (hash == null) {
       return Optional.empty();
     }
+    HashKey key = new HashKey(hash);
     StoredBlock v;
     synchronized (this) {
-      v = fragment.byHash(hash);
+      v = fragment.byHash(key);
     }
-    return v != null ? Optional.of(headerOf(v)) : immutable.getHeader(hash);
+    return v != null ? Optional.of(headerOf(v)) : immutable.getHeader(key);
   }
 
   private static ImmutableDb.StoredHeader headerOf(StoredBlock b) {
@@ -1768,11 +1771,12 @@ public final class ChainDb implements AutoCloseable {
    * unauthenticated peer named.
    */
   public java.util.OptionalLong bodySize(byte[] hash) {
+    HashKey key = new HashKey(hash);
     StoredBlock v;
     synchronized (this) {
-      v = fragment.byHash(hash);
+      v = fragment.byHash(key);
     }
-    return v != null ? java.util.OptionalLong.of(v.body().length) : immutable.bodySize(hash);
+    return v != null ? java.util.OptionalLong.of(v.body().length) : immutable.bodySize(key);
   }
 
   /**
@@ -1807,9 +1811,10 @@ public final class ChainDb implements AutoCloseable {
     // never displaced by a switch, so their successor is well-defined. Number resolution stays
     // index-only — never materialise a body just to learn a number (PERF-6).
     java.util.Objects.requireNonNull(afterHash, "afterHash");
+    HashKey key = new HashKey(afterHash);
     long nextImmutableNo;
     synchronized (this) {
-      StoredBlock v = fragment.byHash(afterHash);
+      StoredBlock v = fragment.byHash(key);
       if (v != null) {
         long nextNo = v.blockNo() + 1;
         long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
@@ -1824,7 +1829,7 @@ public final class ChainDb implements AutoCloseable {
     if (nextImmutableNo != Long.MIN_VALUE) {
       return atNumber(nextImmutableNo);
     }
-    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    java.util.OptionalLong fromNo = immutable.blockNo(key);
     if (fromNo.isEmpty()) {
       return Optional.empty();
     }
@@ -1853,9 +1858,10 @@ public final class ChainDb implements AutoCloseable {
           : Optional.ofNullable(front).map(ChainDb::headerOf);
     }
     java.util.Objects.requireNonNull(afterHash, "afterHash");
+    HashKey key = new HashKey(afterHash);
     long nextImmutableNo;
     synchronized (this) {
-      StoredBlock v = fragment.byHash(afterHash);
+      StoredBlock v = fragment.byHash(key);
       if (v != null) {
         long nextNo = v.blockNo() + 1;
         long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
@@ -1870,7 +1876,7 @@ public final class ChainDb implements AutoCloseable {
     if (nextImmutableNo != Long.MIN_VALUE) {
       return atNumberHeader(nextImmutableNo);
     }
-    java.util.OptionalLong fromNo = immutable.blockNo(afterHash);
+    java.util.OptionalLong fromNo = immutable.blockNo(key);
     if (fromNo.isEmpty()) {
       return Optional.empty();
     }
@@ -1897,11 +1903,12 @@ public final class ChainDb implements AutoCloseable {
    * on which block a hash names, at zero I/O.
    */
   private java.util.OptionalLong blockNumberOf(byte[] hash) {
+    HashKey key = new HashKey(hash);
     StoredBlock v;
     synchronized (this) {
-      v = fragment.byHash(hash);
+      v = fragment.byHash(key);
     }
-    return v != null ? java.util.OptionalLong.of(v.blockNo()) : immutable.blockNo(hash);
+    return v != null ? java.util.OptionalLong.of(v.blockNo()) : immutable.blockNo(key);
   }
 
   /**
@@ -1934,6 +1941,48 @@ public final class ChainDb implements AutoCloseable {
       offset = offset == 0 ? 1 : offset * 2; // 0,1,2,4,8,… exponentially-spaced ancestors
     }
     return checkpoints;
+  }
+
+  /**
+   * Up to {@code max} checkpoint parents for a ChainSync {@code MsgFindIntersect}, newest first:
+   * the tip plus ancestors at exponentially growing offsets back from it (0, 1, 2, 4, 8, …),
+   * spanning the volatile/immutable boundary. The index-only counterpart of {@link
+   * #recentCheckpoints}: positions and hashes are resolved from the in-memory indices alone — the
+   * volatile fragment's by-number index then the settled store's heap index ({@link
+   * ImmutableDb#atNumberParent}) — without materialising any block body, so building the intersect
+   * offer costs zero disk body reads. Empty when the chain is empty.
+   */
+  public synchronized List<ChainExtension.Parent> recentCheckpointParents(int max) {
+    Optional<ChainExtension.Parent> tip = tipParent();
+    if (tip.isEmpty() || max <= 0) {
+      return List.of();
+    }
+    List<ChainExtension.Parent> checkpoints = new ArrayList<>(max);
+    long tipNo = tip.get().blockNo();
+    long offset = 0;
+    while (checkpoints.size() < max && tipNo - offset >= 0) {
+      Optional<ChainExtension.Parent> at = atNumberParent(tipNo - offset);
+      if (at.isEmpty()) {
+        break; // walked past the earliest retained block (snapshot-bootstrapped start / genesis)
+      }
+      checkpoints.add(at.get());
+      offset = offset == 0 ? 1 : offset * 2; // 0,1,2,4,8,… exponentially-spaced ancestors
+    }
+    return checkpoints;
+  }
+
+  /**
+   * The chain position and hash at chain number {@code blockNo} across both stores, resolved from
+   * the in-memory indices alone with the same frontier rule as {@link #atNumber}. Caller holds the
+   * monitor (like every other fragment-side read here).
+   */
+  private Optional<ChainExtension.Parent> atNumberParent(long blockNo) {
+    long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+    if (blockNo <= immutableTip) {
+      return immutable.atNumberParent(blockNo);
+    }
+    StoredBlock v = fragment.byNumber(blockNo);
+    return v != null ? Optional.of(parentOf(v)) : immutable.atNumberParent(blockNo);
   }
 
   /**

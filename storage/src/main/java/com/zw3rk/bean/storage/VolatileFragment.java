@@ -115,7 +115,12 @@ final class VolatileFragment {
 
   /** The volatile block with header hash {@code hash}, or {@code null}. */
   StoredBlock byHash(byte[] hash) {
-    return byHash.get(new HashKey(hash));
+    return byHash(new HashKey(hash));
+  }
+
+  /** The volatile block with the prebuilt hash key {@code key}, or {@code null}. */
+  StoredBlock byHash(HashKey key) {
+    return byHash.get(key);
   }
 
   /** The volatile block at chain number {@code blockNo}, or {@code null}. */

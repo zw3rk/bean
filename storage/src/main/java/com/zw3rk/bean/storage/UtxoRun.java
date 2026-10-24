@@ -1191,12 +1191,13 @@ public final class UtxoRun implements AutoCloseable {
     return ix;
   }
 
-  /** Unsigned lexicographic comparison of two 40-byte keys. */
+  /** Unsigned lexicographic comparison of two 40-byte keys, five big-endian words at a time. */
   static int compareKey(byte[] a, byte[] b) {
-    for (int i = 0; i < KEY_BYTES; i++) {
-      int d = (a[i] & 0xFF) - (b[i] & 0xFF);
-      if (d != 0) {
-        return d;
+    for (int off = 0; off < KEY_BYTES; off += Long.BYTES) {
+      long wa = (long) BA_LONG_BE.get(a, off);
+      long wb = (long) BA_LONG_BE.get(b, off);
+      if (wa != wb) {
+        return Long.compareUnsigned(wa, wb);
       }
     }
     return 0;

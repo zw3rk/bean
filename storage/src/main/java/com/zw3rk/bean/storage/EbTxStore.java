@@ -607,6 +607,7 @@ public final class EbTxStore implements AutoCloseable {
     }
     survivors.sort(Comparator.comparingLong(e -> e.getValue()[0])); // preserve file order
     Path staging = dir.resolve(COMPACTING_FILE);
+    long at = 0;
     try {
       try (FileChannel out =
           FileChannel.open(
@@ -615,7 +616,6 @@ public final class EbTxStore implements AutoCloseable {
               StandardOpenOption.WRITE,
               StandardOpenOption.TRUNCATE_EXISTING,
               LinkOption.NOFOLLOW_LINKS)) {
-        long at = 0;
         for (Map.Entry<EbKey, long[]> survivor : survivors) {
           long from = survivor.getValue()[0];
           int byteLen = (int) survivor.getValue()[1];
@@ -678,9 +678,11 @@ public final class EbTxStore implements AutoCloseable {
         snapshot = new Snapshot(current.channel(), kept(survivors));
         throw new StorageException("pruning EB tx bodies " + what + " in " + dir, reopenFailed);
       }
-      Snapshot rewritten = new Snapshot(reopened, new ConcurrentHashMap<>());
-      writeOffset = scan(rewritten); // index the survivors at their new offsets BEFORE publishing
-      snapshot = rewritten;
+      // The survivors were written sequentially from offset 0 in file order, so the running
+      // `at` already is the new write offset and kept(survivors) is the post-compaction index —
+      // no redundant full-file scan(rewritten) before publishing.
+      writeOffset = at;
+      snapshot = new Snapshot(reopened, kept(survivors));
       // Only now: a reader caught on the old channel retries on the fresh snapshot. Quiet: the
       // prune already succeeded, so a close failure must not fail it.
       closeQuietly(current.channel());
