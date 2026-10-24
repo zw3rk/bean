@@ -618,16 +618,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
-          // result is map<credential, DRep> (the vote delegatee per stake cred); empty means none
-          // of
-          // the queried creds delegate their vote (the common case). bean's query source does not
-          // track per-cred vote delegation, so it answers empty (see NodeQueryState).
+          // result is map<credential, DRep> (the vote delegatee per stake cred). A populated reply
+          // comes from the query source; an empty map is the missing-source fallback (an unsynced
+          // node, or queried creds with no delegatee — the common case), which `query
+          // stake-address-info` accepts (see NodeQueryState).
           case 28 -> voteDelegateesOrEmpty(state.voteDelegateesCbor(arg));
           // GetProposals — the 4th query `query stake-address-info` fires (Conway), to size the
           // gov-
-          // action-deposit column. The result is seq<GovActionState>; bean does not expose the full
-          // GovActionState, so it answers the empty sequence — a shape-correct reply the cli
-          // accepts.
+          // action-deposit column. The result is seq<GovActionState>. A populated reply comes from
+          // the query source; an empty sequence is the missing-source fallback — a shape-correct
+          // reply the cli accepts.
           case 31 -> proposalsOrEmpty(state.proposalsCbor(arg));
           // GetStakePoolState (40) and GetLeiosCommittee (41). Refused above unless the armed
           // generation is at least W42. A null reader answer is the same refusal as an unsupported
@@ -704,20 +704,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A node not tracking
-   * per-credential vote delegation (bean's query source) answers the <b>empty map</b> {@code {}} —
-   * "none of the queried credentials delegate their vote", correct for the common case and
-   * sufficient for {@code query stake-address-info} to complete.
+   * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A populated reply
+   * comes from the query source; a {@code null} source answers the <b>empty map</b> {@code {}} as
+   * the missing-source fallback — "none of the queried credentials delegates their vote", correct
+   * for the common case and sufficient for {@code query stake-address-info} to complete (see {@link
+   * NodeQueryState}).
    */
   private static byte[] voteDelegateesOrEmpty(byte[] delegatees) {
     return delegatees != null ? delegatees : new CborWriter().writeMapHeader(0).toByteArray();
   }
 
   /**
-   * {@code GetProposals} result = {@code seq<GovActionState>}. bean does not expose the full
-   * GovActionState, so it answers the <b>empty sequence</b> {@code []} — a spec-valid,
-   * shape-correct reply (an empty Seq is a definite-length zero array) that {@code query
-   * stake-address-info} accepts for an address with no proposals.
+   * {@code GetProposals} result = {@code seq<GovActionState>}. A populated reply comes from the
+   * query source; a {@code null} source answers the <b>empty sequence</b> {@code []} as the
+   * missing-source fallback — a spec-valid, shape-correct reply (an empty Seq is a definite-length
+   * zero array) that {@code query stake-address-info} accepts for an address with no proposals.
    */
   private static byte[] proposalsOrEmpty(byte[] proposals) {
     return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
@@ -741,7 +742,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
    * mkSerialised}). bean serves the two GetCBOR-wrapped staking queries here — {@code GetPoolState}
    * (19) and {@code GetStakeSnapshots} (20) — whose {@link NodeQueryState} methods already return
-   * the bytestring-wrapped result; an unsynced node returns the empty inner result, wrapped.
+   * the bytestring-wrapped result; an unsynced node returns the empty inner result, wrapped. Tag 13
+   * ({@code DebugNewEpochState} protocol-state) is served too (see {@link #protocolState}).
+   * Missing-source answers stay empty fallbacks; populated query-source replies pass through.
    *
    * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
    */

@@ -46,7 +46,6 @@ import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1935,11 +1934,7 @@ public final class LedgerAccountingProvider {
   }
 
   private static byte[] sha256(byte[] value) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(value);
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("SHA-256 unavailable", impossible);
-    }
+    return LedgerAccountingCheckpointCodec.sha256(value);
   }
 
   // Package-private: also called from LedgerAccountingProviderCheckpointCodec's field readers.
@@ -1950,7 +1945,7 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  private static void requireConsumed(CborReader reader, String label) {
+  static void requireConsumed(CborReader reader, String label) {
     if (reader.hasRemaining()) {
       throw new IllegalStateException(label + " has trailing data");
     }

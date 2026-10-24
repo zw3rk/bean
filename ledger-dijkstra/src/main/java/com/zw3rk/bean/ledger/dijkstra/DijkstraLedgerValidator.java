@@ -129,18 +129,20 @@ import java.util.Set;
  * <b>network-id check</b> ({@code WrongNetworkInDirectDeposit}); from {@code prototype-2026w36} on
  * it is also produced value of its level and is paid into the account after the level's
  * certificates (E17, {@link #appliedDirectDeposits}). {@code account_balance_intervals} gets its
- * <b>structural</b> check (well-formed interval, both bounds not nil) while the state-dependent
- * balance-bound — which is not even wired in the reference ledger at the pinned commit — is
- * deferred. Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule does.
+ * <b>structural</b> check (well-formed interval, both bounds not nil) and its reward-account
+ * <b>network-id check</b> here ({@link #requireIntervalNetwork}), while the state-dependent
+ * balance-bound ({@code lower <= resultingBalance < upper}) is enforced by {@link
+ * #requireAccountBalanceIntervals} when account state is available (on the phase-2-valid arm for
+ * hierarchies). Neither is a false-reject risk: bean accepts exactly what the reference UTXO rule
+ * does.
  *
  * <h2>Deferred Dijkstra-only features</h2>
  *
- * Ref-script fee-tier protocol parameters (34-37) and the state-dependent {@code
- * account_balance_intervals} balance-bound remain out of scope. Phase 2 (Plutus evaluation, V4 and
- * guarding scripts included) is not this validator's: under rc-2026w41 the block path runs {@link
- * DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type defers the
- * whole transaction (below), except under rc-2026w41 a guarding redeemer or PlutusV4 witness
- * scripts, which are judged.
+ * Ref-script fee-tier protocol parameters (34-37) remain out of scope. Phase 2 (Plutus evaluation,
+ * V4 and guarding scripts included) is not this validator's: under rc-2026w41 the block path runs
+ * {@link DijkstraPhase2}. A Dijkstra witness-set novelty the reused Conway decoder cannot type
+ * defers the whole transaction (below), except under rc-2026w41 a guarding redeemer or PlutusV4
+ * witness scripts, which are judged.
  *
  * <p>// CLAUDE: adapt on CDDL freeze — the ref-script fee-tier pparams (34
  * maxRefScriptSizePerBlock, 35 maxRefScriptSizePerTx, 36 refScriptCostStride, 37
@@ -3262,20 +3264,19 @@ public final class DijkstraLedgerValidator {
    * carries the entries in that case only ({@link #appliedDirectDeposits}), so Conway's
    * conservation, the aggregate, the pass overlay and the stake fold all read them from there.
    *
-   * <h2>account_balance_intervals (key 26) — structural check enforced; balance-bound deferred</h2>
+   * <h2>account_balance_intervals (key 26) — structural + network checks here; balance-bound in
+   * {@link #requireAccountBalanceIntervals}</h2>
    *
    * The interval's <b>structural</b> validity is enforced by decoding it ({@link
    * AccountBalanceIntervals#decode}): each interval is a well-formed 2-element {@code [lower/nil,
    * upper/nil]} with at least one bound present (the upstream {@code "Both interval bounds cannot
    * be nil."} invariant, {@code Dijkstra/Scripts.hs}). The <b>balance-bound</b> check itself
    * ({@code lower <= resultingBalance < upper}) is <em>state-dependent</em> (it needs the account's
-   * resulting balance, which bean does not track) AND is <em>not yet wired even in the reference
-   * ledger</em> at the pinned commit — {@code account_balance_intervals} appears in no UTXO /
-   * SubUtxo / Utxos {@code TransitionRule}; its only consumer is {@code
-   * guardDijkstraFeaturesForPlutusV1toV3} ({@code Dijkstra/TxInfo.hs}), which merely forbids it
-   * under a PlutusV1-V3 script context. bean therefore decodes + structurally-validates it and
-   * defers the bound check (graceful skip, not a false-reject), to be wired when account state
-   * lands.
+   * resulting balance): it is enforced by {@link #requireAccountBalanceIntervals}, which runs on
+   * the phase-2-valid arm once account state is available, checking every level's intervals against
+   * the accounts as the earlier levels leave them. This method performs the stateless half —
+   * structural validity plus the network check below — so a malformed interval or a wrong-network
+   * account is rejected as part of phase-1 on either arm.
    *
    * <p>The {@code prototype-2026w36} map is keyed by reward account, and its network is judged
    * here, as {@code WrongNetworkInAccountBalanceIntervals} (Q21, {@link #requireIntervalNetwork}):
@@ -3335,12 +3336,13 @@ public final class DijkstraLedgerValidator {
                     intervals, "WrongNetworkInStartingAccountBalanceIntervals", body);
               }
             });
-    // CLAUDE: adapt on CDDL freeze — the DEFERRED (state-dependent) half of 26 is assert-absent,
-    // NOT enforced: account_balance_intervals' balance-bound `lower <= resultingBalance < upper`.
-    // A w35 tx merely CARRYING 25/26 must therefore still validate (no false-reject) — pinned by
-    // DijkstraDeferredSetTest. Key 25's account-state half is applied from w36 on (E17,
-    // appliedDirectDeposits), and its registered-account check (DirectDepositAccountsMissing,
-    // Q22) is requireDirectDepositAccounts: it needs the accounts after the level's certificates.
+    // The STATE-DEPENDENT half of 26 (account_balance_intervals' balance-bound `lower <=
+    // resultingBalance < upper`) is enforced by requireAccountBalanceIntervals when account state
+    // is available (phase-2-valid arm); without account state it stays a graceful skip, not a
+    // false-reject — pinned by DijkstraDeferredSetTest. Key 25's account-state half is applied
+    // from w36 on (E17, appliedDirectDeposits), and its registered-account check
+    // (DirectDepositAccountsMissing, Q22) is requireDirectDepositAccounts: it needs the accounts
+    // after the level's certificates.
   }
 
   /**
@@ -3355,8 +3357,9 @@ public final class DijkstraLedgerValidator {
    * accounts whose {@code aaNetworkId} differs ({@code Entities.hs:467-471}, {@code :481-513}). The
    * pin {@code a8202cd7f3} is the same ({@code Entities.hs:286-287}, {@code :417-460}). The w35
    * ledger {@code f3104f00} keys the map by credential and has no such rule; a w35 map names no
-   * network ({@link AccountBalanceIntervals#wrongNetworkAccounts}). The membership and
-   * balance-bound halves of the same rules stay deferred (see {@link
+   * network ({@link AccountBalanceIntervals#wrongNetworkAccounts}). The membership half of the same
+   * rules stays deferred; the balance-bound half is enforced by {@link
+   * #requireAccountBalanceIntervals} when account state is available (see {@link
    * #validateDirectDepositsAndIntervals}). A no-op when no network is configured.
    */
   private void requireIntervalNetwork(
