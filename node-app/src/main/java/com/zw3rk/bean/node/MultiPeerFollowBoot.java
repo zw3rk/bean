@@ -968,7 +968,7 @@ final class MultiPeerFollowBoot {
                 // the Dijkstra arm — else the peer routes the 3-element body to its Conway GenTx
                 // decoder, DeserialiseFailure-s, and the pool-reg tx never lands. Mirrors the
                 // single-peer NodeFollower path's () -> currentEraIndex(chainDb).
-                () -> NodeFollower.currentEraIndex(chainDb),
+                NodeFollower.cachedEraIndexSupplier(chainDb),
                 // #23: the SAME shed switch the follow loop engages — while it is engaged every
                 // outbound duplex pauses TxSubmission2 serving, shedding the load starving
                 // consensus.

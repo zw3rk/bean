@@ -2361,6 +2361,77 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * PERF-BYTES-R3-16: {@link #stakeDelegatorsByPool} restricted to {@code poolIdFilter} — the row
+   * query only renders those pools, so other pools' member lists are never built. A {@code null}
+   * filter accumulates every pool (identical to the unfiltered overload); a non-hex filter entry
+   * can never match a real pool id and is skipped.
+   */
+  public Map<String, List<Credential>> stakeDelegatorsByPool(Set<String> poolIdFilter) {
+    Set<BytesKey> wanted = toBytesKeyFilter(poolIdFilter);
+    Map<BytesKey, List<Credential>> byBytes = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
+      byte[] pool = entry.getValue();
+      if (pool == null || entry.getKey() == null) {
+        continue;
+      }
+      BytesKey key = BytesKey.of(pool);
+      if (wanted != null && !wanted.contains(key)) {
+        continue;
+      }
+      byBytes.computeIfAbsent(key, k -> new ArrayList<>()).add(entry.getKey());
+    }
+    Map<String, List<Credential>> out = HashMap.newHashMap(byBytes.size());
+    byBytes.forEach((pool, members) -> out.put(pool.toHex(), List.copyOf(members)));
+    return Map.copyOf(out);
+  }
+
+  /**
+   * PERF-BYTES-R3-16: {@link #stakeDelegatorCountsByPool} restricted to {@code poolIdFilter} — the
+   * count-only twin of {@link #stakeDelegatorsByPool(Set)}. Same filter semantics; each count
+   * agrees with the corresponding filtered list size.
+   */
+  public Map<String, Integer> stakeDelegatorCountsByPool(Set<String> poolIdFilter) {
+    Set<BytesKey> wanted = toBytesKeyFilter(poolIdFilter);
+    Map<BytesKey, int[]> counts = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : delegations.entrySet()) {
+      byte[] pool = entry.getValue();
+      if (pool == null || entry.getKey() == null) {
+        continue;
+      }
+      BytesKey key = BytesKey.of(pool);
+      if (wanted != null && !wanted.contains(key)) {
+        continue;
+      }
+      counts.computeIfAbsent(key, k -> new int[1])[0]++;
+    }
+    Map<String, Integer> out = HashMap.newHashMap(counts.size());
+    counts.forEach((pool, n) -> out.put(pool.toHex(), n[0]));
+    return Map.copyOf(out);
+  }
+
+  /**
+   * {@code poolIdFilter} hex strings as binary keys, or {@code null} when the filter itself is
+   * {@code null} (match every pool).
+   */
+  private static Set<BytesKey> toBytesKeyFilter(Set<String> poolIdFilter) {
+    if (poolIdFilter == null) {
+      return null;
+    }
+    Set<BytesKey> wanted = new HashSet<>(poolIdFilter.size());
+    for (String hex : poolIdFilter) {
+      if (hex == null) {
+        continue;
+      }
+      try {
+        wanted.add(BytesKey.fromHex(hex));
+      } catch (IllegalArgumentException notHex) {
+        // A non-hex filter entry can never match a real pool id.
+      }
+    }
+    return wanted;
+  }
+
+  /**
    * The live total <b>active</b> stake (UTxO-controlled + reward balance) delegated to {@code
    * poolIdHex} — what {@link #freezeLiveSnapshot} would freeze for this pool right now. σ-drift
    * instrumentation (#35). A positive value with {@link #isPoolRegistered} false is the σ=0 symptom

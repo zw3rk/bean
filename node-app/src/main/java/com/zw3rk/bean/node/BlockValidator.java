@@ -3151,7 +3151,7 @@ public final class BlockValidator {
       if (!bt.decoded()) {
         // Before rc-2026w41 nothing decoded to evaluate (see #undecodableSkipped); from it, the
         // Dijkstra transaction is evaluated by the Dijkstra rules (J4).
-        dijkstraPhase2(bt, rules, blockSlot, working, out, blockExUnitsExceeded);
+        dijkstraPhase2(bt, btRedeemers, rules, blockSlot, working, out, blockExUnitsExceeded);
         continue;
       }
       // Z-P2DECL: Alonzo/Rules/Utxo.hs:361-379 validateExUnitsTooBigUTxO runs in Phase-1 UTXO
@@ -3262,25 +3262,23 @@ public final class BlockValidator {
    */
   private void dijkstraPhase2(
       ConwayBlockBody.BlockTransaction bt,
+      List<WitnessSet.Redeemer> btRedeemers,
       Rules rules,
       OptionalLong blockSlot,
       Map<Transaction.Input, UtxoEntry> working,
       List<String> out,
       boolean blockExUnitsExceeded) {
     LeiosPrototype generation = judgedGeneration();
-    if (!generation.atLeast(LeiosPrototype.W42)) {
-      try {
-        produceLevels(BlockHierarchyJudge.decode(bt, generation), bt.valid(), working);
-      } catch (RuntimeException undecodable) {
-        // Cannot fold an undecodable transaction into the working view.
-      }
-      return;
-    }
-    String id = HEX.formatHex(bt.tx().txId());
+    // PERF-ALLOC-R3-10: decode once per transaction — the caller already computed btRedeemers.
     DijkstraTx.DecodedTransaction decoded;
     try {
       decoded = BlockHierarchyJudge.decode(bt, generation);
     } catch (RuntimeException undecodable) {
+      if (!generation.atLeast(LeiosPrototype.W42)) {
+        // Cannot fold an undecodable transaction into the working view.
+        return;
+      }
+      String id = HEX.formatHex(bt.tx().txId());
       out.add(
           id
               + ": phase-2 NOT JUDGED: the Dijkstra decoder refuses it under "
@@ -3292,6 +3290,15 @@ public final class BlockValidator {
               + ")");
       return;
     }
+    if (!generation.atLeast(LeiosPrototype.W42)) {
+      try {
+        produceLevels(decoded, bt.valid(), working);
+      } catch (RuntimeException undecodable) {
+        // Cannot fold an undecodable transaction into the working view.
+      }
+      return;
+    }
+    String id = HEX.formatHex(bt.tx().txId());
     if (!blockExUnitsExceeded
         && !exceedsMaxTxExUnits(rules.params(), decoded, generation)
         && !hasMissingInput(decoded, working)) {
@@ -3303,7 +3310,7 @@ public final class BlockValidator {
               Boolean.getBoolean(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
           if (explicitHorizon || enforceAutoHorizon) {
             effectiveSt = slotTime.forValidationAtSlot(blockSlot.getAsLong(), true);
-          } else if (!redeemersOf(bt, generation).isEmpty()) {
+          } else if (!btRedeemers.isEmpty()) {
             monitorDijkstraHorizon(
                 decoded, slotTime.forValidationAtSlot(blockSlot.getAsLong(), true));
           }
@@ -3683,7 +3690,7 @@ public final class BlockValidator {
    *     — {@code null} when the caller has no block identity in scope (every pre-WS64 call site)
    */
   public boolean check(long slot, byte[] blockHash, ConwayBlockBody body) {
-    String context = rejectionContext(slot, blockHash);
+    // PERF-ALLOC-R3-10: rejectionContext formats + rules-lookup only on the throwing paths below.
     blocksChecked++;
     int decoded = 0;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -3715,7 +3722,7 @@ public final class BlockValidator {
           "[rejection] cause="
               + PHASE2_CAUSE
               + " "
-              + context
+              + rejectionContext(slot, blockHash)
               + " switch=-D"
               + PHASE2_ENFORCE_PROPERTY
               + "=true (or the general "
@@ -3802,7 +3809,7 @@ public final class BlockValidator {
           "[rejection] cause="
               + cause
               + " "
-              + context
+              + rejectionContext(slot, blockHash)
               + " switch="
               + (property.isPresent() ? "-D" + property.get() + "=false, or the general " : "")
               + GENERAL_KILL_SWITCH

@@ -81,7 +81,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -487,7 +489,7 @@ public final class NodeFollower {
               // so
               // the upstream relay accepts an N2C-submitted tx instead of rejecting it as
               // Conway-era.
-              () -> currentEraIndex(chainDb));
+              cachedEraIndexSupplier(chainDb));
 
           // Ouroboros Leios (CIP-0164; M8.1): when a sink is supplied (a Leios peer), layer the
           // four
@@ -1258,6 +1260,8 @@ public final class NodeFollower {
     for (int i = 0; i < batch.size(); i++) {
       BufferedHeader bh = batch.get(i);
       BlockHeader hdr = bh.header();
+      // PERF-ALLOC-R3-06: headerHash() re-hashes on every call — reuse one hash per header.
+      byte[] headerHash = bh.point().hash();
       byte[] storedHeaderBytes = bh.rollForward().header();
       // Route by linkage (#170). A block that extends our current tip — or is already in our chain
       // (the snapshot-ahead re-follow) — adopts normally. A block that forks BELOW our tip (we, a
@@ -1269,7 +1273,7 @@ public final class NodeFollower {
       boolean routeNormal =
           forkReorg == null
               || extendsCurrentTip(chainDb, hdr.prevHash())
-              || chainDb.get(hdr.headerHash()).isPresent();
+              || chainDb.get(headerHash).isPresent();
       if (routeNormal) {
         // WS64: a header (CONS-1) or ledger (CONS-2 — phase-1/phase-2/L-SDH) rejection here used to
         // propagate straight to the connection-level `catch (RuntimeException disconnect)` far
@@ -1345,7 +1349,7 @@ public final class NodeFollower {
       // our
       // orphaned forges (and now the reorg that adopts it). Telemetry only (exception-free).
       if (forgeAdoption != null) {
-        forgeAdoption.onFollowed(hdr.slot(), hdr.headerHash());
+        forgeAdoption.onFollowed(hdr.slot(), headerHash);
       }
     }
     return batch.size();
@@ -1358,8 +1362,14 @@ public final class NodeFollower {
    */
   static void validateContextBeforeHeaderState(
       ChainDb chainDb, BlockHeader header, Runnable statefulHeaderValidation) {
+    validateContextBeforeHeaderState(
+        chainDb, header, header.headerHash(), statefulHeaderValidation);
+  }
+
+  static void validateContextBeforeHeaderState(
+      ChainDb chainDb, BlockHeader header, byte[] headerHash, Runnable statefulHeaderValidation) {
     if (chainDb.enforcesExactChainExtensions()
-        && chainDb.get(header.headerHash()).isEmpty()
+        && chainDb.get(headerHash).isEmpty()
         && !chainDb.acceptsExtension(header.blockNo(), header.slot(), header.prevHash())) {
       throw new ProtocolException(
           "header does not exactly extend the current chain: block "
@@ -1397,21 +1407,24 @@ public final class NodeFollower {
     // HDR35-1: snapshot whenever this header is fresh to the store (unknown hash) — not just for
     // the first block of an empty store — so a refused or failed adoption cannot leave the
     // monitor evolved at a header the chain store never took.
-    HeaderMonitor.LiveSnapshot before =
-        headerMonitor != null && chainDb.get(header.headerHash()).isEmpty()
-            ? headerMonitor.snapshotLiveState()
+    // PERF-ALLOC-R3-06: headerHash() re-hashes on every call — compute once per header.
+    byte[] headerHash = header.headerHash();
+    HeaderMonitor.SingleHeaderSnapshot before =
+        headerMonitor != null && chainDb.get(headerHash).isEmpty()
+            ? headerMonitor.snapshotSingleHeader()
             : null;
     try {
       validateContextBeforeHeaderState(
           chainDb,
           header,
+          headerHash,
           headerMonitor == null
               ? () -> {}
               : () -> headerMonitor.check(header)); // CONS-1, after stateless context
       adopt.run();
     } finally {
-      if (before != null && chainDb.get(header.headerHash()).isEmpty()) {
-        headerMonitor.restoreLiveState(before);
+      if (before != null && chainDb.get(headerHash).isEmpty()) {
+        headerMonitor.restoreSingleHeader(before);
       }
     }
   }
@@ -1474,16 +1487,11 @@ public final class NodeFollower {
     BlockHeader header = view.header();
     long slot = header.slot();
     byte[] bareBlock = BlockView.unwrapFetchedBlock(view.raw());
+    byte[] headerHash = header.headerHash();
     ChainDb.Block block =
         new ChainDb.Block(
-            header.blockNo(),
-            slot,
-            header.headerHash(),
-            header.prevHash(),
-            storedHeaderBytes,
-            bareBlock);
-    return new ReorgCoordinator.ForkBlock(
-        block, new LedgerPoint(slot, header.headerHash()), bareBlock);
+            header.blockNo(), slot, headerHash, header.prevHash(), storedHeaderBytes, bareBlock);
+    return new ReorgCoordinator.ForkBlock(block, new LedgerPoint(slot, headerHash), bareBlock);
   }
 
   /**
@@ -1543,6 +1551,8 @@ public final class NodeFollower {
     // CONS-2: phase-1-validate against the live UTxO (state at the parent) BEFORE applying. In
     // monitor mode a divergence is logged and adoption proceeds; in enforce mode check() throws,
     // so the block is not persisted and the follower re-fetches.
+    // PERF-ALLOC-R3-06: headerHash() re-hashes on every call — compute once per block.
+    byte[] headerHash = header.headerHash();
     if (blockValidator != null) {
       // Block lambda (void) so this binds the Runnable overload, not Supplier — check() returns a
       // boolean we intentionally discard here (enforce mode signals via a thrown exception).
@@ -1551,7 +1561,7 @@ public final class NodeFollower {
           () -> {
             // WS64 item 1: pass the header hash so an enforce-mode rejection's structured message
             // can name the block (not only its slot).
-            blockValidator.check(slot, header.headerHash(), body);
+            blockValidator.check(slot, headerHash, body);
           });
       emitValidated(networkMagic, header); // bean.block.Validated (CONS-2 ran)
     }
@@ -1563,14 +1573,9 @@ public final class NodeFollower {
     byte[] bareBlock = BlockView.unwrapFetchedBlock(view.raw());
     ChainDb.Block block =
         new ChainDb.Block(
-            header.blockNo(),
-            slot,
-            header.headerHash(),
-            header.prevHash(),
-            storedHeaderBytes,
-            bareBlock);
+            header.blockNo(), slot, headerHash, header.prevHash(), storedHeaderBytes, bareBlock);
     persistFollowedBlock(
-        chainDb, ledger, new LedgerPoint(slot, header.headerHash()), block, bareBlock, timer);
+        chainDb, ledger, new LedgerPoint(slot, headerHash), block, bareBlock, timer);
     if (mempool != null) {
       timer.time(
           StageTimer.Stage.MEMPOOL,
@@ -1909,6 +1914,27 @@ public final class NodeFollower {
         .flatMap(b -> BlockHeader.decode(b.header()).era())
         .orElse(Era.CONWAY)
         .telescopeIndex();
+  }
+
+  /**
+   * PERF-ALLOC-R3-06: era-index supplier that re-reads the tip only when it moves. The tip block's
+   * era changes only across an era boundary, so caching the index by tip identity avoids a tip read
+   * plus header decode on every diffused transaction. A miss re-derives via {@link
+   * #currentEraIndex(ChainDb)}, so the value is identical on every call.
+   */
+  static IntSupplier cachedEraIndexSupplier(ChainDb chainDb) {
+    record TipEra(ImmutableDb.StoredBlock tip, int eraIndex) {}
+    AtomicReference<TipEra> cached = new AtomicReference<>();
+    return () -> {
+      ImmutableDb.StoredBlock tip = chainDb.tip().orElse(null);
+      TipEra hit = cached.get();
+      if (hit == null || hit.tip() != tip) {
+        int eraIndex = currentEraIndex(chainDb);
+        cached.set(new TipEra(tip, eraIndex));
+        return eraIndex;
+      }
+      return hit.eraIndex();
+    };
   }
 
   /**

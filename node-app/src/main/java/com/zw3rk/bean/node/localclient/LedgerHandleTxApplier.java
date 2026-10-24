@@ -231,6 +231,19 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         // nothing and belongs in no union. Any other throwable propagates, as it does there.
       }
     }
+    beginAccountsPassForProjected(projected);
+  }
+
+  /**
+   * R3-S3-019: open the pass over an already-projected closure — the same union {@link
+   * #beginAccountsPass(List)} would build, without re-decoding. The caller must have skipped
+   * undecodable entries with the exact set {@link #apply} skips.
+   */
+  public void beginAccountsPassForProjected(List<Transaction> projected) {
+    if (rewardAccounts == null) {
+      accountsPass = null;
+      return;
+    }
     accountsPass = LedgerValidator.openAccountsPass(rewardAccounts, projected);
   }
 
@@ -278,8 +291,15 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    */
   @Override
   public LedgerHandle apply(LedgerHandle state, byte[] txBytes) {
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeClosureEntry(txBytes);
+    return applyDecoded(state, DijkstraTx.decodeClosureEntry(txBytes));
+  }
 
+  /**
+   * R3-S3-019: {@link #apply} over an already-decoded transaction — the closure fold decodes each
+   * entry once and shares it, instead of decoding in the projections pass, the accounts pass, and
+   * here.
+   */
+  public LedgerHandle applyDecoded(LedgerHandle state, DijkstraTx.DecodedTransaction decoded) {
     // (2) Validate first — throws on any phase-1 failure, BEFORE the handle is touched.
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(viewOf(state), pparams, networkId);

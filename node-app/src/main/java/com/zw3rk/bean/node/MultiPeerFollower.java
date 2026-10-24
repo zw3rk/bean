@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.peerselection.MutablePeerMetrics;
 import com.zw3rk.bean.network.protocols.peerselection.PeerMetrics;
@@ -1787,9 +1788,9 @@ public final class MultiPeerFollower {
           // never busy-spins on a failing tick (see CatchupCadence for the full rule + tests).
           int burst = 0;
           while (running.getAsBoolean()) {
-            long tipBefore = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+            long tipBefore = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
             runSelectionTick(this::selectAndMaybeSwitch);
-            long tipAfter = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
+            long tipAfter = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
             if (CatchupCadence.shouldSkipSleep(
                 tipBefore, tipAfter, bestCandidateBlockNoCache, burst)) {
               burst++;
@@ -4665,7 +4666,11 @@ public final class MultiPeerFollower {
         return;
       }
 
-      Map<String, SelectView> remainingTips = new HashMap<>(tips);
+      // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
+      // nothing and previously paid a full copy up front.
+      // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
+      // nothing and previously paid a full copy up front. Each removal below detaches first.
+      Map<String, SelectView> remainingTips = tips;
       while (!remainingTips.isEmpty()) {
         Optional<String> winner = selection.bestPeer(ourTip, remainingTips);
         if (winner.isEmpty()) {
@@ -4697,6 +4702,9 @@ public final class MultiPeerFollower {
         CandidateFragment fragment = registry.fragment(peer).orElse(null);
         PeerSession session = sessions.get(peer);
         if (fragment == null || session == null) {
+          if (remainingTips == tips) {
+            remainingTips = new HashMap<>(tips);
+          }
           remainingTips.remove(peer);
           continue; // the peer vanished mid-decision
         }
@@ -4719,6 +4727,9 @@ public final class MultiPeerFollower {
                   "candidate carries the block at slot "
                       + alreadyRefused.slot()
                       + " that this node already refused at adoption"));
+          if (remainingTips == tips) {
+            remainingTips = new HashMap<>(tips);
+          }
           remainingTips.remove(peer);
           continue;
         }
@@ -4827,6 +4838,9 @@ public final class MultiPeerFollower {
           // still fall through in the same tick, as DEF-01 intends.
           if ((System.nanoTime() - tickStartNanos) / 1_000_000 >= REORG_FETCH_BUDGET_MILLIS) {
             return;
+          }
+          if (remainingTips == tips) {
+            remainingTips = new HashMap<>(tips);
           }
           remainingTips.remove(peer);
           continue;
@@ -5747,12 +5761,26 @@ public final class MultiPeerFollower {
         .toByteArray();
   }
 
+  /**
+   * PERF-ALLOC-R3-02: cached tip view. {@link ChainDb#tip()} returns the identical {@link
+   * StoredBlock} instance while the tip is unchanged, so the decoded {@link SelectView} (plus the
+   * header rules it was decoded under) is reused instead of re-decoding the header on every call.
+   */
+  private record CachedTipView(
+      StoredBlock block, PraosHeaderCodec.Rules rules, Optional<SelectView> view) {}
+
+  private volatile CachedTipView cachedTipView;
+
   private Optional<SelectView> chainDbTipView() {
     Optional<StoredBlock> tip = chainDb.tip();
-    if (tip.isEmpty()) {
-      return Optional.empty();
+    PraosHeaderCodec.Rules rules = PraosHeaderCodec.rules();
+    CachedTipView cached = cachedTipView;
+    if (cached != null && tip.orElse(null) == cached.block() && rules == cached.rules()) {
+      return cached.view();
     }
-    return Optional.of(SelectView.from(BlockHeader.decode(tip.get().header())));
+    Optional<SelectView> view = tip.map(t -> SelectView.from(BlockHeader.decode(t.header())));
+    cachedTipView = new CachedTipView(tip.orElse(null), rules, view);
+    return view;
   }
 
   /**

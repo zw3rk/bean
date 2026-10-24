@@ -18,10 +18,10 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
-import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -73,8 +73,8 @@ public final class LeiosVoteCaster {
   private final BigInteger secretKey;
   private final int voterId;
 
-  /** Announcing-RB hashes (hex) this caster has already voted for — at most one vote per RB. */
-  private final Set<String> voted = ConcurrentHashMap.newKeySet();
+  /** Announcing-RB hashes this caster has already voted for — at most one vote per RB. */
+  private final Set<BytesKey> voted = ConcurrentHashMap.newKeySet();
 
   /**
    * @param secretKey this pool's demo-wire BLS voting secret key — normally {@link
@@ -136,7 +136,7 @@ public final class LeiosVoteCaster {
       throw new IllegalArgumentException(
           "announcing_rb_hash must be " + RB_HASH_SIZE + " bytes, got " + rbHash.length);
     }
-    if (!voted.add(HexFormat.of().formatHex(rbHash))) {
+    if (!voted.add(BytesKey.of(rbHash))) {
       return Optional.empty(); // already voted for this announcing RB — do not equivocate
     }
     byte[] signature = BlsVote.signDemoVote(secretKey, signableMessage(rbHash));
@@ -151,7 +151,7 @@ public final class LeiosVoteCaster {
    * EB hash.
    */
   public static byte[] signableMessage(byte[] rbHash) {
-    return new CborWriter().writeBytes(rbHash).toByteArray();
+    return new CborWriter(2 + rbHash.length).writeBytes(rbHash).toByteArray();
   }
 
   /**

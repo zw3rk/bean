@@ -83,9 +83,9 @@ final class W42LedgerQueries {
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     Set<String> ids = filter == null ? ledger.registeredPoolIds() : filter;
     Map<String, List<Credential>> delegatorsByPool =
-        includeDelegators ? ledger.stakeDelegatorsByPool() : null;
+        includeDelegators ? ledger.stakeDelegatorsByPool(filter) : null;
     Map<String, Integer> delegatorCountsByPool =
-        includeDelegators ? null : ledger.stakeDelegatorCountsByPool();
+        includeDelegators ? null : ledger.stakeDelegatorCountsByPool(filter);
     Map<String, Long> retiring = ledger.pendingRetirements();
     Map<String, FutureStakePool> future = ledger.futureStakePools();
     List<StakePoolRow> rows = new ArrayList<>();

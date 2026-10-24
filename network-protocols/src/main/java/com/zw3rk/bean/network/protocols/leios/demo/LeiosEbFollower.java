@@ -2233,9 +2233,9 @@ public final class LeiosEbFollower {
           batchBytes += eb.references().get(idx).txSize();
         }
         long batchStartNanos = System.nanoTime();
-        fetch.send(
-            new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch, wire))
-                .encode(wire));
+        // R3-S3-012: compute once — reused below to match the reply against this request.
+        java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch, wire);
+        fetch.send(new DemoLeiosFetch.BlockTxsRequest(point, sent).encode(wire));
         byte[] replyItem;
         try {
           // WP15: BOUNDED — a w27+ responder sends NO reply for a closure it does not hold (#126
@@ -2303,20 +2303,21 @@ public final class LeiosEbFollower {
           store
               .replyShapes()
               .observe(fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
-          java.util.List<DemoLeiosFetch.ChunkBitmap> sent =
-              DemoLeiosFetch.selectIndices(batch, wire);
           int accepted =
               checkBody(
                   point,
                   () -> {
                     if (wire.atLeast(WireGeneration.W41)
                         && point.equals(reply.point())
-                        && sent.equals(reply.bitmaps())) {
-                      verifyBatchByteSize(
-                          point,
-                          DemoLeiosFetch.selectedIndices(reply.bitmaps()),
-                          reply.txs(),
-                          eb.references());
+                        && sent.equals(reply.bitmaps())
+                        && reply.shape() == DemoLeiosFetch.BlockTxsShape.PUBLISHED) {
+                      // R3-S3-012: decode the bitmaps once — shared by the size check and
+                      // the accept below.
+                      java.util.List<Integer> replyIndices =
+                          DemoLeiosFetch.selectedIndices(reply.bitmaps());
+                      verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
+                      return acceptPublishedClosureIndices(
+                          point, sent, replyIndices, reply, eb.references(), bodies);
                     }
                     return acceptPublishedClosure(point, sent, reply, eb.references(), bodies);
                   });
@@ -2456,7 +2457,32 @@ public final class LeiosEbFollower {
         || !requestedBitmaps.equals(reply.bitmaps())) {
       return -1;
     }
-    java.util.List<Integer> replyIndices = DemoLeiosFetch.selectedIndices(reply.bitmaps());
+    return acceptPublishedClosureIndices(
+        requestedPoint,
+        requestedBitmaps,
+        DemoLeiosFetch.selectedIndices(reply.bitmaps()),
+        reply,
+        refs,
+        bodies);
+  }
+
+  /**
+   * R3-S3-012: {@link #acceptPublishedClosure} with the reply's bitmaps already decoded to indices
+   * — the pull loop decodes once and shares the list with the byte-size check.
+   */
+  static int acceptPublishedClosureIndices(
+      DemoPoint requestedPoint,
+      java.util.List<DemoLeiosFetch.ChunkBitmap> requestedBitmaps,
+      java.util.List<Integer> replyIndices,
+      DemoLeiosFetch.BlockTxs reply,
+      java.util.List<DemoLeiosFetch.TxRef> refs,
+      byte[][] bodies) {
+    if (reply.shape() != DemoLeiosFetch.BlockTxsShape.PUBLISHED
+        || requestedPoint == null
+        || !requestedPoint.equals(reply.point())
+        || !requestedBitmaps.equals(reply.bitmaps())) {
+      return -1;
+    }
     int accepted = 0;
     int n = bodies.length;
     int pairs = Math.min(replyIndices.size(), reply.txs().size());
