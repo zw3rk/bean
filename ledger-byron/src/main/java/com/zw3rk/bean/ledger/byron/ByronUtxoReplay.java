@@ -140,7 +140,7 @@ public final class ByronUtxoReplay {
     CoinSum inputs = CoinSum.ZERO;
     // Byron treats a tx's inputs as a set (Validation.hs: S.fromList (txInputs tx)): a repeated
     // input is one spend and counts once in the fee and in the dangling tally.
-    java.util.Set<OutRef> distinct = new java.util.LinkedHashSet<>();
+    java.util.Set<OutRef> distinct = java.util.LinkedHashSet.newLinkedHashSet(tx.inputs().size());
     for (ByronTx.Input in : tx.inputs()) {
       distinct.add(ref(in));
     }
@@ -157,8 +157,9 @@ public final class ByronUtxoReplay {
     for (ByronTx.Output out : outs) {
       outputs = outputs.plus(out.coin());
     }
+    ByteBuffer txIdBuf = ByteBuffer.wrap(tx.txId());
     for (int i = 0; i < outs.size(); i++) {
-      utxo.put(new OutRef(ByteBuffer.wrap(tx.txId()), i), outs.get(i).coin());
+      utxo.put(new OutRef(txIdBuf, i), outs.get(i).coin());
     }
     // Conservation is only decidable when every input resolved: otherwise the input sum understates
     // the true consumed value and any tx would read as value creation.

@@ -23,6 +23,8 @@ import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -95,6 +97,14 @@ public final class UtxoRun implements AutoCloseable {
 
   private static final ValueLayout.OfLong LONG_BE =
       ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+
+  /**
+   * Big-endian 64-bit view over a {@code byte[]}, for comparing a 40-byte search key word-wise
+   * against the index without materialising anything.
+   */
+  private static final VarHandle BA_LONG_BE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+
   private static final ValueLayout.OfInt INT_BE =
       ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
 
@@ -157,10 +167,8 @@ public final class UtxoRun implements AutoCloseable {
       verifyIndexChecksum(name, index, count);
     }
     if (!SKIP_SORT_CHECK && count > 1) {
-      byte[] prev = keyAt(0);
       for (long i = 1; i < count; i++) {
-        byte[] cur = keyAt(i);
-        if (java.util.Arrays.compareUnsigned(prev, cur) >= 0) {
+        if (compareAdjacentRecordKeys(i - 1, i) >= 0) {
           throw new StorageException(
               "UtxoRun index "
                   + name
@@ -168,7 +176,6 @@ public final class UtxoRun implements AutoCloseable {
                   + i
                   + " — corrupt index (binary search would misroute); rebuild the run");
         }
-        prev = cur;
       }
     }
   }
@@ -1005,8 +1012,40 @@ public final class UtxoRun implements AutoCloseable {
     return -1;
   }
 
+  /**
+   * Unsigned comparison of the 40-byte keys of two adjacent index records, five big-endian 64-bit
+   * words at a time ({@code txId(32) ‖ ix(8 BE)} sorts as five {@code LONG_BE} words exactly when
+   * it sorts byte-wise, since every word is big-endian). No key is ever materialised, unlike the
+   * old {@code keyAt} pair loop, which allocated two {@code byte[40]} per record.
+   */
+  private int compareAdjacentRecordKeys(long prevIdx, long curIdx) {
+    long prevBase = HEADER_BYTES + prevIdx * RECORD_BYTES;
+    long curBase = HEADER_BYTES + curIdx * RECORD_BYTES;
+    for (long off = 0; off < KEY_BYTES; off += 8) {
+      int c =
+          Long.compareUnsigned(
+              index.get(LONG_BE, prevBase + off), index.get(LONG_BE, curBase + off));
+      if (c != 0) {
+        return c;
+      }
+    }
+    return 0;
+  }
+
   private int compareRecordKey(long i, byte[] searchKey) {
     long base = HEADER_BYTES + i * RECORD_BYTES;
+    if (searchKey.length == KEY_BYTES) {
+      // The whole key is five big-endian words, compared word-wise like the ascending scan.
+      for (int off = 0; off < KEY_BYTES; off += 8) {
+        int c =
+            Long.compareUnsigned(
+                index.get(LONG_BE, base + off), (long) BA_LONG_BE.get(searchKey, off));
+        if (c != 0) {
+          return c;
+        }
+      }
+      return 0;
+    }
     for (int j = 0; j < KEY_BYTES; j++) {
       int a = index.get(ValueLayout.JAVA_BYTE, base + j) & 0xFF;
       int b = searchKey[j] & 0xFF;

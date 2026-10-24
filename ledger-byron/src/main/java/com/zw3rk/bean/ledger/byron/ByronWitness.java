@@ -20,7 +20,6 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sha3;
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 
 /**
@@ -136,10 +135,16 @@ public record ByronWitness(boolean redeem, byte[] key, byte[] sig) {
 
   /** Concatenation. Package-visible, shared with {@link ByronObft} and {@link ByronGenesisUtxo}. */
   static byte[] concat(byte[]... parts) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    int total = 0;
     for (byte[] p : parts) {
-      out.writeBytes(p);
+      total += p.length;
     }
-    return out.toByteArray();
+    byte[] out = new byte[total];
+    int pos = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, pos, p.length);
+      pos += p.length;
+    }
+    return out;
   }
 }
