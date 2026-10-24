@@ -614,16 +614,19 @@ public final class CekMachine {
       case CekFrame.Case(CekEnvironment env, List<UplcAst.Term.Branch> branches) -> {
         yield switch (value) {
           case CekValue.ConstrApp(java.math.BigInteger tag, List<CekValue> args) -> {
-            // Find branch by constrTag (a BigInteger-exact match), not by list index. A direct
-            // indexed loop: the stream pipeline (spliterators, lambdas, Optional) allocated on
-            // every case dispatch, while the match itself is unchanged — first branch whose
-            // constrTag equals the scrutinee tag, or null.
+            // Find branch by constrTag (a BigInteger-exact match), not by list index. A branch tag
+            // is a long, so a scrutinee tag that fits one compares as primitives with zero
+            // allocation; a wider tag matches no branch (exactly what the BigInteger comparison
+            // said) — first matching branch, or null.
             UplcAst.Term.Branch branch = null;
-            for (int i = 0, n = branches.size(); i < n; i++) {
-              UplcAst.Term.Branch candidate = branches.get(i);
-              if (java.math.BigInteger.valueOf(candidate.constrTag()).equals(tag)) {
-                branch = candidate;
-                break;
+            if (tag.bitLength() <= 63) {
+              long target = tag.longValue();
+              for (int i = 0, n = branches.size(); i < n; i++) {
+                UplcAst.Term.Branch b = branches.get(i);
+                if (b.constrTag() == target) {
+                  branch = b;
+                  break;
+                }
               }
             }
             if (branch == null) {

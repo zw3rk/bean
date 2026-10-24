@@ -114,6 +114,7 @@ final class BuiltinBitwise {
     boolean bitValue = Builtins.getBool(args, 2, "writeBits");
     byte[] result = new byte[s.length];
     System.arraycopy(s, 0, result, 0, s.length);
+    BigInteger totalBits = BigInteger.valueOf((long) s.length * 8);
     for (var elem : positions.elements()) {
       if (!(elem instanceof UplcAst.Const.IntegerValue iv))
         throw new IllegalArgumentException("writeBits: position list must contain integers");
@@ -122,7 +123,6 @@ final class BuiltinBitwise {
       // position >=2^64 wrapped into range and wrote a bit where the reference/node errors (see
       // readBit above and PLUTUS-2 / review C3).
       BigInteger posBig = iv.value();
-      BigInteger totalBits = BigInteger.valueOf((long) s.length * 8);
       if (posBig.signum() < 0 || s.length == 0 || posBig.compareTo(totalBits) >= 0)
         throw new CekMachine.CekException("writeBits: bit position " + posBig + " out of bounds");
       long pos = posBig.longValueExact(); // now provably in [0, 8·len), fits a long

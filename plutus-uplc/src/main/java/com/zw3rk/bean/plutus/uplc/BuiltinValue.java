@@ -64,11 +64,12 @@ final class BuiltinValue {
           throw new CekMachine.CekException(name + ": negative quantity not allowed");
   }
 
-  private static TreeMap<String, SortedMap<String, BigInteger>> deepCopy(
-      SortedMap<String, SortedMap<String, BigInteger>> src) {
-    var copy = new TreeMap<String, SortedMap<String, BigInteger>>();
-    for (var e : src.entrySet()) copy.put(e.getKey(), new TreeMap<>(e.getValue()));
-    return copy;
+  /**
+   * Clone a single policy's inner map for writing; unaffected policies keep sharing their frozen
+   * inner maps, which {@link UplcAst.Const.ValueValue#wrapOwned} re-freezes without copying.
+   */
+  private static TreeMap<String, BigInteger> mutableInner(SortedMap<String, BigInteger> oldInner) {
+    return oldInner == null ? new TreeMap<>() : new TreeMap<>(oldInner);
   }
 
   static UplcAst.Const lookupCoin(List<UplcAst.Const> args) {
@@ -89,30 +90,37 @@ final class BuiltinValue {
     BigInteger q = Builtins.getInteger(args, 2, "insertCoin");
     var v = getValue(args, 3, "insertCoin");
     String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
-    var assets = deepCopy(v.assets());
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>(v.assets());
     if (q.signum() == 0) {
-      var inner = assets.get(csHex);
-      if (inner != null) {
+      SortedMap<String, BigInteger> oldInner = assets.get(csHex);
+      if (oldInner != null) {
+        var inner = new TreeMap<>(oldInner);
         inner.remove(tnHex);
-        if (inner.isEmpty()) assets.remove(csHex);
+        if (inner.isEmpty()) {
+          assets.remove(csHex);
+        } else {
+          assets.put(csHex, inner);
+        }
       }
     } else {
       if (cs.length > ASSET_KEY_MAX || tn.length > ASSET_KEY_MAX)
         throw new CekMachine.CekException(
             "insertCoin: currency symbol / token name exceeds 32 bytes");
       checkCoinBounds(q, "insertCoin");
-      assets.computeIfAbsent(csHex, k -> new TreeMap<>()).put(tnHex, q);
+      var inner = mutableInner(assets.get(csHex));
+      inner.put(tnHex, q);
+      assets.put(csHex, inner);
     }
-    return new UplcAst.Const.ValueValue(assets);
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 
   static UplcAst.Const unionValue(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unionValue"), args, 2);
     var a = getValue(args, 0, "unionValue");
     var b = getValue(args, 1, "unionValue");
-    var assets = deepCopy(a.assets());
+    var assets = new TreeMap<String, SortedMap<String, BigInteger>>(a.assets());
     for (var pe : b.assets().entrySet()) {
-      var inner = assets.computeIfAbsent(pe.getKey(), k -> new TreeMap<>());
+      var inner = mutableInner(assets.get(pe.getKey()));
       for (var te : pe.getValue().entrySet()) {
         BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
         if (sum.signum() == 0) {
@@ -122,9 +130,13 @@ final class BuiltinValue {
           inner.put(te.getKey(), sum);
         }
       }
-      if (inner.isEmpty()) assets.remove(pe.getKey());
+      if (inner.isEmpty()) {
+        assets.remove(pe.getKey());
+      } else {
+        assets.put(pe.getKey(), inner);
+      }
     }
-    return new UplcAst.Const.ValueValue(assets);
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 
   static UplcAst.Const valueContains(List<UplcAst.Const> args) {
@@ -162,7 +174,7 @@ final class BuiltinValue {
         if (!inner.isEmpty()) assets.put(pe.getKey(), inner);
       }
     }
-    return new UplcAst.Const.ValueValue(assets);
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 
   /**
@@ -240,6 +252,6 @@ final class BuiltinValue {
         throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
       assets.put(csHex, inner);
     }
-    return new UplcAst.Const.ValueValue(assets);
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 }

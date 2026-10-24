@@ -550,6 +550,76 @@ final class BuiltinCbor {
     return result;
   }
 
+  /**
+   * Validate and advance over a CBOR byte string — definite or chunked — returning its total
+   * payload length without allocating it: the measuring twin of {@link
+   * #decodeCborByteString(byte[], int[], int)}, with its identical depth, header, bounds, and chunk
+   * checks and messages. The one-pass node-count/size walks only need the length, never the bytes.
+   */
+  private static int skipAndMeasureCborByteString(byte[] cbor, int[] posRef, int depth) {
+    // PLT-8: bound the chunk-nesting depth — every nested indefinite chunk recurses.
+    if (depth > MAX_DATA_DEPTH) {
+      throw new IllegalArgumentException("CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    int pos = posRef[0];
+    if (pos >= cbor.length) {
+      throw new IllegalArgumentException("truncated CBOR bytestring header");
+    }
+    int initial = cbor[pos] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    pos++;
+
+    if (majorType != 2) {
+      throw new IllegalArgumentException(
+          "expected CBOR bytestring (major type 2), got " + majorType);
+    }
+
+    if (additional == 31) {
+      // Indefinite-length byte string: a run of definite-length chunks terminated
+      // by a break (0xFF). Only the summed length is kept, never the bytes.
+      long total = 0;
+      boolean sawBreak = false;
+      while (pos < cbor.length) {
+        if ((cbor[pos] & 0xFF) == 0xFF) {
+          sawBreak = true;
+          pos++; // consume the break
+          break;
+        }
+        // PLT-8: chunks must be definite-length (RFC 8949): a nested indefinite
+        // header (0x5F) is malformed, not a deeper level to recurse into.
+        if ((cbor[pos] & 0x1F) == 31) {
+          throw new IllegalArgumentException(
+              "nested indefinite-length byte-string chunk at offset " + pos);
+        }
+        int[] chunkRef = {pos};
+        total += skipAndMeasureCborByteString(cbor, chunkRef, depth + 1); // each chunk is definite
+        pos = chunkRef[0];
+      }
+      // PLT-8: running out of bytes without the break is truncated CBOR, not a
+      // complete string: fail closed instead of returning the partial length.
+      if (!sawBreak) {
+        throw new IllegalArgumentException(
+            "indefinite-length byte string is not terminated by a break");
+      }
+      posRef[0] = pos;
+      return (int) total;
+    }
+
+    int[] lenRef = {pos};
+    long len = decodeCborLength(cbor, lenRef, additional);
+    pos = lenRef[0];
+
+    // Same unsigned-64 bounds discipline as the decoder (C1 / DOS-01): a negative (i.e. ≥2^63)
+    // length and any length exceeding the remaining bytes fail before advancing.
+    if (len < 0 || Long.compareUnsigned(len, cbor.length - pos) > 0) {
+      throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
+    }
+
+    posRef[0] = pos + (int) len;
+    return (int) len;
+  }
+
   static UplcAst.Const.ProtoPair decodeCborConstr(byte[] cbor) {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("unConstrData: empty data");
@@ -1216,7 +1286,7 @@ final class BuiltinCbor {
       nodes++;
       switch (kind) {
         case 4 -> decodeCborInteger(b, p);
-        case 5 -> decodeCborByteString(b, p);
+        case 5 -> skipAndMeasureCborByteString(b, p, 0);
         case 1 -> {
           wrapper[0] = false;
           constrIndexAt(b, p, wrapper);
@@ -1315,7 +1385,7 @@ final class BuiltinCbor {
     noteWalkNode();
     return switch (classifyAt(b, p[0])) {
       case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
-      case 5 -> 4 + ExMemory.byteStringWords(decodeCborByteString(b, p).length); // B
+      case 5 -> 4 + ExMemory.byteStringWords(skipAndMeasureCborByteString(b, p, 0)); // B
       case 1 -> { // Constr: the tag is not a node
         boolean[] wrapper = new boolean[1];
         constrIndexAt(b, p, wrapper);
@@ -1574,52 +1644,48 @@ final class BuiltinCbor {
    * ≤64 bytes is single, else 64-byte indefinite chunks. Idempotent on already-canonical input.
    */
   static byte[] canonicalizeData(byte[] cbor) {
-    return canonicalizeData(cbor, 0);
+    ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(32, cbor.length));
+    canonicalizeDataInto(cbor, 0, out);
+    return out.toByteArray();
   }
 
-  private static byte[] canonicalizeData(byte[] cbor, int depth) {
+  /**
+   * {@link #canonicalizeData} writing into a shared buffer: one allocation for the whole value no
+   * matter how deep it nests. The emitted bytes are exactly the old per-node concatenation's (map
+   * entries still decode through {@code decodeCborMap}, which owns its entry list).
+   */
+  private static void canonicalizeDataInto(byte[] cbor, int depth, ByteArrayOutputStream out) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
-    return switch (classifyData(cbor)) {
+    switch (classifyData(cbor)) {
       case 1 -> { // Constr
         UplcAst.Const.ProtoPair p = decodeCborConstr(cbor);
         BigInteger tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
-        List<byte[]> fields = new ArrayList<>();
-        for (UplcAst.Const e : ((UplcAst.Const.ProtoList) p.snd()).elements()) {
-          fields.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
-        }
-        yield canonicalConstr(tag, fields);
+        writeConstrHead(tag, out);
+        writeCanonicalArray(((UplcAst.Const.ProtoList) p.snd()).elements(), depth, out);
       }
       case 2 -> { // Map (definite-length)
         List<UplcAst.Const> entries = decodeCborMap(cbor).elements();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] header = new byte[headerSize(entries.size())];
         encodeCborHeader(header, 0, 5, entries.size());
         out.writeBytes(header);
         for (UplcAst.Const e : entries) {
           UplcAst.Const.ProtoPair kv = (UplcAst.Const.ProtoPair) e;
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.fst()).cbor(), depth + 1));
-          out.writeBytes(canonicalizeData(((UplcAst.Const.DataValue) kv.snd()).cbor(), depth + 1));
+          canonicalizeDataInto(((UplcAst.Const.DataValue) kv.fst()).cbor(), depth + 1, out);
+          canonicalizeDataInto(((UplcAst.Const.DataValue) kv.snd()).cbor(), depth + 1, out);
         }
-        yield out.toByteArray();
       }
-      case 3 -> { // List
-        List<byte[]> elems = new ArrayList<>();
-        for (UplcAst.Const e : decodeCborList(cbor).elements()) {
-          elems.add(canonicalizeData(((UplcAst.Const.DataValue) e).cbor(), depth + 1));
-        }
-        yield canonicalArray(elems);
-      }
-      case 4 -> encodePlutusInteger(decodeCborInteger(cbor));
-      case 5 -> canonicalBytes(decodeCborByteString(cbor));
-      default -> cbor;
-    };
+      case 3 -> // List
+          writeCanonicalArray(decodeCborList(cbor).elements(), depth, out);
+      case 4 -> out.writeBytes(encodePlutusInteger(decodeCborInteger(cbor)));
+      case 5 -> canonicalBytesInto(decodeCborByteString(cbor), out);
+      default -> out.writeBytes(cbor); // unreachable: classifyData returns 1..5 or throws
+    }
   }
 
-  /** Canonical {@code Constr} head + its (already-canonical) field encodings. */
-  private static byte[] canonicalConstr(BigInteger tag, List<byte[]> fields) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
+  /** Canonical {@code Constr} head for {@code tag} (the tag-102 arm carries {@code [tag, …]}). */
+  private static void writeConstrHead(BigInteger tag, ByteArrayOutputStream out) {
     if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
       out.write(0xD8);
       out.write(121 + tag.intValueExact());
@@ -1634,35 +1700,40 @@ final class BuiltinCbor {
       out.write(0x82); // [tag, fields]
       out.writeBytes(encodeCborInteger(tag));
     }
-    out.writeBytes(canonicalArray(fields));
-    return out.toByteArray();
   }
 
   /**
-   * A Plutus {@code Data} array: indefinite ({@code 0x9f … 0xff}) if non-empty, else {@code 0x80}.
+   * A Plutus {@code Data} array into {@code out}: indefinite ({@code 0x9f … 0xff}) if non-empty,
+   * else {@code 0x80}.
    */
-  private static byte[] canonicalArray(List<byte[]> items) {
-    if (items.isEmpty()) {
-      return new byte[] {(byte) 0x80};
+  private static void writeCanonicalArray(
+      List<UplcAst.Const> elems, int depth, ByteArrayOutputStream out) {
+    if (elems.isEmpty()) {
+      out.write(0x80);
+      return;
     }
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.write(0x9f);
-    for (byte[] it : items) {
-      out.writeBytes(it);
+    for (UplcAst.Const e : elems) {
+      canonicalizeDataInto(((UplcAst.Const.DataValue) e).cbor(), depth + 1, out);
     }
     out.write(0xff);
-    return out.toByteArray();
   }
 
   /** A byte string: single CBOR bytes ≤64, else 64-byte indefinite chunks ({@code 0x5f … 0xff}). */
   private static byte[] canonicalBytes(byte[] b) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
+    canonicalBytesInto(b, out);
+    return out.toByteArray();
+  }
+
+  /** {@link #canonicalBytes} writing into a shared buffer. */
+  private static void canonicalBytesInto(byte[] b, ByteArrayOutputStream out) {
     if (b.length <= 64) {
       byte[] header = new byte[headerSize(b.length)];
       encodeCborHeader(header, 0, 2, b.length);
       out.writeBytes(header);
       out.writeBytes(b);
-      return out.toByteArray();
+      return;
     }
     out.write(0x5f); // indefinite-length byte string
     for (int off = 0; off < b.length; off += 64) {
@@ -1673,6 +1744,5 @@ final class BuiltinCbor {
       out.write(b, off, len);
     }
     out.write(0xff);
-    return out.toByteArray();
   }
 }

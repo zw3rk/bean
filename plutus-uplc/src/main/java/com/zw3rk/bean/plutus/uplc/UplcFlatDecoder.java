@@ -772,20 +772,43 @@ public final class UplcFlatDecoder {
     if (r.bitPos != 0) {
       throw new IllegalArgumentException("flat: byte string does not start on a byte boundary");
     }
+    // Fast paths: an empty string allocates nothing but the result, and a single-chunk string is
+    // sliced out directly — the ByteArrayOutputStream is only for genuinely chunked values.
+    if (r.bytePos >= r.buf.length) {
+      throw new IllegalArgumentException("flat: truncated byte-string block length");
+    }
+    int firstLen = r.buf[r.bytePos++] & 0xFF;
+    if (firstLen == 0) {
+      return new byte[0];
+    }
+    if (r.bytePos + firstLen > r.buf.length) {
+      throw new IllegalArgumentException("flat: truncated byte-string chunk");
+    }
+    int firstStart = r.bytePos;
+    r.bytePos += firstLen;
+    if (r.bytePos >= r.buf.length) {
+      throw new IllegalArgumentException("flat: truncated byte-string block length");
+    }
+    int secondLen = r.buf[r.bytePos++] & 0xFF;
+    if (secondLen == 0) {
+      return java.util.Arrays.copyOfRange(r.buf, firstStart, firstStart + firstLen);
+    }
     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    out.write(r.buf, firstStart, firstLen);
+    int len = secondLen;
     while (true) {
-      if (r.bytePos >= r.buf.length) {
-        throw new IllegalArgumentException("flat: truncated byte-string block length");
-      }
-      int len = r.buf[r.bytePos++] & 0xFF;
-      if (len == 0) {
-        break;
-      }
       if (r.bytePos + len > r.buf.length) {
         throw new IllegalArgumentException("flat: truncated byte-string chunk");
       }
       out.write(r.buf, r.bytePos, len);
       r.bytePos += len;
+      if (r.bytePos >= r.buf.length) {
+        throw new IllegalArgumentException("flat: truncated byte-string block length");
+      }
+      len = r.buf[r.bytePos++] & 0xFF;
+      if (len == 0) {
+        break;
+      }
     }
     return out.toByteArray();
   }
@@ -876,7 +899,7 @@ public final class UplcFlatDecoder {
       }
       assets.put(java.util.HexFormat.of().formatHex(currency), tokens);
     }
-    return new UplcAst.Const.ValueValue(assets);
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 
   /** A Value key: a flat byte string of at most {@link #VALUE_MAX_KEY_LENGTH} bytes. */

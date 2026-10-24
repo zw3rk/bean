@@ -244,7 +244,11 @@ public final class TxEnvelope {
    */
   public static byte[] conway(byte[] body, byte[] witnessSet, boolean valid, byte[] auxiliaryData) {
     CborWriter w =
-        new CborWriter()
+        new CborWriter(
+                2
+                    + body.length
+                    + witnessSet.length
+                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
             .writeArrayHeader(4)
             .writeEncoded(body)
             .writeEncoded(witnessSet)
@@ -258,7 +262,15 @@ public final class TxEnvelope {
    * Dijkstra/Tx.hs:391-398} at {@code a8202cd7f3}, {@code :459-466} at {@code d93c6546}).
    */
   public static byte[] dijkstra(byte[] body, byte[] witnessSet, byte[] auxiliaryData) {
-    CborWriter w = new CborWriter().writeArrayHeader(3).writeEncoded(body).writeEncoded(witnessSet);
+    CborWriter w =
+        new CborWriter(
+                2
+                    + body.length
+                    + witnessSet.length
+                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
+            .writeArrayHeader(3)
+            .writeEncoded(body)
+            .writeEncoded(witnessSet);
     return withAux(w, auxiliaryData);
   }
 
@@ -275,7 +287,15 @@ public final class TxEnvelope {
    */
   public static byte[] blockInclusion(
       byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean valid) {
-    CborWriter w = new CborWriter().writeArrayHeader(4).writeEncoded(body).writeEncoded(witnessSet);
+    CborWriter w =
+        new CborWriter(
+                2
+                    + body.length
+                    + witnessSet.length
+                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnessSet);
     if (auxiliaryData == null) {
       w.writeNull();
     } else {

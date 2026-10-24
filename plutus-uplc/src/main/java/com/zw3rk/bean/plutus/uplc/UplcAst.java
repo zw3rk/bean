@@ -236,14 +236,51 @@ public final class UplcAst {
         java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets)
         implements Const {
       public ValueValue {
-        var copy =
-            new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
-        for (var e : assets.entrySet()) {
-          copy.put(
-              e.getKey(),
-              java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
+        if (assets instanceof PreFrozen pre) {
+          // wrapOwned's handover: a fully-owned outer map whose inner maps are already frozen —
+          // freeze the outer shell without cloning any entry again.
+          assets = java.util.Collections.unmodifiableSortedMap(pre);
+        } else {
+          var copy =
+              new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
+          for (var e : assets.entrySet()) {
+            copy.put(
+                e.getKey(),
+                java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
+          }
+          assets = java.util.Collections.unmodifiableSortedMap(copy);
         }
-        assets = java.util.Collections.unmodifiableSortedMap(copy);
+      }
+
+      /**
+       * Marker for a fully-owned outer map handed to {@link #wrapOwned}: only that factory can mint
+       * one, so the compact constructor's no-copy branch is unreachable with caller-owned input and
+       * the public constructor keeps its full defensive deep copy for everything else. (A trusted
+       * private {@code (SortedMap, boolean)} constructor cannot skip the copy — an auxiliary record
+       * constructor must delegate to the canonical one, which would copy again — so the trust
+       * signal travels on the argument type instead.)
+       */
+      private static final class PreFrozen
+          extends java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> {
+        PreFrozen(
+            java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> owned) {
+          super(owned);
+        }
+      }
+
+      /**
+       * Wrap a fully-owned outer map — built fresh by the caller, with inner maps the caller gives
+       * up — freezing each inner map in place (shared, already-frozen inners are only re-wrapped)
+       * and the outer shell without cloning the entries again. The result is exactly as immutable
+       * as the public constructor's, and shares structure with the source maps, so the caller must
+       * not retain them.
+       */
+      static ValueValue wrapOwned(
+          java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> ownedOuter) {
+        for (var e : ownedOuter.entrySet()) {
+          e.setValue(java.util.Collections.unmodifiableSortedMap(e.getValue()));
+        }
+        return new ValueValue(new PreFrozen(ownedOuter));
       }
     }
   }

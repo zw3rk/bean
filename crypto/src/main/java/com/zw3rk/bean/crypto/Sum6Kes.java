@@ -230,22 +230,49 @@ public final class Sum6Kes {
   }
 
   private static boolean verify(int level, byte[] verKey, int t, byte[] message, byte[] signature) {
-    if (level == 0) {
-      return Ed25519.verify(verKey, message, signature);
+    // Iterative descent from the root: at each level the signature carries the two child
+    // verification keys right after the sub-signature, and the active verification key is either
+    // the root key (first level) or one of those slices — no recursive array slicing. The (t,
+    // activeVk) updates below select exactly the child the recursion took (halving t past each
+    // level), so the verdict — including the leaf Ed25519 verify — is identical.
+    byte[] pair = new byte[2 * VERIFICATION_KEY_SIZE];
+    byte[] activeVkBuf = verKey;
+    int activeVkOff = 0;
+    for (int l = level; l >= 1; l--) {
+      int subSigSize = signatureSize(l - 1);
+      int vk0Off = subSigSize;
+      int vk1Off = subSigSize + VERIFICATION_KEY_SIZE;
+      System.arraycopy(signature, vk0Off, pair, 0, VERIFICATION_KEY_SIZE);
+      System.arraycopy(signature, vk1Off, pair, VERIFICATION_KEY_SIZE, VERIFICATION_KEY_SIZE);
+      byte[] expectedVk = Blake2b.hash256(pair);
+      if (!Arrays.equals(
+          expectedVk,
+          0,
+          VERIFICATION_KEY_SIZE,
+          activeVkBuf,
+          activeVkOff,
+          activeVkOff + VERIFICATION_KEY_SIZE)) {
+        return false;
+      }
+      int half = 1 << (l - 1);
+      if (t < half) {
+        activeVkBuf = signature;
+        activeVkOff = vk0Off;
+      } else {
+        activeVkBuf = signature;
+        activeVkOff = vk1Off;
+        t = t - half;
+      }
     }
-    int subSize = Ed25519.SIGNATURE_SIZE + 2 * VERIFICATION_KEY_SIZE * (level - 1);
-    byte[] subSig = Arrays.copyOfRange(signature, 0, subSize);
-    byte[] vk0 = Arrays.copyOfRange(signature, subSize, subSize + VERIFICATION_KEY_SIZE);
-    byte[] vk1 =
-        Arrays.copyOfRange(
-            signature, subSize + VERIFICATION_KEY_SIZE, subSize + 2 * VERIFICATION_KEY_SIZE);
-    if (!Arrays.equals(hashPair(vk0, vk1), verKey)) {
-      return false;
-    }
-    int half = 1 << (level - 1);
-    return t < half
-        ? verify(level - 1, vk0, t, message, subSig)
-        : verify(level - 1, vk1, t - half, message, subSig);
+    byte[] leafVk =
+        Arrays.copyOfRange(activeVkBuf, activeVkOff, activeVkOff + VERIFICATION_KEY_SIZE);
+    byte[] sig0 = Arrays.copyOfRange(signature, 0, Ed25519.SIGNATURE_SIZE);
+    return Ed25519.verify(leafVk, message, sig0);
+  }
+
+  /** The serialized size of a level-{@code l} sum signature. */
+  private static int signatureSize(int l) {
+    return Ed25519.SIGNATURE_SIZE + 2 * VERIFICATION_KEY_SIZE * l;
   }
 
   private static SignKey update(int level, SignKey key, int t) {
@@ -299,7 +326,10 @@ public final class Sum6Kes {
   }
 
   private static byte[] hashPair(byte[] vk0, byte[] vk1) {
-    return Blake2b.hash256(concat(vk0, vk1));
+    byte[] pair = new byte[2 * VERIFICATION_KEY_SIZE];
+    System.arraycopy(vk0, 0, pair, 0, VERIFICATION_KEY_SIZE);
+    System.arraycopy(vk1, 0, pair, VERIFICATION_KEY_SIZE, VERIFICATION_KEY_SIZE);
+    return Blake2b.hash256(pair);
   }
 
   private static byte[] prepend(byte b, byte[] tail) {

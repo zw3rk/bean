@@ -17,9 +17,11 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Reconstructs a usable Plutus cost model from an on-chain <em>flat</em> {@code cost_models}
@@ -130,6 +132,16 @@ public final class CostModelFromFlat {
     private final String builtinsResource;
     private final String machineResource;
 
+    /**
+     * The parsed template objects, read + parsed once per template (see {@link
+     * #parsedMachineTemplate} / {@link #parsedBuiltinsTemplate}). Only ever read — {@code
+     * fillMachine}/{@code fillBuiltins}/{@code collect*Leaves} build fresh maps from them — so
+     * sharing them across evaluations is safe.
+     */
+    private volatile Map<String, Object> machineTemplate;
+
+    private volatile Map<String, Object> builtinsTemplate;
+
     CostModelTemplate(String builtinsResource, String machineResource) {
       this.builtinsResource = builtinsResource;
       this.machineResource = machineResource;
@@ -138,6 +150,32 @@ public final class CostModelFromFlat {
     /** The classpath JSON holding this variant's per-builtin cost functions. */
     String builtinsResource() {
       return builtinsResource;
+    }
+
+    /**
+     * This variant's parsed {@code cekMachineCosts} template object — the resource read and the
+     * JSON parse each run once per template instead of on every redeemer evaluation.
+     */
+    synchronized Map<String, Object> parsedMachineTemplate() {
+      Map<String, Object> parsed = machineTemplate;
+      if (parsed == null) {
+        parsed = MiniJson.parseObject(readResource(machineResource));
+        machineTemplate = parsed;
+      }
+      return parsed;
+    }
+
+    /**
+     * This variant's parsed per-builtin template object — read + parsed once per template (see
+     * {@link #parsedMachineTemplate}).
+     */
+    synchronized Map<String, Object> parsedBuiltinsTemplate() {
+      Map<String, Object> parsed = builtinsTemplate;
+      if (parsed == null) {
+        parsed = MiniJson.parseObject(readResource(builtinsResource));
+        builtinsTemplate = parsed;
+      }
+      return parsed;
     }
 
     /**
@@ -487,12 +525,70 @@ public final class CostModelFromFlat {
    */
   public static CostModelParts fromFlatList(
       PlutusLanguage language, long[] flatValues, CostModelTemplate template) {
+    // fromFlatList is a pure function of (language, template, flatValues): repeated redeemer
+    // evaluations under one protocol version reuse the immutable parts instead of rebuilding them.
+    FlatCacheKey probe =
+        new FlatCacheKey(language, template, Arrays.hashCode(flatValues), flatValues);
+    CostModelParts hit = FLAT_CACHE.get(probe);
+    if (hit != null) {
+      return hit;
+    }
+    long[] snapshot = flatValues.clone();
+    CostModelParts parts = buildParts(language, snapshot, template);
+    if (FLAT_CACHE.size() >= 64) {
+      FLAT_CACHE.clear();
+    }
+    FLAT_CACHE.put(
+        new FlatCacheKey(language, template, Arrays.hashCode(snapshot), snapshot), parts);
+    return parts;
+  }
+
+  private static CostModelParts buildParts(
+      PlutusLanguage language, long[] flatValues, CostModelTemplate template) {
     NestedModel nested = reconstructNested(language, flatValues, template);
     // Reuse the proven parse path — feed the reconstructed nested objects through the same
     // load/fromJson code the vendored JSON goes through, so there is no second cost-shape encoder.
     return new CostModelParts(
         CostModel.CekMachineCosts.fromObject(nested.machine()),
         BuiltinCostModel.fromObject(nested.builtins()));
+  }
+
+  /** Bounded cache of rebuilt models; cleared once it reaches 64 entries. */
+  private static final ConcurrentHashMap<FlatCacheKey, CostModelParts> FLAT_CACHE =
+      new ConcurrentHashMap<>();
+
+  /**
+   * Cache key over {@code (language, template, Arrays.hashCode(flatValues), flatValues.clone())}:
+   * the stored vector is a caller-unreachable snapshot (probes only borrow the caller's array for
+   * the lookup), compared by content.
+   */
+  private static final class FlatCacheKey {
+    private final PlutusLanguage language;
+    private final CostModelTemplate template;
+    private final int hash;
+    private final long[] values;
+
+    FlatCacheKey(PlutusLanguage language, CostModelTemplate template, int hash, long[] values) {
+      this.language = language;
+      this.template = template;
+      this.hash = hash;
+      this.values = values;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (!(o instanceof FlatCacheKey k)) {
+        return false;
+      }
+      return language == k.language && template == k.template && Arrays.equals(values, k.values);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = language.hashCode();
+      h = 31 * h + template.hashCode();
+      return 31 * h + hash;
+    }
   }
 
   /**
@@ -532,10 +628,8 @@ public final class CostModelFromFlat {
     long[] values = flatValues.clone(); // never trust a caller-owned array (rule: defensive copy)
     Map<String, Long> byName = tagWithParamNames(language, values);
 
-    Map<String, Object> machineTemplate =
-        MiniJson.parseObject(readResource(template.machineResource));
-    Map<String, Object> builtinsTemplate =
-        MiniJson.parseObject(readResource(template.builtinsResource));
+    Map<String, Object> machineTemplate = template.parsedMachineTemplate();
+    Map<String, Object> builtinsTemplate = template.parsedBuiltinsTemplate();
 
     return new NestedModel(
         fillMachine(machineTemplate, byName), fillBuiltins(builtinsTemplate, byName));
@@ -569,8 +663,8 @@ public final class CostModelFromFlat {
    */
   public static long[] flatten(PlutusLanguage language, CostModelTemplate template) {
     Map<String, Long> leafValues = new LinkedHashMap<>();
-    collectMachineLeaves(MiniJson.parseObject(readResource(template.machineResource)), leafValues);
-    collectBuiltinLeaves(MiniJson.parseObject(readResource(template.builtinsResource)), leafValues);
+    collectMachineLeaves(template.parsedMachineTemplate(), leafValues);
+    collectBuiltinLeaves(template.parsedBuiltinsTemplate(), leafValues);
 
     List<String> names = CostModelParamOrder.names(language);
     long[] out = new long[names.size()];

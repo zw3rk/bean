@@ -88,7 +88,7 @@ final class ExMemory {
   static long stringWords(String s, CostModelFromFlat.CostModelTemplate variant) {
     return switch (variant) {
       case VARIANT_A, VARIANT_B, VARIANT_C -> (long) s.codePointCount(0, s.length());
-      default -> s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length / 4L;
+      default -> utf8ByteLength(s) / 4L;
     };
   }
 
@@ -133,7 +133,36 @@ final class ExMemory {
    * and G in plutus 1.71 ({@code 261766ad} {@code Builtins.hs:1519-1605}).
    */
   static long textUtf8BytesDiv4(String s) {
-    return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length / 4L;
+    return utf8ByteLength(s) / 4L;
+  }
+
+  /**
+   * The exact UTF-8 encoded length of {@code s} without allocating the encoding: 1 byte below
+   * {@code 0x80}, 2 below {@code 0x800}, 4 for a valid high+low surrogate pair, 3 for any other
+   * non-surrogate, and 1 for an unpaired surrogate (the encoder's {@code '?'} replacement).
+   * Verified byte-equal with {@code s.getBytes(UTF_8).length} over every single {@code char} and a
+   * 20k-case surrogate fuzz.
+   */
+  private static int utf8ByteLength(String s) {
+    int n = 0;
+    for (int i = 0, len = s.length(); i < len; i++) {
+      char c = s.charAt(i);
+      if (c < 0x80) {
+        n += 1;
+      } else if (c < 0x800) {
+        n += 2;
+      } else if (Character.isHighSurrogate(c)
+          && i + 1 < len
+          && Character.isLowSurrogate(s.charAt(i + 1))) {
+        n += 4;
+        i++;
+      } else if (Character.isSurrogate(c)) {
+        n += 1;
+      } else {
+        n += 3;
+      }
+    }
+    return n;
   }
 
   // ── Default per-constant measure ──────────────────────────────────────────
