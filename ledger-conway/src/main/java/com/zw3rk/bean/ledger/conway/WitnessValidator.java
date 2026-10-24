@@ -931,9 +931,12 @@ final class WitnessValidator {
     Set<String> received = new HashSet<>();
     Set<String> references = new HashSet<>();
     boolean referencesNamed = true;
+    List<Set<String>> perLevelNeeded = new ArrayList<>(levels.size());
     for (int i = 0; i < levels.size(); i++) {
       Transaction level = levels.get(i);
-      needed.addAll(neededScriptHashes(level, level.inputs(), utxo));
+      Set<String> levelNeeded = neededScriptHashes(level, level.inputs(), utxo);
+      perLevelNeeded.add(levelNeeded);
+      needed.addAll(levelNeeded);
       received.addAll(providedScriptHashesOf(witnessSets.get(i)));
       if (i < plutusV4WitnessHashes.size()) {
         received.addAll(plutusV4WitnessHashes.get(i));
@@ -964,8 +967,8 @@ final class WitnessValidator {
             new ConwayApplyTxErr.ExtraneousScripts(List.of(HEX.parseHex(hash))));
       }
     }
-    for (Transaction level : levels) {
-      for (String hash : neededScriptHashes(level, level.inputs(), utxo)) {
+    for (int i = 0; i < levels.size(); i++) {
+      for (String hash : perLevelNeeded.get(i)) {
         if (received.contains(hash) || references.contains(hash) || !referencesNamed) {
           continue;
         }

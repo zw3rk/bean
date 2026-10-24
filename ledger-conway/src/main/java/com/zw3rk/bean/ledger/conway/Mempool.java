@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.AbstractMap;
@@ -5587,8 +5588,9 @@ public final class Mempool {
       overlay.remove(input);
     }
     List<Transaction.Output> outputs = tx.outputs();
+    byte[] txId = tx.txId();
     for (int i = 0; i < outputs.size(); i++) {
-      overlay.put(new Transaction.Input(tx.txId(), i), LedgerValidator.entryOf(outputs.get(i)));
+      overlay.put(new Transaction.Input(txId, i), LedgerValidator.entryOf(outputs.get(i)));
     }
   }
 
@@ -7932,14 +7934,14 @@ public final class Mempool {
       return tx.transaction().readInputs();
     }
     LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
-    Set<String> producedEarlier = new HashSet<>();
+    Set<BytesKey> producedEarlier = new HashSet<>();
     for (TxLevelProjection.TxLevel level : levels) {
       for (Transaction.Input in : level.readInputs()) {
-        if (!producedEarlier.contains(HEX.formatHex(in.txId()))) {
+        if (!producedEarlier.contains(BytesKey.of(in.txId()))) {
           all.add(in);
         }
       }
-      producedEarlier.add(HEX.formatHex(level.txId()));
+      producedEarlier.add(BytesKey.of(level.txId()));
     }
     return all;
   }

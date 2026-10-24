@@ -39,7 +39,6 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -132,7 +131,7 @@ public final class GovStateCheckpointCodec {
    */
   private static final Comparator<Voter> VOTER_ORDER =
       Comparator.comparingInt((Voter v) -> v.role().ordinal())
-          .thenComparing(Voter::hash, Arrays::compareUnsigned);
+          .thenComparing((Voter a, Voter b) -> a.compareHashUnsigned(b));
 
   private GovStateCheckpointCodec() {}
 

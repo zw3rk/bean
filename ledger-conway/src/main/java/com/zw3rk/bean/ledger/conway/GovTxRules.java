@@ -74,9 +74,10 @@ final class GovTxRules {
       return Verdict.UNJUDGED;
     }
     Map<GovActionId, Long> expiresAfter = new HashMap<>();
+    byte[] txId = tx.txId();
     for (Map<GovActionId, Governance.Vote> byAction : tx.governance().votes().values()) {
       for (GovActionId id : byAction.keySet()) {
-        if (!Arrays.equals(id.txId(), tx.txId())) {
+        if (!Arrays.equals(id.txId(), txId)) {
           gov.proposalMeta(id).ifPresent(meta -> expiresAfter.put(id, meta.expiresAfter()));
         }
       }

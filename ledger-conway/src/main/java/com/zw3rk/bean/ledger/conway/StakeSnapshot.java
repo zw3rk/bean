@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.BytesKey;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.Map;
 
 /**
@@ -76,14 +76,15 @@ public record StakeSnapshot(
    * pool id's hex (28-byte hash). Credentials with no delegation contribute to no pool.
    */
   public Map<String, Long> stakeByPool() {
-    HexFormat hex = HexFormat.of();
-    Map<String, Long> byPool = new HashMap<>();
+    Map<BytesKey, long[]> byPoolBytes = new HashMap<>();
     for (Map.Entry<Credential, Long> entry : stake.entrySet()) {
       byte[] pool = delegations.get(entry.getKey());
       if (pool != null) {
-        byPool.merge(hex.formatHex(pool), entry.getValue(), Long::sum);
+        byPoolBytes.computeIfAbsent(BytesKey.of(pool), k -> new long[1])[0] += entry.getValue();
       }
     }
+    Map<String, Long> byPool = HashMap.newHashMap(byPoolBytes.size());
+    byPoolBytes.forEach((pool, total) -> byPool.put(pool.toHex(), total[0]));
     return byPool;
   }
 }

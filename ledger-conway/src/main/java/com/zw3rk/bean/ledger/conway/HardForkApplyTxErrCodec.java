@@ -75,9 +75,7 @@ public final class HardForkApplyTxErrCodec {
   /** Ledger {@code lengthThreshold}: collections with &gt; 23 elements use indefinite length. */
   private static final int LENGTH_THRESHOLD = 23;
 
-  private static final Comparator<Transaction.Input> TXIN_ORDER =
-      Comparator.comparing(Transaction.Input::txId, Arrays::compareUnsigned)
-          .thenComparingLong(Transaction.Input::index);
+  private static final Comparator<Transaction.Input> TXIN_ORDER = Comparator.naturalOrder();
 
   private HardForkApplyTxErrCodec() {}
 

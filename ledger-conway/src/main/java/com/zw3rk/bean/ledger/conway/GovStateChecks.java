@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.PParamUpdateGrammar;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
@@ -26,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -365,11 +367,12 @@ public final class GovStateChecks {
     if (withdrawals == null || certState == null) {
       return out;
     }
+    Set<BytesKey> seen = new HashSet<>();
     for (byte[] account : withdrawals.rewardAccounts()) {
       boolean registered =
           Addresses.isAccountAddress(account)
               && certState.isStakeRegistered(Addresses.rewardAccountCredential(account));
-      if (!registered && out.stream().noneMatch(seen -> java.util.Arrays.equals(seen, account))) {
+      if (!registered && seen.add(BytesKey.of(account))) {
         out.add(account);
       }
     }

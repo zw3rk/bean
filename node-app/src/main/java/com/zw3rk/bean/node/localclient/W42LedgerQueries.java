@@ -82,7 +82,10 @@ final class W42LedgerQueries {
     }
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
     Set<String> ids = filter == null ? ledger.registeredPoolIds() : filter;
-    Map<String, List<Credential>> delegatorsByPool = ledger.stakeDelegatorsByPool();
+    Map<String, List<Credential>> delegatorsByPool =
+        includeDelegators ? ledger.stakeDelegatorsByPool() : null;
+    Map<String, Integer> delegatorCountsByPool =
+        includeDelegators ? null : ledger.stakeDelegatorCountsByPool();
     Map<String, Long> retiring = ledger.pendingRetirements();
     Map<String, FutureStakePool> future = ledger.futureStakePools();
     List<StakePoolRow> rows = new ArrayList<>();
@@ -103,7 +106,10 @@ final class W42LedgerQueries {
       if (relays == null) {
         return null;
       }
-      List<Credential> members = delegatorsByPool.getOrDefault(hex, List.of());
+      List<Credential> members =
+          includeDelegators ? delegatorsByPool.getOrDefault(hex, List.of()) : List.of();
+      int memberCount =
+          includeDelegators ? members.size() : delegatorCountsByPool.getOrDefault(hex, 0);
       FuturePoolParams futureParams = futureParams(hex, future.get(hex), networkId);
       if (futureParams == UNKNOWN_FUTURE) {
         return null;
@@ -123,7 +129,7 @@ final class W42LedgerQueries {
                   relays,
                   metadata(p),
                   BigInteger.valueOf(ledger.poolDepositOf(hex)),
-                  BigInteger.valueOf(members.size()),
+                  BigInteger.valueOf(memberCount),
                   includeDelegators ? members : null,
                   retiring.get(hex) == null ? null : BigInteger.valueOf(retiring.get(hex)),
                   futureParams)));
