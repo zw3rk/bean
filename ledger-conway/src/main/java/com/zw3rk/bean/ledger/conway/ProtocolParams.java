@@ -80,7 +80,7 @@ public record ProtocolParams(
    * ExUnitsTooBigUTxO} verbatim).
    */
   public ProtocolParams {
-    maxTxExUnitsPresent = maxTxExUnitsPresent || maxTxExUnitsMem > 0 || maxTxExUnitsSteps > 0;
+    maxTxExUnitsPresent = maxTxExUnitsPresent || (maxTxExUnitsMem > 0 && maxTxExUnitsSteps > 0);
     // LED40-1: Dijkstra-governed reference-script fee tiers default to the Conway constants when
     // the parameter set does not carry them (or carries a non-positive).
     refScriptCostStride = refScriptCostStride <= 0 ? REF_SCRIPT_COST_STRIDE : refScriptCostStride;

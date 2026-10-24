@@ -6054,7 +6054,7 @@ public final class LedgerValidator implements AdmissionRules {
           if (u.refund().isPresent()) {
             long refund = u.refund().getAsLong();
             if (registeredHere) {
-              if (refund != keyDeposit) {
+              if (keyDepositEnforced && refund != keyDeposit) {
                 // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag,
                 // so this surfaces as a text reason — the same posture
                 // ProposalReturnAccountDoesNotExist takes.
@@ -6072,12 +6072,9 @@ public final class LedgerValidator implements AdmissionRules {
               // transaction. Consult the record first, fall back to the parameter bound. See the
               // two-tier rule in this method's javadoc — both tiers are load-bearing.
               // LED34-1: the record is consulted unconditionally — even with keyDeposit == 0 —
-              // so a recorded deposit is always checked. keyDeposit only supplies the fallback
-              // when no CertState is wired (never when one is, even a governed zero).
-              OptionalLong recorded =
-                  certState != null
-                      ? certState.stakeDeposit(u.stake())
-                      : (keyDeposit > 0 ? OptionalLong.of(keyDeposit) : OptionalLong.empty());
+              // so a recorded deposit is always checked. keyDepositEnforced only bounds the
+              // no-record fallback.
+              OptionalLong recorded = recordedStakeDeposit(u.stake());
               if (recorded.isPresent()) {
                 // Upstream's checkInvalidRefund verbatim (Deleg.hs:242-259): the declared refund
                 // must equal `accountState ^. depositAccountStateL`. This is strictly sharper than
@@ -6093,7 +6090,7 @@ public final class LedgerValidator implements AdmissionRules {
                           + " this credential's registration recorded (RefundIncorrectDELEG) in tx "
                           + id(tx));
                 }
-              } else if (Long.compareUnsigned(refund, keyDeposit) > 0) {
+              } else if (keyDepositEnforced && Long.compareUnsigned(refund, keyDeposit) > 0) {
                 // Compared UNSIGNED (C1): a coin is a Word64 (Coin.hs:108-113, decodeWord64) that
                 // bean carries in a long, so a refund in [2^63, 2^64) reads negative. A signed
                 // comparison passed every such refund, and conservation then counted its unsigned
