@@ -367,6 +367,9 @@ public final class V4TopTxInfoBuilder {
     private final List<PlutusV4Data.TxInfo> subInfos;
     private final PlutusV4Data.TopTxInfoSimplified simplified;
     private final List<byte[][]> startingAccountBalanceIntervals;
+    private final Map<Credential, List<byte[][]>> guardDatumsByCred;
+    private List<byte[]> subInfosData;
+    private byte[] simplifiedData;
 
     private CachedBatch(
         List<LevelInfo> batch,
@@ -377,46 +380,83 @@ public final class V4TopTxInfoBuilder {
       this.subInfos = subInfos;
       this.simplified = simplified;
       this.startingAccountBalanceIntervals = startingAccountBalanceIntervals;
+      this.guardDatumsByCred = indexGuardDatums(batch);
     }
 
     /** The {@code TopTxInfo} for the guard {@code guardingScriptHash}. */
     public TopTxInfo assemble(byte[] guardingScriptHash) {
       Objects.requireNonNull(guardingScriptHash, "guardingScriptHash");
       return new TopTxInfo(
-          subInfos,
-          guardDatums(batch, guardingScriptHash),
+          subInfos, guardDatums(guardingScriptHash), startingAccountBalanceIntervals, simplified);
+    }
+
+    /**
+     * The {@code TopTxInfo} {@code Data} for the guard {@code guardingScriptHash}, byte-identical
+     * to {@link #assemble(byte[])} followed by {@link TopTxInfo#toData()}, without building the
+     * intermediate {@code TopTxInfo} or re-encoding the guard-independent parts.
+     */
+    public byte[] assembleData(byte[] guardingScriptHash) {
+      Objects.requireNonNull(guardingScriptHash, "guardingScriptHash");
+      if (subInfosData == null) {
+        List<byte[]> data = new ArrayList<>(subInfos.size());
+        for (PlutusV4Data.TxInfo info : subInfos) {
+          data.add(info.toData());
+        }
+        subInfosData = data;
+      }
+      if (simplifiedData == null) {
+        simplifiedData = simplified.toData();
+      }
+      return PlutusV4Data.topTxInfo(
+          subInfosData,
+          guardDatums(guardingScriptHash),
           startingAccountBalanceIntervals,
-          simplified);
+          simplifiedData);
+    }
+
+    /**
+     * {@code batchGuardDatums} ({@code :836-843, 861-863}) for one guard: each level whose required
+     * top-level guards name {@code ScriptHashObj guardingScriptHash} with a datum gives {@code txId
+     * ↦ datum}; {@code transMap Conway.transTxId transDatum} lists them in {@code TxId} order
+     * ({@code :922}). Read from the batch's pre-indexed per-credential entries.
+     */
+    private List<byte[][]> guardDatums(byte[] guardingScriptHash) {
+      List<byte[][]> entries =
+          guardDatumsByCred.getOrDefault(Credential.scriptHash(guardingScriptHash), List.of());
+      List<byte[][]> data = new ArrayList<>(entries.size());
+      for (byte[][] entry : entries) {
+        data.add(new byte[][] {b(entry[0]), entry[1]});
+      }
+      return data;
     }
   }
 
   // ---- topTxInfoDatums ----------------------------------------------------------------------
 
   /**
-   * {@code batchGuardDatums} ({@code :836-843, 861-863}): each level whose required top-level
-   * guards name {@code ScriptHashObj guardingScriptHash} with a datum gives {@code txId ↦ datum};
-   * {@code transMap Conway.transTxId transDatum} lists them in {@code TxId} order ({@code :922}).
+   * The datum-bearing required-top-level-guard entries of the batch, per guard credential, each
+   * list in {@code TxId} order. Indexing once per batch replaces the per-guard scan of every
+   * level's guards.
    */
-  private static List<byte[][]> guardDatums(List<LevelInfo> batch, byte[] guardingScriptHash) {
-    Credential guard = Credential.scriptHash(guardingScriptHash);
-    List<byte[][]> out = new ArrayList<>();
+  private static Map<Credential, List<byte[][]>> indexGuardDatums(List<LevelInfo> batch) {
+    Map<Credential, List<byte[][]>> byCred = new HashMap<>();
     for (LevelInfo l : batch) {
       DijkstraTransaction body = l.level().body();
       for (RequiredTopLevelGuards.Entry e :
           body.requiredTopLevelGuardsDecoded()
               .map(RequiredTopLevelGuards::entries)
               .orElse(List.of())) {
-        if (e.credential().equals(guard) && e.datum().isPresent()) {
-          out.add(new byte[][] {body.txId(), e.datum().get()});
+        if (e.datum().isPresent()) {
+          byCred
+              .computeIfAbsent(e.credential(), k -> new ArrayList<>())
+              .add(new byte[][] {body.txId(), e.datum().get()});
         }
       }
     }
-    out.sort((x, y) -> Arrays.compareUnsigned(x[0], y[0]));
-    List<byte[][]> data = new ArrayList<>(out.size());
-    for (byte[][] entry : out) {
-      data.add(new byte[][] {b(entry[0]), entry[1]});
+    for (List<byte[][]> entries : byCred.values()) {
+      entries.sort((x, y) -> Arrays.compareUnsigned(x[0], y[0]));
     }
-    return data;
+    return byCred;
   }
 
   // ---- topTxInfoSimplified ------------------------------------------------------------------

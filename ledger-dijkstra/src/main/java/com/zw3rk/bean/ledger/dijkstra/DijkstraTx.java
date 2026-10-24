@@ -473,7 +473,8 @@ public final class DijkstraTx {
     // of
     // ANY key here (the shared ones would be rejected a step later by ConwayTx; failing at the same
     // place for every key keeps the level-aware decode's rule set uniform).
-    Set<Integer> seen = new HashSet<>();
+    long seenLow = 0L;
+    Set<Integer> seenHigh = null;
 
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
@@ -484,9 +485,21 @@ public final class DijkstraTx {
             "Dijkstra transaction body key out of range: " + Long.toUnsignedString(wireKey));
       }
       int key = (int) wireKey;
-      if (!seen.add(key)) {
-        throw new IllegalStateException(
-            "duplicate key " + key + " in a Dijkstra transaction body (SparseKeyed: no repeats)");
+      if (key < 64) {
+        long bit = 1L << key;
+        if ((seenLow & bit) != 0) {
+          throw new IllegalStateException(
+              "duplicate key " + key + " in a Dijkstra transaction body (SparseKeyed: no repeats)");
+        }
+        seenLow |= bit;
+      } else {
+        if (seenHigh == null) {
+          seenHigh = new HashSet<>();
+        }
+        if (!seenHigh.add(key)) {
+          throw new IllegalStateException(
+              "duplicate key " + key + " in a Dijkstra transaction body (SparseKeyed: no repeats)");
+        }
       }
       // A sub_transaction_body forbids the fee + collateral keys (their single instance is the
       // parent's) by PRESENCE — an explicit `2: 0` is still a forbidden fee key. Reject before

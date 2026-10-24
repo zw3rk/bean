@@ -208,11 +208,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     byte[] dijkstraEnvelope =
         TxEnvelope.dijkstra(parts.body(), parts.witnessSet(), parts.auxiliaryData());
     DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(dijkstraEnvelope, gen);
-    DijkstraTxLevels.of(gen)
-        .requireEraDecodes(
-            decoded.rawBody(),
-            decoded.rawWitnessSet(),
-            new IllegalStateException("unclaimed Dijkstra transaction"));
+    DijkstraTxLevels.of(gen).requireEraDecodes(decoded);
     WitnessSet witnessSet =
         decoded
             .witnessSet()
@@ -228,7 +224,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             gen,
             true,
             decoded));
-    List<TxLevelProjection.TxLevel> levels = DijkstraTxLevels.of(gen).levelsOf(decoded.rawBody());
+    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
     LedgerValidator.WithdrawalRule rule =
         hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen);
     return Optional.of(

@@ -959,6 +959,16 @@ public record CertState(
       this.tip = java.util.Objects.requireNonNull(tip, "tip");
     }
 
+    private DRepRegistrations(CertState tip, Map<Credential, Boolean> effects) {
+      this.tip = tip;
+      this.effects.putAll(effects);
+    }
+
+    /** A snapshot of this overlay: the same tip with the effects applied so far. */
+    public DRepRegistrations copy() {
+      return new DRepRegistrations(tip, effects);
+    }
+
     /** Whether {@code drep} is registered given the tip and the pass so far. */
     public boolean isRegistered(Credential drep) {
       Boolean effect = effects.get(drep);

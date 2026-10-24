@@ -766,14 +766,13 @@ public final class DijkstraLedgerValidator {
     CertState certs = certState;
     GovState gov = govState;
     CertState drepSeed = drepSeedForHierarchy(parentConway, subConways);
-    states.add(
-        new LevelState(certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, 0, prototype)));
+    CertState.DRepRegistrations runningDreps =
+        drepSeed == null ? null : new CertState.DRepRegistrations(drepSeed);
+    states.add(new LevelState(certs, gov, runningDreps == null ? null : runningDreps.copy()));
     for (int i = 0; i < subConways.size(); i++) {
       Transaction sub = subConways.get(i);
       if (!prototype.atLeast(LeiosPrototype.W42)) {
-        states.add(
-            new LevelState(
-                certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, i + 1, prototype)));
+        states.add(new LevelState(certs, gov, runningDreps == null ? null : runningDreps.copy()));
         continue;
       }
       if (certs != null && pparams != null && !sub.certificates().isEmpty()) {
@@ -784,9 +783,10 @@ public final class DijkstraLedgerValidator {
       if (gov != null && !sub.governance().isEmpty()) {
         gov = gov.applyTx(sub.txId(), sub.governance());
       }
-      states.add(
-          new LevelState(
-              certs, gov, drepRegistrationsAtLevel(drepSeed, subConways, i + 1, prototype)));
+      if (runningDreps != null) {
+        runningDreps.applyValidated(sub);
+      }
+      states.add(new LevelState(certs, gov, runningDreps == null ? null : runningDreps.copy()));
     }
     return List.copyOf(states);
   }
@@ -803,20 +803,6 @@ public final class DijkstraLedgerValidator {
       }
     }
     return new CertState(Map.of(), Map.of(), Map.of(), drepDeposits, Map.of());
-  }
-
-  private static CertState.DRepRegistrations drepRegistrationsAtLevel(
-      CertState drepSeed, List<Transaction> subConways, int subCount, LeiosPrototype prototype) {
-    if (drepSeed == null) {
-      return null;
-    }
-    CertState.DRepRegistrations dreps = new CertState.DRepRegistrations(drepSeed);
-    if (prototype.atLeast(LeiosPrototype.W42)) {
-      for (int i = 0; i < subCount; i++) {
-        dreps.applyValidated(subConways.get(i));
-      }
-    }
-    return dreps;
   }
 
   private void requireState(Transaction tx) {

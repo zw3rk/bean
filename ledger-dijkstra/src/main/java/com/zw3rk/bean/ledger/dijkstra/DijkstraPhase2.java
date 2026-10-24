@@ -336,13 +336,17 @@ public final class DijkstraPhase2 {
    * reads the rest. A repeated key 8 is refused (the witness set is a {@code SparseKeyed} map).
    */
   private static byte[] withoutPlutusV4Key(byte[] rawWitnessSet) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
-    long n = r.readMapHeader();
-    List<byte[]> kept = new ArrayList<>();
+    // First pass over keys and values: count the retained entries and find key 8. A set without
+    // key 8 and without trailing bytes is already what the Conway decoder reads, so it is
+    // returned as-is with no allocation.
+    CborReader scan = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long n = scan.readMapHeader();
+    boolean indef = n < 0;
+    int keptCount = 0;
     boolean seenKey8 = false;
-    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-      long key = r.readUInt();
-      byte[] value = CborSegments.bytes(r.readRawItem());
+    for (long i = 0; indef ? !scan.tryReadBreak() : i < n; i++) {
+      long key = scan.readUInt();
+      scan.skipValue();
       if (key == 8) {
         if (seenKey8) {
           throw new IllegalStateException("duplicate witness_set key 8");
@@ -350,14 +354,28 @@ public final class DijkstraPhase2 {
         seenKey8 = true;
         continue;
       }
-      kept.add(new CborWriter().writeUInt(key).writeEncoded(value).toByteArray());
+      keptCount++;
+    }
+    if (!seenKey8 && !scan.hasRemaining()) {
+      return rawWitnessSet;
+    }
+    // Key 8 (or trailing bytes) present: write the retained entries into a single pre-sized
+    // writer, exactly as the single-pass version did.
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long m = r.readMapHeader();
+    boolean indefMap = m < 0;
+    CborWriter w = new CborWriter(rawWitnessSet.length + 9);
+    w.writeMapHeader(keptCount);
+    for (long i = 0; indefMap ? !r.tryReadBreak() : i < m; i++) {
+      long key = r.readUInt();
+      if (key == 8) {
+        r.skipValue();
+        continue;
+      }
+      w.writeUInt(key).writeEncoded(CborSegments.bytes(r.readRawItem()));
     }
     if (r.hasRemaining()) {
       throw new CborException("trailing bytes after transaction_witness_set");
-    }
-    CborWriter w = new CborWriter().writeMapHeader(kept.size());
-    for (byte[] entry : kept) {
-      w.writeEncoded(entry);
     }
     return w.toByteArray();
   }
@@ -377,15 +395,19 @@ public final class DijkstraPhase2 {
     if (!topWitnesses.plutusScripts().isEmpty()) {
       return true;
     }
-    for (SubTransaction sub : top.subTransactionsDecoded().orElse(List.of())) {
-      if (!Witnesses.of(sub.rawWitnessSet(), top.prototype()).plutusScripts().isEmpty()) {
+    List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
+    List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      Witnesses witnesses = Witnesses.of(sub.rawWitnessSet(), top.prototype());
+      if (!witnesses.plutusScripts().isEmpty()) {
         return true;
       }
+      subWitnesses.add(witnesses);
     }
     if (utxo == null) {
       return false;
     }
-    Batch batch = Batch.of(transaction, utxo);
+    Batch batch = Batch.of(transaction, topWitnesses, subs, subWitnesses, utxo);
     if (!batch.topUsed().isEmpty()) {
       return true;
     }
@@ -627,6 +649,20 @@ public final class DijkstraPhase2 {
       for (SubTransaction sub : subs) {
         subWitnesses.add(Witnesses.of(sub.rawWitnessSet(), generation));
       }
+      return of(transaction, topWitnesses, subs, subWitnesses, utxo);
+    }
+
+    /**
+     * {@link #of(DijkstraTx.DecodedTransaction, Map)} over already-decoded witness sets, so a
+     * caller that decoded them (like {@link DijkstraPhase2#hasPlutus}) does not decode them again.
+     */
+    static Batch of(
+        DijkstraTx.DecodedTransaction transaction,
+        Witnesses topWitnesses,
+        List<SubTransaction> subs,
+        List<Witnesses> subWitnesses,
+        Map<Transaction.Input, UtxoEntry> utxo) {
+      DijkstraTransaction top = transaction.body();
       // getDijkstraScriptsProvided: the top's, then each sub-transaction's (Map.unions keeps the
       // first; one hash names one script, so the order changes nothing). Keyed by the binary
       // script hash: equal exactly when the old hex keys were equal.
@@ -747,6 +783,7 @@ public final class DijkstraPhase2 {
     private byte[] v4TxInfoData;
     private V4TxInfoBuilder.ContextError v4TxInfoError;
     private Transaction legacyTransaction;
+    private Optional<LegacyRefusal> cachedLegacyRefusal;
     private V4TxInfoBuilder.Level cachedTopLevel;
     private V4TxInfoBuilder.LevelCache topCache;
     private V4TopTxInfoBuilder.LevelInfo cachedTopLevelInfo;
@@ -786,9 +823,11 @@ public final class DijkstraPhase2 {
           || language == WitnessSet.PlutusScript.Language.V2) {
         ScriptContextBuilder.guardConwayFeaturesForPlutusV1V2(legacyTransaction);
       }
-      Optional<LegacyRefusal> refusal = legacyRefusal(transaction.body());
-      if (refusal.isPresent()) {
-        throw new LegacyRefused(refusal.get());
+      if (cachedLegacyRefusal == null) {
+        cachedLegacyRefusal = legacyRefusal(transaction.body());
+      }
+      if (cachedLegacyRefusal.isPresent()) {
+        throw new LegacyRefused(cachedLegacyRefusal.get());
       }
       // A top-level PlutusV3 script always translates at PV 12 or later, so
       // checkReferenceInputsNotDisjointFromInputs fires unconditionally in Dijkstra
@@ -880,7 +919,7 @@ public final class DijkstraPhase2 {
               V4TopTxInfoBuilder.cachedBatch(
                   topLevelInfo(), txInfo, subLevelInfos(), subInfos, utxo, slotTime);
         }
-        topTxInfo = Optional.of(cachedBatch.assemble(used.hash()).toData());
+        topTxInfo = Optional.of(cachedBatch.assembleData(used.hash()));
         scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
       }
       byte[] redeemerData =

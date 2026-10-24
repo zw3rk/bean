@@ -311,6 +311,23 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
+   * {@link #requireEraDecodes(byte[], byte[], RuntimeException)} over an already-decoded
+   * transaction: the body is not decoded again, only its Dijkstra-only fields (and each
+   * sub-transaction's) are. The witness set is typed only when the transaction's own decode left it
+   * empty: a successful Conway decode already judged it, while an empty one still needs the
+   * novelty-or-malformed verdict (a genuinely malformed set throws here, exactly as above).
+   */
+  void requireEraDecodes(DijkstraTx.DecodedTransaction decoded) {
+    DijkstraTransaction body = decoded.body();
+    decodeRawFields(body);
+    body.subTransactionsDecoded()
+        .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
+    if (decoded.witnessSet().isEmpty()) {
+      DijkstraTx.typeWitnessSet(decoded.rawWitnessSet(), generation());
+    }
+  }
+
+  /**
    * One level of a transaction with its sub-transaction index: empty for the top-level transaction,
    * {@code i} for the sub-transaction at position {@code i} of {@code sub_transactions} (and that
    * sub-transaction, with its witness set).
