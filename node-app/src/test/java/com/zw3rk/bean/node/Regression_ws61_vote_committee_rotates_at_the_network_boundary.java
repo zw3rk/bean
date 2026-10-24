@@ -164,7 +164,9 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
   /** The ledger in 302 on its own snapshots, then {@code A}'s rotation to {@code K2} in 302. */
   private static LedgerState rotatedIn302() {
     LedgerState s = new LedgerState();
-    s.setLeiosPrototype(LeiosPrototype.NONE);
+    // W42: tickEpoch runs Dijkstra's EPOCH order (POOLREAP -> SNAP) and applyStakeCerts stamps
+    // w42BlsStamps consistently with the frozen key lookup.
+    s.setLeiosPrototype(LeiosPrototype.W42);
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     s.seedSnapshots(empty, empty, empty, 300);
     s.applyStakeCerts(registerPool(A, 0xEA, params(K1, 0x91)));

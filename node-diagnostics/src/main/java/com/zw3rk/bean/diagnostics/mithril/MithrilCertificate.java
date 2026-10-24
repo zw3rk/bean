@@ -194,11 +194,12 @@ public record MithrilCertificate(
     String multiSigHex = str(c.get("multi_signature"), "multi_signature");
     String genesisSig = c.get("genesis_signature") instanceof String g ? g : "";
     String computedHash =
-        computeCertificateHash(
+        tryComputeCertificateHash(
             previousHash,
             epoch,
-            metadataHash(metadata, parameters),
-            protocolMessage.computeHash(),
+            metadata,
+            parameters,
+            protocolMessage,
             signedMessage,
             avkHex,
             multiSigHex,
@@ -225,6 +226,39 @@ public record MithrilCertificate(
    * multi_signature))} — every operand the ASCII bytes of the hex/string form, except the epoch
    * (8-byte big-endian) and the entity feed (raw bytes).
    */
+  /**
+   * Best-effort certificate hash: summary listing items ({@code CertificateListItemMessage}) omit
+   * the full metadata/feed fields the hash needs, so a missing input yields {@code null} instead of
+   * throwing. Full verification still fails closed: {@link #matchesComputedHash()} requires a
+   * non-null {@code computedHash} equal to {@code hash}.
+   */
+  private static String tryComputeCertificateHash(
+      String previousHash,
+      long epoch,
+      Map<String, Object> metadata,
+      Parameters parameters,
+      ProtocolMessage protocolMessage,
+      String signedMessage,
+      String avkHex,
+      String multiSigHex,
+      String genesisSig,
+      Object signedEntityType) {
+    try {
+      return computeCertificateHash(
+          previousHash,
+          epoch,
+          metadataHash(metadata, parameters),
+          protocolMessage.computeHash(),
+          signedMessage,
+          avkHex,
+          multiSigHex,
+          genesisSig,
+          signedEntityType);
+    } catch (RuntimeException missingInputs) {
+      return null;
+    }
+  }
+
   private static String computeCertificateHash(
       String previousHash,
       long epoch,

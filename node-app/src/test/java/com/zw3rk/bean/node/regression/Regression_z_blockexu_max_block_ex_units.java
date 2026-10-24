@@ -804,7 +804,32 @@ final class Regression_z_blockexu_max_block_ex_units {
     LeiosPrototype.resetForTesting();
     LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection w42Levels = DijkstraTxLevels.of(LeiosPrototype.W42);
-    TxLevelProjection.arm(w42Levels);
+    // isFoldedOnly test double: fold the single-level witness-novelty guarded tx (claims) but
+    // do not judge it — judgesRawParts is foldsAsLevels (false here), exactly the guarded
+    // transaction the test folds as collateral only.
+    TxLevelProjection foldedOnly =
+        new TxLevelProjection() {
+          @Override
+          public boolean isHierarchy(byte[] rawBody) {
+            return w42Levels.isHierarchy(rawBody);
+          }
+
+          @Override
+          public List<TxLevelProjection.TxLevel> levelsOf(byte[] rawBody) {
+            return w42Levels.levelsOf(rawBody);
+          }
+
+          @Override
+          public boolean judgesRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+            return w42Levels.foldsAsLevels(rawBody);
+          }
+
+          @Override
+          public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+            return w42Levels.claimsRawParts(rawBody, rawWitnessSet);
+          }
+        };
+    TxLevelProjection.arm(foldedOnly);
 
     byte[] poolId = filled(28, 0x33);
     byte[] vrfKeyHash = filled(32, 0x44);

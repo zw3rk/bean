@@ -80,6 +80,13 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
     return out;
   }
 
+  /** 32-byte transaction ids, as {@link GovActionId} requires (SEC-D-1). */
+  private static byte[] h32(int b) {
+    byte[] out = new byte[32];
+    java.util.Arrays.fill(out, (byte) b);
+    return out;
+  }
+
   /** A stock-shaped {@code ProposalProcedure} (deposit, reward account, InfoAction, anchor). */
   private static byte[] stockProcedure(long deposit) {
     return new CborWriter()
@@ -134,7 +141,7 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
 
   @Test
   void decodeProposalMetaExtractsTheByteExactTuple() {
-    GovActionId id = new GovActionId(h28(0xaa), 0);
+    GovActionId id = new GovActionId(h32(0xaa), 0);
     byte[] procedure = stockProcedure(1_000_000L);
     byte[] gas = snapshotGovActionState(id, procedure, 100, 130);
     byte[] rawGov = rawConwayGovState(gas);
@@ -150,7 +157,7 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
 
   @Test
   void withProposalMetaSurvivesACheckpointRoundTrip() {
-    GovActionId id = new GovActionId(h28(0xaa), 0);
+    GovActionId id = new GovActionId(h32(0xaa), 0);
     byte[] procedure = stockProcedure(1_000_000L);
     ProposalProcedure typed =
         new ProposalProcedure(1_000_000L, new byte[29], new GovAction.InfoAction());
@@ -213,7 +220,7 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
     // WS87(a)'s mechanism, kept for exactly this window. No snapshotProposalsRaw /
     // snapshotPulserRaw
     // bound at all (the exact condition a TRUST resume without snapshotStateBytes is in).
-    GovActionId id = new GovActionId(h28(0xaa), 0);
+    GovActionId id = new GovActionId(h32(0xaa), 0);
     byte[] procedure = stockProcedure(2_000_000L);
     ProposalProcedure typed =
         new ProposalProcedure(2_000_000L, new byte[29], new GovAction.InfoAction());
@@ -259,7 +266,7 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
    */
   @Test
   void aTrustResumeStillInTheSnapshotEpochServesItOnlyWhenTheCheckpointCarriesThePulser() {
-    GovActionId id = new GovActionId(h28(0xaa), 0);
+    GovActionId id = new GovActionId(h32(0xaa), 0);
     byte[] procedure = stockProcedure(3_000_000L);
     long snapshotEpoch = 300;
     byte[] gas = snapshotGovActionState(id, procedure, snapshotEpoch, snapshotEpoch + 60);
@@ -316,7 +323,7 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
 
   @Test
   void formatThreeRoundTripsTheSnapshotEpochAndPulserRaw() {
-    GovActionId id = new GovActionId(h28(0xbb), 1);
+    GovActionId id = new GovActionId(h32(0xbb), 1);
     byte[] gas = snapshotGovActionState(id, stockProcedure(500_000L), 42, 102);
     byte[] cp =
         GovStateCheckpointCodec.encode(

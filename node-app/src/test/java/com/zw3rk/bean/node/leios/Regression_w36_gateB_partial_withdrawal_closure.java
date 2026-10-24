@@ -237,9 +237,12 @@ final class Regression_w36_gateB_partial_withdrawal_closure {
             .writeEncoded(vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)))
             .writeNull()
             .toByteArray();
-    // The EB closure carries block transactions; wrap the mempool envelope so the W42
-    // block-transaction reader accepts it (below W42 the legacy 4-element form decodes too).
-    return TxEnvelope.blockInclusionOf(mempool);
+    // Under W42 the EB closure carries 4-element block transactions; under NONE the gate
+    // decodes entries via ConwayTx.decodeTransaction, which requires the 3-element mempool
+    // envelope.
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+        ? TxEnvelope.blockInclusionOf(mempool)
+        : mempool;
   }
 
   private static byte[] rewardAddress() {

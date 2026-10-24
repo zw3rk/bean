@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.DijkstraW41Parameters;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -47,9 +48,14 @@ final class DijkstraGenesisW42ParameterEntriesTest {
 
   @Test
   void a16KeyGenesisHasNoW42ParameterEntries() throws IOException {
+    // LEIOS-W42-ONLY: a 16-key (pre-W42) genesis parses as caps-only but declares no supported
+    // generation — prototype() (and hence w42ParameterEntries()) refuses it, and the process
+    // prototype stays NONE.
     DijkstraGenesis genesis =
         DijkstraGenesis.parse(resource("/genesis/synthetic-dijkstra-genesis-w36.json"));
-    assertThrows(IllegalStateException.class, genesis::w42ParameterEntries);
+    assertThrows(IllegalArgumentException.class, genesis::prototype);
+    assertThrows(IllegalArgumentException.class, genesis::w42ParameterEntries);
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active());
   }
 
   private static String resource(String name) throws IOException {
