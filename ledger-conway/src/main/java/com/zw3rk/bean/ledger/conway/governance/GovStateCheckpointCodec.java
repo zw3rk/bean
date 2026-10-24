@@ -17,7 +17,6 @@
 package com.zw3rk.bean.ledger.conway.governance;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -34,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Role;
 import com.zw3rk.bean.ledger.conway.Governance.UnitInterval;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -127,16 +127,6 @@ public final class GovStateCheckpointCodec {
   /** Version 4: version 3's eleven fields, then the DRep activity (or null). */
   private static final int TOP_ARITY_V4 = TOP_ARITY_V3 + 1;
 
-  /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
-  private static final Comparator<GovActionId> GOV_ACTION_ORDER =
-      Comparator.comparing(GovActionId::txId, Arrays::compareUnsigned)
-          .thenComparingInt(GovActionId::index);
-
-  /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
-  private static final Comparator<Credential> CRED_ORDER =
-      Comparator.comparing(Credential::isScript)
-          .thenComparing(Credential::hash, Arrays::compareUnsigned);
-
   /**
    * Total order over voters: role first (by CBOR tag ordinal), then unsigned-lexicographic hash.
    */
@@ -223,25 +213,25 @@ public final class GovStateCheckpointCodec {
     }
     Map<Credential, Long> expiries = activity.expiries();
     List<Credential> keys = new ArrayList<>(expiries.keySet());
-    keys.sort(CRED_ORDER);
+    keys.sort(LedgerStateCheckpointCodec.CRED_ORDER);
     w.writeArrayHeader(2).writeUInt(activity.numDormantEpochs());
     w.writeMapHeader(keys.size());
     for (Credential c : keys) {
-      writeCredential(w, c);
+      LedgerStateCheckpointCodec.writeCredential(w, c);
       w.writeUInt(expiries.get(c));
     }
   }
 
   private static DRepActivity readDRepActivity(CborReader r) {
-    if (readNullIfPresent(r)) {
+    if (LedgerStateCheckpointCodec.readNullIfPresent(r)) {
       return DRepActivity.UNTRACKED;
     }
-    requireArray(r, 2, "DRep activity");
+    LedgerStateCheckpointCodec.requireArray(r, 2, "DRep activity");
     long dormant = r.readUInt();
-    long n = requireMap(r, "DRep expiries");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "DRep expiries");
     Map<Credential, Long> expiries = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
-      Credential c = readCredential(r);
+      Credential c = LedgerStateCheckpointCodec.readCredential(r);
       if (expiries.put(c, r.readUInt()) != null) {
         throw new IllegalStateException("duplicate DRep in the expiry map");
       }
@@ -285,7 +275,7 @@ public final class GovStateCheckpointCodec {
     List<GovActionId> keys = sortedGovActionIds(raw.keySet());
     w.writeMapHeader(keys.size());
     for (GovActionId id : keys) {
-      writeGovActionId(w, id);
+      LedgerStateCheckpointCodec.writeGovActionId(w, id);
       w.writeEncoded(raw.get(id));
     }
   }
@@ -315,7 +305,7 @@ public final class GovStateCheckpointCodec {
   private static void writeTabledMap(CborWriter w, Map<GovActionId, ProposalProcedure> tabled) {
     w.writeMapHeader(tabled.size());
     for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
-      writeGovActionId(w, e.getKey());
+      LedgerStateCheckpointCodec.writeGovActionId(w, e.getKey());
       writeProposalProcedure(w, e.getValue());
     }
   }
@@ -332,10 +322,10 @@ public final class GovStateCheckpointCodec {
         withVotes.add(id);
       }
     }
-    withVotes.sort(GOV_ACTION_ORDER);
+    withVotes.sort(LedgerStateCheckpointCodec.GOV_ACTION_ORDER);
     w.writeMapHeader(withVotes.size());
     for (GovActionId id : withVotes) {
-      writeGovActionId(w, id);
+      LedgerStateCheckpointCodec.writeGovActionId(w, id);
       writeVoterVoteMap(w, gov.votesFor(id));
     }
   }
@@ -356,7 +346,7 @@ public final class GovStateCheckpointCodec {
     List<GovActionId> keys = sortedGovActionIds(meta.keySet());
     w.writeMapHeader(keys.size());
     for (GovActionId id : keys) {
-      writeGovActionId(w, id);
+      LedgerStateCheckpointCodec.writeGovActionId(w, id);
       ProposalMeta m = meta.get(id);
       w.writeArrayHeader(3).writeUInt(m.proposedIn()).writeUInt(m.expiresAfter());
       w.writeBytes(m.rawProcedure());
@@ -365,53 +355,45 @@ public final class GovStateCheckpointCodec {
 
   private static void writeDelegationsMap(CborWriter w, Map<Credential, DRep> delegations) {
     List<Credential> keys = new ArrayList<>(delegations.keySet());
-    keys.sort(CRED_ORDER);
+    keys.sort(LedgerStateCheckpointCodec.CRED_ORDER);
     w.writeMapHeader(keys.size());
     for (Credential c : keys) {
-      writeCredential(w, c);
+      LedgerStateCheckpointCodec.writeCredential(w, c);
       writeDRep(w, delegations.get(c));
     }
   }
 
   private static void writeDrepDelegs(CborWriter w, Map<Credential, Set<Credential>> sets) {
     List<Credential> keys = new ArrayList<>(sets.keySet());
-    keys.sort(CRED_ORDER);
+    keys.sort(LedgerStateCheckpointCodec.CRED_ORDER);
     w.writeMapHeader(keys.size());
     for (Credential drep : keys) {
-      writeCredential(w, drep);
+      LedgerStateCheckpointCodec.writeCredential(w, drep);
       writeCredentialSet(w, sets.get(drep));
     }
   }
 
   private static void writeCredentialSet(CborWriter w, Set<Credential> creds) {
     List<Credential> keys = new ArrayList<>(creds);
-    keys.sort(CRED_ORDER);
+    keys.sort(LedgerStateCheckpointCodec.CRED_ORDER);
     w.writeArrayHeader(keys.size());
     for (Credential c : keys) {
-      writeCredential(w, c);
+      LedgerStateCheckpointCodec.writeCredential(w, c);
     }
   }
 
   private static List<GovActionId> sortedGovActionIds(Set<GovActionId> ids) {
     List<GovActionId> keys = new ArrayList<>(ids);
-    keys.sort(GOV_ACTION_ORDER);
+    keys.sort(LedgerStateCheckpointCodec.GOV_ACTION_ORDER);
     return keys;
-  }
-
-  private static void writeGovActionId(CborWriter w, GovActionId id) {
-    w.writeArrayHeader(2).writeBytes(id.txId()).writeUInt(id.index());
   }
 
   private static void writeOptGovActionId(CborWriter w, Optional<GovActionId> id) {
     if (id.isEmpty()) {
       w.writeNull();
     } else {
-      writeGovActionId(w, id.get());
+      LedgerStateCheckpointCodec.writeGovActionId(w, id.get());
     }
-  }
-
-  private static void writeCredential(CborWriter w, Credential c) {
-    w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hash());
   }
 
   private static void writeOptBytes(CborWriter w, Optional<byte[]> bytes) {
@@ -440,7 +422,7 @@ public final class GovStateCheckpointCodec {
   }
 
   private static void writeCommitteeMember(CborWriter w, CommitteeMember m) {
-    writeCredential(w, m.coldCredential());
+    LedgerStateCheckpointCodec.writeCredential(w, m.coldCredential());
     w.writeUInt(m.epoch());
   }
 
@@ -461,7 +443,7 @@ public final class GovStateCheckpointCodec {
   private static void writeCredentialList(CborWriter w, List<Credential> list) {
     w.writeArrayHeader(list.size());
     for (Credential c : list) {
-      writeCredential(w, c);
+      LedgerStateCheckpointCodec.writeCredential(w, c);
     }
   }
 
@@ -533,7 +515,7 @@ public final class GovStateCheckpointCodec {
     switch (drep) {
       case DRep.Credentialed d -> {
         w.writeArrayHeader(2).writeUInt(0);
-        writeCredential(w, d.credential());
+        LedgerStateCheckpointCodec.writeCredential(w, d.credential());
       }
       case DRep.Abstain ignored -> w.writeArrayHeader(1).writeUInt(1);
       case DRep.NoConfidence ignored -> w.writeArrayHeader(1).writeUInt(2);
@@ -559,7 +541,7 @@ public final class GovStateCheckpointCodec {
    */
   public static GovStateCheckpoint decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-    long arity = requireArrayNonNeg(r, "gov state checkpoint");
+    long arity = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "gov state checkpoint");
     if (arity != TOP_ARITY_V1
         && arity != TOP_ARITY_V2
         && arity != TOP_ARITY_V3
@@ -648,27 +630,27 @@ public final class GovStateCheckpointCodec {
    * was never the order the live node used.
    */
   private static Map<GovActionId, ProposalProcedure> readTabledMap(CborReader r) {
-    long n = requireMap(r, "tabled proposals map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "tabled proposals map");
     Map<GovActionId, ProposalProcedure> out = new LinkedHashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      GovActionId id = readGovActionId(r);
+      GovActionId id = LedgerStateCheckpointCodec.readGovActionId(r);
       out.put(id, readProposalProcedure(r));
     }
     return out;
   }
 
   private static Map<GovActionId, Map<Voter, Vote>> readVotesMap(CborReader r) {
-    long n = requireMap(r, "votes map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "votes map");
     Map<GovActionId, Map<Voter, Vote>> out = new HashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      GovActionId id = readGovActionId(r);
+      GovActionId id = LedgerStateCheckpointCodec.readGovActionId(r);
       out.put(id, readVoterVoteMap(r));
     }
     return out;
   }
 
   private static Map<Voter, Vote> readVoterVoteMap(CborReader r) {
-    long n = requireMap(r, "voter->vote map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "voter->vote map");
     Map<Voter, Vote> out = new HashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
       Voter voter = readVoter(r);
@@ -678,118 +660,98 @@ public final class GovStateCheckpointCodec {
   }
 
   private static Map<GovActionId, ProposalMeta> readMetaMap(CborReader r) {
-    long n = requireMap(r, "proposal meta map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "proposal meta map");
     Map<GovActionId, ProposalMeta> out = new HashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      GovActionId id = readGovActionId(r);
-      requireArray(r, 3, "proposal meta");
+      GovActionId id = LedgerStateCheckpointCodec.readGovActionId(r);
+      LedgerStateCheckpointCodec.requireArray(r, 3, "proposal meta");
       long proposedIn = r.readUInt();
       long expiresAfter = r.readUInt();
-      byte[] rawProcedure = readBytes(r);
+      byte[] rawProcedure = LedgerStateCheckpointCodec.readBytes(r);
       out.put(id, new ProposalMeta(proposedIn, expiresAfter, rawProcedure));
     }
     return out;
   }
 
   private static Map<Credential, DRep> readDelegationsMap(CborReader r) {
-    long n = requireMap(r, "delegations map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "delegations map");
     Map<Credential, DRep> out = new HashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      Credential c = readCredential(r);
+      Credential c = LedgerStateCheckpointCodec.readCredential(r);
       out.put(c, readDRep(r));
     }
     return out;
   }
 
   private static Map<Credential, Set<Credential>> readDrepDelegs(CborReader r) {
-    long n = requireMap(r, "drepDelegs");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "drepDelegs");
     Map<Credential, Set<Credential>> out = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
-      Credential drep = readCredential(r);
+      Credential drep = LedgerStateCheckpointCodec.readCredential(r);
       out.put(drep, readCredentialSet(r));
     }
     return out;
   }
 
   private static Set<Credential> readCredentialSet(CborReader r) {
-    long n = requireArrayNonNeg(r, "credential set");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "credential set");
     Set<Credential> out = new HashSet<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      out.add(readCredential(r));
+      out.add(LedgerStateCheckpointCodec.readCredential(r));
     }
     return out;
   }
 
-  private static GovActionId readGovActionId(CborReader r) {
-    requireArray(r, 2, "gov action id");
-    byte[] txId = readBytes(r);
-    if (txId.length != 32) {
-      throw new IllegalArgumentException("gov action txId must be 32 bytes, got " + txId.length);
-    }
-    long rawIx = r.readUInt();
-    if (rawIx < 0 || rawIx > 0xFFFFL) {
-      throw new IllegalArgumentException(
-          "gov action index out of Word16 range: " + Long.toUnsignedString(rawIx));
-    }
-    return new GovActionId(txId, (int) rawIx);
-  }
-
   private static Optional<GovActionId> readOptGovActionId(CborReader r) {
-    if (readNullIfPresent(r)) {
+    if (LedgerStateCheckpointCodec.readNullIfPresent(r)) {
       return Optional.empty();
     }
-    return Optional.of(readGovActionId(r));
-  }
-
-  private static Credential readCredential(CborReader r) {
-    requireArray(r, 2, "credential");
-    boolean isScript = r.readBool();
-    return new Credential(isScript, readBytes(r));
+    return Optional.of(LedgerStateCheckpointCodec.readGovActionId(r));
   }
 
   private static Optional<byte[]> readOptBytes(CborReader r) {
-    if (readNullIfPresent(r)) {
+    if (LedgerStateCheckpointCodec.readNullIfPresent(r)) {
       return Optional.empty();
     }
-    return Optional.of(readBytes(r));
+    return Optional.of(LedgerStateCheckpointCodec.readBytes(r));
   }
 
   private static Optional<Cert.Anchor> readOptAnchor(CborReader r) {
-    if (readNullIfPresent(r)) {
+    if (LedgerStateCheckpointCodec.readNullIfPresent(r)) {
       return Optional.empty();
     }
-    requireArray(r, 2, "anchor");
+    LedgerStateCheckpointCodec.requireArray(r, 2, "anchor");
     String url = r.readTextString();
-    byte[] hash = readBytes(r);
+    byte[] hash = LedgerStateCheckpointCodec.readBytes(r);
     return Optional.of(new Cert.Anchor(url, hash));
   }
 
   private static ProtocolVersion readProtocolVersion(CborReader r) {
-    requireArray(r, 2, "protocol version");
+    LedgerStateCheckpointCodec.requireArray(r, 2, "protocol version");
     return new ProtocolVersion(r.readUInt(), r.readUInt());
   }
 
   private static UnitInterval readUnitInterval(CborReader r) {
-    requireArray(r, 2, "unit interval");
+    LedgerStateCheckpointCodec.requireArray(r, 2, "unit interval");
     return new UnitInterval(r.readBigInteger(), r.readBigInteger());
   }
 
   private static CommitteeMember readCommitteeMember(CborReader r) {
-    Credential cred = readCredential(r);
+    Credential cred = LedgerStateCheckpointCodec.readCredential(r);
     return new CommitteeMember(cred, r.readUInt());
   }
 
   private static List<byte[]> readBytesList(CborReader r) {
-    long n = requireArrayNonNeg(r, "bytes list");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "bytes list");
     List<byte[]> out = new ArrayList<>();
     for (long i = 0; i < n; i++) {
-      out.add(readBytes(r));
+      out.add(LedgerStateCheckpointCodec.readBytes(r));
     }
     return out;
   }
 
   private static List<Long> readLongList(CborReader r) {
-    long n = requireArrayNonNeg(r, "long list");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "long list");
     List<Long> out = new ArrayList<>();
     for (long i = 0; i < n; i++) {
       out.add(r.readUInt());
@@ -798,16 +760,16 @@ public final class GovStateCheckpointCodec {
   }
 
   private static List<Credential> readCredentialList(CborReader r) {
-    long n = requireArrayNonNeg(r, "credential list");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "credential list");
     List<Credential> out = new ArrayList<>();
     for (long i = 0; i < n; i++) {
-      out.add(readCredential(r));
+      out.add(LedgerStateCheckpointCodec.readCredential(r));
     }
     return out;
   }
 
   private static List<CommitteeMember> readCommitteeMemberList(CborReader r) {
-    long n = requireArrayNonNeg(r, "committee member list");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "committee member list");
     List<CommitteeMember> out = new ArrayList<>();
     for (long i = 0; i < n; i++) {
       out.add(readCommitteeMember(r));
@@ -816,13 +778,13 @@ public final class GovStateCheckpointCodec {
   }
 
   private static GovAction readGovAction(CborReader r) {
-    long n = requireArrayNonNeg(r, "gov action");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "gov action");
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 0 -> {
         requireLen(n, 4, "ParameterChange");
         Optional<GovActionId> prev = readOptGovActionId(r);
-        byte[] ppUpdate = readBytes(r);
+        byte[] ppUpdate = LedgerStateCheckpointCodec.readBytes(r);
         Optional<byte[]> guardrail = readOptBytes(r);
         yield new GovAction.ParameterChange(prev, ppUpdate, guardrail);
       }
@@ -868,12 +830,12 @@ public final class GovStateCheckpointCodec {
   }
 
   private static DRep readDRep(CborReader r) {
-    long n = requireArrayNonNeg(r, "drep");
+    long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "drep");
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 0 -> {
         requireLen(n, 2, "DRep.Credentialed");
-        yield new DRep.Credentialed(readCredential(r));
+        yield new DRep.Credentialed(LedgerStateCheckpointCodec.readCredential(r));
       }
       case 1 -> {
         requireLen(n, 1, "DRep.Abstain");
@@ -888,13 +850,13 @@ public final class GovStateCheckpointCodec {
   }
 
   private static Voter readVoter(CborReader r) {
-    requireArray(r, 2, "voter");
+    LedgerStateCheckpointCodec.requireArray(r, 2, "voter");
     int roleOrdinal = Math.toIntExact(r.readUInt());
     Role[] roles = Role.values();
     if (roleOrdinal < 0 || roleOrdinal >= roles.length) {
       throw new IllegalStateException("unknown voter role ordinal: " + roleOrdinal);
     }
-    return new Voter(roles[roleOrdinal], readBytes(r));
+    return new Voter(roles[roleOrdinal], LedgerStateCheckpointCodec.readBytes(r));
   }
 
   private static Vote readVote(CborReader r) {
@@ -907,16 +869,12 @@ public final class GovStateCheckpointCodec {
   }
 
   private static ProposalProcedure readProposalProcedure(CborReader r) {
-    requireArray(r, 4, "proposal procedure");
+    LedgerStateCheckpointCodec.requireArray(r, 4, "proposal procedure");
     long deposit = r.readUInt();
-    byte[] rewardAccount = readBytes(r);
+    byte[] rewardAccount = LedgerStateCheckpointCodec.readBytes(r);
     GovAction action = readGovAction(r);
     Optional<Cert.Anchor> anchor = readOptAnchor(r);
     return new ProposalProcedure(deposit, rewardAccount, action, anchor);
-  }
-
-  private static byte[] readBytes(CborReader r) {
-    return CborSegments.bytes(r.readByteString());
   }
 
   /**
@@ -934,11 +892,11 @@ public final class GovStateCheckpointCodec {
     if (tag != 2) {
       throw new IllegalStateException("expected positive-bignum tag 2, got " + tag);
     }
-    return new BigInteger(1, readBytes(r));
+    return new BigInteger(1, LedgerStateCheckpointCodec.readBytes(r));
   }
 
   private static OptionalLong readOptLong(CborReader r) {
-    if (readNullIfPresent(r)) {
+    if (LedgerStateCheckpointCodec.readNullIfPresent(r)) {
       return OptionalLong.empty();
     }
     return OptionalLong.of(r.readUInt());
@@ -946,45 +904,13 @@ public final class GovStateCheckpointCodec {
 
   /** The inverse of {@link #writeRawGovActionStateMap}: each value read back as raw CBOR bytes. */
   private static Map<GovActionId, byte[]> readRawGovActionStateMap(CborReader r) {
-    long n = requireMap(r, "snapshot pulser raw GovActionState map");
+    long n = LedgerStateCheckpointCodec.requireMap(r, "snapshot pulser raw GovActionState map");
     Map<GovActionId, byte[]> out = new LinkedHashMap<>(Math.max(16, (int) (n * 2)));
     for (long i = 0; i < n; i++) {
-      GovActionId id = readGovActionId(r);
+      GovActionId id = LedgerStateCheckpointCodec.readGovActionId(r);
       out.put(id, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
     }
     return out;
-  }
-
-  private static boolean readNullIfPresent(CborReader r) {
-    if (r.peekMajorType() == 7) {
-      r.readNull();
-      return true;
-    }
-    return false;
-  }
-
-  private static long requireArray(CborReader r, long expected, String what) {
-    long n = r.readArrayHeader();
-    if (n != expected) {
-      throw new IllegalStateException(what + " expected " + expected + " entries but found " + n);
-    }
-    return n;
-  }
-
-  private static long requireArrayNonNeg(CborReader r, String what) {
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      throw new IllegalStateException(what + " must be definite-length");
-    }
-    return n;
-  }
-
-  private static long requireMap(CborReader r, String what) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      throw new IllegalStateException(what + " must be definite-length");
-    }
-    return n;
   }
 
   private static void requireLen(long actual, long expected, String what) {

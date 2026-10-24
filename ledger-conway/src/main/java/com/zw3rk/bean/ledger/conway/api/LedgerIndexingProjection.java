@@ -31,6 +31,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -61,8 +62,8 @@ public final class LedgerIndexingProjection {
 
   private static final Comparator<LedgerTransactionProjection.Asset> ASSET_ORDER =
       (left, right) -> {
-        int policy = compareUnsigned(left.policyId(), right.policyId());
-        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
       };
 
   private LedgerIndexingProjection() {}
@@ -605,17 +606,6 @@ public final class LedgerIndexingProjection {
     tagged[0] = (byte) tag;
     System.arraycopy(cbor, 0, tagged, 1, cbor.length);
     return Blake2b.hash224(tagged);
-  }
-
-  private static int compareUnsigned(byte[] left, byte[] right) {
-    int common = Math.min(left.length, right.length);
-    for (int i = 0; i < common; i++) {
-      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
-      if (compared != 0) {
-        return compared;
-      }
-    }
-    return Integer.compare(left.length, right.length);
   }
 
   private static boolean hasExactRawBody(byte[] rawBody) {

@@ -1282,11 +1282,6 @@ final class LedgerAccountingGovernanceState {
   }
 
   /**
-   * Upstream {@code proposalsDeposits} (cardano-ledger {@code a8202cd7f3} {@code
-   * Conway/Governance/Proposals.hs:566-577}): the deposit of every proposal of {@code gov}, summed
-   * per return credential.
-   */
-  /**
    * GOV36-1: the SPO total over deposit-inclusive pool stakes. The base pool total carries the
    * snapshot minimum of 1 lovelace ({@link
    * com.zw3rk.bean.ledger.conway.StakeSnapshots#totalActiveStake}): base 0 with D &gt; 0 of
@@ -1299,6 +1294,11 @@ final class LedgerAccountingGovernanceState {
     return mergedPoolTotal;
   }
 
+  /**
+   * Upstream {@code proposalsDeposits} (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance/Proposals.hs:566-577}): the deposit of every proposal of {@code gov}, summed
+   * per return credential.
+   */
   private static Map<Credential, Long> proposalDeposits(GovState gov) {
     Map<Credential, Long> deposits = new LinkedHashMap<>();
     for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {

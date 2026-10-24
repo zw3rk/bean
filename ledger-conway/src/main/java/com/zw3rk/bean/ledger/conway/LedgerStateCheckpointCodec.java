@@ -289,12 +289,12 @@ public final class LedgerStateCheckpointCodec {
   }
 
   /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
-  private static final Comparator<Credential> CRED_ORDER =
+  public static final Comparator<Credential> CRED_ORDER =
       Comparator.comparing(Credential::isScript)
           .thenComparing(Credential::hash, Arrays::compareUnsigned);
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
-  private static final Comparator<Governance.GovActionId> GOV_ACTION_ORDER =
+  public static final Comparator<Governance.GovActionId> GOV_ACTION_ORDER =
       Comparator.comparing(Governance.GovActionId::txId, Arrays::compareUnsigned)
           .thenComparingInt(Governance.GovActionId::index);
 
@@ -583,7 +583,7 @@ public final class LedgerStateCheckpointCodec {
     }
   }
 
-  private static void writeCredential(CborWriter w, Credential c) {
+  public static void writeCredential(CborWriter w, Credential c) {
     w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hash());
   }
 
@@ -606,7 +606,7 @@ public final class LedgerStateCheckpointCodec {
     }
   }
 
-  private static void writeGovActionId(CborWriter w, Governance.GovActionId id) {
+  public static void writeGovActionId(CborWriter w, Governance.GovActionId id) {
     w.writeArrayHeader(2).writeBytes(id.txId()).writeUInt(id.index());
   }
 
@@ -1116,7 +1116,7 @@ public final class LedgerStateCheckpointCodec {
     return relay;
   }
 
-  private static Credential readCredential(CborReader r) {
+  public static Credential readCredential(CborReader r) {
     requireArray(r, 2, "credential");
     boolean isScript = r.readBool();
     return new Credential(isScript, readBytes(r));
@@ -1138,7 +1138,7 @@ public final class LedgerStateCheckpointCodec {
     return out;
   }
 
-  private static Governance.GovActionId readGovActionId(CborReader r) {
+  public static Governance.GovActionId readGovActionId(CborReader r) {
     requireArray(r, 2, "gov action id");
     byte[] txId = readBytes(r);
     if (txId.length != 32) {
@@ -1208,11 +1208,11 @@ public final class LedgerStateCheckpointCodec {
     return Optional.of(readBytes(r));
   }
 
-  private static byte[] readBytes(CborReader r) {
+  public static byte[] readBytes(CborReader r) {
     return CborSegments.bytes(r.readByteString());
   }
 
-  private static boolean readNullIfPresent(CborReader r) {
+  public static boolean readNullIfPresent(CborReader r) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return true;
@@ -1220,7 +1220,7 @@ public final class LedgerStateCheckpointCodec {
     return false;
   }
 
-  private static long requireArray(CborReader r, long expected, String what) {
+  public static long requireArray(CborReader r, long expected, String what) {
     long n = r.readArrayHeader();
     if (n != expected) {
       throw new IllegalStateException(what + " expected " + expected + " entries but found " + n);
@@ -1228,7 +1228,7 @@ public final class LedgerStateCheckpointCodec {
     return n;
   }
 
-  private static long requireArrayNonNeg(CborReader r, String what) {
+  public static long requireArrayNonNeg(CborReader r, String what) {
     long n = r.readArrayHeader();
     if (n < 0) {
       throw new IllegalStateException(what + " must be definite-length");
@@ -1236,7 +1236,7 @@ public final class LedgerStateCheckpointCodec {
     return n;
   }
 
-  private static long requireMap(CborReader r, String what) {
+  public static long requireMap(CborReader r, String what) {
     long n = r.readMapHeader();
     if (n < 0) {
       throw new IllegalStateException(what + " must be definite-length");

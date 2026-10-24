@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Output;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.TransactionView;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection.Value;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -67,8 +68,8 @@ public final class DijkstraTransactionProjection {
 
   private static final Comparator<Asset> ASSET_ORDER =
       (left, right) -> {
-        int policy = compareUnsigned(left.policyId(), right.policyId());
-        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
       };
 
   private DijkstraTransactionProjection() {}
@@ -132,16 +133,5 @@ public final class DijkstraTransactionProjection {
 
   private static Asset projectAsset(Map.Entry<AssetId, BigInteger> entry) {
     return new Asset(entry.getKey().policyId(), entry.getKey().assetName(), entry.getValue());
-  }
-
-  private static int compareUnsigned(byte[] left, byte[] right) {
-    int common = Math.min(left.length, right.length);
-    for (int i = 0; i < common; i++) {
-      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
-      if (compared != 0) {
-        return compared;
-      }
-    }
-    return Integer.compare(left.length, right.length);
   }
 }

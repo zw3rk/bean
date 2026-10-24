@@ -49,8 +49,8 @@ public final class LedgerTransactionProjection {
 
   private static final Comparator<Asset> ASSET_ORDER =
       (left, right) -> {
-        int policy = compareUnsigned(left.policyId(), right.policyId());
-        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
       };
 
   private LedgerTransactionProjection() {}
@@ -274,17 +274,6 @@ public final class LedgerTransactionProjection {
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }
-  }
-
-  private static int compareUnsigned(byte[] left, byte[] right) {
-    int common = Math.min(left.length, right.length);
-    for (int i = 0; i < common; i++) {
-      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
-      if (compared != 0) {
-        return compared;
-      }
-    }
-    return Integer.compare(left.length, right.length);
   }
 
   /**

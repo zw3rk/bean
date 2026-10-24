@@ -288,22 +288,6 @@ public final class Witnessing {
   }
 
   /**
-   * The first required key-hash absent from {@code presentKeyHashHexes}, or {@code null} if all
-   * required signers are present. A witness matches a required key-hash when {@code
-   * Blake2b-224(vkey)} equals it.
-   */
-  public static byte[] firstMissingKeyHash(
-      Set<String> presentKeyHashHexes, List<byte[]> requiredKeyHashes) {
-    HexFormat hex = HEX;
-    for (byte[] required : requiredKeyHashes) {
-      if (!presentKeyHashHexes.contains(hex.formatHex(required))) {
-        return required;
-      }
-    }
-    return null;
-  }
-
-  /**
    * All required key-hashes absent from {@code presentKeyHashHexes}, as formatted hex strings.
    * Returns an empty list when all required signers are present.
    */

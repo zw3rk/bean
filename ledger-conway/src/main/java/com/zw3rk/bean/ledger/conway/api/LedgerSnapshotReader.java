@@ -60,8 +60,8 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   private static final int MAX_META_BYTES = 64 * 1024;
   private static final Comparator<Asset> ASSET_ORDER =
       (left, right) -> {
-        int policy = compareUnsigned(left.policyId, right.policyId);
-        return policy != 0 ? policy : compareUnsigned(left.assetName, right.assetName);
+        int policy = Arrays.compareUnsigned(left.policyId, right.policyId);
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName, right.assetName);
       };
 
   private final Path tablePath;
@@ -335,17 +335,6 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   private static String safeMessage(Throwable failure) {
     String message = failure.getMessage();
     return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
-  }
-
-  private static int compareUnsigned(byte[] left, byte[] right) {
-    int common = Math.min(left.length, right.length);
-    for (int i = 0; i < common; i++) {
-      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
-      if (compared != 0) {
-        return compared;
-      }
-    }
-    return Integer.compare(left.length, right.length);
   }
 
   /** Resource and allocation bounds applied before a snapshot value is published. */

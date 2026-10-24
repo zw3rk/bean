@@ -19,7 +19,6 @@ package com.zw3rk.bean.consensus.leios;
 import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
-import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -254,7 +253,7 @@ public final class EbCertVerifier {
       signedStake = Math.addExact(signedStake, registry.stake(s.poolId()).orElse(0));
     }
 
-    if (!atLeastRatio(signedStake, registry.totalStake(), tauNum, tauDen)) {
+    if (!LeiosCommittee.atLeastRatio(signedStake, registry.totalStake(), tauNum, tauDen)) {
       return Result.fail(
           "signed stake "
               + signedStake
@@ -292,13 +291,5 @@ public final class EbCertVerifier {
       }
     }
     return true;
-  }
-
-  /** {@code value/total ≥ num/den}, exact via BigInteger (no overflow). */
-  private static boolean atLeastRatio(long value, long total, long num, long den) {
-    return BigInteger.valueOf(value)
-            .multiply(BigInteger.valueOf(den))
-            .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))
-        >= 0;
   }
 }

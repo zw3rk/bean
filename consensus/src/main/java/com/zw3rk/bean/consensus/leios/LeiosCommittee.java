@@ -352,7 +352,7 @@ public final class LeiosCommittee {
   // ---- internals ------------------------------------------------------------
 
   /** {@code value/total ≥ num/den}, computed exactly via BigInteger to avoid overflow. */
-  private static boolean atLeastRatio(long value, long total, long num, long den) {
+  static boolean atLeastRatio(long value, long total, long num, long den) {
     return BigInteger.valueOf(value)
             .multiply(BigInteger.valueOf(den))
             .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))

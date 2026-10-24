@@ -51,11 +51,6 @@ public final class Phase2Validator {
   private Phase2Validator() {}
 
   /**
-   * Evaluate all Plutus scripts required by a transaction.
-   *
-   * @return the result: whether all scripts passed, errors, budget used, failed indices
-   */
-  /**
    * The protocol-major version assumed when a caller does not supply one — the current deployed
    * Conway tip (vanRossem, PV11). It selects the PlutusV1/V2 cost-model semantics variant (A/B/D —
    * see {@link CostModelFromFlat.CostModelTemplate}); V3 is variant-E at every protocol version, so
@@ -64,6 +59,11 @@ public final class Phase2Validator {
    */
   public static final int DEFAULT_PROTOCOL_MAJOR = CostModelFromFlat.VAN_ROSSEM_PV;
 
+  /**
+   * Evaluate all Plutus scripts required by a transaction.
+   *
+   * @return the result: whether all scripts passed, errors, budget used, failed indices
+   */
   public static Result evaluateScripts(
       Transaction tx,
       WitnessSet witnessSet,

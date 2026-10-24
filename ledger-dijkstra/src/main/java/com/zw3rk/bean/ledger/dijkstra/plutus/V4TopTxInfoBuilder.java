@@ -40,7 +40,6 @@ import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder.Redeemer;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -349,7 +348,7 @@ public final class V4TopTxInfoBuilder {
               (voter, cast) -> votes.computeIfAbsent(voter, v -> new HashMap<>()).putAll(cast));
     }
     List<Governance.Voter> voters = new ArrayList<>(votes.keySet());
-    voters.sort(VOTER_ORDER);
+    voters.sort(ScriptContextBuilder.VOTER_ORDER);
     List<byte[]> requiredGuardData = new ArrayList<>(requiredGuards.size());
     for (Credential c : requiredGuards) {
       requiredGuardData.add(credential(c));
@@ -410,30 +409,5 @@ public final class V4TopTxInfoBuilder {
       return a.isEmpty() ? b : a;
     }
     return Long.compareUnsigned(a.getAsLong(), b.getAsLong()) <= 0 ? a : b;
-  }
-
-  /**
-   * The ledger's {@code Ord Voter} (derived; {@code CommitteeVoter < DRepVoter < StakePoolVoter},
-   * then the credential, {@code ScriptHashObj < KeyHashObj}, then the hash): {@code
-   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:351-355}, {@code
-   * libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101}. The order {@code
-   * ScriptContextBuilder.sortedVoters} sorts one body's voters by, needed here for the union of
-   * several bodies' voters.
-   */
-  static final Comparator<Governance.Voter> VOTER_ORDER =
-      Comparator.<Governance.Voter>comparingInt(V4TopTxInfoBuilder::voterRank)
-          .thenComparingInt(v -> isScript(v) ? 0 : 1)
-          .thenComparing(Governance.Voter::hash, Arrays::compareUnsigned);
-
-  private static int voterRank(Governance.Voter v) {
-    return switch (v.role()) {
-      case CC_HOT_KEY, CC_HOT_SCRIPT -> 0;
-      case DREP_KEY, DREP_SCRIPT -> 1;
-      case POOL_KEY -> 2;
-    };
-  }
-
-  private static boolean isScript(Governance.Voter v) {
-    return v.role() == Governance.Role.CC_HOT_SCRIPT || v.role() == Governance.Role.DREP_SCRIPT;
   }
 }

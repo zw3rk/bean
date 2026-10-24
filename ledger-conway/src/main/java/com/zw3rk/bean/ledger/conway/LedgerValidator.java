@@ -524,7 +524,6 @@ public final class LedgerValidator implements AdmissionRules {
     this.drepDelegatorIndex = drepDelegatorIndex;
   }
 
-  /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
    * Phase2Validator#DEFAULT_PROTOCOL_MAJOR} when no caller supplied one.
@@ -1082,6 +1081,7 @@ public final class LedgerValidator implements AdmissionRules {
     return hashes;
   }
 
+  /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }
@@ -1634,6 +1634,15 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * L-NET: the W-2 created-output address-shape rule on its own, for the forge-time re-check of a
+   * packed subset. Skipped, as everywhere, when this validator has no expected network ({@code -1}
+   * test mode).
+   */
+  public void requireCreatedOutputAddresses(Transaction tx) {
+    requireOutputAddresses(tx, false);
+  }
+
+  /**
    * Re-check the rules whose verdict depends on mutable parent ledger state, without applying the
    * transaction. Mempool incremental revalidation and final forge-subset selection use this seam
    * after establishing that the transaction's inputs resolve against their progressive UTxO view.
@@ -1643,15 +1652,6 @@ public final class LedgerValidator implements AdmissionRules {
    * action resolution. Those facts may have changed, or may have been supplied by a mempool
    * predecessor omitted from the packed subset.
    */
-  /**
-   * L-NET: the W-2 created-output address-shape rule on its own, for the forge-time re-check of a
-   * packed subset. Skipped, as everywhere, when this validator has no expected network ({@code -1}
-   * test mode).
-   */
-  public void requireCreatedOutputAddresses(Transaction tx) {
-    requireOutputAddresses(tx, false);
-  }
-
   public void requireParentStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
       requireValueConservation(tx);
@@ -3224,14 +3224,6 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * TX-3: the total {@code originalBytes} size of the reference scripts on the resolved outputs of
-   * this tx's spending inputs ∪ reference inputs — the base for the Conway reference-script min-fee
-   * surcharge (cardano-ledger {@code txNonDistinctRefScriptsSize}). Each {@link Transaction.Input}
-   * in the union is counted once; an input not in the UTxO (a missing reference input — a separate
-   * validation concern) contributes nothing. Previously always 0 because {@link UtxoEntry} carried
-   * no reference-script size, so bean under-charged a script-referencing tx the node rejects.
-   */
-  /**
    * RUL-03: Conway's cap on the total reference-script size a single transaction may pull in.
    *
    * <p>Upstream this is {@code ppMaxRefScriptSizePerTxG}, which <em>looks</em> like a protocol
@@ -3286,6 +3278,21 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private static final int VRF_DUPLICATE_DISALLOWED_MAJOR = 11;
 
+  /** Current-treasury re-check for incremental revalidation and the pre-sign forge subset. */
+  void recheckTreasuryValue(Transaction tx) {
+    requireTreasuryValue(tx, OptionalLong.empty());
+  }
+
+  /** DRep-delegation re-check for incremental revalidation and the pre-sign forge subset. */
+  void recheckWithdrawalsDelegated(Transaction tx) {
+    requireWithdrawalsDelegated(tx);
+  }
+
+  /** Replay only the DRep-delegation overlay. Does not touch certificate state. */
+  void replayDRepDelegationEffects(Transaction tx) {
+    recordDRepDelegationEffects(tx);
+  }
+
   /**
    * ISVALID-GAPS item 2: {@code ConwayWdrlNotDelegatedToDRep}. cardano-ledger {@code a8202cd7f3},
    * {@code Conway/Rules/Ledger.hs:390-398} and {@code :489-504}:
@@ -3308,21 +3315,6 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>Not judged when no {@link DRepDelegationView} is wired.
    */
-  /** Current-treasury re-check for incremental revalidation and the pre-sign forge subset. */
-  void recheckTreasuryValue(Transaction tx) {
-    requireTreasuryValue(tx, OptionalLong.empty());
-  }
-
-  /** DRep-delegation re-check for incremental revalidation and the pre-sign forge subset. */
-  void recheckWithdrawalsDelegated(Transaction tx) {
-    requireWithdrawalsDelegated(tx);
-  }
-
-  /** Replay only the DRep-delegation overlay. Does not touch certificate state. */
-  void replayDRepDelegationEffects(Transaction tx) {
-    recordDRepDelegationEffects(tx);
-  }
-
   private void requireWithdrawalsDelegated(Transaction tx) {
     if (drepDelegations == null
         || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
@@ -3480,6 +3472,14 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
+  /**
+   * TX-3: the total {@code originalBytes} size of the reference scripts on the resolved outputs of
+   * this tx's spending inputs ∪ reference inputs — the base for the Conway reference-script min-fee
+   * surcharge (cardano-ledger {@code txNonDistinctRefScriptsSize}). Each {@link Transaction.Input}
+   * in the union is counted once; an input not in the UTxO (a missing reference input — a separate
+   * validation concern) contributes nothing. Previously always 0 because {@link UtxoEntry} carried
+   * no reference-script size, so bean under-charged a script-referencing tx the node rejects.
+   */
   private long totalReferenceScriptsSize(Transaction tx) {
     return nonDistinctRefScriptsSize(tx, utxo::get);
   }
@@ -4057,11 +4057,6 @@ public final class LedgerValidator implements AdmissionRules {
     return Addresses.rewardAccountCredential(account).isScript() ? 0 : 1;
   }
 
-  /**
-   * Reject malformed output addresses at output creation (admission and block validation).
-   * Historical snapshot-seeded UTxOs remain lenient, but newly created transaction outputs and
-   * collateral return outputs must have valid address shapes (DEF-03 / W-2).
-   */
   /**
    * W-2 / L-NET-POINTER: every created output address (and the collateral return) must decode as
    * upstream's {@code fromCborBothAddr} decodes it in this era ({@link
@@ -5136,9 +5131,8 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Ordering: upstream runs this <em>before</em> DELEGS and UTXOW, so the balances compared
    * against are the pre-transaction ones — this transaction's own certificates have not been
    * applied. Calling it ahead of {@link #requireValueConservation} preserves that.
-   */
-  /**
-   * The #204 withdrawal drain rule for ONE transaction, against the accounts this validator was
+   *
+   * <p>The #204 withdrawal drain rule for ONE transaction, against the accounts this validator was
    * pinned to.
    *
    * <p>Public for the Dijkstra hierarchical path (BEAN-AR-20260818-28), which validates each level
@@ -5305,108 +5299,6 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /**
-   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds == Σ output coin + fee
-   * + cert deposits + donation}.
-   *
-   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit coin, so they are
-   * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
-   * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
-   * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
-   * (a re-registration charges nothing), which depends on the registered-pool set: with a live
-   * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
-   * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
-   */
-  /**
-   * Conway DELEG's declared-deposit/refund preconditions — the coins a certificate states on the
-   * wire must be the coins the ledger will actually move. Without this, {@link
-   * #requireValueConservation} credits whatever the transaction <em>declares</em> and a transaction
-   * the chain rejects balances exactly in bean, so bean's own mempool verdict admits it and its
-   * forge packs it (BEAN-AR-20260818-04).
-   *
-   * <p>Upstream at bean's pinned cardano-ledger revision {@code
-   * 9edd1c664054803348e5f9edfa13529e4e844284} ({@code LeiosSpecPin.LEDGER_COMMIT}), {@code
-   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs}:
-   *
-   * <ul>
-   *   <li>{@code :199-211} {@code checkDepositAgainstPParams deposit = deposit == ppKeyDeposit ?!
-   *       DepositIncorrectDELEG}, applied to {@code ConwayRegCert}'s optional deposit ({@code :234}
-   *       {@code forM_ sMayDeposit checkDepositAgainstPParams}) and unconditionally to {@code
-   *       ConwayRegDelegCert} ({@code :294}).
-   *   <li>{@code :242-259} {@code checkInvalidRefund} compares a declared refund against {@code
-   *       accountState ^. depositAccountStateL} — the deposit actually recorded — and fails {@code
-   *       RefundIncorrectDELEG}. For a credential registered by an <b>earlier certificate of the
-   *       same transaction</b> that recorded amount is {@code ppKeyDeposit} exactly ({@code :239},
-   *       {@code :301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}), so that arm is
-   *       decidable from the transaction alone. The pre-Shelley-8 gate {@code
-   *       hardforkConwayDELEGIncorrectDepositsAndRefunds} chooses the error <i>shape</i> only,
-   *       never whether the transaction is rejected.
-   * </ul>
-   *
-   * <p>The produced side of upstream conservation is {@code numKeys <×> ppKeyDeposit} over every
-   * registration certificate ({@code eras/shelley/impl/.../TxCert.hs:617-624}), never the declared
-   * coin, so enforcing the equality is precisely what makes bean's {@code explicitDeposits} agree
-   * with the node's.
-   *
-   * <p><b>What is deliberately not enforced here.</b> The membership arms ({@code
-   * StakeKeyRegisteredDELEG} / {@code StakeKeyNotRegisteredDELEG}) need a <i>complete</i>
-   * registered-account population, and production does not supply one: the registered set is
-   * provably incomplete after a snapshot bootstrap (it is seeded only from accounts that were
-   * delegating — pinned by {@code Regression_156_sigma7_bootstrap_registration_set_incomplete}).
-   * Enforcing membership on that state would reject chain-valid transactions, which on the follow
-   * path is a chain split; so it stays open, exactly as the pool-registration carve-out above stays
-   * open without a {@link CertState}.
-   *
-   * <p><b>The one membership verdict that needs no population (A3).</b> CERTS applies certificates
-   * in order, and a deregistration removes the account ({@code Deleg.hs:243-275}, {@code
-   * unregisterConwayAccount}; {@code Shelley/Rules/Deleg.hs:309-321} before Conway). A credential
-   * an earlier certificate of the same transaction deregistered, and none registered since, is
-   * therefore absent whatever the population holds, and a second deregistration of it fails {@code
-   * StakeKeyNotRegisteredDELEG}. The same holds for a DRep ({@code GovCert.hs:234-245}, {@code
-   * ConwayDRepNotRegistered}). Judging the second certificate against the record from before the
-   * transaction refunded one deposit twice. The node also fails the decode of a Conway body that
-   * repeats an <em>equal</em> certificate, its certificates being an {@code OSet} ({@code
-   * Conway/TxBody.hs:130, :197-202}); {@code ConwayTx} does not apply that, and this rule does not
-   * rest on it: it holds however the two certificates are spelled.
-   *
-   * <p><b>The cross-transaction refund rule (L-REFUND), in two tiers.</b> Leaving it wholly
-   * unchecked was a value-conservation hole, not merely a missing rule — {@link
-   * #requireValueConservation} credits {@code certs.explicitRefunds()} verbatim to the consumed
-   * side, so a transaction spending one 2 ADA input, declaring {@code (8, cred, 1e15)} and paying
-   * out ~1e15 balanced exactly, and bean admitted, diffused, packed and forged it while every stock
-   * node rejected the block. The rule now reads:
-   *
-   * <ul>
-   *   <li><b>Recorded deposit known → exact equality.</b> {@link CertState} records what each
-   *       registration actually paid ({@code stakeDeposits} / {@code drepDeposits}), seeded on a
-   *       snapshot boot from {@code SnapshotLoader.loadAccountDeposits} via {@code
-   *       LedgerState.seedStakeDeposits} and folded from every post-snapshot cert. Where the
-   *       projection names the amount, this is upstream's {@code checkInvalidRefund} verbatim
-   *       ({@code refund == recorded}, {@code RefundIncorrectDELEG} / {@code
-   *       ConwayDRepIncorrectRefund}).
-   *   <li><b>Recorded deposit unknown → the parameter bound.</b> {@code refund <= ppKeyDeposit}
-   *       (tag 8), {@code refund <= ppDRepDeposit} (tag 17), compared as the unsigned 64-bit coins
-   *       they are (a refund of 2^63 or more reads negative in a {@code long}; C1). Upstream writes
-   *       the recorded deposit as the protocol parameter at registration time ({@code
-   *       Deleg.hs:239,:301}) and refunds exactly that, so no chain-valid refund can exceed the
-   *       parameter that was in force; the bound is one-sided and inclusive for that reason, and a
-   *       refund <i>below</i> the current parameter (the deposit was raised since registration)
-   *       still settles.
-   * </ul>
-   *
-   * <p>The fallback tier is load-bearing, not a leftover. An unconditional "no record ⇒ reject"
-   * would false-reject real deregistrations wherever the projection is incomplete — a pre-snapshot
-   * DRep (the bootstrap seeds stake deposits but not DRep ones), a deprecated tag-0 registration, a
-   * point-in-time reconstruction ({@link CertState#DEPOSIT_UNKNOWN}) — which is the #156 wedge
-   * class, strictly worse than the bound it would replace. Conversely the exact tier is what closes
-   * the bound's residual edge: after a governance <i>decrease</i> an old account refunds more than
-   * today's parameter, and the bound alone false-rejects that chain-valid deregistration. Pinned by
-   * {@code Regression_l_refund_unbounded_cross_tx_refund}.
-   *
-   * <p>Gated on a positive {@code keyDeposit} for the same reason the governance-proposal deposit
-   * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
-   * evidence that the declared coin is wrong.
-   */
   /**
    * L-PRET ({@code StakePoolRetirementWrongEpochPOOL}) — a {@code pool_retirement} certificate's
    * declared epoch must satisfy the POOL rule's two-sided bound
@@ -5988,6 +5880,96 @@ public final class LedgerValidator implements AdmissionRules {
     return excludePoolIdHex;
   }
 
+  /**
+   * Conway DELEG's declared-deposit/refund preconditions — the coins a certificate states on the
+   * wire must be the coins the ledger will actually move. Without this, {@link
+   * #requireValueConservation} credits whatever the transaction <em>declares</em> and a transaction
+   * the chain rejects balances exactly in bean, so bean's own mempool verdict admits it and its
+   * forge packs it (BEAN-AR-20260818-04).
+   *
+   * <p>Upstream at bean's pinned cardano-ledger revision {@code
+   * 9edd1c664054803348e5f9edfa13529e4e844284} ({@code LeiosSpecPin.LEDGER_COMMIT}), {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs}:
+   *
+   * <ul>
+   *   <li>{@code :199-211} {@code checkDepositAgainstPParams deposit = deposit == ppKeyDeposit ?!
+   *       DepositIncorrectDELEG}, applied to {@code ConwayRegCert}'s optional deposit ({@code :234}
+   *       {@code forM_ sMayDeposit checkDepositAgainstPParams}) and unconditionally to {@code
+   *       ConwayRegDelegCert} ({@code :294}).
+   *   <li>{@code :242-259} {@code checkInvalidRefund} compares a declared refund against {@code
+   *       accountState ^. depositAccountStateL} — the deposit actually recorded — and fails {@code
+   *       RefundIncorrectDELEG}. For a credential registered by an <b>earlier certificate of the
+   *       same transaction</b> that recorded amount is {@code ppKeyDeposit} exactly ({@code :239},
+   *       {@code :301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}), so that arm is
+   *       decidable from the transaction alone. The pre-Shelley-8 gate {@code
+   *       hardforkConwayDELEGIncorrectDepositsAndRefunds} chooses the error <i>shape</i> only,
+   *       never whether the transaction is rejected.
+   * </ul>
+   *
+   * <p>The produced side of upstream conservation is {@code numKeys <×> ppKeyDeposit} over every
+   * registration certificate ({@code eras/shelley/impl/.../TxCert.hs:617-624}), never the declared
+   * coin, so enforcing the equality is precisely what makes bean's {@code explicitDeposits} agree
+   * with the node's.
+   *
+   * <p><b>What is deliberately not enforced here.</b> The membership arms ({@code
+   * StakeKeyRegisteredDELEG} / {@code StakeKeyNotRegisteredDELEG}) need a <i>complete</i>
+   * registered-account population, and production does not supply one: the registered set is
+   * provably incomplete after a snapshot bootstrap (it is seeded only from accounts that were
+   * delegating — pinned by {@code Regression_156_sigma7_bootstrap_registration_set_incomplete}).
+   * Enforcing membership on that state would reject chain-valid transactions, which on the follow
+   * path is a chain split; so it stays open, exactly as the pool-registration carve-out above stays
+   * open without a {@link CertState}.
+   *
+   * <p><b>The one membership verdict that needs no population (A3).</b> CERTS applies certificates
+   * in order, and a deregistration removes the account ({@code Deleg.hs:243-275}, {@code
+   * unregisterConwayAccount}; {@code Shelley/Rules/Deleg.hs:309-321} before Conway). A credential
+   * an earlier certificate of the same transaction deregistered, and none registered since, is
+   * therefore absent whatever the population holds, and a second deregistration of it fails {@code
+   * StakeKeyNotRegisteredDELEG}. The same holds for a DRep ({@code GovCert.hs:234-245}, {@code
+   * ConwayDRepNotRegistered}). Judging the second certificate against the record from before the
+   * transaction refunded one deposit twice. The node also fails the decode of a Conway body that
+   * repeats an <em>equal</em> certificate, its certificates being an {@code OSet} ({@code
+   * Conway/TxBody.hs:130, :197-202}); {@code ConwayTx} does not apply that, and this rule does not
+   * rest on it: it holds however the two certificates are spelled.
+   *
+   * <p><b>The cross-transaction refund rule (L-REFUND), in two tiers.</b> Leaving it wholly
+   * unchecked was a value-conservation hole, not merely a missing rule — {@link
+   * #requireValueConservation} credits {@code certs.explicitRefunds()} verbatim to the consumed
+   * side, so a transaction spending one 2 ADA input, declaring {@code (8, cred, 1e15)} and paying
+   * out ~1e15 balanced exactly, and bean admitted, diffused, packed and forged it while every stock
+   * node rejected the block. The rule now reads:
+   *
+   * <ul>
+   *   <li><b>Recorded deposit known → exact equality.</b> {@link CertState} records what each
+   *       registration actually paid ({@code stakeDeposits} / {@code drepDeposits}), seeded on a
+   *       snapshot boot from {@code SnapshotLoader.loadAccountDeposits} via {@code
+   *       LedgerState.seedStakeDeposits} and folded from every post-snapshot cert. Where the
+   *       projection names the amount, this is upstream's {@code checkInvalidRefund} verbatim
+   *       ({@code refund == recorded}, {@code RefundIncorrectDELEG} / {@code
+   *       ConwayDRepIncorrectRefund}).
+   *   <li><b>Recorded deposit unknown → the parameter bound.</b> {@code refund <= ppKeyDeposit}
+   *       (tag 8), {@code refund <= ppDRepDeposit} (tag 17), compared as the unsigned 64-bit coins
+   *       they are (a refund of 2^63 or more reads negative in a {@code long}; C1). Upstream writes
+   *       the recorded deposit as the protocol parameter at registration time ({@code
+   *       Deleg.hs:239,:301}) and refunds exactly that, so no chain-valid refund can exceed the
+   *       parameter that was in force; the bound is one-sided and inclusive for that reason, and a
+   *       refund <i>below</i> the current parameter (the deposit was raised since registration)
+   *       still settles.
+   * </ul>
+   *
+   * <p>The fallback tier is load-bearing, not a leftover. An unconditional "no record ⇒ reject"
+   * would false-reject real deregistrations wherever the projection is incomplete — a pre-snapshot
+   * DRep (the bootstrap seeds stake deposits but not DRep ones), a deprecated tag-0 registration, a
+   * point-in-time reconstruction ({@link CertState#DEPOSIT_UNKNOWN}) — which is the #156 wedge
+   * class, strictly worse than the bound it would replace. Conversely the exact tier is what closes
+   * the bound's residual edge: after a governance <i>decrease</i> an old account refunds more than
+   * today's parameter, and the bound alone false-rejects that chain-valid deregistration. Pinned by
+   * {@code Regression_l_refund_unbounded_cross_tx_refund}.
+   *
+   * <p>Gated on a positive {@code keyDeposit} for the same reason the governance-proposal deposit
+   * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
+   * evidence that the declared coin is wrong.
+   */
   private void requireCertificateDeposits(Transaction tx) {
     // LED34-1: a governed keyDeposit of 0 is a real parameter, not an unset one. RegStaking,
     // RegDeleg and UnRegStaking are judged whenever keyDeposit > 0, or keyDeposit == 0 with a
@@ -7699,6 +7681,18 @@ public final class LedgerValidator implements AdmissionRules {
     return refunds.add(keyDeposit.multiply(BigInteger.valueOf(unlisted)));
   }
 
+  /**
+   * ADA value conservation: {@code Σ input coin + withdrawals + cert refunds == Σ output coin + fee
+   * + cert deposits + donation}.
+   *
+   * <p>Conway reg/unreg/DRep certificates carry an <em>explicit</em> deposit coin, so they are
+   * always accounted. Stake key registration/deregistration move the {@code keyDeposit} protocol
+   * parameter (deterministic for a valid tx); they are accounted when PParams are available, else
+   * the tx is skipped. Pool registration only charges {@code poolDeposit} on the first registration
+   * (a re-registration charges nothing), which depends on the registered-pool set: with a live
+   * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
+   * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
+   */
   private void requireValueConservation(Transaction tx) {
     // Native assets are independent of ADA deposits. The mismatch is found first and reported
     // first, as before; it is only carried (with the coin sides) to name the Value upstream does.

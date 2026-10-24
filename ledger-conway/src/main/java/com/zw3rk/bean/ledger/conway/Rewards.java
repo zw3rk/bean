@@ -175,9 +175,8 @@ public final class Rewards {
    * being floored to the final in-range pot — rather than overflowing a {@code long} here. The
    * {@code long}-returning {@link #optimalReward} overload preserves the byte-exact API for callers
    * that know their inputs are in range.
-   */
-  /**
-   * {@code maxPool} without a pledge-leverage cap — the Conway shape, delegating with an unset
+   *
+   * <p>{@code maxPool} without a pledge-leverage cap — the Conway shape, delegating with an unset
    * ({@code null}) leverage.
    */
   public static BigInteger optimalRewardExact(

@@ -1031,14 +1031,6 @@ public final class ConwayTx {
   }
 
   /**
-   * Summarise a tx's certificates for deposit accounting and collect the key-credential witnesses
-   * each one authorizes (H-2, mirroring cardano-ledger {@code getVKeyWitnessTxCert}): the
-   * authorizing credential of (de)registration/delegation certs, a pool's cold key and all its
-   * owners, a committee cold key, etc. Script credentials are script-authorized and excluded here
-   * (deferred, like script-locked inputs). Tags with no required witness — bare stake_registration
-   * (0) and reg_drep (16) — contribute none.
-   */
-  /**
    * Collect the <em>script</em>-credential voters from a {@code voting_procedures} map
    * (cardano-ledger {@code getVoterScriptHash}). The Conway CDDL fixes {@code voter = [type, hash]}
    * for types 0..4, where type 1 = committee-hot script and type 3 = DRep script; both are voting
@@ -1179,6 +1171,13 @@ public final class ConwayTx {
    * {@code exactSize}, the re-read of a stored or admitted body, a definite array keeps the
    * leniency it had: what it holds beyond the fields is skipped, and the anchor slot of tags 15, 16
    * and 18 may be missing.
+   *
+   * <p>Summarise a tx's certificates for deposit accounting and collect the key-credential
+   * witnesses each one authorizes (H-2, mirroring cardano-ledger {@code getVKeyWitnessTxCert}): the
+   * authorizing credential of (de)registration/delegation certs, a pool's cold key and all its
+   * owners, a committee cold key, etc. Script credentials are script-authorized and excluded here
+   * (deferred, like script-locked inputs). Tags with no required witness — bare stake_registration
+   * (0) and reg_drep (16) — contribute none.
    */
   private static Certificates decodeCertificates(
       CborReader r,

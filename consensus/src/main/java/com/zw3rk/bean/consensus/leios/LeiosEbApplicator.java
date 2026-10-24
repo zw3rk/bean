@@ -19,7 +19,6 @@ package com.zw3rk.bean.consensus.leios;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosRbFields;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -70,8 +69,8 @@ public final class LeiosEbApplicator {
   /**
    * Apply a certified EB's referenced transactions, in EB order, over {@code base}, skipping any
    * already in the reuse set (and recording the newly-applied ones). {@code txBytesByHash} must
-   * supply the wire bytes for every reference not already seen; a missing one is a programming error
-   * (the fetch step must complete before application).
+   * supply the wire bytes for every reference not already seen; a missing one is a programming
+   * error (the fetch step must complete before application).
    *
    * @return the ledger state after applying the EB's transactions
    */
@@ -96,10 +95,5 @@ public final class LeiosEbApplicator {
       reuse.markSeen(ref.txHash());
     }
     return state;
-  }
-
-  /** Convenience: the merged client-visible transaction list of a CertRB — see {@link MergedBlockView}. */
-  public static List<byte[]> mergedTxs(List<byte[]> rbTxs, List<byte[]> certifiedEbTxs) {
-    return MergedBlockView.merged(rbTxs, certifiedEbTxs);
   }
 }

@@ -309,66 +309,8 @@ public final class UtxoBlockDiff {
   }
 
   /**
-   * The forward diff of a single <b>phase-1-valid</b> transaction whose body keys 0-22 are
-   * Conway-shaped (a standalone Dijkstra transaction, which carries no top-level {@code is_valid} —
-   * it is always valid — and whose inputs/outputs are byte-identical to Conway): every spent input
-   * is a {@link UtxoLookup#TOMBSTONE}, every created output a {@link UtxoLookup.Present} of its raw
-   * (verbatim) TxOut bytes at index {@code 0..|outputs|-1}. This is the per-tx form the Leios D1
-   * {@code TxApplier<LedgerHandle>} extends a speculative handle with, reusing the same
-   * create/spend mapping as the block fold above.
-   *
-   * <p>{@code txId} is the canonical id over the original body bytes (Blake2b-256 of {@code
-   * rawBody}); for a Dijkstra tx pass {@code DijkstraTransaction.txId()}. {@code rawOutputs} are
-   * the raw CBOR of body key 1 (e.g. {@link ConwayTx#rawOutputs(byte[])}), held as given; the N2C
-   * serve path re-encodes them as a stock node does ({@link
-   * com.zw3rk.bean.ledger.conway.StockTxOut}). The returned map is a deterministic-order
-   * {@link LinkedHashMap}: spends first, then creates. A create-then-spend within the <i>same</i>
-   * tx is not representable (an output is only created at its own txid), so no in-tx cancellation
-   * arises here — unlike the block fold, which nets across transactions.
-   *
-   * <p>Pure: it reads only its arguments and returns a fresh map; the {@code Present} values
-   * reference {@code rawOutputs} entries (not copied) — treat them as read-only.
-   */
-  public static Map<UtxoKey, UtxoLookup> ofValidTx(
-      byte[] txId, List<Transaction.Input> inputs, List<byte[]> rawOutputs) {
-    Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
-    for (Transaction.Input in : inputs) {
-      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
-    }
-    for (int i = 0; i < rawOutputs.size(); i++) {
-      diff.put(new UtxoKey(txId, i), new UtxoLookup.Present(rawOutputs.get(i)));
-    }
-    return diff;
-  }
-
-  /**
-   * The forward diff of a single <b>phase-1-valid</b> transaction given as its {@linkplain
-   * TxLevelProjection.TxLevel levels} — {@link #ofValidTx}'s hierarchy-aware form, and the one a
-   * speculative applier must use.
-   *
-   * <p><b>Why this exists.</b> {@link #ofValidTx} takes one id, one input list and one output list,
-   * so a caller holding a Dijkstra {@code sub_transactions} hierarchy can only pass the
-   * <em>parent's</em>: the sub levels' spends stay unspent and their outputs uncreated. The live
-   * fold has never done that — it calls {@link #applyLevels}, which files each level's outputs
-   * under <b>that level's</b> id ({@code Rules/SubUtxo.hs:268} → {@code txouts}). A decide path
-   * that applies parent-only while validating the whole hierarchy accepts a double-spend the
-   * network rejects (a later transaction re-spends an input a sub level already spent) and
-   * false-rejects a valid chain (a later transaction spends a sub level's output). This factory
-   * routes both through the same {@link #applyLevels}, so decide and fold cannot drift.
-   *
-   * <p>A single-level transaction projects to exactly one level and the result is identical to
-   * {@link #ofValidTx} over the same body — spends first, then creates, in a deterministic-order
-   * {@link LinkedHashMap}.
-   *
-   * <p>Pure: it reads only its argument and returns a fresh map; the {@code Present} values
-   * reference the levels' {@code rawOutputs} entries (not copied) — treat them as read-only.
-   */
-  public static Map<UtxoKey, UtxoLookup> ofValidLevels(List<TxLevelProjection.TxLevel> levels) {
-    return ofLevels(levels, true);
-  }
-
-  /**
-   * {@link #ofValidLevels} when {@code valid} is true. When {@code valid} is false, only the
+   * The forward diff of the given {@linkplain TxLevelProjection.TxLevel levels}. When {@code valid}
+   * is true, every level's spends and creates are folded; when {@code valid} is false, only the
    * parent's collateral moves, which is the diff a W42 closure folds for {@code is_valid = false}.
    */
   public static Map<UtxoKey, UtxoLookup> ofLevels(

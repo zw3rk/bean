@@ -20,7 +20,6 @@ import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate.NonPersistentSigner;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -155,7 +154,7 @@ public final class FaEbCertifier {
    * Whether the accepted votes' cumulative stake meets the quorum threshold (stake-based proxy).
    */
   public boolean hasQuorum() {
-    return atLeastRatio(signedStake(), registry.totalStake(), tauNum, tauDen);
+    return LeiosCommittee.atLeastRatio(signedStake(), registry.totalStake(), tauNum, tauDen);
   }
 
   /**
@@ -182,12 +181,5 @@ public final class FaEbCertifier {
             new ArrayList<>(persistentSigmaM.keySet()),
             npSigners,
             sigmaTildeM));
-  }
-
-  private static boolean atLeastRatio(long value, long total, long num, long den) {
-    return BigInteger.valueOf(value)
-            .multiply(BigInteger.valueOf(den))
-            .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))
-        >= 0;
   }
 }

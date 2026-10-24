@@ -989,7 +989,7 @@ public final class ScriptContextBuilder {
    * credential's {@code Ord} (script-hash before key-hash, then hash ascending), and StakePool by
    * key-hash.
    */
-  private static final Comparator<Governance.Voter> VOTER_ORDER =
+  public static final Comparator<Governance.Voter> VOTER_ORDER =
       (a, b) -> {
         int r = Integer.compare(voterRank(a), voterRank(b));
         if (r != 0) {

@@ -163,7 +163,7 @@ public final class SnapshotGovStateLoader {
     long committeePresent = r.readArrayHeader(); // StrictMaybe: 0 = none, 1 = SJust
     if (committeePresent == 1) {
       r.readArrayHeader(); // Committee = [members, threshold]
-      forEachMapEntry(r, () -> members.put(readCredential(r), r.readUInt()));
+      StrictCborReader.forEachMapEntry(r, () -> members.put(readCredential(r), r.readUInt()));
       threshold = readUnitInterval(r);
     }
 
@@ -178,11 +178,12 @@ public final class SnapshotGovStateLoader {
     r.readArrayHeader(); // PulsingSnapshot (4 elements)
     r.skipValue(); // psProposals
     Map<DRep, Long> dRepDistr = new LinkedHashMap<>();
-    forEachMapEntry(r, () -> dRepDistr.put(decodeDRepKey(r), r.readUInt()));
+    StrictCborReader.forEachMapEntry(r, () -> dRepDistr.put(decodeDRepKey(r), r.readUInt()));
     Map<Credential, Long> dRepExpiry = new LinkedHashMap<>();
-    forEachMapEntry(r, () -> dRepExpiry.put(readCredential(r), decodeDRepStateExpiry(r)));
+    StrictCborReader.forEachMapEntry(
+        r, () -> dRepExpiry.put(readCredential(r), decodeDRepStateExpiry(r)));
     Map<Credential, Long> poolStakes = new LinkedHashMap<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () ->
             poolStakes.put(
@@ -439,7 +440,7 @@ public final class SnapshotGovStateLoader {
    * {@code {credential => vote}} → voters, tagging the role committee-hot vs DRep, key vs script.
    */
   private static void decodeCredentialVotes(CborReader r, Map<Voter, Vote> out, boolean committee) {
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           Credential cred = readCredential(r);
@@ -454,7 +455,7 @@ public final class SnapshotGovStateLoader {
 
   /** {@code {pool_keyhash => vote}} → POOL_KEY voters (pool votes use a bare 28-byte key-hash). */
   private static void decodePoolVotes(CborReader r, Map<Voter, Vote> out) {
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
@@ -497,7 +498,7 @@ public final class SnapshotGovStateLoader {
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
     r.skipValue(); // vsDReps
     Map<Credential, Optional<Credential>> auths = new LinkedHashMap<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           Credential cold = readCredential(r);
@@ -525,7 +526,7 @@ public final class SnapshotGovStateLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
     Map<Credential, Long> out = new LinkedHashMap<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           Credential drep = readCredential(r);
@@ -559,7 +560,7 @@ public final class SnapshotGovStateLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader();
     Map<Credential, java.util.Set<Credential>> out = new LinkedHashMap<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           Credential drep = readCredential(r);
@@ -603,7 +604,7 @@ public final class SnapshotGovStateLoader {
       throw new IllegalStateException("VState has " + fields + " fields, expected 3");
     }
     Map<Credential, Long> expiry = new LinkedHashMap<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           Credential drep = readCredential(r);
@@ -619,7 +620,7 @@ public final class SnapshotGovStateLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
     java.util.Set<Credential> out = new java.util.LinkedHashSet<>();
-    forEachMapEntry(
+    StrictCborReader.forEachMapEntry(
         r,
         () -> {
           out.add(readCredential(r));
@@ -931,19 +932,6 @@ public final class SnapshotGovStateLoader {
     } else {
       for (long i = 0; i < n; i++) {
         item.run();
-      }
-    }
-  }
-
-  private static void forEachMapEntry(CborReader r, Runnable entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.run();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.run();
       }
     }
   }

@@ -20,6 +20,7 @@ import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -36,8 +37,8 @@ public final class LedgerApplyTxErrorProjection {
 
   private static final Comparator<LedgerTransactionProjection.Asset> ASSET_ORDER =
       (left, right) -> {
-        int policy = compareUnsigned(left.policyId(), right.policyId());
-        return policy != 0 ? policy : compareUnsigned(left.assetName(), right.assetName());
+        int policy = Arrays.compareUnsigned(left.policyId(), right.policyId());
+        return policy != 0 ? policy : Arrays.compareUnsigned(left.assetName(), right.assetName());
       };
 
   private LedgerApplyTxErrorProjection() {}
@@ -78,17 +79,6 @@ public final class LedgerApplyTxErrorProjection {
   private static LedgerTransactionProjection.Asset asset(Map.Entry<AssetId, BigInteger> entry) {
     return new LedgerTransactionProjection.Asset(
         entry.getKey().policyId(), entry.getKey().assetName(), entry.getValue());
-  }
-
-  private static int compareUnsigned(byte[] left, byte[] right) {
-    int common = Math.min(left.length, right.length);
-    for (int i = 0; i < common; i++) {
-      int compared = Integer.compare(Byte.toUnsignedInt(left[i]), Byte.toUnsignedInt(right[i]));
-      if (compared != 0) {
-        return compared;
-      }
-    }
-    return Integer.compare(left.length, right.length);
   }
 
   /** One rejection output with an immutable address and owner-neutral value. */
