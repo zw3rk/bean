@@ -587,7 +587,7 @@ public final class BlockValidator {
   /**
    * LF4 (rc-2026w41 step 7b): the Leios generation whose BBODY rules {@link #judgeBlockBodySize}
    * applies, or {@code null} to read the armed one ({@link LeiosPrototype#active()}) per block. Set
-   * by tests only: {@link LeiosPrototype#W41} cannot be armed until every w41 rule is implemented.
+   * by tests only: {@link LeiosPrototype#W42} cannot be armed until every w41 rule is implemented.
    * J4 (Plutus V4 step L6): it is also the generation a Dijkstra transaction the Conway decoder
    * keeps as raw parts is decoded under, on the phase-2 pass ({@link #dijkstraPhase2}) and by the
    * hierarchy judge ({@link BlockHierarchyJudge}), see {@link #judgedGeneration}.
@@ -652,7 +652,7 @@ public final class BlockValidator {
    * LF4 (rc-2026w41 step 7b): the two BBODY rules cardano-ledger {@code 505fa722} adds for a
    * Dijkstra block. Neither exists at the w36 line ({@code d93c6546}), at the pin ({@code
    * a8202cd7f3}) or at the relays ({@code cardano-ledger-conway-1.22.1.0}), so this runs under
-   * {@link LeiosPrototype#W41} or later only, and a W35/W36 block is judged exactly as before.
+   * {@link LeiosPrototype#W42} or later only, and a W35/W36 block is judged exactly as before.
    *
    * <ul>
    *   <li>{@code HeaderProtVerTooLow} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/
@@ -3226,7 +3226,7 @@ public final class BlockValidator {
   /**
    * J4, Plutus V4 step L6: the phase-2 divergence of a Dijkstra transaction the Conway decoder
    * keeps as raw parts — a {@code sub_transactions} hierarchy, or a witness set with a guarding
-   * redeemer or PlutusV4 key 8 — under {@link LeiosPrototype#W41} or later. Before that generation
+   * redeemer or PlutusV4 key 8 — under {@link LeiosPrototype#W42} or later. Before that generation
    * it is skipped, as before: no PlutusV4 script runs on the w36 line (owner's ruling of
    * 2026-10-14), and the J4 deferral stays.
    *

@@ -129,7 +129,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * The Leios generation of the network, read only for a parameter array whose shape exists in one
    * generation alone: the 54-entry rc-2026w41 Dijkstra array is served in its stock form only from
-   * {@link LeiosPrototype#W41} ({@link #protocolParameters()}). Defaults to the armed generation.
+   * {@link LeiosPrototype#W42} ({@link #protocolParameters()}). Defaults to the armed generation.
    */
   private final Supplier<LeiosPrototype> generation;
 
@@ -826,7 +826,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    *
    * <p>LF4 (w41 step 7a): on an rc-2026w41 network the Dijkstra array has 54 entries
    * (cardano-ledger {@code 505fa722} {@code Dijkstra/PParams.hs:741-795}), served in its stock form
-   * only when the {@link #generation} is {@link LeiosPrototype#W41}; before that generation it is
+   * only when the {@link #generation} is {@link LeiosPrototype#W42}; before that generation it is
    * served as held, as before. The generation is read only for such an array.
    */
   private byte[] protocolParameters() {

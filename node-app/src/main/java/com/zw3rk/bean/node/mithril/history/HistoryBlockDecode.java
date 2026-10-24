@@ -311,7 +311,7 @@ public final class HistoryBlockDecode {
    * under: it selects the plutus release ({@code Phase2Validator.plutusRules}), whose protocol
    * version mapping and tables differ between the W35/W36 (plutus 1.68) and the W41 (plutus 1.71)
    * node. A Babbage or Conway block (arms 6..7, mainnet / preprod / preview) is judged at {@link
-   * LeiosPrototype#active()}: {@link LeiosPrototype#W35} unless overridden, exactly what those
+   * LeiosPrototype#active()}: {@link LeiosPrototype#NONE} unless overridden, exactly what those
    * nodes arm. A Dijkstra block (arm 8) exists only on magic-164, whose node arms the generation
    * from its genesis; a decode-only scan has no genesis, so it refuses to judge under the process
    * default and requires {@code -D}{@value LeiosPrototype#PROPERTY}{@code =<w35|w36|w41>} to name
