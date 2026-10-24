@@ -69,10 +69,6 @@ import java.util.function.Consumer;
 public final class LeiosClosureSources {
 
   /**
-   * Share of a rung's wave spent re-dialling sources that already answered absent for this EB:
-   * {@code REDIAL_NUMERATOR/REDIAL_DENOMINATOR}, i.e. half. See {@link #claimWave}.
-   */
-  /**
    * Dial ONLY the peers that offered this EB's closure, when any did.
    *
    * <p>A {@code BlockTxsOffer} is upstream's statement that the offering peer's own closure
@@ -113,6 +109,10 @@ public final class LeiosClosureSources {
    */
   public static final String OFFER_ONLY_PROPERTY = "cardano.bean.leios.closure.offerOnly";
 
+  /**
+   * Share of a rung's wave spent re-dialling sources that already answered absent for this EB:
+   * {@code REDIAL_NUMERATOR/REDIAL_DENOMINATOR}, i.e. half. See {@link #claimWave}.
+   */
   private static final int REDIAL_NUMERATOR = 1;
 
   private static final int REDIAL_DENOMINATOR = 2;
@@ -559,21 +559,6 @@ public final class LeiosClosureSources {
     return held;
   }
 
-  /**
-   * The sources rung {@code rung} may dial: the {@code width}-wide ring window starting at {@code
-   * rung × width}, skipping any source that already has a dial in flight and taking the next free
-   * one instead. Claiming is atomic per source, so two overlapping ladders can never both take the
-   * same peer — that is what keeps the racer's steady-state connection count at or below {@link
-   * #size()} however many EB ladders overlap.
-   *
-   * <p><b>Saturation fallback.</b> If every source is busy, the rung still dials its nominal
-   * rotating source, unclaimed. The bound is what racing must not buy at the schedule's expense:
-   * dialling is monotone in TIME (measured magic-164: 0.3-12.8% SERVED at announce+0..1 s rising
-   * to 76-91% at +2..4 s), so a rung that dialled NOTHING because an earlier rung's sockets are
-   * still winding down would be strictly worse than the one-per-rung ladder this replaces. The
-   * ceiling stays hard: {@link #size()} claimed dials plus at most one fallback per concurrent
-   * rung, and concurrent rungs are capped by {@code LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
-   */
   /**
    * Compose one rung's wave: first the peers that OFFERED this EB (closure-offerers, then
    * body-offerers, from {@link LeiosOfferBook}), then — for whatever width is left — half RE-DIALS

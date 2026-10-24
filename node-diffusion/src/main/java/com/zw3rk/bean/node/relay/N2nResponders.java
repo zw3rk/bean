@@ -211,11 +211,6 @@ public final class N2nResponders {
   }
 
   /**
-   * As above, attributing any peer protocol violation on this duplex connection to the mux's peer
-   * label and routing it through {@code violations} (so an upstream relay that sends us something
-   * out-of-protocol over the responder bundle is logged with its identity and counted).
-   */
-  /**
    * Run an essential responder body and collapse the whole bearer when it ends (return OR throw) —
    * the dialled-duplex counterpart of RelayServer.startResponder's MUX-W2 teardown (AR4-07).
    * Without it a malformed message to a served essential protocol on an OUTBOUND link kills that
@@ -232,6 +227,11 @@ public final class N2nResponders {
     };
   }
 
+  /**
+   * As above, attributing any peer protocol violation on this duplex connection to the mux's peer
+   * label and routing it through {@code violations} (so an upstream relay that sends us something
+   * out-of-protocol over the responder bundle is logged with its identity and counted).
+   */
   private static void start(
       Mux mux, ChainReader reader, TxConsumer txConsumer, ProtocolViolationLog violations) {
     start(mux, reader, txConsumer, violations, null);

@@ -349,28 +349,6 @@ public record BlockView(
   }
 
   /**
-   * Recompute the {@code block_body_hash} the header commits to.
-   *
-   * <ul>
-   *   <li><b>Non-segregated Dijkstra (CIP-176):</b> the {@code block_body}'s {@code transactions}
-   *       array is re-framed to {@link DijkstraNonSegregatedBody#FRAMING} (default definite) and
-   *       hashed — the same {@link DijkstraNonSegregatedBody} routine the forge commits through, so
-   *       produce and verify cannot diverge. This <b>tolerates</b> a wire body whose tx array a
-   *       still-buggy producer/relay emitted indefinite (one byte short): re-framing to the
-   *       committed convention lets bean accept the live block-67555 / 330-tx block instead of
-   *       stranding. The convention is a documented switch, not a silent canonicalisation — see
-   *       {@link DijkstraNonSegregatedBody} and {@code
-   *       lode/research/dijkstra/nonsegregated-bodyhash.md}. See {@link
-   *       #isNonSegregatedDijkstra()}.
-   *   <li><b>Alonzo→Conway and the legacy segregated Leios ranking block:</b> {@code Blake2b256(‖
-   *       Blake2b256(segmentᵢ))} — each parallel segwit segment (tx_bodies, tx_witness_sets,
-   *       auxiliary_data_set, invalid_transactions, …) hashed, concatenated, hashed again.
-   * </ul>
-   *
-   * Must equal the header's declared body hash; the block-fetch verifier rejects a block whose body
-   * does not hash to what its header committed.
-   */
-  /**
    * ACCEPT-EITHER body-hash verify against a header's committed {@code block_body_hash} — the
    * DEFAULT verify for a fetched block. For a CIP-176 <b>non-segregated</b> Dijkstra body this
    * routes through {@link DijkstraNonSegregatedBody#bodyHashMatches}: the committed hash is valid
@@ -393,6 +371,28 @@ public record BlockView(
     return Arrays.equals(computedBodyHash(), committedHash);
   }
 
+  /**
+   * Recompute the {@code block_body_hash} the header commits to.
+   *
+   * <ul>
+   *   <li><b>Non-segregated Dijkstra (CIP-176):</b> the {@code block_body}'s {@code transactions}
+   *       array is re-framed to {@link DijkstraNonSegregatedBody#FRAMING} (default definite) and
+   *       hashed — the same {@link DijkstraNonSegregatedBody} routine the forge commits through, so
+   *       produce and verify cannot diverge. This <b>tolerates</b> a wire body whose tx array a
+   *       still-buggy producer/relay emitted indefinite (one byte short): re-framing to the
+   *       committed convention lets bean accept the live block-67555 / 330-tx block instead of
+   *       stranding. The convention is a documented switch, not a silent canonicalisation — see
+   *       {@link DijkstraNonSegregatedBody} and {@code
+   *       lode/research/dijkstra/nonsegregated-bodyhash.md}. See {@link
+   *       #isNonSegregatedDijkstra()}.
+   *   <li><b>Alonzo→Conway and the legacy segregated Leios ranking block:</b> {@code Blake2b256(‖
+   *       Blake2b256(segmentᵢ))} — each parallel segwit segment (tx_bodies, tx_witness_sets,
+   *       auxiliary_data_set, invalid_transactions, …) hashed, concatenated, hashed again.
+   * </ul>
+   *
+   * Must equal the header's declared body hash; the block-fetch verifier rejects a block whose body
+   * does not hash to what its header committed.
+   */
   public byte[] computedBodyHash() {
     requireParsed(); // an un-parsed era has no body segments — refuse to fabricate a body hash
     if (isNonSegregatedDijkstra()) {

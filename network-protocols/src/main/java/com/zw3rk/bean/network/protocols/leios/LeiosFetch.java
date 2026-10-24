@@ -92,12 +92,12 @@ public sealed interface LeiosFetch {
     switch (this) {
       case MultiBlockRequest m -> {
         w.writeArrayHeader(2).writeUInt(0);
-        writeByteList(w, m.ebHashes());
+        LeiosCbor.writeByteList(w, m.ebHashes());
       }
       case Block m -> {
         w.writeArrayHeader(3).writeUInt(1);
         w.writeEncoded(m.eb().encode());
-        writeByteList(w, m.txs());
+        LeiosCbor.writeByteList(w, m.txs());
       }
       case NoMoreBlocks ignored -> w.writeArrayHeader(1).writeUInt(2);
       case BlockTxsRequest m -> {
@@ -109,7 +109,7 @@ public sealed interface LeiosFetch {
       }
       case BlockTxs m -> {
         w.writeArrayHeader(2).writeUInt(4);
-        writeByteList(w, m.txs());
+        LeiosCbor.writeByteList(w, m.txs());
       }
       case Done ignored -> w.writeArrayHeader(1).writeUInt(5);
     }
@@ -124,30 +124,24 @@ public sealed interface LeiosFetch {
     long n = r.readArrayHeader();
     int tag = (int) r.readUInt();
     return switch (tag) {
-      case 0 -> requireArity(n, 2, new MultiBlockRequest(readByteList(r)));
+      case 0 -> LeiosCbor.requireArity(n, 2, "LeiosFetch", new MultiBlockRequest(readByteList(r)));
       case 1 ->
           // NET14-1: Block bodies arrive off the wire — reject empty reference maps here
           // (upstream decodeLeiosEb rejects n < 1). The lenient EndorserBlock.decode stays for
           // the encode∘decode round-trip pinned by LeiosCodecTest.emptyEndorserBlockRoundTrips.
-          requireArity(n, 3, new Block(EndorserBlock.decodeNonEmpty(r), readByteList(r)));
-      case 2 -> requireArity(n, 1, new NoMoreBlocks());
+          LeiosCbor.requireArity(
+              n, 3, "LeiosFetch", new Block(EndorserBlock.decodeNonEmpty(r), readByteList(r)));
+      case 2 -> LeiosCbor.requireArity(n, 1, "LeiosFetch", new NoMoreBlocks());
       case 3 ->
-          requireArity(
+          LeiosCbor.requireArity(
               n,
               3,
-              new BlockTxsRequest(
-                  CborSegments.bytes(r.readByteString()), readIntList(r)));
-      case 4 -> requireArity(n, 2, new BlockTxs(readByteList(r)));
-      case 5 -> requireArity(n, 1, new Done());
+              "LeiosFetch",
+              new BlockTxsRequest(CborSegments.bytes(r.readByteString()), readIntList(r)));
+      case 4 -> LeiosCbor.requireArity(n, 2, "LeiosFetch", new BlockTxs(readByteList(r)));
+      case 5 -> LeiosCbor.requireArity(n, 1, "LeiosFetch", new Done());
       default -> throw new ProtocolException("unexpected LeiosFetch tag " + tag);
     };
-  }
-
-  private static void writeByteList(CborWriter w, List<byte[]> items) {
-    w.writeArrayHeader(items.size());
-    for (byte[] b : items) {
-      w.writeBytes(b);
-    }
   }
 
   private static List<byte[]> readByteList(CborReader r) {
@@ -169,15 +163,15 @@ public sealed interface LeiosFetch {
   }
 
   /**
-   * Gate a <b>peer-declared</b> list count before it drives an allocation or a loop bound — the same
-   * order {@link LeiosCbor#readByteList} and {@link EndorserBlock#decode} use. Capping only the
-   * {@link ArrayList}'s initial capacity and then looping over the declared count is not a bound: a
-   * hostile upstream declares {@code N} huge and follows it with a stream of 1-byte empty
+   * Gate a <b>peer-declared</b> list count before it drives an allocation or a loop bound — the
+   * same order {@link LeiosCbor#MAX_LIST_ITEMS} and {@link EndorserBlock#decode} use. Capping only
+   * the {@link ArrayList}'s initial capacity and then looping over the declared count is not a
+   * bound: a hostile upstream declares {@code N} huge and follows it with a stream of 1-byte empty
    * byte-strings / small uints, so the list grows to {@code N} entries anyway (~400 MB at 2^24).
-   * Worse, {@link CborReader}-based {@code MuxChannel.receive} re-runs this decoder from the message
-   * start on <em>every</em> arriving SDU, so the oversized list is rebuilt once per SDU — O(n²) CPU
-   * — long before the 16 MiB channel reassembly cap tears the channel down. A negative count is
-   * CBOR's indefinite-length marker, which this codec does not accept.
+   * Worse, {@link CborReader}-based {@code MuxChannel.receive} re-runs this decoder from the
+   * message start on <em>every</em> arriving SDU, so the oversized list is rebuilt once per SDU —
+   * O(n²) CPU — long before the 16 MiB channel reassembly cap tears the channel down. A negative
+   * count is CBOR's indefinite-length marker, which this codec does not accept.
    */
   private static long requireDeclaredCount(long count, String field) {
     if (count < 0) {
@@ -196,12 +190,5 @@ public sealed interface LeiosFetch {
       out.add(b.clone());
     }
     return List.copyOf(out);
-  }
-
-  private static LeiosFetch requireArity(long actual, long expected, LeiosFetch msg) {
-    if (actual != expected) {
-      throw new CborException("LeiosFetch arity " + actual + " != " + expected);
-    }
-    return msg;
   }
 }

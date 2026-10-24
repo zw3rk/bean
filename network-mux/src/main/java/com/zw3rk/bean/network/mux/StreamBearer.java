@@ -114,8 +114,7 @@ public final class StreamBearer implements MuxBearer {
           return n;
         }
         if (n < 0) {
-          throw new MuxException(
-              "bearer reached end of stream (peer closed) after 0/" + len + " bytes");
+          throw MuxException.peerClosed(0, len);
         }
         if (++zeroReads > MAX_ZERO_READS) {
           throw new MuxException(
