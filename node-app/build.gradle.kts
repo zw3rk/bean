@@ -493,6 +493,10 @@ tasks.register<JavaExec>("gateLatency") {
 // genesis, replay genesis→tip validating vkey witnesses + ADA value conservation, carrying the UTxO
 // across era boundaries. The heap default is large because the live UTxO grows toward the tip.
 //   gradle :node-app:genesisReplay -PgenesisArgs="--immutable <dir> --byron-genesis <file> --chunks N"
+// Streaming from the Mithril CDN instead of a local ImmutableDB (verified, bounded on-disk window;
+// for a host with a small disk; options in GenesisReplayMain's javadoc and USAGE.md):
+//   gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="--mithril-stream --network
+//      mainnet --byron-genesis <file> ..."
 tasks.register<JavaExec>("genesisReplay") {
     group = "application"
     description = "Validate the chain from genesis (witnesses + value conservation) over an ImmutableDB."
@@ -511,7 +515,16 @@ tasks.register<JavaExec>("genesisReplay") {
     // the property on the daemon, not on this JavaExec child — so the concurrent-evaluation toggle
     // (ADR-0029, cardano.bean.phase2.parallel=N) and the forensic-capture dir
     // (cardano.bean.phase2.capture=<dir>) must be propagated explicitly, like libsodium above.
-    listOf("cardano.bean.phase2.parallel", "cardano.bean.phase2.capture").forEach { p ->
+    listOf(
+        "cardano.bean.phase2.parallel",
+        "cardano.bean.phase2.capture",
+        // Default-off heap measurement (HeapProbe): sample every N chunks into a directory.
+        "cardano.bean.replay.heapProbe",
+        "cardano.bean.replay.heapProbeDir",
+        "cardano.bean.replay.heapProbeCensus",
+        // Default-off: round-trip every compact carried-UTxO entry against LedgerValidator.entryOf.
+        "cardano.bean.replay.compactVerify",
+    ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
     if (project.hasProperty("genesisArgs")) {

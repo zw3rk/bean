@@ -277,6 +277,7 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
             s.registrationRefusals(),
             s.hardForkBase(),
             s.forgeEpoch(),
+            s.enactedGovView(),
             FORGE_EPOCH);
     return Mempool.retainForgeable(held, held, tickedRewards, ticked);
   }

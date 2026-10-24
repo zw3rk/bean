@@ -119,9 +119,22 @@ public final class RatifyMonitor implements BlockSink {
    * @param asBuilt {@code relation} is still the one the monitor was built with: it has not
    *     enacted, undone or restored a boundary, and the parameters it belongs to are the ones the
    *     node booted with
+   * @param guardrails NDC-3/NDC-4: the guardrails script of the constitution this chain has
+   *     enacted, or {@code null} when it is not known (see {@link Guardrails}). In memory only: the
+   *     sidecar persists {@code relation} and not this, so a node resumed from a checkpoint does
+   *     not know it until it has booted from a snapshot and folded.
    */
   record EnactedChain(
-      GovRelation relation, Optional<Governance.ProtocolVersion> version, boolean asBuilt) {
+      GovRelation relation,
+      Optional<Governance.ProtocolVersion> version,
+      boolean asBuilt,
+      Guardrails guardrails) {
+
+    /** A chain whose constitution is not known. */
+    EnactedChain(
+        GovRelation relation, Optional<Governance.ProtocolVersion> version, boolean asBuilt) {
+      this(relation, version, asBuilt, null);
+    }
 
     /**
      * Whether a node that serves {@code served} as its enacted protocol version stands where this
@@ -133,7 +146,57 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
+  /**
+   * The guardrails script of the constitution in force, as {@link EnactedChain#guardrails} carries
+   * it. {@code script} empty is a constitution that names none; the script itself is a 28-byte
+   * hash.
+   */
+  record Guardrails(Optional<byte[]> script) {}
+
   private volatile EnactedChain enactedChain;
+
+  /**
+   * NDC-3/NDC-4: the guardrails of the constitution in force, or null when not known. Guarded by
+   * this monitor's lock, like {@link #relation}, and published with it in {@link #enactedChain}.
+   */
+  private Guardrails guardrails;
+
+  /**
+   * NDC-3/NDC-4: tell the monitor the guardrails script of the constitution it was built on (the
+   * snapshot's {@code ConwayGovState} idx 2, {@code SnapshotGovStateLoader
+   * .decodeConstitutionGuardrails}). Ignored once the monitor has enacted, undone or restored a
+   * boundary: the constitution may have changed since, and it is then known from what enacted it or
+   * not at all.
+   */
+  synchronized void bootGuardrails(Optional<byte[]> script) {
+    EnactedChain chain = enactedChain;
+    if (chain == null || !chain.asBuilt()) {
+      return;
+    }
+    guardrails = new Guardrails(script);
+    enactedChain = new EnactedChain(chain.relation(), chain.version(), true, guardrails);
+  }
+
+  /**
+   * The guardrails after {@code outcome} enacted its actions on top of the current ones: the script
+   * of the last {@code NewConstitution} it enacted, resolved in {@code gov}, the state it was
+   * tallied in. An enacted action that cannot be resolved there might have been a constitution: the
+   * guardrails are then not known.
+   */
+  static Guardrails guardrailsAfter(Guardrails current, GovState gov, RatifyLoop.Outcome outcome) {
+    Guardrails after = current;
+    for (GovActionId id : outcome.enactedIds()) {
+      Optional<Governance.ProposalProcedure> proposal =
+          gov == null ? Optional.empty() : gov.proposal(id);
+      if (proposal.isEmpty()) {
+        return null;
+      }
+      if (proposal.get().action() instanceof Governance.GovAction.NewConstitution constitution) {
+        after = new Guardrails(constitution.scriptHash());
+      }
+    }
+    return after;
+  }
 
   /**
    * Write {@link #relation} and publish it with the version of {@code pparams}, the parameter array
@@ -149,7 +212,7 @@ public final class RatifyMonitor implements BlockSink {
       // unknown: a reader then answers nothing from this chain
     }
     relation = enacted;
-    enactedChain = new EnactedChain(enacted, version, false);
+    enactedChain = new EnactedChain(enacted, version, false, guardrails);
   }
 
   /**
@@ -253,6 +316,75 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * NDC-B18 fix4: the sink told, lock-free for the reader, which epoch the monitor has entered. See
+   * {@link #setEnteredEpochSink}.
+   */
+  private java.util.function.LongConsumer enteredEpochSink = epoch -> {};
+
+  /**
+   * NDC-B18 fix4: install the sink that learns the epoch this monitor has entered, i.e. whose
+   * boundary work ({@code onOutcome}: adopt the enacted committee, prune the committee hot keys) is
+   * done. The committee view of a ledger point past that epoch is not yet a committee state (see
+   * {@code CommitteeStateSource}); the sink is called under this monitor's lock at the END of the
+   * boundary work, and on a rollback that lowers the epoch. It must only publish (a volatile
+   * write): it runs inside {@link #applyBlock}. {@code null} restores the no-op default.
+   */
+  synchronized void setEnteredEpochSink(java.util.function.LongConsumer sink) {
+    this.enteredEpochSink = sink != null ? sink : epoch -> {};
+  }
+
+  /**
+   * NDC fix5 (L2/R4): how the monitor entered an epoch, for the committee seam. A boundary that
+   * skipped its tally (a missing prior pulser, or a tally that threw) did not apply that boundary's
+   * enactments, so the committee, the proposal set and the roots may differ from the chain's from
+   * that epoch on; the seam then answers FALLBACK for those points until a tallied boundary or a
+   * sidecar. Called under this monitor's lock; it must only publish (volatile writes).
+   */
+  interface BoundarySink {
+    /** The boundary into {@code epoch} skipped its tally. Called BEFORE the entered epoch. */
+    void skipped(long epoch);
+
+    /** The boundary into {@code epoch} was tallied (or restored from a sidecar). */
+    void tallied(long epoch);
+
+    /** A rollback lowered the entered epoch to {@code epoch}: the re-crossing re-decides. */
+    void rolledBack(long epoch);
+  }
+
+  private BoundarySink boundarySink = null;
+
+  /** NDC fix5 (L2/R4): install the sink that learns how each epoch was entered; null removes it. */
+  synchronized void setBoundarySink(BoundarySink sink) {
+    this.boundarySink = sink;
+  }
+
+  /** How {@link #enterEpoch(long, Entry)} was reached. */
+  private enum Entry {
+    TALLIED,
+    SKIPPED,
+    ROLLED_BACK
+  }
+
+  /**
+   * The one writer of {@link #lastMonitoredEpoch}: records it and tells the sinks. The order is the
+   * contract of the seam: a skip is announced BEFORE the epoch is published as entered, so no
+   * reader sees the epoch entered without also seeing it stale; a tally or rollback clears the
+   * stale mark before the epoch is published.
+   */
+  private void enterEpoch(long epoch, Entry how) {
+    lastMonitoredEpoch = epoch;
+    BoundarySink sink = boundarySink;
+    if (sink != null) {
+      switch (how) {
+        case SKIPPED -> sink.skipped(epoch);
+        case TALLIED -> sink.tallied(epoch);
+        case ROLLED_BACK -> sink.rolledBack(epoch);
+      }
+    }
+    enteredEpochSink.accept(epoch);
+  }
+
+  /**
    * WS58: where the parameter array this monitor ratifies against ({@link #currentPParams}) is put
    * back when a rollback crosses a boundary. The from-genesis seed's holder; a no-op on a snapshot
    * boot, whose served pparams this monitor does not own.
@@ -278,7 +410,10 @@ public final class RatifyMonitor implements BlockSink {
       // staged (stagedLifetime) instead of the current one.
       long priorGovActionLifetime,
       // currentDRepActivity as it was immediately before this boundary, kept like the lifetime.
-      long priorDRepActivity) {}
+      long priorDRepActivity,
+      // NDC-3/NDC-4: the constitution's guardrails as they were before this boundary (null: not
+      // known).
+      Guardrails guardrails) {}
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
@@ -600,7 +735,8 @@ public final class RatifyMonitor implements BlockSink {
             currentCommittee(),
             pp == null ? null : pp.clone(),
             priorLifetime,
-            priorDRepActivity));
+            priorDRepActivity,
+            guardrails));
     while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
       evictedBoundarySlot = boundaryUndos.removeFirst().slot();
     }
@@ -610,6 +746,7 @@ public final class RatifyMonitor implements BlockSink {
   private void undoBoundariesAfter(LedgerPoint point) {
     while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
       BoundaryUndo u = boundaryUndos.removeLast();
+      guardrails = u.guardrails();
       threadRelation(u.relation(), u.pparams());
       if (u.committee() != null) {
         restoreCommittee.accept(u.committee());
@@ -867,8 +1004,11 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: this install is forward progress for the monitor (the only production call —
       // ValidationStage's TRUST resume — always satisfies this on a fresh monitor); thread the
       // restored root into the field a capture taken later reads, not just the freeze.
+      // The sidecar persists the relation, not the constitution: what it was at that point is not
+      // known here, and a constitution enacted since the snapshot would make a guess wrong.
+      guardrails = null;
       threadRelation(rel, pp);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch, Entry.TALLIED);
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
       // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
       dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
@@ -2068,7 +2208,7 @@ public final class RatifyMonitor implements BlockSink {
       // not need one — run it anyway so a member dropped from the committee some other way is not
       // carried in the hot-key map until the next boundary that DOES tally.
       runPruneCommitteeHotKeysOnSkip(point);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch, Entry.SKIPPED);
       return;
     }
     RatifyLoop.Outcome computed;
@@ -2077,7 +2217,9 @@ public final class RatifyMonitor implements BlockSink {
       outcome = candidateForEpoch(epoch);
       // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
       nameDRepTally(epoch);
-      // thread the monitor's own enacted chain forward
+      // thread the monitor's own enacted chain forward (and the constitution with it)
+      PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
+      guardrails = guardrailsAfter(guardrails, tallied == null ? null : tallied.gov(), outcome);
       threadRelation(outcome.enacted(), outcome.pparams());
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
@@ -2114,10 +2256,10 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
       runPruneCommitteeHotKeysOnSkip(point);
-      lastMonitoredEpoch = epoch;
+      enterEpoch(epoch, Entry.SKIPPED);
       return;
     }
-    lastMonitoredEpoch = epoch;
+    enterEpoch(epoch, Entry.TALLIED);
     // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
     // soak-verified recurring enactment, apply the candidate pparams to the served state.
     // L-ENACT2: a throw here is a PARTIAL fan-out — some consumers may already hold the candidate —
@@ -2193,7 +2335,7 @@ public final class RatifyMonitor implements BlockSink {
     }
     // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
-      lastMonitoredEpoch = epochs.epochOf(point.slot());
+      enterEpoch(epochs.epochOf(point.slot()), Entry.ROLLED_BACK);
     }
     if (point != null) {
       long epoch = epochs.epochOf(point.slot());

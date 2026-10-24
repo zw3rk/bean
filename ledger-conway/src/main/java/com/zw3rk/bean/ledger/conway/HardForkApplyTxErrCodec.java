@@ -246,6 +246,12 @@ public final class HardForkApplyTxErrCodec {
           long net = r.readUInt();
           return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
         }
+        // NDC-5 ---------------------------------------------------------------------------
+        if (govTag == 16 && govLen == 2) { // ProposalReturnAccountDoesNotExist [16, AccountAddress]
+          byte[] account = CborSegments.bytes(r.readByteString());
+          return Optional.of(new ConwayApplyTxErr.ProposalReturnAccountDoesNotExist(account));
+        }
+        // END NDC-5 -----------------------------------------------------------------------
         if (govTag == 0 && govLen == 2) { // GovActionsDoNotExist [0, NonEmpty GovActionId]
           List<Transaction.Input> ids = new ArrayList<>();
           readArrayElements(
@@ -269,12 +275,21 @@ public final class HardForkApplyTxErrCodec {
               });
           return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
         }
+        // NDC-4 committee: UnelectedCommitteeVoters [18, NonEmpty (Credential HotCommitteeRole)]
+        if (govTag == 18 && govLen == 2) {
+          return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
+        }
         if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
           List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
           return Optional.of(
               govTag == 5 // DisallowedVoters(5) / VotingOnExpiredGovAction(9)
                   ? new ConwayApplyTxErr.DisallowedVoters(votes)
                   : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+        }
+        // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
+        if (govTag == 17 && govLen == 2) {
+          return Optional.of(
+              new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(readPlainList(r)));
         }
         return Optional.empty(); // other GOV failures not yet modelled
       }
@@ -305,6 +320,9 @@ public final class HardForkApplyTxErrCodec {
                       account, supplied, r.readUInt()));
             });
         return Optional.of(new ConwayApplyTxErr.IncompleteWithdrawals(entries));
+      }
+      if (ledgerTag == 7) { // ConwayMempoolFailure [7, Text] (Rules/Ledger.hs:273)
+        return Optional.of(new ConwayApplyTxErr.MempoolFailure(r.readTextString()));
       }
       if (ledgerTag
           == 6) { // ConwayTxRefScriptsSizeTooBig [6, measured, max] (ToGroup Mismatch Int)
@@ -367,7 +385,12 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
       }
       if (utxowLen == 2
-          && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+          && (utxowTag == 2
+              || utxowTag == 3
+              || utxowTag == 4
+              || utxowTag == 9
+              || utxowTag == 16
+              || utxowTag == 17)) {
         List<byte[]> hashes = readHashSet(r); // NonEmptySet KeyHash/ScriptHash
         return Optional.of(
             switch ((int) utxowTag) {
@@ -375,7 +398,9 @@ public final class HardForkApplyTxErrCodec {
               case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
               case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
               case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
-              default -> new ConwayApplyTxErr.MalformedScripts(hashes); // 16
+              case 16 -> new ConwayApplyTxErr.MalformedScripts(hashes);
+              // NDC-2: MalformedReferenceScripts (UTXOW Sum 17)
+              default -> new ConwayApplyTxErr.MalformedReferenceScripts(hashes); // 17
             });
       }
       if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) { // single TxAuxDataHash
@@ -579,6 +604,19 @@ public final class HardForkApplyTxErrCodec {
         List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
         return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
       }
+      // NDC-5 ---------------------------------------------------------------------------
+      if (predTag == 8 && predLen == 3) { // WrongNetworkWithdrawal [8, Network, NonEmptySet Acct]
+        long network = r.readUInt();
+        List<byte[]> accounts = readHashSet(r); // tag-258 + array of raw account addresses
+        return Optional.of(new ConwayApplyTxErr.WrongNetworkWithdrawal((int) network, accounts));
+      }
+      if (predTag == 16 && predLen == 3) { // WrongNetworkInTxBody [16, expected, supplied]
+        long expected = r.readUInt();
+        long supplied = r.readUInt();
+        return Optional.of(
+            new ConwayApplyTxErr.WrongNetworkInTxBody((int) expected, (int) supplied));
+      }
+      // END NDC-5 -----------------------------------------------------------------------
       if (predTag == 13 && predLen == 2) { // ScriptsNotPaidUTxO [13, UTxO map {TxIn: TxOut}]
         List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
         readMapEntries(
@@ -1280,6 +1318,9 @@ public final class HardForkApplyTxErrCodec {
           encodeUtxowHashSet(w, 4, fns.scriptHashes());
       case ConwayApplyTxErr.ExtraneousScripts es -> encodeUtxowHashSet(w, 9, es.scriptHashes());
       case ConwayApplyTxErr.MalformedScripts mws -> encodeUtxowHashSet(w, 16, mws.scriptHashes());
+      // NDC-2: UTXOW Sum 17, MalformedReferenceScripts (NonEmptySet ScriptHash)
+      case ConwayApplyTxErr.MalformedReferenceScripts mrs ->
+          encodeUtxowHashSet(w, 17, mrs.scriptHashes());
       case ConwayApplyTxErr.MissingMetadataHash mmh ->
           encodeUtxowSingleHash(w, 5, mmh.auxDataHash());
       case ConwayApplyTxErr.MissingMetadata mm -> encodeUtxowSingleHash(w, 6, mm.auxDataHash());
@@ -1341,6 +1382,25 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
+      // NDC-4 committee. ConwayGovFailure(3) → UnelectedCommitteeVoters (GOV Sum 18)
+      // [18, NonEmpty (Credential HotCommitteeRole)]. A NonEmpty is a plain list (EncCBOR NonEmpty
+      // = encCBOR . toList), not the tag-258 set ConflictingCommitteeUpdate writes; the elements
+      // are the Set's ascending order (data Credential = ScriptHashObj | KeyHashObj, derived Ord):
+      // script (wire kind 1) before key (kind 0), then the hash bytes. The Dijkstra encoder falls
+      // through to this arm: DijkstraGovPredFailure Sum 18 has the identical shape.
+      case ConwayApplyTxErr.UnelectedCommitteeVoters ucv -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(18);
+        List<ConwayApplyTxErr.Cred> ordered = new ArrayList<>(ucv.hotCredentials());
+        ordered.sort(
+            Comparator.comparingInt((ConwayApplyTxErr.Cred c) -> c.kind() == 1 ? 0 : 1)
+                .thenComparing(ConwayApplyTxErr.Cred::hash, Arrays::compareUnsigned));
+        boolean indef = beginColl(w, ordered.size());
+        for (ConwayApplyTxErr.Cred c : ordered) {
+          w.writeArrayHeader(2).writeUInt(c.kind()).writeBytes(c.hash()); // [kind, hash]
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.StakeKeyAlreadyRegistered sar -> {
         beginDelegFailure(w);
         w.writeArrayHeader(2).writeUInt(2); // [2, Credential]
@@ -1395,6 +1455,17 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
           // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15); GovAction arg dropped.
           w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(15);
+      // NDC-3/4 (GOV): ConwayGovFailure(3) → TreasuryWithdrawalReturnAccountsDoNotExist (GOV
+      // Sum 17) [17, NonEmpty AccountAddress]; a NonEmpty is a plain list, as GovActionsDoNotExist.
+      case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist twr -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(17);
+        boolean indef = beginColl(w, twr.rewardAccounts().size());
+        for (byte[] account : twr.rewardAccounts()) {
+          w.writeBytes(account);
+        }
+        endColl(w, indef);
+      }
       case ConwayApplyTxErr.DisallowedProposalDuringBootstrap() ->
           // ConwayGovFailure(3) → DisallowedProposalDuringBootstrap (GOV Sum 12); arg dropped.
           w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(12);
@@ -1418,6 +1489,13 @@ public final class HardForkApplyTxErrCodec {
         endColl(w, indef);
         w.writeUInt(twm.expectedNetwork());
       }
+      // NDC-5 -----------------------------------------------------------------------------
+      case ConwayApplyTxErr.ProposalReturnAccountDoesNotExist prd -> {
+        w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
+        // ProposalReturnAccountDoesNotExist (GOV Sum 16) !> To AccountAddress → [16, account].
+        w.writeArrayHeader(2).writeUInt(16).writeBytes(prd.rewardAccount());
+      }
+      // END NDC-5 -------------------------------------------------------------------------
       case ConwayApplyTxErr.StakeKeyNonZeroBalance snb -> {
         beginDelegFailure(w);
         w.writeArrayHeader(2).writeUInt(4).writeUInt(snb.balance()); // [4, Coin]
@@ -1563,6 +1641,10 @@ public final class HardForkApplyTxErrCodec {
           // ConwayTreasuryValueMismatch (LEDGER Sum 5) !> ToGroup(swapMismatch) → [5, computed,
           // prov].
           w.writeArrayHeader(3).writeUInt(5).writeUInt(tv.computed()).writeUInt(tv.provided());
+      case ConwayApplyTxErr.MempoolFailure mf ->
+          // NDC-4 (committee) ConwayMempoolFailure Text (LEDGER Sum 7) !> To t → [7, text]
+          // (a8202cd7f3 Rules/Ledger.hs:254).
+          w.writeArrayHeader(2).writeUInt(7).writeText(mf.text());
       case ConwayApplyTxErr.ScriptsNotPaidUtxo snp -> {
         beginConwayUtxoFailure(w);
         // ScriptsNotPaidUTxO [13, UTxO]; UTxO = CBOR map {TxIn: TxOut}.
@@ -1635,6 +1717,25 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
+      // NDC-5 -----------------------------------------------------------------------------
+      case ConwayApplyTxErr.WrongNetworkWithdrawal wnw -> {
+        beginConwayUtxoFailure(w);
+        // WrongNetworkWithdrawal (UTXO Sum 8) !> To net !> To (NonEmptySet AccountAddress).
+        w.writeArrayHeader(3).writeUInt(8).writeUInt(wnw.network());
+        w.writeTag(SET_TAG);
+        boolean indef = beginColl(w, wnw.rewardAccounts().size());
+        for (byte[] account : wnw.rewardAccounts()) {
+          w.writeBytes(account);
+        }
+        endColl(w, indef);
+      }
+      case ConwayApplyTxErr.WrongNetworkInTxBody wnb -> {
+        beginConwayUtxoFailure(w);
+        // WrongNetworkInTxBody (UTXO Sum 16) !> ToGroup (swapMismatch mm) → [16, expected,
+        // supplied].
+        w.writeArrayHeader(3).writeUInt(16).writeUInt(wnb.expected()).writeUInt(wnb.supplied());
+      }
+      // END NDC-5 -------------------------------------------------------------------------
       case ConwayApplyTxErr.OutsideValidityInterval ovi -> {
         beginConwayUtxoFailure(w);
         // OutsideValidityIntervalUTxO [2, ValidityInterval, currentSlot]; ValidityInterval =
@@ -1842,6 +1943,19 @@ public final class HardForkApplyTxErrCodec {
   private static OptionalLong readStrictMaybeSlot(CborReader r) {
     long n = r.readArrayHeader();
     return n == 0 ? OptionalLong.empty() : OptionalLong.of(r.readUInt());
+  }
+
+  /**
+   * Read a {@code NonEmpty Credential} (a plain list of {@code [kind, hash]}); kind 0=key,
+   * 1=script.
+   */
+  private static List<ConwayApplyTxErr.Cred> readCredentialList(CborReader r) {
+    long n = r.readArrayHeader();
+    List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      creds.add(readCredential(r));
+    }
+    return creds;
   }
 
   /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
@@ -2344,6 +2458,12 @@ public final class HardForkApplyTxErrCodec {
         long net = r.readUInt();
         return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
       }
+      // NDC-5 -----------------------------------------------------------------------------
+      if (govTag == 16 && govLen == 2) { // ProposalReturnAccountDoesNotExist [16, AccountAddress]
+        byte[] account = CborSegments.bytes(r.readByteString());
+        return Optional.of(new ConwayApplyTxErr.ProposalReturnAccountDoesNotExist(account));
+      }
+      // END NDC-5 -------------------------------------------------------------------------
       if (govTag == 0 && govLen == 2) {
         List<Transaction.Input> ids = new ArrayList<>();
         readArrayElements(
@@ -2367,12 +2487,21 @@ public final class HardForkApplyTxErrCodec {
             });
         return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
       }
+      // NDC-4 committee: DijkstraGovPredFailure.UnelectedCommitteeVoters [18, NonEmpty Credential]
+      if (govTag == 18 && govLen == 2) {
+        return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
+      }
       if (govLen == 2 && (govTag == 5 || govTag == 9)) {
         List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
         return Optional.of(
             govTag == 5
                 ? new ConwayApplyTxErr.DisallowedVoters(votes)
                 : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+      }
+      // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
+      if (govTag == 17 && govLen == 2) {
+        return Optional.of(
+            new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(readPlainList(r)));
       }
       return Optional.empty();
     }
@@ -2477,7 +2606,12 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.InvalidWitnesses(readPlainList(r)));
     }
     if (utxowLen == 2
-        && (utxowTag == 2 || utxowTag == 3 || utxowTag == 4 || utxowTag == 9 || utxowTag == 16)) {
+        && (utxowTag == 2
+            || utxowTag == 3
+            || utxowTag == 4
+            || utxowTag == 9
+            || utxowTag == 16
+            || utxowTag == 17)) {
       List<byte[]> hashes = readHashSet(r);
       return Optional.of(
           switch ((int) utxowTag) {
@@ -2485,7 +2619,9 @@ public final class HardForkApplyTxErrCodec {
             case 3 -> new ConwayApplyTxErr.MissingScripts(hashes);
             case 4 -> new ConwayApplyTxErr.FailingNativeScripts(hashes);
             case 9 -> new ConwayApplyTxErr.ExtraneousScripts(hashes);
-            default -> new ConwayApplyTxErr.MalformedScripts(hashes);
+            case 16 -> new ConwayApplyTxErr.MalformedScripts(hashes);
+            // NDC-2: MalformedReferenceScripts (UTXOW Sum 17)
+            default -> new ConwayApplyTxErr.MalformedReferenceScripts(hashes);
           });
     }
     if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) {
@@ -2666,6 +2802,12 @@ public final class HardForkApplyTxErrCodec {
       List<byte[]> addrs = readHashSet(r);
       return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
     }
+    // NDC-5 ---------------------------------------------------------------------------------
+    if (predTag == 15 && predLen == 2) { // WrongNetworkInTxBody [15, [supplied, expected]]
+      long[] mm = readMismatch(r);
+      return Optional.of(new ConwayApplyTxErr.WrongNetworkInTxBody((int) mm[1], (int) mm[0]));
+    }
+    // END NDC-5 -----------------------------------------------------------------------------
     if (predTag == 9 && predLen == 2) { // OutputBootAddrAttrsTooBig [9, NonEmpty TxOut]
       List<ConwayApplyTxErr.OutputTooBig.Output> outs = new ArrayList<>();
       readArrayElements(r, () -> outs.add(readBabbageOutput(r)));
@@ -2827,6 +2969,15 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(14);
         writeMaryValue(w, nac.coin(), nac.assets());
       }
+      // NDC-5 -----------------------------------------------------------------------------
+      case ConwayApplyTxErr.WrongNetworkInTxBody wnb -> {
+        beginConwayUtxoFailure(w);
+        // DijkstraUtxoPredFailure.WrongNetworkInTxBody (Sum 15) !> To mm → [15, [supplied,
+        // expected]].
+        w.writeArrayHeader(2).writeUInt(15);
+        w.writeArrayHeader(2).writeUInt(wnb.supplied()).writeUInt(wnb.expected());
+      }
+      // END NDC-5 -------------------------------------------------------------------------
       case ConwayApplyTxErr.OutsideForecast ofc -> {
         beginConwayUtxoFailure(w);
         w.writeArrayHeader(2).writeUInt(16).writeUInt(ofc.slot());

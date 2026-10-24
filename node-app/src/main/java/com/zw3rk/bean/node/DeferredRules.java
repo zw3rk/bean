@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import java.util.List;
 import java.util.function.Predicate;
@@ -105,9 +106,13 @@ public final class DeferredRules {
       List.of(
           new Candidate(
               "governance vote semantics",
-              "DisallowedVoters / GovActionsDoNotExist / InvalidPrevGovActionId /"
-                  + " VotingOnExpiredGovAction defer until the live gov/cert state is"
-                  + " authoritative and armed",
+              "DisallowedVoters / GovActionsDoNotExist defer until the live gov/cert state is"
+                  + " authoritative and armed. InvalidPrevGovActionId, VotingOnExpiredGovAction,"
+                  + " VotersDoNotExist (stake pools), TreasuryWithdrawalReturnAccountsDoNotExist"
+                  + " and InvalidGuardrailsScriptHash bind at mempool admission once the state is"
+                  + " armed; on the follow path they are only counted (MonitoredRule govPrevAction,"
+                  + " govVoteExpiry, govVotersExist, govTreasuryAccounts, govGuardrails) until a"
+                  + " monitored soak shows no divergence",
               "HE-B2 + HE-B3 (CertState + gov-state checks)",
               posture -> !posture.govStateRequired()),
           new Candidate(
@@ -157,6 +162,47 @@ public final class DeferredRules {
                   + " no served pparam), so an UpdateCommittee action with an out-of-range term is"
                   + " ratified by bean's fold",
               "HE-B5 residue — 2026-09-21 review (RatifyLoop takes it as satisfied)",
+              posture -> true),
+          new Candidate(
+              "script well-formedness (block path)",
+              "MalformedScriptWitnesses / MalformedReferenceScripts are enforced at mempool"
+                  + " admission; on the follow path they are judged on every block but only counted"
+                  + " (MonitoredRule.SCRIPT_WELL_FORMED) until a monitored soak shows zero"
+                  + " divergences; -Dcardano.bean.scriptWellFormed.blockEnforce=true rejects",
+              "HE-B5 residue — NDC-2 (count-first MonitoredRule, flip after the soak)",
+              posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()),
+          new Candidate(
+              "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
+                  + " (block path)",
+              "enforced at mempool admission; judged on every followed block but only counted"
+                  + " (MonitoredRule.DELEG_DELEGATOR_REGISTERED / DELEG_DELEGATEE_POOL /"
+                  + " DELEG_DELEGATEE_DREP / POOL_MIN_COST / POOL_RETIRE_REGISTERED); each rejects"
+                  + " only with its -Dcardano.bean.<rule>.blockEnforce=true, pending a follow soak"
+                  + " on mainnet, preprod and preview that shows zero disagreements",
+              "HE-B5 residue — NDC-4 flip: the five rules move into MonitoredRule.DEFAULT_ENFORCED"
+                  + " after the soak",
+              posture -> true),
+          new Candidate(
+              "committee state rules (block path)",
+              "CommitteeIsUnknown / CommitteeHasPreviouslyResigned / committee VotersDoNotExist /"
+                  + " UnelectedCommitteeVoters are enforced at admission and forge; on followed"
+                  + " blocks they are counted only (MonitoredRule.COMMITTEE_CERTS,"
+                  + " MonitoredRule.COMMITTEE_VOTERS) pending a monitored soak",
+              "HE-B3 residue — NDC-4 committee",
+              posture ->
+                  !(MonitoredRule.COMMITTEE_CERTS.isEnforced()
+                      && MonitoredRule.COMMITTEE_VOTERS.isEnforced())),
+          new Candidate(
+              "Plutus text memory per semantics variant (block path)",
+              "appendString/equalsString/encodeUtf8 size a Text argument by characters under the"
+                  + " pre-vanRossem variants A-C (protocol major below 11) and by UTF-8 bytes quot"
+                  + " 4 from variant D on. The block path still charges the bytes measure there and"
+                  + " only counts the transactions the character measure would have failed"
+                  + " (MonitoredRule.PLUTUS_TEXT_MEMORY); it charges the character measure only"
+                  + " with -Dcardano.bean.plutusTextMemory.blockEnforce=true. No effect at protocol"
+                  + " major 11 and above; mempool admission already enforces it",
+              "HE-C5 residue — NDC-1: the from-genesis --phase2 replays and the monitored soak,"
+                  + " then the flip",
               posture -> true));
 
   /** The rules still deferred under {@code posture}, in catalogue order. */

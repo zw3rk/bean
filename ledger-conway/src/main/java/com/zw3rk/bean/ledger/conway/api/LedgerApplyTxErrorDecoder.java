@@ -108,6 +108,18 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** UTXOW Sum 17, {@code MalformedReferenceScripts}: output / collateral-return scriptRefs. */
+  public record MalformedReferenceScripts(List<byte[]> scriptHashes) implements Failure {
+    public MalformedReferenceScripts {
+      scriptHashes = copyBytes(scriptHashes);
+    }
+
+    @Override
+    public List<byte[]> scriptHashes() {
+      return copyBytes(scriptHashes);
+    }
+  }
+
   public record MissingMetadataHash(byte[] auxDataHash) implements Failure {
     public MissingMetadataHash {
       auxDataHash = copy(auxDataHash);
@@ -213,6 +225,34 @@ public final class LedgerApplyTxErrorDecoder {
     @Override
     public List<byte[]> addresses() {
       return copyBytes(addresses);
+    }
+  }
+
+  /** UTXO Sum 8 (Conway only): every withdrawal account on a network other than {@code network}. */
+  public record WrongNetworkWithdrawal(int network, List<byte[]> rewardAccounts)
+      implements Failure {
+    public WrongNetworkWithdrawal {
+      rewardAccounts = copyBytes(rewardAccounts);
+    }
+
+    @Override
+    public List<byte[]> rewardAccounts() {
+      return copyBytes(rewardAccounts);
+    }
+  }
+
+  /** UTXO Sum 16 (Dijkstra Sum 15): the body's network id is not the node's. */
+  public record WrongNetworkInTxBody(int expected, int supplied) implements Failure {}
+
+  /** GOV Sum 16: a proposal's deposit-return account is not registered. */
+  public record ProposalReturnAccountDoesNotExist(byte[] rewardAccount) implements Failure {
+    public ProposalReturnAccountDoesNotExist {
+      rewardAccount = copy(rewardAccount);
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return copy(rewardAccount);
     }
   }
 
@@ -373,6 +413,22 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /** GOV Sum 18 {@code UnelectedCommitteeVoters}: committee hot credentials, in wire order. */
+  public record UnelectedCommitteeVoters(List<Cred> hotCredentials) implements Failure {
+    public UnelectedCommitteeVoters {
+      hotCredentials = List.copyOf(hotCredentials);
+    }
+  }
+
+  /**
+   * LEDGER Sum 7 {@code ConwayMempoolFailure}: a refusal of the MEMPOOL rule, with upstream's text.
+   */
+  public record MempoolFailure(String text) implements Failure {
+    public MempoolFailure {
+      Objects.requireNonNull(text, "text");
+    }
+  }
+
   public record VoterVote(Voter voter, LedgerTransactionProjection.Input proposal) {
     public VoterVote {
       Objects.requireNonNull(voter, "voter");
@@ -491,6 +547,22 @@ public final class LedgerApplyTxErrorDecoder {
   }
 
   public record ZeroTreasuryWithdrawals() implements Failure {}
+
+  /**
+   * GOV Sum 17: the treasury-withdrawal accounts that are not registered after CERTS, in upstream's
+   * {@code Map.keys} order.
+   */
+  public record TreasuryWithdrawalReturnAccountsDoNotExist(List<byte[]> rewardAccounts)
+      implements Failure {
+    public TreasuryWithdrawalReturnAccountsDoNotExist {
+      rewardAccounts = copyBytes(rewardAccounts);
+    }
+
+    @Override
+    public List<byte[]> rewardAccounts() {
+      return copyBytes(rewardAccounts);
+    }
+  }
 
   public record DisallowedProposalDuringBootstrap() implements Failure {}
 
@@ -740,6 +812,8 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.FailingNativeScripts f -> new FailingNativeScripts(f.scriptHashes());
       case ConwayApplyTxErr.ExtraneousScripts f -> new ExtraneousScripts(f.scriptHashes());
       case ConwayApplyTxErr.MalformedScripts f -> new MalformedScripts(f.scriptHashes());
+      case ConwayApplyTxErr.MalformedReferenceScripts f ->
+          new MalformedReferenceScripts(f.scriptHashes());
       case ConwayApplyTxErr.MissingMetadataHash f -> new MissingMetadataHash(f.auxDataHash());
       case ConwayApplyTxErr.MissingMetadata f -> new MissingMetadata(f.auxDataHash());
       case ConwayApplyTxErr.MissingSignatories f -> new MissingSignatories(f.keyHashes());
@@ -762,6 +836,12 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.ExecutionUnitsTooLarge f ->
           new ExecutionUnitsTooLarge(f.providedMem(), f.providedSteps(), f.maxMem(), f.maxSteps());
       case ConwayApplyTxErr.WrongNetwork f -> new WrongNetwork(f.network(), f.addresses());
+      case ConwayApplyTxErr.WrongNetworkWithdrawal f ->
+          new WrongNetworkWithdrawal(f.network(), f.rewardAccounts());
+      case ConwayApplyTxErr.WrongNetworkInTxBody f ->
+          new WrongNetworkInTxBody(f.expected(), f.supplied());
+      case ConwayApplyTxErr.ProposalReturnAccountDoesNotExist f ->
+          new ProposalReturnAccountDoesNotExist(f.rewardAccount());
       case ConwayApplyTxErr.GovernanceProposalDepositMismatch f ->
           new GovernanceProposalDepositMismatch(f.provided(), f.required());
       case ConwayApplyTxErr.OutputTooBig f ->
@@ -815,6 +895,10 @@ public final class LedgerApplyTxErrorDecoder {
           new DRepIncorrectDeposit(f.provided(), f.expected());
       case ConwayApplyTxErr.VotersDoNotExist f ->
           new VotersDoNotExist(f.voters().stream().map(LedgerApplyTxErrorDecoder::voter).toList());
+      case ConwayApplyTxErr.UnelectedCommitteeVoters f ->
+          new UnelectedCommitteeVoters(
+              f.hotCredentials().stream().map(LedgerApplyTxErrorDecoder::cred).toList());
+      case ConwayApplyTxErr.MempoolFailure f -> new MempoolFailure(f.text());
       case ConwayApplyTxErr.DisallowedVoters f -> new DisallowedVoters(votes(f.votes()));
       case ConwayApplyTxErr.VotingOnExpiredActions f ->
           new VotingOnExpiredActions(votes(f.votes()));
@@ -845,6 +929,8 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch f ->
           new TreasuryWithdrawalNetworkMismatch(f.rewardAccounts(), f.expectedNetwork());
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals ignored -> new ZeroTreasuryWithdrawals();
+      case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist f ->
+          new TreasuryWithdrawalReturnAccountsDoNotExist(f.rewardAccounts());
       case ConwayApplyTxErr.DisallowedProposalDuringBootstrap ignored ->
           new DisallowedProposalDuringBootstrap();
       case ConwayApplyTxErr.TreasuryValueMismatch f ->

@@ -95,8 +95,10 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
     // The legacy shed replays every held tx against the base (>= 64 lookups here); the incremental
     // shed touches only the candidate + the single-victim closure. A generous constant bound keeps
     // the assertion robust while still failing the O(pool) path by an order of magnitude.
+    // NDC-5 O1: admission resolves the candidate's inputs once more for the reference-script cap,
+    // which precedes the fee shortfall; that mandated lookup is counted here, not pool work.
     assertTrue(
-        baseLookups.get() <= 16,
+        baseLookups.get() <= 17,
         "at-cap admission cost must be O(closure), not O(pool): " + baseLookups.get() + " lookups");
   }
 

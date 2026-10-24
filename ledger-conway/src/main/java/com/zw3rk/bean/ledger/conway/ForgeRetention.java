@@ -151,8 +151,10 @@ final class ForgeRetention {
     CertState currentCertState = null;
     GovState currentGovState = parentState == null ? null : parentState.govState();
     // X45: whether the forging slot's epoch starts after the ledger state's; computed once, on the
-    // first packed transaction that declares a treasury.
+    // first packed transaction that declares a treasury or reads the committee (NDC-B12).
     Boolean treasuryAhead = null;
+    // NDC-B20/B21: whether the RATIFY boundary work of the forging slot's epoch is not done; once.
+    Boolean boundaryAhead = null;
     if (parentStateValidator != null) {
       parentStateValidator.setTreasury(treasuryOfForgeEpoch(parentState));
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
@@ -162,6 +164,8 @@ final class ForgeRetention {
       if (parentState.forgeEpoch() >= 0) {
         long forgeEpoch = parentState.forgeEpoch();
         parentStateValidator.setEpochOfSlot(ignored -> forgeEpoch);
+        // NDC-3: vote expiry reads an epoch; the map above answers the forge epoch for any slot.
+        parentStateValidator.setAdmissionSlotSource(() -> 0L);
       }
       CertStateSource certStateSource = parentState.certState();
       List<Transaction> packedTransactions = Mempool.transactions(List.of(), packed);
@@ -183,6 +187,8 @@ final class ForgeRetention {
       parentStateValidator.setGovState(currentGovState);
       // Q10: the successor test of a HardForkInitiation, against the base of that same state.
       parentStateValidator.setHardForkBase(parentState.hardForkBase());
+      // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails of that same state.
+      parentStateValidator.setEnactedGovView(parentState.enactedGovView());
       if (parentState.certStateRequired()) {
         parentStateValidator.requireCertState();
       }
@@ -314,7 +320,9 @@ final class ForgeRetention {
               levelTx.certificates().poolRegistration()
                   || !levelTx.governanceProposals().isEmpty()
                   || !levelTx.governance().votes().isEmpty()
-                  || LedgerValidator.readsDRepRegistrations(levelTx);
+                  || LedgerValidator.readsDRepRegistrations(levelTx)
+                  || LedgerValidator.readsPoolRegistrations(levelTx)
+                  || LedgerValidator.readsCommitteeState(levelTx);
           if (needsParentState && parentStateValidator == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -325,6 +333,62 @@ final class ForgeRetention {
             continue txLoop;
           }
           if (parentStateValidator != null) {
+            if (currentCertState != null && readsBoundarySensitiveGovernanceState(levelTx)) {
+              ConstitutionalCommitteeState committee = currentCertState.committee();
+              // NDC-B1: an unwired committee seam claims nothing and withholds nothing.
+              if (committee.posture() != ConstitutionalCommitteeState.Posture.UNWIRED) {
+                if (committee.withheldFromForge()) {
+                  // NDC-B18 fix4, widened to the whole boundary-sensitive governance set
+                  // (NDC-B21): the committee view is not the parent point's. Either the RATIFY
+                  // monitor has not yet entered the parent's epoch (the ledger crossed the boundary
+                  // first: the members, the hot keys and the proposal set are the previous
+                  // epoch's, while a stock node judges this block against the state after the
+                  // boundary), or no consistent parent pair was found, or a skipped boundary left
+                  // the view stale. Nothing is claimed; the transaction stays in the mempool and
+                  // the next revalidation or forge judges it against a consistent state.
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "⚒️  dropping packed tx "
+                          + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                          + " before signing: it reads governance state an epoch boundary changes,"
+                          + " and the committee view at the parent point is "
+                          + committee.posture()
+                          + " (NDC-B18/B21)");
+                  noteBoundaryWithheld(parentState);
+                  continue txLoop;
+                }
+                if (boundaryAhead == null) {
+                  // After the certificate snapshot above (NDC-B21/R7): the clock re-reads follow
+                  // it.
+                  boundaryAhead = governanceBoundaryAhead(parentState);
+                }
+                if (boundaryAhead) {
+                  // NDC-B12/B20/B21: the state is the parent's. A block in the next epoch is judged
+                  // by the ledger ticked across the boundary, where an enacted UpdateCommittee has
+                  // replaced the members and pruned the hot keys (cardano-ledger a8202cd7f3,
+                  // Conway/Rules/Epoch.hs:347, 423-427), the proposal set lost its enacted and
+                  // expired actions and the roots moved (Epoch.hs:319-329; Gov.hs:592, 604-608).
+                  // This
+                  // validator holds no boundary view, so the transaction is left in the mempool:
+                  // the
+                  // revalidation after the crossing block judges it against the new state.
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "⚒️  dropping packed tx "
+                          + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                          + " before signing: it reads governance state an epoch boundary changes,"
+                          + " and the block is in epoch "
+                          + parentState.forgeEpoch()
+                          + ", whose RATIFY boundary work the node has not applied yet (entered "
+                          + parentState.ratifyEnteredEpoch()
+                          + ", ledger "
+                          + parentState.ledgerEpoch()
+                          + ") (NDC-B20/B21)");
+                  noteBoundaryWithheld(parentState);
+                  continue txLoop;
+                }
+              }
+            }
             if (levelTx.currentTreasuryValuePresent()) {
               if (treasuryAhead == null) {
                 treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
@@ -495,6 +559,73 @@ final class ForgeRetention {
     return treasury == null || forgeEpoch < 0
         ? treasury
         : asked -> treasury.treasuryInEpoch(forgeEpoch);
+  }
+
+  /**
+   * NDC-B21: a transaction whose GOV/GOVCERT verdict can change at an epoch boundary: a vote of any
+   * voter kind (Gov.hs:604-608 {@code GovActionsDoNotExist}, {@code VotersDoNotExist}), a proposal
+   * (roots, parents, guardrails: Gov.hs:592, Epoch.hs:322-329), or a committee certificate or
+   * committee voter (NDC-B12, {@link LedgerValidator#readsCommitteeState}).
+   */
+  private static boolean readsBoundarySensitiveGovernanceState(Transaction tx) {
+    return !tx.governance().votes().isEmpty()
+        || !tx.governanceProposals().isEmpty()
+        || LedgerValidator.readsCommitteeState(tx);
+  }
+
+  /**
+   * NDC-B20/B21/R3/R7: true when the RATIFY boundary work for the forging slot's epoch is not known
+   * to be done. Read from the state the forge captured (the entered epoch BEFORE its governance
+   * state, the ledger epoch after it) and again from the {@code boundaryClock} after the
+   * certificate snapshot, so a rollback across a boundary during the forge withholds. False when
+   * the forge epoch is not known (no epoch map; NDC-B20 wires one on every producer boot arm) or
+   * when the entered-epoch source is not wired.
+   */
+  private static boolean governanceBoundaryAhead(Mempool.ForgeValidationState s) {
+    long forgeEpoch = s.forgeEpoch();
+    if (forgeEpoch < 0) {
+      return false;
+    }
+    if (s.ratifyEnteredEpoch() != -1L && s.ratifyEnteredEpoch() < forgeEpoch) {
+      return true; // the window between the ledger crossing and RATIFY's prune (B21, R3)
+    }
+    if (forgeEpochAhead(s)) {
+      return true; // NDC-B18 fix4 (m1): the ledger itself is behind the forging slot's epoch
+    }
+    Mempool.BoundaryClock clock = s.boundaryClock();
+    if (clock != null) {
+      if (clock.ledgerEpoch() != null && clock.ledgerEpoch().getAsLong() < forgeEpoch) {
+        return true; // R7: rolled back under the forge
+      }
+      if (clock.ratifyEnteredEpoch() != null
+          && s.ratifyEnteredEpoch() != -1L
+          && clock.ratifyEnteredEpoch().getAsLong() < forgeEpoch) {
+        return true; // R7: RATIFY rolled back under the forge
+      }
+    }
+    return false;
+  }
+
+  private static void noteBoundaryWithheld(Mempool.ForgeValidationState s) {
+    if (s.registrationRefusals() != null) {
+      s.registrationRefusals().noteBoundaryWithheld();
+    }
+  }
+
+  /**
+   * NDC-B18 fix4 (m1): true when the ledger state behind the parent state has not crossed into the
+   * forging slot's epoch, which is when the committee it holds is the previous epoch's. It is the
+   * relation itself when the mempool has a ledger-epoch source (so it holds with or without
+   * treasury pots), and the X45 treasury proxy otherwise. False when the forge epoch is not known.
+   */
+  private static boolean forgeEpochAhead(Mempool.ForgeValidationState parentState) {
+    if (parentState.forgeEpoch() < 0) {
+      return false;
+    }
+    if (parentState.ledgerEpoch() >= 0) {
+      return parentState.ledgerEpoch() < parentState.forgeEpoch();
+    }
+    return forgeEpochTreasuryNotYetHeld(parentState);
   }
 
   /**

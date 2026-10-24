@@ -43,6 +43,8 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
+import com.zw3rk.bean.plutus.uplc.UplcParser;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -74,10 +76,21 @@ final class Regression_djk14_1_top_withdrawal_requires_original_account {
   /** Deposits priced, every limit off: {@code maxTxSize} 0 is unchecked. */
   private static final ProtocolParams PP = new ProtocolParams(0, 0, KEY_DEPOSIT, 0);
 
-  /** A Plutus V3 script (only its hash matters here) that forces Plutus legacy mode. */
+  /**
+   * A Plutus V3 script that forces Plutus legacy mode. Only its hash matters to the withdrawal
+   * rule, but NDC-2 well-formedness deserialises every witness script, so the bytes are a real
+   * always-succeeding program (CBOR-wrapped flat, the script's own bytes) rather than a hash-only
+   * stub.
+   */
   private static final WitnessSet.PlutusScript V3 =
       new WitnessSet.PlutusScript(
-          WitnessSet.PlutusScript.Language.V3, HierarchyWire.filled(16, 0x5A));
+          WitnessSet.PlutusScript.Language.V3,
+          new CborWriter()
+              .writeBytes(
+                  UplcFlatEncoder.encode(
+                      UplcParser.toDeBruijn(
+                          UplcParser.parse("(program 1.1.0 (lam ctx (con unit ())))"))))
+              .toByteArray());
 
   private static final long SCRIPT_BALANCE = 250_000L;
 

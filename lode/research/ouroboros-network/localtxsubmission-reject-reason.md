@@ -212,18 +212,27 @@ not the codec). Enumerated + wired, with the cardano-ledger Conway citation per 
 | treasury wdrl acct wrong net | `TreasuryWithdrawalNetworkMismatch` | `TreasuryWithdrawalsNetworkIdMismatch` (GOV 3) |
 | disallowed voter | `DisallowedVoters` | `ConwayGovPredFailure.DisallowedVoters` (GOV 5) |
 
-**Honest residue — still text-fallback (no clean structured mapping yet):**
-- **multi-asset not conserved** (`requireAssetConservation`) and the **multi-asset side of
-  value-conservation** — `ValueNotConservedUTxO` carries the full consumed/produced **MaryValue**;
-  bean has the coin sums but not a single combined bundle on each side, so it emits `ValueNotConserved`
-  with **coin-only** values (correct for a plain-ada payment, the dominant cli case) and falls back to
-  text when a coin sum overflows a signed long. The pure-asset-imbalance site stays text.
-- **tx-body `network_id` mismatch** (`requireBodyNetworkId`) — `WrongNetworkInTxBody` is a distinct
-  Conway failure not in the model; text fallback.
-- **withdrawal reward-account wrong network** (`requireNetwork`) — `WrongNetworkWithdrawal` is a
-  distinct UTXO failure (UTXO 8) not in the model; text fallback (the *output* wrong-network is wired).
+**Closed by NDC-5 (g)** (were text-fallback; each now carries the structured failure, text unchanged):
+- **multi-asset not conserved** (`assetMismatch` in `requireValueConservation` and the priced
+  chain-invalid variant) — `ValueNotConserved` now carries both whole MaryValues (consumed = inputs
+  plus the positive mint, produced = outputs plus the burn; Mary `UTxO.hs`) with the coin sides when
+  those are known. Still text-only: the pool-registration carve-out (no cert state, coin sides
+  unknown) and a coin sum of 2^64 or more. A coin-only imbalance of a transaction that moves tokens
+  still carries empty bundles (unchanged).
+- **tx-body `network_id` mismatch** (`requireBodyNetworkId`) — `WrongNetworkInTxBody` (Conway UTXO 16
+  `[16, expected, supplied]`; Dijkstra 15 `[15, [supplied, expected]]`).
+- **withdrawal reward-account wrong network** (`requireNetwork`) — `WrongNetworkWithdrawal` (UTXO 8,
+  every offending account as a set), attached below the Dijkstra major only: the Dijkstra UTXO sum has
+  no such constructor, so a Dijkstra-major rejection stays text.
+- **proposal return account not registered** (`requireGovernanceProposals`) —
+  `ProposalReturnAccountDoesNotExist` (GOV 16, both trees).
+- **bootstrap witnesses**: a bad Byron witness signature is `InvalidWitnesses [bwKey]`, a Byron input
+  without its bootstrap witness is `MissingSignatories [address root]`. Shape, redeem-address and
+  network refusals stay text (upstream refuses those in the decoder).
+- **negative collateral balance** — `InsufficientCollateral` carries the signed balance (was a text
+  guard).
 
-These residues are flagged in-code; the long tail of complex-argument failures the codec models on the
+What remains text is flagged in-code; the long tail of complex-argument failures the codec models on the
 **decode** side (for the Ogmios reject classifier) but which bean's own validator does not yet
 *produce* are unaffected.
 

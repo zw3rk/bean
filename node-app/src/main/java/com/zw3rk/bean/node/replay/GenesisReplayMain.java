@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
+import com.zw3rk.bean.node.mithril.history.StreamedChunkWindow;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -33,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -59,8 +61,31 @@ import java.util.concurrent.Future;
  *   --network &lt;net&gt;          mainnet|preprod|preview — the SlotTime for the ScriptContext interval
  * </pre>
  *
- * Exits non-zero if any dangling input, witness violation, or conservation violation is seen — so
- * it doubles as a from-genesis validation gate. With {@code --phase2} it additionally re-checks
+ * <p><b>Streaming chunk source.</b> {@code --mithril-stream} replaces {@code --immutable}: the
+ * chunks {@code 0..N} come from the Mithril CDN, each verified against the certified digest list
+ * (all three files of every immutable chunk, exactly as the history decode scan does), through a
+ * bounded on-disk window, and are deleted once replayed. The replay sees the same bytes as from an
+ * ImmutableDB directory; only a host with a small disk is needed. See {@link
+ * com.zw3rk.bean.node.mithril.history.StreamedChunkWindow}.
+ *
+ * <pre>
+ *   --mithril-stream            stream chunks from the Mithril CDN (needs --network; no --immutable)
+ *   --to-chunk &lt;N&gt;             last chunk, inclusive (default: the digest list's last)
+ *   --window &lt;n&gt;               chunks in flight or spooled ahead of the replay (default 64)
+ *   --fetch-threads &lt;n&gt;        parallel archive fetches (default 4, at most --window; each holds ~3 chunk copies in heap)
+ *   --stream-work-dir &lt;dir&gt;    where verified chunks wait (default: &lt;java.io.tmpdir&gt;/genesis-replay-stream)
+ *   --fetch-retry-minutes &lt;n&gt;  retry one chunk's network failure for up to n minutes (default 30)
+ *   --digests-file &lt;file&gt; | --digests-url &lt;url&gt;   the certified digest list (default: the network's
+ *                              public aggregator)
+ *   --cdn-template &lt;url&gt;       archive URL template with {immutable_file_number} (default: public CDN)
+ *   --aggregator &lt;url&gt;         the aggregator that certifies the list (default: public)
+ * </pre>
+ *
+ * {@code --chunks N} still caps the replay at chunks {@code 0..N-1} in either mode. The Byron
+ * genesis (and the other genesis files) may be gzip-compressed ({@code .gz}).
+ *
+ * <p>Exits non-zero if any dangling input, witness violation, or conservation violation is seen —
+ * so it doubles as a from-genesis validation gate. With {@code --phase2} it additionally re-checks
  * every Conway script-bearing tx's phase-2 validity against the chain's {@code is_valid} flag
  * (ADR-0027, Incr 1; see {@link Phase2GenesisSoak}) and exits non-zero on a <b>dangerous</b>
  * divergence (bean VALID where the chain rejected — the enforce-safety property).
@@ -83,6 +108,18 @@ public final class GenesisReplayMain {
 
   private GenesisReplayMain() {}
 
+  /**
+   * The refusal message when {@code --phase2} runs from a per-epoch cost-model source (EXACT table
+   * or CHAIN-DERIVED fold) on a network with no vendored enacted-PV schedule, else {@code null}.
+   * Package-visible for the fail-closed regression.
+   */
+  static String phase2Refusal(boolean phase2, String network, boolean perEpochCostSource) {
+    if (!phase2 || !perEpochCostSource || EnactedProtocolVersion.forNetwork(network) != null) {
+      return null;
+    }
+    return EnactedProtocolVersion.refusalMessage(network);
+  }
+
   public static void main(String[] args) throws Exception {
     Path immutable = null;
     Path byronGenesis = null;
@@ -99,6 +136,16 @@ public final class GenesisReplayMain {
     Path alonzoGenesis = null;
     Path conwayGenesis = null;
     long conwayProtocolMajor = 10; // deployed-Conway PV at the Conway boundary (override per net)
+    boolean mithrilStream = false;
+    long toChunk = -1;
+    int window = 64;
+    int fetchThreads = 4;
+    Path streamWorkDir = null;
+    int fetchRetryMinutes = 30;
+    Path digestsFile = null;
+    String digestsUrl = null;
+    String cdnTemplate = null;
+    String aggregator = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
@@ -123,13 +170,39 @@ public final class GenesisReplayMain {
         case "--alonzo-genesis" -> alonzoGenesis = Path.of(args[++i]);
         case "--conway-genesis" -> conwayGenesis = Path.of(args[++i]);
         case "--conway-pv" -> conwayProtocolMajor = Long.parseLong(args[++i]);
+        case "--mithril-stream" -> mithrilStream = true;
+        case "--to-chunk" -> toChunk = Long.parseLong(args[++i]);
+        case "--window" -> window = Integer.parseInt(args[++i]);
+        case "--fetch-threads" -> fetchThreads = Integer.parseInt(args[++i]);
+        case "--stream-work-dir" -> streamWorkDir = Path.of(args[++i]);
+        case "--fetch-retry-minutes" -> fetchRetryMinutes = Integer.parseInt(args[++i]);
+        case "--digests-file" -> digestsFile = Path.of(args[++i]);
+        case "--digests-url" -> digestsUrl = args[++i];
+        case "--cdn-template" -> cdnTemplate = args[++i];
+        case "--aggregator" -> aggregator = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
-    if (immutable == null || byronGenesis == null) {
+    if (mithrilStream && (immutable != null || network == null)) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "usage: GenesisReplayMain --immutable <dir> --byron-genesis <file>"
+          "--mithril-stream replaces --immutable and needs --network <mainnet|preprod|preview>");
+      System.exit(2);
+      return;
+    }
+    if (mithrilStream && Boolean.getBoolean("cardano.bean.replay.offheap")) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "--mithril-stream does not support -Dcardano.bean.replay.offheap=true");
+      System.exit(2);
+      return;
+    }
+    if ((immutable == null && !mithrilStream) || byronGenesis == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "usage: GenesisReplayMain (--immutable <dir> | --mithril-stream --network <net>"
+              + " [--to-chunk N --window N --fetch-threads N --stream-work-dir <dir>])"
+              + " --byron-genesis <file>"
               + " [--chunks N] [--key-deposit n] [--progress N]"
               + " [--phase2 --network <net>"
               + " (--shelley-genesis <f> --alonzo-genesis <f> --conway-genesis <f> [--conway-pv N]"
@@ -149,6 +222,16 @@ public final class GenesisReplayMain {
           "--phase2 requires a cost-model source: a vendored exact per-epoch table (--network with"
               + " a vendored table, e.g. preprod), OR the genesis files (--shelley-genesis"
               + " --alonzo-genesis --conway-genesis), OR --conway-snapshot (static)");
+      System.exit(2);
+      return;
+    }
+    // Fail closed (NDC-1 gate tooling): both the EXACT-table and the CHAIN-DERIVED branches cost
+    // each block under the enacted protocol major; without a vendored schedule they would silently
+    // use the block HEADER's advertised major, which runs ahead of the enacted major across every
+    // hard-fork window (the preview/mainnet false HARMFUL / safe-direction artifact).
+    String refusal = phase2Refusal(phase2, network, hasExactTable || perEpoch);
+    if (refusal != null) {
+      LOG.log(System.Logger.Level.ERROR, refusal);
       System.exit(2);
       return;
     }
@@ -186,8 +269,7 @@ public final class GenesisReplayMain {
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b(); // ~1.5x faster per-tx txid hashing, byte-identical
 
-    ByronGenesis genesis =
-        ByronGenesis.parse(Files.readString(byronGenesis, StandardCharsets.UTF_8));
+    ByronGenesis genesis = ByronGenesis.parse(readGenesisText(byronGenesis));
     // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes during the
     // run.
     MultiEraReplay replay = new MultiEraReplay(keyDeposit, 16_000_000);
@@ -200,7 +282,9 @@ public final class GenesisReplayMain {
         "[genesis-replay] seeded %d genesis outputs (magic %d); replaying %s…%n",
         seeded,
         genesis.protocolMagic(),
-        maxChunks == Integer.MAX_VALUE ? "all chunks" : maxChunks + " chunks");
+        maxChunks != Integer.MAX_VALUE
+            ? maxChunks + " chunks"
+            : mithrilStream ? "the Mithril-streamed chunks" : "all chunks");
 
     // ADR-0027 Incr 1/2.5 — the optional from-genesis phase-2 cross-check + the network SlotTime so
     // the ScriptContext validity interval is built in POSIX time (the 8b228174 fix). The soak
@@ -234,6 +318,7 @@ public final class GenesisReplayMain {
       // header PV.
       EnactedProtocolVersion enactedPv =
           network != null ? EnactedProtocolVersion.forNetwork(network) : null;
+      // Invariant (see phase2Refusal): a per-epoch cost source always has a schedule here.
       // Opt-in concurrent phase-2 evaluation (-Dcardano.bean.phase2.parallel=N). Unset/0 keeps the
       // sequential path (today's exact behaviour). N>0 offloads each script tx's CEK evaluation to
       // a
@@ -262,7 +347,7 @@ public final class GenesisReplayMain {
             exactTable.firstEpoch(),
             exactTable.lastEpoch(),
             exactTable.segmentCount(),
-            enactedPv != null ? "koios per-epoch" : "block header",
+            enactedPv != null ? "vendored " + network + " enacted-PV schedule" : "block header",
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else if (perEpoch) {
@@ -283,10 +368,10 @@ public final class GenesisReplayMain {
         // The enacted-PV source (the FIX-2 V1/V2 variant) is used when vendored for the network.
         ChainDerivedCostModels fold =
             ChainDerivedCostModels.fromGenesis(
-                Files.readString(shelleyGenesis),
-                Files.readString(byronGenesis),
-                Files.readString(alonzoGenesis),
-                Files.readString(conwayGenesis),
+                readGenesisText(shelleyGenesis),
+                readGenesisText(byronGenesis),
+                readGenesisText(alonzoGenesis),
+                readGenesisText(conwayGenesis),
                 network,
                 conwayProtocolMajor,
                 snapshotPParams);
@@ -299,7 +384,7 @@ public final class GenesisReplayMain {
                 + " alonzo-genesis, V1/V2 stable from %s, V3 from conway-genesis + Conway gov),"
                 + " enacted-PV=%s, SlotTime=%s, eval=%s%n",
             snapshotPParams != null ? "snapshot" : "(none — Alonzo-genesis V1 only)",
-            enactedPv != null ? "koios per-epoch" : "block header",
+            enactedPv != null ? "vendored " + network + " enacted-PV schedule" : "block header",
             network != null ? network : "raw-slot (no --network)",
             phase2Parallel > 0 ? phase2Parallel + " worker(s)" : "sequential");
       } else {
@@ -321,7 +406,6 @@ public final class GenesisReplayMain {
       }
     }
 
-    long start = System.nanoTime();
     String lastEra = "";
     int chunk = 0;
     // Chunk source: heap byte[] (Files.readAllBytes + ofArray, default) or off-heap reused direct
@@ -337,9 +421,48 @@ public final class GenesisReplayMain {
       int max = maxChunkSize(dir, maxChunks);
       bufs = new ByteBuffer[] {ByteBuffer.allocateDirect(max), ByteBuffer.allocateDirect(max)};
     }
+    // The streaming source: verified Mithril chunks through a bounded on-disk window. Opened (and
+    // the digest list certified) before the first chunk is asked for; closed in the finally below.
+    StreamedChunkWindow opened = null;
+    if (mithrilStream) {
+      try {
+        opened =
+            StreamedChunkWindow.openLive(
+                new StreamedChunkWindow.LiveOptions(
+                    network,
+                    digestsFile,
+                    digestsUrl,
+                    cdnTemplate,
+                    aggregator,
+                    Duration.ofMinutes(fetchRetryMinutes),
+                    fetchThreads,
+                    window,
+                    toChunk,
+                    maxChunks == Integer.MAX_VALUE ? Long.MAX_VALUE : maxChunks,
+                    streamWorkDir != null
+                        ? streamWorkDir
+                        : Path.of(System.getProperty("java.io.tmpdir"), "genesis-replay-stream")),
+                System.out);
+      } catch (java.io.IOException | IllegalArgumentException e) {
+        // Uncertified digest list, unreachable aggregator, a work directory that is an
+        // ImmutableDB, bad options: none of these is "the chain did not validate" (exit 1).
+        LOG.log(
+            System.Logger.Level.ERROR, "[genesis-replay] FAILED to open the mithril stream: " + e);
+        System.exit(2);
+      }
+    }
+    final StreamedChunkWindow stream = opened;
+    // Default-off measurement hook (-Dcardano.bean.replay.heapProbe=N): see HeapProbe.
+    final HeapProbe heapProbe = HeapProbe.fromSystemProperties();
+    // The clock starts after the stream is open: opening certifies the digest list (a minute of
+    // certificate-chain verification) and must not be counted in the replay's tx/s.
+    long start = System.nanoTime();
     LOG.log(
         System.Logger.Level.INFO,
-        "[genesis-replay] chunk source: " + (offHeap ? "off-heap direct" : "heap byte[]"));
+        "[genesis-replay] chunk source: "
+            + (stream != null
+                ? "mithril stream (verified, window " + window + ")"
+                : offHeap ? "off-heap direct" : "heap byte[]"));
     // Prefetch the next chunk on a background thread while the current is validated — I/O is ~11%
     // of
     // the run on a fast disk, and the next read fully overlaps the ~1s/chunk apply.
@@ -351,17 +474,42 @@ public final class GenesisReplayMain {
               return t;
             });
     final ByteBuffer[] fbufs = bufs;
-    Future<MemorySegment> pending = io.submit(() -> nextSeg(dir, 0, offHeap, fbufs));
+    Future<MemorySegment> pending = io.submit(() -> nextSeg(dir, stream, 0, offHeap, fbufs));
     try {
       for (; chunk < maxChunks; chunk++) {
-        MemorySegment seg = pending.get();
+        MemorySegment seg;
+        try {
+          seg = pending.get();
+        } catch (java.util.concurrent.ExecutionException e) {
+          if (e.getCause() instanceof StreamedChunkWindow.VerificationFailure vf) {
+            // Never replay past a chunk that does not match the certified digests.
+            LOG.log(
+                System.Logger.Level.ERROR,
+                "[genesis-replay] FAILED verification at chunk " + chunk + ": " + vf);
+            io.shutdownNow();
+            stream.close();
+            System.exit(2);
+          }
+          if (stream != null && e.getCause() instanceof java.io.IOException io2) {
+            // A fetch that failed past the retry window (CDN outage, spool disk full, aggregator
+            // unreachable) is not a validation failure: exit 2, keep exit 1 for "did not validate".
+            LOG.log(
+                System.Logger.Level.ERROR,
+                "[genesis-replay] FAILED fetch at chunk " + chunk + ": " + io2,
+                io2); // with the cause chain: IOException("closed", cause) hides its cause
+            io.shutdownNow();
+            stream.close();
+            System.exit(2);
+          }
+          throw e;
+        }
         if (seg == null) {
           break; // no more chunks
         }
         int nextChunk = chunk + 1;
         pending =
             nextChunk < maxChunks
-                ? io.submit(() -> nextSeg(dir, nextChunk, offHeap, fbufs))
+                ? io.submit(() -> nextSeg(dir, stream, nextChunk, offHeap, fbufs))
                 : CompletableFuture.completedFuture(null);
         // Apply the whole chunk in one batch so its witnesses verify in a single large parallel
         // pass (the throughput path — small per-block batches do not saturate the cores). Slice the
@@ -392,9 +540,15 @@ public final class GenesisReplayMain {
         if (progressEvery > 0 && chunk % progressEvery == 0 && chunk > 0) {
           printProgress(replay, chunk, start);
         }
+        if (heapProbe != null && chunk > 0 && heapProbe.due(chunk)) {
+          heapProbe.sample(chunk, replay, phase2Soak, start);
+        }
       }
     } finally {
       io.shutdownNow();
+      if (stream != null) {
+        stream.close();
+      }
     }
 
     double seconds = (System.nanoTime() - start) / 1e9;
@@ -468,8 +622,13 @@ public final class GenesisReplayMain {
    * the reused direct buffer {@code bufs[c&1]} (ping-ponged, so the prefetch of {@code c+1} fills
    * the other buffer while the foreground decodes this one) → {@code ofBuffer}.
    */
-  private static MemorySegment nextSeg(Path dir, int c, boolean offHeap, ByteBuffer[] bufs)
+  private static MemorySegment nextSeg(
+      Path dir, StreamedChunkWindow stream, int c, boolean offHeap, ByteBuffer[] bufs)
       throws IOException {
+    if (stream != null) {
+      byte[] a = stream.take(c); // null past the last chunk, like a missing file
+      return a == null ? null : MemorySegment.ofArray(a);
+    }
     if (offHeap) {
       ByteBuffer b = readChunkInto(dir, c, bufs[c & 1]);
       return b == null ? null : MemorySegment.ofBuffer(b);
@@ -481,6 +640,16 @@ public final class GenesisReplayMain {
   /**
    * Read chunk {@code c}'s bytes, or {@code null} if it does not exist (end of the ImmutableDB).
    */
+  /** A genesis file as text; a {@code .gz} file is gunzipped (the vendored mainnet Byron one). */
+  static String readGenesisText(Path file) throws IOException {
+    if (file.getFileName().toString().endsWith(".gz")) {
+      try (java.io.InputStream in = new java.util.zip.GZIPInputStream(Files.newInputStream(file))) {
+        return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+      }
+    }
+    return Files.readString(file, StandardCharsets.UTF_8);
+  }
+
   private static byte[] readChunkOrNull(Path dir, int c) throws IOException {
     Path p = dir.resolve(String.format("%05d.chunk", c));
     return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;

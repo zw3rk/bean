@@ -381,9 +381,13 @@ class MempoolStructuredRejectProperties {
   private static Fixture plutus(
       String program, boolean withCollateral, int seed, boolean enforcePhase2) {
     UplcAst.Program parsed = UplcParser.toDeBruijn(UplcParser.parse(program));
+    // NDC-2: a script's bytes are ONE CBOR byte string around the flat (P-PEEL); UTXOW's script
+    // well-formedness (Babbage Rules/Utxow.hs:249-290) now refuses raw flat as MalformedScripts
+    // before phase 2 is reached, which would hide the reasons this property is about.
     WitnessSet.PlutusScript script =
         new WitnessSet.PlutusScript(
-            WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(parsed));
+            WitnessSet.PlutusScript.Language.V3,
+            new CborWriter().writeBytes(UplcFlatEncoder.encode(parsed)).toByteArray());
     Transaction.Input in = input(0xB0 + seed, 0);
     Transaction.Input collateral = input(0xCC, seed);
     long coin = 5_000_000L;

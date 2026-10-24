@@ -112,12 +112,18 @@ public final class GovernanceTracker implements BlockSink {
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> priorDelegations,
       java.util.Map<Credential, Boolean> priorRegistered,
       java.util.Map<Credential, Set<Credential>> priorDrepDelegs,
-      java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot,
+      // NDC-4 committee: the entry immediately before this checkpoint's folds. The outer Optional
+      // is "was there an entry": empty means the cold credential had never authorised (undo
+      // removes it); present holds the entry itself, whose own Optional is the hot credential or,
+      // when empty, the CommitteeMemberResigned marker.
+      java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
+          priorCommitteeHot,
       // WS48 L2: the committee credentials folded by the ranking block AFTER the tick (the
       // post-tick side), as of this checkpoint. Only these are exempt from the epoch-boundary
       // committee prune: a pre-tick EB-closure authorization for a non-member must not shield
       // the key. The undo map above keeps the pre-block values for rollback.
       java.util.Set<Credential> postTickCommitteeHot,
+
       // L-GOVPRUNE: the whole GovState immediately before a boundary prune at this point, or null.
       // The deltas above restore every pruned id's CONTENT; this restores its POSITION. GovState is
       // insertion-ordered and RATIFY breaks priority ties by tabling order, so a pruned proposal
@@ -177,18 +183,22 @@ public final class GovernanceTracker implements BlockSink {
    * no snapshot, and RATIFY counts a committee member's vote only through its hot credential — so
    * without this fold every genesis committee member is permanently "no hot credential", the
    * committee can never accept, and no committee-gated action can be ratified. Absent = the member
-   * has not authorized a hot key (or has resigned its cold credential).
+   * has never authorized a hot key. NDC-4 committee: a resigned member stays in the map with {@code
+   * Optional.empty()} (upstream's {@code CommitteeMemberResigned}), because GOVCERT answers {@code
+   * ConwayCommitteeHasPreviouslyResigned} for it and {@code ConwayCommitteeIsUnknown} for a cold
+   * credential that is absent; RATIFY reads an empty value as "no hot credential", as before.
    */
-  private java.util.Map<Credential, Credential> committeeHotKeys;
+  private java.util.Map<Credential, java.util.Optional<Credential>> committeeHotKeys;
 
   /**
    * The seeded authorizations {@link #rollbackTo} restores when a reorg is deeper than the retained
    * history — the committee twin of {@code seedGovState} / {@code seedDelegationState}.
    */
-  private java.util.Map<Credential, Credential> seedCommitteeHotKeys = java.util.Map.of();
+  private java.util.Map<Credential, java.util.Optional<Credential>> seedCommitteeHotKeys =
+      java.util.Map.of();
 
-  private java.util.Map<Credential, java.util.Optional<Credential>> pendingCommitteeHot =
-      new java.util.LinkedHashMap<>();
+  private java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
+      pendingCommitteeHot = new java.util.LinkedHashMap<>();
 
   /**
    * WS48 L2: the committee credentials the open window folded AFTER the tick (the ranking-block
@@ -529,28 +539,101 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * Seed the committee cold→hot authorizations a boot already knows (the snapshot's {@code
    * VState}); the fold then adds every later {@code auth_committee_hot} / removes every {@code
-   * resign_committee_cold} on top. A from-genesis boot seeds nothing and folds everything.
+   * resign_committee_cold} on top: an {@code auth_committee_hot} rebinds the cold credential's hot
+   * key, a {@code resign_committee_cold} records the resigned marker ({@code Optional.empty()}),
+   * which is kept. A from-genesis boot seeds nothing and folds everything.
    *
    * <p>Call before the first {@link #applyBlock}: this is a seed, not a fold, so it takes no undo
    * delta and a rollback below the retained history restores the empty map rather than this seed.
    */
   public synchronized void seedCommitteeHotAuthorizations(
       java.util.Map<Credential, java.util.Optional<Credential>> authorizations) {
-    committeeHotKeys = new java.util.LinkedHashMap<>();
-    authorizations.forEach((cold, hot) -> hot.ifPresent(h -> committeeHotKeys.put(cold, h)));
+    // A resigned entry (empty) is kept: it is the CommitteeMemberResigned marker, not an absence.
+    committeeHotKeys = new java.util.LinkedHashMap<>(authorizations);
     seedCommitteeHotKeys = java.util.Map.copyOf(committeeHotKeys);
   }
 
   /**
+   * NDC-B11: whether {@link #committeeHotAuthorizations} carries every resigned member's marker.
+   * False only after a TRUST resume from a sidecar that predates the marker ({@link
+   * #markCommitteeMarkersUnknown}): its hot keys are exact, but a member that resigned before the
+   * checkpoint reads as "never authorised", so GOVCERT could not tell a re-authorisation from a
+   * first one. Sticky for the life of the process: only a fresh fold or a snapshot boot restores
+   * the markers, and the checkpoint this tracker feeds records the flag, so the next boot does not
+   * mistake the keys for complete either.
+   */
+  private boolean committeeMarkersKnown = true;
+
+  /**
+   * Record that the seeded committee authorizations lack the resigned markers (an older sidecar).
+   * The committee view built from this tracker is then not a committee state ({@code
+   * ConstitutionalCommitteeState.UNKNOWN}) and RATIFY, which reads an absent and a resigned member
+   * alike, is unaffected.
+   */
+  public synchronized void markCommitteeMarkersUnknown() {
+    committeeMarkersKnown = false;
+  }
+
+  /** Whether the committee authorizations carry every resigned marker; see the field. */
+  public synchronized boolean committeeMarkersKnown() {
+    return committeeMarkersKnown;
+  }
+
+  /**
+   * NDC-B12: the committee authorizations at an exact retained canonical point, without changing
+   * the live tracker or consuming rollback history: the live map at the applied tip, otherwise the
+   * live map with the undo deltas of every checkpoint above {@code point} put back (the committee
+   * twin of {@link #govStateAt}). Empty when {@code point} is not the tip and is not retained.
+   */
+  public synchronized java.util.Optional<java.util.Map<Credential, java.util.Optional<Credential>>>
+      committeeHotAuthorizationsAt(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(new java.util.LinkedHashMap<>(committeeHotKeys));
+    }
+    java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> overrides =
+        new java.util.LinkedHashMap<>();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint checkpoint = it.next();
+      if (checkpoint.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (checkpoint.point().slot() <= point.slot()) {
+        break;
+      }
+      overrides.putAll(checkpoint.priorCommitteeHot());
+    }
+    if (!found) {
+      return java.util.Optional.empty();
+    }
+    java.util.Map<Credential, java.util.Optional<Credential>> at =
+        new java.util.LinkedHashMap<>(committeeHotKeys);
+    overrides.forEach(
+        (cold, entry) -> {
+          if (entry.isPresent()) {
+            at.put(cold, entry.get());
+          } else {
+            at.remove(cold);
+          }
+        });
+    return java.util.Optional.of(at);
+  }
+
+  /**
    * The live committee cold → hot authorizations, in the {@code Optional}-valued shape {@code
-   * SnapshotGovStateLoader.buildInputs} consumes (a cold credential with no hot key maps to {@link
-   * java.util.Optional#empty()} there by lookup default). A defensive copy.
+   * SnapshotGovStateLoader.buildInputs} consumes: a hot credential, or {@link
+   * java.util.Optional#empty()} for a member that RESIGNED (upstream's {@code
+   * CommitteeMemberResigned}). A cold credential that never authorised is absent; every consumer
+   * reads an absent and an empty entry alike as "no hot credential", and only GOVCERT tells them
+   * apart (NDC-4 committee). A defensive copy.
    */
   public synchronized java.util.Map<Credential, java.util.Optional<Credential>>
       committeeHotAuthorizations() {
-    java.util.Map<Credential, java.util.Optional<Credential>> out = new java.util.LinkedHashMap<>();
-    committeeHotKeys.forEach((cold, hot) -> out.put(cold, java.util.Optional.of(hot)));
-    return out;
+    return new java.util.LinkedHashMap<>(committeeHotKeys);
   }
 
   @Override
@@ -1531,7 +1614,7 @@ public final class GovernanceTracker implements BlockSink {
       return java.util.Set.of();
     }
     Checkpoint newest = atNewestCheckpoint ? history.peekLast() : null;
-    java.util.Map<Credential, java.util.Optional<Credential>> undo =
+    java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> undo =
         newest != null ? newest.priorCommitteeHot() : pendingCommitteeHot;
     // The credentials the crossing block's own post-tick certificates wrote. With no newest
     // checkpoint the block was not folded here, so nothing is exempt. Pre-tick EB-closure touches
@@ -1539,7 +1622,8 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Set<Credential> crossingBlock =
         newest != null ? java.util.Set.copyOf(newest.postTickCommitteeHot()) : java.util.Set.of();
     java.util.Set<Credential> removed = new java.util.LinkedHashSet<>();
-    for (java.util.Map.Entry<Credential, Credential> e : committeeHotKeys.entrySet()) {
+    for (java.util.Map.Entry<Credential, java.util.Optional<Credential>> e :
+        committeeHotKeys.entrySet()) {
       Credential cold = e.getKey();
       if (!members.contains(cold) && !crossingBlock.contains(cold)) {
         removed.add(cold);
@@ -1558,15 +1642,12 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * Fold one transaction's committee certificates into {@link #committeeHotKeys}, in certificate
    * order: an {@code auth_committee_hot} binds (or rebinds) the cold credential's hot key, a {@code
-   * resign_committee_cold} removes it.
+   * resign_committee_cold} records the resigned marker ({@code Optional.empty()}), exactly
+   * upstream's {@code Map.insert coldCred (CommitteeHotCredential hot | CommitteeMemberResigned)}.
    */
   private void applyCommitteeCerts(DelegationCerts.TxDelegations d) {
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
-      if (c.hot().isPresent()) {
-        committeeHotKeys.put(c.cold(), c.hot().get());
-      } else {
-        committeeHotKeys.remove(c.cold());
-      }
+      committeeHotKeys.put(c.cold(), c.hot());
     }
   }
 
@@ -1718,8 +1799,8 @@ public final class GovernanceTracker implements BlockSink {
         new java.util.LinkedHashMap<>();
     java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
     java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
-    java.util.Map<Credential, java.util.Optional<Credential>> committeeOverrides =
-        new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
+        committeeOverrides = new java.util.LinkedHashMap<>();
     GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
     Integer majorBase = null; // WS37 L1: the OLDEST undone prior major, if any
     // The DRep activity at the target: the value from before the OLDEST undone change, or, when
@@ -1776,11 +1857,11 @@ public final class GovernanceTracker implements BlockSink {
       // The committee authorizations undo the same way as every other delta: restore each touched
       // cold credential to the value it held immediately before the undone range.
       committeeOverrides.forEach(
-          (cold, hot) -> {
-            if (hot.isPresent()) {
-              committeeHotKeys.put(cold, hot.get());
+          (cold, entry) -> {
+            if (entry.isPresent()) {
+              committeeHotKeys.put(cold, entry.get()); // a hot credential or the resigned marker
             } else {
-              committeeHotKeys.remove(cold);
+              committeeHotKeys.remove(cold); // it had never authorised
             }
           });
     }

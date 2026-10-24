@@ -47,6 +47,8 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.Field;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -84,9 +86,24 @@ final class Regression_n18_hierarchy_parent_redeemers_need_collateral {
   private static final byte[] COLLATERAL_IN = filled(32, 0xC0);
   private static final long ENOUGH = 300_000L;
 
-  /** A Plutus V3 script; phase 1 reads its hash only. */
-  private static final WitnessSet.PlutusScript SCRIPT =
-      new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V3, filled(16, 0x33));
+  /** A well-formed Plutus V3 script (UTXOW script well-formedness deserialises it; NDC-2). */
+  private static final WitnessSet.PlutusScript SCRIPT = wellFormedV3(0x33);
+
+  /**
+   * NDC-2: a WELL-FORMED PlutusV3 script, distinct per {@code marker}. UTXOW's script
+   * well-formedness ({@code validateScriptsWellFormed}, Babbage {@code Rules/Utxow.hs:249-290})
+   * deserialises every witness script, so a placeholder byte string is no longer a script.
+   */
+  private static WitnessSet.PlutusScript wellFormedV3(int marker) {
+    UplcAst.Program program =
+        new UplcAst.Program(
+            new UplcAst.Version(1, 0, 0),
+            new UplcAst.Term.Constant(
+                new UplcAst.Const.IntegerValue(java.math.BigInteger.valueOf(marker))));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(program)).toByteArray());
+  }
 
   /** {@code collateralPercentage} 150; no fee, size, deposit or execution-unit rule engaged. */
   private static final ProtocolParams PP =

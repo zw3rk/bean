@@ -79,6 +79,20 @@ public final class ConwayTx {
       boolean valid) {}
 
   /**
+   * The standalone Conway transaction {@code [transaction_body, transaction_witness_set, bool
+   * valid, auxiliary_data / null]} as a definite four-element array over the <b>retained</b> parts
+   * of {@code t} (cardano-ledger {@code a8202cd7f3} {@code Alonzo/Tx.hs:496-503}, {@code
+   * toCBORForMempoolSubmission}: the body, the witness set and the auxiliary data are memoised, the
+   * flag is written, {@code encodeNullStrictMaybe} for the auxiliary data). It is {@link
+   * TxEnvelope#conway}, the one writer of this envelope. Never a hash input and never on the
+   * forwarding or forge path: the transaction id and every other hash stay on the retained parts,
+   * and the forge assembles block segments from them ({@code BlockForge.assembleBlock}).
+   */
+  public static byte[] encodeTransaction(DecodedTransaction t) {
+    return TxEnvelope.conway(t.rawBody(), t.rawWitnessSet(), t.valid(), t.rawAuxiliaryData());
+  }
+
+  /**
    * Decode a standalone Conway transaction (as submitted over TxSubmission2 or by a client),
    * preserving each part's raw bytes. The decoded body/witnesses drive validation; the raw bytes
    * drive byte-for-byte block inclusion.
@@ -1229,7 +1243,8 @@ public final class ConwayTx {
               // StakeDelegationCerts is the one that carries them onto the PoolParameters. See
               // PoolParameters#readOptionalLeiosKey and lode/research/leios/w30-delta.md. Below
               // decoder version 12 the slot does not exist: the part walk refuses it there (Q2).
-              int leiosKeyFields = PoolParameters.readOptionalLeiosKey(r).consumed();
+              PoolParameters.LeiosKeySlot leiosKeySlot = PoolParameters.readOptionalLeiosKey(r);
+              int leiosKeyFields = leiosKeySlot.consumed();
               if (exactSize) {
                 // 1 + 9 parameters, plus the slot when it is there (poolTxCertDecoder,
                 // Shelley/TxCert.hs:509-512; decodeStakePoolParamsFlat, StakePool.hs:694-710).
@@ -1238,7 +1253,9 @@ public final class ConwayTx {
               // Pool params (script-invisible — captured for pool_dim, Workstream A):
               long pledge = r.readUInt();
               long cost = r.readUInt();
-              double margin = readUnitIntervalAsDouble(r, word64RatioTerms);
+              Ratio marginExact = StakeDelegationCerts.readUnitInterval(r, word64RatioTerms);
+              double margin =
+                  marginExact.numerator().doubleValue() / marginExact.denominator().doubleValue();
               byte[] rewardAccount = readPoolRewardAccount(r); // an account address (N8, Q16)
               List<byte[]> owners = new ArrayList<>();
               // sppOwners is a Set (KeyHash Staking) (State/StakePool.hs:461, a8202cd7f3), read by
@@ -1262,7 +1279,14 @@ public final class ConwayTx {
                     owners.add(owner);
                   });
               List<String> relays = new ArrayList<>();
-              forEachItem(r, () -> relays.add(decodeRelay(r, preConway)));
+              List<Cert.PoolRelay> wireRelays = new ArrayList<>();
+              forEachItem(
+                  r,
+                  () -> {
+                    Cert.PoolRelay relay = decodeRelay(r, preConway);
+                    wireRelays.add(relay);
+                    relays.add(relayDisplay(relay));
+                  });
               certs.add(
                   new Cert.PoolRegister(
                       operator,
@@ -1273,7 +1297,10 @@ public final class ConwayTx {
                       margin,
                       rewardAccount,
                       owners,
-                      relays));
+                      relays,
+                      marginExact,
+                      wireRelays,
+                      leiosKeySlot.rawKey()));
               // 9 params consumed (operator, vrf, pledge, cost, margin, reward, owners, relays,
               // metadata) plus the optional leios_key slot. Drain any trailing field a future era
               // might append, so the reader stays positioned for the next cert — the same defensive
@@ -1334,16 +1361,15 @@ public final class ConwayTx {
               certs.add(new Cert.RegDRep(c, deposit, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 4 : 3);
             }
-            case 18 -> { // update_drep: the credential authorizes; anchor dropped
+            case 18 -> { // update_drep: the credential authorizes; anchor kept
               Credential c = readCredential(r);
               addCredWitness(c, witnesses, scriptWitnesses);
-              certs.add(new Cert.UpdateDRep(c));
               // The anchor slot is anchor / nil (Conway/TxCert.hs:747-763); it is read, so its
-              // size and range are checked, and then dropped.
+              // size and range are checked, and kept (NDC-13: the certificate encoder writes it
+              // back; the ledger state does not retain it).
               boolean hasAnchor = fields < 0 || fields - 2 >= 1;
-              if (hasAnchor) {
-                readAnchor(r);
-              }
+              Cert.Anchor anchor = hasAnchor ? readAnchor(r) : null;
+              certs.add(new Cert.UpdateDRep(c, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 14 -> { // auth_committee_hot: the cold credential authorizes
@@ -1353,14 +1379,12 @@ public final class ConwayTx {
               certs.add(new Cert.AuthHotCommittee(cold, hot));
               RecordFraming.end(r, fields, 3);
             }
-            case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor dropped
+            case 15 -> { // resign_committee_cold: the cold credential authorizes; anchor kept
               Credential cold = readCredential(r);
               addCredWitness(cold, witnesses, scriptWitnesses);
-              certs.add(new Cert.ResignColdCommittee(cold));
-              boolean hasAnchor = fields < 0 || fields - 2 >= 1; // anchor / nil, read then dropped
-              if (hasAnchor) {
-                readAnchor(r);
-              }
+              boolean hasAnchor = fields < 0 || fields - 2 >= 1; // anchor / nil, read and kept
+              Cert.Anchor anchor = hasAnchor ? readAnchor(r) : null;
+              certs.add(new Cert.ResignColdCommittee(cold, Optional.ofNullable(anchor)));
               RecordFraming.end(r, fields, hasAnchor ? 3 : 2);
             }
             case 11 -> { // stake_reg_deleg (to a pool): credential authorizes, then deposit
@@ -1659,34 +1683,14 @@ public final class ConwayTx {
   }
 
   /**
-   * {@code unit_interval = #6.30([num, den])} → the pool {@code margin}.
-   *
-   * <p>Decoded <b>exactly</b> ({@link StakeDelegationCerts#readUnitInterval(CborReader, boolean)},
-   * the same reader the stake fold uses), so a missing or non-30 tag, a zero denominator, a wrong
-   * arity and a value above one are rejected as cardano-ledger's {@code BoundedRatio} decoder
-   * rejects them. Mapping {@code den == 0} to {@code 0.0} — the most operator-favourable margin —
-   * used to admit a pool registration the node drops at deserialization. {@code word64Terms} is the
-   * term domain of the decoder version the body is read at ({@link #word64RatioTerms(int)}): below
-   * 12 a term may be a bignum.
-   *
-   * <p>The {@code double} is only this pass's projection view ({@code Cert.PoolRegister.margin},
-   * consumed by the event projection / pool_dim). The reward calculation reads the exact {@link
-   * Ratio} off {@code PoolParameters.margin()} instead, so no consensus arithmetic goes through
-   * IEEE-754 here.
-   */
-  private static double readUnitIntervalAsDouble(CborReader r, boolean word64Terms) {
-    Ratio margin = StakeDelegationCerts.readUnitInterval(r, word64Terms);
-    return margin.numerator().doubleValue() / margin.denominator().doubleValue();
-  }
-
-  /**
-   * Decode one {@code relay} to a display string for pool_dim's topology column, with the checks
-   * the Haskell type makes. The sigma fold's reader ({@link Relay}) takes a superset of what this
-   * accepts (it ignores an unknown tag and does not bound a DNS name) and applies the same {@code
-   * Word16} port domain, so a relay the verdict accepts is never dropped by the fold; {@code
+   * Decode one {@code relay} with the checks the Haskell type makes, keeping every part the wire
+   * carried ({@link Cert.PoolRelay}; {@link #relayDisplay} derives pool_dim's topology string). The
+   * sigma fold's reader ({@link Relay}) takes a superset of what this accepts (it ignores an
+   * unknown tag and does not bound a DNS name) and applies the same {@code Word16} port domain, so
+   * a relay the verdict accepts is never dropped by the fold; {@code
    * RelayAndPoolMetadataBoundsTest} pins that.
    */
-  private static String decodeRelay(CborReader r, boolean preConway) {
+  private static Cert.PoolRelay decodeRelay(CborReader r, boolean preConway) {
     // decodeRecordSum "StakePoolRelay" (State/StakePool.hs:435-449, a8202cd7f3): tags 0, 1 and 2
     // only, of exactly 4, 3 and 2 elements. A port is a Word16, an IPv4 address 4 bytes, an IPv6
     // address 16, a DnsName at most 128 bytes (64 before decoder version 9).
@@ -1702,23 +1706,24 @@ public final class ConwayTx {
     if (n >= 0 && n != read) {
       throw new TxFieldRefused("relay " + tag + " has " + n + " elements, expected " + read);
     }
-    String relay;
+    Cert.PoolRelay relay;
     int dnsBound = ConwayCbor.textBound(preConway);
     switch ((int) tag) {
       case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
-        String port = readOptPort(r);
-        String ipv4 = readOptAddress(r, 4, "relay ipv4 address");
-        String ipv6 = readOptAddress(r, 16, "relay ipv6 address");
-        String host = ipv4 != null ? ipv4 : (ipv6 != null ? ipv6 : "");
-        relay = (port == null || host.isEmpty()) ? host : host + ":" + port;
+        java.util.OptionalInt port = readOptPort(r);
+        byte[] ipv4 = readOptAddress(r, 4, "relay ipv4 address");
+        byte[] ipv6 = readOptAddress(r, 16, "relay ipv6 address");
+        relay = new Cert.PoolRelay.SingleHostAddr(port, ipv4, ipv6);
       }
       case 1 -> { // single_host_name = [1, port/nil, dns_name]
-        String port = readOptPort(r);
+        java.util.OptionalInt port = readOptPort(r);
         String dns = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
-        relay = port == null ? dns : dns + ":" + port;
+        relay = new Cert.PoolRelay.SingleHostName(port, dns);
       }
       case 2 -> { // multi_host_name = [2, dns_name]
-        relay = ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name");
+        relay =
+            new Cert.PoolRelay.MultiHostName(
+                ConwayCbor.readBoundedText(r, dnsBound, "relay dns_name"));
       }
       default -> throw new TxFieldRefused("unknown relay tag " + tag);
     }
@@ -1728,26 +1733,46 @@ public final class ConwayTx {
     return relay;
   }
 
-  /** A {@code port / nil} as a decimal string, or {@code null} when nil. */
-  private static String readOptPort(CborReader r) {
-    if (r.peekMajorType() == 7) {
-      r.readNull();
-      return null;
-    }
-    return Integer.toString(ConwayCbor.readWord16(r, "relay port"));
+  /**
+   * The display string of a relay for pool_dim's topology column: {@code host[:port]}, the IPv4
+   * dotted, else the IPv6 as hex, else the DNS name. Unchanged from the string the decoder built
+   * before the relay was kept whole.
+   */
+  private static String relayDisplay(Cert.PoolRelay relay) {
+    return switch (relay) {
+      case Cert.PoolRelay.SingleHostAddr a -> {
+        String host =
+            a.ipv4() != null
+                ? dotted(a.ipv4())
+                : (a.ipv6() != null ? HexFormat.of().formatHex(a.ipv6()) : "");
+        yield (a.port().isEmpty() || host.isEmpty()) ? host : host + ":" + a.port().getAsInt();
+      }
+      case Cert.PoolRelay.SingleHostName h ->
+          h.port().isEmpty() ? h.dnsName() : h.dnsName() + ":" + h.port().getAsInt();
+      case Cert.PoolRelay.MultiHostName m -> m.dnsName();
+    };
   }
 
-  /** A {@code bytes(size) / nil} IP address as dotted decimal or hex, {@code null} on nil. */
-  private static String readOptAddress(CborReader r, int size, String what) {
+  private static String dotted(byte[] b) {
+    return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + (b[3] & 0xff);
+  }
+
+  /** A {@code port / nil}: the Word16 port, or empty when nil. */
+  private static java.util.OptionalInt readOptPort(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return java.util.OptionalInt.empty();
+    }
+    return java.util.OptionalInt.of(ConwayCbor.readWord16(r, "relay port"));
+  }
+
+  /** A {@code bytes(size) / nil} IP address, {@code null} on nil. */
+  private static byte[] readOptAddress(CborReader r, int size, String what) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return null;
     }
-    byte[] b = ConwayCbor.readHash(r, size, what);
-    if (size == 4) {
-      return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + "." + (b[3] & 0xff);
-    }
-    return HexFormat.of().formatHex(b);
+    return ConwayCbor.readHash(r, size, what);
   }
 
   /**

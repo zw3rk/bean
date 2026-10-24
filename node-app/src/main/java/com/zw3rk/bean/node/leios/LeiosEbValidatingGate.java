@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -30,6 +31,7 @@ import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -212,6 +214,70 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   private final AtomicLong undecodableSkips = new AtomicLong();
 
   /**
+   * NDC-A16: where Gate B's count-first {@link MonitoredRule} totals go besides this gate's own
+   * accessors. Production wires {@code BlockValidator::recordMonitored} (see {@code
+   * FoldSinkStage}), so a rule counted on a certified EB closure lands in the same totals the soak
+   * and the monitored-rule reports read for followed blocks.
+   */
+  @FunctionalInterface
+  public interface MonitoredSink {
+    void record(MonitoredRule rule, long judged, long divergences, List<String> details);
+  }
+
+  private volatile MonitoredSink monitoredSink = (rule, judged, divergences, details) -> {};
+
+  /** Forward every counted closure's monitored totals to {@code sink} (null: this gate only). */
+  public void setMonitoredSink(MonitoredSink sink) {
+    this.monitoredSink = sink == null ? (rule, judged, divergences, details) -> {} : sink;
+  }
+
+  /** This gate's lifetime monitored totals per rule: {judged, divergences}. Guarded by this. */
+  private final Map<MonitoredRule, long[]> monitored = new EnumMap<>(MonitoredRule.class);
+
+  /**
+   * EB hash (hex) → the announce slot of a closure whose monitored totals were already taken, so a
+   * verdict that is recomputed (the sigma sink consults the gate again for every non-FOLD verdict)
+   * does not count one closure twice. Pruned by slot age with {@link #foldMemo}.
+   */
+  private final Map<String, Long> countedClosures = new ConcurrentHashMap<>();
+
+  /** Times {@code rule} compared a value over the certified EB closures validated so far. */
+  public synchronized long monitoredJudged(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[0];
+  }
+
+  /** Count-first divergences of {@code rule} over the certified EB closures validated so far. */
+  public synchronized long monitoredDivergenceCount(MonitoredRule rule) {
+    long[] counts = monitored.get(rule);
+    return counts == null ? 0 : counts[1];
+  }
+
+  /**
+   * Take {@code applier}'s monitored totals once per closure: into this gate's accessors and the
+   * {@link MonitoredSink}. Vote-time validation never calls this (it would count the same closure
+   * again at certification).
+   */
+  private void absorbMonitored(String ebKey, long announceSlot, LedgerHandleTxApplier applier) {
+    if (countedClosures.putIfAbsent(ebKey, announceSlot) != null) {
+      return;
+    }
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      long judged = applier.monitoredJudged(rule);
+      long divergences = applier.monitoredDivergenceCount(rule);
+      if (judged == 0 && divergences == 0) {
+        continue;
+      }
+      synchronized (this) {
+        long[] counts = monitored.computeIfAbsent(rule, ignored -> new long[2]);
+        counts[0] += judged;
+        counts[1] += divergences;
+      }
+      monitoredSink.record(rule, judged, divergences, applier.monitoredDivergenceDetails(rule));
+    }
+  }
+
+  /**
    * @param liveBase the current live UTxO handle the EB builds on — typically {@code
    *     multiForkSink::selectedHandle}; must return the state <em>before</em> the CertRB folds (the
    *     UTxO wrapper consults the gate before its delegate applies), or {@code null} when there is
@@ -282,7 +348,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       // re-validating against the state its fold just advanced.
       return EbFoldingBlockSink.Verdict.FOLD;
     }
-    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure, null);
+    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure, null, true);
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
       // BEAN-AR-20260818-18: memoise by the CERTIFY slot — the slot at which this verdict joins the
       // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a
@@ -339,14 +405,14 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   /**
    * As {@link #validateForVote(long, byte[], List)}, against {@code announcerLedger} when it is
-   * non-null. That handle is the selected fork captured while the tip was the announcing RB. A
-   * null handle reads {@code liveBase}. The post-deadline sweep passes the capture so a ranking
-   * block adopted after the vote cannot tombstone an input the announcer still holds. Still
-   * bypasses {@link #foldMemo}.
+   * non-null. That handle is the selected fork captured while the tip was the announcing RB. A null
+   * handle reads {@code liveBase}. The post-deadline sweep passes the capture so a ranking block
+   * adopted after the vote cannot tombstone an input the announcer still holds. Still bypasses
+   * {@link #foldMemo}.
    */
   public EbFoldingBlockSink.Verdict validateForVote(
       long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
-    return computeVerdict(announceSlot, ebHash, closure, announcerLedger);
+    return computeVerdict(announceSlot, ebHash, closure, announcerLedger, false);
   }
 
   /**
@@ -356,7 +422,11 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * closure. The forked handles are immutable and discarded.
    */
   private EbFoldingBlockSink.Verdict computeVerdict(
-      long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
+      long announceSlot,
+      byte[] ebHash,
+      List<byte[]> closure,
+      LedgerHandle announcerLedger,
+      boolean countMonitored) {
     // The fold path passes null and reads liveBase, which that caller sampled before the CertRB.
     // A vote passes the announcer snapshot and must not fall through to the tip.
     LedgerHandle base =
@@ -413,6 +483,10 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       return foldClosure(applier, base, announceSlot, ebHash, closure);
     } finally {
       applier.endAccountsPass();
+      if (countMonitored) {
+        // NDC-A16: the count-first rules judged on this closure (the applier runs block-path).
+        absorbMonitored(HexFormat.of().formatHex(ebHash), announceSlot, applier);
+      }
     }
   }
 
@@ -575,6 +649,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
 
   private void pruneMemo(long nowSlot) {
     foldMemo.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
+    countedClosures.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
   }
 
   private static String shortHex(byte[] b) {

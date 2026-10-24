@@ -75,6 +75,11 @@ final class LocalServicesStage {
       AtomicBoolean relayHealthReady,
       AtomicBoolean running,
       java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      // NDC fix5 (R5): the committee seam's counters as one status line, set by LedgerStage once
+      // the
+      // seam is built (the committee is wired much later in the boot); null until then.
+      java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
+          committeeStatus,
       SnapshotNodeQueryState snapshotQueryState) {}
 
   /**
@@ -144,7 +149,12 @@ final class LocalServicesStage {
     final java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer =
         new java.util.concurrent.atomic.AtomicReference<>();
 
-    startMemoryReportLoop(running, sigmaFoldReport, certObservationReport, certCommitteeWarmer);
+    // NDC fix5 (R5): the committee counters ride the same 30s line (see LedgerStage).
+    final java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
+        committeeStatus = new java.util.concurrent.atomic.AtomicReference<>();
+
+    startMemoryReportLoop(
+        running, sigmaFoldReport, certObservationReport, certCommitteeWarmer, committeeStatus);
 
     // Periodic UTxO-overlay checkpoint: persist the live overlay on the follow cadence, not only at
     // shutdown. Without this the on-disk checkpoint trails the chain-store tip by however far the
@@ -248,6 +258,7 @@ final class LocalServicesStage {
         relayHealthReady,
         running,
         sigmaFoldReport,
+        committeeStatus,
         snapshotQueryState);
   }
 }

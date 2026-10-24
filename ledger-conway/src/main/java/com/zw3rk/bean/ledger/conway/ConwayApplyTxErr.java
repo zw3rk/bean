@@ -109,7 +109,14 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.BadTranslation,
         ConwayApplyTxErr.ValidationTagMismatch,
         ConwayApplyTxErr.ProposalCantFollow,
-        ConwayApplyTxErr.InvalidGuardrailsScriptHash {
+        ConwayApplyTxErr.InvalidGuardrailsScriptHash,
+        ConwayApplyTxErr.MalformedReferenceScripts,
+        ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist,
+        ConwayApplyTxErr.UnelectedCommitteeVoters,
+        ConwayApplyTxErr.MempoolFailure,
+        ConwayApplyTxErr.WrongNetworkWithdrawal,
+        ConwayApplyTxErr.WrongNetworkInTxBody,
+        ConwayApplyTxErr.ProposalReturnAccountDoesNotExist {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -189,7 +196,9 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
-   * {@code MalformedScriptWitnesses} (UTXOW Sum 16) — script witnesses that fail to deserialize.
+   * {@code MalformedScriptWitnesses} (UTXOW Sum 16) — the witness-set scripts that fail to
+   * deserialize. This is the witness half only: the reference-script half is the separate {@link
+   * MalformedReferenceScripts} (Sum 17).
    */
   record MalformedScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
     public MalformedScripts {
@@ -416,6 +425,43 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
+   * {@code WrongNetworkWithdrawal} (UTXO Sum 8) — withdrawal reward accounts bound to a different
+   * network. Wire {@code [8, expectedNetwork, NonEmptySet AccountAddress]} (tag 258 set of raw
+   * account bytes). Conway only: the Dijkstra UTXO sum has no such constructor, so a Dijkstra-major
+   * rejection stays text-only. Carries every offending account, in {@code Set} order.
+   */
+  record WrongNetworkWithdrawal(int network, List<byte[]> rewardAccounts)
+      implements ConwayApplyTxErr {
+    public WrongNetworkWithdrawal {
+      rewardAccounts = copyHashes(rewardAccounts);
+    }
+  }
+
+  /**
+   * {@code WrongNetworkInTxBody} (UTXO Sum 16; Dijkstra Sum 15) — the body's declared {@code
+   * network_id} differs from the node's. A {@code Mismatch RelEQ Network}: Conway writes it {@code
+   * ToGroup (swapMismatch mm)} → {@code [16, expected, supplied]}; Dijkstra writes {@code To mm} →
+   * {@code [15, [supplied, expected]]}.
+   */
+  record WrongNetworkInTxBody(int expected, int supplied) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.ProposalReturnAccountDoesNotExist} (GOV Sum 16, also Dijkstra) — a
+   * proposal's deposit-return account is not a registered account. Wire {@code [16,
+   * AccountAddress]} under the {@code ConwayGovFailure} wrapper.
+   */
+  record ProposalReturnAccountDoesNotExist(byte[] rewardAccount) implements ConwayApplyTxErr {
+    public ProposalReturnAccountDoesNotExist {
+      rewardAccount = rewardAccount.clone();
+    }
+
+    @Override
+    public byte[] rewardAccount() {
+      return rewardAccount.clone();
+    }
+  }
+
+  /**
    * {@code ConwayGovPredFailure.ProposalDepositIncorrect} (LEDGER {@code ConwayGovFailure}=3 → GOV
    * Sum 4) — a governance proposal's deposit does not match the protocol-required amount. A {@code
    * Mismatch RelEQ Coin} encoded {@code ToGroup} (no swap) → {@code [provided, required]}. Maps to
@@ -524,6 +570,46 @@ public sealed interface ConwayApplyTxErr
    * {@code ConwayCommitteeHasPreviouslyResigned} (GOVCERT Sum 3) — a member who already resigned.
    */
   record CommitteeHasPreviouslyResigned(Cred member) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.UnelectedCommitteeVoters} (GOV Sum 18, from protocol major 11) —
+   * votes by committee hot credentials that are not authorised hot credentials of an elected
+   * member. A {@code NonEmpty (Credential HotCommitteeRole)}, wire-encoded as a plain list (not a
+   * tagged set) in {@code Set} order: a script before a key hash, then the hash bytes.
+   * cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Gov.hs:220, 302-303, 478-481}.
+   */
+  record UnelectedCommitteeVoters(List<Cred> hotCredentials) implements ConwayApplyTxErr {
+    public UnelectedCommitteeVoters {
+      hotCredentials = List.copyOf(hotCredentials);
+    }
+  }
+
+  /**
+   * {@code ConwayLedgerPredFailure.ConwayMempoolFailure Text} (LEDGER Sum 7) — a refusal of the
+   * MEMPOOL rule that wraps LEDGER, not of a block's LEDGER rule (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/Ledger.hs:129, 254, 273}, {@code Conway/Rules/Mempool.hs:126-140}; the
+   * relays' {@code cardano-ledger-conway-1.22.1.0}: {@code :145, 267, 286}, {@code Mempool.hs:
+   * 120-134}). bean raises it for one policy: below protocol major 11 an unelected committee voter
+   * is refused by the mempool alone ({@link #UNELECTED_VOTERS_PREFIX}); a block carrying the vote
+   * is valid. A consumer that judges LEDGER semantics (the reference harness) drops it with {@link
+   * #isUnelectedVotersPolicy}.
+   *
+   * @param text the failure text, as upstream's {@code Text} field
+   */
+  record MempoolFailure(String text) implements ConwayApplyTxErr {
+    /** The text upstream prefixes to the unelected-voters refusal ({@code Mempool.hs:131}). */
+    public static final String UNELECTED_VOTERS_PREFIX =
+        "Unelected committee members are not allowed to cast votes: ";
+
+    public MempoolFailure {
+      java.util.Objects.requireNonNull(text, "text");
+    }
+
+    /** Whether this is the mempool-only refusal of unelected committee voters (major &lt;= 10). */
+    public boolean isUnelectedVotersPolicy() {
+      return text.startsWith(UNELECTED_VOTERS_PREFIX);
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.GovActionsDoNotExist} (LEDGER {@code ConwayGovFailure}=3 → GOV Sum
@@ -718,6 +804,19 @@ public sealed interface ConwayApplyTxErr
    * type; the decoder matches the tag without reading the (complex) {@code GovAction}.
    */
   record ZeroTreasuryWithdrawals() implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayGovPredFailure.TreasuryWithdrawalReturnAccountsDoNotExist} (GOV Sum 17) — a
+   * treasury-withdrawal proposal pays accounts that are not registered after CERTS. A {@code
+   * NonEmpty AccountAddress}, in the order of upstream's {@code Map.keys}; wire {@code [17,
+   * [account...]]} (cardano-ledger {@code a8202cd7f3} {@code Rules/Gov.hs:215, 254, 296}).
+   */
+  record TreasuryWithdrawalReturnAccountsDoNotExist(List<byte[]> rewardAccounts)
+      implements ConwayApplyTxErr {
+    public TreasuryWithdrawalReturnAccountsDoNotExist {
+      rewardAccounts = copyHashes(rewardAccounts);
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.DisallowedProposalDuringBootstrap} (GOV Sum 12) — a non-allowed
@@ -1012,6 +1111,20 @@ public sealed interface ConwayApplyTxErr
     public InvalidGuardrailsScriptHash {
       provided = provided == null ? null : provided.clone();
       expected = expected == null ? null : expected.clone();
+    }
+  }
+
+  /**
+   * {@code MalformedReferenceScripts} (UTXOW Sum 17, {@code NonEmptySet ScriptHash}) — the
+   * reference scripts of the transaction's outputs and collateral-return output that fail to
+   * deserialize at the ledger's protocol version (NDC-2; cardano-ledger {@code a8202cd7f3} {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:249-290}; tag {@code
+   * cardano-ledger-conway-1.22.1.0} {@code :253-277}; Conway {@code Sum 17} at {@code
+   * Conway/Rules/Utxow.hs:255}, pin).
+   */
+  record MalformedReferenceScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
+    public MalformedReferenceScripts {
+      scriptHashes = copyHashes(scriptHashes);
     }
   }
 

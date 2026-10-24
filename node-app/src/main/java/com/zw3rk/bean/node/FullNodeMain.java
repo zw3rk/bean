@@ -690,9 +690,33 @@ public final class FullNodeMain {
    * ({@link #restore}), not the snapshot's.
    */
   static final class LiveCommittee {
+    /** Adoptions kept for {@link #membersAt}: committee changes are rare (one per enactment). */
+    private static final int HISTORY_LIMIT = 16;
+
+    /** The members in force BEFORE the adoption made while folding the block at {@code slot}. */
+    private record Adoption(long slot, Map<Credential, Long> before) {}
+
     private Map<Credential, Long> members;
     private com.zw3rk.bean.ledger.conway.Ratio quorum;
     private boolean present;
+
+    /** Newest last. The membership changes only at an epoch boundary, when the monitor adopts. */
+    private final java.util.ArrayDeque<Adoption> history = new java.util.ArrayDeque<>();
+
+    /** The slot of the block whose fold is adopting, or -1 when none declared (no history kept). */
+    private long adoptingSlot = -1L;
+
+    /** Points before this slot are not answered by {@link #membersAt}: their adoptions dropped. */
+    private long retainedFromSlot = Long.MIN_VALUE;
+
+    /**
+     * NDC-B18 fix4: the newest epoch the RATIFY monitor has entered, i.e. whose boundary work (this
+     * committee's {@link #adopt} and the governance tracker's hot-key prune) is done. The members
+     * and the hot keys describe a point only when its epoch is at most this. Volatile and never
+     * read under the monitor's lock: admission reads it under the mempool monitor while {@code
+     * RatifyMonitor.applyBlock} holds its own while it calls into the mempool.
+     */
+    private volatile long enteredEpoch = Long.MIN_VALUE;
 
     LiveCommittee(
         Map<Credential, Long> members,
@@ -703,8 +727,105 @@ public final class FullNodeMain {
       this.present = present;
     }
 
+    /**
+     * NDC fix5 (L2/R4): the first epoch whose boundary the RATIFY monitor SKIPPED (a missing prior
+     * pulser, or a tally that threw) and no later tallied boundary, sidecar or rollback has
+     * cleared; {@code Long.MAX_VALUE} when none. From that epoch on the members, the hot keys, the
+     * proposal set and the roots may differ from the chain's, so the committee view of such a point
+     * is not a committee state (see {@code CommitteeStateSource}). Volatile and never read under
+     * the monitor's lock, like {@link #enteredEpoch}; the monitor is its only writer.
+     */
+    private volatile long staleFromEpoch = Long.MAX_VALUE;
+
+    /** The seed of {@link #enteredEpoch()}: the last epoch the boot did NOT monitor. */
+    LiveCommittee enteredEpochSeed(long bootstrapEpoch) {
+      this.enteredEpoch = bootstrapEpoch;
+      return this;
+    }
+
+    /** Published by the RATIFY monitor once an epoch's boundary work is done (or undone). */
+    void enteredEpoch(long epoch) {
+      this.enteredEpoch = epoch;
+    }
+
+    /** The newest epoch whose boundary work this committee has seen; see the field. */
+    long enteredEpoch() {
+      return enteredEpoch;
+    }
+
+    /** The boundary into {@code epoch} skipped its tally; see {@link #staleFromEpoch}. */
+    void skipped(long epoch) {
+      staleFromEpoch = Math.min(staleFromEpoch, epoch);
+    }
+
+    /** A tallied boundary (or a sidecar) at or after the stale epoch re-establishes the view. */
+    void tallied(long epoch) {
+      if (epoch >= staleFromEpoch) {
+        staleFromEpoch = Long.MAX_VALUE;
+      }
+    }
+
+    /** A rollback below the stale epoch: the re-crossing re-decides. */
+    void rolledBack(long epoch) {
+      if (epoch < staleFromEpoch) {
+        staleFromEpoch = Long.MAX_VALUE;
+      }
+    }
+
+    /** The first epoch whose boundary was skipped and not since repaired; see the field. */
+    long staleFromEpoch() {
+      return staleFromEpoch;
+    }
+
+    /**
+     * NDC-B18: the next {@link #adopt} is made while folding the block at {@code slot} (the first
+     * block of the epoch the enactment takes effect in), so {@link #membersAt} can answer for the
+     * points before it. Not called: the change is applied and no history is kept.
+     */
+    synchronized void adoptingAt(long slot) {
+      this.adoptingSlot = slot;
+    }
+
+    /**
+     * NDC-B18: the members in force at {@code point}: the live ones, less every adoption made by a
+     * block after it. Empty when {@code point} is older than the history kept. Monitor-local like
+     * the committee itself: a reorg across a boundary does not roll the adoption back, so a point
+     * on a competing branch below the adopting block gets the members before it, which is right
+     * for the point and is what the branch's own fold re-derives.
+     */
+    synchronized Optional<Map<Credential, Long>> membersAt(
+        com.zw3rk.bean.ledger.conway.LedgerPoint point) {
+      if (point == null || point.slot() < retainedFromSlot) {
+        return Optional.empty();
+      }
+      Map<Credential, Long> at = members;
+      for (java.util.Iterator<Adoption> it = history.descendingIterator(); it.hasNext(); ) {
+        Adoption adoption = it.next();
+        if (point.slot() >= adoption.slot()) {
+          break;
+        }
+        at = adoption.before();
+      }
+      return Optional.of(at);
+    }
+
     /** Apply the committee half of an outcome's enacted actions, read from {@code gov}. */
     synchronized void adopt(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
+      Map<Credential, Long> membersBefore = members;
+      try {
+        adoptEnacted(gov, o);
+      } finally {
+        if (adoptingSlot >= 0 && !members.equals(membersBefore)) {
+          history.addLast(new Adoption(adoptingSlot, membersBefore));
+          while (history.size() > HISTORY_LIMIT) {
+            retainedFromSlot = Math.max(retainedFromSlot, history.removeFirst().slot());
+          }
+        }
+        adoptingSlot = -1L;
+      }
+    }
+
+    private void adoptEnacted(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
       for (com.zw3rk.bean.ledger.conway.Governance.GovActionId id : o.enactedIds()) {
         var action = gov.proposal(id).map(p -> p.action()).orElse(null);
         if (action
@@ -741,6 +862,8 @@ public final class FullNodeMain {
       members = Map.copyOf(committee.members());
       quorum = committee.quorum();
       present = committee.present();
+      history.clear(); // the adoptions of the state this replaces say nothing about the restored one
+      staleFromEpoch = Long.MAX_VALUE; // an exact committee from a sidecar repairs a skipped one
     }
 
     synchronized com.zw3rk.bean.ledger.conway.Ratio quorum() {

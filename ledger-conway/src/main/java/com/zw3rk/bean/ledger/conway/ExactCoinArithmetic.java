@@ -38,14 +38,6 @@ final class ExactCoinArithmetic {
     return result;
   }
 
-  static BigInteger subtract(BigInteger left, BigInteger right, String field) {
-    BigInteger result = left.subtract(right);
-    if (result.signum() < 0) {
-      throw new ValidationException(field + " must be non-negative, was " + result);
-    }
-    return result;
-  }
-
   static BigInteger multiply(BigInteger left, long right, String field) {
     return left.multiply(coin(right, field));
   }

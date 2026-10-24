@@ -28,6 +28,8 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -128,9 +130,18 @@ final class W36WithdrawalFixtures {
     return account;
   }
 
-  /** A Plutus V3 script whose UPLC bytes are {@code marker}-filled — only its hash matters here. */
+  /** A well-formed Plutus V3 script, distinct per {@code marker}; its hash is what matters here. */
   static WitnessSet.PlutusScript plutusV3(int marker) {
-    return new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V3, filled(16, marker));
+    // NDC-2: well-formed (UTXOW script well-formedness deserialises every witness script) and
+    // distinct per marker: (program 1.0.0 (con integer marker)).
+    UplcAst.Program program =
+        new UplcAst.Program(
+            new UplcAst.Version(1, 0, 0),
+            new UplcAst.Term.Constant(
+                new UplcAst.Const.IntegerValue(java.math.BigInteger.valueOf(marker))));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(program)).toByteArray());
   }
 
   /**
@@ -359,7 +370,9 @@ final class W36WithdrawalFixtures {
     return validator;
   }
 
-  /** As {@link #validator}, but discriminating reward/output addresses against {@code networkId}. */
+  /**
+   * As {@link #validator}, but discriminating reward/output addresses against {@code networkId}.
+   */
   static DijkstraLedgerValidator validatorOnNetwork(
       Map<Transaction.Input, UtxoEntry> utxo, RewardAccountView view, int networkId) {
     DijkstraLedgerValidator validator =

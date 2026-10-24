@@ -24,225 +24,247 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The per-builtin CPU + memory cost functions, loaded from the vendored
- * {@code builtinCostModelE.json} (see {@code resources/cost-model/README.md}).
+ * The per-builtin CPU + memory cost functions, loaded from the vendored {@code
+ * builtinCostModelE.json} (see {@code resources/cost-model/README.md}).
  *
- * <p>Each builtin maps to a {@code cpu} and a {@code memory} {@link CostingFun}.
- * To cost a saturated builtin application we compute the size of each argument
- * (via {@link ExMemory}, with a few per-builtin overrides where Plutus feeds an
- * argument through a special size measure) and evaluate both functions.
+ * <p>Each builtin maps to a {@code cpu} and a {@code memory} {@link CostingFun}. To cost a
+ * saturated builtin application we compute the size of each argument (via {@link ExMemory}, with a
+ * few per-builtin overrides where Plutus feeds an argument through a special size measure) and
+ * evaluate both functions.
  */
 public final class BuiltinCostModel {
 
   private static final System.Logger LOG = System.getLogger(BuiltinCostModel.class.getName());
 
-    /**
-     * A builtin's two cost functions plus {@code argMask} — the union of the argument indices the
-     * two of them read. See {@link CostingFun.Model}: an argument whose size neither function reads
-     * must not be measured at all (P-DATACOST), because measuring a {@code Data} argument is an
-     * O(bytes × depth) re-decoding walk that would otherwise be performed for free.
-     */
-    private record Entry(CostingFun cpu, CostingFun mem, int argMask) {}
+  /**
+   * A builtin's two cost functions plus {@code argMask} — the union of the argument indices the two
+   * of them read. See {@link CostingFun.Model}: an argument whose size neither function reads must
+   * not be measured at all (P-DATACOST), because measuring a {@code Data} argument is an O(bytes ×
+   * depth) re-decoding walk that would otherwise be performed for free.
+   */
+  private record Entry(CostingFun cpu, CostingFun mem, int argMask) {}
 
-    private final Map<UplcAst.BuiltinFunction, Entry> entries;
+  private final Map<UplcAst.BuiltinFunction, Entry> entries;
 
-    private BuiltinCostModel(Map<UplcAst.BuiltinFunction, Entry> entries) {
-        this.entries = entries;
+  private BuiltinCostModel(Map<UplcAst.BuiltinFunction, Entry> entries) {
+    this.entries = entries;
+  }
+
+  /** The default model parsed from the vendored variant-E parameters. */
+  static final BuiltinCostModel DEFAULT = load("/cost-model/builtinCostModelE.json");
+
+  /** Parse a builtin cost model from a classpath JSON resource. */
+  static BuiltinCostModel load(String resource) {
+    return fromObject(MiniJson.parseObject(readResource(resource)));
+  }
+
+  /**
+   * Build a builtin cost model from an already-parsed object — the same shape {@link #load} parses
+   * from JSON. Shared so a model reconstructed from an on-chain flat vector ({@link
+   * CostModelFromFlat}) is built through the identical {@link CostingFun#fromJson} path as the
+   * vendored variant-E JSON.
+   */
+  static BuiltinCostModel fromObject(Map<String, Object> obj) {
+    // Index our enum's builtins by their canonical textual (JSON) name.
+    Map<String, UplcAst.BuiltinFunction> byName = new java.util.HashMap<>();
+    for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
+      byName.put(UplcParser.builtinName(b), b);
     }
-
-    /** The default model parsed from the vendored variant-E parameters. */
-    static final BuiltinCostModel DEFAULT = load("/cost-model/builtinCostModelE.json");
-
-    /** Parse a builtin cost model from a classpath JSON resource. */
-    static BuiltinCostModel load(String resource) {
-        return fromObject(MiniJson.parseObject(readResource(resource)));
+    var map = new EnumMap<UplcAst.BuiltinFunction, Entry>(UplcAst.BuiltinFunction.class);
+    for (var e : obj.entrySet()) {
+      UplcAst.BuiltinFunction fn = byName.get(e.getKey());
+      if (fn == null) {
+        continue; // a builtin we don't model (none expected for variant E)
+      }
+      @SuppressWarnings("unchecked")
+      Map<String, Object> spec = (Map<String, Object>) e.getValue();
+      CostingFun.Model cpu = CostingFun.parse(spec.get("cpu"));
+      CostingFun.Model mem = CostingFun.parse(spec.get("memory"));
+      map.put(fn, new Entry(cpu.fn(), mem.fn(), cpu.argMask() | mem.argMask()));
     }
+    return new BuiltinCostModel(map);
+  }
 
-    /**
-     * Build a builtin cost model from an already-parsed object — the same shape
-     * {@link #load} parses from JSON. Shared so a model reconstructed from an
-     * on-chain flat vector ({@link CostModelFromFlat}) is built through the
-     * identical {@link CostingFun#fromJson} path as the vendored variant-E JSON.
-     */
-    static BuiltinCostModel fromObject(Map<String, Object> obj) {
-        // Index our enum's builtins by their canonical textual (JSON) name.
-        Map<String, UplcAst.BuiltinFunction> byName = new java.util.HashMap<>();
-        for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
-            byName.put(UplcParser.builtinName(b), b);
+  /**
+   * The execution budget of one saturated builtin application, given its (already-forced) constant
+   * arguments — measured under the post-vanRossem string measure ({@code VARIANT_D}).
+   */
+  ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args) {
+    return cost(fn, args, true);
+  }
+
+  /**
+   * As {@link #cost(UplcAst.BuiltinFunction, List)}, but measuring string arguments under {@code
+   * variant}: upstream costs {@code appendString}, {@code equalsString} and {@code encodeUtf8} by
+   * character count in {@code VARIANT_A..VARIANT_C} and by {@code TextCostedByByteLength} from
+   * {@code VARIANT_D} on (see {@link ExMemory#stringWords}).
+   */
+  ExBudget cost(
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      CostModelFromFlat.CostModelTemplate variant) {
+    return cost(fn, args, variant.textCostedByByteLength());
+  }
+
+  /**
+   * As {@link #cost(UplcAst.BuiltinFunction, List)}, with the {@code Text} argument measure
+   * selected: {@code textByBytes} sizes a string by its UTF-8 byte length {@code quot} 4 (the
+   * semantics variants D-G, and the default variant-E model), {@code false} by its character count
+   * (variants A-C). See {@link CostModelFromFlat.CostModelTemplate#textCostedByByteLength}.
+   */
+  ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
+    }
+    long[] sizes = argSizes(fn, args, e.argMask(), textByBytes);
+    return costFromSizes(fn, sizes);
+  }
+
+  /**
+   * The union of the argument indices this model's {@code cpu} and {@code memory} functions read
+   * for {@code fn} (bit {@code i} = argument {@code i}), or {@code -1} when the model has no entry
+   * for it. See {@link CostingFun.Model} (P-DATACOST).
+   */
+  int argMask(UplcAst.BuiltinFunction fn) {
+    Entry e = entries.get(fn);
+    return e == null ? -1 : e.argMask();
+  }
+
+  /**
+   * The execution budget of a builtin from <em>already-computed</em> argument sizes, bypassing the
+   * argument-to-size measure. Used by the A3 cross-check to compare two models' cost functions
+   * point-wise on a sweep of sizes (so equal output proves identical shape + coefficients). Returns
+   * {@link ExBudget#ZERO} for a builtin the model has no entry for.
+   */
+  ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long[] sizes) {
+    Entry e = entries.get(fn);
+    if (e == null) {
+      return ExBudget.ZERO;
+    }
+    return new ExBudget(e.cpu().cost(sizes), e.mem().cost(sizes));
+  }
+
+  /**
+   * The sizes fed to the cost functions: the default {@link ExMemory#memUsage} for each argument (a
+   * {@code Text} by {@code textByBytes}, see {@link #cost( UplcAst.BuiltinFunction, List,
+   * boolean)}), with the per-builtin overrides where Plutus uses a special size measure (the width
+   * as words for {@code integerToByteString}, a Value's max-depth for {@code lookupCoin}/{@code
+   * insertCoin}, the Data node count for {@code unValueData}, …).
+   *
+   * <p><b>P-DATACOST.</b> A size is computed only for an index in {@code argMask} — the arguments
+   * this builtin's cpu/memory functions actually read. Every other entry stays {@code 0} and is
+   * never looked at, so the returned budget is byte-identical to measuring everything; what changes
+   * is only that the measure does not <em>run</em>. That matters because {@link ExMemory#memUsage}
+   * of a {@code Data} argument is an O(bytes × depth) re-decoding tree walk, and 565 of the ~1010
+   * cost functions across the vendored variants are {@code constant_cost} — including every {@code
+   * un*Data}/{@code *Data} builtin — so that walk was performed on attacker-controlled input and
+   * charged nothing. Upstream never performs it either: {@code memoryUsage} is a lazy {@code
+   * CostRose} and {@code runOneArgumentModel (ModelOneArgumentConstantCost c) = lazy $ \_ ->
+   * CostLast c} discards the thunk unforced.
+   */
+  private static long[] argSizes(
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      int argMask,
+      CostModelFromFlat.CostModelTemplate variant) {
+    return argSizes(fn, args, argMask, variant.textCostedByByteLength());
+  }
+
+  private static long[] argSizes(
+      UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int argMask, boolean textByBytes) {
+    long[] sizes = new long[args.size()];
+    if (argMask == 0) {
+      return sizes; // no cost function reads any size: measure nothing at all
+    }
+    for (int i = 0; i < args.size(); i++) {
+      if ((argMask & (1 << i)) != 0) {
+        UplcAst.Const a = args.get(i);
+        // NDC-1: a Text argument is measured per semantics variant (characters under A-C,
+        // UTF-8 bytes quot 4 under D-G); every other constant has one measure.
+        sizes[i] =
+            !textByBytes && a instanceof UplcAst.Const.StringValue(var text)
+                ? ExMemory.textCharacters(text)
+                : ExMemory.memUsage(a);
+      }
+    }
+    // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the
+    // bytestring-comparison builtins so a cost divergence can be reconciled to the exact call.
+    if (Boolean.getBoolean("cardano.bean.rca.bsdump")
+        && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
+            || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
+      StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
+      for (UplcAst.Const a : args) {
+        if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
+          dbg.append(bs.length).append(' ');
         }
-        var map = new EnumMap<UplcAst.BuiltinFunction, Entry>(UplcAst.BuiltinFunction.class);
-        for (var e : obj.entrySet()) {
-            UplcAst.BuiltinFunction fn = byName.get(e.getKey());
-            if (fn == null) {
-                continue; // a builtin we don't model (none expected for variant E)
-            }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> spec = (Map<String, Object>) e.getValue();
-            CostingFun.Model cpu = CostingFun.parse(spec.get("cpu"));
-            CostingFun.Model mem = CostingFun.parse(spec.get("memory"));
-            map.put(fn, new Entry(cpu.fn(), mem.fn(), cpu.argMask() | mem.argMask()));
-        }
-        return new BuiltinCostModel(map);
+      }
+      dbg.append("sizes=").append(java.util.Arrays.toString(sizes));
+      LOG.log(System.Logger.Level.WARNING, dbg);
     }
+    switch (fn) {
+      case INTEGER_TO_BYTE_STRING -> {
+        // arg1 (the width) is NumBytesCostedAsNumWords.
+        if (reads(argMask, 1)
+            && sizes.length > 1
+            && args.get(1) instanceof UplcAst.Const.IntegerValue(var w)) {
+          sizes[1] = ExMemory.numBytesAsWords(w);
+        }
+      }
+      case REPLICATE_BYTE -> {
+        // arg0 (the count) is NumBytesCostedAsNumWords.
+        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
+          sizes[0] = ExMemory.numBytesAsWords(n);
+        }
+      }
+      case LOOKUP_COIN -> {
+        // arg2 (the Value) is ValueMaxDepth.
+        if (reads(argMask, 2)
+            && sizes.length > 2
+            && args.get(2) instanceof UplcAst.Const.ValueValue(var v)) {
+          sizes[2] = ExMemory.valueMaxDepth(v);
+        }
+      }
+      case INSERT_COIN -> {
+        // arg3 (the Value) is ValueMaxDepth.
+        if (reads(argMask, 3)
+            && sizes.length > 3
+            && args.get(3) instanceof UplcAst.Const.ValueValue(var v)) {
+          sizes[3] = ExMemory.valueMaxDepth(v);
+        }
+      }
+      case UN_VALUE_DATA -> {
+        // arg0 (the Data) is costed by its node count.
+        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.DataValue(var cbor)) {
+          sizes[0] = ExMemory.dataNodeCount(cbor);
+        }
+      }
+      case DROP_LIST -> {
+        // arg0 (the drop count) is IntegerCostedLiterally (|n|).
+        if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
+          sizes[0] = ExMemory.integerLiterally(n);
+        }
+      }
+      default -> {
+        /* default measures already computed */
+      }
+    }
+    return sizes;
+  }
 
-    /**
-     * The execution budget of one saturated builtin application, given its
-     * (already-forced) constant arguments — measured under the post-vanRossem
-     * string measure ({@code VARIANT_D}).
-     */
-    ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args) {
-        return cost(fn, args, CostModelFromFlat.CostModelTemplate.VARIANT_D);
-    }
+  /** Whether argument {@code i}'s size is read by either cost function (see {@code argMask}). */
+  private static boolean reads(int argMask, int i) {
+    return (argMask & (1 << i)) != 0;
+  }
 
-    /**
-     * As {@link #cost(UplcAst.BuiltinFunction, List)}, but measuring string
-     * arguments under {@code variant}: upstream costs {@code appendString},
-     * {@code equalsString} and {@code encodeUtf8} by character count in
-     * {@code VARIANT_A..VARIANT_C} and by {@code TextCostedByByteLength} from
-     * {@code VARIANT_D} on (see {@link ExMemory#stringWords}).
-     */
-    ExBudget cost(
-            UplcAst.BuiltinFunction fn,
-            List<UplcAst.Const> args,
-            CostModelFromFlat.CostModelTemplate variant) {
-        Entry e = entries.get(fn);
-        if (e == null) {
-            throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
-        }
-        long[] sizes = argSizes(fn, args, e.argMask(), variant);
-        return costFromSizes(fn, sizes);
+  private static String readResource(String resource) {
+    try (InputStream in = BuiltinCostModel.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("cost-model resource not found: " + resource);
+      }
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException ex) {
+      throw new IllegalStateException("failed to read cost-model resource " + resource, ex);
     }
-
-    /**
-     * The union of the argument indices this model's {@code cpu} and {@code memory} functions read
-     * for {@code fn} (bit {@code i} = argument {@code i}), or {@code -1} when the model has no
-     * entry for it. See {@link CostingFun.Model} (P-DATACOST).
-     */
-    int argMask(UplcAst.BuiltinFunction fn) {
-        Entry e = entries.get(fn);
-        return e == null ? -1 : e.argMask();
-    }
-
-    /**
-     * The execution budget of a builtin from <em>already-computed</em> argument
-     * sizes, bypassing the argument-to-size measure. Used by the A3 cross-check to
-     * compare two models' cost functions point-wise on a sweep of sizes (so equal
-     * output proves identical shape + coefficients). Returns {@link ExBudget#ZERO}
-     * for a builtin the model has no entry for.
-     */
-    ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long[] sizes) {
-        Entry e = entries.get(fn);
-        if (e == null) {
-            return ExBudget.ZERO;
-        }
-        return new ExBudget(e.cpu().cost(sizes), e.mem().cost(sizes));
-    }
-
-    /**
-     * The sizes fed to the cost functions: the default {@link ExMemory#memUsage}
-     * for each argument, with the per-builtin overrides where Plutus uses a
-     * special size measure (the width as words for {@code integerToByteString},
-     * a Value's max-depth for {@code lookupCoin}/{@code insertCoin}, the Data
-     * node count for {@code unValueData}, …).
-     *
-     * <p><b>P-DATACOST.</b> A size is computed only for an index in {@code argMask} — the arguments
-     * this builtin's cpu/memory functions actually read. Every other entry stays {@code 0} and is
-     * never looked at, so the returned budget is byte-identical to measuring everything; what
-     * changes is only that the measure does not <em>run</em>. That matters because
-     * {@link ExMemory#memUsage} of a {@code Data} argument is an O(bytes × depth) re-decoding tree
-     * walk, and 565 of the ~1010 cost functions across the vendored variants are
-     * {@code constant_cost} — including every {@code un*Data}/{@code *Data} builtin — so that walk
-     * was performed on attacker-controlled input and charged nothing. Upstream never performs it
-     * either: {@code memoryUsage} is a lazy {@code CostRose} and
-     * {@code runOneArgumentModel (ModelOneArgumentConstantCost c) = lazy $ \_ -> CostLast c}
-     * discards the thunk unforced.
-     */
-    private static long[] argSizes(
-            UplcAst.BuiltinFunction fn,
-            List<UplcAst.Const> args,
-            int argMask,
-            CostModelFromFlat.CostModelTemplate variant) {
-        long[] sizes = new long[args.size()];
-        if (argMask == 0) {
-            return sizes; // no cost function reads any size: measure nothing at all
-        }
-        for (int i = 0; i < args.size(); i++) {
-            if ((argMask & (1 << i)) != 0) {
-                sizes[i] = ExMemory.memUsage(args.get(i), variant);
-            }
-        }
-        // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the
-        // bytestring-comparison builtins so a cost divergence can be reconciled to the exact call.
-        if (Boolean.getBoolean("cardano.bean.rca.bsdump")
-            && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
-                || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
-            StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
-            for (UplcAst.Const a : args) {
-                if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
-                    dbg.append(bs.length).append(' ');
-                }
-            }
-            dbg.append("sizes=").append(java.util.Arrays.toString(sizes));
-            LOG.log(System.Logger.Level.WARNING, dbg);
-        }
-        switch (fn) {
-            case INTEGER_TO_BYTE_STRING -> {
-                // arg1 (the width) is NumBytesCostedAsNumWords.
-                if (reads(argMask, 1) && sizes.length > 1
-                        && args.get(1) instanceof UplcAst.Const.IntegerValue(var w)) {
-                    sizes[1] = ExMemory.numBytesAsWords(w);
-                }
-            }
-            case REPLICATE_BYTE -> {
-                // arg0 (the count) is NumBytesCostedAsNumWords.
-                if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
-                    sizes[0] = ExMemory.numBytesAsWords(n);
-                }
-            }
-            case LOOKUP_COIN -> {
-                // arg2 (the Value) is ValueMaxDepth.
-                if (reads(argMask, 2) && sizes.length > 2
-                        && args.get(2) instanceof UplcAst.Const.ValueValue(var v)) {
-                    sizes[2] = ExMemory.valueMaxDepth(v);
-                }
-            }
-            case INSERT_COIN -> {
-                // arg3 (the Value) is ValueMaxDepth.
-                if (reads(argMask, 3) && sizes.length > 3
-                        && args.get(3) instanceof UplcAst.Const.ValueValue(var v)) {
-                    sizes[3] = ExMemory.valueMaxDepth(v);
-                }
-            }
-            case UN_VALUE_DATA -> {
-                // arg0 (the Data) is costed by its node count.
-                if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.DataValue(var cbor)) {
-                    sizes[0] = ExMemory.dataNodeCount(cbor);
-                }
-            }
-            case DROP_LIST -> {
-                // arg0 (the drop count) is IntegerCostedLiterally (|n|).
-                if (reads(argMask, 0) && args.get(0) instanceof UplcAst.Const.IntegerValue(var n)) {
-                    sizes[0] = ExMemory.integerLiterally(n);
-                }
-            }
-            default -> { /* default measures already computed */ }
-        }
-        return sizes;
-    }
-
-    /** Whether argument {@code i}'s size is read by either cost function (see {@code argMask}). */
-    private static boolean reads(int argMask, int i) {
-        return (argMask & (1 << i)) != 0;
-    }
-
-    private static String readResource(String resource) {
-        try (InputStream in = BuiltinCostModel.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new IllegalStateException("cost-model resource not found: " + resource);
-            }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException ex) {
-            throw new IllegalStateException("failed to read cost-model resource " + resource, ex);
-        }
-    }
+  }
 }

@@ -225,6 +225,7 @@ public final class CatchUpParityComposition implements AutoCloseable {
         started.relayHealthReady(),
         started.running(),
         started.sigmaFoldReport(),
+        started.committeeStatus(),
         started.snapshotQueryState());
   }
 

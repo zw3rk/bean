@@ -103,13 +103,28 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
    * expected list — L-SDH's {@code scriptIntegrity.blockEnforce} is now default-on (a kill-switch),
    * so {@code DeferredRules.CATALOGUE} no longer carries it at all (CLOSED unconditionally, like
    * the HE-C6 phase-2 precedent), independently of this posture's switches.
+   *
+   * <p>NDC-2: "script well-formedness (block path)" is a count-only {@code MonitoredRule}; no
+   * posture switch arms it (only {@code -Dcardano.bean.scriptWellFormed.blockEnforce}, or the flip
+   * into {@code DEFAULT_ENFORCED}), so it remains under the fully armed posture like the other
+   * switchless rows.
    */
   @Test
   void theStrictWireRulesDropOutWhenThatBoundaryIsEnforced() {
     Posture enforcing = new Posture(true, true, true, true);
 
     assertEquals(
-        List.of("block_body_size declared-equals-actual", "validCommitteeTerm"),
+        List.of(
+            "block_body_size declared-equals-actual",
+            "validCommitteeTerm",
+            "script well-formedness (block path)",
+            "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
+                + " (block path)",
+            // NDC-4 committee: count-only until the monitored soak flips COMMITTEE_CERTS and
+            // COMMITTEE_VOTERS
+            "committee state rules (block path)",
+            // NDC-1: count-only until the history replays and the monitored soak flip it
+            "Plutus text memory per semantics variant (block path)"),
         names(enforcing),
         "with every switch armed, only the rules with no switch remain");
   }

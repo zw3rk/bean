@@ -40,14 +40,19 @@ import java.util.Set;
  * unit-testable in controlled state (the reject corpus, {@code GovRejectCorpusTest}) and can be run
  * either as an enforcing gate (in known state) or as monitor-only telemetry on the live follow.
  *
- * <p><b>Which checks remain monitor-only.</b> Unlike the stateless GOV checks ({@code
+ * <p><b>Where each check binds.</b> Unlike the stateless GOV checks ({@code
  * ProposalDepositIncorrect}, network-id, {@code ZeroTreasuryWithdrawals} — already enforced in
  * {@link LedgerValidator#requireGovernanceProposals}) and the static role×action matrix ({@code
  * DisallowedVoters} — enforced in {@link LedgerValidator#requireDisallowedVoters} for resolvable
- * actions), action existence/expiry and prev-action chaining judge against bean's accumulated
- * governance view. Those checks retain the documented monitor/enforcement posture. Return-account
- * existence is different: the live certificate tracker is authoritative and forkable, so {@link
- * LedgerValidator} enforces it against the exact post-CERTS state.
+ * actions), vote expiry ({@link #votesOnExpiredActions}), prev-action chaining ({@link
+ * #invalidPrevActionIds}), treasury-withdrawal account existence ({@link
+ * #unregisteredTreasuryAccounts}) and the guardrails script hash ({@link #guardrailMismatch}) judge
+ * against bean's accumulated governance and certificate view. {@link LedgerValidator} binds them at
+ * admission, where an unjudgeable input is skipped and never guessed, and counts them on the block
+ * path as {@link MonitoredRule#GOV_VOTE_EXPIRY}, {@link MonitoredRule#GOV_PREV_ACTION}, {@link
+ * MonitoredRule#GOV_TREASURY_ACCOUNTS} and {@link MonitoredRule#GOV_GUARDRAILS} until soak evidence
+ * flips them. Return-account existence is different: the live certificate tracker is authoritative
+ * and forkable, so {@link LedgerValidator} enforces it against the exact post-CERTS state.
  *
  * <p>All methods are side-effect-free and null-tolerant at the state boundary (a missing map/epoch
  * disables the corresponding pure check rather than throwing). Production construction sites add
@@ -119,6 +124,41 @@ public final class GovStateChecks {
     return out;
   }
 
+  /** One vote cast on an expired action: the voter and the action id it voted on. */
+  public record ExpiredVote(Voter voter, GovActionId action) {}
+
+  /**
+   * {@code VotingOnExpiredGovAction}, against each action's recorded {@code gasExpiresAfter}: a
+   * vote cast while {@code currentEpoch > expiresAfter} is on an expired action.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:356-362} ({@code
+   * checkVotesAreNotForExpiredActions}: the vote is allowed while {@code curEpoch <=
+   * gasExpiresAfter}), run at {@code :607}; the relays' {@code cardano-ledger-conway-1.22.1.0} has
+   * the same test ({@code :367-373}, run at {@code :619}). RATIFY drops an action only once {@code
+   * gasExpiresAfter < reCurrentEpoch} ({@code Ratify.hs:357}), so an action stays tabled, and
+   * votable, through its expiry epoch and is tabled-but-expired for exactly one epoch after it.
+   *
+   * <p>An id absent from {@code expiresAfter} is not judged: bean holds no meta for it, and an
+   * unknown expiry is not an expired one. The result lists votes in the transaction's order.
+   */
+  public static List<ExpiredVote> votesOnExpiredActions(
+      TxGovernance gov, Map<GovActionId, Long> expiresAfter, long currentEpoch) {
+    List<ExpiredVote> out = new ArrayList<>();
+    if (gov == null || expiresAfter == null || expiresAfter.isEmpty()) {
+      return out;
+    }
+    for (Map.Entry<Voter, Map<GovActionId, Vote>> e : gov.votes().entrySet()) {
+      for (GovActionId id : e.getValue().keySet()) {
+        Long last = expiresAfter.get(id);
+        if (last != null && currentEpoch > last) {
+          out.add(new ExpiredVote(e.getKey(), id));
+        }
+      }
+    }
+    return out;
+  }
+
   /**
    * The per-purpose enacted-root pointers a proposal's {@code prevActionId} must chain from — the
    * Conway {@code GovRelation} roots (the latest enacted action of each independent lineage).
@@ -133,6 +173,22 @@ public final class GovStateChecks {
     /** No lineage enacted yet (every root genesis) — the from-snapshot starting point. */
     public static final PrevRoots GENESIS =
         new PrevRoots(Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+
+    /** The roots of a ratification {@link RatifyRules.GovRelation}. */
+    public static PrevRoots of(RatifyRules.GovRelation relation) {
+      return new PrevRoots(
+          relation.pparams(), relation.hardFork(), relation.committee(), relation.constitution());
+    }
+
+    /** The root of {@code purpose}'s lineage; empty is genesis. */
+    Optional<GovActionId> forPurpose(RatifyRules.Purpose purpose) {
+      return switch (purpose) {
+        case PPARAMS -> pparamUpdate;
+        case HARD_FORK -> hardFork;
+        case COMMITTEE -> committee;
+        case CONSTITUTION -> constitution;
+      };
+    }
   }
 
   /**
@@ -141,9 +197,10 @@ public final class GovStateChecks {
    * root of its lineage <em>or</em> at another action already tabled in the same lineage forest
    * (cardano-ledger {@code checkPrevActIds} over the {@code Proposals} forest). {@code
    * NoConfidence} and {@code UpdateCommittee} share the committee lineage. This is the conservative
-   * monitor form: a {@code prevActionId} matching neither the enacted root nor a tabled id is
-   * flagged. Because the full forest-sibling test needs the live proposal tree, it stays
-   * monitor-only.
+   * form: a {@code prevActionId} matching neither the enacted root nor a tabled id is flagged,
+   * whatever lineage the tabled id belongs to. {@link #invalidPrevActions} is the exact test
+   * ({@code proposalsAddAction} judges the parent against its own lineage's forest) and the one
+   * {@link LedgerValidator} calls; this form is kept for callers that hold only the id set.
    *
    * @param tabledIds the set of currently-tabled gov-action ids (valid sibling targets)
    */
@@ -175,6 +232,180 @@ public final class GovStateChecks {
       }
     }
     return out;
+  }
+
+  /** One proposal whose {@code prevActionId} does not chain: its index in the transaction. */
+  public record InvalidPrev(int index, ProposalProcedure proposal, String detail) {}
+
+  /**
+   * {@code InvalidPrevGovActionId}, exactly as {@code proposalsAddAction} judges it: a chaining
+   * proposal's parent must be its lineage's enacted root, or an action of the <em>same</em> lineage
+   * already in that lineage's forest.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Proposals.hs:297-333} (byte-identical in
+   * {@code cardano-ledger-conway-1.22.1.0}), raised at {@code Rules/Gov.hs:564-566} ({@code
+   * :576-578}): {@code parent == prRoot} of the proposal's purpose, or {@code SJust parentId} that
+   * is a member of the same purpose's graph; else {@code Nothing}. The purposes are those of {@link
+   * RatifyRules#purposeOf}; {@code TreasuryWithdrawals} and {@code InfoAction} carry no parent and
+   * are never judged. Proposals fold one at a time ({@code foldlM' processProposal}, {@code
+   * Gov.hs:569}), so an earlier proposal of the same transaction (id {@code txId#index}) is a valid
+   * parent of a later one; a proposal that fails is not added.
+   *
+   * <p>What is not known is not judged. With {@code roots} empty (the enacted roots were not
+   * supplied) a parent that is not tabled could be the root, so only a parent tabled under
+   * <em>another</em> lineage is flagged: no action is in two lineages, so that holds whatever the
+   * roots are. A parent that is neither the root nor tabled is flagged only when the roots are
+   * known.
+   *
+   * @param roots the enacted roots, or empty when unknown
+   * @param tabled the tabled action of an id, or {@code null} for none (this transaction's own
+   *     proposals are resolved here, ahead of it)
+   * @param txId the id of the transaction whose {@code proposals} are judged
+   * @return the first failing proposal (upstream stops there for the fold), or none
+   */
+  public static List<InvalidPrev> invalidPrevActions(
+      List<ProposalProcedure> proposals,
+      Optional<PrevRoots> roots,
+      java.util.function.Function<GovActionId, GovAction> tabled,
+      byte[] txId) {
+    List<InvalidPrev> out = new ArrayList<>();
+    if (proposals == null || proposals.isEmpty()) {
+      return out;
+    }
+    Map<GovActionId, GovAction> own = new java.util.HashMap<>();
+    for (int i = 0; i < proposals.size(); i++) {
+      ProposalProcedure p = proposals.get(i);
+      GovAction action = p.action();
+      Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(action);
+      if (purpose.isPresent()) {
+        Optional<GovActionId> prev = action.prevActionId();
+        GovAction parent = prev.isEmpty() ? null : own.get(prev.get());
+        if (parent == null && prev.isPresent() && tabled != null) {
+          parent = tabled.apply(prev.get());
+        }
+        boolean sameLineage = parent != null && purpose.equals(RatifyRules.purposeOf(parent));
+        boolean ok;
+        if (roots.isPresent()) {
+          ok = prev.equals(roots.get().forPurpose(purpose.get())) || sameLineage;
+        } else {
+          // Unknown roots: only "tabled under another lineage" can be told.
+          ok = parent == null || sameLineage;
+        }
+        if (!ok) {
+          out.add(
+              new InvalidPrev(
+                  i,
+                  p,
+                  action.getClass().getSimpleName()
+                      + " prevActionId "
+                      + prev.map(GovStateChecks::idStr).orElse("none")
+                      + (parent != null
+                          ? " is tabled under another lineage"
+                          : " is neither the enacted root nor a tabled action of its lineage")));
+          return out;
+        }
+      }
+      own.put(new GovActionId(txId, i), action);
+    }
+    return out;
+  }
+
+  /**
+   * {@code TreasuryWithdrawalReturnAccountsDoNotExist}: every account a treasury withdrawal pays
+   * must be registered in the certificate state CERTS left.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:504-519} ({@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :515-530}): inside {@code unless
+   * (hardforkConwayBootstrapPhase pv)}, right after {@code ProposalReturnAccountDoesNotExist} and
+   * before the deposit test, {@code isAccountRegistered (withdrawalAddress ^.
+   * accountAddressCredentialL) (certDState ^. accountsL)} for each withdrawal, and {@code
+   * failOnNonEmpty (Map.keys nonRegisteredAccounts)}. The caller owns the bootstrap guard and the
+   * post-CERTS state; a {@code null} {@code certState} judges nothing.
+   *
+   * <p>The result is in the order of upstream's {@code Map.keys}: an {@code AccountAddress} orders
+   * by network, then by credential with a script before a key hash. Bytes that are no account
+   * address name no account, so none is registered under them (T9, as {@link
+   * #unregisteredReturnAccounts}); upstream never judges such a transaction, it does not decode.
+   * They sort after every account address.
+   */
+  public static List<byte[]> unregisteredTreasuryAccounts(
+      GovAction.TreasuryWithdrawals withdrawals, CertState certState) {
+    List<byte[]> out = new ArrayList<>();
+    if (withdrawals == null || certState == null) {
+      return out;
+    }
+    for (byte[] account : withdrawals.rewardAccounts()) {
+      boolean registered =
+          Addresses.isAccountAddress(account)
+              && certState.isStakeRegistered(Addresses.rewardAccountCredential(account));
+      if (!registered && out.stream().noneMatch(seen -> java.util.Arrays.equals(seen, account))) {
+        out.add(account);
+      }
+    }
+    out.sort(GovStateChecks::compareAccountAddresses);
+    return out;
+  }
+
+  /** Upstream's {@code Ord AccountAddress}: network, then script before key hash, then hash. */
+  private static int compareAccountAddresses(byte[] a, byte[] b) {
+    boolean accountA = Addresses.isAccountAddress(a);
+    boolean accountB = Addresses.isAccountAddress(b);
+    if (accountA != accountB) {
+      return accountA ? -1 : 1;
+    }
+    if (!accountA) {
+      return java.util.Arrays.compareUnsigned(a, b);
+    }
+    int network = Integer.compare(a[0] & 0x0F, b[0] & 0x0F);
+    if (network != 0) {
+      return network;
+    }
+    boolean scriptA = (a[0] & 0x10) != 0;
+    boolean scriptB = (b[0] & 0x10) != 0;
+    if (scriptA != scriptB) {
+      return scriptA ? -1 : 1;
+    }
+    return java.util.Arrays.compareUnsigned(a, b);
+  }
+
+  /**
+   * {@code InvalidGuardrailsScriptHash}: a {@code ParameterChange} or {@code TreasuryWithdrawals}
+   * must carry exactly the guardrails script hash of the enacted constitution.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:420-426} ({@code
+   * checkGuardrailsScriptHash expected actual = failureUnless (actual == expected)}; the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :431-437}), run for {@code TreasuryWithdrawals}
+   * after the network test and before the zero-sum test ({@code :539-547}; {@code :550-558}) and
+   * for {@code ParameterChange} ({@code :557-558}; {@code :569-570}). The comparison is {@code
+   * StrictMaybe} equality: none against some, some against none, and two different hashes all fail.
+   * The expected hash is the constitution's ({@code constitutionGuardrailsScriptHashL}, {@code
+   * Rules/Ledger.hs:432}; {@code :446}).
+   *
+   * @param constitutionHash the enacted constitution's guardrails hash; empty when it has none
+   */
+  public static Optional<ConwayApplyTxErr.InvalidGuardrailsScriptHash> guardrailMismatch(
+      GovAction action, Optional<byte[]> constitutionHash) {
+    Optional<byte[]> provided =
+        switch (action) {
+          case GovAction.ParameterChange pc -> pc.guardrailScriptHash();
+          case GovAction.TreasuryWithdrawals tw -> tw.guardrailScriptHash();
+          default -> null;
+        };
+    if (provided == null) {
+      return Optional.empty(); // the other actions carry no policy
+    }
+    boolean equal =
+        provided.isPresent() == constitutionHash.isPresent()
+            && (provided.isEmpty()
+                || java.util.Arrays.equals(provided.get(), constitutionHash.get()));
+    return equal
+        ? Optional.empty()
+        : Optional.of(
+            new ConwayApplyTxErr.InvalidGuardrailsScriptHash(
+                provided.orElse(null), constitutionHash.orElse(null)));
   }
 
   /**
