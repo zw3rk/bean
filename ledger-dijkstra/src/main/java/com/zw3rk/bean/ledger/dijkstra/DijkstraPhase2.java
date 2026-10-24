@@ -850,12 +850,14 @@ public final class DijkstraPhase2 {
     }
 
     /**
-     * {@code toPlutusV4Args}: the {@code TxInfo}, then the purpose (which checks the pointer and
-     * its script hash), the spending datum, the {@code ScriptInfo} (with the {@code TopTxInfo} of a
-     * guarding purpose, the top level being the top), and the {@code ScriptContext}.
+     * {@code toPlutusV4Args}: the purpose (which checks the pointer and its script hash), the
+     * spending datum, the {@code ScriptInfo} (with the {@code TopTxInfo} of a guarding purpose, the
+     * top level being the top), then the {@code TxInfo}, and the {@code ScriptContext}. The order
+     * is upstream's: {@code transGuardingTopTxInfo} judges each sub-transaction's {@code TxInfo}
+     * before the top level's own, so a {@code SubTxContextError} takes precedence over a top-level
+     * {@code TxInfo} error ({@code TxInfo.hs:844-856}).
      */
     private byte[] v4Context(Used used, WitnessSet.Redeemer redeemer) {
-      PlutusV4Data.TxInfo txInfo = v4TxInfo();
       DijkstraTransaction top = transaction.body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
       V4TxInfoBuilder.scriptPurpose(pointer, topCache(), topHashesUsed);
@@ -864,17 +866,23 @@ public final class DijkstraPhase2 {
               Phase2Validator.spendingDatum(
                   redeemer, top.conway(), utxo, batch.topWitnesses().typed()));
       Optional<byte[]> topTxInfo = Optional.empty();
+      List<PlutusV4Data.TxInfo> subInfos = null;
+      if (used.tag() == WitnessSet.Redeemer.Tag.GUARD) {
+        subInfos = V4TopTxInfoBuilder.subTxInfos(subLevelInfos(), utxo, slotTime);
+      }
+      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
+      PlutusV4Data.TxInfo txInfo = v4TxInfo();
       if (used.tag() == WitnessSet.Redeemer.Tag.GUARD) {
         // The sub-level TxInfos and the guard-hash-independent TopTxInfo parts are built at
         // most once per transaction; each guard adds only its own datums.
         if (cachedBatch == null) {
           cachedBatch =
               V4TopTxInfoBuilder.cachedBatch(
-                  topLevelInfo(), txInfo, subLevelInfos(), utxo, slotTime);
+                  topLevelInfo(), txInfo, subLevelInfos(), subInfos, utxo, slotTime);
         }
         topTxInfo = Optional.of(cachedBatch.assemble(used.hash()).toData());
+        scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
       }
-      byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, topCache(), datum, topTxInfo);
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
               ? redeemer.redeemerCbor()
@@ -966,9 +974,12 @@ public final class DijkstraPhase2 {
       return List.of(v4Context(used, redeemer));
     }
 
-    /** {@code toPlutusV4Args} of this sub-transaction, with an empty {@code TopTxInfo}. */
+    /**
+     * {@code toPlutusV4Args} of this sub-transaction, with an empty {@code TopTxInfo}: the purpose,
+     * the spending datum and the {@code ScriptInfo} first, then the {@code TxInfo}, as upstream
+     * binds them.
+     */
     private byte[] v4Context(Used used, WitnessSet.Redeemer redeemer) {
-      v4TxInfo();
       DijkstraTransaction body = sub.sub().body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
       V4TxInfoBuilder.scriptPurpose(pointer, cache, hashes);
@@ -977,6 +988,7 @@ public final class DijkstraPhase2 {
               Phase2Validator.spendingDatum(
                   redeemer, body.conway(), utxo, sub.witnesses().typed()));
       byte[] scriptInfo = V4TxInfoBuilder.scriptInfo(pointer, cache, datum, Optional.empty());
+      v4TxInfo();
       byte[] redeemerData =
           redeemer.redeemerCbor() != null
               ? redeemer.redeemerCbor()

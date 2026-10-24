@@ -4543,11 +4543,18 @@ public final class LedgerState implements RewardAccountView {
       long keyDeposit,
       // W42-7 (v14): the live (key, bksRegisteredIn) pair. Empty before v14, and whenever this
       // fold is below W42. The v10 epoch set stays the snapshot-relative lookup.
-      Map<String, W42BlsStamp> w42BlsStamps) {
+      Map<String, W42BlsStamp> w42BlsStamps,
+      // LED13-2 (v15): the certificate registration pointers (Ptr(slot, txIx, certIx) ->
+      // credential) that pre-Conway pointer-address UTxO resolves through, and whether that coin
+      // counts toward the frozen stake snapshots. Empty/cleared before v15, which is the
+      // pre-bump behaviour (pointer stake ignored).
+      Map<Addresses.StakePointer, Credential> stakePointers,
+      boolean pointerStakeActive) {
 
     /**
-     * Without the key deposit — the v12 shape. Kept so every construction site written for it still
-     * means the same thing: the parameter is unknown.
+     * Without the key deposit and the pointer-stake table — the v12 shape. Kept so every
+     * construction site written for it still means the same thing: the parameter is unknown and
+     * pointer stake is inactive.
      */
     public Snapshot(
         Optional<Snapshots> snapshots,
@@ -4604,7 +4611,9 @@ public final class LedgerState implements RewardAccountView {
           futureStakePools,
           poolDeposits,
           -1L,
-          Map.of());
+          Map.of(),
+          Map.of(),
+          false);
     }
 
     /**
@@ -4887,6 +4896,7 @@ public final class LedgerState implements RewardAccountView {
       futureStakePools = futureStakePools == null ? Map.of() : Map.copyOf(futureStakePools);
       poolDeposits = poolDeposits == null ? Map.of() : Map.copyOf(poolDeposits);
       w42BlsStamps = w42BlsStamps == null ? Map.of() : Map.copyOf(w42BlsStamps);
+      stakePointers = stakePointers == null ? Map.of() : Map.copyOf(stakePointers);
     }
   }
 
@@ -4934,7 +4944,9 @@ public final class LedgerState implements RewardAccountView {
         futureStakePools,
         poolDeposits,
         keyDeposit,
-        w42BlsStampsForSnapshot());
+        w42BlsStampsForSnapshot(),
+        Map.copyOf(stakePointers),
+        pointerStakeActive);
   }
 
   /** Live W42 voting-key stamps, for {@link Snapshot#w42BlsStamps()}. */
@@ -5044,6 +5056,18 @@ public final class LedgerState implements RewardAccountView {
               if (!epochs.isEmpty()) {
                 poolRegistrationEpochs.put(pool, new java.util.TreeSet<>(epochs));
               }
+            });
+    // v15 (LED13-2). Empty and cleared from an older checkpoint: pointer stake is ignored,
+    // the pre-bump behaviour. Both maps are rebuilt from the snapshot; pointerByCredential is the
+    // inverse index, not its own checkpoint field.
+    stakePointers.clear();
+    pointerByCredential.clear();
+    pointerStakeActive = snap.pointerStakeActive();
+    snap.stakePointers()
+        .forEach(
+            (ptr, cred) -> {
+              stakePointers.put(ptr, cred);
+              pointerByCredential.put(cred, ptr);
             });
     // v14 (W42-7). Empty from an older checkpoint: no live BlsKeyState, and the v10 epoch set
     // remains the pre-W42 lookup.

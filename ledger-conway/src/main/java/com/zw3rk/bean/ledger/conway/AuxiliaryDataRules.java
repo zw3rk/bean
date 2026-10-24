@@ -35,9 +35,10 @@ final class AuxiliaryDataRules {
   /**
    * Enforce the auxiliary-data rules on a transaction whose body is known to be a readable keyed
    * map: the {@code auxiliary_data_hash} binding, the metadatum size bound (protocol major &gt; 2),
-   * the {@code #6.259} auxiliary-map key allowlist (key {@code 5}, Plutus V4 scripts, only from
-   * protocol major 12; a repeated key refused from protocol major 12), and the duplicate
-   * metadata-label refusal (from {@link MetadataLabels#DISTINCT_FROM_MAJOR}).
+   * the {@code #6.259} auxiliary-map key allowlist (each Plutus script key {@code 2..5} only from
+   * the protocol major that introduced its language; a repeated key refused from protocol major
+   * 12), and the duplicate metadata-label refusal (from {@link
+   * MetadataLabels#DISTINCT_FROM_MAJOR}).
    */
   static void requireAuxiliaryData(byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
     byte[] declared = ConwayTx.auxDataHash(bodyBytes);
@@ -87,11 +88,15 @@ final class AuxiliaryDataRules {
   /**
    * CBOR6-2 (batch-2 half; batch 1 owns {@link ConwayTx#requireValidMetadata}): the {@code #6.259}
    * auxiliary-data map takes only the keys the ledger decodes — {@code 0} (transaction metadata),
-   * {@code 1} (native scripts) and {@code 2} to {@code 5} (Plutus V1 to V4 scripts). Key {@code 5}
-   * (Plutus V4 scripts) is admitted only from protocol major 12, and a repeated key is refused from
-   * protocol major 12 (upstream {@code decodeAuxData}, cardano-ledger {@code Alonzo/TxAuxData.hs}).
-   * Any other key is refused at every version: the ledger has no decoder for it, so accepting it
-   * would admit auxiliary data the network drops at decode.
+   * {@code 1} (native scripts) and {@code 2} to {@code 5} (Plutus V1 to V4 scripts). Each Plutus
+   * script key {@code 2..5} is admitted only from the protocol major that introduced its language
+   * ({@link #minMajorForAuxScriptKey}), and a repeated key is refused from protocol major 12
+   * (upstream {@code decodeAuxData}, cardano-ledger {@code Alonzo/TxAuxData.hs}). Any other key is
+   * refused at every version: the ledger has no decoder for it, so accepting it would admit
+   * auxiliary data the network drops at decode.
+   *
+   * @param protocolMajor the tip's protocol major; at {@code <= 2} only the tag/map shape is judged
+   *     (the key gates need a post-Shelley era)
    */
   static void requireAuxiliaryDataKeys(byte[] rawAuxiliaryData, int protocolMajor) {
     CborReader reader = new CborReader(MemorySegment.ofArray(rawAuxiliaryData));
@@ -113,14 +118,45 @@ final class AuxiliaryDataRules {
       if (key < 0 || key > 5) {
         throw new ValidationException("unknown auxiliary_data map key " + key);
       }
-      if (key == 5 && protocolMajor < 12) {
-        throw new ValidationException(
-            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
+      if (key >= 2
+          && key <= 5
+          && protocolMajor > 2
+          && protocolMajor < minMajorForAuxScriptKey(key)) {
+        throw new ValidationException(auxScriptKeyMessage(key));
       }
       if (protocolMajor >= 12 && !seenKeys.add(key)) {
         throw new ValidationException("duplicate auxiliary_data map key " + key);
       }
       reader.skipValue();
     }
+  }
+
+  /**
+   * The first protocol major whose decoder reads the Plutus script auxiliary-data key {@code key}
+   * ({@code 2..5} are Plutus V1 to V4): V1 arrives with Alonzo (5), V2 with Babbage (7), V3 with
+   * Conway (9) and V4 with Dijkstra (12) — the same floor the CBOR grammar's {@code
+   * guardPlutusAuxKey} enforces. {@code 0} for any other key (no gate).
+   */
+  static int minMajorForAuxScriptKey(long key) {
+    return switch ((int) key) {
+      case 2 -> 5;
+      case 3 -> 7;
+      case 4 -> 9;
+      case 5 -> 12;
+      default -> 0;
+    };
+  }
+
+  /**
+   * The refusal for a Plutus script auxiliary-data key below {@link #minMajorForAuxScriptKey}: for
+   * key {@code 5} this is byte-identical to the historical message.
+   */
+  static String auxScriptKeyMessage(long key) {
+    return "auxiliary_data key "
+        + key
+        + " (plutus_v"
+        + (key - 1)
+        + "_scripts) is not supported before protocol major "
+        + minMajorForAuxScriptKey(key);
   }
 }

@@ -165,9 +165,16 @@ public final class HardForkApplyTxErrCodec {
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-      r.readArrayHeader(); // [Right a]            (len 1)
-      r.readArrayHeader(); // [eraIndex, ApplyTxError]  (len 2)
+      if (r.readArrayHeader() != 1) {
+        return Optional.empty(); // not the [Right a] envelope
+      }
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty(); // not the [eraIndex, ApplyTxError] envelope
+      }
       long eraIndex = r.readUInt(); // eraIndex (Conway = 6, Dijkstra = 7)
+      if (eraIndex != CONWAY_ERA_INDEX && eraIndex != DIJKSTRA_ERA_INDEX) {
+        return Optional.empty(); // an era this decoder does not model
+      }
       // The failure list is definite below LENGTH_THRESHOLD elements and indefinite (0x9f ...
       // 0xff) at and above it, matching cardano-ledger-binary's encodeFoldableEncoder: a bare
       // `readArrayHeader() < 1` check mistakes an indefinite list (header -1) for an empty one.

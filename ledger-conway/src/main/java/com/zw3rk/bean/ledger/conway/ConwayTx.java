@@ -160,7 +160,8 @@ public final class ConwayTx {
   private static DecodedTransaction decode(
       int protocolMajor, TxEnvelope.Parts envelope, int rulesVersion) {
     // The auxiliary-data slot is judged at the tip's major: unknown #6.259 keys are refused at
-    // every version, key 5 (plutus_v4_scripts) needs PV 12, and from PV 12 no key repeats.
+    // every version, each Plutus script key 2..5 needs the PV that introduced its language, and
+    // from PV 12 no key repeats.
     requireValidMetadata(envelope.auxiliaryData(), rulesVersion);
     return new DecodedTransaction(
         decodeBody(
@@ -260,10 +261,10 @@ public final class ConwayTx {
    * As {@link #requireValidMetadata(byte[])}, judging the {@code #6.259} auxiliary-data map keys at
    * {@code protocolMajor}: upstream {@code auxDataMapDecoder} ({@code
    * Alonzo/TxAuxData.hs:226,258-301}) is {@code decodeSparseKeyed "AuxiliaryData"}, which rejects
-   * any key outside {@code 0..5}, guards key {@code 5} ({@code plutus_v4_scripts}) on PlutusV4 (PV
-   * {@code >= 12}), and rejects a repeated key at PV {@code >= 12} (below it the last value is
-   * kept). A {@code protocolMajor} of {@code 0} (the 1-arg overload) applies only the
-   * version-independent key-domain check.
+   * any key outside {@code 0..5}, guards each Plutus script key {@code 2..5} on the protocol major
+   * that introduced its language ({@link AuxiliaryDataRules#minMajorForAuxScriptKey}), and rejects
+   * a repeated key at PV {@code >= 12} (below it the last value is kept). A {@code protocolMajor}
+   * of {@code 0} (the 1-arg overload) applies only the version-independent key-domain check.
    */
   public static void requireValidMetadata(byte[] rawAux, int protocolMajor) {
     if (rawAux == null) {
@@ -304,11 +305,12 @@ public final class ConwayTx {
   /**
    * Walk the {@code #6.259} auxiliary-data map, enforcing the key domain at {@code protocolMajor}:
    * keys are {@code 0..5} ({@code 0} metadata, {@code 1} native scripts, {@code 2..5} Plutus
-   * scripts), key {@code 5} needs protocol major {@code 12}, and from {@code 12} no key repeats.
-   * Only the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the native
-   * scripts (key {@code 1}) carry legitimately larger byte strings and are skipped, while the
-   * Plutus script entries (keys {@code 2..5}) must hold a list of byte strings ({@code
-   * [PlutusBinary]}, {@code Alonzo/TxAuxData.hs:277-321}).
+   * scripts), each Plutus script key gated on the protocol major that introduced its language
+   * ({@link AuxiliaryDataRules#minMajorForAuxScriptKey}), and from {@code 12} no key repeats. Only
+   * the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the native scripts
+   * (key {@code 1}) carry legitimately larger byte strings and are skipped, while the Plutus script
+   * entries (keys {@code 2..5}) must hold a list of byte strings ({@code [PlutusBinary]}, {@code
+   * Alonzo/TxAuxData.hs:277-321}).
    */
   private static void requireValidAuxMap(CborReader r, int protocolMajor) {
     Set<Long> seenKeys = protocolMajor >= 12 ? new HashSet<>() : null;
@@ -327,9 +329,11 @@ public final class ConwayTx {
       if (key < 0 || key > 5) {
         throw new CborException("unknown auxiliary_data map key " + key);
       }
-      if (key == 5 && protocolMajor > 0 && protocolMajor < 12) {
-        throw new CborException(
-            "auxiliary_data key 5 (plutus_v4_scripts) is not supported before protocol major 12");
+      if (key >= 2
+          && key <= 5
+          && protocolMajor > 0
+          && protocolMajor < AuxiliaryDataRules.minMajorForAuxScriptKey(key)) {
+        throw new CborException(AuxiliaryDataRules.auxScriptKeyMessage(key));
       }
       if (seenKeys != null && !seenKeys.add(key)) {
         throw new CborException("duplicate auxiliary_data map key " + key);
