@@ -326,7 +326,10 @@ public final class EbTxStore implements AutoCloseable {
       }
       current.channel().force(true); // durability is the point — the record must survive a crash
       writeOffset = offset;
-      current.index().put(key(slot, hash), new long[] {writeOffset - record.length, record.length});
+      // put() already cloned hash, so reference it directly instead of cloning it a second time.
+      current
+          .index()
+          .put(new EbKey(slot, hash), new long[] {writeOffset - record.length, record.length});
     } finally {
       if (wasInterrupted) {
         Thread.currentThread().interrupt();
@@ -392,7 +395,7 @@ public final class EbTxStore implements AutoCloseable {
    * immutable and each {@code byte[]} is a fresh copy (safe to hand to a fold).
    */
   public Optional<List<byte[]>> get(long slot, byte[] ebHash) {
-    return read(key(slot, ebHash == null ? EMPTY_HASH : ebHash), slot);
+    return read(lookupKey(slot, ebHash), slot);
   }
 
   /**
@@ -490,7 +493,7 @@ public final class EbTxStore implements AutoCloseable {
    * lock-free index check, no disk read).
    */
   public boolean contains(long slot, byte[] ebHash) {
-    return snapshot.index().containsKey(key(slot, ebHash == null ? new byte[0] : ebHash));
+    return snapshot.index().containsKey(lookupKey(slot, ebHash));
   }
 
   /** Number of distinct (slot, EB hash) records stored. */
@@ -502,6 +505,14 @@ public final class EbTxStore implements AutoCloseable {
 
   private static EbKey key(long slot, byte[] ebHash) {
     return new EbKey(slot, ebHash.clone());
+  }
+
+  /**
+   * A lookup-only index key: {@link ConcurrentHashMap} lookups retain neither the key nor its
+   * bytes, so the caller's array is referenced, not cloned. Never use for insertion.
+   */
+  private static EbKey lookupKey(long slot, byte[] ebHash) {
+    return new EbKey(slot, ebHash == null ? EMPTY_HASH : ebHash);
   }
 
   /** The current durable length of the data file (a test seam for the torn-tail path). */

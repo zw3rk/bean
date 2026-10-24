@@ -18,6 +18,7 @@ package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -309,6 +310,19 @@ public final class UplcFlatDecoder {
 
     /** Non-null when a de Bruijn index did not fit an {@code int}: the first such index. */
     String freeIndex;
+
+    /**
+     * Reusable constant-type tag buffer: the 4-bit tags of the constant type under decode. Reset
+     * ({@code typeTagLen = 0}) at the start of every {@code decodeConstType} call — the reader
+     * decodes many constants, and a previous constant's tags must never leak into the next one.
+     */
+    int[] typeTags = new int[16];
+
+    /** The number of valid tags in {@link #typeTags}. */
+    int typeTagLen;
+
+    /** The read cursor into {@link #typeTags} while parsing one constant type. */
+    int typeTagPos;
 
     FlatReader(byte[] buf) {
       this.buf = buf;
@@ -639,37 +653,39 @@ public final class UplcFlatDecoder {
 
   /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */
   private static UplcAst.Type decodeConstType(FlatReader r) {
-    List<Integer> tags = new ArrayList<>();
+    // Reset the reusable tag buffer (a previous constant's tags must not leak into this one) and
+    // fill it straight from the bitstream: no per-constant ArrayList or cursor array.
+    r.typeTagLen = 0;
     while (r.readBit() == 1) {
       // Bound the constant-type tag list (and hence parseConstType's recursion depth): no real
       // constant type nests anywhere near this. Fail closed on a pathological nested type (U-1).
-      if (tags.size() >= MAX_TERM_DEPTH) {
+      if (r.typeTagLen >= MAX_TERM_DEPTH) {
         throw new IllegalArgumentException(
             "flat: constant type tag list exceeds " + MAX_TERM_DEPTH);
       }
-      tags.add(r.readBits(4));
+      if (r.typeTagLen == r.typeTags.length) {
+        r.typeTags = Arrays.copyOf(r.typeTags, Math.min(r.typeTags.length * 2, MAX_TERM_DEPTH));
+      }
+      r.typeTags[r.typeTagLen++] = r.readBits(4);
     }
-    if (r.vanRossemBounds() && tags.size() > MAX_CONSTANT_TYPE_SIZE) {
+    if (r.vanRossemBounds() && r.typeTagLen > MAX_CONSTANT_TYPE_SIZE) {
       throw new IllegalArgumentException(
           "flat: constant type of size "
-              + tags.size()
+              + r.typeTagLen
               + " is not available in protocol version "
               + r.protocolMajor);
     }
-    int[] pos = {0};
-    UplcAst.Type t = parseConstType(tags, pos);
-    if (pos[0] != tags.size()) {
+    r.typeTagPos = 0;
+    UplcAst.Type t = parseConstType(r);
+    if (r.typeTagPos != r.typeTagLen) {
       throw new IllegalArgumentException("flat: trailing constant type tags");
     }
     return t;
   }
 
   /** Parse one type from the pre-order 4-bit tag list. Tag 7 is type application. */
-  private static UplcAst.Type parseConstType(List<Integer> tags, int[] pos) {
-    if (pos[0] >= tags.size()) {
-      throw new IllegalArgumentException("flat: truncated constant type");
-    }
-    int tag = tags.get(pos[0]++);
+  private static UplcAst.Type parseConstType(FlatReader r) {
+    int tag = nextTypeTag(r);
     return switch (tag) {
       case 0 -> UplcAst.Type.INTEGER;
       case 1 -> UplcAst.Type.BYTESTRING;
@@ -683,16 +699,16 @@ public final class UplcFlatDecoder {
       case 13 -> UplcAst.Type.VALUE; // CIP-153, DefaultUniValue (Universe.hs:990, 1014 at 1.68)
       case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
         // [7,12,a]
-        int ctor = tags.get(pos[0]++);
+        int ctor = nextTypeTag(r);
         yield switch (ctor) {
-          case 5 -> new UplcAst.Type.ListOf(parseConstType(tags, pos));
-          case 12 -> new UplcAst.Type.ArrayOf(parseConstType(tags, pos));
+          case 5 -> new UplcAst.Type.ListOf(parseConstType(r));
+          case 12 -> new UplcAst.Type.ArrayOf(parseConstType(r));
           case 7 -> {
-            int pairTag = tags.get(pos[0]++);
+            int pairTag = nextTypeTag(r);
             if (pairTag != 6) {
               throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
             }
-            yield new UplcAst.Type.PairOf(parseConstType(tags, pos), parseConstType(tags, pos));
+            yield new UplcAst.Type.PairOf(parseConstType(r), parseConstType(r));
           }
           default ->
               throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
@@ -700,6 +716,17 @@ public final class UplcFlatDecoder {
       }
       default -> throw new IllegalArgumentException("flat: unknown constant type tag " + tag);
     };
+  }
+
+  /**
+   * The next tag of the constant type under parse. A truncated type-application reads past the tags
+   * the bitstream provided; the old list-backed parse threw there, and so does this one.
+   */
+  private static int nextTypeTag(FlatReader r) {
+    if (r.typeTagPos >= r.typeTagLen) {
+      throw new IllegalArgumentException("flat: truncated constant type");
+    }
+    return r.typeTags[r.typeTagPos++];
   }
 
   /** Decode a constant value given its (already-decoded) type. */

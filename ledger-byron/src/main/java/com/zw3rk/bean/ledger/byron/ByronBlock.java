@@ -89,11 +89,11 @@ public record ByronBlock(
     if (tag != 0 && tag != 1) {
       throw new IllegalArgumentException("Byron block tag must be 0 (EBB) or 1 (main), was " + tag);
     }
-    byte[] inner = CborSegments.bytes(r.readRawItem()); // [header, body, extra]
+    MemorySegment inner = r.readRawItem(); // [header, body, extra]
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("Byron block has trailing bytes after [tag, block]");
     }
-    CborReader ir = new CborReader(MemorySegment.ofArray(inner));
+    CborReader ir = new CborReader(inner);
     long innerLen = ir.readArrayHeader();
     if (innerLen != 3) {
       throw new IllegalArgumentException(
