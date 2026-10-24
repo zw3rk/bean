@@ -5584,12 +5584,14 @@ public final class Mempool {
   }
 
   /**
-   * POOL-01: whether every external input of {@code tx} resolves in {@code overlay} — the cheap
+   * POOL-01: whether every adopted input of {@code tx} resolves in {@code overlay} — the cheap
    * survivor replay check (a survivor whose ancestor was evicted no longer resolves and is
-   * cascade-dropped).
+   * cascade-dropped). Adoption inputs are spend ∪ reference across all levels plus top-level
+   * collateral: a survivor whose collateral spends an evicted ancestor's output must drop too, or
+   * the held set keeps a transaction that can never resolve (MEM42-1).
    */
   private static boolean resolves(Tx tx, Map<Transaction.Input, UtxoEntry> overlay) {
-    for (Transaction.Input input : externalReadInputs(tx)) {
+    for (Transaction.Input input : adoptionInputs(tx)) {
       if (!overlay.containsKey(input)) {
         return false;
       }
