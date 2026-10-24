@@ -22,8 +22,11 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -180,8 +183,8 @@ public final class GovState {
    * Fold one transaction's governance in: table each proposal under {@code (txId, index)}, and
    * record each vote (a voter's later vote on the same action overwrites the earlier one). Returns
    * a new {@code GovState}; an empty {@link TxGovernance} returns {@code this} unchanged. This
-   * overload records no per-proposal meta (the proposals it tables are not byte-reconstructible as a
-   * GovActionState); {@link #applyAll} with a meta-carrying {@link TxGov} does.
+   * overload records no per-proposal meta (the proposals it tables are not byte-reconstructible as
+   * a GovActionState); {@link #applyAll} with a meta-carrying {@link TxGov} does.
    */
   public GovState applyTx(byte[] txId, TxGovernance gov) {
     return applyAll(java.util.List.of(new TxGov(txId, gov)));
@@ -229,7 +232,8 @@ public final class GovState {
       return this;
     }
     // Structural sharing: shallow-copy the outer maps, then attach one immutable vote overlay per
-    // touched action for the whole batch. This avoids cloning a hot action's full voter map on every
+    // touched action for the whole batch. This avoids cloning a hot action's full voter map on
+    // every
     // block while keeping prior GovState values rollback-safe.
     Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
     Map<GovActionId, VoteTable> newVotes = new LinkedHashMap<>(votes);
@@ -244,7 +248,8 @@ public final class GovState {
         GovActionId id = new GovActionId(t.txId(), i);
         newTabled.put(id, gov.proposals().get(i));
         // Record the per-proposal meta a byte-exact GovActionState needs, when the fold supplied it
-        // (proposedIn ≥ 0 and a parallel verbatim procedure for this proposal index). gasExpiresAfter
+        // (proposedIn ≥ 0 and a parallel verbatim procedure for this proposal index).
+        // gasExpiresAfter
         // = proposedIn + govActionLifetime (cardano-ledger Gov.addAction). Insertion-ordered so the
         // served Seq appends post-snapshot proposals in tabling order (proposalsActions order).
         if (t.proposedIn() >= 0 && i < t.rawProcedures().size()) {
@@ -305,8 +310,16 @@ public final class GovState {
   public java.util.LinkedHashSet<GovActionId> idsRemovedByEnactment(
       java.util.List<GovActionId> enacted, java.util.Collection<GovActionId> expired) {
     java.util.LinkedHashSet<GovActionId> removed = new java.util.LinkedHashSet<>();
+    Map<PurposePrevKey, List<GovActionId>> childrenByPrev = null;
     for (GovActionId id : expired) {
-      removeWithDescendants(id, removed);
+      ProposalProcedure p = tabled.get(id);
+      if (p == null) {
+        continue; // removeWithDescendants would poll an untabled root and stop
+      }
+      if (childrenByPrev == null && RatifyRules.purposeOf(p.action()).isPresent()) {
+        childrenByPrev = buildChildrenIndex();
+      }
+      removeWithDescendants(id, removed, childrenByPrev);
     }
     for (GovActionId id : enacted) {
       ProposalProcedure p = tabled.get(id);
@@ -318,13 +331,14 @@ public final class GovState {
       if (purpose.isEmpty()) {
         continue;
       }
+      if (childrenByPrev == null) {
+        childrenByPrev = buildChildrenIndex();
+      }
       Optional<GovActionId> parent = p.action().prevActionId();
-      for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
-        GovAction a = e.getValue().action();
-        if (!e.getKey().equals(id)
-            && purpose.equals(RatifyRules.purposeOf(a))
-            && parent.equals(a.prevActionId())) {
-          removeWithDescendants(e.getKey(), removed);
+      for (GovActionId sibling :
+          childrenByPrev.getOrDefault(new PurposePrevKey(purpose.get(), parent), List.of())) {
+        if (!sibling.equals(id)) {
+          removeWithDescendants(sibling, removed, childrenByPrev);
         }
       }
     }
@@ -332,7 +346,10 @@ public final class GovState {
   }
 
   /** Add {@code root} (if tabled) and every same-purpose proposal chaining to it to {@code out}. */
-  private void removeWithDescendants(GovActionId root, java.util.Set<GovActionId> out) {
+  private void removeWithDescendants(
+      GovActionId root,
+      java.util.Set<GovActionId> out,
+      Map<PurposePrevKey, List<GovActionId>> childrenByPrev) {
     java.util.ArrayDeque<GovActionId> work = new java.util.ArrayDeque<>();
     work.add(root);
     while (!work.isEmpty()) {
@@ -345,14 +362,35 @@ public final class GovState {
       if (purpose.isEmpty()) {
         continue; // a non-chaining action has no children
       }
-      for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
-        GovAction a = e.getValue().action();
-        if (purpose.equals(RatifyRules.purposeOf(a)) && Optional.of(id).equals(a.prevActionId())) {
-          work.add(e.getKey());
-        }
+      // Non-null here: every chaining id dequeued was either a chaining root the caller indexed
+      // for, or a child served from the index itself.
+      for (GovActionId child :
+          childrenByPrev.getOrDefault(
+              new PurposePrevKey(purpose.get(), Optional.of(id)), List.of())) {
+        work.add(child);
       }
     }
   }
+
+  /** Index each chaining proposal under its {@code (purpose, prevActionId)} in table order. */
+  private Map<PurposePrevKey, List<GovActionId>> buildChildrenIndex() {
+    Map<PurposePrevKey, List<GovActionId>> index = new HashMap<>();
+    for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
+      GovAction a = e.getValue().action();
+      Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(a);
+      if (purpose.isEmpty()) {
+        continue; // TreasuryWithdrawals and InfoAction do not chain
+      }
+      index
+          .computeIfAbsent(
+              new PurposePrevKey(purpose.get(), a.prevActionId()), k -> new ArrayList<>())
+          .add(e.getKey());
+    }
+    return index;
+  }
+
+  /** The {@code (purpose, prevActionId)} key a chaining proposal is indexed under. */
+  private record PurposePrevKey(RatifyRules.Purpose purpose, Optional<GovActionId> prevId) {}
 
   /**
    * A new {@code GovState} with the given proposals (and their accumulated votes) removed — the

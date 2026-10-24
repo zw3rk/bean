@@ -2092,8 +2092,8 @@ public final class ConwayTx {
     }
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     List<Transaction.Input> inputs = new ArrayList<>();
-    Set<String> seen =
-        new HashSet<>(); // Transaction.Input has reference equality; dedupe on content
+    // Transaction.Input implements content-based equals/hashCode; dedupe on the value itself.
+    Set<Transaction.Input> seen = new HashSet<>();
     StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
@@ -2102,8 +2102,9 @@ public final class ConwayTx {
           byte[] txId = bytes(r.readByteString());
           long index = r.readUInt();
           sr.readRecordEnd(indef);
-          if (seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
-            inputs.add(new Transaction.Input(txId, index));
+          Transaction.Input in = new Transaction.Input(txId, index);
+          if (seen.add(in)) {
+            inputs.add(in);
           }
         });
     return inputs;
@@ -2244,12 +2245,12 @@ public final class ConwayTx {
     // a repeated (tx_id, index) — so bean does not admit/diffuse a duplicate-input transaction the
     // network rejects (TX-14, audit 2026-06-13). Applies to inputs (key 0), collateral inputs
     // (key 13) and reference inputs (key 18), the three set-typed input fields. (Transaction.Input
-    // is a record over a byte[]: its equals is reference-based, so we dedupe on a content key.)
+    // is a record over a byte[] with content-based equals/hashCode, so we dedupe on the value.)
     //
     // Pre-Conway (preConway=true) those fields used plain decodeSet, which silently COLLAPSES
     // duplicate elements — real historical Babbage transactions carry duplicate input array
     // elements — so for a multi-era replay we dedupe (skip the repeat) instead of rejecting.
-    Set<String> seen = new HashSet<>();
+    Set<Transaction.Input> seen = new HashSet<>();
     StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
@@ -2267,14 +2268,15 @@ public final class ConwayTx {
           // TxIn.hs:126-131; cardano-ledger f25728ecfd).
           long index = ConwayCbor.readWord16(r, "transaction input index");
           sr.readRecordEnd(indef);
-          if (!seen.add(HexFormat.of().formatHex(txId) + ':' + index)) {
+          Transaction.Input in = new Transaction.Input(txId, index);
+          if (!seen.add(in)) {
             if (preConway) {
               return; // pre-Conway decodeSet collapses duplicates
             }
             throw new IllegalStateException(
                 "duplicate transaction input in set (Conway sets enforce no duplicates)");
           }
-          inputs.add(new Transaction.Input(txId, index));
+          inputs.add(in);
         });
     return inputs;
   }
