@@ -33,7 +33,7 @@ import java.util.List;
  *   CONST(4)   = tag 4b ‖ constant
  *   FORCE(5)   = tag 4b ‖ term
  *   ERROR(6)   = tag 4b
- *   BUILTIN(7) = tag 4b ‖ builtinIndex (7+ bits)
+ *   BUILTIN(7) = tag 4b ‖ builtinIndex (7 bits)
  *   CONSTR(8)  = tag 4b ‖ tag (natural) ‖ [* term]
  * </pre>
  *
@@ -236,7 +236,7 @@ public final class UplcFlatDecoder {
       // caller of the unchanged contract still sees one IllegalArgumentException carrying the
       // version message, so phase 2 behaves exactly as before.
       try {
-        decodeTerm(r, false);
+        decodeTerm(r);
         r.requireEndAfterFiller();
       } catch (RuntimeException brokenToo) {
         IllegalArgumentException both = new IllegalArgumentException(unavailable);
@@ -248,7 +248,7 @@ public final class UplcFlatDecoder {
       }
       throw new PlcVersionUnavailableException(unavailable);
     }
-    UplcAst.Term term = decodeTerm(r, false);
+    UplcAst.Term term = decodeTerm(r);
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
     if (r.freeIndex != null) {
       // Decoded whole, so only now: an index too wide for the AST is a phase-2 (checkScope)
@@ -314,12 +314,6 @@ public final class UplcFlatDecoder {
       this.buf = buf;
     }
 
-    /**
-     * Whether the declared version admits Constr/Case. The textual parser enforces the same rule
-     * (UplcParser.parseConstr); before this, the flat path — the ON-CHAIN path — did not, so a
-     * 1.0.0 script carrying Constr decoded and evaluated here while cardano-node rejected it at
-     * script deserialization.
-     */
     /** Whether the vanRossem decode bounds apply: the gated ledger decode at protocol 11 on. */
     boolean vanRossemBounds() {
       return language != null && protocolMajor >= VAN_ROSSEM_PV;
@@ -336,6 +330,12 @@ public final class UplcFlatDecoder {
       }
     }
 
+    /**
+     * Whether the declared version admits Constr/Case. The textual parser enforces the same rule
+     * (UplcParser.parseConstr); before this, the flat path — the ON-CHAIN path — did not, so a
+     * 1.0.0 script carrying Constr decoded and evaluated here while cardano-node rejected it at
+     * script deserialization.
+     */
     boolean supportsSumsOfProducts() {
       return version != null
           && (version.major() > 1 || (version.major() == 1 && version.minor() >= 1));
@@ -357,10 +357,6 @@ public final class UplcFlatDecoder {
 
     void exitTerm() {
       termDepth--;
-    }
-
-    boolean hasMore() {
-      return bytePos < buf.length || (bytePos == buf.length && bitPos > 0);
     }
 
     int readBit() {
@@ -392,7 +388,7 @@ public final class UplcFlatDecoder {
      * This one collects the chunks and builds the value once, O(n), and every chunk consumes 8
      * input bits, so both work and memory are bounded by the script's own length — itself bounded
      * by the transaction size, as upstream's is. Fixed-width fields narrow afterwards ({@link
-     * #readNaturalWord64}, {@link #readNaturalLong}).
+     * #readNaturalWord64}).
      */
     BigInteger readNatural() {
       byte[] chunks = new byte[10];
@@ -440,8 +436,7 @@ public final class UplcFlatDecoder {
      * 64} check accepted a zero-padded 11+-chunk encoding upstream refuses in {@code
      * deserialiseScript}: a phase-1 (NDC-2 script well-formedness) false accept at admission. A tag
      * in [2^63, 2^64) stays legal — bean rejecting a script the reference evaluates is as much a
-     * divergence as accepting one — and the signed-long bound of {@link #readNaturalLong()}
-     * therefore does not apply here.
+     * divergence as accepting one — so {@link #readNaturalWord64()} admits the full unsigned range.
      */
     BigInteger readNaturalWord64() {
       long low = 0; // bits 0..62: the first nine chunks
@@ -466,18 +461,6 @@ public final class UplcFlatDecoder {
       }
       BigInteger value = BigInteger.valueOf(low);
       return chunk == 1 ? value.setBit(63) : value;
-    }
-
-    long readNaturalLong() {
-      BigInteger n = readNatural();
-      // U-7: fail closed instead of silently truncating. readNaturalLong backs the term tag indices
-      // — de Bruijn index, constr tag, builtin index, version — which are all small in any real
-      // program; a value that does not fit a signed long is malformed (a wrong, silently-truncated
-      // value would also be a determinism hazard vs the reference).
-      if (n.bitLength() > 63) {
-        throw new IllegalArgumentException("flat: natural too large for a 64-bit field");
-      }
-      return n.longValue();
     }
 
     /**
@@ -552,23 +535,17 @@ public final class UplcFlatDecoder {
 
   // ---- Term -----------------------------------------------------------------
 
-  /**
-   * Decode a term. If {@code listElement} is true, we're decoding inside a list (constr fields or
-   * case branches) and term tags are NOT present — terms are encoded directly by type.
-   *
-   * <p>Actually, in the flat format, list elements DO have the 4-bit tag. The {@code listElement}
-   * flag handles the case where a list is encoded differently (with a nil/cons encoding).
-   */
-  static UplcAst.Term decodeTerm(FlatReader r, boolean listElement) {
+  /** Decode one term, dispatching on its 4-bit tag. */
+  static UplcAst.Term decodeTerm(FlatReader r) {
     r.enterTerm(); // U-1: bound recursion depth (fail closed before any StackOverflow)
     try {
-      return decodeTermBody(r, listElement);
+      return decodeTermBody(r);
     } finally {
       r.exitTerm();
     }
   }
 
-  private static UplcAst.Term decodeTermBody(FlatReader r, boolean listElement) {
+  private static UplcAst.Term decodeTermBody(FlatReader r) {
     // Read the 4-bit term tag
     int tag;
     try {
@@ -596,19 +573,19 @@ public final class UplcFlatDecoder {
         yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx.intValue()));
       }
       case 1 -> // DELAY
-          new UplcAst.Term.Delay(decodeTerm(r, false));
+          new UplcAst.Term.Delay(decodeTerm(r));
       case 2 -> // LAMBDA
-          new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), decodeTerm(r, false));
+          new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), decodeTerm(r));
       case 3 -> { // APPLY
-        UplcAst.Term fn = decodeTerm(r, false);
-        UplcAst.Term arg = decodeTerm(r, false);
+        UplcAst.Term fn = decodeTerm(r);
+        UplcAst.Term arg = decodeTerm(r);
         yield new UplcAst.Term.Apply(fn, arg);
       }
       case 4 -> { // CONST
         yield new UplcAst.Term.Constant(decodeConstant(r));
       }
       case 5 -> // FORCE
-          new UplcAst.Term.Force(decodeTerm(r, false));
+          new UplcAst.Term.Force(decodeTerm(r));
       case 6 -> // ERROR
           new UplcAst.Term.Error();
       case 7 -> { // BUILTIN
@@ -636,7 +613,7 @@ public final class UplcFlatDecoder {
         // length-prefixed
         // or per-branch-tagged sequence. Branches are positional: branch i handles constr tag i, so
         // assign constrTag = list index (matching the textual parser and the CEK's by-tag select).
-        UplcAst.Term scrutinee = decodeTerm(r, false);
+        UplcAst.Term scrutinee = decodeTerm(r);
         List<UplcAst.Term> branchTerms = decodeTermList(r);
         List<UplcAst.Term.Branch> branches = new ArrayList<>();
         for (int i = 0; i < branchTerms.size(); i++) {
@@ -970,7 +947,7 @@ public final class UplcFlatDecoder {
     while (true) {
       int more = r.readBit();
       if (more == 0) break;
-      terms.add(decodeTerm(r, false));
+      terms.add(decodeTerm(r));
     }
     return terms;
   }

@@ -977,28 +977,22 @@ public final class CekMachine {
   }
 
   /**
-   * A builtin constant reflected as a constructor for case-on-constants: its constructor {@code
-   * tag}, the field values to apply the branch to, and the type's constructor count ({@code -1} =
-   * unbounded, for Integer).
-   */
-  /**
-   * Whether {@code case} on a <em>builtin constant</em> is available — upstream's
-   * {@code ?cekCaserBuiltin} being {@code CaserBuiltin caseBuiltin} rather than
-   * {@code unavailableCaserBuiltin} (P-CASECONST).
+   * Whether {@code case} on a <em>builtin constant</em> is available — upstream's {@code
+   * ?cekCaserBuiltin} being {@code CaserBuiltin caseBuiltin} rather than {@code
+   * unavailableCaserBuiltin} (P-CASECONST).
    *
    * <p>Upstream keys it on the protocol version; bean keys it on the builtin-semantics variant, and
    * upstream's two PV thresholds coincide exactly. {@code PlutusLedgerApi.V{1,2}.EvaluationContext}
    * takes variant D at {@code pv >= vanRossemPV} (A below Chang, B between) and {@code V3} takes
    * variant E at {@code pv >= vanRossemPV} (C below) — while the caser is installed at precisely
    * {@code pv >= vanRossemPV} for all three languages (plutus 1.71 adds F and G above it, with the
-   * caser still installed). So "caser available" ⟺ "variant is D, E, F or G"
-   * for every model folded from a deployed vector at its protocol version. The phase-2 path now
-   * also hands the machine the protocol version ({@link MachineParameters}); the decision stays on
-   * the variant so that an evaluation without a deployed model (the variant-E default) keeps its
-   * verdict.
+   * caser still installed). So "caser available" ⟺ "variant is D, E, F or G" for every model folded
+   * from a deployed vector at its protocol version. The phase-2 path now also hands the machine the
+   * protocol version ({@link MachineParameters}); the decision stays on the variant so that an
+   * evaluation without a deployed model (the variant-E default) keeps its verdict.
    *
    * <p>A {@code null} cost model is the bare conformance / diagnostics path and defaults to variant
-   * E, exactly as {@link #applyBuiltin}'s variant-sensitive denotations do.
+   * E, exactly as {@link #evalBuiltin}'s variant-sensitive denotations do.
    */
   private static boolean caseOnConstantsAvailable(CostModel costModel) {
     CostModelFromFlat.CostModelTemplate variant =
@@ -1047,6 +1041,11 @@ public final class CekMachine {
     return version.patch() >= floor.patch();
   }
 
+  /**
+   * A builtin constant reflected as a constructor for case-on-constants: its constructor {@code
+   * tag}, the field values to apply the branch to, and the type's constructor count ({@code -1} =
+   * unbounded, for Integer).
+   */
   private record ConstCase(java.math.BigInteger tag, List<CekValue> fields, int maxCtors) {}
 
   /**

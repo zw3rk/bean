@@ -189,10 +189,6 @@ final class BuiltinData {
     return BuiltinCbor.dataEqualsOnePass(a, b);
   }
 
-  static byte[] dataBytes(UplcAst.Const c) {
-    return ((UplcAst.Const.DataValue) c).cbor();
-  }
-
   static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("serialiseData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "serialiseData");
