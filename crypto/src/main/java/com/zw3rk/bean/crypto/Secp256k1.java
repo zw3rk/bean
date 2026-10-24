@@ -17,7 +17,6 @@
 package com.zw3rk.bean.crypto;
 
 import java.math.BigInteger;
-import java.util.Arrays;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.crypto.params.ECDomainParameters;
@@ -74,12 +73,16 @@ public final class Secp256k1 {
    *   <li>the signature verifies against {@code publicKey} for {@code message}.
    * </ul>
    *
-   * <p>This is a total, fail-closed boolean predicate: any malformed or non-canonical input returns
-   * {@code false} (it never throws). It does not distinguish "malformed" from "well-formed but not
-   * verifying" — a caller that needs the Plutus error-vs-False distinction (a script ERROR on a bad
-   * length/range vs the boolean False on a high-S / non-verifying sig) layers that on top, as
-   * {@code BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected
-   * by this method's existence).
+   * <p>This is a fail-closed boolean predicate: any non-canonical input returns {@code false}. The
+   * one exception is a 33-byte key with a valid {@code 0x02}/{@code 0x03} prefix whose x-coordinate
+   * is not on the curve — that is a bad public-key <em>encoding</em> (not a non-verifying
+   * signature), which the Plutus builtin must report as a script error, so it throws {@link
+   * IllegalArgumentException} for {@code BuiltinCrypto.verifyEcdsaSecp256k1} to translate. It does
+   * not otherwise distinguish "malformed" from "well-formed but not verifying" — a caller that
+   * needs the Plutus error-vs-False distinction (a script ERROR on a bad length/range vs the
+   * boolean False on a high-S / non-verifying sig) layers that on top, as {@code
+   * BuiltinCrypto.verifyEcdsaSecp256k1} does (and so its consensus accept set is unaffected by this
+   * method's existence).
    *
    * @param publicKey the 33-byte compressed public key (upstream pins {@code
    *     SECP256K1_ECDSA_PUBKEY_BYTES = 33}; the 65-byte uncompressed form is non-canonical → false)
@@ -98,20 +101,50 @@ public final class Secp256k1 {
     if (publicKey.length != 33 || message.length != 32 || signature.length != 64) {
       return false;
     }
-    BigInteger r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
-    BigInteger s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
-    BigInteger n = DOMAIN.getN();
-    // Compact-parse range: r, s ∈ [0, N) — libsecp256k1's parse_compact rejects r,s ≥ N.
-    if (r.compareTo(n) >= 0 || s.compareTo(n) >= 0) {
+    if (publicKey[0] != 0x02 && publicKey[0] != 0x03) {
       return false;
+    }
+    // Zero-slice compact r‖s parse (no copyOfRange temporaries).
+    BigInteger r = new BigInteger(1, signature, 0, 32);
+    BigInteger s = new BigInteger(1, signature, 32, 32);
+    BigInteger n = DOMAIN.getN();
+    // Compact-parse range: r, s ∈ [1, N) — libsecp256k1's parse_compact rejects r,s ≥ N, and a
+    // zero half is not a verifying signature either (both were false via the signer before).
+    if (r.signum() <= 0 || r.compareTo(n) >= 0 || s.signum() <= 0 || s.compareTo(n) >= 0) {
+      return false;
+    }
+    // A 33-byte key with a valid prefix whose x-coordinate is not on the curve: the Plutus
+    // builtin reports this as a script error (a bad public-key encoding), so surface it as an
+    // exception for BuiltinCrypto to translate; every other non-canonical shape above is false.
+    final ECPoint q;
+    try {
+      q = DOMAIN.getCurve().decodePoint(publicKey);
+    } catch (IllegalArgumentException notOnCurve) {
+      throw new IllegalArgumentException("Invalid compressed secp256k1 public key", notOnCurve);
+    }
+    if (q.isInfinity()) {
+      throw new IllegalArgumentException("Invalid compressed secp256k1 public key");
     }
     // BIP-62 low-S canonicality: reject s > N/2.
     if (s.compareTo(N_HALF) > 0) {
       return false;
     }
-    // Delegate the EC verification to the vetted BouncyCastle path (verify() is fail-closed on a
-    // malformed public key).
-    return verify(publicKey, message, signature);
+    // The single ECPoint decompression above feeds the vetted BouncyCastle verify; fail closed on
+    // any signer-level refusal.
+    try {
+      return verifyPoint(q, message, r, s);
+    } catch (RuntimeException badSignature) {
+      return false;
+    }
+  }
+
+  /**
+   * Single-shot ECDSA verification of {@code (r, s)} against the already-decoded point {@code q}.
+   */
+  private static boolean verifyPoint(ECPoint q, byte[] messageHash, BigInteger r, BigInteger s) {
+    ECDSASigner signer = new ECDSASigner();
+    signer.init(false, new ECPublicKeyParameters(q, DOMAIN));
+    return signer.verifySignature(messageHash, r, s);
   }
 
   /**
@@ -162,16 +195,30 @@ public final class Secp256k1 {
    */
   public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature)
       throws java.io.IOException {
-    // Parse public key
-    ECPoint q = DOMAIN.getCurve().decodePoint(ensureUncompressed(publicKey));
-    ECPublicKeyParameters pubKey = new ECPublicKeyParameters(q, DOMAIN);
+    // Validate the key shape up front: 33-byte compressed (0x02/0x03) or 65-byte uncompressed
+    // (0x04). A wrong length keeps ensureUncompressed's exact refusal; a wrong prefix is a bad
+    // encoding.
+    if (publicKey.length != 33 && publicKey.length != 65) {
+      throw new IllegalArgumentException("Invalid public key length: " + publicKey.length);
+    }
+    if (!((publicKey.length == 33 && (publicKey[0] == 0x02 || publicKey[0] == 0x03))
+        || (publicKey.length == 65 && publicKey[0] == 0x04))) {
+      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
+    }
+    // Single ECPoint decompression (decodePoint also rejects an x-coordinate that is not on the
+    // curve). The old path decompressed twice: once in ensureUncompressed to re-encode
+    // uncompressed, and again on that encoding.
+    ECPoint q = DOMAIN.getCurve().decodePoint(publicKey);
+    if (q.isInfinity()) {
+      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
+    }
 
     // Parse signature
     BigInteger r, s;
     if (signature.length == 64) {
-      // Compact format: 32 bytes r, 32 bytes s
-      r = new BigInteger(1, Arrays.copyOfRange(signature, 0, 32));
-      s = new BigInteger(1, Arrays.copyOfRange(signature, 32, 64));
+      // Compact format: 32 bytes r, 32 bytes s — zero-slice parse, no copyOfRange temporaries.
+      r = new BigInteger(1, signature, 0, 32);
+      s = new BigInteger(1, signature, 32, 32);
     } else {
       // DER format. ASN1Sequence.getInstance validates the structure and accepts both DER and DL
       // sequence encodings — the old (DERSequence) cast threw ClassCastException on a non-DER
@@ -181,19 +228,12 @@ public final class Secp256k1 {
       s = ((ASN1Integer) seq.getObjectAt(1)).getValue();
     }
 
-    ECDSASigner signer = new ECDSASigner();
-    signer.init(false, pubKey);
-    return signer.verifySignature(message, r, s);
-  }
-
-  /** Ensure the public key is in uncompressed format (04 ‖ x ‖ y). */
-  private static byte[] ensureUncompressed(byte[] key) {
-    if (key.length == 65) return key;
-    if (key.length == 33) {
-      // Decompress: use BouncyCastle's curve point decoding
-      ECPoint point = DOMAIN.getCurve().decodePoint(key);
-      return point.getEncoded(false);
+    // An out-of-range half is not a verifying signature (the signer returned false for these, and
+    // verify() maps every refusal to false the same way).
+    BigInteger n = DOMAIN.getN();
+    if (r.signum() <= 0 || r.compareTo(n) >= 0 || s.signum() <= 0 || s.compareTo(n) >= 0) {
+      return false;
     }
-    throw new IllegalArgumentException("Invalid public key length: " + key.length);
+    return verifyPoint(q, message, r, s);
   }
 }

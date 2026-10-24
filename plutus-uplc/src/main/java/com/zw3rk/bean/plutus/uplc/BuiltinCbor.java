@@ -220,11 +220,15 @@ final class BuiltinCbor {
     // Calculate total size with checked arithmetic: an unchecked `+=` wraps negative at 31
     // doublings and a bare `new byte[total]` exhausts the heap at 24 doublings, both for
     // constant-cost builtins. Fail the script instead.
+    // The first-item lengths are measured once here and reused by the copy below, so the second
+    // pass never calls firstItemLength a second time.
+    int[] argLens = new int[args.elements().size()];
     int argsCborLen = 0;
+    int argIdx = 0;
     for (var arg : args.elements()) {
-      argsCborLen =
-          addExactCek(
-              argsCborLen, firstItemLength(((UplcAst.Const.DataValue) arg).cbor()), "constrData");
+      int len = firstItemLength(((UplcAst.Const.DataValue) arg).cbor());
+      argLens[argIdx++] = len;
+      argsCborLen = addExactCek(argsCborLen, len, "constrData");
     }
 
     if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
@@ -238,7 +242,7 @@ final class BuiltinCbor {
       cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
       cbor[pos++] = (byte) (121 + t); // tag 121+n
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
-      copyDataCbor(cbor, pos, args);
+      copyDataCbor(cbor, pos, args, argLens);
       return cbor;
     } else if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
       // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9). 7 <= t < 128, so the int cast is safe.
@@ -253,7 +257,7 @@ final class BuiltinCbor {
       cbor[pos++] = (byte) (cborTag >> 8);
       cbor[pos++] = (byte) cborTag;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
-      copyDataCbor(cbor, pos, args);
+      copyDataCbor(cbor, pos, args, argLens);
       return cbor;
     } else {
       // General: tag 102, then array of [tag, args]
@@ -277,7 +281,7 @@ final class BuiltinCbor {
       System.arraycopy(tagCbor, 0, cbor, pos, tagCbor.length);
       pos += tagCbor.length;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
-      copyDataCbor(cbor, pos, args);
+      copyDataCbor(cbor, pos, args, argLens);
       return cbor;
     }
   }
@@ -304,36 +308,44 @@ final class BuiltinCbor {
     return pos[0];
   }
 
-  private static void copyDataCbor(byte[] buf, int pos, UplcAst.Const.ProtoList args) {
+  private static void copyDataCbor(byte[] buf, int pos, UplcAst.Const.ProtoList args, int[] lens) {
+    int i = 0;
     for (var arg : args.elements()) {
-      var dv = (UplcAst.Const.DataValue) arg;
-      int len = firstItemLength(dv.cbor());
-      System.arraycopy(dv.cbor(), 0, buf, pos, len);
+      byte[] elemCbor = ((UplcAst.Const.DataValue) arg).cbor();
+      int len = lens[i++];
+      System.arraycopy(elemCbor, 0, buf, pos, len);
       pos += len;
     }
   }
 
   static byte[] encodeCborMap(List<UplcAst.Const.ProtoPair> pairs) {
-    // Map is CBOR major type 5
+    // Map is CBOR major type 5. The first-item lengths are measured once here and reused by the
+    // copy below, so the second pass never calls firstItemLength a second time.
+    int[] keyLens = new int[pairs.size()];
+    int[] valLens = new int[pairs.size()];
     int totalLen = 0;
+    int pairIdx = 0;
     for (var pair : pairs) {
-      totalLen =
-          addExactCek(
-              totalLen, firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor()), "mapData");
-      totalLen =
-          addExactCek(
-              totalLen, firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor()), "mapData");
+      int keyLen = firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor());
+      int valLen = firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor());
+      keyLens[pairIdx] = keyLen;
+      valLens[pairIdx] = valLen;
+      pairIdx++;
+      totalLen = addExactCek(totalLen, keyLen, "mapData");
+      totalLen = addExactCek(totalLen, valLen, "mapData");
     }
     int headerSz = headerSize(pairs.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
     requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
     int pos = encodeCborHeader(cbor, 0, 5, pairs.size());
+    int copyIdx = 0;
     for (var pair : pairs) {
       byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
       byte[] valCbor = ((UplcAst.Const.DataValue) pair.snd()).cbor();
-      int keyLen = firstItemLength(keyCbor);
-      int valLen = firstItemLength(valCbor);
+      int keyLen = keyLens[copyIdx];
+      int valLen = valLens[copyIdx];
+      copyIdx++;
       System.arraycopy(keyCbor, 0, cbor, pos, keyLen);
       pos += keyLen;
       System.arraycopy(valCbor, 0, cbor, pos, valLen);
@@ -343,21 +355,26 @@ final class BuiltinCbor {
   }
 
   static byte[] encodeCborList(UplcAst.Const.ProtoList list) {
-    // List data uses indefinite-length array: 0x9f ... 0xff
+    // List data uses indefinite-length array: 0x9f ... 0xff. The first-item lengths are measured
+    // once here and reused by the copy below, so the second pass never calls firstItemLength a
+    // second time.
+    int[] elemLens = new int[list.elements().size()];
     int totalLen = 0;
+    int elemIdx = 0;
     for (var elem : list.elements()) {
-      totalLen =
-          addExactCek(
-              totalLen, firstItemLength(((UplcAst.Const.DataValue) elem).cbor()), "listData");
+      int len = firstItemLength(((UplcAst.Const.DataValue) elem).cbor());
+      elemLens[elemIdx++] = len;
+      totalLen = addExactCek(totalLen, len, "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
     requireFits(totalLen, "listData");
     byte[] cbor = new byte[totalLen];
     int pos = 0;
     cbor[pos++] = (byte) 0x9f; // indefinite array
+    int copyIdx = 0;
     for (var elem : list.elements()) {
       byte[] elemCbor = ((UplcAst.Const.DataValue) elem).cbor();
-      int elemLen = firstItemLength(elemCbor);
+      int elemLen = elemLens[copyIdx++];
       System.arraycopy(elemCbor, 0, cbor, pos, elemLen);
       pos += elemLen;
     }
@@ -1645,42 +1662,95 @@ final class BuiltinCbor {
    */
   static byte[] canonicalizeData(byte[] cbor) {
     ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(32, cbor.length));
-    canonicalizeDataInto(cbor, 0, out);
+    canonicalizeDataAt(cbor, 0, out);
     return out.toByteArray();
   }
 
   /**
-   * {@link #canonicalizeData} writing into a shared buffer: one allocation for the whole value no
-   * matter how deep it nests. The emitted bytes are exactly the old per-node concatenation's (map
-   * entries still decode through {@code decodeCborMap}, which owns its entry list).
+   * {@link #canonicalizeData} for the single {@code Data} item starting at {@code offset},
+   * returning the offset just past it. The walk advances one cursor using the same per-node rules
+   * as the one-pass size/equality walks ({@link #classifyAt}, {@link #constrIndexAt}, {@link
+   * #openArray}, {@link #openMap}, {@link #Items}, {@link #closeConstrPair}) instead of re-decoding
+   * every child through {@code decodeCborConstr}/{@code decodeCborMap}/{@code decodeCborList}, so
+   * no child {@code byte[]} slice is ever allocated.
    */
-  private static void canonicalizeDataInto(byte[] cbor, int depth, ByteArrayOutputStream out) {
+  private static int canonicalizeDataAt(byte[] cbor, int offset, ByteArrayOutputStream out) {
+    int[] p = {offset};
+    canonicalizeAt(cbor, p, 0, out);
+    return p[0];
+  }
+
+  /** {@link #canonicalizeDataAt} over the item at {@code p[0]}, advancing the cursor past it. */
+  private static void canonicalizeAt(byte[] b, int[] p, int depth, ByteArrayOutputStream out) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
-    switch (classifyData(cbor)) {
+    switch (classifyAt(b, p[0])) {
+      case 4 -> out.writeBytes(encodePlutusInteger(decodeCborInteger(b, p)));
+      case 5 -> canonicalBytesInto(decodeCborByteString(b, p), out);
       case 1 -> { // Constr
-        UplcAst.Const.ProtoPair p = decodeCborConstr(cbor);
-        BigInteger tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
+        boolean[] wrapper = new boolean[1];
+        BigInteger tag = constrIndexAt(b, p, wrapper);
         writeConstrHead(tag, out);
-        writeCanonicalArray(((UplcAst.Const.ProtoList) p.snd()).elements(), depth, out);
-      }
-      case 2 -> { // Map (definite-length)
-        List<UplcAst.Const> entries = decodeCborMap(cbor).elements();
-        byte[] header = new byte[headerSize(entries.size())];
-        encodeCborHeader(header, 0, 5, entries.size());
-        out.writeBytes(header);
-        for (UplcAst.Const e : entries) {
-          UplcAst.Const.ProtoPair kv = (UplcAst.Const.ProtoPair) e;
-          canonicalizeDataInto(((UplcAst.Const.DataValue) kv.fst()).cbor(), depth + 1, out);
-          canonicalizeDataInto(((UplcAst.Const.DataValue) kv.snd()).cbor(), depth + 1, out);
-        }
+        writeCanonicalItems(b, p, openArray(b, p), depth, out);
+        closeConstrPair(b, p, wrapper[0]);
       }
       case 3 -> // List
-          writeCanonicalArray(decodeCborList(cbor).elements(), depth, out);
-      case 4 -> out.writeBytes(encodePlutusInteger(decodeCborInteger(cbor)));
-      case 5 -> canonicalBytesInto(decodeCborByteString(cbor), out);
-      default -> out.writeBytes(cbor); // unreachable: classifyData returns 1..5 or throws
+          writeCanonicalItems(b, p, openArray(b, p), depth, out);
+      case 2 -> { // Map: the canonical form is definite-length
+        long count = openMap(b, p);
+        if (count < 0) {
+          // Indefinite: the pair count is not known up front, so buffer the entries, then write
+          // the definite head. (Indefinite maps are vanishingly rare in Data; definite maps
+          // stream straight into out.)
+          ByteArrayOutputStream body = new ByteArrayOutputStream();
+          long pairs = 0;
+          for (Items it = new Items(b, p, count); it.next(); ) {
+            canonicalizeAt(b, p, depth + 1, body);
+            canonicalizeAt(b, p, depth + 1, body);
+            pairs++;
+          }
+          writeMapHead(out, pairs);
+          out.writeBytes(body.toByteArray());
+        } else {
+          writeMapHead(out, count);
+          for (Items it = new Items(b, p, count); it.next(); ) {
+            canonicalizeAt(b, p, depth + 1, out);
+            canonicalizeAt(b, p, depth + 1, out);
+          }
+        }
+      }
+      default -> throw new IllegalStateException("unreachable: classifyAt returns 1..5 or throws");
+    }
+  }
+
+  /** A definite-length map head for {@code count} pairs, written without a header allocation. */
+  private static void writeMapHead(ByteArrayOutputStream out, long count) {
+    if (count < 24) {
+      out.write(0xA0 | (int) count);
+    } else if (count < 256) {
+      out.write(0xB8);
+      out.write((int) count);
+    } else if (count < 65536) {
+      out.write(0xB9);
+      out.write((int) (count >> 8));
+      out.write((int) count);
+    } else if (count <= 0xFFFFFFFFL) {
+      out.write(0xBA);
+      out.write((int) (count >> 24));
+      out.write((int) (count >> 16));
+      out.write((int) (count >> 8));
+      out.write((int) count);
+    } else {
+      out.write(0xBB);
+      out.write((int) (count >> 56));
+      out.write((int) (count >> 48));
+      out.write((int) (count >> 40));
+      out.write((int) (count >> 32));
+      out.write((int) (count >> 24));
+      out.write((int) (count >> 16));
+      out.write((int) (count >> 8));
+      out.write((int) count);
     }
   }
 
@@ -1704,17 +1774,25 @@ final class BuiltinCbor {
 
   /**
    * A Plutus {@code Data} array into {@code out}: indefinite ({@code 0x9f … 0xff}) if non-empty,
-   * else {@code 0x80}.
+   * else {@code 0x80}. The fields stream through the {@code count}-framed {@link Items} cursor, so
+   * no element list is ever materialised.
    */
-  private static void writeCanonicalArray(
-      List<UplcAst.Const> elems, int depth, ByteArrayOutputStream out) {
-    if (elems.isEmpty()) {
+  private static void writeCanonicalItems(
+      byte[] b, int[] p, long count, int depth, ByteArrayOutputStream out) {
+    if (count == 0) {
+      out.write(0x80);
+      return;
+    }
+    if (count < 0 && p[0] < b.length && (b[p[0]] & 0xFF) == 0xFF) {
+      // An immediately-terminated indefinite sequence is the empty array, exactly as the old
+      // element-list decode produced (definite {@code 0x80}).
+      p[0]++;
       out.write(0x80);
       return;
     }
     out.write(0x9f);
-    for (UplcAst.Const e : elems) {
-      canonicalizeDataInto(((UplcAst.Const.DataValue) e).cbor(), depth + 1, out);
+    for (Items it = new Items(b, p, count); it.next(); ) {
+      canonicalizeAt(b, p, depth + 1, out);
     }
     out.write(0xff);
   }
@@ -1729,18 +1807,25 @@ final class BuiltinCbor {
   /** {@link #canonicalBytes} writing into a shared buffer. */
   private static void canonicalBytesInto(byte[] b, ByteArrayOutputStream out) {
     if (b.length <= 64) {
-      byte[] header = new byte[headerSize(b.length)];
-      encodeCborHeader(header, 0, 2, b.length);
-      out.writeBytes(header);
+      int len = b.length;
+      if (len < 24) {
+        out.write(0x40 | len);
+      } else {
+        out.write(0x58);
+        out.write(len);
+      }
       out.writeBytes(b);
       return;
     }
     out.write(0x5f); // indefinite-length byte string
     for (int off = 0; off < b.length; off += 64) {
       int len = Math.min(64, b.length - off);
-      byte[] header = new byte[headerSize(len)];
-      encodeCborHeader(header, 0, 2, len);
-      out.writeBytes(header);
+      if (len < 24) {
+        out.write(0x40 | len);
+      } else {
+        out.write(0x58);
+        out.write(len);
+      }
       out.write(b, off, len);
     }
     out.write(0xff);

@@ -612,7 +612,7 @@ public final class CborReader {
               // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
               // emits these on-chain (Preview slot 114401367), so skipValue must match the read
               // path and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
-              readIndefiniteString(major);
+              skipIndefiniteString(major);
             } else {
               advance(readArgument(ai));
             }
@@ -745,15 +745,38 @@ public final class CborReader {
    * the {@code 0xFF} break, returning their concatenation. The {@code 0x5F}/{@code 0x7F} initial
    * byte must already be consumed. Per RFC 8949 §3.2.3 every chunk must itself be a
    * <em>definite</em>-length string of the same major type — a chunk of a different major type, or
-   * an indefinite chunk, is rejected. {@code skipValue} calls this and discards the result (the
-   * allocation is negligible: indefinite-length strings are rare on-chain, and the verbatim bytes
-   * are still captured by {@link #readRawItem} for hashing). Throws {@link CborUnderflowException}
-   * on a truncated string (no terminating break).
+   * an indefinite chunk, is rejected. {@code skipValue} uses {@link #skipIndefiniteString} instead
+   * and allocates nothing (indefinite-length strings are rare on-chain, and the verbatim bytes are
+   * still captured by {@link #readRawItem} for hashing). Throws {@link CborUnderflowException} on a
+   * truncated string (no terminating break).
    */
   private byte[] readIndefiniteString(int major) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     forEachIndefiniteChunk(major, chunk -> out.write(chunk, 0, chunk.length));
     return out.toByteArray();
+  }
+
+  /**
+   * Skip the chunks of an indefinite-length string (major {@code 2} = byte, {@code 3} = text) up to
+   * the {@code 0xFF} break, without allocating or copying: {@link #skipValue} uses this instead of
+   * {@link #readIndefiniteString}. The {@code 0x5F}/{@code 0x7F} initial byte must already be
+   * consumed. Every chunk must itself be a <em>definite</em>-length string of the same major type —
+   * a chunk of a different major type, or an indefinite chunk, is rejected exactly as the read path
+   * rejects it. Throws {@link CborUnderflowException} on a truncated string (no terminating break).
+   */
+  private void skipIndefiniteString(int major) {
+    while (true) {
+      int b = readRawByte() & 0xFF;
+      if (b == 0xFF) {
+        return; // the break terminates the indefinite-length string
+      }
+      if ((b >>> 5) != major || (b & 0x1F) == 31) {
+        throw new CborException(
+            "indefinite-length string chunk must be a definite-length string of major type "
+                + major);
+      }
+      advance(readArgument(b & 0x1F));
+    }
   }
 
   /**

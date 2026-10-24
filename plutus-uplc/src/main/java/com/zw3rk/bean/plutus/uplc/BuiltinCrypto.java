@@ -117,7 +117,6 @@ final class BuiltinCrypto {
   private static final java.math.BigInteger SECP256K1_N =
       new java.math.BigInteger(
           "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
-  private static final java.math.BigInteger SECP256K1_N_HALF = SECP256K1_N.shiftRight(1);
 
   static UplcAst.Const verifyEcdsaSecp256k1(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("verifyEcdsaSecp256k1Signature"), args, 3);
@@ -150,31 +149,29 @@ final class BuiltinCrypto {
     // (EvaluationFailure on a bad key) and only afterwards inspects the signature: a bad key
     // must abort even when the signature would otherwise evaluate to False (out-of-range or
     // high-S).
-    try {
-      com.zw3rk.bean.crypto.Secp256k1.validateCompressedPublicKey(publicKey);
-    } catch (IllegalArgumentException e) {
+    // Upstream validates the key encoding (not just its width) before looking at the signature,
+    // so a bad key aborts even when the signature would otherwise evaluate to False: check the
+    // compressed prefix here, and let verifyCanonical's single ECPoint decompression reject an
+    // x-coordinate that is not on the curve below.
+    if (publicKey[0] != 0x02 && publicKey[0] != 0x03)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
-    }
-    java.math.BigInteger r =
-        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 0, 32));
-    java.math.BigInteger s =
-        new java.math.BigInteger(1, java.util.Arrays.copyOfRange(signature, 32, 64));
+    java.math.BigInteger r = new java.math.BigInteger(1, signature, 0, 32);
+    java.math.BigInteger s = new java.math.BigInteger(1, signature, 32, 32);
     // Compact-parse overflow is the ONLY range condition that is a script error (r,s in [0, N)).
     if (r.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: r out of range");
     if (s.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
-    // Reject high-S signatures (BIP62 low-S rule): a parseable but non-canonical sig ⇒ False.
-    if (s.compareTo(SECP256K1_N_HALF) > 0) return new UplcAst.Const.BoolValue(false);
     try {
-      // BouncyCastle's ECDSASigner.verifySignature returns false (does not throw) for any in-range
-      // non-verifying signature, including r==0 / s==0 — so a well-formed sig that simply fails to
-      // verify yields the boolean False, matching libsecp256k1.
+      // Single decode: verifyCanonical decompresses the key once, parses r‖s from the same slices,
+      // and returns false (does not throw) for a high-S or otherwise non-verifying signature —
+      // including r==0 / s==0 — matching libsecp256k1. It throws IllegalArgumentException only for
+      // an undecodable key, which is the invalid-public-key script error above.
       boolean valid =
-          com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
+          com.zw3rk.bean.crypto.Secp256k1.verifyCanonical(publicKey, message, signature);
       return new UplcAst.Const.BoolValue(valid);
-    } catch (java.io.IOException e) {
-      throw new RuntimeException("secp256k1 signature decoding failed", e);
+    } catch (IllegalArgumentException e) {
+      throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
     }
   }
 

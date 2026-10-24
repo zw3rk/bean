@@ -228,13 +228,30 @@ public final class TxPartGrammar {
   public static List<byte[]> items(byte[] arraySegment, Part part, int decoderVersion) {
     CborReader r = reader(arraySegment);
     long n = r.readArrayHeader();
-    List<byte[]> items = new ArrayList<>();
+    List<byte[]> items = new ArrayList<>(n > 0 ? (int) Math.min(n, 1024) : 16);
+    // One walk for every element (read() built one per element). Created on first use so an
+    // empty segment returns without reaching read()'s decoder-version gate, exactly as before.
+    Walk w = null;
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       long start = r.position();
-      read(r, part, decoderVersion);
+      if (w == null) {
+        w = walk(r, decoderVersion);
+      }
+      w.part(part);
       items.add(Arrays.copyOfRange(arraySegment, (int) start, (int) r.position()));
     }
     return items;
+  }
+
+  /**
+   * {@link #read}'s walk for a loop: validates the decoder version exactly as {@link #read} does,
+   * so a reused walk refuses the same versions a per-element {@code read} refused.
+   */
+  private static Walk walk(CborReader r, int decoderVersion) {
+    if (decoderVersion < 0) {
+      throw new IllegalArgumentException("decoder version " + decoderVersion);
+    }
+    return new Walk(r, decoderVersion, null);
   }
 
   /**
@@ -269,6 +286,7 @@ public final class TxPartGrammar {
     CborReader r = reader(segment);
     long n = r.readMapHeader();
     Map<Integer, byte[]> out = new LinkedHashMap<>();
+    Walk w = null;
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       if (r.peekMajorType() != 0) {
         throw new CborException("auxiliary_data_set key must be an unsigned integer");
@@ -278,7 +296,10 @@ public final class TxPartGrammar {
         throw new CborException("auxiliary_data_set key " + Long.toUnsignedString(key));
       }
       long start = r.position();
-      read(r, Part.AUXILIARY_DATA, decoderVersion);
+      if (w == null) {
+        w = walk(r, decoderVersion);
+      }
+      w.part(Part.AUXILIARY_DATA);
       byte[] earlier =
           out.put((int) key, Arrays.copyOfRange(segment, (int) start, (int) r.position()));
       if (earlier != null && decoderVersion >= DISTINCT_MAP_KEYS_VERSION) {
@@ -371,8 +392,12 @@ public final class TxPartGrammar {
 
   private static void skipArrayOf(CborReader r, Part part, int decoderVersion) {
     long n = r.readArrayHeader();
+    Walk w = null;
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-      read(r, part, decoderVersion);
+      if (w == null) {
+        w = walk(r, decoderVersion);
+      }
+      w.part(part);
     }
   }
 
@@ -720,7 +745,7 @@ public final class TxPartGrammar {
     /** {@code value = coin / [coin, multiasset]}: the pair is a record (Mary/Value.hs:306-318). */
     private void value() {
       if (r.peekMajorType() == 4) {
-        record(2, this::skip, this::skip);
+        record(this::skip, this::skip);
       } else {
         typed();
       }
@@ -833,7 +858,7 @@ public final class TxPartGrammar {
 
     /** {@code update = [proposed_protocol_parameter_updates, epoch]} (Shelley/PParams.hs:267). */
     private void update() {
-      record(2, this::proposedUpdates, this::skip);
+      record(this::proposedUpdates, this::skip);
     }
 
     private void proposedUpdates() {
@@ -861,7 +886,7 @@ public final class TxPartGrammar {
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         long key = key();
         if (key == 19 || key == 20 || key == 21) {
-          record(2, this::skip, this::skip);
+          record(this::skip, this::skip);
         } else {
           typed();
         }
@@ -890,7 +915,7 @@ public final class TxPartGrammar {
           new PParamUpdateGrammar.Sink() {
             @Override
             public void record(CborReader reader, long key, Runnable first, Runnable second) {
-              Walk.this.record(2, first, second);
+              Walk.this.record(first, second);
             }
           });
     }
@@ -914,14 +939,14 @@ public final class TxPartGrammar {
         long m = r.readMapHeader();
         for (long j = 0; m < 0 ? !r.tryReadBreak() : j < m; j++) {
           govActionId();
-          record(2, this::skip, () -> nullable(this::anchor)); // [vote, anchor / null]
+          record(this::skip, this::nullableAnchor); // [vote, anchor / null]
         }
       }
     }
 
     /** {@code [deposit, reward_account, gov_action, anchor]} (Procedures.hs:559-571). */
     private void proposalProcedure() {
-      record(4, this::skip, this::skip, this::govAction, this::anchor);
+      record(this::skip, this::skip, this::govAction, this::anchor);
     }
 
     /**
@@ -970,7 +995,7 @@ public final class TxPartGrammar {
         }
         case 5 -> { // [5, gov_action_id / null, constitution]
           nullable(this::govActionId);
-          record(2, this::anchor, this::skip); // constitution = [anchor, script_hash / null]
+          record(this::anchor, this::skip); // constitution = [anchor, script_hash / null]
           size = 3;
         }
         case 2 -> { // [2, withdrawals, policy_hash / null]
@@ -988,11 +1013,11 @@ public final class TxPartGrammar {
     }
 
     private void govActionId() {
-      record(2, this::skip, this::skip); // [transaction_id, gov_action_index]
+      record(this::skip, this::skip); // [transaction_id, gov_action_index]
     }
 
     private void anchor() {
-      record(2, this::skip, this::skip); // [url, anchor_data_hash]
+      record(this::skip, this::skip); // [url, anchor_data_hash]
     }
 
     /**
@@ -1109,7 +1134,7 @@ public final class TxPartGrammar {
       }
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         if (i == exUnitsAt) {
-          record(2, this::skip, this::skip);
+          record(this::skip, this::skip);
         } else if (i == exUnitsAt - 1) {
           plutusData(); // the redeemer's data (TxWits.hs:574-600)
         } else {
@@ -1128,7 +1153,7 @@ public final class TxPartGrammar {
     private void auxiliaryData() {
       int major = r.peekMajorType();
       if (major == 4) {
-        record(2, this::metadatum, this::nativeScripts); // [metadata, native scripts]
+        record(this::metadatum, this::nativeScripts); // [metadata, native scripts]
       } else if (major == 5) {
         metadatum(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
       } else if (major == 6) {
@@ -1245,12 +1270,14 @@ public final class TxPartGrammar {
     }
 
     /**
-     * One of the records of the class doc, {@code fields.length} fields. A definite header must
-     * equal the field count ({@code matchSize}). An indefinite header is the header-first form when
-     * the break follows it at once (accepted before version 12), else the ordinary form (accepted
-     * from 12).
+     * One of the records of the class doc, two fields. A definite header must equal the field count
+     * ({@code matchSize}). An indefinite header is the header-first form when the break follows it
+     * at once (accepted before version 12), else the ordinary form (accepted from 12).
+     *
+     * <p>Fixed-arity so no {@code Runnable[]} is allocated per record; the three- and four-field
+     * overloads below are the same logic for wider records.
      */
-    private void record(int k, Runnable... fields) {
+    private void record(Runnable f0, Runnable f1) {
       if (r.peekMajorType() != 4) {
         typed(); // not a record at all: the field decoder refuses it
         return;
@@ -1258,48 +1285,154 @@ public final class TxPartGrammar {
       long start = r.position();
       long n = r.readArrayHeader();
       if (n >= 0) {
-        if (n != k) {
-          throw new Refused("record has " + n + " fields; expected " + k + " (matchSize)");
+        if (n != 2) {
+          throw new Refused("record has " + n + " fields; expected 2 (matchSize)");
         }
-        for (Runnable field : fields) {
-          field.run();
-        }
+        f0.run();
+        f1.run();
         return;
       }
       if (r.atBreak()) {
         if (!any() && version >= RECORD_FIELDS_INSIDE_VERSION) {
           throw new Refused(
-              "an indefinite record must hold its "
-                  + k
-                  + " fields before the break from decoder version 12");
+              "an indefinite record must hold its 2 fields before the break from decoder version"
+                  + " 12");
         }
         r.tryReadBreak();
         if (edits != null) {
-          edits.add(start, Edits.HEADER_FIRST, k);
+          edits.add(start, Edits.HEADER_FIRST, 2);
         }
-        for (Runnable field : fields) {
-          field.run();
-        }
+        f0.run();
+        f1.run();
         return;
       }
       if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
         throw new Refused(
             "Excess terms in array: before decoder version 12 this record reads its header and"
-                + " break before its "
-                + k
-                + " fields (RecD)");
+                + " break before its 2 fields (RecD)");
       }
-      for (Runnable field : fields) {
-        field.run();
-      }
+      f0.run();
+      f1.run();
       long breakAt = r.position();
       if (!r.tryReadBreak()) {
-        throw new Refused("Excess terms in array: record of " + k + " fields");
+        throw new Refused("Excess terms in array: record of 2 fields");
       }
       if (edits != null) {
-        edits.add(start, Edits.OPEN, k);
+        edits.add(start, Edits.OPEN, 2);
         edits.add(breakAt, Edits.CLOSE, 0);
       }
+    }
+
+    /**
+     * One of the records of the class doc, three fields; see {@link #record(Runnable, Runnable)}.
+     */
+    private void record(Runnable f0, Runnable f1, Runnable f2) {
+      if (r.peekMajorType() != 4) {
+        typed(); // not a record at all: the field decoder refuses it
+        return;
+      }
+      long start = r.position();
+      long n = r.readArrayHeader();
+      if (n >= 0) {
+        if (n != 3) {
+          throw new Refused("record has " + n + " fields; expected 3 (matchSize)");
+        }
+        f0.run();
+        f1.run();
+        f2.run();
+        return;
+      }
+      if (r.atBreak()) {
+        if (!any() && version >= RECORD_FIELDS_INSIDE_VERSION) {
+          throw new Refused(
+              "an indefinite record must hold its 3 fields before the break from decoder version"
+                  + " 12");
+        }
+        r.tryReadBreak();
+        if (edits != null) {
+          edits.add(start, Edits.HEADER_FIRST, 3);
+        }
+        f0.run();
+        f1.run();
+        f2.run();
+        return;
+      }
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        throw new Refused(
+            "Excess terms in array: before decoder version 12 this record reads its header and"
+                + " break before its 3 fields (RecD)");
+      }
+      f0.run();
+      f1.run();
+      f2.run();
+      long breakAt = r.position();
+      if (!r.tryReadBreak()) {
+        throw new Refused("Excess terms in array: record of 3 fields");
+      }
+      if (edits != null) {
+        edits.add(start, Edits.OPEN, 3);
+        edits.add(breakAt, Edits.CLOSE, 0);
+      }
+    }
+
+    /**
+     * One of the records of the class doc, four fields; see {@link #record(Runnable, Runnable)}.
+     */
+    private void record(Runnable f0, Runnable f1, Runnable f2, Runnable f3) {
+      if (r.peekMajorType() != 4) {
+        typed(); // not a record at all: the field decoder refuses it
+        return;
+      }
+      long start = r.position();
+      long n = r.readArrayHeader();
+      if (n >= 0) {
+        if (n != 4) {
+          throw new Refused("record has " + n + " fields; expected 4 (matchSize)");
+        }
+        f0.run();
+        f1.run();
+        f2.run();
+        f3.run();
+        return;
+      }
+      if (r.atBreak()) {
+        if (!any() && version >= RECORD_FIELDS_INSIDE_VERSION) {
+          throw new Refused(
+              "an indefinite record must hold its 4 fields before the break from decoder version"
+                  + " 12");
+        }
+        r.tryReadBreak();
+        if (edits != null) {
+          edits.add(start, Edits.HEADER_FIRST, 4);
+        }
+        f0.run();
+        f1.run();
+        f2.run();
+        f3.run();
+        return;
+      }
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        throw new Refused(
+            "Excess terms in array: before decoder version 12 this record reads its header and"
+                + " break before its 4 fields (RecD)");
+      }
+      f0.run();
+      f1.run();
+      f2.run();
+      f3.run();
+      long breakAt = r.position();
+      if (!r.tryReadBreak()) {
+        throw new Refused("Excess terms in array: record of 4 fields");
+      }
+      if (edits != null) {
+        edits.add(start, Edits.OPEN, 4);
+        edits.add(breakAt, Edits.CLOSE, 0);
+      }
+    }
+
+    /** {@code anchor / null}: the anchor is a two-field record. */
+    private void nullableAnchor() {
+      nullable(this::anchor);
     }
 
     /** Skip what is left of an array whose header declared {@code n} after {@code read} items. */
