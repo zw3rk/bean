@@ -105,14 +105,6 @@ public final class UtxoRun implements AutoCloseable {
   private final long count;
 
   /**
-   * AR4-06(c): disk bit-rot that flips a key byte silently misroutes the binary search to ABSENT
-   * with no alarm. Validate the index is strictly ascending on open — a one-time O(n) sequential
-   * mmap scan, sub-second at node-scale UTxO (~3M entries). Off by default only for the huge
-   * from-genesis analytics index (hundreds of millions of entries), where the scan cost outweighs
-   * the benefit and the per-lookup key confirmation already guards correctness:
-   * {@code -Dcardano.bean.utxorun.skipSortCheck=true}.
-   */
-  /**
    * Index records the UNSORTED {@link #build} has held on heap, process-wide (S-LSM-COMPACT-HEAP).
    *
    * <p>{@code build} must collect a {@code Rec} per entry — key, offset and length, ~100 B once the
@@ -124,11 +116,21 @@ public final class UtxoRun implements AutoCloseable {
   private static final java.util.concurrent.atomic.AtomicLong HEAP_BUFFERED_INDEX_RECORDS =
       new java.util.concurrent.atomic.AtomicLong();
 
-  /** @see #HEAP_BUFFERED_INDEX_RECORDS */
+  /**
+   * @see #HEAP_BUFFERED_INDEX_RECORDS
+   */
   public static long heapBufferedIndexRecords() {
     return HEAP_BUFFERED_INDEX_RECORDS.get();
   }
 
+  /**
+   * AR4-06(c): disk bit-rot that flips a key byte silently misroutes the binary search to ABSENT
+   * with no alarm. Validate the index is strictly ascending on open — a one-time O(n) sequential
+   * mmap scan, sub-second at node-scale UTxO (~3M entries). Off by default only for the huge
+   * from-genesis analytics index (hundreds of millions of entries), where the scan cost outweighs
+   * the benefit and the per-lookup key confirmation already guards correctness: {@code
+   * -Dcardano.bean.utxorun.skipSortCheck=true}.
+   */
   private static final boolean SKIP_SORT_CHECK =
       Boolean.getBoolean("cardano.bean.utxorun.skipSortCheck");
 
@@ -508,8 +510,8 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   /**
-   * Count-tolerant sibling of {@link #buildSorted}: the caller knows only an UPPER BOUND on how many
-   * records the sorted stream will yield (S-LSM-COMPACT-HEAP).
+   * Count-tolerant sibling of {@link #buildSorted}: the caller knows only an UPPER BOUND on how
+   * many records the sorted stream will yield (S-LSM-COMPACT-HEAP).
    *
    * <p>This is what an LSM compaction has. {@code mergeIterator} already emits strictly ascending,
    * deduplicated keys, but how many it will emit is not known until it has been drained: shadowed
@@ -900,7 +902,8 @@ public final class UtxoRun implements AutoCloseable {
     //
     // BEAN-AR-20260818-21 reads the unconsulted Bloom as dead weight ("built, fsynced, mapped and
     // never consulted"). It is deliberate, and the two halves of that finding are the same problem:
-    // consulting the Bloom means letting it rule a key ABSENT, and a bit-rotted Bloom then returns a
+    // consulting the Bloom means letting it rule a key ABSENT, and a bit-rotted Bloom then returns
+    // a
     // false negative — silently wrong ledger data, which is the exact failure class the finding's
     // other half is about. Wiring mightContain() in before the runs carry integrity metadata would
     // CREATE the defect, not close it. The order is: bind the files with a checksum first, then the

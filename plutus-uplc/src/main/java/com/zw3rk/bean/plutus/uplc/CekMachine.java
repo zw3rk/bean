@@ -76,20 +76,10 @@ public final class CekMachine {
         newArgs.add(arg);
         return new BuiltinApp(builtin, newArgs, forces);
       }
-
-      public BuiltinApp withForce() {
-        return new BuiltinApp(builtin, args, forces + 1);
-      }
     }
 
     /** A constructor value: a tag and its evaluated field values. */
-    record ConstrApp(java.math.BigInteger tag, List<CekValue> args) implements CekValue {
-      public ConstrApp withArg(CekValue arg) {
-        var newArgs = new ArrayList<>(args);
-        newArgs.add(arg);
-        return new ConstrApp(tag, newArgs);
-      }
-    }
+    record ConstrApp(java.math.BigInteger tag, List<CekValue> args) implements CekValue {}
   }
 
   // ── CEK Environment ─────────────────────────────────────────────────────
@@ -159,9 +149,9 @@ public final class CekMachine {
      *
      * <p>PLT-5: both lists are single-owner and mutated in place along the frame chain (each frame
      * is popped before its successor is pushed, so no frame is ever revisited). {@code collected}
-     * must be a privately-owned growable list (production passes a fresh {@code ArrayList});
-     * {@code remaining} must support O(1) head removal (production passes a {@code LinkedList}).
-     * A frame built with any other list kinds still evaluates correctly, just not in linear time.
+     * must be a privately-owned growable list (production passes a fresh {@code ArrayList}); {@code
+     * remaining} must support O(1) head removal (production passes a {@code LinkedList}). A frame
+     * built with any other list kinds still evaluates correctly, just not in linear time.
      */
     record ConstrArg(
         CekEnvironment env,
@@ -609,9 +599,7 @@ public final class CekMachine {
         // PLT-5: append in place on the single-owner list (production always passes a private
         // ArrayList); copy only for a foreign immutable list, which stays correct but not linear.
         List<CekValue> newCollected =
-            collected instanceof ArrayList<CekValue> owned
-                ? owned
-                : new ArrayList<>(collected);
+            collected instanceof ArrayList<CekValue> owned ? owned : new ArrayList<>(collected);
         newCollected.add(value);
         if (remaining.isEmpty()) {
           yield new CekState.Returning(new CekValue.ConstrApp(tag, newCollected));
@@ -651,7 +639,8 @@ public final class CekMachine {
             //                 HeadError err -> throwErrorDischarged (OperationalError …) e
             // (Cek/Internal.hs @252301c) — and every ledger language installs that caser by
             // protocol version, identically (PlutusLedgerApi.V{1,2,3}.EvaluationContext):
-            //   \pv -> if pv < vanRossemPV then unavailableCaserBuiltin (getMajorProtocolVersion pv)
+            //   \pv -> if pv < vanRossemPV then unavailableCaserBuiltin (getMajorProtocolVersion
+            // pv)
             //                              else CaserBuiltin caseBuiltin
             // so below PV11 casing ANY builtin constant is an evaluation failure, even though V3
             // may declare UPLC 1.1.0 from Chang (PV9). A Data scrutinee is case-able only where
@@ -745,8 +734,7 @@ public final class CekMachine {
           // Unreachable: a non-delay Delayed is only ever built from a Lambda term. Fail closed
           // rather than silently evaluating-then-applying, which is what upstream rejects above.
           default ->
-              new CekState.Error(
-                  "Cannot apply value of type: " + body.getClass().getSimpleName());
+              new CekState.Error("Cannot apply value of type: " + body.getClass().getSimpleName());
         };
       }
 
@@ -1136,8 +1124,8 @@ public final class CekMachine {
    * Unlift a CEK value to its underlying constant, or {@code null} if it is not one.
    *
    * <p>AR2-06 ({@code forceToConst} half). This is bean's {@code asConstant}, and upstream's has
-   * exactly two clauses (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
-   * {@code untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs:711-713}):
+   * exactly two clauses (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4, {@code
+   * untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs:711-713}):
    *
    * <pre>
    *   instance HasConstant (CekValue uni fun ann) where

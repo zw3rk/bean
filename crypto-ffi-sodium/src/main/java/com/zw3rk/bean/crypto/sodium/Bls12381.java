@@ -110,7 +110,8 @@ public final class Bls12381 {
       P2_GENERATOR;
   private static final MethodHandle MILLER_LOOP, FP12_MUL, FP12_FINALVERIFY;
 
-  // L-VFLOOD: the two halves of FP12_FINALVERIFY, so one pairing value can be compared against many.
+  // L-VFLOOD: the two halves of FP12_FINALVERIFY, so one pairing value can be compared against
+  // many.
   private static final MethodHandle FINAL_EXP, FP12_IS_EQUAL;
 
   // ---- min_sig key generation (Mithril STM signer side) ---------------------
@@ -399,8 +400,8 @@ public final class Bls12381 {
 
   /**
    * Compressed (48-byte) G1 generator. Mithril's min_sig proof-of-possession needs {@code k2 =
-   * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way {@link
-   * #g2Generator()} exposes the G2 generator.
+   * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way
+   * {@link #g2Generator()} exposes the G2 generator.
    */
   public static byte[] g1Generator() {
     try (Arena arena = Arena.ofConfined()) {
@@ -592,8 +593,8 @@ public final class Bls12381 {
   /**
    * The final exponentiation of a Miller-loop result — the GT element {@code e(P, Q)} itself (blst
    * {@code blst_final_exp}). {@link #finalVerify}{@code (a, b)} holds exactly when {@code
-   * fp12Equal(finalExp(a), finalExp(b))}; computing the two halves separately lets one pairing value
-   * be compared against many (L-VFLOOD).
+   * fp12Equal(finalExp(a), finalExp(b))}; computing the two halves separately lets one pairing
+   * value be compared against many (L-VFLOOD).
    */
   public static byte[] finalExp(byte[] mlResult) {
     try (Arena arena = Arena.ofConfined()) {
@@ -622,11 +623,11 @@ public final class Bls12381 {
    * BLS12-381 <b>min_sig</b> key generation — blst {@code blst_keygen} (the
    * draft-irtf-cfrg-bls-signature {@code KeyGen}, HKDF-SHA256 with salt {@code
    * "BLS-SIG-KEYGEN-SALT-"}, then reduce mod {@code r}). Derives a 32-byte big-endian secret scalar
-   * from {@code >= 32} bytes of input keying material with an <b>empty</b> {@code key_info}, exactly
-   * as mithril-stm's {@code BlsSigningKey::generate} (blst-rust {@code SecretKey::key_gen(&ikm,
-   * &[])}). The result is the canonical {@code sk.to_bytes()}: a 32-byte big-endian scalar in {@code
-   * [0, r)}, suitable as the scalar for {@link #g1ScalarMul}/{@link #g2ScalarMul} via {@code new
-   * BigInteger(1, sk)}.
+   * from {@code >= 32} bytes of input keying material with an <b>empty</b> {@code key_info},
+   * exactly as mithril-stm's {@code BlsSigningKey::generate} (blst-rust {@code
+   * SecretKey::key_gen(&ikm, &[])}). The result is the canonical {@code sk.to_bytes()}: a 32-byte
+   * big-endian scalar in {@code [0, r)}, suitable as the scalar for {@link #g1ScalarMul}/{@link
+   * #g2ScalarMul} via {@code new BigInteger(1, sk)}.
    *
    * <p>Rule 10: this is a single blst downcall — no re-derivation of the HKDF/salt/expand, which is
    * blst-internal — so the derived key is byte-identical to what the stock mithril-signer produces
@@ -810,14 +811,13 @@ public final class Bls12381 {
   /**
    * Copy a (possibly empty/null) byte array into native memory; empty maps to a NULL pointer,
    * matching blst's {@code DEFNULL} parameters.
-   */
-  /**
-   * BEAN-AR-20260818-33 — <b>REFUTED.</b> This collapses "absent" and "present but empty" into a NULL
-   * pointer, and the finding reads that as an explicitly-empty DST being "replaced by the ciphersuite
-   * default". blst has no such substitution, and the distinction is not observable.
    *
-   * <p>Settled in blst's own source ({@code src/hash_to_field.c}, {@code expand_message_xmd}). DST is
-   * consumed only as:
+   * <p>BEAN-AR-20260818-33 — <b>REFUTED.</b> This collapses "absent" and "present but empty" into a
+   * NULL pointer, and the finding reads that as an explicitly-empty DST being "replaced by the
+   * ciphersuite default". blst has no such substitution, and the distinction is not observable.
+   *
+   * <p>Settled in blst's own source ({@code src/hash_to_field.c}, {@code expand_message_xmd}). DST
+   * is consumed only as:
    *
    * <pre>
    *   for (i = 0; i &lt; DST_len; i++)
@@ -825,15 +825,15 @@ public final class Bls12381 {
    *   p[i++] = (unsigned char)DST_len;
    * </pre>
    *
-   * <p>With {@code DST_len == 0} the loop body never runs, so the pointer is never dereferenced, and
-   * the length byte written is {@code 0} either way. {@code (NULL, 0)} and {@code (non-NULL, 0)}
-   * therefore produce byte-identical output, and nothing in blst substitutes a default DST.
+   * <p>With {@code DST_len == 0} the loop body never runs, so the pointer is never dereferenced,
+   * and the length byte written is {@code 0} either way. {@code (NULL, 0)} and {@code (non-NULL,
+   * 0)} therefore produce byte-identical output, and nothing in blst substitutes a default DST.
    *
-   * <p>Upstream agrees on the surrounding rules too: Plutus's {@code hashToGroup} passes {@code Just
-   * dst} unconditionally and rejects a DST above 255 bytes ({@code HashToCurveDstTooBig}, plutus
-   * 252301cbb7, {@code PlutusCore.Crypto.BLS12_381.G1}), and {@code BuiltinBls} already enforces the
-   * same 255-byte bound on both curves. An empty DST is a legitimate, exercised input — plutus's own
-   * BLS benchmarks pass one.
+   * <p>Upstream agrees on the surrounding rules too: Plutus's {@code hashToGroup} passes {@code
+   * Just dst} unconditionally and rejects a DST above 255 bytes ({@code HashToCurveDstTooBig},
+   * plutus 252301cbb7, {@code PlutusCore.Crypto.BLS12_381.G1}), and {@code BuiltinBls} already
+   * enforces the same 255-byte bound on both curves. An empty DST is a legitimate, exercised input
+   * — plutus's own BLS benchmarks pass one.
    *
    * <p>Pinned by {@code Regression_ar33_empty_dst_is_not_a_default}.
    */

@@ -59,11 +59,6 @@ final class Node {
     return new FixtureFormatException(id, (key == null ? path : path + "." + key) + ": " + why);
   }
 
-  /** True when {@code key} is present with a non-null value. */
-  boolean present(String key) {
-    return map.get(key) != null;
-  }
-
   boolean hasKey(String key) {
     return map.containsKey(key);
   }
