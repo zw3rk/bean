@@ -444,7 +444,7 @@ public final class DijkstraTx {
 
     // Re-emit the Conway-shared keys verbatim into a new body so ConwayTx (strict on unknown keys)
     // can decode them; capture the Dijkstra-specific keys' raw value CBOR for preservation.
-    CborWriter conwayBody = new CborWriter();
+    // (conwayBody is built after the loop, pre-sized from the buffered pairs.)
     Optional<byte[]> guards = Optional.empty();
     Optional<byte[]> subTransactions = Optional.empty();
     Optional<byte[]> requiredTopLevelGuards = Optional.empty();
@@ -454,8 +454,10 @@ public final class DijkstraTx {
 
     // Two passes are avoided: we buffer the shared (key, value) pairs and count them, then write a
     // definite-length map header followed by the buffered pairs. Buffering keeps the original value
-    // bytes verbatim (readRawItem), so the Conway field decode is byte-faithful.
-    CborWriter sharedPairs = new CborWriter();
+    // bytes verbatim (readRawItem), so the Conway field decode is byte-faithful. The buffer is
+    // pre-sized from the body: re-encoded keys are never longer than their wire form, values are
+    // verbatim, so it never resizes.
+    CborWriter sharedPairs = new CborWriter(body.length);
     int sharedCount = 0;
 
     // A-HIGH-10: the node's transaction_body is a SparseKeyed map — a key it has already consumed
@@ -558,6 +560,8 @@ public final class DijkstraTx {
         }
       }
     }
+    // Pre-sized: the pairs plus the map header (at most 9 bytes), so this never resizes either.
+    CborWriter conwayBody = new CborWriter(sharedPairs.size() + 9);
     conwayBody.writeMapHeader(sharedCount).writeEncoded(sharedPairs.toByteArray());
 
     // Reuse the Conway body decode for every shared field (inputs/outputs/fee/certs/…). Its own

@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -142,8 +143,40 @@ public final class EbTxStore implements AutoCloseable {
   private static final int MAX_TX_LEN = 32 << 20; // 32 MiB
   private static final int MAX_EB_HASH_LEN = 64;
 
-  /** The index key: an EB's announce slot plus its hash (hex; empty for a legacy v1 record). */
-  private record EbKey(long slot, String ebHashHex) {}
+  /**
+   * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
+   * Equality matches the old hex-key equality exactly; hex is formatted lazily only for error
+   * messages.
+   */
+  private static final class EbKey {
+    private final long slot;
+    private final byte[] ebHash;
+    private final int hash;
+
+    EbKey(long slot, byte[] ebHash) {
+      this.slot = slot;
+      this.ebHash = ebHash;
+      this.hash = 31 * Long.hashCode(slot) + Arrays.hashCode(ebHash);
+    }
+
+    long slot() {
+      return slot;
+    }
+
+    byte[] ebHash() {
+      return ebHash;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof EbKey other && slot == other.slot && Arrays.equals(ebHash, other.ebHash);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
 
   /**
    * The open data file paired with the index whose offsets describe it. Read as ONE reference by
@@ -337,7 +370,7 @@ public final class EbTxStore implements AutoCloseable {
    * immutable and each {@code byte[]} is a fresh copy (safe to hand to a fold).
    */
   public Optional<List<byte[]>> get(long slot, byte[] ebHash) {
-    return read(key(slot, ebHash == null ? new byte[0] : ebHash), slot);
+    return read(key(slot, ebHash == null ? EMPTY_HASH : ebHash), slot);
   }
 
   /**
@@ -347,7 +380,7 @@ public final class EbTxStore implements AutoCloseable {
    * same slot, which is exactly the defect the hash key closes.
    */
   public Optional<List<byte[]>> getLegacyBySlot(long slot) {
-    return read(new EbKey(slot, ""), slot);
+    return read(new EbKey(slot, EMPTY_HASH), slot);
   }
 
   private Optional<List<byte[]>> read(EbKey key, long slot) {
@@ -382,7 +415,7 @@ public final class EbTxStore implements AutoCloseable {
           if (!crcMatches(buf)) {
             return Optional.empty();
           }
-          return Optional.of(decode(buf, key.ebHashHex(), slot));
+          return Optional.of(decode(buf, key.ebHash(), slot));
         } catch (java.nio.channels.ClosedChannelException replaced) {
           // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
           // a fresh snapshot to retry against — e.g. this reader's OWN thread was interrupted while
@@ -434,8 +467,10 @@ public final class EbTxStore implements AutoCloseable {
     return snapshot.index().size();
   }
 
+  private static final byte[] EMPTY_HASH = new byte[0];
+
   private static EbKey key(long slot, byte[] ebHash) {
-    return new EbKey(slot, HexFormat.of().formatHex(ebHash));
+    return new EbKey(slot, ebHash.clone());
   }
 
   /** The current durable length of the data file (a test seam for the torn-tail path). */
@@ -504,7 +539,7 @@ public final class EbTxStore implements AutoCloseable {
     return retainAll(
         key ->
             key.slot() < frontierSlot
-                && !key.ebHashHex().isEmpty() // a legacy record's certification cannot be told
+                && key.ebHash().length != 0 // a legacy record's certification cannot be told
                 && !certified.contains(key),
         "uncertified below slot " + frontierSlot);
   }
@@ -691,7 +726,7 @@ public final class EbTxStore implements AutoCloseable {
    * Parse a complete record (already validated during scan) into its tx bodies — v2 ({@code EBT2},
    * with the EB hash) or a legacy v1 ({@code EBTX}) record.
    */
-  private static List<byte[]> decode(ByteBuffer buf, String expectedHashHex, long expectedSlot) {
+  private static List<byte[]> decode(ByteBuffer buf, byte[] expectedHash, long expectedSlot) {
     int magic = buf.getInt();
     long slot = buf.getLong();
     if ((magic != MAGIC && magic != MAGIC_V1) || slot != expectedSlot) {
@@ -704,13 +739,12 @@ public final class EbTxStore implements AutoCloseable {
       // otherwise be returned as this EB's closure, which the CRC alone cannot detect.
       byte[] storedHash = new byte[buf.getInt()];
       buf.get(storedHash);
-      String storedHex = HexFormat.of().formatHex(storedHash);
-      if (!storedHex.equals(expectedHashHex)) {
+      if (!Arrays.equals(storedHash, expectedHash)) {
         throw new StorageException(
             "corrupt EB record at slot "
                 + expectedSlot
                 + ": stored EB hash "
-                + storedHex
+                + HexFormat.of().formatHex(storedHash)
                 + " does not match the requested key");
       }
     }

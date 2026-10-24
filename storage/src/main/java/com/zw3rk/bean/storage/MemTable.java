@@ -72,6 +72,26 @@ public final class MemTable {
     approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
   }
 
+  /**
+   * Spend {@code (txId, ix)} at {@code slot}: a present entry written strictly after {@code
+   * flushedFrontier} is known never to have reached a run, so it is removed outright; anything else
+   * is tombstoned. A single {@link UtxoKey} and a single skip-list operation — the same verdict the
+   * {@code isPresentWrittenAfter}/{@code remove}/{@code delete} sequence reaches.
+   */
+  public void spend(byte[] txId, long ix, long slot, long flushedFrontier) {
+    UtxoKey k = new UtxoKey(txId, ix);
+    Entry existing = map.get(k);
+    if (existing != null && !existing.tombstone && existing.slot > flushedFrontier) {
+      Entry prev = map.remove(k);
+      if (prev != null) {
+        approxBytes.addAndGet(-(entryBytes(prev.tombstone ? 0 : prev.value.length)));
+      }
+    } else {
+      Entry prev = map.put(k, new Entry(EMPTY, true, slot));
+      approxBytes.addAndGet(entryBytes(0) - prevBytes(prev));
+    }
+  }
+
   /** Drop {@code (txId, ix)} from the memtable entirely (an unflushed create that is now spent). */
   public void remove(byte[] txId, long ix) {
     Entry prev = map.remove(new UtxoKey(txId, ix));
