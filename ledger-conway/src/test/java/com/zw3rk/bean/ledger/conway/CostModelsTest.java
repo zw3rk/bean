@@ -20,8 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
@@ -88,9 +90,7 @@ final class CostModelsTest {
     CostModels a = decode(indefArray);
     assertArrayEquals(new long[] {1, 2, 3}, a.forLanguage(CostModels.PLUTUS_V1).orElseThrow());
     // indefinite map { 1 : indefinite-array[10,20] } (both containers indefinite)
-    byte[] indefBoth = {
-      (byte) 0xBF, 0x01, (byte) 0x9F, 0x0A, 0x14, (byte) 0xFF, (byte) 0xFF
-    };
+    byte[] indefBoth = {(byte) 0xBF, 0x01, (byte) 0x9F, 0x0A, 0x14, (byte) 0xFF, (byte) 0xFF};
     CostModels b = decode(indefBoth);
     assertArrayEquals(new long[] {10, 20}, b.forLanguage(CostModels.PLUTUS_V2).orElseThrow());
   }
@@ -123,8 +123,7 @@ final class CostModelsTest {
     CostModels b = decode(costModelsCbor(Map.of(CostModels.PLUTUS_V2, new long[] {9, 8, 7})));
     assertEquals(a, b, "equal contents ⇒ equal value (deep, not identity)");
     assertEquals(a.hashCode(), b.hashCode());
-    assertNotEquals(
-        a, decode(costModelsCbor(Map.of(CostModels.PLUTUS_V2, new long[] {9, 8, 6}))));
+    assertNotEquals(a, decode(costModelsCbor(Map.of(CostModels.PLUTUS_V2, new long[] {9, 8, 6}))));
     // Mutating a returned copy must not corrupt the stored vector.
     long[] copy = a.forLanguage(CostModels.PLUTUS_V2).orElseThrow();
     copy[0] = 0xDEAD;
@@ -140,16 +139,62 @@ final class CostModelsTest {
   @Test
   void decodesTheDeployedCostModelsOfALocalConwaySnapshot() throws IOException {
     Optional<Path> state = findLocalSnapshotState();
-    Assumptions.assumeTrue(state.isPresent(), "no local snapshot state — skipping the real-data crosscheck");
-    CostModels cm =
-        SnapshotLoader.loadProtocolParams(Files.readAllBytes(state.get())).costModels();
+    Assumptions.assumeTrue(
+        state.isPresent(), "no local snapshot state — skipping the real-data crosscheck");
+    CostModels cm = SnapshotLoader.loadProtocolParams(Files.readAllBytes(state.get())).costModels();
     assertFalse(cm.isEmpty(), "a Conway snapshot carries deployed cost models");
     // Conway has all three Plutus languages deployed; each flat vector is sizeable (V1≈166,
     // V2≈175, V3≈233) — assert presence + a generous lower bound (exact counts are A2/A3's job).
     for (int lang : new int[] {CostModels.PLUTUS_V1, CostModels.PLUTUS_V2, CostModels.PLUTUS_V3}) {
-      long[] v = cm.forLanguage(lang).orElseThrow(() -> new AssertionError("missing language " + lang));
-      assertTrue(v.length > 100, "language " + lang + " cost vector implausibly short: " + v.length);
+      long[] v =
+          cm.forLanguage(lang).orElseThrow(() -> new AssertionError("missing language " + lang));
+      assertTrue(
+          v.length > 100, "language " + lang + " cost vector implausibly short: " + v.length);
     }
+  }
+
+  // ---- NDC-G4: a duplicate language key is malformed -------------------------------------------
+  // Upstream reads cost_models as a Map, where a repeated key cannot occur; silently keeping the
+  // last vector would bless a body the network refuses.
+
+  @Test
+  void duplicateLanguageKeyInDefiniteMapThrows() {
+    byte[] cbor =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeInt(10)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeInt(20)
+            .toByteArray();
+    CborException e =
+        assertThrows(CborException.class, () -> decode(cbor), "language 1 occurs twice");
+    assertTrue(e.getMessage().contains("duplicate language key"));
+  }
+
+  @Test
+  void duplicateLanguageKeyInIndefiniteMapThrows() {
+    byte[] cbor =
+        new CborWriter()
+            .beginIndefiniteMap()
+            .writeUInt(2)
+            .writeArrayHeader(1)
+            .writeInt(10)
+            .writeUInt(2)
+            .writeArrayHeader(1)
+            .writeInt(20)
+            .writeBreak()
+            .toByteArray();
+    assertThrows(CborException.class, () -> decode(cbor), "language 2 occurs twice");
+  }
+
+  @Test
+  void distinctLanguageKeysStillDecode() {
+    CostModels cm = decode(costModelsCbor(Map.of(1, new long[] {10}, 2, new long[] {20})));
+    assertEquals(10L, cm.forLanguage(1).orElseThrow()[0]);
+    assertEquals(20L, cm.forLanguage(2).orElseThrow()[0]);
   }
 
   /** Walk up from the test CWD to a repo root, then probe the known local snapshot dirs. */

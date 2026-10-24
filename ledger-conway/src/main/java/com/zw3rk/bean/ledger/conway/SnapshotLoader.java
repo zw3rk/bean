@@ -108,7 +108,32 @@ public final class SnapshotLoader {
     for (int i = 0; i < snapshotIndex; i++) {
       r.skipValue(); // skip the snapshots before the chosen one
     }
-    r.readArrayHeader(); // the chosen SnapShot = [stakeAndDelegation, poolParams]
+    enterSnapshot(r); // the chosen SnapShot, bare or Mark/Set/Go-wrapped
+  }
+
+  /**
+   * Enter the chosen stake {@code SnapShot}, leaving the reader at its first field (SNAP30-1). A
+   * bare {@code SnapShot} is the 2-field {@code [stakeAndDelegation, poolParams]} the UTxO-HD
+   * snapshot file carries (verified bit-exact against real Preview snapshots). Pinned
+   * cardano-ledger ({@code 505fa722} {@code State/SnapShots.hs:414-536, 576-583}) additionally
+   * wraps them: {@code MarkSnapShot = [SnapShot, epochNo, committeeSize, maxKeyAge]} (arity 4),
+   * {@code SetSnapShot = [SnapShot, leiosCommittee]} (arity 2), {@code GoSnapShot = [SnapShot]}
+   * (arity 1). The discriminator is the wrapper arity plus the first element's major type: a nested
+   * {@code SnapShot} is a CBOR array (major 4), while a bare {@code SnapShot}'s element 0 is the
+   * combined stake+delegation map (major 5).
+   */
+  static void enterSnapshot(CborReader r) {
+    long n = r.readArrayHeader();
+    if (n == 1 || n == 4) {
+      // GoSnapShot = [SnapShot], MarkSnapShot = [SnapShot, epochNo, committeeSize, maxKeyAge].
+      r.readArrayHeader(); // the nested SnapShot = [stakeAndDelegation, poolParams]
+      return;
+    }
+    if (n == 2 && r.peekMajorType() == 4) {
+      // SetSnapShot = [SnapShot, leiosCommittee]: element 0 is the nested SnapShot array.
+      r.readArrayHeader(); // the nested SnapShot
+    }
+    // Else a bare SnapShot = [stakeAndDelegation, poolParams] — already at field 0.
   }
 
   /** Position the reader at the Conway {@code PParams} array within the snapshot {@code state}. */

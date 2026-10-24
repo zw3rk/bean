@@ -99,11 +99,19 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
     long pairs = r.readMapHeader(); // -1 ⇒ indefinite
     if (pairs < 0) {
       while (!r.tryReadBreak()) {
-        m.put(readLanguage(r), decodeIntVector(r));
+        int lang = readLanguage(r);
+        long[] vec = decodeIntVector(r);
+        if (m.put(lang, vec) != null) {
+          throw new CborException("duplicate language key in CostModels: " + lang);
+        }
       }
     } else {
       for (long i = 0; i < pairs; i++) {
-        m.put(readLanguage(r), decodeIntVector(r));
+        int lang = readLanguage(r);
+        long[] vec = decodeIntVector(r);
+        if (m.put(lang, vec) != null) {
+          throw new CborException("duplicate language key in CostModels: " + lang);
+        }
       }
     }
     return new CostModels(m);

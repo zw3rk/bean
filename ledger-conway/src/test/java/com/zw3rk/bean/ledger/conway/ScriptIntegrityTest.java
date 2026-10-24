@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
@@ -26,6 +27,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -157,5 +159,62 @@ final class ScriptIntegrityTest {
     Map<Language, long[]> m = new LinkedHashMap<>();
     m.put(lang, params);
     return m;
+  }
+
+  // ---- SDH30-1: non-canonical definite-length empty arrays/maps --------------------------------
+  // Pre-Conway historical transactions may encode an empty redeemer container with a 1/2/4/8-byte
+  // length argument (ai 24..27) whose length bytes are all zero (Alonzo/Tx.hs:302-329).
+
+  @Test
+  void sdh30_1_canonicalEmptyContainers() {
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("80")));
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("A0")));
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("9F FF")));
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("BF FF")));
+  }
+
+  @Test
+  void sdh30_1_longFormEmptyArraysAreEmpty() {
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("98 00")), "0x9800: array(0) one-byte");
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("99 00 00")), "0x990000: array(0) two-byte");
+    assertTrue(
+        ScriptIntegrity.isEmptyContainer(hex("9A 00 00 00 00")), "array(0) four-byte length");
+    assertTrue(
+        ScriptIntegrity.isEmptyContainer(hex("9B 00 00 00 00 00 00 00 00")),
+        "array(0) eight-byte length");
+  }
+
+  @Test
+  void sdh30_1_longFormEmptyMapsAreEmpty() {
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("B8 00")), "0xB800: map(0) one-byte");
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("B9 00 00")), "map(0) two-byte");
+    assertTrue(ScriptIntegrity.isEmptyContainer(hex("BA 00 00 00 00")), "map(0) four-byte length");
+    assertTrue(
+        ScriptIntegrity.isEmptyContainer(hex("BB 00 00 00 00 00 00 00 00")),
+        "map(0) eight-byte length");
+  }
+
+  @Test
+  void sdh30_1_nonEmptyLongFormsAreNotEmpty() {
+    assertFalse(
+        ScriptIntegrity.isEmptyContainer(hex("98 01 00")), "0x980100: array(1) followed by 0x00");
+    assertFalse(ScriptIntegrity.isEmptyContainer(hex("98 01")), "array(1), no content");
+    assertFalse(ScriptIntegrity.isEmptyContainer(hex("99 00 01")), "length bytes not all zero");
+    assertFalse(ScriptIntegrity.isEmptyContainer(hex("B8 01")), "map(1), no content");
+    assertFalse(ScriptIntegrity.isEmptyContainer(hex("80 80")), "trailing byte after 0x80");
+    assertFalse(
+        ScriptIntegrity.isEmptyContainer(hex("1B 00 00 00 00 00 00 00 00")),
+        "uint, not a container");
+  }
+
+  @Test
+  void sdh30_1_longFormEmptyRedeemersHashAbsent() {
+    // An empty redeemer container in long form still means "no redeemers": no script_data_hash.
+    assertTrue(
+        ScriptIntegrity.scriptDataHash(hex("A1 05 98 00"), Set.of(), CostModels.EMPTY, 8).isEmpty(),
+        "witness set {5: h'9800'} carries no redeemer entries");
+    assertTrue(
+        ScriptIntegrity.scriptDataHash(hex("A1 05 B8 00"), Set.of(), CostModels.EMPTY, 8).isEmpty(),
+        "witness set {5: h'B800'} carries no redeemer entries");
   }
 }

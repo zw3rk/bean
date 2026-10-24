@@ -183,6 +183,19 @@ public record CertState(
   }
 
   /**
+   * This state as an immutable value: {@code this} when it is not live, otherwise a copy whose
+   * seven maps are snapshotted out of the {@link Accumulator} they follow (NDC-C10). A pass that
+   * must keep a certificate view past the accumulator's next {@code apply} — across a pass boundary
+   * — detaches first, so a later fold cannot move the view under it.
+   */
+  public CertState detached() {
+    if (!isLive()) {
+      return this;
+    }
+    return detachedWith(committee);
+  }
+
+  /**
    * This state with {@code committee} as its committee view. The committee is composed per snapshot
    * by the node (it is never persisted here, see {@link #encode}).
    */

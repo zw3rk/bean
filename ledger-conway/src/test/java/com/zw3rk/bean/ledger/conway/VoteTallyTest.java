@@ -227,4 +227,33 @@ final class VoteTallyTest {
     Ratio r = VoteTally.committeeAcceptedRatio(members);
     assertEquals(0, r.compareTo(Ratio.ZERO));
   }
+
+  // ---- GOV26-2: no active member (all expired/resigned) ---------------------------------------
+  // Upstream Ratify.hs:139-145 judges committeeAcceptedRatio = 0 against the threshold, so any
+  // zero threshold 0/d is satisfied while a positive one is not.
+
+  @Test
+  void gov26_2_noActiveMemberGivesZeroRatio() {
+    var members = List.of(cc(false, Vote.YES), cc(false, null));
+    Ratio r = VoteTally.committeeAcceptedRatio(members);
+    assertEquals(0, r.compareTo(Ratio.ZERO));
+  }
+
+  @Test
+  void gov26_2_zeroOverOneAcceptsWhenNoneActive() {
+    Ratio r = VoteTally.committeeAcceptedRatio(List.of());
+    assertTrue(VoteTally.accepts(r, Ratio.of(0, 1)), "0 >= 0/1 with active == 0");
+  }
+
+  @Test
+  void gov26_2_zeroOverAnyDenominatorAcceptsWhenNoneActive() {
+    Ratio r = VoteTally.committeeAcceptedRatio(List.of());
+    assertTrue(VoteTally.accepts(r, Ratio.of(0, 5)), "0 >= 0/5 with active == 0");
+  }
+
+  @Test
+  void gov26_2_oneHalfRejectsWhenNoneActive() {
+    Ratio r = VoteTally.committeeAcceptedRatio(List.of());
+    assertFalse(VoteTally.accepts(r, Ratio.of(1, 2)), "0 < 1/2 with active == 0");
+  }
 }

@@ -531,7 +531,14 @@ public final class SnapshotGovStateLoader {
           Credential drep = readCredential(r);
           long n = r.readArrayHeader(); // DRepState
           if (n < 3) {
-            throw new IllegalStateException("DRepState has " + n + " fields, expected 4");
+            // NDC-C7: a pre-v9 checkpoint's DRepState has no deposit field (only drepExpiry and
+            // drepAnchor). The DRep is still registered — seed DEPOSIT_UNKNOWN so
+            // isDRepRegistered holds while drepDeposit stays empty (fall back, never reject).
+            for (long i = 0; i < n; i++) {
+              r.skipValue();
+            }
+            out.put(drep, CertState.DEPOSIT_UNKNOWN);
+            return;
           }
           r.skipValue(); // drepExpiry
           r.skipValue(); // drepAnchor
