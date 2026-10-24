@@ -170,7 +170,11 @@ public final class HistoryBlockDecode {
     try {
       CborReader peek = new CborReader(MemorySegment.ofArray(rawItem));
       peek.readArrayHeader();
-      eraTag = (int) peek.readUInt();
+      // NOD30-3: saturate out-of-int 64-bit era tags at Integer.MAX_VALUE instead of narrowing:
+      // a bare (int) cast aliases 2^32 + k to k and wraps tags >= 2^31 negative.
+      long rawTag = peek.readUInt();
+      eraTag =
+          Long.compareUnsigned(rawTag, Integer.MAX_VALUE) > 0 ? Integer.MAX_VALUE : (int) rawTag;
     } catch (RuntimeException | StackOverflowError e) {
       return new Outcome(-1, false, -1, NO_HASH, NO_HASH, 0, List.of(blockFinding(e)));
     }
