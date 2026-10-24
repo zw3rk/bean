@@ -3565,6 +3565,19 @@ public final class LedgerValidator implements AdmissionRules {
             }
           }
         }
+        // GOV23-1: TreasuryWithdrawalReturnAccountsDoNotExist — every beneficiary account the
+        // action pays must be registered after this transaction's certificates (the post-bootstrap
+        // form of ProposalReturnAccountDoesNotExist). After the two checks above so transactions
+        // without CertState, or failing those checks first, report exactly as before.
+        if (returnAccountsJudged
+            && !GovStateChecks.unregisteredTreasuryWithdrawalAccounts(
+                    List.of(proposal), afterCertificates)
+                .isEmpty()) {
+          throw new ValidationException(
+              "treasury withdrawal target account stake credential is not registered "
+                  + "(TreasuryWithdrawalReturnAccountsDoNotExist) in tx "
+                  + id(tx));
+        }
       } else if (proposal.action()
           instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
         // ConflictingCommitteeUpdate: no cold credential may be both removed and added
