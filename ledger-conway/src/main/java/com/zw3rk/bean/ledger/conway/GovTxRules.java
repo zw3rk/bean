@@ -22,7 +22,6 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -73,21 +72,30 @@ final class GovTxRules {
     if (tx.governance().votes().isEmpty() || gov == null || epoch.isEmpty()) {
       return Verdict.UNJUDGED;
     }
-    Map<GovActionId, Long> expiresAfter = new HashMap<>();
+    Map<GovActionId, ProposalProcedure> tabled = gov.tabledProposals();
+    long currentEpoch = epoch.getAsLong();
     byte[] txId = tx.txId();
-    for (Map<GovActionId, Governance.Vote> byAction : tx.governance().votes().values()) {
-      for (GovActionId id : byAction.keySet()) {
-        if (!Arrays.equals(id.txId(), txId)) {
-          gov.proposalMeta(id).ifPresent(meta -> expiresAfter.put(id, meta.expiresAfter()));
+    List<GovStateChecks.ExpiredVote> expired = new ArrayList<>();
+    boolean judged = false;
+    for (Map.Entry<Voter, Map<GovActionId, Governance.Vote>> e :
+        tx.governance().votes().entrySet()) {
+      for (GovActionId id : e.getValue().keySet()) {
+        if (Arrays.equals(id.txId(), txId) || !tabled.containsKey(id)) {
+          continue;
+        }
+        Optional<GovState.ProposalMeta> meta = gov.proposalMeta(id);
+        if (meta.isEmpty()) {
+          continue;
+        }
+        judged = true;
+        if (currentEpoch > meta.get().expiresAfter()) {
+          expired.add(new GovStateChecks.ExpiredVote(e.getKey(), id));
         }
       }
     }
-    if (expiresAfter.isEmpty()) {
+    if (!judged) {
       return Verdict.UNJUDGED;
     }
-    List<GovStateChecks.ExpiredVote> expired =
-        new ArrayList<>(
-            GovStateChecks.votesOnExpiredActions(tx.governance(), expiresAfter, epoch.getAsLong()));
     if (expired.isEmpty()) {
       return Verdict.PASSED;
     }

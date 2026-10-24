@@ -2263,10 +2263,8 @@ public final class LedgerValidator implements AdmissionRules {
     // unconditionally before the is_valid split (AR4-03); the valid branch continues with the
     // spend-set-dependent rules only.
     witnesses.requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
-    witnesses.requireScriptWitnessesPresent(
-        tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing)
-    witnesses.requireNoExtraneousScriptWitnesses(
-        tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (extraneous)
+    witnesses.requireScriptWitnesses(
+        tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing then extraneous)
     // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
     // balances. Ahead of conservation here for the same reason — and because conservation adds the
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
@@ -4795,8 +4793,8 @@ public final class LedgerValidator implements AdmissionRules {
         orderedGuards,
         plutusV4WitnessScripts);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
-    witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
-    witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
+    witnesses.requireScriptWitnesses(
+        tx, witnessSet, tx.inputs()); // TX-10 (missing then extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
     requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
@@ -4909,8 +4907,7 @@ public final class LedgerValidator implements AdmissionRules {
     if (!witnesses.judgesHierarchyLevel()) {
       // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
       // (setHierarchyScripts).
-      witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
-      witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extra)
+      witnesses.requireScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (missing then extra)
     }
     // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
     // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
@@ -7400,8 +7397,7 @@ public final class LedgerValidator implements AdmissionRules {
     WitnessSet ws = blockTx.witnessSet();
     try {
       witnesses.requireWitnesses(tx, ws, tx.inputs());
-      witnesses.requireScriptWitnessesPresent(tx, ws, tx.inputs()); // TX-10 (missing)
-      witnesses.requireNoExtraneousScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous)
+      witnesses.requireScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (missing then extraneous)
       if (requirePricedValueConservation(tx)) {
         noteJudged(MonitoredRule.INVALID_TX_RULES);
       }

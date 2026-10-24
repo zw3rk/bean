@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
@@ -32,6 +33,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -162,22 +165,29 @@ public final class Phase2Validator {
     allScripts.addAll(witnessSet.plutusV3Scripts());
 
     // No redeemers → no phase-2 scripts to run (deferred-authorized).
+    List<ScriptPurposePlan.Purpose> plutusPurposes = plan == null ? null : plan.plutusPurposes();
     List<WitnessSet.Redeemer> redeemers =
         plan == null
             ? witnessSet.redeemers()
-            : plan.plutusPurposes().stream().map(ScriptPurposePlan.Purpose::redeemer).toList();
+            : plutusPurposes.stream().map(ScriptPurposePlan.Purpose::redeemer).toList();
     if (redeemers.isEmpty()) {
       return new Result(true, List.of(), ExBudget.ZERO, new BitSet());
     }
     if (plan != null) {
-      requireCostModels(plan, pparams);
-      requireCollectableLegacyContexts(tx, plan, slotTime);
+      requireCostModels(plutusPurposes, pparams);
+      requireCollectableLegacyContexts(tx, plutusPurposes, slotTime);
     }
 
     // One redeemer-independent TxInfo (+ sorted inputs) build per language per transaction: the
     // context prefix is identical for every redeemer, so share it through a per-transaction cache.
     ScriptContextBuilder.TxContextCache txContexts =
         new ScriptContextBuilder.TxContextCache(tx, witnessSet, utxo, slotTime, protocolMajor);
+    // Witness and reference scripts indexed by hash once per transaction (instead of rescanning
+    // both for every redeemer).
+    Map<BytesKey, WitnessSet.PlutusScript> scriptIndex =
+        plan == null ? indexScriptsByHash(tx, allScripts, utxo) : null;
+    // Decoded UPLC programs shared across redeemers invoking the same script instance.
+    Map<WitnessSet.PlutusScript, UplcAst.Program> decodedPrograms = new IdentityHashMap<>();
 
     // Evaluate each redeemer
     List<String> errors = new ArrayList<>();
@@ -198,11 +208,11 @@ public final class Phase2Validator {
       // Find the script for this redeemer
       WitnessSet.PlutusScript script =
           plan == null
-              ? findScript(redeemer, tx, allScripts, utxo)
-              : plan.plutusPurposes().get(i).provider().plutus();
+              ? findScript(redeemer, tx, allScripts, utxo, scriptIndex, txContexts)
+              : plutusPurposes.get(i).provider().plutus();
       if (script == null) {
         if (redeemer.tag() != WitnessSet.Redeemer.Tag.GUARD
-            && !ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx)) {
+            && !ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx, txContexts)) {
           ScriptContextBuilder.ContextError e =
               ScriptContextBuilder.ContextError.redeemerPointerPointsToNothing(
                   redeemer.tag(), redeemer.index());
@@ -236,13 +246,18 @@ public final class Phase2Validator {
 
       try {
         // P-PEEL: a script's bytes are one CBOR byte string around flat, unwrapped exactly as the
-        // pinned deserializer does (scriptFlat); then flat-decode.
-        UplcAst.Program program =
-            UplcFlatDecoder.decode(
-                scriptFlat(script.cbor(), script.language()),
-                decodeLanguage(script.language()),
-                plutusMajor,
-                rules);
+        // pinned deserializer does (scriptFlat); then flat-decode. Redeemers invoking the same
+        // script instance share the decoded program.
+        UplcAst.Program program = decodedPrograms.get(script);
+        if (program == null) {
+          program =
+              UplcFlatDecoder.decode(
+                  scriptFlat(script.cbor(), script.language()),
+                  decodeLanguage(script.language()),
+                  plutusMajor,
+                  rules);
+          decodedPrograms.put(script, program);
+        }
 
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
@@ -370,12 +385,13 @@ public final class Phase2Validator {
    *
    * @throws ValidationException when a planned script's language has no deployed cost model
    */
-  private static void requireCostModels(ScriptPurposePlan.Plan plan, ProtocolParams pparams) {
+  private static void requireCostModels(
+      List<ScriptPurposePlan.Purpose> plutusPurposes, ProtocolParams pparams) {
     if (!costModelsKnown(pparams)) {
       return;
     }
     List<Integer> missing = new ArrayList<>();
-    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+    for (ScriptPurposePlan.Purpose purpose : plutusPurposes) {
       WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
       int id = costModelLanguageId(language);
       if (!hasCostModel(language, pparams) && !missing.contains(id)) {
@@ -415,8 +431,8 @@ public final class Phase2Validator {
    * @throws ValidationException when a planned script's context guard refuses
    */
   private static void requireCollectableLegacyContexts(
-      Transaction tx, ScriptPurposePlan.Plan plan, SlotTime slotTime) {
-    for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+      Transaction tx, List<ScriptPurposePlan.Purpose> plutusPurposes, SlotTime slotTime) {
+    for (ScriptPurposePlan.Purpose purpose : plutusPurposes) {
       WitnessSet.PlutusScript.Language language = purpose.provider().plutus().language();
       try {
         if (language == WitnessSet.PlutusScript.Language.V1
@@ -1215,7 +1231,48 @@ public final class Phase2Validator {
       Transaction tx,
       List<WitnessSet.PlutusScript> allScripts,
       Map<Transaction.Input, UtxoEntry> utxo) {
-    if (!ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx)) {
+    return findScript(redeemer, tx, allScripts, utxo, null, null);
+  }
+
+  /**
+   * The witness and reference scripts indexed by hash once per transaction (instead of rescanning
+   * both for every redeemer). Witness scripts come first so {@code putIfAbsent} keeps the
+   * witness-set script on a hash collision, and inputs precede reference inputs — exactly the order
+   * {@link #resolveByHash} scanned.
+   */
+  private static Map<BytesKey, WitnessSet.PlutusScript> indexScriptsByHash(
+      Transaction tx,
+      List<WitnessSet.PlutusScript> allScripts,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    Map<BytesKey, WitnessSet.PlutusScript> index = new HashMap<>();
+    for (WitnessSet.PlutusScript s : allScripts) {
+      index.putIfAbsent(BytesKey.of(s.scriptHash()), s);
+    }
+    if (utxo != null) {
+      for (Transaction.Input in : tx.inputs()) {
+        UtxoEntry e = utxo.get(in);
+        if (e != null && e.referenceScript() != null) {
+          index.putIfAbsent(BytesKey.of(e.referenceScript().scriptHash()), e.referenceScript());
+        }
+      }
+      for (Transaction.Input in : tx.referenceInputs()) {
+        UtxoEntry e = utxo.get(in);
+        if (e != null && e.referenceScript() != null) {
+          index.putIfAbsent(BytesKey.of(e.referenceScript().scriptHash()), e.referenceScript());
+        }
+      }
+    }
+    return index;
+  }
+
+  private static WitnessSet.PlutusScript findScript(
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      List<WitnessSet.PlutusScript> allScripts,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      Map<BytesKey, WitnessSet.PlutusScript> scriptIndex,
+      ScriptContextBuilder.TxContextCache contextCache) {
+    if (!ScriptContextBuilder.isRedeemerPointerInRange(redeemer, tx, contextCache)) {
       return null;
     }
 
@@ -1223,11 +1280,15 @@ public final class Phase2Validator {
       case SPEND -> {
         // The validator's hash is the spent output's payment credential. The redeemer index points
         // into the ledger's SORTED inputs (the inputs field is a set), not the raw wire order.
-        List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
+        List<Transaction.Input> sorted =
+            contextCache != null
+                ? contextCache.sortedInputs()
+                : ScriptContextBuilder.sortedInputs(tx.inputs());
         if (redeemer.index() < sorted.size() && utxo != null) {
           UtxoEntry entry = utxo.get(sorted.get(redeemer.index()));
           if (entry != null && entry.paymentCredential() != null) {
-            yield resolveByHash(entry.paymentCredential().hash(), allScripts, tx, utxo);
+            yield resolveByHash(
+                entry.paymentCredential().hash(), allScripts, tx, utxo, scriptIndex);
           }
         }
         yield null;
@@ -1241,25 +1302,38 @@ public final class Phase2Validator {
           // multi-policy tx ran the same script; the redeemer/scriptInfo of one policy was then fed
           // to another policy's validator, failing with a spurious type error. See
           // Regression_phase2_multi_mint_script_pairing.)
-          resolveByHash(ScriptContextBuilder.mintPolicy(redeemer, tx), allScripts, tx, utxo);
+          resolveByHash(
+              ScriptContextBuilder.mintPolicy(redeemer, tx, contextCache),
+              allScripts,
+              tx,
+              utxo,
+              scriptIndex);
       case REWARD ->
           // The validator's hash is the withdrawn reward-account's (script) credential. The
           // redeemer
           // index points into the ledger's sorted withdrawals (ScriptContextBuilder.rewardCred).
           resolveByScriptCredential(
-              ScriptContextBuilder.rewardCred(redeemer, tx), allScripts, tx, utxo);
+              ScriptContextBuilder.rewardCred(redeemer, tx, contextCache),
+              allScripts,
+              tx,
+              utxo,
+              scriptIndex);
       case CERT -> {
         // The validator's hash is the (script) credential of the cert at the redeemer's index (the
         // ledger creates a CERT redeemer only for script-credential certs, in tx order).
         List<Cert> certs = tx.certificates().certs();
         Credential c = certScriptCredential(certs.get(redeemer.index()));
-        yield resolveByScriptCredential(c, allScripts, tx, utxo);
+        yield resolveByScriptCredential(c, allScripts, tx, utxo, scriptIndex);
       }
       case VOTE ->
           // The validator's hash is the (script) credential of the voter at the redeemer's index
           // (DRep-script or committee-hot-script voters; ScriptContextBuilder.voteCred).
           resolveByScriptCredential(
-              ScriptContextBuilder.voteCred(redeemer, tx), allScripts, tx, utxo);
+              ScriptContextBuilder.voteCred(redeemer, tx, contextCache),
+              allScripts,
+              tx,
+              utxo,
+              scriptIndex);
       case PROPOSE ->
           // The validator's hash is the GUARDRAIL script hash of the proposal at the redeemer's
           // index — exactly the ledger's ProposingPurpose script need (Conway
@@ -1274,7 +1348,7 @@ public final class Phase2Validator {
           // fell back to the lone witness script, which yielded null for those reference-script txs
           // (the from-genesis Preprod phase-2 soak's "no Plutus script found (tag=PROPOSE)" safe-
           // direction divergences; Regression_phase2_propose_guardrail_script_resolution).
-          resolveByHash(proposalGuardrailHash(redeemer, tx), allScripts, tx, utxo);
+          resolveByHash(proposalGuardrailHash(redeemer, tx), allScripts, tx, utxo, scriptIndex);
       case GUARD ->
           // The validator's hash is the script-hash credential at the redeemer's index in the
           // Dijkstra body's guards (dijkstraRedeemerPointerInverse, cardano-ledger 505fa722
@@ -1321,9 +1395,10 @@ public final class Phase2Validator {
       Credential c,
       List<WitnessSet.PlutusScript> allScripts,
       Transaction tx,
-      Map<Transaction.Input, UtxoEntry> utxo) {
+      Map<Transaction.Input, UtxoEntry> utxo,
+      Map<BytesKey, WitnessSet.PlutusScript> scriptIndex) {
     if (c != null && c.isScript()) {
-      return resolveByHash(c.hash(), allScripts, tx, utxo);
+      return resolveByHash(c.hash(), allScripts, tx, utxo, scriptIndex);
     }
     return null;
   }
@@ -1363,7 +1438,14 @@ public final class Phase2Validator {
       byte[] targetHash,
       List<WitnessSet.PlutusScript> allScripts,
       Transaction tx,
-      Map<Transaction.Input, UtxoEntry> utxo) {
+      Map<Transaction.Input, UtxoEntry> utxo,
+      Map<BytesKey, WitnessSet.PlutusScript> scriptIndex) {
+    if (targetHash == null) {
+      return null;
+    }
+    if (scriptIndex != null) {
+      return scriptIndex.get(BytesKey.of(targetHash));
+    }
     for (WitnessSet.PlutusScript s : allScripts) {
       if (Arrays.equals(s.scriptHash(), targetHash)) {
         return s;

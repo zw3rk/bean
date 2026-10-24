@@ -44,7 +44,6 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.TreeSet;
 import java.util.zip.CRC32;
 
 /** Package-private state, table-framing, MemPack, and canonical semantic decoder. */
@@ -541,17 +540,19 @@ final class LedgerSnapshotCodec {
       throw new DecodeException("asset rep is shorter than its quantity/offset regions");
     }
 
-    TreeSet<Integer> nameBoundaries = new TreeSet<>();
-    nameBoundaries.add(Math.toIntExact(rep.byteSize()));
+    int repEnd = Math.toIntExact(rep.byteSize());
+    int[] nameBoundaries = new int[count + 1];
+    nameBoundaries[0] = repEnd;
     for (int i = 0; i < count; i++) {
       int nameOffset = u16Native(rep, 10L * count + 2L * i);
       if (nameOffset < headerBytes || nameOffset > rep.byteSize()) {
         throw new DecodeException("asset-name offset outside CompactValue rep");
       }
-      nameBoundaries.add(nameOffset);
+      nameBoundaries[i + 1] = nameOffset;
     }
+    Arrays.sort(nameBoundaries);
 
-    Map<AssetKey, BigInteger> unique = new HashMap<>();
+    Map<AssetKey, BigInteger> unique = HashMap.newHashMap(count);
     for (int i = 0; i < count; i++) {
       BigInteger quantity = unsigned64(longNative(rep, 8L * i));
       if (quantity.signum() == 0) {
@@ -562,8 +563,8 @@ final class LedgerSnapshotCodec {
       if (policyOffset < headerBytes || policyOffset > rep.byteSize() - 28) {
         throw new DecodeException("policy-id offset outside CompactValue rep");
       }
-      Integer next = nameBoundaries.higher(nameOffset);
-      int nameLength = (next == null ? Math.toIntExact(rep.byteSize()) : next) - nameOffset;
+      int next = nextHigher(nameBoundaries, nameOffset, repEnd);
+      int nameLength = next - nameOffset;
       if (nameLength < 0 || nameLength > 32) {
         throw new DecodeException("asset name length is outside 0..32");
       }
@@ -581,6 +582,22 @@ final class LedgerSnapshotCodec {
                     entry.getKey().policy(), entry.getKey().name(), entry.getValue()))
         .sorted(PUBLIC_ASSET_ORDER)
         .toList();
+  }
+
+  /**
+   * The next strictly-greater name-boundary offset after {@code nameOffset}, or {@code repEnd} when
+   * none is greater.
+   */
+  private static int nextHigher(int[] nameBoundaries, int nameOffset, int repEnd) {
+    int i = Arrays.binarySearch(nameBoundaries, nameOffset);
+    if (i < 0) {
+      i = -(i + 1);
+    } else {
+      while (i < nameBoundaries.length && nameBoundaries[i] <= nameOffset) {
+        i++;
+      }
+    }
+    return i < nameBoundaries.length ? nameBoundaries[i] : repEnd;
   }
 
   private static byte[] reconstructBaseAddress(PackReader reader, int networkId) {
@@ -612,7 +629,8 @@ final class LedgerSnapshotCodec {
 
   /**
    * Tag-3 {@code DataHash32}. See {@code MemPackTxOut} and cardano-ledger {@code a8202cd7f3} {@code
-   * Alonzo/TxOut.hs} {@code encodeDataHash32}: four host-endian words, each written back big-endian.
+   * Alonzo/TxOut.hs} {@code encodeDataHash32}: four host-endian words, each written back
+   * big-endian.
    */
   private static byte[] decodeDataHash32(PackReader reader) {
     MemorySegment packed = reader.segment(32, "DataHash32");
@@ -784,8 +802,7 @@ final class LedgerSnapshotCodec {
     CborWriter writer = new CborWriter();
     return switch (major) {
       case 0, 1 -> writer.writeInteger(reader.readBigInteger()).toByteArray();
-      case 2 ->
-          writer.writeBytes(CborSegments.bytes(reader.readByteString())).toByteArray();
+      case 2 -> writer.writeBytes(CborSegments.bytes(reader.readByteString())).toByteArray();
       case 3 ->
           throw new DecodeException(
               "text strings are outside Plutus-data/native-script semantic CBOR");

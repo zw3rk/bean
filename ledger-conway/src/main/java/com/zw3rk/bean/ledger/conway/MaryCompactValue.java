@@ -20,9 +20,9 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.TreeSet;
 
 /**
  * Decoder for the on-disk MemPack {@code CompactForm (MaryValue)} — the coin and native-asset
@@ -122,15 +122,15 @@ public final class MaryCompactValue {
    *     than 32 bytes, or an asset id is written twice
    */
   public static MultiAsset decodeRep(MemorySegment seg, long repBase, long repLen, int n) {
-    if (n == 0) {
+    if (n <= 0) {
       return MultiAsset.EMPTY;
     }
     // Regions A-C; D and E follow. decodeValue has checked that they fit the rep (12n <= repLen).
     long headerBytes = 12L * n;
     // Asset-name lengths are not stored: a name runs from its offset to the next
     // distinct greater offset (or the rep end). Collect the boundary offsets.
-    TreeSet<Long> boundaries = new TreeSet<>();
-    boundaries.add(repLen); // the rep end terminates the last (and any empty) name
+    long[] boundaries = new long[n + 1];
+    boundaries[0] = repLen; // the rep end terminates the last (and any empty) name
     for (int i = 0; i < n; i++) {
       long nameOff = u16(seg, repBase + 10L * n + 2L * i); // region C
       if (nameOff < headerBytes || nameOff > repLen) {
@@ -143,9 +143,10 @@ public final class MaryCompactValue {
                 + repLen
                 + "] of its rep");
       }
-      boundaries.add(nameOff);
+      boundaries[i + 1] = nameOff;
     }
-    Map<AssetId, BigInteger> quantities = new HashMap<>();
+    Arrays.sort(boundaries);
+    Map<AssetId, BigInteger> quantities = HashMap.newHashMap(n);
     for (int i = 0; i < n; i++) {
       BigInteger quantity = unsignedWord64(seg.get(LONG_NATIVE, repBase + 8L * i)); // region A
       long policyOff = u16(seg, repBase + 8L * n + 2L * i); // region B
@@ -161,8 +162,8 @@ public final class MaryCompactValue {
                 + "] of its rep");
       }
       byte[] policyId = slice(seg, repBase + policyOff, POLICY_ID_BYTES);
-      Long next = boundaries.higher(nameOff); // next distinct offset, else null
-      int nameLen = (int) ((next == null ? repLen : next) - nameOff);
+      long next = nextHigher(boundaries, nameOff, repLen); // next distinct offset, else rep end
+      int nameLen = (int) (next - nameOff);
       if (nameLen > ASSET_NAME_MAX_BYTES) {
         throw new IllegalStateException(
             "CompactValue asset name of " + nameLen + " bytes exceeds " + ASSET_NAME_MAX_BYTES);
@@ -190,6 +191,22 @@ public final class MaryCompactValue {
    */
   private static BigInteger unsignedWord64(long bits) {
     return bits >= 0 ? BigInteger.valueOf(bits) : BigInteger.valueOf(bits).add(TWO_POW_64);
+  }
+
+  /**
+   * The next strictly-greater boundary offset after {@code nameOff} (the asset name runs from its
+   * offset to that boundary), or {@code repLen} when none is greater.
+   */
+  private static long nextHigher(long[] boundaries, long nameOff, long repLen) {
+    int i = Arrays.binarySearch(boundaries, nameOff);
+    if (i < 0) {
+      i = -(i + 1);
+    } else {
+      while (i < boundaries.length && boundaries[i] <= nameOff) {
+        i++;
+      }
+    }
+    return i < boundaries.length ? boundaries[i] : repLen;
   }
 
   private static int u8(MemorySegment seg, long[] pos) {

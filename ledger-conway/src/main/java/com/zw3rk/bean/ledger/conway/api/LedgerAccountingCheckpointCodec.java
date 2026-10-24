@@ -50,7 +50,7 @@ final class LedgerAccountingCheckpointCodec {
 
   static byte[] wrap(byte[] payload) {
     byte[] owned = payload.clone();
-    return new CborWriter()
+    return new CborWriter((int) Math.min(Integer.MAX_VALUE, (long) owned.length + 128))
         .writeArrayHeader(WRAPPER_ARITY)
         .writeText(MAGIC)
         .writeUInt(VERSION)
