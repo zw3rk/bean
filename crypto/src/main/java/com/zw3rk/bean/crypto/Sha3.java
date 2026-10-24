@@ -32,10 +32,14 @@ public final class Sha3 {
 
   private Sha3() {}
 
+  private static final ThreadLocal<SHA3Digest> DIGEST_256 =
+      ThreadLocal.withInitial(() -> new SHA3Digest(256));
+
   /** SHA3-256 (32-byte) digest. */
   public static byte[] hash256(byte[] data) {
     Objects.requireNonNull(data, "data must not be null");
-    SHA3Digest digest = new SHA3Digest(256);
+    SHA3Digest digest = DIGEST_256.get();
+    digest.reset();
     digest.update(data, 0, data.length);
     byte[] out = new byte[32];
     digest.doFinal(out, 0);

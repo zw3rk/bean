@@ -1037,7 +1037,7 @@ final class RollbackUtxoStoreSupport {
     private final String stagingName;
     private final String targetName;
     private final RollbackUtxoStore.BootstrapLimits limits;
-    private final List<Path> currentFiles = new ArrayList<>();
+    private final java.util.SequencedSet<Path> currentFiles = new java.util.LinkedHashSet<>();
     private Path sortedFile;
     private long outputCount;
     private long currentTemporaryBytes;

@@ -266,10 +266,34 @@ public final class UplcAst {
        */
       private static final class PreFrozen
           extends java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> {
+        PreFrozen() {
+          super();
+        }
+
         PreFrozen(
-            java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> owned) {
+            java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> owned) {
           super(owned);
         }
+      }
+
+      /**
+       * A fresh, fully-owned outer map ready for the caller to populate and hand to {@link
+       * #wrapOwned} — already a {@code PreFrozen}, so the handover skips the outer copy.
+       */
+      static java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+          newOwnedOuter() {
+        return new PreFrozen();
+      }
+
+      /**
+       * A fully-owned copy of {@code source}, ready for the caller to mutate and hand to {@link
+       * #wrapOwned} — already a {@code PreFrozen}, so the handover skips the second outer copy.
+       */
+      static java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+          newOwnedOuter(
+              java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+                  source) {
+        return new PreFrozen(source);
       }
 
       /**
@@ -284,7 +308,8 @@ public final class UplcAst {
         for (var e : ownedOuter.entrySet()) {
           e.setValue(java.util.Collections.unmodifiableSortedMap(e.getValue()));
         }
-        return new ValueValue(new PreFrozen(ownedOuter));
+        PreFrozen pre = ownedOuter instanceof PreFrozen p ? p : new PreFrozen(ownedOuter);
+        return new ValueValue(pre);
       }
     }
   }

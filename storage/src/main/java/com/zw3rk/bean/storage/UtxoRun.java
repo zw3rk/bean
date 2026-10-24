@@ -87,6 +87,7 @@ public final class UtxoRun implements AutoCloseable {
   private static final int LEGACY_VERSION_NO_CHECKSUM = 1;
   private static final int HEADER_BYTES = 16; // magic(4) ‖ version(4) ‖ count(8)
   private static final int CHECKSUM_BYTES = 4; // CRC32C trailer, version >= 2
+  private static final int TX_ID_BYTES = 32;
   private static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE)
   private static final int RECORD_BYTES = 52; // key(40) ‖ offset(8) ‖ len(4)
 
@@ -107,6 +108,13 @@ public final class UtxoRun implements AutoCloseable {
 
   private static final ValueLayout.OfInt INT_BE =
       ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
+
+  /**
+   * Big-endian 32-bit view over a {@code byte[]}, for writing the trailing length word of an index
+   * record directly into the scratch array.
+   */
+  private static final VarHandle BA_INT_BE =
+      MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
 
   private final String name;
   private final Arena arena; // owns the three mmap'd segments; released on close()
@@ -428,7 +436,9 @@ public final class UtxoRun implements AutoCloseable {
     BloomFilter bloom = BloomFilter.create(expectedCount, bitsPerKey);
     long count = 0;
     long offset = 0;
-    byte[] previousKey = null;
+    byte[] key = new byte[KEY_BYTES];
+    byte[] previousKey = new byte[KEY_BYTES];
+    boolean hasPrevious = false;
     try (OutputStream data =
             new BufferedOutputStream(
                 Files.newOutputStream(
@@ -448,11 +458,10 @@ public final class UtxoRun implements AutoCloseable {
           throw new StorageException("sorted run input exceeds declared count " + expectedCount);
         }
         Entry entry = sortedEntries.next();
-        byte[] key = key(entry.txId(), entry.ix());
-        if (previousKey != null && compareKey(previousKey, key) >= 0) {
+        packKeyInto(entry.txId(), entry.ix(), key);
+        if (hasPrevious && compareKey(previousKey, key) >= 0) {
           throw new StorageException("sorted run input is out of order or contains a duplicate");
         }
-        previousKey = key;
         int length;
         long valueOffset;
         if (entry.tombstone()) {
@@ -468,6 +477,10 @@ public final class UtxoRun implements AutoCloseable {
         writeRecord(index, checksum, scratch, key, valueOffset, length);
         bloom.add(h1(key), h2(key));
         count++;
+        byte[] tmp = previousKey;
+        previousKey = key;
+        key = tmp;
+        hasPrevious = true;
       }
       if (count != expectedCount) {
         throw new StorageException(
@@ -568,7 +581,9 @@ public final class UtxoRun implements AutoCloseable {
     BloomFilter bloom = BloomFilter.create(expectedCount, bitsPerKey);
     long count = 0;
     long offset = 0;
-    byte[] previousKey = null;
+    byte[] key = new byte[KEY_BYTES];
+    byte[] previousKey = new byte[KEY_BYTES];
+    boolean hasPrevious = false;
     boolean datCreated = false;
     boolean idxCreated = false;
     boolean bloomCreated = false;
@@ -590,11 +605,10 @@ public final class UtxoRun implements AutoCloseable {
             throw new StorageException("sorted run input exceeds declared count " + expectedCount);
           }
           Entry entry = sortedEntries.next();
-          byte[] key = key(entry.txId(), entry.ix());
-          if (previousKey != null && compareKey(previousKey, key) >= 0) {
+          packKeyInto(entry.txId(), entry.ix(), key);
+          if (hasPrevious && compareKey(previousKey, key) >= 0) {
             throw new StorageException("sorted run input is out of order or contains a duplicate");
           }
-          previousKey = key;
           int length;
           long valueOffset;
           if (entry.tombstone()) {
@@ -610,6 +624,10 @@ public final class UtxoRun implements AutoCloseable {
           writeRecord(index, checksum, scratch, key, valueOffset, length);
           bloom.add(h1(key), h2(key));
           count++;
+          byte[] tmp = previousKey;
+          previousKey = key;
+          key = tmp;
+          hasPrevious = true;
         }
         if (exactCount && count != expectedCount) {
           throw new StorageException(
@@ -718,11 +736,9 @@ public final class UtxoRun implements AutoCloseable {
       long offset,
       int length)
       throws IOException {
-    java.nio.ByteBuffer record =
-        java.nio.ByteBuffer.wrap(scratch).put(key).putLong(offset).putInt(length);
-    if (record.position() != RECORD_BYTES) {
-      throw new StorageException("run index record is not " + RECORD_BYTES + " bytes");
-    }
+    System.arraycopy(key, 0, scratch, 0, KEY_BYTES);
+    BA_LONG_BE.set(scratch, KEY_BYTES, offset);
+    BA_INT_BE.set(scratch, KEY_BYTES + Long.BYTES, length);
     checksum.update(scratch, 0, RECORD_BYTES);
     out.write(scratch, 0, RECORD_BYTES);
   }
@@ -1069,19 +1085,27 @@ public final class UtxoRun implements AutoCloseable {
    * across {@link #getPacked} calls.
    */
   static byte[] packKey(byte[] txId, long ix) {
-    if (txId == null || txId.length != 32) {
+    byte[] k = new byte[KEY_BYTES];
+    packKeyInto(txId, ix, k);
+    return k;
+  }
+
+  /**
+   * Packs {@code (txId, ix)} into {@code dst} (which must hold at least {@code KEY_BYTES} bytes):
+   * the 32-byte txId followed by the index as big-endian u64, so byte order == numeric order (ix
+   * &gt;= 0). Package-private so sorted-run builders can reuse two buffers instead of allocating a
+   * key per entry.
+   */
+  static void packKeyInto(byte[] txId, long ix, byte[] dst) {
+    if (txId == null || txId.length != TX_ID_BYTES) {
       throw new IllegalArgumentException(
           "txId must be 32 bytes, got " + (txId == null ? "null" : txId.length));
     }
     if (ix < 0) {
       throw new IllegalArgumentException("ix must be >= 0, got " + ix);
     }
-    byte[] k = new byte[KEY_BYTES];
-    System.arraycopy(txId, 0, k, 0, 32);
-    for (int b = 0; b < 8; b++) {
-      k[39 - b] = (byte) (ix >>> (8 * b)); // big-endian so byte order == numeric order (ix >= 0)
-    }
-    return k;
+    System.arraycopy(txId, 0, dst, 0, TX_ID_BYTES);
+    BA_LONG_BE.set(dst, TX_ID_BYTES, ix); // big-endian, same bytes as the loop this replaces
   }
 
   /** The 32-byte txId of a 40-byte key (inverse of {@link #key}). For merge/iteration. */

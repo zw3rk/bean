@@ -56,6 +56,19 @@ public final class HashKey {
     this.hashCode = Arrays.hashCode(hash);
   }
 
+  private HashKey(byte[] hash, int hashCode) {
+    this.hash = hash;
+    this.hashCode = hashCode;
+  }
+
+  /**
+   * Wrap {@code bytes} as a content-addressed key, borrowing (not cloning) the array — the
+   * allocation-free lookup probe (no hex string, no defensive copy).
+   */
+  static HashKey wrap(byte[] bytes) {
+    return new HashKey(bytes, Arrays.hashCode(bytes));
+  }
+
   @Override
   public boolean equals(Object o) {
     return this == o || (o instanceof HashKey other && Arrays.equals(hash, other.hash));

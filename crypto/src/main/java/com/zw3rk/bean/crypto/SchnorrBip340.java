@@ -17,14 +17,13 @@
 package com.zw3rk.bean.crypto;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Arrays;
+import java.security.NoSuchAlgorithmException;
 import org.bouncycastle.jce.ECNamedCurveTable;
 import org.bouncycastle.math.ec.ECPoint;
 
-/**
- * BIP340 Schnorr signature verification using BouncyCastle EC + corrected tagged hash.
- */
+/** BIP340 Schnorr signature verification using BouncyCastle EC + corrected tagged hash. */
 public final class SchnorrBip340 {
 
   private SchnorrBip340() {}
@@ -36,44 +35,46 @@ public final class SchnorrBip340 {
   private static final BigInteger N = SPEC.getN();
   private static final ECPoint G = SPEC.getG();
 
-  public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
-    if (publicKey == null || message == null || signature == null) return false;
-    if (publicKey.length != 32 || signature.length != 64) return false;
+  /** SHA-256("BIP0340/challenge"), computed once: the tagged-hash prefix is message-independent. */
+  private static final byte[] CHALLENGE_TAG_HASH =
+      newSha256().digest("BIP0340/challenge".getBytes(StandardCharsets.UTF_8));
 
-    byte[] rBytes = Arrays.copyOfRange(signature, 0, 32);
-    byte[] sBytes = Arrays.copyOfRange(signature, 32, 64);
-    BigInteger r = new BigInteger(1, rBytes);
-    BigInteger s = new BigInteger(1, sBytes);
-    if (r.compareTo(P) >= 0 || s.compareTo(N) >= 0) return false;
+  private static final ThreadLocal<MessageDigest> SHA256 =
+      ThreadLocal.withInitial(SchnorrBip340::newSha256);
 
+  private static MessageDigest newSha256() {
     try {
-      // Public key: x-only, decompress with even y (0x02 prefix)
-      byte[] cpk = new byte[33]; cpk[0] = 0x02; System.arraycopy(publicKey, 0, cpk, 1, 32);
-      ECPoint Pk = CURVE.decodePoint(cpk).normalize();
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e); // JDK guarantees it
+    }
+  }
 
-      // Challenge with CORRECT tagged hash: SHA256(SHA256(tag) || SHA256(tag) || data)
-      byte[] ci = new byte[32 + 32 + message.length];
-      System.arraycopy(rBytes, 0, ci, 0, 32);
-      byte[] pkX = ensure32(Pk.getAffineXCoord().toBigInteger().toByteArray());
-      System.arraycopy(pkX, 0, ci, 32, 32);
-      System.arraycopy(message, 0, ci, 64, message.length);
-      MessageDigest md = MessageDigest.getInstance("SHA-256");
-      byte[] tagBytes = "BIP0340/challenge".getBytes("UTF-8");
-      byte[] tagHash = md.digest(tagBytes);
-      md.reset();
-      md.update(tagHash); md.update(tagHash); md.update(ci);
-      BigInteger e = new BigInteger(1, md.digest()).mod(N);
+  /** Decode an x-only public key, decompressing with even y (0x02 prefix). */
+  private static ECPoint decodeXOnlyPublicKey(byte[] publicKey) {
+    byte[] cpk = new byte[33];
+    cpk[0] = 0x02;
+    System.arraycopy(publicKey, 0, cpk, 1, 32);
+    return CURVE.decodePoint(cpk).normalize();
+  }
 
-      // R = sG - ePk = sG + (N-e)*Pk
-      BigInteger negE = N.subtract(e);
-      ECPoint R = org.bouncycastle.math.ec.ECAlgorithms.sumOfTwoMultiplies(G, s, Pk, negE).normalize();
-      if (R.isInfinity()) return false;
-
-      // Check x(R) == r and even y
-      BigInteger rxActual = R.getAffineXCoord().toBigInteger();
-      boolean evenY = R.getAffineYCoord().toBigInteger().mod(BigInteger.TWO).equals(BigInteger.ZERO);
-      return rxActual.equals(r) && evenY;
-    } catch (Exception ex) {
+  public static boolean verify(byte[] publicKey, byte[] message, byte[] signature) {
+    if (publicKey == null
+        || publicKey.length != 32
+        || message == null
+        || signature == null
+        || signature.length != 64) {
+      return false;
+    }
+    BigInteger r = new BigInteger(1, signature, 0, 32);
+    BigInteger s = new BigInteger(1, signature, 32, 32);
+    if (r.compareTo(P) >= 0 || s.compareTo(N) >= 0) {
+      return false;
+    }
+    try {
+      ECPoint pk = decodeXOnlyPublicKey(publicKey);
+      return verifyDecoded(pk, publicKey, message, signature);
+    } catch (Exception e) {
       return false;
     }
   }
@@ -85,21 +86,54 @@ public final class SchnorrBip340 {
     if (signature == null || signature.length != 64) {
       throw new IllegalArgumentException("Schnorr signature must be 64 bytes");
     }
-    // Validate public key is on the curve by attempting to decompress it
+    // Validate the public key is on the curve by attempting to decompress it — this throws on an
+    // invalid point even if the message is null or a scalar is out of range.
+    final ECPoint pk;
     try {
-      byte[] cpk = new byte[33]; cpk[0] = 0x02; System.arraycopy(publicKey, 0, cpk, 1, 32);
-      CURVE.decodePoint(cpk);
-    } catch (Exception e) {
-      throw new IllegalArgumentException("Schnorr public key is not a valid point", e);
+      pk = decodeXOnlyPublicKey(publicKey);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("invalid Schnorr public key", e);
     }
-    return verify(publicKey, message, signature);
+    return verifyDecoded(pk, publicKey, message, signature);
   }
 
-  private static byte[] ensure32(byte[] b) {
-    if (b.length == 32) return b;
-    byte[] out = new byte[32];
-    int offset = Math.max(0, 32 - b.length), src = Math.max(0, b.length - 32);
-    System.arraycopy(b, src, out, offset, Math.min(b.length, 32));
-    return out;
+  /**
+   * Shared verification over an already-decoded public key. The range checks mirror {@link #verify}
+   * so {@link #verifyOrThrow} keeps its exact semantics (false, not true, on an out-of-range scalar
+   * with a valid key); the null-message guard preserves {@code verify}'s false on a null message.
+   */
+  private static boolean verifyDecoded(
+      ECPoint pk, byte[] publicKey, byte[] message, byte[] signature) {
+    if (message == null) {
+      return false;
+    }
+    BigInteger r = new BigInteger(1, signature, 0, 32);
+    BigInteger s = new BigInteger(1, signature, 32, 32);
+    if (r.compareTo(P) >= 0 || s.compareTo(N) >= 0) {
+      return false;
+    }
+    // Challenge with CORRECT tagged hash: SHA256(SHA256(tag) || SHA256(tag) || r || pk || message).
+    // The decoded point's x-coordinate equals the x-only input, so no re-encoding is needed.
+    MessageDigest md = SHA256.get();
+    md.reset();
+    md.update(CHALLENGE_TAG_HASH);
+    md.update(CHALLENGE_TAG_HASH);
+    md.update(signature, 0, 32);
+    md.update(publicKey, 0, 32);
+    md.update(message, 0, message.length);
+    BigInteger e = new BigInteger(1, md.digest()).mod(N);
+
+    // R = sG - ePk = sG + (N-e)*Pk
+    BigInteger negE = N.subtract(e);
+    ECPoint R =
+        org.bouncycastle.math.ec.ECAlgorithms.sumOfTwoMultiplies(G, s, pk, negE).normalize();
+    if (R.isInfinity()) {
+      return false;
+    }
+
+    // Check x(R) == r and even y
+    BigInteger rxActual = R.getAffineXCoord().toBigInteger();
+    boolean evenY = R.getAffineYCoord().toBigInteger().mod(BigInteger.TWO).equals(BigInteger.ZERO);
+    return rxActual.equals(r) && evenY;
   }
 }

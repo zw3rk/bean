@@ -90,7 +90,7 @@ final class BuiltinValue {
     BigInteger q = Builtins.getInteger(args, 2, "insertCoin");
     var v = getValue(args, 3, "insertCoin");
     String csHex = HEX.formatHex(cs), tnHex = HEX.formatHex(tn);
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>(v.assets());
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter(v.assets());
     if (q.signum() == 0) {
       SortedMap<String, BigInteger> oldInner = assets.get(csHex);
       if (oldInner != null) {
@@ -118,7 +118,7 @@ final class BuiltinValue {
     Builtins.checkArgCount(Builtins.builtinName("unionValue"), args, 2);
     var a = getValue(args, 0, "unionValue");
     var b = getValue(args, 1, "unionValue");
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>(a.assets());
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter(a.assets());
     for (var pe : b.assets().entrySet()) {
       var inner = mutableInner(assets.get(pe.getKey()));
       for (var te : pe.getValue().entrySet()) {
@@ -162,7 +162,7 @@ final class BuiltinValue {
     Builtins.checkArgCount(Builtins.builtinName("scaleValue"), args, 2);
     BigInteger n = Builtins.getInteger(args, 0, "scaleValue");
     var v = getValue(args, 1, "scaleValue");
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
     if (n.signum() != 0) {
       for (var pe : v.assets().entrySet()) {
         var inner = new TreeMap<String, BigInteger>();
@@ -217,7 +217,7 @@ final class BuiltinValue {
     Builtins.checkArgCount(Builtins.builtinName("unValueData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unValueData");
     var outer = BuiltinCbor.decodeCborMap(cbor);
-    var assets = new TreeMap<String, SortedMap<String, BigInteger>>();
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
     String prevCs = null;
     for (var e : outer.elements()) {
       var pair = (UplcAst.Const.ProtoPair) e;
