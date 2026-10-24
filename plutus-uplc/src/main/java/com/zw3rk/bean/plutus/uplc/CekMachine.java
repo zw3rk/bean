@@ -72,11 +72,8 @@ public final class CekMachine {
       }
 
       public BuiltinApp withArg(CekValue arg) {
-        int n = args.size();
-        var newArgs = new ArrayList<CekValue>(n + 1);
-        for (int i = 0; i < n; i++) {
-          newArgs.add(args.get(i));
-        }
+        var newArgs = new ArrayList<CekValue>(args.size() + 1);
+        newArgs.addAll(args);
         newArgs.add(arg);
         return new BuiltinApp(builtin, newArgs, forces);
       }
@@ -154,8 +151,9 @@ public final class CekMachine {
      * <p>PLT-5: both lists are single-owner and mutated in place along the frame chain (each frame
      * is popped before its successor is pushed, so no frame is ever revisited). {@code collected}
      * must be a privately-owned growable list (production passes a fresh {@code ArrayList}); {@code
-     * remaining} must support O(1) head removal (production passes a {@code LinkedList}). A frame
-     * built with any other list kinds still evaluates correctly, just not in linear time.
+     * remaining} must support O(1) head removal (production passes a {@code RemainingTerms}
+     * cursor). A frame built with any other list kinds still evaluates correctly, just not in
+     * linear time.
      */
     record ConstrArg(
         CekEnvironment env,
@@ -175,6 +173,40 @@ public final class CekMachine {
      * fields to the selected branch without re-evaluating them.
      */
     record AppValue(CekValue arg) implements CekFrame {}
+  }
+
+  /**
+   * The unevaluated tail of a {@code Constr}'s field list as a head-cursor over a snapshot array:
+   * O(1) head removal with no per-node allocation, unlike a {@code LinkedList}. Single-owner along
+   * the {@link CekFrame.ConstrArg} frame chain (each frame is popped before its successor is
+   * pushed, so no frame is ever revisited).
+   */
+  private static final class RemainingTerms extends java.util.AbstractList<UplcAst.Term> {
+    private final Object[] items;
+    private int head;
+
+    RemainingTerms(List<UplcAst.Term> fields, int start) {
+      this.items = fields.toArray();
+      this.head = start;
+    }
+
+    @Override
+    public UplcAst.Term get(int index) {
+      return (UplcAst.Term) items[head + index];
+    }
+
+    @Override
+    public int size() {
+      return items.length - head;
+    }
+
+    @Override
+    public UplcAst.Term removeFirst() {
+      if (head >= items.length) {
+        throw new java.util.NoSuchElementException();
+      }
+      return (UplcAst.Term) items[head++];
+    }
   }
 
   // ── CEK State ───────────────────────────────────────────────────────────
@@ -498,11 +530,12 @@ public final class CekMachine {
             if (fields.isEmpty()) {
               yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
             }
-            // PLT-5: one O(n) copy into a queue with O(1) head removal; every later step
-            // below is O(1) amortized, so an n-field Constr costs O(n) list work, not O(n^2).
-            var remaining = new java.util.LinkedList<>(fields);
-            var first = remaining.removeFirst();
-            stack.add(new CekFrame.ConstrArg(env, tag, new ArrayList<>(), remaining));
+            // PLT-5: one O(n) snapshot with O(1) head removal; every later step below is
+            // O(1) amortized, so an n-field Constr costs O(n) list work, not O(n^2).
+            var first = fields.getFirst();
+            List<UplcAst.Term> remaining =
+                fields.size() == 1 ? List.of() : new RemainingTerms(fields, 1);
+            stack.add(new CekFrame.ConstrArg(env, tag, new ArrayList<>(fields.size()), remaining));
             yield new CekState.Computing(first, env);
           }
           case UplcAst.Term.Case(var scrutinee, var branches) -> {
@@ -608,8 +641,8 @@ public final class CekMachine {
         if (remaining.isEmpty()) {
           yield new CekState.Returning(new CekValue.ConstrApp(tag, newCollected));
         }
-        // O(1) head removal on the production LinkedList (dynamic dispatch reaches
-        // Deque.removeFirst); any other list kind stays correct with its own removal cost.
+        // O(1) head removal on the production RemainingTerms cursor; any other list kind
+        // stays correct with its own removal cost.
         var next = remaining.removeFirst();
         stack.add(new CekFrame.ConstrArg(env, tag, newCollected, remaining));
         yield new CekState.Computing(next, env);

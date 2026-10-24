@@ -454,7 +454,30 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Whether {@code (txId, ix)} resolves to a live (unspent) value. */
   public boolean contains(byte[] txId, long ix) {
-    return get(txId, ix).isPresent();
+    int m = memtable.probePresence(txId, ix);
+    if (m != 0) {
+      return m > 0; // Present or Tombstone from the volatile window wins
+    }
+    if (runs.get().isEmpty()) {
+      return false;
+    }
+    for (int attempt = 0; ; attempt++) {
+      try {
+        for (RunRef rr : runs.get()) { // newest-first
+          int r = rr.run().probePresence(txId, ix);
+          if (r != 0) {
+            return r > 0;
+          }
+        }
+        return false;
+      } catch (IllegalStateException reclaimed) {
+        // A run was closed by a concurrent compaction; retry against the fresh list (which no
+        // longer holds it). Bounded so a real bug cannot spin forever.
+        if (attempt >= 16) {
+          throw reclaimed;
+        }
+      }
+    }
   }
 
   /**
@@ -478,7 +501,11 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     // merge from the first key, so keys at or below the last emitted key are skipped. The
     // visitor runs outside the reclaimed-run catch, so a visitor IllegalStateException
     // propagates immediately instead of being mistaken for a reclaimed run and retried.
-    byte[] lastEmittedKey = null;
+    // The frontier is a reused 40-byte buffer (scan keys are always 40 bytes), never retained
+    // by the visitor: it is copied before the visitor runs, so a visitor that mutates the key
+    // cannot corrupt the retry frontier.
+    byte[] lastEmittedKey = new byte[40];
+    boolean hasEmitted = false;
     for (int attempt = 0; ; attempt++) {
       final PriorityQueue<ScanCursor> pq;
       try {
@@ -538,11 +565,12 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         if (emit == null) {
           continue; // tombstoned: nothing to emit, and not an emission frontier
         }
-        if (lastEmittedKey != null && UtxoRun.compareKey(key, lastEmittedKey) <= 0) {
+        if (hasEmitted && UtxoRun.compareKey(key, lastEmittedKey) <= 0) {
           continue; // already emitted before the reclaim; never re-emit
         }
+        System.arraycopy(key, 0, lastEmittedKey, 0, 40);
+        hasEmitted = true;
         visitor.accept(key, emit);
-        lastEmittedKey = key.clone();
       }
       if (!reclaimed) {
         return;

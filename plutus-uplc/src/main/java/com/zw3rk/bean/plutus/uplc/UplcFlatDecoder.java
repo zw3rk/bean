@@ -861,12 +861,7 @@ public final class UplcFlatDecoder {
    */
   private static String utf8(byte[] bytes) {
     try {
-      return java.nio.charset.StandardCharsets.UTF_8
-          .newDecoder()
-          .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-          .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-          .decode(java.nio.ByteBuffer.wrap(bytes))
-          .toString();
+      return Builtins.STRICT_UTF8_DECODER.get().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
     } catch (java.nio.charset.CharacterCodingException e) {
       throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
     }

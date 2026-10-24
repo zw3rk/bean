@@ -30,10 +30,14 @@ public final class Blake2s {
 
   private Blake2s() {}
 
+  private static final ThreadLocal<Blake2sDigest> DIGEST_256 =
+      ThreadLocal.withInitial(() -> new Blake2sDigest(256));
+
   /** Blake2s-256 (32-byte) digest. */
   public static byte[] hash256(byte[] data) {
     Objects.requireNonNull(data, "data must not be null");
-    Blake2sDigest digest = new Blake2sDigest(256);
+    Blake2sDigest digest = DIGEST_256.get();
+    digest.reset();
     digest.update(data, 0, data.length);
     byte[] out = new byte[32];
     digest.doFinal(out, 0);
@@ -44,7 +48,8 @@ public final class Blake2s {
   public static byte[] hash256(byte[] left, byte[] right) {
     Objects.requireNonNull(left, "left must not be null");
     Objects.requireNonNull(right, "right must not be null");
-    Blake2sDigest digest = new Blake2sDigest(256);
+    Blake2sDigest digest = DIGEST_256.get();
+    digest.reset();
     digest.update(left, 0, left.length);
     digest.update(right, 0, right.length);
     byte[] out = new byte[32];

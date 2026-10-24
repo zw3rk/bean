@@ -254,7 +254,7 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   public byte[] hashSigs(List<byte[]> sigmaEids) {
     MessageDigest sha = newSha256();
     for (byte[] sig : sigmaEids) {
-      sha.update(Bls12381.g1Serialize(validG1(sig)));
+      sha.update(Bls12381.g1SerializeValidated(sig));
     }
     return sha.digest();
   }

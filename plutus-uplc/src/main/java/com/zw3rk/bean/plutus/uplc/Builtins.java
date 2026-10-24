@@ -36,6 +36,15 @@ public final class Builtins {
 
   private Builtins() {}
 
+  /** Shared strict UTF-8 decoder (REPORT on malformed/unmappable), also used by flat decoding. */
+  static final ThreadLocal<java.nio.charset.CharsetDecoder> STRICT_UTF8_DECODER =
+      ThreadLocal.withInitial(
+          () ->
+              java.nio.charset.StandardCharsets.UTF_8
+                  .newDecoder()
+                  .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                  .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT));
+
   /**
    * Evaluates a saturated builtin call.
    *
@@ -622,20 +631,16 @@ public final class Builtins {
     // fails outside a signed 64-bit integer (PlutusCore/Default/Universe.hs:553-574).
     requireInt(startBI, "sliceByteString: start");
     requireInt(countBI, "sliceByteString: count");
-    // Within that range the slice is BS.take count (BS.drop start bs). Clamp in arbitrary precision
-    // and narrow only afterwards: narrowing first, the "start + count > length" guard overflowed
-    // (1 + (2^63-1) wraps to Long.MIN_VALUE) and the result array got a negative size.
-    BigInteger length = BigInteger.valueOf(bs.length);
-    BigInteger start = startBI.max(BigInteger.ZERO);
-    if (start.compareTo(length) >= 0) {
+    // Within that range the slice is BS.take count (BS.drop start bs). Both bounds already fit
+    // a signed 64-bit integer (requireInt above), so clamp in primitive long: narrowing first,
+    // the "start + count > length" guard overflowed (1 + (2^63-1) wraps to Long.MIN_VALUE) and
+    // the result array got a negative size.
+    long start = Math.max(0L, startBI.longValue());
+    if (start >= bs.length) {
       return new UplcAst.Const.ByteStringValue(new byte[0]);
     }
-    BigInteger count = countBI.max(BigInteger.ZERO).min(length.subtract(start));
-
-    // start < length <= Integer.MAX_VALUE, and 0 <= count <= length - start, so both narrow
-    // exactly.
-    int from = start.intValueExact();
-    int len = count.intValueExact();
+    int from = (int) start;
+    int len = (int) Math.min(Math.max(0L, countBI.longValue()), (long) (bs.length - from));
     byte[] result = new byte[len];
     System.arraycopy(bs, from, result, 0, len);
     return new UplcAst.Const.ByteStringValue(result);
@@ -864,11 +869,8 @@ public final class Builtins {
     byte[] data = getByteString(args, 0, "decodeUtf8");
     // decodeUtf8: BuiltinByteString -> BuiltinString
     // Must reject invalid UTF-8 sequences with evaluation failure
-    java.nio.charset.CharsetDecoder decoder = java.nio.charset.StandardCharsets.UTF_8.newDecoder();
-    decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT);
-    decoder.onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
     try {
-      String result = decoder.decode(java.nio.ByteBuffer.wrap(data)).toString();
+      String result = STRICT_UTF8_DECODER.get().decode(java.nio.ByteBuffer.wrap(data)).toString();
       return new UplcAst.Const.StringValue(result);
     } catch (java.nio.charset.CharacterCodingException e) {
       throw new CekMachine.CekException("decodeUtf8: invalid UTF-8 sequence");

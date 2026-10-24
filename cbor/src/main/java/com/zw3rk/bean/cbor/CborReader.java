@@ -942,15 +942,31 @@ public final class CborReader {
     return src.get(ValueLayout.JAVA_BYTE, pos++);
   }
 
+  private static final ValueLayout.OfShort SHORT_BE =
+      ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(java.nio.ByteOrder.BIG_ENDIAN);
+  private static final ValueLayout.OfInt INT_BE =
+      ValueLayout.JAVA_INT_UNALIGNED.withOrder(java.nio.ByteOrder.BIG_ENDIAN);
+  private static final ValueLayout.OfLong LONG_BE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(java.nio.ByteOrder.BIG_ENDIAN);
+
   private long readBytesBigEndian(int n) {
     if (pos + n > limit) {
       throw new CborUnderflowException("unexpected end of CBOR input: need " + n + " more byte(s)");
     }
-    long v = 0;
-    for (int i = 0; i < n; i++) {
-      v = (v << 8) | (src.get(ValueLayout.JAVA_BYTE, pos++) & 0xFFL);
-    }
-    return v;
+    long p = pos;
+    pos = p + n;
+    return switch (n) {
+      case 2 -> src.get(SHORT_BE, p) & 0xFFFFL;
+      case 4 -> src.get(INT_BE, p) & 0xFFFF_FFFFL;
+      case 8 -> src.get(LONG_BE, p);
+      default -> {
+        long v = 0;
+        for (int i = 0; i < n; i++) {
+          v = (v << 8) | (src.get(ValueLayout.JAVA_BYTE, p + i) & 0xFFL);
+        }
+        yield v;
+      }
+    };
   }
 
   private void advance(long n) {
