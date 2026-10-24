@@ -57,10 +57,10 @@ import java.util.List;
  * {@link #forEpoch} are pure lookups, safe to share across the soak's worker threads.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain} (a {@code main()} driver). Its output is
- * a per-slot protocol version for that driver — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain}
+ * (a {@code main()} driver). Its output is a per-slot protocol version for that driver — a
+ * <b>harness result, not consensus evidence</b>: the node never consults it to accept, reject,
+ * forge or serve anything, and a divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -85,32 +85,97 @@ public final class EnactedProtocolVersion {
 
   /**
    * The vendored enacted-PV schedule for {@code network}, or {@code null} when none is vendored for
-   * it. Today only {@code preprod} (the from-genesis soak network) is vendored; other networks
-   * return {@code null} so the soak falls back to the block-header PV.
+   * it. Vendored: {@code preprod}, {@code preview} and {@code mainnet}. A {@code null} result means
+   * the from-genesis phase-2 replay must refuse to run for the network ({@link #requireForNetwork})
+   * — costing under the block-header major instead is wrong across every hard-fork window, where
+   * the header advertises the next major before it is enacted.
    *
    * <p>preprod (koios-verified, full history — ADR-0027 G3): Shelley PV2 from e4, Allegra PV3 from
    * e5, Mary PV4 from e6, Alonzo PV5 from e7, PV6 from e9, Babbage PV7 from e12, PV8 from e51,
    * Conway PV9 from e163, PV10 from e181, PV11 from e294. The first boundary is PV1 (Byron) from
    * epoch 0 to keep the lookup total — any slot before the first recorded boundary maps to it.
+   *
+   * <p>preview (koios sweep e0-1341; the same boundaries are recorded in the vendored {@code
+   * preview-epoch-cost-models.json} provenance notes): Alonzo PV6 from e0 (preview starts in
+   * Alonzo; there is no Byron/Shelley/Allegra/Mary), Babbage PV7 from e3, PV8 from e22, Conway PV9
+   * (Chang) from e646, PV10 from e743, PV11 (vanRossem) from e1291. NOTE the preview cost-model
+   * change points (e9/e22/e107/e646/e736/e1270) do not align with these.
+   *
+   * <p>mainnet: Shelley PV2 from e208, Allegra PV3 from e236, Mary PV4 from e251, Alonzo PV5 from
+   * e290, PV6 from e298, Babbage PV7 (Vasil) from e365, PV8 (Valentine) from e394, Conway PV9
+   * (Chang) from e507, PV10 from e537, PV11 (vanRossem) from e644. PV1 (Byron) from epoch 0.
    */
   public static EnactedProtocolVersion forNetwork(String network) {
-    if (!"preprod".equals(network)) {
+    if (network == null) {
       return null;
     }
-    return new EnactedProtocolVersion(
-        EpochSchedule.forNetwork("preprod"),
-        List.of(
-            new Boundary(0, 1), // Byron (pre-Shelley) — PV1; keeps the lookup total
-            new Boundary(4, 2), // Shelley HF (PV2): epoch 4
-            new Boundary(5, 3), // Allegra HF (PV3): epoch 5
-            new Boundary(6, 4), // Mary HF (PV4): epoch 6
-            new Boundary(7, 5), // Alonzo HF (PV5): epochs 7–8 (PlutusV1 activates)
-            new Boundary(9, 6), // intra-Alonzo PV6: epochs 9–11
-            new Boundary(12, 7), // Babbage HF (PV7): epochs 12–50 (PlutusV2 reported from e13)
-            new Boundary(51, 8), // intra-Babbage PV8 (Valentine): epochs 51–162
-            new Boundary(163, 9), // Chang HF enacted (Conway, PV9): epochs 163–180
-            new Boundary(181, 10), // intra-Conway PV10: epochs 181–293
-            new Boundary(294, 11))); // vanRossem HF enacted (PV11): epochs 294+
+    return switch (network) {
+      case "preprod" ->
+          new EnactedProtocolVersion(
+              EpochSchedule.forNetwork("preprod"),
+              List.of(
+                  new Boundary(0, 1), // Byron (pre-Shelley) — PV1; keeps the lookup total
+                  new Boundary(4, 2), // Shelley HF (PV2): epoch 4
+                  new Boundary(5, 3), // Allegra HF (PV3): epoch 5
+                  new Boundary(6, 4), // Mary HF (PV4): epoch 6
+                  new Boundary(7, 5), // Alonzo HF (PV5): epochs 7–8 (PlutusV1 activates)
+                  new Boundary(9, 6), // intra-Alonzo PV6: epochs 9–11
+                  new Boundary(12, 7), // Babbage HF (PV7): epochs 12–50 (PlutusV2 from e13)
+                  new Boundary(51, 8), // intra-Babbage PV8 (Valentine): epochs 51–162
+                  new Boundary(163, 9), // Chang HF enacted (Conway, PV9): epochs 163–180
+                  new Boundary(181, 10), // intra-Conway PV10: epochs 181–293
+                  new Boundary(294, 11))); // vanRossem HF enacted (PV11): epochs 294+
+      case "preview" ->
+          new EnactedProtocolVersion(
+              EpochSchedule.forNetwork("preview"),
+              List.of(
+                  new Boundary(0, 6), // Alonzo (PV6) from genesis: epochs 0–2
+                  new Boundary(3, 7), // Babbage HF (PV7, Vasil): epochs 3–21
+                  new Boundary(22, 8), // intra-Babbage PV8 (Valentine): epochs 22–645
+                  new Boundary(646, 9), // Chang HF enacted (Conway, PV9): epochs 646–742
+                  new Boundary(743, 10), // intra-Conway PV10: epochs 743–1290
+                  new Boundary(1291, 11))); // vanRossem HF enacted (PV11): epochs 1291+
+      case "mainnet" ->
+          new EnactedProtocolVersion(
+              EpochSchedule.forNetwork("mainnet"),
+              List.of(
+                  new Boundary(0, 1), // Byron (pre-Shelley) — PV1; keeps the lookup total
+                  new Boundary(208, 2), // Shelley HF (PV2): epoch 208
+                  new Boundary(236, 3), // Allegra HF (PV3): epoch 236
+                  new Boundary(251, 4), // Mary HF (PV4): epoch 251
+                  new Boundary(290, 5), // Alonzo HF (PV5): epochs 290–297
+                  new Boundary(298, 6), // intra-Alonzo PV6: epochs 298–364
+                  new Boundary(365, 7), // Babbage HF (PV7, Vasil): epochs 365–393
+                  new Boundary(394, 8), // intra-Babbage PV8 (Valentine): epochs 394–506
+                  new Boundary(507, 9), // Chang HF enacted (Conway, PV9): epochs 507–536
+                  new Boundary(537, 10), // intra-Conway PV10: epochs 537–643
+                  new Boundary(644, 11))); // vanRossem HF enacted (PV11): epochs 644+
+      default -> null;
+    };
+  }
+
+  /**
+   * The vendored schedule for {@code network}, failing closed: throws {@link
+   * IllegalArgumentException} when none is vendored (or {@code network} is {@code null}) instead of
+   * returning {@code null}, so a caller can never fall through to costing under the block-header
+   * major.
+   */
+  public static EnactedProtocolVersion requireForNetwork(String network) {
+    EnactedProtocolVersion v = forNetwork(network);
+    if (v == null) {
+      throw new IllegalArgumentException(refusalMessage(network));
+    }
+    return v;
+  }
+
+  /** The operator-facing refusal text for a network with no vendored enacted-PV schedule. */
+  public static String refusalMessage(String network) {
+    return "--phase2 refused: no vendored enacted-protocol-version schedule for network "
+        + (network == null ? "(none; pass --network)" : "'" + network + "'")
+        + " (vendored: preprod, preview, mainnet). Costing scripts under the block header's"
+        + " advertised major is wrong across every hard-fork window, so the replay will not fall"
+        + " back to it. Vendor the network's koios epoch_params protocol_major boundaries in"
+        + " EnactedProtocolVersion.forNetwork.";
   }
 
   /** The enacted protocol major in force at the epoch the absolute {@code slot} falls in. */

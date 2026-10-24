@@ -142,12 +142,17 @@ final class Phase2AdmitFixture {
    * validator frame for the whole evaluation, and a {@code plutus.*} frame only intermittently.
    */
   static boolean inEvaluator(Thread t) {
+    boolean validator = false;
     for (StackTraceElement e : t.getStackTrace()) {
-      if (e.getClassName().equals(Phase2Validator.class.getName())) {
-        return true;
+      if (e.getClassName().equals(ScriptWellFormedness.class.getName())) {
+        // NDC-2: phase-1 script well-formedness decodes each script through Phase2Validator, in
+        // the admission's first monitor section. That is a bounded decode under the monitor, not
+        // the CEK the regression is about: it must not satisfy "evaluating scripts".
+        return false;
       }
+      validator |= e.getClassName().equals(Phase2Validator.class.getName());
     }
-    return false;
+    return validator;
   }
 
   /** The txid of a standalone transaction built here. */

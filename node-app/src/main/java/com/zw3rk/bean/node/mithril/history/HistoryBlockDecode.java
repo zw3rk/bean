@@ -25,6 +25,8 @@ import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.ScriptWellFormedness;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -83,6 +85,31 @@ public final class HistoryBlockDecode {
   private HistoryBlockDecode() {}
 
   /**
+   * NDC-2 count-first evidence, OFF by default: also judge every Babbage-or-later transaction (both
+   * {@code is_valid} arms) with {@link ScriptWellFormedness#describeMalformed} at the protocol
+   * major ENACTED in the ledger at the block's slot, and report a malformed script as a finding.
+   * Every such transaction on a chain passed upstream's {@code validateScriptsWellFormed}, so the
+   * count over settled history must be exactly zero before {@code MonitoredRule.SCRIPT_WELL_FORMED}
+   * may be enforced on the block path; a hit is a bean-only bound.
+   *
+   * <p>NDC-A17: the block header's major is NOT the enacted one (a producer stamps the next major
+   * for the whole signalling window), so the enacted major comes from an {@link EnactedMajors}
+   * table ({@value EnactedMajors#PROPERTY}). Without one, the scan judges at both the header's
+   * major {@code h} and {@code h - 1} (the enacted major is one of them, see {@link EnactedMajors})
+   * and reports a hit only when both refuse; a verdict that differs between the two is reported as
+   * <em>undetermined</em>, which a clean count cannot hide. Costs one flat decode per distinct
+   * Plutus script (two without a table), so it is a separate opt-in run, not part of the decoder
+   * gate.
+   */
+  public static final String SCRIPT_WELL_FORMED_PROP = "cardano.bean.scan.scriptWellFormed";
+
+  /**
+   * The block arm of Babbage, where UTXOW's script well-formedness starts (the telescope index of
+   * Babbage).
+   */
+  private static final int BABBAGE_ARM = 6;
+
+  /**
    * One refusal: a transaction left undecoded ({@code txIndex >= 0}) or a block that could not be
    * decoded at all ({@code txIndex == BLOCK}).
    */
@@ -122,8 +149,23 @@ public final class HistoryBlockDecode {
     return TxPartGrammar.decoderVersionOfBlockArm(eraTag);
   }
 
-  /** Decode {@code rawItem}, a verbatim chunk item. Never throws for a malformed block. */
+  /**
+   * Decode {@code rawItem}, a verbatim chunk item. Never throws for a malformed block. The enacted
+   * majors the well-formedness scan needs come from the {@value EnactedMajors#PROPERTY} property
+   * (read per call, and only when the scan is on): a caller that decodes many blocks passes its
+   * own, see {@link #decode(byte[], ImmutableChunkInfo, EnactedMajors)}.
+   */
   public static Outcome decode(byte[] rawItem, ImmutableChunkInfo info) {
+    return decode(
+        rawItem,
+        info,
+        Boolean.getBoolean(SCRIPT_WELL_FORMED_PROP)
+            ? EnactedMajors.fromProperty()
+            : EnactedMajors.unknown());
+  }
+
+  /** {@link #decode(byte[], ImmutableChunkInfo)} with the scan's source of enacted majors. */
+  public static Outcome decode(byte[] rawItem, ImmutableChunkInfo info, EnactedMajors enacted) {
     int eraTag;
     try {
       CborReader peek = new CborReader(MemorySegment.ofArray(rawItem));
@@ -143,7 +185,7 @@ public final class HistoryBlockDecode {
           0,
           List.of(blockFinding(new IllegalArgumentException("unparsed era: block arm " + eraTag))));
     }
-    return eraTag < 2 ? decodeByron(rawItem, eraTag, info) : decodeSegwit(rawItem, eraTag);
+    return eraTag < 2 ? decodeByron(rawItem, eraTag, info) : decodeSegwit(rawItem, eraTag, enacted);
   }
 
   private static Outcome decodeByron(byte[] raw, int tag, ImmutableChunkInfo info) {
@@ -163,11 +205,12 @@ public final class HistoryBlockDecode {
     }
   }
 
-  private static Outcome decodeSegwit(byte[] raw, int tag) {
+  private static Outcome decodeSegwit(byte[] raw, int tag, EnactedMajors enacted) {
     byte[] headerCbor = null;
     EraHeaderPoint point = null;
     ConwayBlockBody body;
     byte[] preConwayBodyHash = null;
+    int headerMajor = -1;
     try {
       if (tag == BlockView.CONWAY_BLOCK || tag == BlockView.DIJKSTRA_BLOCK) {
         BlockView view = BlockView.decode(raw);
@@ -192,6 +235,7 @@ public final class HistoryBlockDecode {
       // arms 2..5, PraosHeader for 6..8). HeaderValidator.verify (VRF, KES) needs ledger state
       // and is NOT run here.
       HeaderFacts facts = HeaderFacts.decodeBlockArm(tag, headerCbor);
+      headerMajor = facts.protocolMajor();
       if (preConwayBodyHash != null
           && !java.util.Arrays.equals(preConwayBodyHash, facts.blockBodyHash())) {
         throw new IllegalStateException("body hash does not match the header's body hash");
@@ -201,14 +245,35 @@ public final class HistoryBlockDecode {
     }
     List<Finding> findings = new ArrayList<>();
     List<ConwayBlockBody.BlockTransaction> txs = body.transactions();
+    boolean scanWellFormed = Boolean.getBoolean(SCRIPT_WELL_FORMED_PROP) && tag >= BABBAGE_ARM;
+    LeiosPrototype scanGeneration = null;
+    if (scanWellFormed) {
+      try {
+        scanGeneration = scanGeneration(tag);
+      } catch (IllegalStateException | IllegalArgumentException noGeneration) {
+        // Not a verdict: the judge cannot run at a generation it does not know, which a clean
+        // count must not hide. One finding on the block; its transactions are not judged.
+        findings.add(blockFinding(noGeneration));
+        scanWellFormed = false;
+      }
+    }
     for (int i = 0; i < txs.size(); i++) {
       ConwayBlockBody.BlockTransaction t = txs.get(i);
       if (!t.decoded()) {
         findings.add(new Finding(i, t.decodeFailure()));
-      } else if (t.valid()) {
-        Throwable refused = foldReaders(tag, t.bodyBytes());
-        if (refused != null) {
-          findings.add(new Finding(i, refused));
+      } else {
+        if (t.valid()) {
+          Throwable refused = foldReaders(tag, t.bodyBytes());
+          if (refused != null) {
+            findings.add(new Finding(i, refused));
+          }
+        }
+        if (scanWellFormed) {
+          Throwable malformed =
+              wellFormedness(t, tag, headerMajor, point.slot(), enacted, scanGeneration);
+          if (malformed != null) {
+            findings.add(new Finding(i, malformed));
+          }
         }
       }
     }
@@ -235,6 +300,121 @@ public final class HistoryBlockDecode {
     } catch (RuntimeException | StackOverflowError e) {
       return e;
     }
+  }
+
+  /**
+   * The Leios prototype generation the well-formedness scan judges a block of arm {@code tag}
+   * under: it selects the plutus release ({@code Phase2Validator.plutusRules}), whose protocol
+   * version mapping and tables differ between the W35/W36 (plutus 1.68) and the W41 (plutus 1.71)
+   * node. A Babbage or Conway block (arms 6..7, mainnet / preprod / preview) is judged at {@link
+   * LeiosPrototype#active()}: {@link LeiosPrototype#W35} unless overridden, exactly what those
+   * nodes arm. A Dijkstra block (arm 8) exists only on magic-164, whose node arms the generation
+   * from its genesis; a decode-only scan has no genesis, so it refuses to judge under the process
+   * default and requires {@code -D}{@value LeiosPrototype#PROPERTY}{@code =<w35|w36|w41>} to name
+   * the generation that node runs. A missing property is an {@link IllegalStateException}; an
+   * unknown value is the {@link IllegalArgumentException} of {@link
+   * LeiosPrototype#resolveOverride}.
+   */
+  static LeiosPrototype scanGeneration(int tag) {
+    if (tag >= BlockView.DIJKSTRA_BLOCK) {
+      String named = System.getProperty(LeiosPrototype.PROPERTY);
+      if (LeiosPrototype.resolveOverride(named).isEmpty()) {
+        throw new IllegalStateException(
+            "script well-formedness scan (NDC-2): a Dijkstra block is judged under the plutus"
+                + " release of the magic-164 node's generation, which this scan cannot read from"
+                + " a genesis; set -D"
+                + LeiosPrototype.PROPERTY
+                + "=<w35|w36|w41> to the generation that node arms");
+      }
+    }
+    return LeiosPrototype.active();
+  }
+
+  /**
+   * The lowest protocol major a block of arm {@code tag} can be enacted at: the arm only exists
+   * once its era's hard fork has been enacted (Babbage 7, Conway 9, Dijkstra 12). It keeps the
+   * {@code h - 1} candidate of {@link #wellFormedness} inside the arm's own era.
+   */
+  static int eraFloorMajor(int tag) {
+    if (tag >= BlockView.DIJKSTRA_BLOCK) {
+      return 12;
+    }
+    return tag >= BlockView.CONWAY_BLOCK ? 9 : 7;
+  }
+
+  /**
+   * NDC-2 / NDC-A17: {@link ScriptWellFormedness} over one decoded transaction (the property {@link
+   * #SCRIPT_WELL_FORMED_PROP}) under {@code generation} ({@link #scanGeneration}), judged at the
+   * ENACTED major:
+   *
+   * <ul>
+   *   <li>when {@code enacted} knows the slot, at that major alone;
+   *   <li>otherwise the enacted major is the header's {@code headerMajor} or one less (never below
+   *       the arm's {@link #eraFloorMajor floor}): refused at both is a hit, accepted at both is
+   *       clean, and a split is an <em>undetermined</em> finding (the scan cannot tell which major
+   *       is enacted, and must not call it clean or a hit).
+   * </ul>
+   *
+   * Returns the finding, or null when every script is well-formed.
+   */
+  private static Throwable wellFormedness(
+      ConwayBlockBody.BlockTransaction t,
+      int tag,
+      int headerMajor,
+      long slot,
+      EnactedMajors enacted,
+      LeiosPrototype generation) {
+    try {
+      java.util.OptionalInt known = enacted.at(slot);
+      if (known.isPresent()) {
+        return finding(t, malformedAt(t, known.getAsInt(), generation), "");
+      }
+      int lower = Math.max(headerMajor - 1, eraFloorMajor(tag));
+      String atHeader = malformedAt(t, headerMajor, generation);
+      if (lower >= headerMajor) {
+        return finding(t, atHeader, "");
+      }
+      String atLower = malformedAt(t, lower, generation);
+      if (atHeader != null && atLower != null) {
+        return finding(t, atHeader, "");
+      }
+      if (atHeader == null && atLower == null) {
+        return null;
+      }
+      return finding(
+          t,
+          atHeader != null ? atHeader : atLower,
+          " UNDETERMINED: the enacted major is unknown to a decode-only scan (the header carries "
+              + headerMajor
+              + "; the ledger enacted "
+              + headerMajor
+              + " or "
+              + lower
+              + ") and the verdict differs between them; supply -D"
+              + EnactedMajors.PROPERTY
+              + "=<table> to decide");
+    } catch (RuntimeException | StackOverflowError e) {
+      return e; // not a verdict: the judge itself could not run, which a clean count cannot hide
+    }
+  }
+
+  /** The malformed-script description of {@code t} at protocol major {@code major}, or null. */
+  private static String malformedAt(
+      ConwayBlockBody.BlockTransaction t, int major, LeiosPrototype generation) {
+    return ScriptWellFormedness.describeMalformed(t.tx(), t.witnessSet(), major, generation)
+        .orElse(null);
+  }
+
+  private static Throwable finding(
+      ConwayBlockBody.BlockTransaction t, String malformed, String qualifier) {
+    return malformed == null
+        ? null
+        : new IllegalStateException(
+            "script well-formedness (NDC-2) " + malformed + qualifier + " in tx " + hexId(t));
+  }
+
+  private static String hexId(ConwayBlockBody.BlockTransaction t) {
+    return java.util.HexFormat.of().formatHex(t.tx().txId());
   }
 
   private static Outcome failed(

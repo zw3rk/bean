@@ -19,27 +19,43 @@ package com.zw3rk.bean.plutus.uplc;
 /**
  * Execution budget — the amount of CPU and memory used during evaluation.
  *
- * <p>This mirrors Plutus Core's {@code ExBudget} type. CPU is measured
- * in abstract "ex-unit" steps, memory in abstract "ex-unit" bytes.
+ * <p>This mirrors Plutus Core's {@code ExBudget} type. CPU is measured in abstract "ex-unit" steps,
+ * memory in abstract "ex-unit" bytes.
  */
 public record ExBudget(long cpu, long memory) {
 
-    /** Zero budget — the identity for addition. */
-    public static final ExBudget ZERO = new ExBudget(0, 0);
+  /** Zero budget — the identity for addition. */
+  public static final ExBudget ZERO = new ExBudget(0, 0);
 
-    /** Add two budgets together, saturating at {@link Long#MAX_VALUE}. */
-    public ExBudget add(ExBudget other) {
-        long newCpu = addSaturating(cpu, other.cpu);
-        long newMem = addSaturating(memory, other.memory);
-        return new ExBudget(newCpu, newMem);
-    }
+  /** Add two budgets together, saturating at {@link Long#MAX_VALUE}. */
+  public ExBudget add(ExBudget other) {
+    long newCpu = addSaturating(cpu, other.cpu);
+    long newMem = addSaturating(memory, other.memory);
+    return new ExBudget(newCpu, newMem);
+  }
 
-    /**
-     * Saturating addition, delegating to {@link CostingFun#satAdd} (Plutus
-     * {@code SatInt}): a negative overflow clamps at {@code -Long.MAX_VALUE},
-     * not {@code +Long.MAX_VALUE}.
-     */
-    private static long addSaturating(long a, long b) {
-        return CostingFun.satAdd(a, b);
+  /**
+   * The difference {@code this - other} per dimension (may be negative). Used only to accumulate a
+   * signed shadow delta (NDC-1 count mode); saturates at the {@code long} bounds.
+   */
+  public ExBudget subtract(ExBudget other) {
+    return new ExBudget(subSaturating(cpu, other.cpu), subSaturating(memory, other.memory));
+  }
+
+  private static long subSaturating(long a, long b) {
+    long diff = a - b;
+    // Overflow iff the operands have different signs and the result sign differs from a's.
+    if (((a ^ b) & (a ^ diff)) < 0) {
+      return a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
     }
+    return diff;
+  }
+
+  /**
+   * Saturating addition, delegating to {@link CostingFun#satAdd} (Plutus {@code SatInt}): a
+   * negative overflow clamps at {@code -Long.MAX_VALUE}, not {@code +Long.MAX_VALUE}.
+   */
+  private static long addSaturating(long a, long b) {
+    return CostingFun.satAdd(a, b);
+  }
 }

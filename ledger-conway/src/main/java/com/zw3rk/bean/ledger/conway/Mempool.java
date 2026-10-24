@@ -612,8 +612,19 @@ public final class Mempool {
 
   private boolean certStateRequired;
 
-  /** Parent certificate snapshot plus earlier accepted transactions in the current pass. */
+  /**
+   * Parent certificate snapshot plus earlier accepted transactions in the current pass. This is the
+   * LIVE view of {@link #certAccumulatorPass}: it reads what the pass has folded so far and is not
+   * a value to keep across {@link #applyDelta}.
+   */
   private CertState certStatePass;
+
+  /**
+   * NDC-4 (PLAN 6.16): the pass's certificate state, folded in place. Set with {@link
+   * #certStatePass} and cleared with it. A new immutable state per kept transaction copied every
+   * map each time, which made an incremental revalidation of N held delegations O(N^2).
+   */
+  private CertState.Accumulator certAccumulatorPass;
 
   /**
    * The DRep registrations the currently-open pass judges against (the tip plus what the pass
@@ -691,6 +702,25 @@ public final class Mempool {
     public long epochUnknownEmptyBodies() {
       return epochUnknownEmptyBodies.get();
     }
+
+    private final java.util.concurrent.atomic.AtomicLong boundaryWithheld =
+        new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * Count one governance transaction the forge left out because the RATIFY boundary work for the
+     * forging slot's epoch was not known to be done (NDC-B20/B21). Lock-free: the forge calls it.
+     */
+    void noteBoundaryWithheld() {
+      boundaryWithheld.incrementAndGet();
+    }
+
+    /**
+     * Governance transactions the forge withheld for the boundary (a monotonic total; compute the
+     * rate between two samples).
+     */
+    public long boundaryWithheld() {
+      return boundaryWithheld.get();
+    }
   }
 
   private final RegistrationRefusals registrationRefusals = new RegistrationRefusals();
@@ -713,6 +743,16 @@ public final class Mempool {
   private Supplier<LedgerValidator.HardForkBase> hardForkBaseSource;
 
   private LedgerValidator.HardForkBase hardForkBasePass;
+
+  /**
+   * NDC-3/NDC-4: the enacted roots and constitution guardrails the GOV prev-action and guardrails
+   * rules are judged against (see {@link LedgerValidator.EnactedGovView}). Null until wired, and a
+   * null answer is "unknown": those two rules then judge only what no root can change. Read with
+   * {@link #govStateSource}, once for a pass, so the two are of one instant.
+   */
+  private Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource;
+
+  private LedgerValidator.EnactedGovView enactedGovViewPass;
 
   /**
    * One lock-free publication of every input needed to re-check mutable parent-state rules at forge
@@ -744,7 +784,18 @@ public final class Mempool {
       boolean govStateRequired,
       int networkId,
       int protocolMajor,
-      Supplier<LedgerValidator.HardForkBase> hardForkBase) {}
+      Supplier<LedgerValidator.HardForkBase> hardForkBase,
+      Supplier<LedgerValidator.EnactedGovView> enactedGovView) {}
+
+  /**
+   * The two suppliers a forge re-reads AFTER it took the certificate snapshot (NDC-B21/R7): the
+   * epoch the ledger has reached and the epoch the RATIFY monitor has entered. A rollback across a
+   * boundary between the first read and the snapshot lowers either; the forge then withholds (the
+   * first read decides only while it still holds). Either may be null (not wired).
+   */
+  public record BoundaryClock(
+      java.util.function.LongSupplier ledgerEpoch,
+      java.util.function.LongSupplier ratifyEnteredEpoch) {}
 
   /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
@@ -753,7 +804,10 @@ public final class Mempool {
    * -1} when it is not known; a declared {@code current_treasury_value} is then judged against the
    * current treasury, as before X45. {@code ledgerEpoch} is the epoch the ledger state the sources
    * describe has reached ({@code ledgerEpochSource}, NDC-B18 fix4), or {@code -1} when no such
-   * source is wired.
+   * source is wired. {@code ratifyEnteredEpoch} is the newest epoch whose RATIFY boundary work
+   * (committee adoption, hot-key prune, proposal prune, roots) was done when the forge took this
+   * state, read BEFORE the governance state, or {@code -1} when no such source is wired (NDC-B21).
+   * {@code boundaryClock} re-reads both epochs after the forge's certificate snapshot (R7).
    *
    * <p>NDC-B22 never fails open: {@link #EPOCH_UNKNOWN} ({@code -2}) in either epoch component
    * means the source <em>is</em> wired but reports no epoch (the tracker was never seeded; the
@@ -776,7 +830,10 @@ public final class Mempool {
       RegistrationRefusals registrationRefusals,
       LedgerValidator.HardForkBase hardForkBase,
       long forgeEpoch,
-      long ledgerEpoch) {
+      LedgerValidator.EnactedGovView enactedGovView,
+      long ledgerEpoch,
+      long ratifyEnteredEpoch,
+      BoundaryClock boundaryClock) {
 
     /**
      * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from {@code
@@ -785,8 +842,89 @@ public final class Mempool {
     public static final long EPOCH_UNKNOWN = -2L;
 
     /**
-     * Callers that predate the ledger epoch (NDC-B22): it is then not known ({@code -1}), and the
-     * empty-body rule at an epoch boundary is inert for them.
+     * Callers that predate the RATIFY entered epoch (NDC-B21): it is then not known ({@code -1})
+     * and there is no boundary clock.
+     */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId,
+        LedgerValidator.TreasuryView treasury,
+        LedgerValidator.DRepDelegationView drepDelegations,
+        int protocolMajor,
+        LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        RegistrationRefusals registrationRefusals,
+        LedgerValidator.HardForkBase hardForkBase,
+        long forgeEpoch,
+        LedgerValidator.EnactedGovView enactedGovView,
+        long ledgerEpoch) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          enactedGovView,
+          ledgerEpoch,
+          -1L,
+          null);
+    }
+
+    /** Callers that predate the ledger epoch (NDC-B18 fix4): it is then not known. */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId,
+        LedgerValidator.TreasuryView treasury,
+        LedgerValidator.DRepDelegationView drepDelegations,
+        int protocolMajor,
+        LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        RegistrationRefusals registrationRefusals,
+        LedgerValidator.HardForkBase hardForkBase,
+        long forgeEpoch,
+        LedgerValidator.EnactedGovView enactedGovView) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          enactedGovView,
+          -1L);
+    }
+
+    /**
+     * Callers that predate the enacted governance view (NDC-3/NDC-4), the RATIFY entered epoch
+     * (NDC-B21) and the ledger epoch (NDC-B22): the prev-action and guardrails rules are then
+     * judged without roots and constitution (which is to say less), the entered epoch is not known
+     * ({@code -1}, and there is no boundary clock), and the empty-body rule at an epoch boundary is
+     * inert for them.
      */
     public ForgeValidationState(
         Map<Transaction.Input, UtxoEntry> base,
@@ -818,7 +956,7 @@ public final class Mempool {
           registrationRefusals,
           hardForkBase,
           forgeEpoch,
-          -1L);
+          null);
     }
 
     /**
@@ -850,7 +988,7 @@ public final class Mempool {
           null, // no mempool to count a registration refusal on
           null,
           -1L,
-          -1L);
+          null);
     }
 
     /**
@@ -875,7 +1013,13 @@ public final class Mempool {
           // version the validator judges under, and the successor test is silent.
           hardForkBase,
           forgeEpoch,
-          ledgerEpoch);
+          // NDC-3/NDC-4: this is the state ticked across a boundary (ProducerWiring calls it only
+          // when the forging slot's rules differ from the tip's). The boundary may have enacted a
+          // root or a constitution the tip's view does not show, so the view is dropped.
+          null,
+          ledgerEpoch,
+          ratifyEnteredEpoch,
+          boundaryClock);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -895,7 +1039,10 @@ public final class Mempool {
           registrationRefusals,
           hardForkBase,
           epoch,
-          ledgerEpoch);
+          enactedGovView,
+          ledgerEpoch,
+          ratifyEnteredEpoch,
+          boundaryClock);
     }
   }
 
@@ -1718,7 +1865,8 @@ public final class Mempool {
             govStateRequired,
             networkId,
             effectiveProtocolMajor(),
-            hardForkBaseSource);
+            hardForkBaseSource,
+            enactedGovViewSource);
   }
 
   /**
@@ -2194,6 +2342,19 @@ public final class Mempool {
     updateForgeValidationSources();
   }
 
+  /**
+   * NDC-3/NDC-4: wire the enacted roots and constitution guardrails the GOV prev-action and
+   * guardrails rules are judged against (see {@link LedgerValidator.EnactedGovView}); the block
+   * path reads the same source. The supplier is called under this monitor and must not block on a
+   * lock whose holder calls into this mempool. Null, or a null answer, leaves those rules judging
+   * only what no root can change.
+   */
+  public synchronized void setEnactedGovViewSource(
+      Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource) {
+    this.enactedGovViewSource = enactedGovViewSource;
+    updateForgeValidationSources();
+  }
+
   /** Wire the live σ-fold quarantine predicate; null restores the standalone/test default. */
   public synchronized void setSigmaDependentStateReady(
       java.util.function.BooleanSupplier stateReady) {
@@ -2277,10 +2438,12 @@ public final class Mempool {
     govStateSource = sources.govState();
     govStateRequired = sources.govStateRequired();
     hardForkBaseSource = sources.hardForkBase(); // Q10: silent when its major is not `major`
+    enactedGovViewSource = sources.enactedGovView();
     protocolMajor = major;
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
     dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
     currentSlot = slot;
+    forgeSlotKnown = true; // NDC-B6: expiry is judged at this very slot, not at its successor
     wallClockSlot = null; // judged at the forging slot, not the wall clock
     setTip(sources.base()); // rebuild the validator under the copied posture
     beginAccountsPass(List.of(), held);
@@ -2331,6 +2494,16 @@ public final class Mempool {
     if (sources == null || forgeRebuildPending || forgeViewEpoch != epoch) {
       return null;
     }
+    // NDC-B21/R3: the RATIFY entered epoch is read FIRST, before the governance state. RATIFY
+    // prunes
+    // the proposal set and then publishes the epoch (RatifyMonitor.enterEpoch), so a governance
+    // state read after the prune can only pair with an entered epoch at least as new, while one
+    // read
+    // before it pairs with an older value and the forge detects the window. The ledger epoch stays
+    // read LAST (NDC-B18 fix4 m1): the snapshot it describes is at least that new.
+    java.util.function.LongSupplier enteredSource = ratifyEnteredEpochSource; // volatile
+    java.util.function.LongSupplier ledgerSource = ledgerEpochSource; // volatile
+    long ratifyEntered = enteredSource == null ? -1L : enteredSource.getAsLong();
     return new ForgeValidationState(
         sources.base(),
         sources.pparams(),
@@ -2346,10 +2519,15 @@ public final class Mempool {
         registrationRefusals,
         sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
         -1L,
+        sources.enactedGovView() == null ? null : sources.enactedGovView().get(),
         // NDC-B22: read LAST, after the sources. The snapshot the forge then takes is at least as
         // new as this epoch, so a crossing between the two reads can only make the empty-body
         // predicate more conservative, never less.
-        ledgerEpochFromSource());
+        ledgerEpochFromSource(),
+        ratifyEntered,
+        enteredSource == null && ledgerSource == null
+            ? null
+            : new BoundaryClock(ledgerSource, enteredSource));
   }
 
   /**
@@ -2515,6 +2693,10 @@ public final class Mempool {
       v.setGovState(govStatePass);
     }
     v.setHardForkBase(hardForkBasePass); // Q10: the pass's; null outside one
+    v.setEnactedGovView(enactedGovViewPass); // NDC-3/4: the pass's; null outside one
+    // NDC-3: admission has no slot of its own; VotingOnExpiredGovAction is judged at the slot the
+    // stock mempool ticks to (NDC-B6), not at the wall clock.
+    v.setAdmissionSlotSource(this::admissionExpirySlot);
     if (certStatePass != null) {
       v.setCertState(certStatePass);
     }
@@ -2593,18 +2775,34 @@ public final class Mempool {
 
   /**
    * NDC-B18 fix4 (m1): the epoch the ledger state behind the forge's certificate state has reached
-   * ({@code LedgerStateTracker#currentEpoch}). On this branch the reader is NDC-B22's empty-body
-   * rule ({@link #ledgerBoundaryAhead}): the forge signs no transaction when the ledger is behind
-   * the forging slot's epoch. Read on every non-empty forge ({@link #forgeValidationState()}); the
-   * production supplier {@code LedgerStateTracker::currentEpoch} is {@code synchronized}, a monitor
-   * the forge already takes for the certificate snapshot, so this adds no new class of blocking.
-   * {@code null} = not wired.
+   * ({@code LedgerStateTracker#currentEpoch}). On this branch the readers are NDC-B22's empty-body
+   * rule ({@link #ledgerBoundaryAhead}) and {@link ForgeRetention}, which withholds a
+   * committee-reading transaction when it is behind the forging slot's epoch, whether or not the
+   * treasury pots are seeded. Read on every non-empty forge ({@link #forgeValidationState()}, and
+   * again after the certificate snapshot); the production supplier {@code
+   * LedgerStateTracker::currentEpoch} is {@code synchronized}, a monitor the forge already takes
+   * for the certificate snapshot, so this adds no new class of blocking. {@code null} = not wired.
    */
   private volatile java.util.function.LongSupplier ledgerEpochSource;
 
   /** Wire {@link #ledgerEpochSource}; rebuilds nothing. */
   public synchronized void setLedgerEpochSource(java.util.function.LongSupplier source) {
     this.ledgerEpochSource = source;
+  }
+
+  /**
+   * NDC-B20/B21: the newest epoch whose RATIFY boundary work (committee adoption, hot-key prune,
+   * proposal prune, roots) is done, as the committee seam publishes it ({@code
+   * LiveCommittee#enteredEpoch}, a volatile read). {@link ForgeRetention} withholds a
+   * boundary-sensitive governance transaction while it is behind the forging slot's epoch. {@code
+   * null} = not wired, which is {@code -1} on the forge state and withholds nothing; a wired
+   * source's value is taken literally, so an unseeded {@code Long.MIN_VALUE} fails safe.
+   */
+  private volatile java.util.function.LongSupplier ratifyEnteredEpochSource;
+
+  /** Wire {@link #ratifyEnteredEpochSource}; rebuilds nothing. */
+  public synchronized void setRatifyEnteredEpochSource(java.util.function.LongSupplier source) {
+    this.ratifyEnteredEpochSource = source;
   }
 
   /** Wire the treasury (see {@link #treasury}); rebuilds nothing, read per validator. */
@@ -2734,8 +2932,18 @@ public final class Mempool {
       needsCertState =
           hasPoolRegistration(replay)
               || hasPoolRegistration(candidates)
+              // NDC-4 DELEG/POOL: a delegation to a pool and a pool retirement are judged against
+              // the registered pools. The replayed set needs no lookup of its own: a pool it
+              // registers is already covered by hasPoolRegistration(replay), and the other
+              // certificates leave the pool set unchanged.
+              || readsPoolRegistrations(candidates)
               || hasGovernanceProposals(replay)
-              || hasGovernanceProposals(candidates);
+              || hasGovernanceProposals(candidates)
+              // NDC-4 committee: the committee rides in the CertState snapshot
+              || hasCommitteeState(replay)
+              || hasCommitteeState(candidates)
+              || hasPoolVoters(replay)
+              || hasPoolVoters(candidates);
     }
     // The registration rules read the DRep set at the tip for the candidates only: what a replayed
     // transaction did to it is folded in below without a lookup. ONE snapshot serves both views,
@@ -2764,12 +2972,11 @@ public final class Mempool {
       tipCertState = certStateSource.snapshot(credentials, poolIds);
     }
     certStatePass = needsCertState ? tipCertState : null;
+    certAccumulatorPass = null;
     if (certStatePass != null) {
-      for (Tx tx : replay) {
-        for (TxLevelProjection.TxLevel level : tx.levels()) {
-          certStatePass = applyCertificates(certStatePass, level.conway());
-        }
-      }
+      certAccumulatorPass = new CertState.Accumulator(certStatePass);
+      applyReplayCertificates(certAccumulatorPass, replay);
+      certStatePass = certAccumulatorPass.state();
     }
     drepPass =
         needsDReps && tipCertState != null ? new CertState.DRepRegistrations(tipCertState) : null;
@@ -2780,13 +2987,20 @@ public final class Mempool {
         }
       }
     }
+    // A committee certificate reads the tabled UpdateCommittee proposals (a potential future
+    // member), so it needs the governance state although it carries no governance of its own.
     boolean needsGovState =
-        parentStateViews && (hasGovernance(replay) || hasGovernance(candidates));
+        parentStateViews
+            && (hasGovernance(replay)
+                || hasGovernance(candidates)
+                || hasCommitteeState(candidates));
     govStatePass = needsGovState && govStateSource != null ? govStateSource.get() : null;
     // Q10: the version and the root a HardForkInitiation is judged against, read with the
     // governance state they belong to.
     hardForkBasePass =
         needsGovState && hardForkBaseSource != null ? hardForkBaseSource.get() : null;
+    enactedGovViewPass =
+        needsGovState && enactedGovViewSource != null ? enactedGovViewSource.get() : null;
     if (govStatePass != null) {
       for (Tx tx : replay) {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -2801,6 +3015,7 @@ public final class Mempool {
         validator.setCertState(certStatePass);
         validator.setGovState(govStatePass);
         validator.setHardForkBase(hardForkBasePass);
+        validator.setEnactedGovView(enactedGovViewPass);
       }
     }
     return overlay;
@@ -2812,8 +3027,10 @@ public final class Mempool {
   private void endAccountsPass() {
     accountsPass = null;
     certStatePass = null;
+    certAccumulatorPass = null;
     govStatePass = null;
     hardForkBasePass = null;
+    enactedGovViewPass = null;
     drepPass = null;
     if (validator != null) {
       validator.pinAccounts(null);
@@ -2825,6 +3042,46 @@ public final class Mempool {
     for (Tx tx : txs) {
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         if (level.conway().certificates().poolRegistration()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * NDC-4: whether any level of {@code txs} reads the registered pools ({@code DELEG}/{@code
+   * POOL}).
+   */
+  private static boolean readsPoolRegistrations(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (LedgerValidator.readsPoolRegistrations(level.conway())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Whether any level reads the committee state (a tag-14/15 certificate or a committee voter). */
+  private static boolean hasCommitteeState(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (LedgerValidator.readsCommitteeState(level.conway())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** NDC-4: a stake-pool vote reads the pool set, which only a snapshot that names it holds. */
+  private static boolean hasPoolVoters(Collection<Tx> txs) {
+    for (Tx tx : txs) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (!level.conway().governance().votes().isEmpty()
+            && LedgerValidator.hasPoolVoters(level.conway())) {
           return true;
         }
       }
@@ -2870,11 +3127,61 @@ public final class Mempool {
   }
 
   private CertState applyCertificates(CertState state, Transaction tx) {
-    if (pparams == null || tx.certificates().isEmpty()) {
+    if (tx.certificates().isEmpty()) {
       return state;
+    }
+    if (pparams == null) {
+      // No deposits to record, but the committee fold needs none (NDC-4 committee).
+      return state.withCommittee(state.committee().applyCerts(tx.certificates().certs()));
     }
     return state.applyCertificates(
         tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+  }
+
+  /**
+   * Fold the certificates of every level of the already-held {@code replay} into the pass's
+   * accumulator, in arrival order. That fold runs on every admission of a stateful transaction,
+   * which since the NDC-4 DELEG rules includes every delegation, so its cost is the admission
+   * burst's (PLAN 6.16; the numbers are in {@code MempoolRevalidationBench}'s Javadoc). The
+   * accumulator copies each map once for the whole set, where a per-level fold copied the growing
+   * maps once per level. Levels without certificates contribute nothing.
+   */
+  private void applyReplayCertificates(CertState.Accumulator accumulator, Collection<Tx> replay) {
+    for (Tx tx : replay) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        Certificates certs = level.conway().certificates();
+        if (!certs.isEmpty()) {
+          foldCertificates(accumulator, certs);
+        }
+      }
+    }
+  }
+
+  /**
+   * One transaction's certificates into {@code accumulator}. Without protocol parameters there are
+   * no deposits to record, but the committee needs none: tags 14/15 still advance it, as the
+   * pre-integration immutable fold did (NDC fix2, item 3).
+   */
+  private void foldCertificates(CertState.Accumulator accumulator, Certificates certs) {
+    if (pparams == null) {
+      accumulator.applyCommittee(certs);
+    } else {
+      accumulator.apply(certs, pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    }
+  }
+
+  /**
+   * A kept transaction's certificates, folded in place into the pass's accumulator (no copy: this
+   * runs once per held transaction on every incremental revalidation).
+   */
+  private void foldIntoCertStatePass(Transaction tx) {
+    if (certAccumulatorPass == null || tx.certificates().isEmpty()) {
+      return;
+    }
+    foldCertificates(certAccumulatorPass, tx.certificates());
+    // A committee certificate (tag 14/15) replaces the immutable committee value; the maps are
+    // live.
+    certStatePass = certAccumulatorPass.state();
   }
 
   /**
@@ -4348,6 +4655,29 @@ public final class Mempool {
     return effectiveSlot();
   }
 
+  /**
+   * NDC-B6: whether {@link #currentSlot} is the slot a block is being forged in (the scratch
+   * mempool of {@link #forgeSnapshotUnder}), as opposed to the chain tip.
+   */
+  private boolean forgeSlotKnown;
+
+  /**
+   * The slot {@code VotingOnExpiredGovAction} is judged at. Upstream's mempool ticks the ledger to
+   * {@code succ (ledgerTipSlot st)} (ouroboros-consensus {@code
+   * release-ouroboros-consensus-4.2.0.0}, {@code Mempool/Impl/Common.hs:326-338}, {@code
+   * tickLedgerState (ForgeInUnknownSlot st)}), and GOV reads the epoch of that ticked state ({@code
+   * Rules/Ledger.hs:428-431}); the wall clock plays no part. When a block is being forged in a
+   * known slot ({@code ForgeInKnownSlot}) that slot itself is the judgement slot. Negative: no tip
+   * is known, so expiry is unjudged.
+   */
+  private long admissionExpirySlot() {
+    long tip = currentSlot; // read once, unlocked like effectiveSlot: a stale slot is one tip old
+    if (tip < 0) {
+      return -1L;
+    }
+    return forgeSlotKnown ? tip : tip + 1;
+  }
+
   /** The validity-interval slot: max(tip, wall-clock) when a wall-clock source is set, else tip. */
   private long effectiveSlot() {
     return wallClockSlot == null ? currentSlot : Math.max(currentSlot, wallClockSlot.getAsLong());
@@ -5199,12 +5529,11 @@ public final class Mempool {
     if (drepPass != null) {
       drepPass.applyValidated(tx); // the same "this tx stays" decision, for the DRep set
     }
-    if (certStatePass != null) {
-      certStatePass = applyCertificates(certStatePass, tx);
-    }
+    foldIntoCertStatePass(tx);
     if (validator != null) {
       if (certStatePass != null) {
-        validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
+        validator.replayCertificateEffects(
+            tx, certStatePass); // includes the DRep-delegation overlay
       } else {
         validator.replayDRepDelegationEffects(tx);
       }
@@ -6808,19 +7137,26 @@ public final class Mempool {
           return Optional.empty();
         }
         return Optional.of(new Reject(out.reason(), Optional.ofNullable(out.structured())));
+      } catch (ValidationException e) {
+        return planRefusal(e);
       } catch (RuntimeException e) {
         return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
       }
     }
     // The plan is built apart from the evaluation, so that a phase-1 verdict evaluateScripts
-    // raises (below) is known to be script collection's, not the plan's own; the plan's refusals
-    // keep their text form here, as before.
+    // raises (below) is known to be script collection's, not the plan's own. A refusal of the
+    // plan that models a ledger failure (ExtraneousScripts, MissingScripts, FailingNativeScripts,
+    // ExtraneousRedeemers, ...) keeps its structured error and its own message, so the submitter
+    // gets the UTXOW failure a stock node answers (NDC-5 00259/00260); a refusal without one
+    // keeps the text form, as before.
     ScriptPurposePlan.Plan plan;
     try {
       plan =
           scriptPlanEnforce
               ? ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working, protocolMajor)
               : null;
+    } catch (ValidationException e) {
+      return planRefusal(e);
     } catch (RuntimeException e) {
       return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
@@ -6833,7 +7169,10 @@ public final class Mempool {
               working,
               slotTime,
               protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
-              plan);
+              plan,
+              // NDC-1: admission always costs a Text argument by the semantics variant's measure
+              // (characters under A-C); only the block path counts before it enforces.
+              com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE);
       if (r.valid()) {
         return Optional.empty();
       }
@@ -6894,6 +7233,18 @@ public final class Mempool {
   }
 
   /**
+   * A phase-1 refusal raised while the script plan was built or by the seam's own plan: the
+   * structured ledger failure when it models one (the reason is then the rule's own message),
+   * otherwise the evaluation-error text form the mempool always gave it.
+   */
+  private static Optional<Reject> planRefusal(ValidationException e) {
+    return Optional.of(
+        e.structuredError().isPresent()
+            ? Reject.of(e)
+            : Reject.text("phase-2 evaluation error: " + e.getMessage()));
+  }
+
+  /**
    * The {@code reconstructionDetail} of a {@link ConwayApplyTxErr.PlutusFailure} bean emits.
    * Upstream puts the base64 of a serialised {@code PlutusWithContext} here — a Haskell-side replay
    * blob bean has no counterpart for — so bean emits the empty byte string rather than a fabricated
@@ -6930,6 +7281,11 @@ public final class Mempool {
     // verdict, only its cost order.
     if (!seamClaimed && validator != null) {
       try {
+        // NDC-5 O1: the declared caps precede the fee shortfall, so a fee-short over-cap
+        // transaction reports the cap (RefScriptsSizeTooBig / ExecutionUnitsTooLarge), not the
+        // fee. Pure reads like the checks below, so they stay in the cheap pre-CEK group.
+        validator.requireRefScriptSizeCap(tx.transaction());
+        validator.requireExUnits(tx.transaction(), tx.witnessSet());
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
         validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
         validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
@@ -6957,6 +7313,20 @@ public final class Mempool {
         return Optional.of(Reject.of(rejected));
       }
     }
+    // NDC-2 (00151, 00256, 00283): UTXOW's script well-formedness is PHASE 1 and precedes UTXO and
+    // UTXOS, so a malformed witness script surfaces as MalformedScriptWitnesses and not as the
+    // phase-2 ValidationTagMismatch, and a redeemer-less tx (which never enters the Plutus block
+    // below) with a malformed output scriptRef is refused too. Bounded work: one flat decode per
+    // distinct Plutus script, each capped by MAX_TERM_DEPTH and the tx size.
+    if (validator != null) {
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED); // default-off probe
+      try {
+        validator.requireScriptsWellFormed(tx.transaction(), tx.witnessSet());
+      } catch (ValidationException malformed) {
+        return Optional.of(Reject.of(malformed));
+      }
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
+    }
     // TX-1 / M5: a Plutus (phase-2) transaction. When phase-2 enforcement is enabled and we have a
     // resolved UTxO to build the ScriptContext against (full-validation mode), evaluate the scripts
     // and admit only if they pass — so bean does not diffuse/forge a tx the network's phase-2 would
@@ -6966,7 +7336,18 @@ public final class Mempool {
     // txs
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
-    if (hasPlutus(tx, working)) {
+    // NDC-5 O1 (00071): for a Plutus tx the UTXO phase-1 rules — validity interval, pool-retirement
+    // epoch, BLS proof of possession, reference-script cap, fee — run BEFORE phase 2, as in
+    // cardano-ledger (Babbage Utxo.hs: inInterval :374 and feesOK :386 precede UTXOS :460, where
+    // the scripts run), so a fee-short or expired Plutus tx is refused by the cheap rule with no
+    // CEK
+    // run. The ExUnits cap stays ahead of both (L-EXU: the fee prices the declared units). A pure
+    // reorder: the same reads run, the same rules reject, only the first reported failure of a tx
+    // with several defects moves. A tx without Plutus keeps its place for the block, after the
+    // script-integrity, auxiliary-data and metadata checks (so its reports do not move at all).
+    final boolean plutus = hasPlutus(tx, working);
+    boolean phase1Done = false;
+    if (plutus) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
       // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
@@ -6995,6 +7376,15 @@ public final class Mempool {
           return Optional.of(Reject.of(tooBig));
         }
       }
+      if (fullValidation) {
+        seam = activeTxAdmissionSeam();
+        seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+      }
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      if (phase1.isPresent()) {
+        return phase1;
+      }
+      phase1Done = true;
       Optional<Reject> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
         return phase2;
@@ -7028,6 +7418,14 @@ public final class Mempool {
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));
     }
+    if (!phase1Done) {
+      seam = activeTxAdmissionSeam();
+      seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed);
+      if (phase1.isPresent()) {
+        return phase1;
+      }
+    }
     boolean stateful = false;
     boolean registrations = false;
     for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -7037,7 +7435,12 @@ public final class Mempool {
               || !levelTx.withdrawalEntries().isEmpty()
               || !levelTx.directDeposits().isEmpty()
               || levelTx.certificates().poolRegistration()
-              || !levelTx.governance().isEmpty();
+              // NDC-4: the pool-membership rules read the cert-state view, which only a stateful
+              // pass wires.
+              || LedgerValidator.readsPoolRegistrations(levelTx)
+              || !levelTx.governance().isEmpty()
+              // a tag-14/15 certificate alone carries no governance, yet needs the committee
+              || LedgerValidator.readsCommitteeState(levelTx);
       registrations =
           registrations
               || LedgerValidator.readsDRepRegistrations(levelTx)
@@ -7053,6 +7456,67 @@ public final class Mempool {
     } finally {
       endAccountsPass();
     }
+  }
+
+  /**
+   * The side-effect-free UTXO phase-1 rules {@link #validate} runs ahead of the accounts pass: the
+   * validity interval (TX-4), the pool-retirement epoch (L-PRET), the BLS proof of possession
+   * (LF4), the reference-script cap (RUL-03, NDC-5 O1) and the min fee and max size (L-FEE). Every
+   * one is a read; none touches the working UTxO, so a rejection leaves the mempool untouched.
+   * Applies only under full validation, with a validator and no Dijkstra seam claim (the seam runs
+   * its own per-level phase 1); otherwise empty.
+   */
+  private Optional<Reject> requireUtxoPhase1(Tx tx, boolean seamClaimed) {
+    if (!fullValidation || seamClaimed || validator == null) {
+      return Optional.empty();
+    }
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
+    try {
+      // NDC-5 O1 (00055-00057): LEDGER's validateRefScriptSize (Ledger.hs:381) precedes every UTXO
+      // rule (interval :374, feesOK :386), so a reference-script total over the cap is reported as
+      // RefScriptsSizeTooBig and not as the fee shortfall it also causes (the tiered ref-script
+      // fee grows with the size). applyTransaction repeats it: one walk over the reference inputs.
+      validator.requireRefScriptSizeCap(tx.transaction());
+      // TX-4: the tx's validity interval must contain the current slot (the network's mempool
+      // checks this against the wall-clock slot; otherwise we admit and diffuse
+      // expired/not-yet-valid
+      // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
+      validator.requireValidityInterval(tx.transaction(), effectiveSlot());
+      // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
+      // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
+      // network refuses — and reaps the pool locally at the next boundary, taking every
+      // delegation
+      // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
+      validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+      // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
+      // which only this path holds. Inert before W41; stateless, so admission is the only check.
+      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody());
+      // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
+      // the network will reject (and then never prune). applyTransaction omits them; enforce them
+      // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
+      // mutates the working UTxO (so a rejection leaves the mempool state untouched). Only when
+      // the
+      // raw bytes are present to compute that size (validation-only txs carry no fee context).
+      if (tx.rawBody() != null) {
+        long minFeeSize =
+            new ConwayBlockBody.BlockTransaction(
+                    tx.transaction(),
+                    tx.rawBody(),
+                    tx.witnessSet(),
+                    tx.rawWitnessSet(),
+                    tx.rawAuxiliaryData(),
+                    tx.valid())
+                .size();
+        // L-FEE: pass the witness set so the redeemers' execution units are priced into the
+        // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
+        // and diffuses it, and the producer packs it — the network charges the script fee.
+        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
+      }
+    } catch (ValidationException rejected) {
+      registrationRefusals.note(rejected);
+      return Optional.of(Reject.of(rejected));
+    }
+    return Optional.empty();
   }
 
   /**
@@ -7084,7 +7548,9 @@ public final class Mempool {
                   drepPass,
                   hardForkBasePass,
                   true,
-                  scriptIntegrityEnforce));
+                  scriptIntegrityEnforce,
+                  enactedGovViewPass,
+                  admissionExpirySlot()));
       if (!p1.valid()) {
         if (p1.exception() != null) {
           registrationRefusals.note(p1.exception());
@@ -7112,12 +7578,10 @@ public final class Mempool {
       if (drepPass != null) {
         drepPass.applyValidated(levelTx);
       }
-      if (certStatePass != null) {
-        certStatePass = applyCertificates(certStatePass, levelTx);
-      }
+      foldIntoCertStatePass(levelTx);
       if (validator != null) {
         if (certStatePass != null) {
-          validator.replayCertificateEffects(levelTx);
+          validator.replayCertificateEffects(levelTx, certStatePass);
         } else {
           validator.replayDRepDelegationEffects(levelTx);
         }
@@ -7500,7 +7964,9 @@ public final class Mempool {
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty()
         || LedgerValidator.readsDRepRegistrations(t)
-        || LedgerValidator.readsStakeRegistrations(t);
+        || LedgerValidator.readsStakeRegistrations(t)
+        || LedgerValidator.readsPoolRegistrations(t)
+        || LedgerValidator.readsCommitteeState(t);
   }
 
   private static void bump(java.util.TreeMap<Long, Integer> buckets, long key) {

@@ -320,6 +320,26 @@ public record BlockView(
   }
 
   /**
+   * The era block alone, {@code [header, segment…]}: a definite array over the <b>retained</b>
+   * header and body segments, without the {@code cardanoBlock} era wrapper and without BlockFetch's
+   * tag 24. The header and every segment are memoised or pre-encoded upstream ({@code Praos/
+   * BlockHeader.hs:141}; {@code Alonzo/BlockBody/Internal.hs:82-89, 136-139} {@code
+   * encodePreEncoded}, cardano-ledger {@code a8202cd7f3}), so they are spliced verbatim and only
+   * the outer header is written fresh. Never a hash input and never on the forwarding path: the
+   * block id and the body hash stay on {@link #headerCbor} and {@link #bodySegments}; BlockFetch
+   * serves {@link #raw}.
+   */
+  public byte[] blockBytes() {
+    requireParsed();
+    CborWriter w = new CborWriter(headerCbor.length + 64);
+    w.writeArrayHeader(1L + bodySegments.size()).writeEncoded(headerCbor);
+    for (byte[] segment : bodySegments) {
+      w.writeEncoded(segment);
+    }
+    return w.toByteArray();
+  }
+
+  /**
    * The block's identity: Blake2b-256 of the (Conway) header CBOR. Equals the chain-sync Point hash
    * the relay uses to name this block.
    */

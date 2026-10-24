@@ -79,14 +79,21 @@ final class Regression_b22_wiring_invariants {
           String callee = m.group(1);
           String args = arguments(source, m.end());
           int arity = args.isBlank() ? 0 : topLevelCommas(args) + 1;
-          if (callee.equals("armLedgerStateSources") && arity == 8) {
+          if (callee.equals("armLedgerStateSources") && (arity == 8 || arity == 9)) {
+            // 8: the slot-to-epoch guarded overload (NDC-B22); 9: the same plus the NDC-4
+            // committee seam, which likewise carries the epoch schedule.
             guardedArmCalls++;
           } else if (isJavadocOrComment(source, m.start())) {
             continue;
           } else {
             throw new AssertionError(
-                name + " calls " + callee + " with " + arity + " arguments: production must use the"
-                    + " guarded eight-argument armLedgerStateSources (NDC-B22)");
+                name
+                    + " calls "
+                    + callee
+                    + " with "
+                    + arity
+                    + " arguments: production must use the"
+                    + " guarded armLedgerStateSources overloads (NDC-B22)");
           }
         }
       }
@@ -127,7 +134,9 @@ final class Regression_b22_wiring_invariants {
   private static boolean isJavadocOrComment(String source, int at) {
     int lineStart = source.lastIndexOf('\n', at) + 1;
     String prefix = source.substring(lineStart, at).stripLeading();
-    return prefix.startsWith("*") || prefix.startsWith("//") || prefix.contains("{@code")
+    return prefix.startsWith("*")
+        || prefix.startsWith("//")
+        || prefix.contains("{@code")
         || prefix.contains("{@link");
   }
 }

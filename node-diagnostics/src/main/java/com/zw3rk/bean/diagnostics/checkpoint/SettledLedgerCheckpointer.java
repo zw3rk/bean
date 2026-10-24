@@ -385,8 +385,13 @@ public final class SettledLedgerCheckpointer {
         if (pulser.isPresent()) {
           // WS46 (b): with the committee hot keys the settled governance holds at this point. The
           // gov blob does not carry them, and a TRUST resume needs them for the next freeze.
+          // NDC-B11: the resigned markers go with the keys, and so does whether they are complete.
           PulserFreezeSidecarStore.write(
-              dbDir, settledPoint, pulser.get(), settledGov.committeeHotAuthorizations());
+              dbDir,
+              settledPoint,
+              pulser.get(),
+              settledGov.committeeHotAuthorizations(),
+              settledGov.committeeMarkersKnown());
         }
       } catch (RuntimeException | java.io.IOException sidecarFailed) {
         LOG.log(

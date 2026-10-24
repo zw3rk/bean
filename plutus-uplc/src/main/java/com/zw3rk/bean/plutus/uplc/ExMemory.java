@@ -107,6 +107,35 @@ final class ExMemory {
     return v.compareTo(LONG_MAX) > 0 ? Long.MAX_VALUE : v.longValue();
   }
 
+  // ── Text measures (per builtin-semantics variant, NDC-1) ──────────────────
+
+  /**
+   * The A/B/C measure of a {@code Text} argument: its length in characters (Unicode scalar values,
+   * i.e. Haskell {@code Char}s), <em>not</em> UTF-16 code units — a supplementary character is two
+   * {@code String} units but one {@code Char}.
+   *
+   * <p>plutus {@code 48e9bf08f4} {@code
+   * plutus-core/plutus-core/src/PlutusCore/Evaluation/Machine/ExMemoryUsage.hs:325-333} ({@code
+   * instance ExMemoryUsage T.Text}: a {@code CostRose} of 100-character chunks whose sum is {@code
+   * T.length}); selected for {@code appendString}/{@code equalsString}/{@code encodeUtf8} under
+   * semantics variants A, B and C ({@code Builtins.hs:1502-1582}, the {@code _V1} meanings). The
+   * chunking never changes a total (the three cost shapes in use are linear in the summed size), so
+   * the total is computed directly.
+   */
+  static long textCharacters(String s) {
+    return s.codePointCount(0, s.length());
+  }
+
+  /**
+   * The D/E/F/G measure of a {@code Text} argument ({@code TextCostedByByteLength}): the UTF-8 byte
+   * length {@code quot} 4. plutus {@code 48e9bf08f4} {@code ExMemoryUsage.hs:335-340}; selected by
+   * {@code Builtins.hs:1502-1582} (the {@code _V2} meanings) under variants D and E, and under F
+   * and G in plutus 1.71 ({@code 261766ad} {@code Builtins.hs:1519-1605}).
+   */
+  static long textUtf8BytesDiv4(String s) {
+    return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length / 4L;
+  }
+
   // ── Default per-constant measure ──────────────────────────────────────────
 
   /**

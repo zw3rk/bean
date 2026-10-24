@@ -63,6 +63,12 @@ final class AdmissionCostProbe {
     INPUTS,
     /** {@link LedgerValidator#applyTransaction}: vkey and native-script witnesses. */
     WITNESSES,
+    /**
+     * NDC-2: UTXOW script well-formedness ({@link ScriptWellFormedness}), up to one flat decode per
+     * distinct Plutus script of the transaction, run in {@code Mempool.validate} and again in
+     * {@link LedgerValidator#applyTransaction}.
+     */
+    WELL_FORMED,
     /** {@link LedgerValidator#applyTransaction}: the {@link ScriptPurposePlan} (L-DISJ-ENABLE). */
     SCRIPT_PLAN,
     /** {@link LedgerValidator#applyTransaction}: the remaining phase-1 rules (TX-10 onwards). */

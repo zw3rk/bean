@@ -290,7 +290,11 @@ final class WitnessValidator {
     }
     for (WitnessSet.BootstrapWitness.Valid valid : witnessesByRoot.values()) {
       if (!Witnessing.bootstrapSignatureValid(valid, tx.txId())) {
-        throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
+        // InvalidWitnessesUTXOW (UTXOW Sum 1): the failing witness's verification key (bwKey),
+        // as for an ordinary vkey witness (Shelley Utxow.hs:402-418) (NDC-5 g).
+        throw new ValidationException(
+            "invalid bootstrap witness signature in tx " + id(tx),
+            new ConwayApplyTxErr.InvalidWitnesses(List.of(valid.vkey())));
       }
     }
 
@@ -318,8 +322,11 @@ final class WitnessValidator {
           }
           String root = HEX.formatHex(bootstrap.root());
           if (!witnessesByRoot.containsKey(root)) {
+            // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): a Byron input's needed key hash is its
+            // address root (Shelley UTxO.hs:224-225) (NDC-5 g).
             throw new ValidationException(
-                "missing bootstrap witness for root " + root + " and input " + input);
+                "missing bootstrap witness for root " + root + " and input " + input,
+                new ConwayApplyTxErr.MissingSignatories(List.of(bootstrap.root())));
           }
         }
         case Addresses.PaymentAddress.Malformed malformed ->
@@ -377,12 +384,17 @@ final class WitnessValidator {
       WitnessSet.BootstrapWitness.Valid witness = witnessesByRoot.get(root);
       if (witness == null) {
         throw new ValidationException(
-            "missing bootstrap witness for root " + root + " and input " + input);
+            "missing bootstrap witness for root " + root + " and input " + input,
+            new ConwayApplyTxErr.MissingSignatories(List.of(bootstrap.root())));
       }
       if (witness.vkey().length != 32
           || witness.signature().length != 64
           || !Witnessing.bootstrapSignatureValid(witness, tx.txId())) {
-        throw new ValidationException("invalid bootstrap witness signature in tx " + id(tx));
+        // A key or signature of the wrong length is the same InvalidWitnessesUTXOW failure of the
+        // witness (bwKey), as under the gate (NDC-5 g).
+        throw new ValidationException(
+            "invalid bootstrap witness signature in tx " + id(tx),
+            new ConwayApplyTxErr.InvalidWitnesses(List.of(witness.vkey())));
       }
     }
   }

@@ -56,6 +56,23 @@ final class RetryingChunkSource implements ImmutableChunkSource {
   /** A server error as {@link MithrilCdnClient} words it: "chunk N (url) -> HTTP 5xx". */
   private static final Pattern SERVER_ERROR = Pattern.compile("-> HTTP 5\\d\\d");
 
+  /**
+   * A body stream that the JDK HTTP client ended under the reader, mid-download. The body {@code
+   * InputStream} ({@code ResponseSubscribers.HttpResponseInputStream}) throws {@code
+   * IOException("closed", cause)} on every read after the exchange failed, and the HTTP/2 stream
+   * layer words a server-side stream end as "Received RST_STREAM: ...", "RST_STREAM received ...",
+   * "Stream N cancelled", "stream closed", "Connection closed" or "request not processed by peer".
+   * None is a {@link java.net.SocketException}, so such a mid-body failure used to be classified as
+   * permanent: the 17 h 56 min full-mainnet run died at chunk 7295 with a bare
+   * "java.io.IOException: closed" (the wrapped cause was not logged) and not one retry. They are
+   * connection failures, not content failures: the chunk is verified against the certified digest
+   * list after the retry anyway.
+   */
+  private static final Pattern STREAM_ENDED =
+      Pattern.compile(
+          "closed|stream closed|Connection closed|request not processed by peer"
+              + "|Received RST_STREAM.*|RST_STREAM received.*|Stream \\d+ cancelled.*");
+
   private final ImmutableChunkSource delegate;
   private final Duration window;
   private final Duration initialBackoff;
@@ -137,7 +154,8 @@ final class RetryingChunkSource implements ImmutableChunkSource {
   /**
    * A failure of the connection, not of the content: a socket error (reset, refused, timeout), an
    * HTTP timeout, a name-resolution error, a stream cut short, a TLS transport error that is not a
-   * certificate rejection, or a 5xx answer. A 4xx, a corrupt archive and a missing entry are not.
+   * certificate rejection, a body stream the HTTP client ended mid-download (see {@link
+   * #STREAM_ENDED}), or a 5xx answer. A 4xx, a corrupt archive and a missing entry are not.
    */
   static boolean isNetworkClass(Throwable e) {
     int depth = 0;
@@ -159,6 +177,7 @@ final class RetryingChunkSource implements ImmutableChunkSource {
       String m = t.getMessage();
       if (m != null
           && (SERVER_ERROR.matcher(m).find()
+              || STREAM_ENDED.matcher(m).matches()
               || m.contains("Connection reset")
               || m.contains("header parser received no bytes"))) {
         return true;

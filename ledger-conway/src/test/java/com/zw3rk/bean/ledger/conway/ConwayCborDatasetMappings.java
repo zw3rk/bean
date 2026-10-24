@@ -25,11 +25,14 @@ import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.ConwayTx.DecodedTransaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * The Conway rules of the CBOR dataset and how each is run against bean (CBD rules 6 and 7): one
@@ -60,10 +63,6 @@ final class ConwayCborDatasetMappings {
           + " (decodeTransaction(byte[], int): the TxSubmission2/mempool wire decoder, through"
           + " cbor/src/main/java/com/zw3rk/bean/cbor/TxEnvelope.java:167 read, the framing"
           + " gate)";
-
-  private static final String ENCODER_REASON =
-      "bean has no encoder for this type: its decoder keeps typed fields, or skips the item, and"
-          + " the wire bytes are what bean forwards";
 
   /** One mapping per corpus rule. */
   static List<RuleMapping> rules(EraContext ctx) {
@@ -117,22 +116,43 @@ final class ConwayCborDatasetMappings {
     }
   }
 
-  /** A body-embedded rule: the sample decodes in the position {@code wrap} gives it. */
-  private static RuleMapping inBody(
+  /**
+   * A body-embedded rule, ROUND_TRIP: the verdict is the wire decoder's (the single-item check on
+   * the sample, then the transaction with the sample in the position {@code wrap} gives it), and
+   * the re-encoding is {@code encode} applied to the typed object that same decode built (one
+   * decode, not a second). {@code basis} names the production encoder and its upstream type for the
+   * report. See {@link #encoded}.
+   */
+  private static RuleMapping inBodyTyped(
       String rule,
       String where,
-      String reason,
+      String basis,
       java.util.function.UnaryOperator<byte[]> wrap,
-      int pv) {
-    return RuleMapping.decodeOnly(
+      int pv,
+      Function<DecodedTransaction, byte[]> encode) {
+    return RuleMapping.roundTrip(
         rule,
         TX_ENTRY + "; " + where,
-        reason,
+        basis,
         input -> {
-          wire(input, txWithBody(wrap.apply(input)), pv);
-          return null;
+          DecodedTransaction t = wire(input, txWithBody(wrap.apply(input)), pv);
+          return encoded(() -> encode.apply(t));
         },
         REJECTS);
+  }
+
+  private static <T> T only(List<T> items, String what) {
+    if (items.size() != 1) {
+      throw new IllegalStateException("expected one " + what + ", found " + items.size());
+    }
+    return items.get(0);
+  }
+
+  private static <K> K onlyKey(Map<K, ?> map, String what) {
+    if (map.size() != 1) {
+      throw new IllegalStateException("expected one " + what + ", found " + map.size());
+    }
+    return map.keySet().iterator().next();
   }
 
   /**
@@ -146,6 +166,15 @@ final class ConwayCborDatasetMappings {
    * PlutusDataValidator} is used only for flat {@code con data} constants, {@code
    * UplcFlatDecoder.java:579}). The entry point is the witness-set decoder the wire uses (key 4
    * {@code [* plutus_data]}); the sample is wrapped as {@code {4: [sample]}}.
+   *
+   * <p>Like the {@code value} mapping, the sample is first run through the production framing gate,
+   * {@code TxPartGrammar.check(wrapped, WITNESS_SET, TxEnvelope.decoderVersionFor(protocol))},
+   * because production never reaches {@code decodeWitnessSet} without it: the wire path reads the
+   * witness set with {@code TxPartGrammar.readPart(.., WITNESS_SET, ..)} ({@code
+   * TxEnvelope.java:184}) and the block path with {@code TxPartGrammar.items(.., WITNESS_SET, ..)}
+   * ({@code ConwayBlockBody.java:398}). Calling the typed decoder alone skipped that gate and
+   * accepted the 300 {@code invalid-zap-1..3} samples production refuses (owner approval
+   * 2026-10-17; prototype measurement {@code b6e094cf1}).
    */
   private static RuleMapping plutusData(int protocolMajor) {
     return RuleMapping.roundTrip(
@@ -158,6 +187,10 @@ final class ConwayCborDatasetMappings {
           wrapped[1] = 0x04; //   4:
           wrapped[2] = (byte) 0x81; //   [ one element
           System.arraycopy(input, 0, wrapped, 3, input.length);
+          // The framing gate production runs on a witness set before the typed decoder (wire:
+          // TxEnvelope.java:184; block: ConwayBlockBody.java:398), at the report's decoder version.
+          TxPartGrammar.check(
+              wrapped, TxPartGrammar.Part.WITNESS_SET, TxEnvelope.decoderVersionFor(protocolMajor));
           WitnessSet ws = ConwayTx.decodeWitnessSet(wrapped, protocolMajor);
           List<byte[]> datums = ws.plutusDatums();
           if (datums.size() != 1 || datums.get(0).length != input.length) {
@@ -261,42 +294,45 @@ final class ConwayCborDatasetMappings {
   }
 
   /**
-   * {@code block}: the block the way {@code BlockFetch} delivers it, {@code [era, block]}, split by
-   * {@code BlockView.decode} (header, then the four segments at the Conway decoder version) and
-   * paired by {@code ConwayBlockBody.decode}, exactly the composition of {@code
-   * consensus/.../ConwayShapedBody.of} (:66-84; the strict-wire gate it also calls is default off).
-   * No valid sample exists, so the state is DECODE_ONLY (bean keeps the verbatim segments).
+   * {@code block}: ROUND_TRIP. The block the way {@code BlockFetch} delivers it, {@code [era,
+   * block]}, split by {@code BlockView.decode} (header, then the four segments at the Conway
+   * decoder version) and paired by {@code ConwayBlockBody.decode}, exactly the composition of
+   * {@code consensus/.../ConwayShapedBody.of} (:66-84; the strict-wire gate it also calls is
+   * default off). The re-encoding is {@code BlockView.blockBytes}: a definite array over the
+   * retained header and segments, which upstream pre-encodes (cardano-ledger {@code a8202cd7f3}
+   * {@code Alonzo/BlockBody/Internal.hs:82-89, 136-139}). No valid sample exists today, so no score
+   * moves; the mapping is the harness a corpus with a valid block runs.
    */
   private static RuleMapping block(int pv) {
     int dv = TxEnvelope.decoderVersionFor(pv);
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "block",
         "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/blockfetch/BlockView.java:195"
             + " (decode), then"
             + " ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayBlockBody.java:323"
             + " (decode), as consensus/.../runtime/ConwayShapedBody.java:66",
-        "no valid sample exists for this rule; bean keeps the verbatim header and segments and"
-            + " re-encodes none of them",
+        "BlockView.blockBytes: [header, segments...] over the retained header and segments"
+            + " (pre-encoded upstream, Alonzo/BlockBody/Internal.hs:82-89,136-139)",
         input -> {
           requireSingleItem(input);
           BlockView v = BlockView.decode(cat(hex("8207"), input));
           List<byte[]> segs = v.bodySegments();
           ConwayBlockBody.decode(segs.size() > 4 ? segs.subList(0, 4) : segs, false, dv);
-          return null;
+          return encoded(v::blockBytes);
         },
         REJECTS);
   }
 
   /** {@code certificate}: the only element of the body's certificate set (key 4). */
   private static RuleMapping certificate(int pv) {
-    return inBody(
+    return inBodyTyped(
         "certificate",
         "ConwayTx.java:822 (decodeCertificates) via body key 4",
-        ENCODER_REASON
-            + " (certificates become typed Cert records; PoolRegistrationCert encodes"
-            + " only a registration bean forges)",
+        "ConwayEncoders.certificate: the typed Cert serialised field by field, anchors of tags 15,"
+            + " 16 and 18 included (Conway/TxCert.hs:490-536,:646-673, not memoised)",
         in -> bodyWith(4, list1(in)),
-        pv);
+        pv,
+        t -> ConwayEncoders.certificate(only(t.body().certificates().certs(), "certificate")));
   }
 
   /**
@@ -335,26 +371,33 @@ final class ConwayCborDatasetMappings {
 
   /** {@code datum_option}: key 2 of a map-form output. */
   private static RuleMapping datumOption(int pv) {
-    return inBody(
+    return inBodyTyped(
         "datum_option",
         "ConwayOutputCodec.java:150 (decodeDatumOption) via output key 2",
-        "bean has no stand-alone encoder for this type: its only encoder is part of"
-            + " StockTxOut.encode (ledger-conway StockTxOut.java:76; datum_option read at :105,"
-            + " written at :148-154), which the transaction_output rule exercises",
+        "ConwayEncoders.datumOption: [0,hash] or [1,#6.24(inline)]; the inline BinaryData bytes are"
+            + " bean's retained slice (memoised upstream, Plutus/Data.hs:151-152)",
         in -> bodyWithOutput(cat(hex("a30040010002"), in)),
-        pv);
+        pv,
+        t -> ConwayEncoders.datumOption(only(t.body().outputs(), "output").datum()));
   }
 
   /** {@code drep}: the DRep of a {@code vote_deleg} certificate. */
   private static RuleMapping drep(int pv) {
-    return inBody(
+    return inBodyTyped(
         "drep",
         "ConwayTx.java:1192 (readDRep) via certificate tag 9",
-        "an encoder exists, node-app StakingQueryCodec.java:669 (writeDRep, the N2C EncCBOR DRep),"
-            + " but ledger-conway tests cannot reach node-app, so the wire decoder is measured"
-            + " without a re-encoding",
+        "ConwayEncoders.drep: the typed Cert.DRep serialised field by field (DRep.hs:74-88, not"
+            + " memoised)",
         in -> bodyWith(4, list1(cat(hex("830982"), hex("00581c"), zeros(28), in))),
-        pv);
+        pv,
+        t -> {
+          Cert cert = only(t.body().certificates().certs(), "certificate");
+          if (cert instanceof Cert.DelegStaking d
+              && d.delegatee() instanceof Cert.Delegatee.Vote v) {
+            return ConwayEncoders.drep(v.drep());
+          }
+          throw new IllegalStateException("the wrapper certificate is not a vote delegation");
+        });
   }
 
   /** {@code gov_action}: the action of a proposal procedure (body key 20). */
@@ -388,17 +431,29 @@ final class ConwayCborDatasetMappings {
         REJECTS);
   }
 
-  /** {@code header_body}: the first element of a header whose KES signature is a filler. */
+  /**
+   * {@code header_body}: ROUND_TRIP. The first element of a header whose KES signature is a filler,
+   * read by {@code PraosHeaderCodec.read}, the typed reader {@code BlockHeader.decodeConway} wraps
+   * (same verdict, same trailing-byte check). The re-encoding is {@code Header.canonicalBody}, the
+   * definite 10-field writer upstream signs ({@code Praos/BlockHeader.hs:115-119,178-192}). No
+   * valid sample exists today, so no score moves.
+   */
   private static RuleMapping headerBody() {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "header_body",
         "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/"
             + "BlockHeader.java:239 (decodeConway), header_body is element 0 of the header",
-        "no valid sample exists for this rule; bean reads the fields it needs and re-encodes none",
+        "PraosHeaderCodec.Header.canonicalBody: the definite 10-field header body over the typed"
+            + " fields (Praos/BlockHeader.hs:178-192, not memoised; the Header is)",
         input -> {
           requireSingleItem(input);
-          BlockHeader.decodeConway(cat(hex("82"), input, bstr(zeros(448))));
-          return null;
+          CborReader r =
+              new CborReader(MemorySegment.ofArray(cat(hex("82"), input, bstr(zeros(448)))));
+          PraosHeaderCodec.Header h = PraosHeaderCodec.read(r, BlockHeader.CONWAY_ERA);
+          if (r.hasRemaining()) {
+            throw new CborException("trailing bytes after block header");
+          }
+          return encoded(h::canonicalBody);
         },
         REJECTS);
   }
@@ -439,8 +494,8 @@ final class ConwayCborDatasetMappings {
   /**
    * {@code protocol_param_update}: the update of a {@code parameter_change_action} (body key 20).
    * bean keeps the update as raw bytes in the proposal and the grammar walk types it on every wire
-   * and block path ({@code PParamUpdateGrammar}, T2-I), so the wire path is the verdict;
-   * {@code EnactedParamUpdate.decode} reads it with the same typed reader at enactment.
+   * and block path ({@code PParamUpdateGrammar}, T2-I), so the wire path is the verdict; {@code
+   * EnactedParamUpdate.decode} reads it with the same typed reader at enactment.
    */
   private static RuleMapping protocolParamUpdate(int pv) {
     return inBodyStock(
@@ -455,13 +510,16 @@ final class ConwayCborDatasetMappings {
 
   /** {@code redeemer}: one element of the list form of witness-set key 5. */
   private static RuleMapping redeemer(int pv) {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "redeemer",
         TX_ENTRY + "; ConwayTx.java:1919 (decodeRedeemers, list form) via witness-set key 5",
-        ENCODER_REASON + " (a redeemer becomes a typed WitnessSet.Redeemer)",
+        "ConwayEncoders.redeemer: the record built from the typed fields; plutus_data is bean's"
+            + " retained item (Data is memoised upstream, Plutus/Data.hs:95)",
         input -> {
-          wire(input, tx(MIN_BODY, cat(hex("a10581"), input), hex("f6")), pv);
-          return null;
+          DecodedTransaction t =
+              wire(input, tx(MIN_BODY, cat(hex("a10581"), input), hex("f6")), pv);
+          return encoded(
+              () -> ConwayEncoders.redeemer(only(t.witnessSet().redeemers(), "redeemer")));
         },
         REJECTS);
   }
@@ -510,26 +568,32 @@ final class ConwayCborDatasetMappings {
 
   /** {@code script}: the reference script of an output (key 3), inside {@code #6.24(bytes)}. */
   private static RuleMapping script(int pv) {
-    return inBody(
+    return inBodyTyped(
         "script",
         "ConwayOutputCodec.java:207 (decodeReferenceScript) via output key 3",
-        "bean has no stand-alone encoder for this type: its only encoder is part of"
-            + " StockTxOut.encode (ledger-conway StockTxOut.java:76; script_ref read at :122,"
-            + " written at :148-154), which the transaction_output rule exercises",
+        "ConwayEncoders.referenceScript: [type, plutus bytes], or [0, native] from the typed"
+            + " NativeScript tree (Alonzo/Scripts.hs:709-726; the Timelock is memoised upstream and"
+            + " its retained rawScript is checked against the tree in tests)",
         in -> bodyWithOutput(cat(hex("a30040010003"), cborInCbor(in))),
-        pv);
+        pv,
+        t -> ConwayEncoders.referenceScript(only(t.body().outputs(), "output")));
   }
 
-  /** {@code transaction}: the standalone transaction the wire carries. */
+  /**
+   * {@code transaction}: ROUND_TRIP. The standalone transaction the wire carries, re-encoded by
+   * {@code ConwayTx.encodeTransaction}: {@code [body, witness_set, valid, aux / nil]} over the
+   * retained parts ({@code Alonzo/Tx.hs:496-503}). No valid sample exists today, so no score moves.
+   */
   private static RuleMapping transaction(int pv) {
-    return RuleMapping.decodeOnly(
+    return RuleMapping.roundTrip(
         "transaction",
         TX_ENTRY,
-        "no valid sample exists for this rule; bean keeps the verbatim parts (DecodedTransaction)"
-            + " and re-encodes none",
+        "ConwayTx.encodeTransaction (TxEnvelope.conway): a definite four-element array over the"
+            + " retained body, witness set and auxiliary data (memoised parts,"
+            + " Alonzo/Tx.hs:496-503)",
         input -> {
-          wire(input, input, pv);
-          return null;
+          DecodedTransaction t = wire(input, input, pv);
+          return encoded(() -> ConwayTx.encodeTransaction(t));
         },
         REJECTS);
   }
@@ -547,15 +611,14 @@ final class ConwayCborDatasetMappings {
 
   /** {@code transaction_input}: the only element of body key 0. */
   private static RuleMapping transactionInput(int pv) {
-    return RuleMapping.decodeOnly(
+    return inBodyTyped(
         "transaction_input",
-        TX_ENTRY + "; ConwayTx.java:1677 (decodeInputs) via body key 0",
-        ENCODER_REASON + " (an input becomes a Transaction.Input)",
-        input -> {
-          wire(input, txWithBody(bodyWithInput(input)), pv);
-          return null;
-        },
-        REJECTS);
+        "ConwayTx.java:1677 (decodeInputs) via body key 0",
+        "ConwayEncoders.transactionInput: the typed Transaction.Input serialised field by field"
+            + " (TxIn.hs:120-124, not memoised)",
+        ConwayCborDatasetWrappers::bodyWithInput,
+        pv,
+        t -> ConwayEncoders.transactionInput(only(t.body().inputs(), "input")));
   }
 
   /**
@@ -601,12 +664,22 @@ final class ConwayCborDatasetMappings {
 
   /** {@code voting_procedure}: the vote of one voter on one action (body key 19). */
   private static RuleMapping votingProcedure(int pv) {
-    return inBody(
+    return inBodyTyped(
         "voting_procedure",
         "Governance.java:441 (decodeVotingProceduresWithAnchors) via body key 19",
-        ENCODER_REASON + " (a vote becomes a Vote and an optional Anchor)",
+        "ConwayEncoders.votingProcedure: the typed Vote and Anchor serialised field by field"
+            + " (Procedures.hs:500-505, not memoised)",
         in -> bodyWith(19, cat(hex("a1"), keyVoter(), hex("a1"), govActionId(), in)),
-        pv);
+        pv,
+        t -> {
+          Governance.TxGovernance gov = t.body().governance();
+          Governance.Voter voter = onlyKey(gov.votes(), "voter");
+          Map<Governance.GovActionId, Governance.Vote> votes = gov.votes().get(voter);
+          Governance.GovActionId action = onlyKey(votes, "action");
+          Cert.Anchor anchor =
+              gov.voteAnchors().getOrDefault(voter, Map.of()).get(action); // null when nil
+          return ConwayEncoders.votingProcedure(votes.get(action), anchor);
+        });
   }
 
   /** A committee voter {@code [0, h28]}... role 0 is the constitutional committee key. */

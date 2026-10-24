@@ -33,7 +33,9 @@ import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.NativeCrypto;
@@ -228,6 +230,14 @@ public final class MonitoredRuleSoakMain {
       if (ledger == null) {
         throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
       }
+      // The snapshot's pending treasury donation (utxosDonation): the donating transactions are in
+      // blocks before the snapshot point, which the soak does not fold. The node seeds it at boot
+      // (FullNodeMain.seedSnapshotDonation); without it the soak's treasury stays short by that
+      // amount from the first boundary on and every current_treasury_value tx reads as a
+      // ConwayTreasuryValueMismatch (preprod epoch 318 snapshot: 11,000,000 lovelace).
+      ledger
+          .ledgerState()
+          .seedPendingTreasuryDonation(SnapshotGovStateLoader.loadUtxosDonation(stateBytes));
       SigmaOracleCapture.Recorder sigma = null;
       if (sigmaOut != null) {
         sigma = new SigmaOracleCapture.Recorder(ledger);
@@ -263,9 +273,30 @@ public final class MonitoredRuleSoakMain {
       validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
+      // SOAK-WIRE (PLAN 4/6.7): the production targeted cert-state source
+      // (StatefulValidationWiring wires the same method). Without it the NDC-4 DELEG/POOL block
+      // rules read no state, report judged == 0 and a vacuous pass. Wiring it also lets the
+      // earlier cert-state rules judge, as they do on the node.
+      validator.setValidationCertStateSource(ledger::certStateForValidation);
+      // SOAK-WIRE: the live VRF-key-hash ownership source (StatefulValidationWiring wires the same
+      // method). Without it POOL_VRF_DUPLICATE is inert and reports judged == 0, a vacuous pass.
+      validator.setPoolVrfKeyHashSource(ledger::poolVrfKeyHashOwner);
+      // SOAK-WIRE (FS-J2): the ticked ledger StatefulValidationWiring wires. Without it
+      // BlockValidator.legInStateEpoch is false for every leg, so setEnactedGovView(null) and
+      // setHardForkBase(beforeBoundary()) reach the validator: GOV_PREV_ACTION's roots half and
+      // GOV_GUARDRAILS judge nothing (judged == 0, a vacuous pass even in a window full of
+      // proposals), and the first block of an epoch is judged before the boundary transition.
+      validator.setTickedLedger(ledger);
+      // SOAK-WIRE (NDC-4 committee): the committee view the node composes from the governance
+      // tracker's hot keys and the RATIFY monitor's enacted committee, so COMMITTEE_CERTS and
+      // COMMITTEE_VOTERS judge here as they do on the node. Null (no seed) leaves them silent.
+      validator.setCommitteeSource(governed.committeeSource());
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);
+      // SOAK-WIRE: the enacted roots and guardrails (GOV_PREV_ACTION roots half, GOV_GUARDRAILS),
+      // from the node's own lambdas. Without it those rules read no view and judge nothing.
+      ReplayGovernance.wireEnactedGovView(validator, governed);
 
       BlockSink sink = governed.sink();
       ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());
@@ -410,6 +441,10 @@ public final class MonitoredRuleSoakMain {
           cursor.started = true;
           cursor.firstSlot = view.header().slot();
         }
+        // D-BSIZE: the per-block body-size judge runs at the follow's fetch boundary
+        // (NodeFollower.validateFetchedBlock), not inside adoptDecodedBlock, so the soak calls it
+        // here; without it BLOCK_BODY_SIZE reports judged == 0, a vacuous pass.
+        validator.judgeBlockBodySize(view, new Point(view.header().slot(), hash));
         ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
         NodeFollower.adoptDecodedBlock(
             chainDb,

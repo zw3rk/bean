@@ -136,8 +136,9 @@ import java.util.concurrent.atomic.LongAdder;
  * full-output view populated only when {@code --phase2} is on. Outputs are accumulated from every
  * <b>segwit-era</b> block (Shelley onward) so a Conway script tx can resolve an input produced in
  * any prior segwit era; Byron outputs are coin-only and not script-spendable, so they are not
- * carried here. (Incr 1 keeps this on-heap; the off-heap genesis-scale store is a later increment —
- * ADR-0027.)
+ * carried here. The carry is a {@link CompactUtxoMap} (NDC-R8): one packed byte array per output,
+ * decoded to a {@link UtxoEntry} only when a script transaction resolves it, because the decoded
+ * form (795-935 bytes per entry, measured) does not fit a 10 GB heap at mainnet's ~11-12 M entries.
  *
  * <p><b>Threading.</b> The fold itself is single-threaded — feed blocks from the one replay thread;
  * {@link #observeChunk}/{@link #checkConwayBlock} are not safe to call concurrently. The
@@ -312,9 +313,28 @@ public final class Phase2GenesisSoak {
    * The carried full-output UTxO: {@code (txId, index) -> resolved entry}. Populated from every
    * segwit-era block's outputs (Shelley onward) and consumed as inputs are spent, so a Conway
    * script tx resolves any prior segwit output. Distinct from {@link GenesisReplayMain}'s coin-only
-   * genesis-scale map.
+   * genesis-scale map. Held compactly ({@link CompactUtxoMap}); {@link UtxoEntry} objects exist
+   * only for what a transaction reads.
    */
-  private final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+  private final CompactUtxoMap utxo = new CompactUtxoMap();
+
+  /** The size of the carried full-output UTxO (measurement hook; call on the fold thread). */
+  int carriedUtxoSize() {
+    return utxo.size();
+  }
+
+  /**
+   * The carried UTxO's structure split (measurement hook for the heap probe; fold thread only):
+   * entries in the compact form, entries kept as full objects, and the compact bytes retained.
+   */
+  String carriedUtxoStats() {
+    return "carriedCompact="
+        + utxo.compactSize()
+        + " carriedOverflow="
+        + utxo.overflowSize()
+        + " carriedCompactBytes="
+        + utxo.compactBytesEstimate();
+  }
 
   // ── running tally ────────────────────────────────────────────────────────
   // The block counters are incremented only on the fold thread (ordered, never by a worker), so a
@@ -339,6 +359,24 @@ public final class Phase2GenesisSoak {
       new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
   private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
   private final LongAdder threw = new LongAdder(); // phase-2 evaluation threw (a divergence)
+  // NDC-1 (MonitoredRule.PLUTUS_TEXT_MEMORY, count mode): script txs the legacy bytes measure
+  // passed but the semantics variant's character measure would have failed. A chain-VALID one is
+  // the
+  // harmful direction (the rule would reject what the chain accepted) and must be 0; a
+  // chain-INVALID
+  // one is the benign repair. Both are zero when the rule is enforced (the verdict itself moved).
+  private final LongAdder textHarmful = new LongAdder();
+
+  /**
+   * Diagnostic (enacted-PV source wired only): blocks whose header advertised a protocol major
+   * different from the enacted major they were costed under, and the blocks counted. A non-zero
+   * count is the normal hard-fork-window signature (the header runs ahead of the enacted major); it
+   * shows how many blocks the enacted-PV source re-costed relative to the header.
+   */
+  private final LongAdder headerDiffersFromEnacted = new LongAdder();
+
+  private final LongAdder pvBlocksCounted = new LongAdder();
+  private final LongAdder textRepaired = new LongAdder();
 
   /**
    * WS74: the L-SDH replay. Off unless {@link #enableScriptIntegrityReplay} is called. Each decoded
@@ -820,7 +858,12 @@ public final class Phase2GenesisSoak {
    */
   int protocolMajorFor(long slot, long headerProtocolMajor) {
     if (enactedPv != null) {
-      return enactedPv.forSlot(slot);
+      int enacted = enactedPv.forSlot(slot);
+      pvBlocksCounted.increment();
+      if (enacted != headerProtocolMajor) {
+        headerDiffersFromEnacted.increment();
+      }
+      return enacted;
     }
     return Math.toIntExact(headerProtocolMajor);
   }
@@ -927,7 +970,7 @@ public final class Phase2GenesisSoak {
     consumeInputs(tx);
     List<Transaction.Output> outs = tx.outputs();
     for (int i = 0; i < outs.size(); i++) {
-      utxo.put(new Transaction.Input(txId, i), LedgerValidator.entryOf(outs.get(i)));
+      utxo.putOutput(new Transaction.Input(txId, i), outs.get(i));
     }
   }
 
@@ -1047,7 +1090,7 @@ public final class Phase2GenesisSoak {
           UtxoEntry e = LedgerValidator.entryOf(outs.get(i));
           Transaction.Input in = new Transaction.Input(bt.tx().txId(), i);
           working.put(in, e);
-          utxo.put(in, e);
+          utxo.putOutput(in, outs.get(i));
         }
       }
     }
@@ -1056,9 +1099,11 @@ public final class Phase2GenesisSoak {
   /**
    * Evaluate one script-bearing tx's phase-2 inline (the sequential path) through the production
    * {@link Phase2Validator} against {@code epochParams} (the cost model active at the block's
-   * epoch) at {@code protocolMajor} (the block's header protocol version, which selects the V1/V2
-   * cost-model variant — FIX 2) and classify the verdict vs the chain's {@code is_valid} flag. The
-   * live {@code working} view is the resolution source (an intra-block spend resolves directly).
+   * epoch) at {@code protocolMajor} (the protocol major chosen by {@link #protocolMajorFor}: the
+   * ENACTED major from the vendored schedule, or the block header's only when no schedule is wired;
+   * it selects the V1/V2 cost-model variant — FIX 2) and classify the verdict vs the chain's {@code
+   * is_valid} flag. The live {@code working} view is the resolution source (an intra-block spend
+   * resolves directly).
    */
   private void evaluate(
       ConwayBlockBody.BlockTransaction bt,
@@ -1103,6 +1148,15 @@ public final class Phase2GenesisSoak {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
               tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
+      if (r.textMeasureDisagreements() > 0) {
+        (chainValid ? textHarmful : textRepaired).increment();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[phase2] text-measure %s %s: the character measure fails %d redeemer(s) the bytes"
+                    + " measure passed (is_valid=%s)",
+                chainValid ? "HARMFUL" : "repair", id, r.textMeasureDisagreements(), chainValid));
+      }
       if (r.planValid() && r.valid() == chainValid) {
         matched.increment();
         return;
@@ -1193,7 +1247,7 @@ public final class Phase2GenesisSoak {
       consumeInputs(bt.tx());
       List<Transaction.Output> outs = bt.tx().outputs();
       for (int i = 0; i < outs.size(); i++) {
-        utxo.put(new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
+        utxo.putOutput(new Transaction.Input(bt.tx().txId(), i), outs.get(i));
       }
     }
   }
@@ -1205,7 +1259,7 @@ public final class Phase2GenesisSoak {
   private void applyCollateral(Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
     Transaction.Collateral col = tx.collateral();
     for (Transaction.Input in : col.inputs()) {
-      utxo.remove(in);
+      utxo.discard(in);
       working.remove(in);
     }
     Transaction.Output ret = col.returnOutput();
@@ -1213,7 +1267,7 @@ public final class Phase2GenesisSoak {
       Transaction.Input in = new Transaction.Input(tx.txId(), tx.outputs().size());
       UtxoEntry e = LedgerValidator.entryOf(ret);
       working.put(in, e);
-      utxo.put(in, e);
+      utxo.putOutput(in, ret);
     }
   }
 
@@ -1225,7 +1279,7 @@ public final class Phase2GenesisSoak {
   /** Remove a valid tx's spent inputs from the carried full-output map (keeps it bounded). */
   private void consumeInputs(Transaction tx) {
     for (Transaction.Input in : tx.inputs()) {
-      utxo.remove(in);
+      utxo.discard(in);
     }
   }
 
@@ -1276,9 +1330,14 @@ public final class Phase2GenesisSoak {
   /** Print the final phase-2 summary (per-era block breakdown — ADR-0027 G3). */
   public void printSummary() {
     long dangerousN = dangerous.sum();
+    // One printf for the three summary lines: each stays a line-anchored "[phase2] ..." on stdout
+    // (ndc1-costing-history-gates.sh greps them), and the call-site count stays at the base's.
     System.out.printf(
         "[phase2] summary: phase2Blocks=%d (alonzo=%d babbage=%d conway=%d) phase2ScriptTxs=%d"
-            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n",
+            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n"
+            + "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n"
+            + "[phase2] header-vs-enacted protocol major: %d of %d block(s) had a header major !="
+            + " the enacted major they were costed under (enacted-PV source %s)%n",
         phase2Blocks,
         alonzoBlocks,
         babbageBlocks,
@@ -1288,7 +1347,12 @@ public final class Phase2GenesisSoak {
         matched.sum(),
         dangerousN,
         safeDirection.sum(),
-        threw.sum());
+        threw.sum(),
+        textHarmful.sum(),
+        textRepaired.sum(),
+        headerDiffersFromEnacted.sum(),
+        pvBlocksCounted.sum(),
+        enactedPv != null ? "wired" : "NOT wired — costed under the header major");
     long divergences = dangerousN + safeDirection.sum() + threw.sum();
     if (dangerousN != 0) {
       System.err.printf(
@@ -1309,6 +1373,11 @@ public final class Phase2GenesisSoak {
   // ── accessors (the gate predicate + the test assertions) ───────────────────
   // Sum the LongAdders on read. Call close() first in parallel mode so all tasks have completed.
 
+  /** Blocks whose header major differed from the enacted major they were costed under. */
+  public long headerDiffersFromEnactedBlocks() {
+    return headerDiffersFromEnacted.sum();
+  }
+
   /** Total phase-2-evaluated blocks across all eras (Alonzo + Babbage + Conway — ADR-0027 G3). */
   public long phase2Blocks() {
     return phase2Blocks;
@@ -1327,6 +1396,18 @@ public final class Phase2GenesisSoak {
   /** Phase-2-evaluated Conway blocks (arm 7 — PlutusV1 + PlutusV2 + PlutusV3). */
   public long conwayBlocks() {
     return conwayBlocks;
+  }
+
+  /**
+   * NDC-1: chain-valid script txs the character Text measure would fail (count mode); must be 0.
+   */
+  public long textMeasureHarmful() {
+    return textHarmful.sum();
+  }
+
+  /** NDC-1: chain-invalid script txs the character Text measure fails, as the chain did. */
+  public long textMeasureRepaired() {
+    return textRepaired.sum();
   }
 
   /** Script-bearing txs evaluated across all phase-2 eras. */

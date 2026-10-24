@@ -233,14 +233,35 @@ final class Regression_q13_drep_voter_judged_at_the_tip {
     assertTrue(mempool.add(held(tx(13, in, Certificates.NONE, governance))));
   }
 
-  /** (+) A stake pool's vote is not a DRep's: this rule reads DRep voters only. */
+  /**
+   * (+) A registered stake pool's vote is not a DRep's: this rule reads DRep voters only. The pool
+   * must exist (NDC-4, {@code Gov.hs:473, 604}: a stake-pool voter is judged against the pool set),
+   * so the tip holds it; a pool that merely shares the DRep's 28 bytes is not a DRep.
+   */
   @Test
   void aStakePoolVoteIsNotJudgedAgainstTheDRepSet() {
     Transaction.Input in = input(14);
-    Mempool mempool = mempool(new AtomicReference<>(UNREGISTERED), in);
+    Mempool mempool =
+        mempool(
+            new AtomicReference<>(
+                UNREGISTERED.registerPool(java.util.HexFormat.of().formatHex(DREP_HASH), 0)),
+            in);
     Governance.Voter pool = new Governance.Voter(Governance.Role.POOL_KEY, DREP_HASH);
 
     assertTrue(mempool.add(held(vote(14, in, pool))));
+  }
+
+  /**
+   * (−) The twin: the same pool vote when the tip does not hold the pool is refused as {@code
+   * VotersDoNotExist}, though a DRep of the same 28 bytes is registered.
+   */
+  @Test
+  void aStakePoolVoteNeedsARegisteredPoolNotARegisteredDRep() {
+    Transaction.Input in = input(16);
+    Mempool mempool = mempool(new AtomicReference<>(REGISTERED), in);
+    Governance.Voter pool = new Governance.Voter(Governance.Role.POOL_KEY, DREP_HASH);
+
+    assertFalse(mempool.add(held(vote(16, in, pool))));
   }
 
   /**
@@ -280,13 +301,19 @@ final class Regression_q13_drep_voter_judged_at_the_tip {
     }
     Mempool mempool = new Mempool(utxo, new ProtocolParams(0, 0), -1, 1 << 20);
     mempool.setGovStateSource(() -> GOV);
-    mempool.setCertStateSource((credentials, pools) -> projected(tip.get(), credentials));
+    mempool.setCertStateSource((credentials, pools) -> projected(tip.get(), credentials, pools));
     mempool.requireCertState();
     return mempool;
   }
 
-  private static CertState projected(CertState tip, Collection<Credential> requested) {
+  private static CertState projected(
+      CertState tip, Collection<Credential> requested, Collection<String> requestedPools) {
     CertState projection = CertState.EMPTY;
+    for (String pool : requestedPools) {
+      if (tip.isPoolRegistered(pool)) {
+        projection = projection.registerPool(pool, 0);
+      }
+    }
     for (Credential credential : requested) {
       if (tip.isStakeRegistered(credential)) {
         projection = projection.registerStakeKey(credential, 0);

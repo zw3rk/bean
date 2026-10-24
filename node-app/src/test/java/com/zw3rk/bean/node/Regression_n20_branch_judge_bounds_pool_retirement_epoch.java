@@ -24,12 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -99,10 +101,20 @@ final class Regression_n20_branch_judge_bounds_pool_retirement_epoch {
   private final BuiltBlock b1 = emptyBlock(1, 200, b0.hash(), 2);
   private final BuiltBlock own2 = emptyBlock(2, 300, b1.hash(), 3);
 
+  /**
+   * The certificate history the branch judge reads the snapshot at the anchor from: a pool
+   * retirement names a pool, and since NDC-4 (eeb1c08dc) a branch that names a pool needs the
+   * certificate state at its anchor, or it is STATE_UNAVAILABLE. The retirement-epoch bound under
+   * test is unchanged; the fixture only has to supply the history it now requires.
+   */
+  private final LedgerStateTracker tracker =
+      new LedgerStateTracker(new LedgerState(), EpochSchedule.forNetwork("preview"));
+
   {
     settled.put(SETTLED_ID, 0, keyTxOut(1_000), 0);
     for (BuiltBlock b : List.of(b0, b1, own2)) {
       sink.applyBlock(b.point(), b.raw());
+      tracker.applyBlock(b.point(), b.raw());
     }
   }
 
@@ -198,7 +210,7 @@ final class Regression_n20_branch_judge_bounds_pool_retirement_epoch {
       MultiPeerBranchLedgerGate.Mode mode, BuiltBlock candidate) {
     BlockValidator v = enforcing(true);
     return MultiPeerBranchLedgerGate.configure(
-            v, mode, false, new AnchoredBranchLedger(sink, v, null, null))
+            v, mode, false, new AnchoredBranchLedger(sink, v, tracker, null))
         .validate(b1.point(), /* forwardExtend= */ false, List.of(candidate.forkBlock()));
   }
 

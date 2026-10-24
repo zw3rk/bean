@@ -218,7 +218,24 @@ public final class DijkstraLedgerValidator {
   private LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
   private CertState.DRepRegistrations pinnedDRepRegistrations;
   private LedgerValidator.HardForkBase hardForkBase;
+  private LedgerValidator.EnactedGovView enactedGovView;
+  private long admissionSlot = -1L;
   private boolean enforceRegistrationRules;
+
+  /**
+   * NDC-2: see {@link #setWellFormedCountOnly}. Named for what it does, because a second flag in
+   * this class (the Leios sub-transaction path, W42) is a different meaning of "block path".
+   */
+  private boolean wellFormedCountOnly;
+
+  /**
+   * NDC-2: the Conway delegates of a block-path judge, kept so the evidence they count ({@link
+   * MonitoredRule}s that are count-first on a followed block) is not lost with them: each level is
+   * judged by a fresh delegate. Empty off the block path (admission validators are long-lived and
+   * count nothing).
+   */
+  private final List<LedgerValidator> monitoredDelegates = new ArrayList<>();
+
   private boolean scriptIntegrityEnforce;
 
   /**
@@ -386,8 +403,60 @@ public final class DijkstraLedgerValidator {
     this.hardForkBase = hardForkBase;
   }
 
+  /**
+   * NDC-3/NDC-4: the enacted roots and guardrails the GOV prev-action and guardrails rules judge
+   * against (see {@link LedgerValidator.EnactedGovView}); null leaves them judging less.
+   */
+  public void setEnactedGovView(LedgerValidator.EnactedGovView enactedGovView) {
+    this.enactedGovView = enactedGovView;
+  }
+
+  /**
+   * NDC-3: the slot an admission-path GOV rule is judged at ({@code VotingOnExpiredGovAction} needs
+   * its epoch). Negative leaves it unknown, and the rule unjudged.
+   */
+  public void setAdmissionSlot(long admissionSlot) {
+    this.admissionSlot = admissionSlot;
+  }
+
   public void enforceRegistrationRules() {
     this.enforceRegistrationRules = true;
+  }
+
+  /**
+   * NDC-2: this validator judges a followed BLOCK (the Dijkstra hierarchy judge), not a transaction
+   * on its way into the mempool. Script well-formedness ({@code MonitoredRule.SCRIPT_WELL_FORMED})
+   * is then count-first; admission (the default) enforces it.
+   */
+  public void setWellFormedCountOnly(boolean wellFormedCountOnly) {
+    this.wellFormedCountOnly = wellFormedCountOnly;
+  }
+
+  /** Times {@code rule} compared a value, summed over the delegates of this block-path judge. */
+  public long monitoredJudged(MonitoredRule rule) {
+    long sum = 0;
+    for (LedgerValidator delegate : monitoredDelegates) {
+      sum += delegate.monitoredJudged(rule);
+    }
+    return sum;
+  }
+
+  /** Divergences of {@code rule} counted instead of rejected, summed over the delegates. */
+  public long monitoredDivergenceCount(MonitoredRule rule) {
+    long sum = 0;
+    for (LedgerValidator delegate : monitoredDelegates) {
+      sum += delegate.monitoredDivergenceCount(rule);
+    }
+    return sum;
+  }
+
+  /** The count-mode messages of {@code rule}, over the delegates in the order they were built. */
+  public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+    List<String> out = new ArrayList<>();
+    for (LedgerValidator delegate : monitoredDelegates) {
+      out.addAll(delegate.monitoredDivergenceDetails(rule));
+    }
+    return out;
   }
 
   public void setScriptIntegrityEnforce(boolean enforce) {
@@ -446,14 +515,24 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Hand {@link MonitoredRule#LEIOS_INVALID_ARM} and {@link MonitoredRule#LEIOS_SUBTX_EXUNITS} to
-   * {@code sink} and forget them, so a second call adds nothing. {@code BlockHierarchyJudge} calls
+   * Fold what the delegates counted into {@code sink} (the leg's validator, whose counters {@code
+   * BlockValidator} reads) and forget them, so a second call never counts twice: the count-first
+   * {@code MonitoredRule}s from the per-level delegates plus this transaction's {@code
+   * LEIOS_SUBTX_EXUNITS} and {@code LEIOS_INVALID_ARM} counts. {@code BlockHierarchyJudge} calls
    * this once per transaction, in a {@code finally}. {@code BlockValidator} absorbs the leg once.
    */
   public void foldMonitoredInto(LedgerValidator sink) {
     if (sink == null) {
       return;
     }
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      sink.foldMonitored(
+          rule,
+          monitoredJudged(rule),
+          monitoredDivergenceCount(rule),
+          monitoredDivergenceDetails(rule));
+    }
+    monitoredDelegates.clear();
     sink.foldMonitored(
         MonitoredRule.LEIOS_INVALID_ARM,
         invalidArmJudged,
@@ -617,19 +696,37 @@ public final class DijkstraLedgerValidator {
     validator.setDRepDelegatorIndex(drepDelegatorIndex);
     validator.pinDRepRegistrations(state.dreps());
     validator.setHardForkBase(hardForkBase);
+    validator.setEnactedGovView(enactedGovView);
+    if (admissionSlot >= 0) {
+      long slot = admissionSlot;
+      validator.setAdmissionSlotSource(() -> slot);
+    }
     if (enforceRegistrationRules) {
       validator.enforceRegistrationRules();
     }
     validator.setWithdrawalPrototype(prototype);
+    validator.setWellFormedGeneration(prototype); // NDC-A12: DijkstraPhase2 evaluates with it
+    // NDC-2: count-first on a followed block
+    validator.setScriptWellFormedMonitored(wellFormedCountOnly);
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
+    if (wellFormedCountOnly) {
+      monitoredDelegates.add(validator);
+    }
     return validator;
   }
 
   /** The protocol major the Conway delegate of {@code prototype} judges under (WS76 F4). */
   int delegateProtocolMajor(LeiosPrototype prototype) {
     return conwayValidator(Map.of(), prototype).protocolMajor();
+  }
+
+  /**
+   * The plutus release generation the delegate of {@code prototype} judges well-formedness under.
+   */
+  LeiosPrototype delegateWellFormedGeneration(LeiosPrototype prototype) {
+    return conwayValidator(Map.of(), prototype).wellFormedGeneration();
   }
 
   /**
@@ -1032,6 +1129,13 @@ public final class DijkstraLedgerValidator {
           DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype()));
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       conwayValidator.setOrderedGuards(orderedGuardCredentials(body));
+      // NDC-5 O1 (00055-00057): LEDGER's validateAllRefScriptSize (Dijkstra Ledger.hs:423,
+      // Phase2Valid
+      // arm only, which is this arm) precedes every UTXO rule, so an over-cap transaction is
+      // reported as RefScriptsSizeTooBig and not as the fee shortfall it also causes.
+      // applyTransaction below repeats it (one walk over the reference inputs). The Phase2Invalid
+      // arm above is deliberately left alone: upstream runs no cap there.
+      conwayValidator.requireRefScriptSizeCap(conway);
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
@@ -1369,6 +1473,13 @@ public final class DijkstraLedgerValidator {
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
     parentValidator.setOrderedGuards(orderedGuardCredentials(parent));
+    // NDC-2: the parent's PlutusV4 witness scripts are scripts of its UTXOW (well-formedness only;
+    // the hierarchy's TX-10 rules are not given them here).
+    parentValidator.setPlutusV4ScriptsForWellFormedness(
+        DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), parent.prototype()));
+    // Utxow.hs:277 (the aggregate missing / extraneous test) precedes :301 (well-formedness): the
+    // top transaction's own test runs after requireHierarchyScriptWitnesses below.
+    parentValidator.setScriptWellFormedDeferred(true);
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
@@ -1468,6 +1579,9 @@ public final class DijkstraLedgerValidator {
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       subValidator.setOrderedGuards(orderedGuardCredentials(sub.body()));
+      // NDC-2: SUBUTXOW judges the sub level's own witness scripts, V4 of key 8 included.
+      subValidator.setPlutusV4ScriptsForWellFormedness(
+          DijkstraWitnessSet.plutusV4Scripts(sub.rawWitnessSet(), parent.prototype()));
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
       // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
       // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
@@ -1521,6 +1635,7 @@ public final class DijkstraLedgerValidator {
     }
     LedgerValidator.requireHierarchyScriptWitnesses(
         scriptLevels, scriptWitnessSets, scriptPlutusV4, hierarchyResolved);
+    parentValidator.requireDeferredScriptsWellFormed(parentConway, parentWits);
 
     // P7: MissingRequiredGuards, judged once on the top transaction's UTXOW over the parent's and
     // every sub-transaction's key 24. After the sub loop, as UTXOW runs after SUBLEDGERS.

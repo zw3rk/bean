@@ -154,7 +154,7 @@ final class Regression_b22_every_boot_arm_wires_the_forge_epoch {
                     null,
                     treasury,
                     sigma,
-                    null));
+                    (java.util.function.LongUnaryOperator) null));
 
     assertTrue(refused.getMessage().contains("slot-to-epoch schedule"), refused.getMessage());
     assertFalse(

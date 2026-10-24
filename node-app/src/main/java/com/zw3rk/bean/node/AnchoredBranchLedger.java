@@ -23,11 +23,13 @@ import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
+import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -241,6 +243,7 @@ public final class AnchoredBranchLedger {
     // unreg_drep must refund exactly (Conway GovCert.hs:234-242).
     Set<Credential> certCredentials = collectCertCredentials(bodies, touchedAccounts);
     boolean touchesCertState = !touchedPools.isEmpty() || !certCredentials.isEmpty();
+    CertState certState0 = null;
     Optional<CertState> candidateCerts =
         accounts == null
             ? Optional.empty()
@@ -249,6 +252,17 @@ public final class AnchoredBranchLedger {
       return Outcome.STATE_UNAVAILABLE;
     }
 
+    // NDC-B18: the committee rules judge the committee of the branch's ANCHOR, not the live tip's:
+    // it
+    // rides in the candidate's certificate state, where the tag-14/15 certificates of the branch's
+    // blocks fold into it like every other certificate effect.
+    if (blocks.committeeWired() && readsCommitteeState(bodies)) {
+      // NDC-B18 fix4 (m3): only on top of a candidate certificate state. Without one (no account
+      // source: test and boot shapes) the leg carries none, every certificate rule abstains, and a
+      // hand-made empty state is not invented for the committee to ride in.
+      certState0 =
+          candidateCerts.map(c -> c.withCommittee(blocks.committeeAt(anchor))).orElse(null);
+    }
     Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
     if (exactAnchor.isEmpty()) {
       return Outcome.STATE_UNAVAILABLE;
@@ -256,7 +270,8 @@ public final class AnchoredBranchLedger {
     LedgerHandle handle = exactAnchor.orElseThrow();
     CandidateAccounts candidateAccounts = new CandidateAccounts(accountBase.orElseThrow());
     GovState gov = candidateGov.orElse(null);
-    CertState certState = candidateCerts.orElse(null);
+    CertState certState = certState0 != null ? certState0 : candidateCerts.orElse(null);
+    long anchorEpoch = epochOfSlot.applyAsLong(anchor.slot());
     // The UTxO a leg is judged on. It is the candidate handle, except for a certifying block,
     // which is judged on the handle with its closure applied.
     LedgerHandle view = handle;
@@ -267,10 +282,24 @@ public final class AnchoredBranchLedger {
       Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
       // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
       // epoch, not the ones enacted on the live tip now.
+      // NDC-B18: the epoch transition is not run on a candidate, so a block past the anchor's epoch
+      // meets a committee the boundary may have changed: it is judged against none.
+      boolean pastAnchorEpoch = certState != null && epoch > anchorEpoch;
+      CertState forkCerts =
+          pastAnchorEpoch
+              ? certState.withCommittee(ConstitutionalCommitteeState.UNKNOWN)
+              : certState;
       Optional<BlockValidator> fork =
-          blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, certState);
+          blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, forkCerts);
       if (effectiveParams.isEmpty() || fork.isEmpty()) {
         return Outcome.STATE_UNAVAILABLE;
+      }
+      if (pastAnchorEpoch && blocks.committeeWired()) {
+        // The abstention is a judgement left out, so it is counted where the leg path of the same
+        // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
+        // reads the committee state. NDC-B18 fix4 (m4): only for a leg that is judged below; a
+        // STATE_UNAVAILABLE leg judges nothing and abstains from nothing.
+        blocks.noteBoundaryAbstained(committeeReaders(body));
       }
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
@@ -364,6 +393,29 @@ public final class AnchoredBranchLedger {
     return legs;
   }
 
+  /** The chain-valid, decoded transactions of {@code body} that read the committee state. */
+  private static long committeeReaders(ConwayBlockBody body) {
+    long readers = 0;
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
+        readers++;
+      }
+    }
+    return readers;
+  }
+
+  /** Whether a chain-valid, decoded transaction of {@code bodies} reads the committee state. */
+  private static boolean readsCommitteeState(List<ConwayBlockBody> bodies) {
+    for (ConwayBlockBody body : bodies) {
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {
     Set<Credential> credentials = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
@@ -422,18 +474,22 @@ public final class AnchoredBranchLedger {
     return credentials;
   }
 
+  /**
+   * The pool ids whose certificate state at the anchor the branch can read: what {@link
+   * CertStateSource#poolIdsFor} names for the branch's transactions, which is the set a block asks
+   * a live certificate source for. That is every pool a transaction registers, and every stake pool
+   * that votes (NDC-4, VotersDoNotExist: Gov.hs knownStakePools). The fixed snapshot a candidate
+   * fork reads (P9) must hold the latter too, else GOV_VOTERS_EXIST sees a registered voting pool
+   * as absent on every candidate branch.
+   */
   private static Set<String> collectPools(List<ConwayBlockBody> bodies) {
     Set<String> pools = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
         if (!blockTransaction.valid() || !blockTransaction.decoded()) {
-          continue; // an undecodable transaction declares no pool registrations we can read
+          continue; // as in collectCertCredentials: its certificates and votes are never applied
         }
-        for (Cert cert : blockTransaction.tx().certificates().certs()) {
-          if (cert instanceof Cert.PoolRegister registration) {
-            pools.add(java.util.HexFormat.of().formatHex(registration.poolId()));
-          }
-        }
+        pools.addAll(CertStateSource.poolIdsFor(List.of(blockTransaction.tx())));
       }
     }
     return pools;

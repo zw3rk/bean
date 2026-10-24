@@ -140,6 +140,53 @@ public final class UplcFlatDecoder {
    */
   static final int MAX_CONSTANT_TYPE_SIZE = 32;
 
+  /**
+   * The program decodes as a whole (version header, term and end of input) but fails a check
+   * upstream makes in PHASE 2, never in {@code deserialiseScript}. Script well-formedness (phase 1)
+   * therefore accepts it. A subtype of {@link IllegalArgumentException}: every caller that catches
+   * the latter is unchanged.
+   */
+  public abstract static sealed class Phase2DecodeFailure extends IllegalArgumentException
+      permits PlcVersionUnavailableException, FreeVariableException {
+    private static final long serialVersionUID = 1L;
+
+    Phase2DecodeFailure(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * The program decodes as a whole but declares a Plutus Core language version its ledger language
+   * does not enable at the protocol version. Upstream makes this a PHASE-2 failure ({@code
+   * mkTermToEvaluate}, {@code PlutusLedgerApi/Common/Eval.hs:113-122}; Note [Checking the Plutus
+   * Core language version] {@code :311-316}). A version component above {@code Integer.MAX_VALUE}
+   * is also this case: upstream's {@code Version} holds three unbounded {@code Natural}s ({@code
+   * PlutusCore/FlatInstances.hs:176-178}), such a version is in no {@code plcVersionsAvailableIn}
+   * set, and the decode itself is fine.
+   */
+  public static final class PlcVersionUnavailableException extends Phase2DecodeFailure {
+    private static final long serialVersionUID = 1L;
+
+    PlcVersionUnavailableException(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * The program decodes as a whole but names a de Bruijn index that does not fit bean's {@code int}
+   * index (above {@code Integer.MAX_VALUE}). Upstream's {@code Index} is a {@code Word64} ({@code
+   * PlutusCore/DeBruijn/Internal.hs:102}), so such an index decodes, and the term is refused only
+   * by {@code checkScope} in {@code mkTermToEvaluate} ({@code Eval.hs:123-125}): PHASE 2. No real
+   * term can bind 2^31 lambdas ({@link #MAX_TERM_DEPTH}), so the variable is always free.
+   */
+  public static final class FreeVariableException extends Phase2DecodeFailure {
+    private static final long serialVersionUID = 1L;
+
+    FreeVariableException(String message) {
+      super(message);
+    }
+  }
+
   private static UplcAst.Program decodeProgram(
       byte[] bytes,
       CostModelParamOrder.PlutusLanguage language,
@@ -149,6 +196,11 @@ public final class UplcFlatDecoder {
     r.language = language;
     r.protocolMajor = protocolMajor;
     UplcAst.Version version = decodeVersion(r);
+    if (r.versionOutOfRange != null && language == null) {
+      // Ungated tooling path: no availability judgement to defer the version to, and a saturated
+      // component would be a wrong version. Fail closed, as before.
+      throw new IllegalArgumentException(r.versionOutOfRange);
+    }
     // AR2-05: the declared PLC language version must be one this ledger language ENABLES at this
     // protocol version. Upstream checks exactly this in `mkTermToEvaluate`
     // (PlutusLedgerApi/Common/Eval.hs:118-121, `v `Set.member` plcVersionsAvailableIn ll pv` →
@@ -160,26 +212,49 @@ public final class UplcFlatDecoder {
     // version — decoded and evaluated in bean, and a V1/V2 1.1.0 script was additionally granted
     // Constr/Case on a pre-vanRossem chain. See PlcVersionAvailability for the pinned table, which
     // is the release's: 1.2.0 exists only in plutus 1.71's.
+    String unavailable = null;
     if (language != null
-        && !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules)) {
-      throw new IllegalArgumentException(
+        && (r.versionOutOfRange != null
+            || !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules))) {
+      unavailable =
           "flat: Plutus Core language version "
-              + version.major()
-              + "."
-              + version.minor()
-              + "."
-              + version.patch()
+              + r.versionText()
               + " is not available in language "
               + language
               + " at protocol version "
-              + protocolMajor);
+              + protocolMajor;
     }
     // Term decoding is version-sensitive (Constr/Case are 1.1.0+), so publish the header version on
     // the reader before descending. Reading it and then discarding it let the on-chain path accept
     // sums-of-products terms in a 1.0.0 program that cardano-node rejects.
     r.version = version;
+    if (unavailable != null) {
+      // NDC-2: the version is judged in PHASE 2 upstream, but the rest of the script is judged by
+      // `deserialiseScript` in PHASE 1. Finish the decode so a caller can tell "decodes, but its
+      // declared version is unavailable" (PlcVersionUnavailableException, a well-formed script)
+      // from "does not even decode" (a plain IllegalArgumentException, a malformed one). Every
+      // caller of the unchanged contract still sees one IllegalArgumentException carrying the
+      // version message, so phase 2 behaves exactly as before.
+      try {
+        decodeTerm(r, false);
+        r.requireEndAfterFiller();
+      } catch (RuntimeException brokenToo) {
+        IllegalArgumentException both = new IllegalArgumentException(unavailable);
+        both.addSuppressed(brokenToo);
+        throw both;
+      }
+      if (r.freeIndex != null) {
+        unavailable += "; " + r.freeIndex;
+      }
+      throw new PlcVersionUnavailableException(unavailable);
+    }
     UplcAst.Term term = decodeTerm(r, false);
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
+    if (r.freeIndex != null) {
+      // Decoded whole, so only now: an index too wide for the AST is a phase-2 (checkScope)
+      // failure.
+      throw new FreeVariableException(r.freeIndex);
+    }
     return new UplcAst.Program(version, term);
   }
 
@@ -207,6 +282,33 @@ public final class UplcFlatDecoder {
 
     /** The major protocol version the script is being validated under. Ignored when ungated. */
     int protocolMajor;
+
+    /**
+     * Non-null when a version component exceeded {@code Integer.MAX_VALUE} (the message). The
+     * component was saturated to {@code Integer.MAX_VALUE}, which keeps every comparison the
+     * decoder makes (the {@code >= 1.1.0} Constr/Case gate, availability: a saturated version
+     * equals no known version) the same as for the unbounded value. The saturated {@link #version}
+     * is never returned: {@link #decodeProgram} throws once the term has been decoded.
+     */
+    String versionOutOfRange;
+
+    /** The version components as written, unsaturated; {@link #versionText} renders them. */
+    BigInteger[] versionParts;
+
+    /**
+     * The version as written, for messages: built on demand (the error path only) and bounded, see
+     * {@link UplcFlatDecoder#renderComponent}.
+     */
+    String versionText() {
+      return renderComponent(versionParts[0])
+          + "."
+          + renderComponent(versionParts[1])
+          + "."
+          + renderComponent(versionParts[2]);
+    }
+
+    /** Non-null when a de Bruijn index did not fit an {@code int}: the first such index. */
+    String freeIndex;
 
     FlatReader(byte[] buf) {
       this.buf = buf;
@@ -326,40 +428,44 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * Read a natural that must fit an unsigned 64-bit field: upstream's {@code dWord64} ({@code
-     * PlutusCore/Flat/Decoder/Strict.hs:165-184,227-239}), nine {@code wordStep}s and a {@code
-     * lastStep 63}. Upstream's Constr tag is a {@code Word64}, so the signed-long bound {@link
-     * #readNaturalLong()} applies would reject a legal tag in [2^63, 2^64) — bean rejecting a
-     * script the reference evaluates is as much a divergence as accepting one. But the width is
-     * exactly ten chunks: an eleventh chunk (or a final chunk past 1) is one the reference never
-     * reads, so accepting it admits a script the reference refuses.
-     *
-     * <p>{@link #readNatural()} stays unbounded: {@code Integer} and {@code Natural} constants
-     * decode with {@code dUnsigned}, whose only bound is {@code bitSizeMaybe} — {@code Nothing} for
-     * those types.
+     * Read an unsigned 64-bit field exactly as upstream's {@code dWord64} does ({@code
+     * PlutusCore/Flat/Decoder/Strict.hs:165-183}: nine {@code wordStep}s, then {@code lastStep 63},
+     * {@code :228-239}). A de Bruijn index ({@code Index = Word64}, {@code
+     * DeBruijn/Internal.hs:102}) and a Constr tag ({@code Constr !ann !Word64}) are both read this
+     * way. The rule is NOT "any chunk sequence whose value fits 64 bits": the tenth chunk must be
+     * the last ({@code "Unexpected extra byte"} otherwise, so an eleventh, zero-padded chunk is a
+     * decode failure) and its payload may carry only bit 63 ({@code countLeadingZeros w < 63}
+     * fails, so a tenth payload above 1 is a decode failure, while a zero tenth payload, i.e. a
+     * ten-chunk zero-padded encoding of a small value, decodes). The former {@code bitLength() <=
+     * 64} check accepted a zero-padded 11+-chunk encoding upstream refuses in {@code
+     * deserialiseScript}: a phase-1 (NDC-2 script well-formedness) false accept at admission. A tag
+     * in [2^63, 2^64) stays legal — bean rejecting a script the reference evaluates is as much a
+     * divergence as accepting one — and the signed-long bound of {@link #readNaturalLong()}
+     * therefore does not apply here.
      */
     BigInteger readNaturalWord64() {
-      long v = 0;
-      for (int step = 0; step < 9; step++) {
+      long low = 0; // bits 0..62: the first nine chunks
+      for (int i = 0; i < 9; i++) {
         boolean more = readBit() == 1;
         long chunk = readBits(7);
-        v |= chunk << (step * 7);
+        low |= chunk << (7 * i);
         if (!more) {
-          return unsignedLongToBigInteger(v);
+          return BigInteger.valueOf(low); // < 2^63, never negative
         }
       }
+      // lastStep 63: the tenth chunk must end the field and may hold only bit 63.
       boolean more = readBit() == 1;
-      int lastChunk = readBits(7);
-      if (more || lastChunk > 1) {
-        throw new IllegalArgumentException("flat: natural too large for an unsigned 64-bit field");
+      int chunk = readBits(7);
+      if (more) {
+        throw new IllegalArgumentException(
+            "flat: unexpected extra byte in an unsigned 64-bit field (more than ten chunks)");
       }
-      v |= ((long) lastChunk) << 63;
-      return unsignedLongToBigInteger(v);
-    }
-
-    /** {@code v} as an unsigned 64-bit value. */
-    private static BigInteger unsignedLongToBigInteger(long v) {
-      return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
+      if (chunk > 1) {
+        throw new IllegalArgumentException(
+            "flat: unsigned 64-bit field overflows: tenth chunk payload " + chunk);
+      }
+      BigInteger value = BigInteger.valueOf(low);
+      return chunk == 1 ? value.setBit(63) : value;
     }
 
     long readNaturalLong() {
@@ -396,26 +502,52 @@ public final class UplcFlatDecoder {
   // ---- Version --------------------------------------------------------------
 
   private static UplcAst.Version decodeVersion(FlatReader r) {
+    BigInteger major = r.readNatural();
+    BigInteger minor = r.readNatural();
+    BigInteger patch = r.readNatural();
+    r.versionParts = new BigInteger[] {major, minor, patch};
     return new UplcAst.Version(
-        versionComponent(r, "major"), versionComponent(r, "minor"), versionComponent(r, "patch"));
+        versionComponent(r, "major", major),
+        versionComponent(r, "minor", minor),
+        versionComponent(r, "patch", patch));
+  }
+
+  /** Components of up to this many bits are printed as decimals; wider ones by bit length. */
+  private static final int RENDER_DECIMAL_MAX_BITS = 64;
+
+  /**
+   * NDC-A15: a bounded rendering of a version component for an error message. Formatting an
+   * unbounded natural as decimal text is quadratic-ish in its size (13.5 ms for a 112,000-bit
+   * component in a 16 KB script, 27 times a normal decode, and the text then travelled into the
+   * redeemer error and the N2C reject reason), so a component wider than {@value
+   * #RENDER_DECIMAL_MAX_BITS} bits is named by its bit length only.
+   */
+  static String renderComponent(BigInteger value) {
+    int bits = value.bitLength();
+    return bits <= RENDER_DECIMAL_MAX_BITS ? value.toString() : "<" + bits + "-bit natural>";
   }
 
   /**
-   * Read one version component, bounding it BEFORE the narrowing cast. Upstream's {@code
-   * PlutusCore.Version} carries three unbounded {@code Natural}s (Version.hs:44-45), so a component
-   * above {@code Integer.MAX_VALUE} is a version upstream simply never admits — but {@code (int)}
-   * narrowing WRAPS it: {@code 4294967297.1.0} became {@code 1.1.0}, which both flipped the
+   * One version component, SATURATED at {@code Integer.MAX_VALUE} (never wrapped). Upstream's
+   * {@code PlutusCore.Version} carries three unbounded {@code Natural}s (Version.hs:44-45; decoded
+   * at {@code FlatInstances.hs:176-178}), so a component above {@code Integer.MAX_VALUE} is a
+   * version upstream decodes and then simply never admits ({@code plcVersionsAvailableIn}). {@code
+   * (int)} narrowing WRAPS it: {@code 4294967297.1.0} became {@code 1.1.0}, which both flipped the
    * Constr/Case gate open and (post-AR2-05) would have satisfied the availability check for a
-   * version upstream rejects. Failing closed on the range keeps a wrapped component from ever
-   * becoming an accepted version — the same discipline {@code decodeBuiltinIndex} applies to the
-   * builtin tag.
+   * version upstream rejects. Saturation keeps the ordering against every known version (a
+   * saturated component exceeds, and equals, none of them), and {@link
+   * FlatReader#versionOutOfRange} makes {@link #decodeProgram} refuse the program as a
+   * version-unavailable one, not as an undecodable one.
    */
-  private static int versionComponent(FlatReader r, String which) {
-    long v = r.readNaturalLong(); // already fails closed above 63 bits
-    if (v > Integer.MAX_VALUE) {
-      throw new IllegalArgumentException("flat: version " + which + " component too large: " + v);
+  private static int versionComponent(FlatReader r, String which, BigInteger value) {
+    if (value.bitLength() > 31) {
+      if (r.versionOutOfRange == null) {
+        r.versionOutOfRange =
+            "flat: version " + which + " component too large: " + renderComponent(value);
+      }
+      return Integer.MAX_VALUE;
     }
-    return (int) v;
+    return value.intValue();
   }
 
   // ---- Term -----------------------------------------------------------------
@@ -448,16 +580,20 @@ public final class UplcFlatDecoder {
 
     return switch (tag) {
       case 0 -> { // VAR
-        long idx = r.readNaturalLong();
-        // De Bruijn index: 1-based in flat format, kept 1-based in our AST. readNaturalLong already
-        // fails closed above 63 bits; reject anything that does not fit a positive int rather than
-        // silently (int)-truncating a large index into an unrelated in-range one — a truncated,
-        // wrong index is a determinism hazard vs the reference (PLUTUS-2 / review C3). A single
-        // compare on an already-loaded long, so no material cost on the flat-decode hot path.
-        if (idx < 0 || idx > Integer.MAX_VALUE) {
-          throw new IllegalArgumentException("flat: de Bruijn variable index out of range: " + idx);
+        // De Bruijn index: 1-based in flat format, kept 1-based in our AST. Upstream's Index is a
+        // Word64 (DeBruijn/Internal.hs:102, decoded by dWord64): a wider value fails to decode
+        // (phase 1), a value above Integer.MAX_VALUE decodes and is refused only by checkScope in
+        // phase 2 (Eval.hs:123-125). Never (int)-truncate it into an unrelated in-range index (a
+        // determinism hazard, PLUTUS-2 / review C3): remember it, keep decoding with a placeholder
+        // that is never returned, and let decodeProgram throw FreeVariableException at the end.
+        BigInteger idx = r.readNaturalWord64();
+        if (idx.bitLength() > 31) {
+          if (r.freeIndex == null) {
+            r.freeIndex = "flat: de Bruijn variable index out of range: " + idx;
+          }
+          yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(Integer.MAX_VALUE));
         }
-        yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn((int) idx));
+        yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx.intValue()));
       }
       case 1 -> // DELAY
           new UplcAst.Term.Delay(decodeTerm(r, false));

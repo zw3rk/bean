@@ -64,7 +64,17 @@ public record ProtocolParams(
     long eMax,
     long maxRefScriptSizePerTx,
     long maxRefScriptSizePerBlock,
-    long maxBlockHeaderSize) {
+    long maxBlockHeaderSize,
+    long minPoolCost) {
+
+  /**
+   * NDC-4 POOL: {@link #minPoolCost} when the served array carries none, a tool/test parameter set
+   * and every compat constructor. {@code 0} is "unset": {@code StakePoolCostTooLowPOOL} is then not
+   * judged, the same posture {@code keyDeposit}/{@code drepDeposit} take on a tool/test path (a
+   * zero minimum is also what a genuine {@code minPoolCost = 0} network would enforce, so the two
+   * agree).
+   */
+  public static final long MIN_POOL_COST_UNSET = 0L;
 
   /**
    * {@link #maxRefScriptSizePerTx} when the served array does not carry the field — every Conway
@@ -98,9 +108,10 @@ public record ProtocolParams(
   public static final long MAX_BLOCK_EX_UNITS_UNSET = -1L;
 
   /**
-   * Compat overload: the pre-HDR27-1 23-arg canonical signature (no {@code maxBlockHeaderSize}).
-   * The field is {@link #MAX_BLOCK_HEADER_SIZE_UNSET}: only a served array decodes it (positional
-   * index 4 on the wire).
+   * Compat overload: the pre-merge 23-arg canonical signature (no {@code maxBlockHeaderSize}, no
+   * {@code minPoolCost}). The fields are {@link #MAX_BLOCK_HEADER_SIZE_UNSET} and {@link
+   * #MIN_POOL_COST_UNSET}: only a served array decodes them (positional indices 4 and 13 on the
+   * wire).
    */
   public ProtocolParams(
       long minFeeA,
@@ -150,7 +161,8 @@ public record ProtocolParams(
         eMax,
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
-        MAX_BLOCK_HEADER_SIZE_UNSET);
+        MAX_BLOCK_HEADER_SIZE_UNSET,
+        MIN_POOL_COST_UNSET);
   }
 
   /**
@@ -316,7 +328,8 @@ public record ProtocolParams(
         eMax,
         perTx,
         perBlock,
-        maxBlockHeaderSize);
+        maxBlockHeaderSize,
+        minPoolCost);
   }
 
   /**
@@ -349,7 +362,42 @@ public record ProtocolParams(
         eMax,
         maxRefScriptSizePerTx,
         maxRefScriptSizePerBlock,
-        maxBlockHeaderSize);
+        maxBlockHeaderSize,
+        minPoolCost);
+  }
+
+  /**
+   * NDC-4 POOL: this parameter set with {@link #minPoolCost} replaced. A from-genesis parameter set
+   * takes it from the Shelley genesis {@code protocolParams.minPoolCost}; a served Conway array
+   * carries it at positional index 13 (see {@code SnapshotLoader}).
+   */
+  public ProtocolParams withMinPoolCost(long newMinPoolCost) {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        newMinPoolCost);
   }
 
   /**

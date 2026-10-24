@@ -449,6 +449,8 @@ final class LedgerStage {
     final String shelleyGenesisJson = bootConfig.shelleyGenesisJson();
     final java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         localServices.sigmaFoldReport();
+    final java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
+        committeeStatus = localServices.committeeStatus();
     final boolean sigmaResume = bootStorage.sigmaResume();
     final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
@@ -468,6 +470,12 @@ final class LedgerStage {
                 GovernanceBoot.resumedCommitteeHotKeys(
                     dbDir, ledgerResume.get().checkpoint().settledPoint()))
             : Optional.empty();
+    // NDC-B11: a format 4 sidecar has exact hot keys and no resigned markers; both trackers then
+    // report their committee as incomplete (and the committee rules read it as unknown).
+    final boolean committeeMarkersLost =
+        resumedCommitteeHotKeys.isPresent()
+            && !GovernanceBoot.resumedCommitteeMarkersKnown(
+                dbDir, ledgerResume.get().checkpoint().settledPoint());
     GovernanceWiring govWiring =
         GovernanceBoot.buildGovernance(
             snapshotStateBytes,
@@ -499,6 +507,14 @@ final class LedgerStage {
             resumedCommitteeHotKeys);
     SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
     GovernanceTracker governanceTracker = govWiring.governanceTracker();
+    if (committeeMarkersLost && governanceTracker != null) {
+      governanceTracker.markCommitteeMarkersUnknown();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "↻ NDC-B11 TRUST resume from a pre-marker (format 4) sidecar: the committee hot keys are"
+              + " exact but a member that resigned is not marked, so the committee transaction"
+              + " rules are skipped until a fresh fold or a snapshot boot");
+    }
     ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
     GovernanceEnactor govEnactor = govWiring.govEnactor();
     final EpochSchedule govEpochs = govWiring.govEpochs();
@@ -542,6 +558,22 @@ final class LedgerStage {
           com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(
               bootStorage.collateralFees()));
     }
+    // NDC-4 committee: the hot-key fold of the governance tracker over the monitor's enacted
+    // committee; unwired (UNKNOWN) when this boot keeps no committee.
+    final CommitteeStateSource committeeSource =
+        CommitteeStateSource.of(
+            governanceTracker,
+            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().committee(),
+            // NDC-B18 fix4: a point in an epoch the RATIFY monitor has not entered is pending.
+            govWiring.ratifySeed() == null ? null : govWiring.ratifySeed().epochs()::epochOf);
+    if (committeeSource.wired()) {
+      // NDC fix5 (R5): the committee counters on the 30s status line, with the block path's pending
+      // answers (blockValidatorForEnact is the validator the seam is wired into, or null).
+      committeeStatus.set(
+          () ->
+              committeeSource.statusLine(
+                  blockValidatorForEnact == null ? 0L : blockValidatorForEnact.committeePending()));
+    }
     StatefulValidationWiring.armLedgerStateSources(
         producerMode,
         mempool,
@@ -550,6 +582,8 @@ final class LedgerStage {
         blockValidator,
         treasurySource,
         sigmaFoldReport,
+        committeeSource,
+
         // NDC-B20: the forge epoch map is the schedule the ledger tracker and the monitor share
         // (GovernanceBoot.govEpochs), on the from-genesis arm too.
         govEpochs::epochOf);
@@ -595,6 +629,9 @@ final class LedgerStage {
                 liveGovActionLifetime,
                 resumedCommitteeHotKeys,
                 snapshotStateBytes); // WS87: seeds the snapshot pulser (format-3 persistence)
+        if (committeeMarkersLost) {
+          settledGov.markCommitteeMarkersUnknown(); // NDC-B11: the next sidecar says so too
+        }
         LedgerPoint settledSeedPoint = sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
         if (settledSigma != null && settledSeedPoint != null) {
           SettledArm settled =

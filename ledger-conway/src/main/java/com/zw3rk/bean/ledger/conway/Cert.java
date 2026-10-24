@@ -16,16 +16,20 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /**
  * A Conway transaction certificate, modelled to the detail the Plutus V3 {@code
  * TxInfo.txInfoTxCerts} needs (B4). The on-chain {@code certificate} is a CBOR array {@code [tag,
- * fields…]}; this captures the fields each Plutus {@code TxCert} carries, dropping the on-chain
- * anchors that the ledger drops in translation ({@code transTxCert} in {@code
- * Cardano.Ledger.Conway.TxInfo}). The Plutus constructor index is fixed by upstream {@code
+ * fields…]}; this captures the fields each Plutus {@code TxCert} carries, and also keeps the
+ * on-chain anchors ({@code StrictMaybe Anchor} of tags 15, 16 and 18) that the Plutus translation
+ * drops ({@code transTxCert} in {@code Cardano.Ledger.Conway.TxInfo}): {@link
+ * ConwayEncoders#certificate} needs them to write the certificate back. The anchors are not kept in
+ * the ledger state. The Plutus constructor index is fixed by upstream {@code
  * makeIsDataSchemaIndexed ''TxCert} and is the value in {@code @code} below; {@link
  * ScriptContextBuilder} encodes each variant at that index.
  *
@@ -83,10 +87,37 @@ public sealed interface Cert {
     public byte[] hash() {
       return hash.clone();
     }
+
+    /**
+     * Content equality: the url and the hash bytes (a record's default compares the array by
+     * reference).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Anchor a && url.equals(a.url) && Arrays.equals(hash, a.hash);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * url.hashCode() + Arrays.hashCode(hash);
+    }
   }
 
-  /** {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). */
-  record UpdateDRep(Credential drep) implements Cert {}
+  /**
+   * {@code TxCertUpdateDRep drepCred} — Plutus tag 5 (on-chain tag 18). {@code anchor} is the
+   * update's {@code StrictMaybe Anchor} ({@code [url, hash]} / nil), kept so the certificate can be
+   * written back (Plutus's {@code TxCert} omits it).
+   */
+  record UpdateDRep(Credential drep, Optional<Anchor> anchor) implements Cert {
+    public UpdateDRep {
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without an anchor — the form used wherever the metadata pointer is irrelevant. */
+    public UpdateDRep(Credential drep) {
+      this(drep, Optional.empty());
+    }
+  }
 
   /** {@code TxCertUnRegDRep drepCred refund} — Plutus tag 6 (on-chain tag 17). */
   record UnRegDRep(Credential drep, long refund) implements Cert {}
@@ -98,6 +129,16 @@ public sealed interface Cert {
    * metadata pointer ({@code pool_metadata = [url, hash]}) — what SMASH resolves — or {@code null}
    * when the pool registered without metadata. (Plutus's {@code TxCert} omits it; it is on-chain
    * registration data, not script-visible.)
+   *
+   * <p><b>Two views of the same registration.</b> {@code margin} (a {@code double}) and {@code
+   * relays} (display strings) are the projection views the event projection and pool_dim read, and
+   * they are lossy. The three trailing components keep what the wire carried, so the certificate
+   * can be written back by {@link ConwayEncoders#certificate}: {@code marginExact} (the reduced
+   * {@code unit_interval}), {@code wireRelays} (every relay with its nil/absent parts) and {@code
+   * leiosKeySlot} (the decoder-version-12 {@code leios_key} slot, verbatim). They are {@code null}
+   * / empty on a certificate bean built rather than decoded (the compat constructors), which the
+   * encoder then refuses: a registration bean forges is written by {@link PoolRegistrationCert}.
+   * None of them is read by validation.
    */
   record PoolRegister(
       byte[] poolId,
@@ -108,7 +149,10 @@ public sealed interface Cert {
       double margin,
       byte[] rewardAccount,
       List<byte[]> owners,
-      List<String> relays)
+      List<String> relays,
+      Ratio marginExact,
+      List<PoolRelay> wireRelays,
+      Optional<byte[]> leiosKeySlot)
       implements Cert {
     public PoolRegister {
       poolId = poolId.clone();
@@ -116,6 +160,9 @@ public sealed interface Cert {
       rewardAccount = rewardAccount == null ? new byte[0] : rewardAccount.clone();
       owners = owners == null ? List.of() : owners.stream().map(owner -> owner.clone()).toList();
       relays = relays == null ? List.of() : List.copyOf(relays);
+      wireRelays = wireRelays == null ? null : List.copyOf(wireRelays);
+      leiosKeySlot =
+          leiosKeySlot == null ? Optional.empty() : leiosKeySlot.map(slot -> slot.clone());
     }
 
     @Override
@@ -136,6 +183,40 @@ public sealed interface Cert {
     @Override
     public List<byte[]> owners() {
       return owners.stream().map(owner -> owner.clone()).toList();
+    }
+
+    @Override
+    public Optional<byte[]> leiosKeySlot() {
+      return leiosKeySlot.map(slot -> slot.clone());
+    }
+
+    /**
+     * Back-compat: the nine components bean always had; the wire-exact views are absent (the
+     * encoder refuses such a certificate).
+     */
+    public PoolRegister(
+        byte[] poolId,
+        byte[] vrfKeyHash,
+        MetadataRef metadata,
+        long pledge,
+        long cost,
+        double margin,
+        byte[] rewardAccount,
+        List<byte[]> owners,
+        List<String> relays) {
+      this(
+          poolId,
+          vrfKeyHash,
+          metadata,
+          pledge,
+          cost,
+          margin,
+          rewardAccount,
+          owners,
+          relays,
+          null,
+          null,
+          Optional.empty());
     }
 
     /** Back-compat: just the script-visible keys (on-chain params default to empty). */
@@ -166,6 +247,38 @@ public sealed interface Cert {
         return hash.clone();
       }
     }
+  }
+
+  /**
+   * A pool relay as the wire carries it ({@code StakePoolRelay}, cardano-ledger {@code a8202cd7f3}
+   * {@code libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:419-449}): lossless where
+   * the display strings of {@link PoolRegister#relays} are not. A {@code null} component is the
+   * wire's {@code nil}.
+   */
+  sealed interface PoolRelay {
+    /** {@code [0, port / nil, ipv4 / nil, ipv6 / nil]}; {@code ipv4} 4 bytes, {@code ipv6} 16. */
+    record SingleHostAddr(OptionalInt port, byte[] ipv4, byte[] ipv6) implements PoolRelay {
+      public SingleHostAddr {
+        ipv4 = ipv4 == null ? null : ipv4.clone();
+        ipv6 = ipv6 == null ? null : ipv6.clone();
+      }
+
+      @Override
+      public byte[] ipv4() {
+        return ipv4 == null ? null : ipv4.clone();
+      }
+
+      @Override
+      public byte[] ipv6() {
+        return ipv6 == null ? null : ipv6.clone();
+      }
+    }
+
+    /** {@code [1, port / nil, dns_name]}. */
+    record SingleHostName(OptionalInt port, String dnsName) implements PoolRelay {}
+
+    /** {@code [2, dns_name]}. */
+    record MultiHostName(String dnsName) implements PoolRelay {}
   }
 
   /**
@@ -234,9 +347,20 @@ public sealed interface Cert {
   record AuthHotCommittee(Credential cold, Credential hot) implements Cert {}
 
   /**
-   * {@code TxCertResignColdCommittee coldCred} — Plutus tag 10 (on-chain tag 15, anchor dropped).
+   * {@code TxCertResignColdCommittee coldCred} — Plutus tag 10 (on-chain tag 15). {@code anchor} is
+   * the resignation's {@code StrictMaybe Anchor} ({@code [url, hash]} / nil), kept so the
+   * certificate can be written back (Plutus's {@code TxCert} omits it).
    */
-  record ResignColdCommittee(Credential cold) implements Cert {}
+  record ResignColdCommittee(Credential cold, Optional<Anchor> anchor) implements Cert {
+    public ResignColdCommittee {
+      anchor = anchor == null ? Optional.empty() : anchor;
+    }
+
+    /** Without an anchor — the form used wherever the metadata pointer is irrelevant. */
+    public ResignColdCommittee(Credential cold) {
+      this(cold, Optional.empty());
+    }
+  }
 
   /**
    * A delegation target ({@code Delegatee}), upstream-indexed: {@code DelegStake}=0, {@code

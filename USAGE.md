@@ -73,6 +73,38 @@ KES) and not the other fold readers: it is a decode gate, not a fold replay. Any
 crash exits 2, never 1. Both history tools lock `<dir>/work.lock`: one process per directory.
 Details: `lode/runbooks/mithril-full-signer.md` section 3.1.
 
+From-genesis phase-2 replay, streaming (`GenesisReplayMain --mithril-stream`; for a host that cannot
+hold the ImmutableDB; the mainnet one is ~214 GB). Chunks `0..N` come from the Mithril CDN; every
+immutable file (`.chunk`, `.primary`, `.secondary`) is checked against the certified digest list as the
+decode scan does, spooled into `--stream-work-dir`, handed to the replay in order, and deleted once
+read. The replay gets the same bytes as from an ImmutableDB directory; its validation is unchanged.
+
+```
+nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
+  --mithril-stream --network mainnet --phase2 --byron-genesis <f> --shelley-genesis <f> \
+  --alonzo-genesis <f> --conway-genesis <f> [--to-chunk N] [--chunks N] [--window 64] \
+  [--fetch-threads 4] [--stream-work-dir <dir>] [--fetch-retry-minutes 30]"
+```
+
+`--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
+`0..N-1`. Disk: up to `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
+thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small).
+Size both for the largest chunk in the span, not the average: Byron chunks are a few MB, recent
+mainnet chunks run to ~128 MiB unpacked, so `--window 64` over mainnet Conway means up to ~8 GB of
+spool plus ~128 MiB per fetch thread in `java.io.tmpdir`; a 16 GB build host with a small disk should
+lower `--window` (32 keeps the spool under ~4 GB) rather than point the work dir at a full disk. A
+network failure is retried with a doubling backoff (5 s to 60 s) for `--fetch-retry-minutes`; a chunk
+that fails verification ends the run (exit 2, `FAILED verification at chunk N`), never retried. The
+run also ends with exit 2 (`FAILED fetch at chunk N`) when a fetch still fails after the retry window
+(CDN outage, spool disk full) and when the stream cannot be opened (uncertified digest list, work
+directory that is an ImmutableDB); exit 1 stays "the chain did not validate from genesis". Each fetch
+thread holds about three copies of a chunk in heap while it verifies it, so `--fetch-threads`
+defaults to 4 (raise it only after measuring peak heap on a Conway span). `--stream-work-dir` must be
+an empty or spool-only directory: a directory holding `NNNNN.primary`/`.secondary` (an ImmutableDB)
+is refused and nothing in it is deleted. The
+digest list defaults to the network's public aggregator; `--digests-file`, `--digests-url`,
+`--cdn-template`, `--aggregator` override as in the decode scan. Genesis files may be `.gz`.
+
 The backfill refuses a digest list whose Merkle root is not the `cardano_database_merkle_root` of a
 chain-verified CardanoDatabase certificate (use a fresh `--digests-url` list). Check the finished
 stores against certified roots, read-only, with:
@@ -111,6 +143,39 @@ make cbor-dataset-check   # run :ledger-conway:cborDatasetTest :ledger-dijkstra:
 
 `CBOR_DATASET_DIR` moves the cache; `-Dcbor.dataset.timeoutMillis=N` sets the per-sample bound
 (default 20000); `make cbor-dataset-baseline` rewrites the acknowledged files (triage commits only).
+
+## Node-diversity-conformance reports
+
+Full description: `conformance/ndc/README.md`. Bean's four reports in the format of
+pragma-org/node-diversity-conformance, written locally to `build/reports/ndc/`; nothing is published.
+
+```
+make ndc-fetch     # NETWORK, the only ndc-* target that is: every pin in conformance/ndc/pins.env into .cache/
+make ndc-reports   # offline: cbor-decoding, uplc-conformance, ledger-rules reports, then schema validation
+make ndc-turbo     # offline, opt-in, bounded by NDC_TURBO_TIMEOUT: the uplc-turbo measurements
+make ndc-preview   # offline: a local site preview with bean included (NDC_PREVIEW_DIR)
+```
+
+Opt-in strict textual parse of the UPLC vectors (default unchanged, the canonicalising reading the
+vendored `252301cb` corpus pins): `-Dndc.uplc.strictParse=true` makes `NdcUplcRunner` read programs and
+goldens with `UplcParser.parse(text, PlutusRules.LEGACY_1_68)`, which refuses a non-canonical `value`
+literal as plutus 1.68 does. The `ndcUplcReport` task forwards every `-Dndc.*`, so run Gradle directly
+and point the report away from the default one (the `uplc.sh` driver does not pass it on):
+
+```
+gradle :plutus-uplc:ndcUplcReport -Dndc.uplc.strictParse=true -Dndc.reportDir=/tmp/ndc-strict
+```
+
+The report's `implementation.notes` then says the run was strict. Measured: 1,056 of 1,059 by default,
+1,049 of 1,059 strict (the seven `builtin_constant_value_{duplicate_keys,empty_tokens,
+max_key_length_1,max_key_length_2,unordered,zero_asset}` and `builtin_semantics_valuecontains_ccy_missing`
+become parse errors; the three default failures are the same).
+
+Order after a ledger-ratchet rewrite: write the baseline FIRST (`make ndc-ledger-baseline`), then run
+the cbor, uplc and ledger reports. With `NDC_SKIP_GRADLE=1` (reports produced on a build host) the
+drivers refuse a report older than any file under `conformance/ndc/`, and the ratchet
+(`ledger-rules.ratchet.json`) is one of them, so a report written before the rewrite is "older than its
+sources" and must be rerun.
 
 ## Catch-up parity gate
 

@@ -21,7 +21,9 @@ INTEGRATION_RESULT_DIRS := \
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
-  conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline file-size-trend println-trend-check config-key-docs-check \
+  conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline \
+  ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
+  file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
   install-hooks publish release deploy materialize
 
@@ -43,6 +45,13 @@ help:
 	  'cbor-dataset-fetch  Fetch the pinned CBOR conformance dataset into the gitignored cache (NETWORK)' \
 	  'cbor-dataset-check  Run bean'"'"'s decoders against the fetched dataset; fails on any change to the acknowledged divergences' \
 	  'cbor-dataset-baseline  Rewrite conformance/cbor-dataset/acknowledged/ from the current run (triage commit only)' \
+	  'ndc-fetch  Fetch every pinned node-diversity-conformance input into .cache/ (NETWORK; the only ndc-* target that is)' \
+	  'ndc-reports  Offline: write the CBOR, UPLC and ledger-rules pragma reports to build/reports/ndc/ and validate all present' \
+	  'ndc-cbor/ndc-uplc/ndc-ledger  Offline: write one pragma scenario report to build/reports/ndc/' \
+	  'ndc-ledger-baseline  Rewrite the ledger-rules exact-equality ratchet from the current run (triage commit only)' \
+	  'ndc-turbo  Opt-in, wall-clock bounded: measure the 10,000 uplc-turbo benchmarks (NDC_TURBO_TIMEOUT, default 14400 s)' \
+	  'ndc-validate  Validate every report in build/reports/ndc/ against its pinned scenario schema' \
+	  'ndc-preview  Build a local pragma site preview with bean included (NDC_PREVIEW_DIR, default .cache/ndc/preview)' \
 	  'file-size-trend  Advisory: report main sources that grew past the size baseline (never fails)' \
 	  'println-trend-check  Ratchet: fails if main-source System.out/err sites exceed the baseline' \
 	  'config-key-docs-check  Ratchet: fails if undocumented cardano.bean.* keys exceed the baseline' \
@@ -293,6 +302,47 @@ cbor-dataset-baseline:
 	@conformance/cbor-dataset/fetch.sh --verify
 	$(GRADLE) --no-daemon --continue -Dcbor.dataset.writeBaseline=true \
 	  :ledger-conway:cborDatasetTest :ledger-dijkstra:cborDatasetTest
+
+# Node-diversity-conformance reports (conformance/ndc/README.md): bean's results in the report format
+# of pragma-org/node-diversity-conformance, written to build/reports/ndc/<scenario>.json. `ndc-fetch`
+# is the ONLY target that touches the network; every other one verifies the pinned cache first and
+# fails, naming `make ndc-fetch`, when it is absent. None is a check/policy-check prerequisite, and
+# nothing is published. `ndc-turbo` is opt-in and bounded by NDC_TURBO_TIMEOUT.
+NDC_REPORTS := build/reports/ndc
+NDC_TURBO_TIMEOUT ?= 14400
+ndc-fetch:
+	@conformance/ndc/fetch.sh
+
+ndc-reports: ndc-cbor ndc-uplc ndc-ledger
+	@$(MAKE) --no-print-directory ndc-validate
+
+ndc-cbor:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@GRADLE='$(GRADLE)' conformance/ndc/cbor.sh $(NDC_REPORTS)
+
+ndc-uplc:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@GRADLE='$(GRADLE)' conformance/ndc/uplc.sh $(NDC_REPORTS)
+
+ndc-ledger:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@GRADLE='$(GRADLE)' conformance/ndc/ledger.sh $(NDC_REPORTS)
+
+ndc-ledger-baseline:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@GRADLE='$(GRADLE)' NDC_LEDGER_BASELINE=1 conformance/ndc/ledger.sh $(NDC_REPORTS)
+
+ndc-turbo:
+	@conformance/ndc/fetch.sh --verify
+	@GRADLE='$(GRADLE)' NDC_TURBO_TIMEOUT='$(NDC_TURBO_TIMEOUT)' conformance/ndc/turbo.sh $(NDC_REPORTS)
+
+ndc-validate:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@python3 conformance/ndc/validate.py --schemas .cache/ndc/pragma/scenarios $(NDC_REPORTS)
+
+ndc-preview:
+	@NDC_SKIP_TURBO=1 conformance/ndc/fetch.sh --verify
+	@conformance/ndc/preview.sh $(NDC_REPORTS) $(or $(NDC_PREVIEW_DIR),.cache/ndc/preview)
 
 # The vendored UPLC corpus under plutus-uplc/conformance/ is what `make check` judges the evaluator
 # against, offline. This checks that ORACLE for drift: clone current upstream, report what changed,

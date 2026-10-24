@@ -118,6 +118,42 @@ public final class Phase2Validator {
       SlotTime slotTime,
       int protocolMajor,
       ScriptPurposePlan.Plan plan) {
+    return evaluateScripts(
+        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan, configuredTextMeasure());
+  }
+
+  /**
+   * The {@code Text} measure mode the block path and the replay tools use when the caller does not
+   * choose: {@link CostModel.TextMeasureMode#ENFORCE} when {@link MonitoredRule#PLUTUS_TEXT_MEMORY}
+   * is enforced (its system property), else {@link CostModel.TextMeasureMode#COUNT} (legacy
+   * charges, divergences counted in {@link Result#textMeasureDisagreements()}).
+   */
+  static CostModel.TextMeasureMode configuredTextMeasure() {
+    return MonitoredRule.PLUTUS_TEXT_MEMORY.isEnforced()
+        ? CostModel.TextMeasureMode.ENFORCE
+        : CostModel.TextMeasureMode.COUNT;
+  }
+
+  /**
+   * As above, with the {@code Text} measure {@code textMeasure} chosen by the caller (NDC-1): a
+   * {@code Text} argument of {@code appendString}/{@code equalsString}/{@code encodeUtf8} is sized
+   * by characters under the pre-vanRossem semantics variants A-C ({@link
+   * CostModelFromFlat.CostModelTemplate#textCostedByByteLength}). {@link
+   * CostModel.TextMeasureMode#ENFORCE} charges that; {@link CostModel.TextMeasureMode#COUNT}
+   * charges the legacy bytes {@code quot} 4 and counts, in {@link
+   * Result#textMeasureDisagreements()}, each successful redeemer the character measure would have
+   * failed. Admission (the mempool) passes {@code ENFORCE}; the block path passes its rule's mode.
+   * At protocol major 11 and above (variants D-G) the two modes are identical.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      ScriptPurposePlan.Plan plan,
+      CostModel.TextMeasureMode textMeasure) {
 
     // Collect the witness-set Plutus scripts. (A redeemer's validator may instead be a *reference*
     // script resolved from the UTxO, so allScripts being empty does NOT mean "no phase-2".)
@@ -144,6 +180,7 @@ public final class Phase2Validator {
     BitSet failed = new BitSet();
     long totalCpu = 0;
     long totalMem = 0;
+    int textDisagreements = 0;
     boolean allValid = true;
     // The plutus release the generation runs, and the protocol version it reads its tables at: the
     // decoder, the cost-model template and the machine get that version, the ScriptContext keeps
@@ -240,7 +277,8 @@ public final class Phase2Validator {
           failed.set(i);
           return Result.planInvalid(errors, failed);
         }
-        CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
+        CostModel cost =
+            costModelFor(script.language(), pparams, declared, plutusMajor, textMeasure);
         // Upstream scope check (UPLC.checkScope via mkTermToEvaluate) before CEK evaluation: a
         // dormant free variable must fail phase 2 even when the evaluator would never force it.
         // Inside the try so DeBruijnError lands in catch (Throwable) as an ordinary phase-2
@@ -252,6 +290,11 @@ public final class Phase2Validator {
                 cost,
                 new CekMachine.MachineParameters(rules, plutusMajor, program.version()));
         requireValidResult(script.language(), result.value());
+        // NDC-1: the script passed under the legacy Text measure; count it when the variant's own
+        // measure would have exhausted its declared budget (always false under ENFORCE and D-G).
+        if (cost.textMeasureWouldChangeVerdict()) {
+          textDisagreements++;
+        }
         totalCpu += result.budget().cpu();
         totalMem += result.budget().memory();
       } catch (ScriptContextBuilder.ContextError e) {
@@ -305,7 +348,8 @@ public final class Phase2Validator {
       }
     }
 
-    return new Result(allValid, errors, new ExBudget(totalCpu, totalMem), failed);
+    return new Result(
+        allValid, true, errors, new ExBudget(totalCpu, totalMem), failed, textDisagreements);
   }
 
   /**
@@ -802,6 +846,20 @@ public final class Phase2Validator {
       ProtocolParams pparams,
       ExBudget limit,
       int protocolMajor) {
+    return costModelFor(language, pparams, limit, protocolMajor, configuredTextMeasure());
+  }
+
+  /**
+   * As {@link #costModelFor(WitnessSet.PlutusScript.Language, ProtocolParams, ExBudget, int)}, with
+   * the {@code Text} measure mode chosen (NDC-1). The variant-E fallback (bean holds no cost
+   * models) measures text by bytes in either mode.
+   */
+  static CostModel costModelFor(
+      WitnessSet.PlutusScript.Language language,
+      ProtocolParams pparams,
+      ExBudget limit,
+      int protocolMajor,
+      CostModel.TextMeasureMode textMeasure) {
     int langId = costModelLanguageId(language);
     // A null pparams (or no cost models at all) keeps the variant-E default — several callers pass
     // null, and the eval path uses pparams only for the cost model.
@@ -830,7 +888,7 @@ public final class Phase2Validator {
     // and is strict [0,255] under PlutusV3 (C/E). A pre-Conway V2 script passing i>255 (or i<0)
     // succeeded on-chain under the wrapping denotation, so bean must evaluate it the same way — the
     // from-genesis soak's 422 V2-SPEND CONS_BYTESTRING safe-direction false-rejects.
-    return new CostModel(parts, limit, template);
+    return new CostModel(parts, limit, template, textMeasure);
   }
 
   /**
@@ -872,7 +930,7 @@ public final class Phase2Validator {
    * there. The gate is only worth anything if the CONSENSUS decode passes both — decoding through
    * the ungated overload leaves it inert, which is how it first landed.
    */
-  private static CostModelParamOrder.PlutusLanguage decodeLanguage(
+  static CostModelParamOrder.PlutusLanguage decodeLanguage(
       WitnessSet.PlutusScript.Language language) {
     int id = costModelLanguageId(evaluatorLanguage(language));
     return CostModelParamOrder.PlutusLanguage.forId(id)
@@ -1355,15 +1413,32 @@ public final class Phase2Validator {
     }
   }
 
-  /** The result of phase-2 script evaluation. */
+  /**
+   * The result of phase-2 script evaluation.
+   *
+   * @param textMeasureDisagreements NDC-1: the redeemers that passed under the legacy {@code Text}
+   *     measure (count mode) but that the semantics variant's own measure would have failed for
+   *     exhausting their declared execution units; zero when the measure is enforced, at protocol
+   *     major 11 and above, and on a plan-invalid result.
+   */
   public record Result(
       boolean valid,
       boolean planValid,
       List<String> errors,
       ExBudget budgetUsed,
-      BitSet failedRedeemers) {
+      BitSet failedRedeemers,
+      int textMeasureDisagreements) {
+    public Result(
+        boolean valid,
+        boolean planValid,
+        List<String> errors,
+        ExBudget budgetUsed,
+        BitSet failedRedeemers) {
+      this(valid, planValid, errors, budgetUsed, failedRedeemers, 0);
+    }
+
     public Result(boolean valid, List<String> errors, ExBudget budgetUsed, BitSet failedRedeemers) {
-      this(valid, true, errors, budgetUsed, failedRedeemers);
+      this(valid, true, errors, budgetUsed, failedRedeemers, 0);
     }
 
     public static Result planInvalid(String message, Throwable cause) {

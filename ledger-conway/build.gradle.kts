@@ -1,5 +1,6 @@
 import com.zw3rk.bean.build.forwardSystemProperties
 import com.zw3rk.bean.build.registerCborDatasetTest
+import com.zw3rk.bean.build.registerNdcTest
 
 plugins {
     id("cardano-bean.java-conventions")
@@ -42,3 +43,8 @@ tasks.named<Test>("integrationTest") {
 
 // CBOR dataset conformance (tag `cbor-dataset`): a separate task, excluded from `test`.
 registerCborDatasetTest()
+
+// Node-diversity-conformance reports (tags `ndc-cbor`, `ndc-ledger`; conformance/ndc/README.md):
+// separate tasks `ndcCborReport` and `ndcLedgerReport`, excluded from `test`.
+registerNdcTest("cbor")
+registerNdcTest("ledger")

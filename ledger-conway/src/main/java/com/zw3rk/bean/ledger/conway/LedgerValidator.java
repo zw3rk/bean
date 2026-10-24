@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.plutus.uplc.CostModel;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -111,6 +113,14 @@ public final class LedgerValidator implements AdmissionRules {
   // pool-registration txs keep their conservation carve-out (no behaviour change, no false-reject),
   // so this is safe to ship before the CertState seed (B2.6) + the cardano-node cross-check land.
   private CertState certState;
+
+  /**
+   * NDC-4 (PLAN 6.16): the accumulator whose live view {@link #certState} is, once this validator
+   * has folded an accepted transaction's certificates. Null while {@link #certState} is what {@link
+   * #setCertState} was given. A fold per accepted transaction copied the whole state each time.
+   */
+  private CertState.Accumulator certAccumulator;
+
   private boolean certStateRequired;
 
   /** D-POP: this validator's own tag-19 PoP verifier; null => the process-wide installed one. */
@@ -137,6 +147,19 @@ public final class LedgerValidator implements AdmissionRules {
   // ADR-05/06/07 owner gate. Sampled at construction like StrictWireValidation; the setter is the
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
+
+  /** NDC-2: see {@link #setScriptWellFormedDeferred}. */
+  private boolean scriptWellFormedDeferred;
+
+  /** NDC-2: see {@link #setScriptWellFormedMonitored}. Off: admission enforces. */
+  private boolean scriptWellFormedMonitored;
+
+  /**
+   * NDC-2: the PlutusV4 witness scripts of the judged level ({@link WitnessSet} does not carry
+   * them), judged by {@link ScriptWellFormedness} like any other witness script. Empty before
+   * rc-2026w41.
+   */
+  private List<WitnessSet.PlutusScript> plutusV4WellFormedScripts = List.of();
 
   /**
    * The property for {@link #scriptIntegrityEnforce}: a kill-switch since WS65 (2026-10-01, owner
@@ -324,10 +347,10 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * Fold counts another validator accumulated for {@code rule} into this one's. The Dijkstra
-   * hierarchy judge builds a short-lived validator per transaction; without this fold the leg's
-   * validator, which {@code BlockValidator} reads, would not see them. Counts only: the caller has
-   * already enforced or not.
+   * Fold counts another validator accumulated for {@code rule} into this one's. For a caller whose
+   * judgement runs in short-lived delegates (the Dijkstra hierarchy judge builds one Conway
+   * validator per level, and the leg's validator is what {@code BlockValidator} reads), without
+   * this fold the evidence would be lost. Counts only: the delegate has already enforced or not.
    */
   public void foldMonitored(
       MonitoredRule rule, long judged, long divergences, List<String> details) {
@@ -371,6 +394,33 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * The slot of the block this validator is judging, or -1 when none was declared. Set by the block
+   * path per block ({@link #noteBlockSlot}); read only to attribute the committee rules'
+   * divergences (NDC-B18).
+   */
+  private long blockSlot = -1L;
+
+  /**
+   * NDC-B18: declare the slot of the block about to be judged. A committee divergence is then
+   * recorded with it, so a count taken across an epoch boundary or on a fork leg can be read, and
+   * excluded, by slot.
+   */
+  public void noteBlockSlot(long slot) {
+    this.blockSlot = slot;
+  }
+
+  /**
+   * The detail line of a count-mode divergence. The committee rules judge a state that changes at
+   * epoch boundaries and differs between fork legs, so their lines carry the slot of the block
+   * (NDC-B18); the other rules keep their message as it was.
+   */
+  private String slotAttributed(MonitoredRule rule, String message) {
+    boolean committee =
+        rule == MonitoredRule.COMMITTEE_CERTS || rule == MonitoredRule.COMMITTEE_VOTERS;
+    return committee && blockSlot >= 0 ? "slot " + blockSlot + ": " + message : message;
+  }
+
+  /**
    * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
    * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
    */
@@ -385,7 +435,7 @@ public final class LedgerValidator implements AdmissionRules {
       monitoredDivergences.merge(rule, 1L, Long::sum);
       monitoredDetails
           .computeIfAbsent(rule, ignored -> new ArrayList<>())
-          .add(violation.getMessage());
+          .add(slotAttributed(rule, violation.getMessage()));
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger] ⚠ "
@@ -540,6 +590,91 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * NDC-3/NDC-4 (GOV): what the enacted governance state says about the roots a proposal chains
+   * from and the constitution's guardrails script, as of the state the validator's transactions are
+   * judged against.
+   *
+   * <p>{@code roots} are the enacted roots of the four lineages (cardano-ledger {@code a8202cd7f3}
+   * {@code pRootsL}, the {@code GovRelation}); {@code guardrailScriptHash} is the enacted
+   * constitution's guardrails script ({@code constitutionGuardrailsScriptHashL}, {@code
+   * Rules/Ledger.hs:432}), empty when the constitution names none, <b>{@code null} when it is not
+   * known</b> (the roots can be known without it, and the guardrails are then not judged). Both are
+   * read from one state. An absent view is not "genesis" and not "no guardrails": prev-action
+   * chaining then judges only what no root can change, and the guardrails are not judged.
+   */
+  public record EnactedGovView(
+      GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+
+    public EnactedGovView {
+      java.util.Objects.requireNonNull(roots, "roots");
+      guardrailScriptHash =
+          guardrailScriptHash == null ? null : guardrailScriptHash.map(byte[]::clone);
+    }
+  }
+
+  /** Null: nobody supplied one. See {@link EnactedGovView}. */
+  private EnactedGovView enactedGovView;
+
+  /** Supply the enacted roots and guardrails (see {@link EnactedGovView}), or null when unknown. */
+  public void setEnactedGovView(EnactedGovView view) {
+    this.enactedGovView = view;
+  }
+
+  /**
+   * The slot an admission-path check is judged at ({@code VotingOnExpiredGovAction} needs the
+   * current epoch, and admission has no slot of its own, unlike a block). Read on every judgement,
+   * so a live source follows the mempool's clock. A negative answer, or no source, is "unknown".
+   */
+  private java.util.function.LongSupplier admissionSlot;
+
+  /** Wire the admission slot source (see {@link #admissionSlot}); null leaves expiry unjudged. */
+  public void setAdmissionSlotSource(java.util.function.LongSupplier admissionSlot) {
+    this.admissionSlot = admissionSlot;
+  }
+
+  /**
+   * How a GOV rule that binds at admission is run. {@link #armedGate} runs it where the
+   * registration rules are armed (the mempool and the forge re-check, never chain data), and the
+   * block path passes {@link #blockMonitored} so the same rule is counted before it is enforced.
+   */
+  @FunctionalInterface
+  private interface GovGate {
+    void judge(MonitoredRule rule, Runnable check);
+  }
+
+  /**
+   * Admission: the rule runs, and refuses, only on a validator armed for the registration rules.
+   */
+  private final GovGate armedGate =
+      (rule, check) -> {
+        if (this.registrationRules) {
+          check.run();
+        }
+      };
+
+  /** Count a verdict and refuse with it; an unjudged verdict does neither. */
+  private void settle(MonitoredRule rule, GovTxRules.Verdict verdict) {
+    if (verdict.judged()) {
+      noteJudged(rule);
+    }
+    if (verdict.refusal() != null) {
+      throw verdict.refusal();
+    }
+  }
+
+  /** The epoch of {@code slot}, or empty when the slot or the slot-to-epoch map is unknown. */
+  private OptionalLong judgementEpoch(OptionalLong slot) {
+    long at =
+        slot.isPresent()
+            ? slot.getAsLong()
+            : admissionSlot == null ? -1L : admissionSlot.getAsLong();
+    if (epochOfSlot == null || at < 0) {
+      return OptionalLong.empty();
+    }
+    return OptionalLong.of(epochOfSlot.applyAsLong(at));
+  }
+
+  /**
    * L-PRET — the network's absolute-slot → epoch map, or {@code null} when the composition root has
    * not wired one.
    *
@@ -648,6 +783,25 @@ public final class LedgerValidator implements AdmissionRules {
    * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
    */
   private LeiosPrototype withdrawalPrototype = LeiosPrototype.NONE;
+
+  /**
+   * NDC-A12: the plutus release generation {@link #judgeScriptsWellFormed} decodes scripts under,
+   * or {@code null} for the process-wide {@link LeiosPrototype#active()} (what Conway phase 2
+   * reads). A Dijkstra per-level delegate is armed with its transaction's own generation, the one
+   * {@code DijkstraPhase2} evaluates with ({@code top.prototype()}), so a script's well-formedness
+   * and its evaluation read one plutus release.
+   */
+  private LeiosPrototype wellFormedGeneration;
+
+  /** Judge script well-formedness under {@code generation}; null restores the process default. */
+  public void setWellFormedGeneration(LeiosPrototype generation) {
+    this.wellFormedGeneration = generation;
+  }
+
+  /** The generation script well-formedness is judged under (see {@link #wellFormedGeneration}). */
+  public LeiosPrototype wellFormedGeneration() {
+    return wellFormedGeneration == null ? LeiosPrototype.active() : wellFormedGeneration;
+  }
 
   /** Arm this validator with {@code prototype}'s withdrawal semantics (see the field javadoc). */
   public void setWithdrawalPrototype(LeiosPrototype prototype) {
@@ -894,6 +1048,17 @@ public final class LedgerValidator implements AdmissionRules {
     this.plutusV4WitnessScripts =
         scripts == null ? List.of() : List.copyOf(new ArrayList<>(scripts));
     witnesses.setPlutusV4WitnessHashes(scripts == null ? Set.of() : scriptHashesOf(scripts));
+    setPlutusV4ScriptsForWellFormedness(scripts);
+  }
+
+  /**
+   * NDC-2: the PlutusV4 witness scripts {@link #requireScriptsWellFormed} judges, and nothing else.
+   * {@link #setPlutusV4WitnessScripts} sets them too, and also feeds the TX-10 witness-hash rules;
+   * a caller whose level must keep its TX-10 behaviour (a hierarchy level, judged against the
+   * hierarchy's scripts) calls only this.
+   */
+  public void setPlutusV4ScriptsForWellFormedness(Collection<WitnessSet.PlutusScript> scripts) {
+    this.plutusV4WellFormedScripts = scripts == null ? List.of() : List.copyOf(scripts);
   }
 
   private static Set<String> scriptHashesOf(Collection<WitnessSet.PlutusScript> scripts) {
@@ -1009,6 +1174,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setCertState(CertState certState) {
     this.certState = certState;
+    this.certAccumulator = null; // a state given from outside is not ours to write into
   }
 
   /**
@@ -1055,7 +1221,45 @@ public final class LedgerValidator implements AdmissionRules {
      */
     STAKE_NONZERO_BALANCE,
     /** GOV {@code VotersDoNotExist}: a vote by a DRep that is not registered. */
-    VOTER_NOT_REGISTERED;
+    VOTER_NOT_REGISTERED,
+    /**
+     * DELEG {@code DelegateeStakePoolNotRegisteredDELEG} (Sum 6): a stake delegation to a pool that
+     * is not registered ({@code Conway/Rules/Deleg.hs:218-222} at cardano-ledger {@code
+     * a8202cd7f3}). NDC-4 DELEG.
+     */
+    DELEGATEE_POOL_NOT_REGISTERED,
+    /**
+     * DELEG {@code DelegateeDRepNotRegisteredDELEG} (Sum 5): a vote delegation to a DRep that is
+     * not registered ({@code Conway/Rules/Deleg.hs:223-229}). NDC-4 DELEG.
+     */
+    DELEGATEE_DREP_NOT_REGISTERED,
+    /**
+     * POOL {@code StakePoolNotRegisteredOnKeyPOOL} (Sum 0): a {@code PoolRetire} of a pool that is
+     * not registered ({@code Shelley/Rules/Pool.hs:308}). NDC-4 POOL.
+     */
+    POOL_NOT_REGISTERED,
+    /**
+     * GOVCERT {@code ConwayCommitteeIsUnknown} (Sum 5): a hot-key authorisation or resignation of a
+     * cold credential that is neither a committee member nor proposed ({@code
+     * Conway/Rules/GovCert.hs:188-207}). NDC-4 committee.
+     */
+    COMMITTEE_UNKNOWN,
+    /**
+     * GOVCERT {@code ConwayCommitteeHasPreviouslyResigned} (Sum 3): an authorisation or resignation
+     * of a cold credential that already resigned ({@code Conway/Rules/GovCert.hs:188-207}). NDC-4
+     * committee.
+     */
+    COMMITTEE_RESIGNED,
+    /**
+     * GOV {@code UnelectedCommitteeVoters} (Sum 18): a committee hot credential that is not an
+     * elected committee member may not vote, from protocol major 11 ({@code
+     * Conway/Rules/Gov.hs:478-481, 652-664} at cardano-ledger {@code a8202cd7f3}; {@code
+     * Era.hs:262-263}). NDC-4 committee. Pre-seeded by R0; {@link #of} names it from {@link
+     * ConwayApplyTxErr.UnelectedCommitteeVoters}, and, below protocol major 11, from the
+     * mempool-only {@link ConwayApplyTxErr.MempoolFailure} text (see {@code
+     * requireNotUnelectedBeforeEleven}).
+     */
+    COMMITTEE_VOTER_UNELECTED;
 
     /** The registration rule {@code refusal} came from, or empty for any other rule. */
     public static Optional<RegistrationRule> of(ValidationException refusal) {
@@ -1076,6 +1280,20 @@ public final class LedgerValidator implements AdmissionRules {
                         Optional.of(STAKE_NONZERO_BALANCE);
                     case ConwayApplyTxErr.VotersDoNotExist ignored ->
                         Optional.of(VOTER_NOT_REGISTERED);
+                    case ConwayApplyTxErr.DelegateeStakePoolNotRegistered ignored ->
+                        Optional.of(DELEGATEE_POOL_NOT_REGISTERED);
+                    case ConwayApplyTxErr.DelegateeDRepNotRegistered ignored ->
+                        Optional.of(DELEGATEE_DREP_NOT_REGISTERED);
+                    case ConwayApplyTxErr.PoolNotRegistered ignored ->
+                        Optional.of(POOL_NOT_REGISTERED);
+                    case ConwayApplyTxErr.UnknownCommitteeMember ignored ->
+                        Optional.of(COMMITTEE_UNKNOWN);
+                    case ConwayApplyTxErr.CommitteeHasPreviouslyResigned ignored ->
+                        Optional.of(COMMITTEE_RESIGNED);
+                    case ConwayApplyTxErr.UnelectedCommitteeVoters ignored ->
+                        Optional.of(COMMITTEE_VOTER_UNELECTED);
+                    case ConwayApplyTxErr.MempoolFailure f when f.isUnelectedVotersPolicy() ->
+                        Optional.of(COMMITTEE_VOTER_UNELECTED);
                     default -> Optional.empty();
                   });
     }
@@ -1127,7 +1345,8 @@ public final class LedgerValidator implements AdmissionRules {
       Cert cert = certs.get(i);
       if (cert instanceof Cert.RegDRep
           || cert instanceof Cert.UnRegDRep
-          || cert instanceof Cert.UpdateDRep) {
+          || cert instanceof Cert.UpdateDRep
+          || delegateeDRepOf(cert) != null) {
         return true;
       }
     }
@@ -1139,6 +1358,19 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     return false;
+  }
+
+  /**
+   * NDC-4 DELEG: the registered-DRep credential a delegation certificate targets, or null for any
+   * other certificate, a delegation without a credentialed DRep, and {@code DRepAlwaysAbstain} /
+   * {@code DRepAlwaysNoConfidence}.
+   */
+  private static Credential delegateeDRepOf(Cert cert) {
+    return switch (cert) {
+      case Cert.DelegStaking d -> CertStateSource.delegateeDRep(d.delegatee());
+      case Cert.RegDeleg r -> CertStateSource.delegateeDRep(r.delegatee());
+      default -> null;
+    };
   }
 
   /**
@@ -1157,6 +1389,22 @@ public final class LedgerValidator implements AdmissionRules {
     };
   }
 
+  /**
+   * Add to {@code into} the DRep credentials {@code tx} votes as: the ones GOV's {@code
+   * VotersDoNotExist} looks up in the certificate state.
+   */
+  public static void collectDRepVoters(Transaction tx, Set<Credential> into) {
+    if (tx.governance().votes().isEmpty()) {
+      return;
+    }
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential drep = drepOf(voter);
+      if (drep != null) {
+        into.add(drep);
+      }
+    }
+  }
+
   /** The DRep credentials the {@link RegistrationRule}s look up at the tip for {@code txs}. */
   public static Set<Credential> drepCredentials(Collection<Transaction> txs) {
     Set<Credential> dreps = new LinkedHashSet<>();
@@ -1166,6 +1414,8 @@ public final class LedgerValidator implements AdmissionRules {
           case Cert.RegDRep registration -> dreps.add(registration.drep());
           case Cert.UnRegDRep deregistration -> dreps.add(deregistration.drep());
           case Cert.UpdateDRep update -> dreps.add(update.drep());
+          case Cert.DelegStaking delegation -> addDelegateeDRep(dreps, delegation.delegatee());
+          case Cert.RegDeleg registration -> addDelegateeDRep(dreps, registration.delegatee());
           default -> {
             // No other certificate is judged against the DRep registrations.
           }
@@ -1181,6 +1431,13 @@ public final class LedgerValidator implements AdmissionRules {
     return dreps;
   }
 
+  private static void addDelegateeDRep(Set<Credential> into, Cert.Delegatee delegatee) {
+    Credential drep = CertStateSource.delegateeDRep(delegatee);
+    if (drep != null) {
+      into.add(drep);
+    }
+  }
+
   /**
    * Whether a {@link RegistrationRule} reads the registered stake accounts for {@code tx}. A pass
    * over such a transaction needs {@link #collectStakeCredentials} resolved at the tip.
@@ -1190,10 +1447,48 @@ public final class LedgerValidator implements AdmissionRules {
     List<Cert> certs = tx.certificates().certs();
     for (int i = 0; i < certs.size(); i++) {
       Cert cert = certs.get(i);
+      // NDC-4 DELEG: a delegation reads its delegator's registration too (DelegStaking).
       if (cert instanceof Cert.RegStaking
           || cert instanceof Cert.RegDeleg
-          || cert instanceof Cert.UnRegStaking) {
+          || cert instanceof Cert.UnRegStaking
+          || cert instanceof Cert.DelegStaking) {
         return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * NDC-4 DELEG / POOL: whether a {@link RegistrationRule} reads the registered stake pools for
+   * {@code tx}: a delegation to a pool ({@code DelegateeStakePoolNotRegisteredDELEG}) or a
+   * retirement ({@code StakePoolNotRegisteredOnKeyPOOL}). A pool registration is listed too, as its
+   * effect is what a later certificate of the same pass is judged against. A pass over such a
+   * transaction needs {@link CertStateSource#poolIdsFor} resolved at the tip.
+   */
+  public static boolean readsPoolRegistrations(Transaction tx) {
+    // Indexed, no iterator: asked of every held transaction on every pass.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      switch (certs.get(i)) {
+        case Cert.PoolRegister ignored -> {
+          return true;
+        }
+        case Cert.PoolRetire ignored -> {
+          return true;
+        }
+        case Cert.DelegStaking d -> {
+          if (CertStateSource.delegateePool(d.delegatee()) != null) {
+            return true;
+          }
+        }
+        case Cert.RegDeleg r -> {
+          if (CertStateSource.delegateePool(r.delegatee()) != null) {
+            return true;
+          }
+        }
+        default -> {
+          // No other certificate reads the registered pools.
+        }
       }
     }
     return false;
@@ -1211,11 +1506,55 @@ public final class LedgerValidator implements AdmissionRules {
         case Cert.RegStaking registration -> into.add(registration.stake());
         case Cert.RegDeleg registration -> into.add(registration.stake());
         case Cert.UnRegStaking deregistration -> into.add(deregistration.stake());
+        case Cert.DelegStaking delegation -> into.add(delegation.stake());
         default -> {
           // No other certificate is judged against the registered accounts.
         }
       }
     }
+  }
+
+  /**
+   * Whether a rule reads the constitutional-committee state for {@code tx} (NDC-4 committee): a
+   * hot-key authorisation or resignation certificate (tags 14/15, GOVCERT), or a vote cast by a
+   * committee hot credential (GOV). A pass over such a transaction needs the committee in its
+   * {@link CertState} snapshot ({@link CertState#committee()}), else the rule fails closed under
+   * {@link #requireCertState}.
+   */
+  public static boolean readsCommitteeState(Transaction tx) {
+    // Indexed, no iterator: asked of every held transaction on every pass.
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.AuthHotCommittee || cert instanceof Cert.ResignColdCommittee) {
+        return true;
+      }
+    }
+    if (!tx.governance().votes().isEmpty()) {
+      for (Governance.Voter voter : tx.governance().votes().keySet()) {
+        if (hotOf(voter) != null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The committee hot credential {@code voter} votes as, or null when it is a DRep, a stake pool,
+   * or a hash no credential can carry. The {@link Governance.Role} ordinal is the wire voter tag (0
+   * hot key, 1 hot script).
+   */
+  private static Credential hotOf(Governance.Voter voter) {
+    byte[] hash = voter.hash();
+    if (hash.length != 28) {
+      return null;
+    }
+    return switch (voter.role()) {
+      case CC_HOT_KEY -> Credential.keyHash(hash);
+      case CC_HOT_SCRIPT -> Credential.scriptHash(hash);
+      case DREP_KEY, DREP_SCRIPT, POOL_KEY -> null;
+    };
   }
 
   /** Pin the exact parent/pass-local governance state used for vote validation. */
@@ -1228,9 +1567,52 @@ public final class LedgerValidator implements AdmissionRules {
     this.govStateRequired = true;
   }
 
-  /** Fold one already-validated transaction into this pass's certificate overlay. */
+  /**
+   * Fold one already-validated transaction into this pass's certificate overlay, with no view the
+   * caller keeps in step. Kept for callers that fold only here; the mempool uses {@link
+   * #replayCertificateEffects(Transaction, CertState)}.
+   */
   void replayCertificateEffects(Transaction tx) {
+    replayCertificateEffects(tx, null);
+  }
+
+  /**
+   * Fold one already-validated transaction into this pass's certificate overlay.
+   *
+   * <p>{@code callerView} is the view of the caller's own accumulator AFTER the caller folded
+   * {@code tx} into it ({@code Mempool.foldIntoCertStatePass}), or null when the caller folds
+   * nowhere else. The accumulator's maps are live, so a validator holding an earlier view of it
+   * already sees the transaction through them. The committee is not: it is an immutable value a
+   * tag-14/15 certificate replaces, and {@link CertState.Accumulator#state()} then hands out a
+   * fresh view. A validator that kept the old view would judge every later committee vote and
+   * certificate of the pass against the committee as it was before this transaction (NDC fix2, item
+   * 1), so the new view replaces the old one here.
+   */
+  void replayCertificateEffects(Transaction tx, CertState callerView) {
+    if (certState != null && certState.isLive() && !ownsCertState()) {
+      // The caller handed this validator the live state of its own accumulator
+      // (Mempool.beginAccountsPass) and folds every replayed transaction into it before calling
+      // here, so folding again would only repeat it on a copy. The DRep-delegation overlay is the
+      // validator's own and is still advanced.
+      if (callerView != null && callerView.isLive()) {
+        // Same accumulator, fresh view: take the committee the caller's fold reached.
+        certState = callerView;
+      }
+      recordDRepDelegationEffects(tx);
+      return;
+    }
+    // Backlog (NDC-4 review, pre-existing with the immutable fold): once applyTransaction has
+    // accepted a certificate transaction this validator owns its own accumulator, and the caller's
+    // applyDelta of that same transaction reaches here and folds it a second time. Every fold is
+    // idempotent except PoolRegister, whose repeat stages the pool's own vrf as its future vrf
+    // for the rest of the pass; the pass is discarded at the next beginAccountsPass. Skipping the
+    // repeat needs the validator to remember the last transaction it folded; not done here.
     recordCertificateEffects(tx);
+  }
+
+  /** Whether {@link #certState} is the live view of this validator's own accumulator. */
+  private boolean ownsCertState() {
+    return certAccumulator != null && certAccumulator.state() == certState;
   }
 
   /** Fold one already-validated transaction into this pass's governance overlay. */
@@ -1285,15 +1667,29 @@ public final class LedgerValidator implements AdmissionRules {
       // DijkstraLedgerValidator's per-level path calls it directly (its levels' certificates never
       // reach applyTransaction). Under W42 the check is the occurrence count.
       requirePoolVrfKey(tx);
+      // NDC-4: the minimum cost is a pure function of the parameters, but they move at an epoch
+      // boundary, so a held registration is re-checked here like the VRF key.
+      requirePoolMinCostArmed(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
+    requireDelegateePoolsRegistered(tx); // NDC-4: the pool a held delegation names may have retired
     requireDRepRegistrations(tx);
+    requirePoolRetirementsRegistered(tx); // NDC-4: or the pool a held retirement names
+    if (!tx.governance().votes().isEmpty()) {
+      // NDC-B4: GOV runs the unelected-voters test before the proposal fold (Gov.hs:478-481 against
+      // :568-570), so its structured failure is the first one reported.
+      requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10)
+    }
     if (!tx.governanceProposals().isEmpty()) {
-      requireGovernanceProposals(tx);
+      requireGovernanceProposals(tx, armedGate);
     }
     if (!tx.governance().votes().isEmpty()) {
       requireVotersRegistered(tx);
+      requirePoolVotersExist(tx, armedGate); // NDC-4: GOV VotersDoNotExist, stake pools
+      requireNotUnelectedBeforeEleven(tx); // the MEMPOOL rule's policy (pv <= 10), after GOV's
+      requireVoteActionsAndBootstrap(tx);
+      requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // NDC-3: GOV Sum 9
       requireDisallowedVoters(tx);
     }
   }
@@ -1496,7 +1892,21 @@ public final class LedgerValidator implements AdmissionRules {
    * re-registration, while a rejected transaction contributes no state.
    */
   private void recordCertificateEffects(Transaction tx) {
-    certState = certStateAfterCertificates(tx);
+    if (certState != null && pparams != null && !tx.certificates().isEmpty()) {
+      if (!ownsCertState()) {
+        // First accepted certificate of this state: copy it once, then fold in place. A live
+        // state given from outside is copied too, so this validator never writes into it.
+        certAccumulator = new CertState.Accumulator(certState);
+        certState = certAccumulator.state();
+      }
+      certAccumulator.apply(tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+      // The maps are live, the committee is an immutable value a tag-14/15 certificate replaces:
+      // re-read the view so a later transaction of the pass sees the new committee (NDC-4 K).
+      certState = certAccumulator.state();
+    } else if (certState != null && !tx.certificates().isEmpty()) {
+      // No deposits to record (no pparams), but the committee fold needs none: keep it advancing.
+      certState = certStateAfterCertificates(tx);
+    }
     recordDRepDelegationEffects(tx);
   }
 
@@ -1594,8 +2004,12 @@ public final class LedgerValidator implements AdmissionRules {
    * it: a transaction rejected by GOV must contribute no certificate effects to the pass.
    */
   private CertState certStateAfterCertificates(Transaction tx) {
-    if (certState == null || pparams == null || tx.certificates().isEmpty()) {
+    if (certState == null || tx.certificates().isEmpty()) {
       return certState;
+    }
+    if (pparams == null) {
+      // No deposits to record, but the committee fold needs none: keep it advancing in a pass.
+      return certState.withCommittee(certState.committee().applyCerts(tx.certificates().certs()));
     }
     return certState.applyCertificates(
         tx.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
@@ -1677,10 +2091,21 @@ public final class LedgerValidator implements AdmissionRules {
     // declared coin, so it does not reach them either. Kept at this position so a chain-valid tx
     // reports them in the same order as before.
     if (blockTx.valid()) {
+      // NDC-4 POOL Sum 0: upstream tests membership before the epoch bound (Pool.hs:308 precedes
+      // :309-321). Count-only (MonitoredRule), like every NDC-4 rule on the block path.
+      blockMonitored(MonitoredRule.POOL_RETIRE_REGISTERED, () -> monitorPoolRetirements(tx));
       requireCertificateDeposits(tx);
+      // NDC-4 DELEG: Deleg.hs:283-299 (delegator, delegatee pool, delegatee DRep), count-only.
+      blockMonitored(
+          MonitoredRule.DELEG_DELEGATOR_REGISTERED, () -> requireDelegatorsRegistered(tx));
+      blockMonitored(MonitoredRule.DELEG_DELEGATEE_POOL, () -> monitorDelegateePools(tx));
+      blockMonitored(MonitoredRule.DELEG_DELEGATEE_DREP, () -> requireDelegateeDRepsRegistered(tx));
       requirePoolRetirementEpoch(tx, slot);
       requirePoolRewardAccountNetwork(tx); // WrongNetworkPOOL: a POOL rule, so this arm only
       requirePoolMetadataHash(tx); // PoolMedataHashTooBig: a POOL rule too (E1)
+      // NDC-4 POOL Sum 3: upstream runs it after the metadata hash, before the VRF test. Count-only
+      // until a soak over real history shows no disagreement (MonitoredRule.POOL_MIN_COST).
+      blockMonitored(MonitoredRule.POOL_MIN_COST, () -> requirePoolMinCost(tx));
       // LF4: POOL Sum 7 BlsKeyInvalidProofOfPossession, rc-2026w41 only; upstream runs it after the
       // metadata hash and before the VRF uniqueness (Dijkstra/Rules/Pool.hs:252-261 at 505fa722).
       requirePoolBlsKeyPossession(tx, blockTx.bodyBytes());
@@ -1695,6 +2120,10 @@ public final class LedgerValidator implements AdmissionRules {
       } else {
         blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
       }
+      // NDC-4 committee: GOVCERT Sum 3/5 on the tag-14/15 certificates, then the committee voters
+      // (GOV Sum 18 from major 11, Sum 14). Count-only, and silent while the committee is unwired.
+      blockMonitored(MonitoredRule.COMMITTEE_CERTS, () -> judgeCommitteeCertificates(tx));
+      blockMonitored(MonitoredRule.COMMITTEE_VOTERS, () -> judgeCommitteeVotersOnBlock(tx));
     }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
@@ -1725,9 +2154,9 @@ public final class LedgerValidator implements AdmissionRules {
     // they
     // pass by construction; only adversarial/non-canonical txs are newly rejected.
     // (Collateral-input
-    // existence is covered by requireCollateralRules on the redeemers-bearing arm and the
-    // chain-invalid branch, and by requireCollateralInputsResolve on the redeemer-less arm —
-    // L-COLW; value size/too-big is already pre-split above.)
+    // existence is covered by requireCollateralRules on the redeemers-bearing arm and by
+    // requireCollateralInputsResolve on the redeemer-less arm, for both is_valid arms —
+    // L-COLW, NDC-5 (a); value size/too-big is already pre-split above.)
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
     requireOutputAddresses(tx, true); // L-NET-POINTER: the tightening is monitored
@@ -1739,36 +2168,49 @@ public final class LedgerValidator implements AdmissionRules {
     // D-AUX: UTXOW's auxiliary-data binding. Unconditional, because UTXOW sits above UTXOS where
     // the is_valid split happens, so it binds on the chain-invalid branch too.
     requireAuxiliaryData(blockTx.bodyBytes(), blockTx.auxBytes());
+    // NDC-2: UTXOW's script well-formedness (validateScriptsWellFormed: MalformedScriptWitnesses /
+    // MalformedReferenceScripts), after the metadata test and before the script-integrity hash in
+    // upstream's order (Babbage Rules/Utxow.hs:389-397). Above the is_valid split, so it binds on
+    // the chain-invalid arm too. Count-only until the monitored soak shows zero divergences.
+    blockMonitored(
+        MonitoredRule.SCRIPT_WELL_FORMED,
+        () -> judgeScriptsWellFormed(tx, blockTx.witnessSet(), true));
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
-    // binds on EVERY redeemers-bearing tx, is_valid irrelevant. The chain-INVALID branch reaches
-    // the same family through applyInvalid below (unconditionally, see its javadoc), so only the
-    // chain-VALID branch needs it here. Ordered AFTER the ExUnits cap so the cheap
-    // attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's STS
-    // accumulates every failure, so the relative order of two rejections is free.
+    // binds on EVERY redeemers-bearing tx, is_valid irrelevant. Ordered AFTER the ExUnits cap so
+    // the cheap attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's
+    // STS accumulates every failure, so the relative order of two rejections is free.
+    // NDC-5 (a), vector 00052: the split runs for BOTH is_valid arms, ahead of the phase-2 verdict.
+    // UTXO (feesOK, then validateBadInputsUTxO over allInputs) sits below UTXOW and above UTXOS,
+    // where the is_valid claim is judged, so a chain-invalid tx whose collateral does not resolve
+    // is BadInputsUTxO, not the tag mismatch. No verdict moves: applyInvalid re-runs
+    // requireCollateralRules for the same transaction (idempotent, read-only), and the only code
+    // between here and there (followScriptPlan, requireScriptIntegrity, evaluatePhase2) mutates
+    // no state; requireCollateralInputsResolve fails a subset of what requireCollateralRules does.
     if (blockTx.valid()) {
       // D-POP: the tag-19 proof of possession is a CERTS rule, and LEDGER runs CERTS only for
       // IsValid True (Conway Rules/Ledger.hs:361, Dijkstra :392). Judging it on a chain-invalid
       // transaction would reject a block the network accepts.
       requireLeiosKeyRegistrations(tx, false);
-      if (!blockTx.witnessSet().redeemers().isEmpty()) {
-        requireCollateralRules(tx);
-      } else {
-        // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
-        // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
-        // is NOT gated, and allInputs includes the collateral. Cover the redeemer-less hole.
-        requireCollateralInputsResolve(tx);
-      }
     }
-    // The chain-INVALID branch needs neither arm: applyInvalid runs requireCollateralRules
-    // unconditionally (see its javadoc), which subsumes both.
+    if (!blockTx.witnessSet().redeemers().isEmpty()) {
+      requireCollateralRules(tx);
+    } else {
+      // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
+      // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
+      // is NOT gated, and allInputs includes the collateral. Cover the redeemer-less hole.
+      requireCollateralInputsResolve(tx);
+    }
+    // The chain-INVALID branch still re-runs requireCollateralRules in applyInvalid
+    // (unconditionally, see its javadoc), after witnesses.
     ScriptPurposePlan.Plan scriptPlan = followScriptPlan(tx, blockTx.witnessSet());
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    noteTextMeasure(tx, blockTx, phase2);
     // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
     // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
     // as
@@ -1823,7 +2265,12 @@ public final class LedgerValidator implements AdmissionRules {
     blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
     requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
-    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
+    requireGovernanceProposals(tx, this::blockMonitored); // GOV: deposit + reward-account network
+    // NDC-3/NDC-4 (GOV): the voter and expiry rules count here (MonitoredRule) until soak evidence
+    // flips them; admission enforces the same rules (applyTransaction).
+    blockMonitored(MonitoredRule.GOV_VOTERS_EXIST, () -> requireVotersExistOnBlock(tx));
+    requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
+    requireVotesNotExpired(tx, this::blockMonitored, slot);
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     spendAndProduce(tx);
     // #204: only the chain-VALID branch reaches here — a chain-invalid tx returned above via
@@ -1980,6 +2427,70 @@ public final class LedgerValidator implements AdmissionRules {
       }
       reader.skipValue();
     }
+  }
+
+  /**
+   * NDC-2: UTXOW's {@code validateScriptsWellFormed} (cardano-ledger {@code a8202cd7f3} {@code
+   * Babbage/Rules/Utxow.hs:249-290}): every Plutus witness script and every output /
+   * collateral-return reference script must deserialise at the ledger's protocol version, else
+   * {@code MalformedScriptWitnesses} (Sum 16) / {@code MalformedReferenceScripts} (Sum 17). See
+   * {@link ScriptWellFormedness} for what "valid" means and where the phase-2 boundary lies.
+   * Admission calls this directly, so it enforces; the Conway block path runs {@link
+   * #judgeScriptsWellFormed} inside {@link #blockMonitored} and counts a judgement for {@link
+   * MonitoredRule#SCRIPT_WELL_FORMED}.
+   */
+  void requireScriptsWellFormed(Transaction tx, WitnessSet witnessSet) {
+    if (scriptWellFormedMonitored) {
+      // A Dijkstra block-path judge reaches this through requireInputsAndWitnesses: count-first.
+      blockMonitored(
+          MonitoredRule.SCRIPT_WELL_FORMED, () -> judgeScriptsWellFormed(tx, witnessSet, true));
+    } else {
+      // Admission: enforced, and no counter touched (admission validators may be shared).
+      judgeScriptsWellFormed(tx, witnessSet, false);
+    }
+  }
+
+  private void judgeScriptsWellFormed(Transaction tx, WitnessSet witnessSet, boolean count) {
+    // The generation phase 2 itself reads (Phase2Validator.evaluateScripts on Conway, the
+    // transaction's own on a Dijkstra level, NDC-A12): one plutus release for a script's
+    // well-formedness and its evaluation.
+    ScriptWellFormedness.Verdict verdict =
+        ScriptWellFormedness.judge(
+            tx, witnessSet, plutusV4WellFormedScripts, protocolMajor, wellFormedGeneration());
+    if (count && verdict.judged() > 0) {
+      noteJudged(MonitoredRule.SCRIPT_WELL_FORMED);
+    }
+    ScriptWellFormedness.raiseIfMalformed(tx, verdict);
+  }
+
+  /**
+   * NDC-2: leave {@link #requireScriptsWellFormed} out of {@link #requireInputsAndWitnesses}; the
+   * caller runs {@link #requireDeferredScriptsWellFormed} later. For the top transaction of a
+   * Dijkstra hierarchy, whose aggregate missing / extraneous script test runs after the
+   * sub-transactions.
+   */
+  public void setScriptWellFormedDeferred(boolean deferred) {
+    this.scriptWellFormedDeferred = deferred;
+  }
+
+  /**
+   * NDC-2: the script well-formedness test a {@link #setScriptWellFormedDeferred deferred}
+   * validator left out of {@link #requireInputsAndWitnesses}. The Dijkstra hierarchy judge calls it
+   * for the top transaction after the aggregate missing / extraneous script test, as UTXOW orders
+   * them (Utxow.hs:277 then :301, pin d93c6546).
+   */
+  public void requireDeferredScriptsWellFormed(Transaction tx, WitnessSet witnessSet) {
+    requireScriptsWellFormed(tx, witnessSet);
+  }
+
+  /**
+   * NDC-2: route {@link #requireScriptsWellFormed} through {@link
+   * MonitoredRule#SCRIPT_WELL_FORMED}'s count-first posture instead of enforcing it. For a caller
+   * that judges a followed BLOCK through {@link #requireInputsAndWitnesses} or {@link
+   * #applyTransaction} (the Dijkstra hierarchy judge); admission leaves it off and enforces.
+   */
+  public void setScriptWellFormedMonitored(boolean monitored) {
+    this.scriptWellFormedMonitored = monitored;
   }
 
   /**
@@ -2251,7 +2762,65 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     return Phase2Validator.evaluateScripts(
-        tx, witnessSet, pparams, utxo, phase2SlotTime, protocolMajor, plan);
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        phase2SlotTime,
+        protocolMajor,
+        plan,
+        blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
+            ? CostModel.TextMeasureMode.ENFORCE
+            : CostModel.TextMeasureMode.COUNT);
+  }
+
+  /**
+   * NDC-1, {@link MonitoredRule#PLUTUS_TEXT_MEMORY}: record what the semantics variant's {@code
+   * Text} measure (characters under A-C, below protocol major 11) would have changed in {@code
+   * phase2}, which was costed with the legacy measure (count mode). A chain-valid transaction the
+   * variant measure would have failed is a harmful divergence: the rule would reject a transaction
+   * the chain accepted, so it is counted per rule and logged, and must be zero before the rule may
+   * be enforced. A chain-invalid ({@code is_valid = false}) one is the benign direction, a repair:
+   * the variant measure agrees with the chain where the legacy one did not; it is logged only.
+   * Nothing here changes the transition. When the rule is enforced the measure is already in {@code
+   * phase2}'s verdict and the count is zero.
+   */
+  private void noteTextMeasure(
+      Transaction tx, ConwayBlockBody.BlockTransaction blockTx, Phase2Validator.Result phase2) {
+    if (blockTx.witnessSet().hasPlutus() && protocolMajor < CostModelFromFlat.VAN_ROSSEM_PV) {
+      noteJudged(MonitoredRule.PLUTUS_TEXT_MEMORY); // a Plutus tx costed under variants A-C
+    }
+    if (phase2.textMeasureDisagreements() == 0) {
+      return;
+    }
+    if (!blockTx.valid()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[phase2] text-measure repair "
+              + id(tx)
+              + " (is_valid=false; the character measure fails it)");
+      return;
+    }
+    String detail =
+        "tx "
+            + id(tx)
+            + ": the character-count Text measure exhausts "
+            + phase2.textMeasureDisagreements()
+            + " redeemer budget(s) the legacy bytes/4 measure stayed within, though the chain"
+            + " accepted the scripts";
+    monitoredDivergences.merge(MonitoredRule.PLUTUS_TEXT_MEMORY, 1L, Long::sum);
+    monitoredDetails
+        .computeIfAbsent(MonitoredRule.PLUTUS_TEXT_MEMORY, ignored -> new ArrayList<>())
+        .add(detail);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ "
+            + MonitoredRule.PLUTUS_TEXT_MEMORY
+            + " divergence: "
+            + detail
+            + " (monitor-only; -D"
+            + MonitoredRule.PLUTUS_TEXT_MEMORY.property()
+            + "=true enforces)");
   }
 
   /**
@@ -2408,8 +2977,10 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.NonAdaCollateral(0, new MultiAsset(nonAda)));
     }
-    BigInteger collected =
-        ExactCoinArithmetic.subtract(collateralIn, returned, "collected collateral");
+    // NDC-5 (f): the collected balance is a SIGNED DeltaCoin upstream (collateral return above the
+    // inputs is a negative balance, not a decoding error). It is rejected below by Part 5 as a
+    // structured InsufficientCollateral; before, a guard threw a text reason with no structure.
+    BigInteger collected = collateralIn.subtract(returned);
     // L2: gate on PRESENCE, not on the value being nonzero. Babbage Rules/Utxo.hs skips this
     // equality only for SNothing; an explicit SJust 0 must still equal the collected balance, and
     // a positive collected balance can satisfy the minimum-collateral percentage while the
@@ -2436,39 +3007,45 @@ public final class LedgerValidator implements AdmissionRules {
               : null);
     }
     // Part 5: collateral must cover fee * collateralPercentage% (Alonzo
-    // validateInsufficientCollateral). Compared without division: collected * 100 >= fee * pct.
+    // validateInsufficientCollateral). Compared without division: collected * 100 >= fee * pct,
+    // on the SIGNED balance, so a negative balance fails for every percentage (pct 0 included:
+    // `bal * 100 >= 0` is false for bal < 0). No pparams = percentage 0.
     if (pparams != null && pparams.collateralPercentage() < 0) {
       throw new ValidationException("negative collateral percentage in tx " + id(tx));
     }
-    if (pparams != null && pparams.collateralPercentage() > 0) {
-      BigInteger fee = ExactCoinArithmetic.coin(tx.fee(), "declared fee");
-      BigInteger supplied =
-          ExactCoinArithmetic.multiply(collected, 100, "collateral comparison multiplier");
-      BigInteger requiredProduct =
-          ExactCoinArithmetic.multiply(
-              fee, pparams.collateralPercentage(), "collateral percentage");
-      if (supplied.compareTo(requiredProduct) < 0) {
-        // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
-        // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
-        // up — upstream rationalToCoinViaCeiling) (#102).
-        BigInteger required =
-            requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
-        throw new ValidationException(
-            "insufficient collateral: "
-                + collected
-                + " * 100 < fee "
-                + fee
-                + " * "
-                + pparams.collateralPercentage()
-                + "% in tx "
-                + id(tx),
-            // `collected` is a DeltaCoin — SIGNED on the wire (writeInt), so 63 bits is its true
-            // bound; `required` is a Coin — unsigned uint64, so it takes the full 64 (T20/F10).
-            collected.bitLength() <= 63 && required.bitLength() <= 64
-                ? new ConwayApplyTxErr.InsufficientCollateral(
-                    collected.longValueExact(), required.longValue())
-                : null);
-      }
+    long percentage = pparams == null ? 0 : pparams.collateralPercentage();
+    // The declared fee is only read as a Coin when a percentage is charged (as before); pct 0
+    // requires nothing but a non-negative balance.
+    BigInteger requiredProduct =
+        percentage > 0
+            ? ExactCoinArithmetic.multiply(
+                ExactCoinArithmetic.coin(tx.fee(), "declared fee"),
+                percentage,
+                "collateral percentage")
+            : BigInteger.ZERO;
+    if (collected.signum() < 0
+        || (percentage > 0
+            && collected.multiply(BigInteger.valueOf(100)).compareTo(requiredProduct) < 0)) {
+      // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
+      // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
+      // up — upstream rationalToCoinViaCeiling) (#102).
+      BigInteger required =
+          requiredProduct.add(BigInteger.valueOf(99)).divide(BigInteger.valueOf(100));
+      throw new ValidationException(
+          "insufficient collateral: "
+              + collected
+              + " * 100 < fee "
+              + Long.toUnsignedString(tx.fee())
+              + " * "
+              + percentage
+              + "% in tx "
+              + id(tx),
+          // `collected` is a DeltaCoin — SIGNED on the wire (writeInt), so 63 bits is its true
+          // bound; `required` is a Coin — unsigned uint64, so it takes the full 64 (T20/F10).
+          collected.bitLength() <= 63 && required.bitLength() <= 64
+              ? new ConwayApplyTxErr.InsufficientCollateral(
+                  collected.longValueExact(), required.longValue())
+              : null);
     }
   }
 
@@ -2669,7 +3246,7 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>RUL-81: the bound is {@link #refScriptSizeCap()} — Conway's constant unless the parameter
    * set carries Dijkstra's governed {@code maxRefScriptSizePerTx}.
    */
-  private void requireRefScriptSizeCap(Transaction tx) {
+  public void requireRefScriptSizeCap(Transaction tx) {
     requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
   }
 
@@ -3339,8 +3916,11 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     if (tx.networkId() != networkId) {
+      // ConwayUtxoPredFailure.WrongNetworkInTxBody (UTXO Sum 16; Dijkstra Sum 15): the Mismatch
+      // of the expected and the supplied network id (NDC-5 g).
       throw new ValidationException(
-          "tx body on wrong network (" + tx.networkId() + " != " + networkId + ") in tx " + id(tx));
+          "tx body on wrong network (" + tx.networkId() + " != " + networkId + ") in tx " + id(tx),
+          new ConwayApplyTxErr.WrongNetworkInTxBody(networkId, tx.networkId()));
     }
   }
 
@@ -3371,16 +3951,30 @@ public final class LedgerValidator implements AdmissionRules {
             new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
       }
     }
+    List<byte[]> wrongWithdrawals = new ArrayList<>();
     for (byte[] account : tx.withdrawalRewardAccounts()) {
       if (account.length > 0 && (account[0] & 0x0F) != networkId) {
-        throw new ValidationException(
-            "withdrawal reward account on wrong network ("
-                + (account[0] & 0x0F)
-                + " != "
-                + networkId
-                + ") in tx "
-                + id(tx));
+        wrongWithdrawals.add(account);
       }
+    }
+    if (!wrongWithdrawals.isEmpty()) {
+      byte[] first = wrongWithdrawals.get(0);
+      // ConwayUtxoPredFailure.WrongNetworkWithdrawal (UTXO Sum 8): the expected network and the
+      // NonEmptySet of EVERY withdrawal account on another network
+      // (validateWrongNetworkWithdrawal).
+      // Dijkstra has no such constructor (its UTXO sum lacks tag 8), so there the reason stays
+      // text-only rather than invent a wire form.
+      throw new ValidationException(
+          "withdrawal reward account on wrong network ("
+              + (first[0] & 0x0F)
+              + " != "
+              + networkId
+              + ") in tx "
+              + id(tx),
+          protocolMajor < DIJKSTRA_FIRST_MAJOR
+              ? new ConwayApplyTxErr.WrongNetworkWithdrawal(
+                  networkId, sortedAccountSet(wrongWithdrawals))
+              : null);
     }
     if (tx.collateral().returnOutput() != null) {
       int net = Addresses.networkId(tx.collateral().returnOutput().address());
@@ -3396,6 +3990,44 @@ public final class LedgerValidator implements AdmissionRules {
                 networkId, List.of(tx.collateral().returnOutput().address())));
       }
     }
+  }
+
+  /**
+   * The accounts as a {@code Set AccountAddress} orders them: network, then credential with a
+   * script credential before a key credential (derived {@code Ord} of {@code AccountAddress} /
+   * {@code Credential}), then the credential hash. Bytes that are not a well-formed reward account
+   * sort last, by content, so the order stays total.
+   */
+  private static List<byte[]> sortedAccountSet(List<byte[]> accounts) {
+    List<byte[]> sorted = new ArrayList<>(accounts);
+    sorted.sort(LedgerValidator::compareAccounts);
+    return sorted;
+  }
+
+  private static int compareAccounts(byte[] x, byte[] y) {
+    int byWellFormed = Integer.compare(accountClass(x) / 2, accountClass(y) / 2);
+    if (byWellFormed != 0) {
+      return byWellFormed;
+    }
+    if (accountClass(x) / 2 == 1) {
+      return Arrays.compareUnsigned(x, y);
+    }
+    int byNetwork = Integer.compare(x[0] & 0x0F, y[0] & 0x0F);
+    if (byNetwork != 0) {
+      return byNetwork;
+    }
+    int byCredentialKind = Integer.compare(accountClass(x), accountClass(y));
+    return byCredentialKind != 0
+        ? byCredentialKind
+        : Arrays.compareUnsigned(x, 1, x.length, y, 1, y.length);
+  }
+
+  /** 0 for a script-credential account, 1 for a key-credential one, 2 for anything else. */
+  private static int accountClass(byte[] account) {
+    if (!Addresses.isAccountAddress(account)) {
+      return 2;
+    }
+    return Addresses.rewardAccountCredential(account).isScript() ? 0 : 1;
   }
 
   /**
@@ -3525,13 +4157,32 @@ public final class LedgerValidator implements AdmissionRules {
    *       TreasuryWithdrawalsNetworkIdMismatch}).
    * </ul>
    *
-   * The remaining <em>governance-state-dependent</em> GOV checks stay separate — vote semantics
-   * ({@code GovActionsDoNotExist}, {@code DisallowedVoters}, {@code VotersDoNotExist}, {@code
-   * VotingOnExpiredGovAction}), prev-action chaining ({@code InvalidPrevGovActionId}), and
-   * committee/DRep membership — because bean's live governance view is not yet authoritative during
-   * every per-tx validation path. A no-op for a tx with no proposals.
+   * Four more rules judge against the enacted or accumulated state and run through {@code gate}:
+   *
+   * <ul>
+   *   <li>a treasury withdrawal's target accounts must be registered after this transaction's
+   *       certificates ({@code TreasuryWithdrawalReturnAccountsDoNotExist}, {@link
+   *       MonitoredRule#GOV_TREASURY_ACCOUNTS}), at the same bootstrap guard as the return account;
+   *   <li>a {@code ParameterChange} or {@code TreasuryWithdrawals} must carry the enacted
+   *       constitution's guardrails script ({@code InvalidGuardrailsScriptHash}, {@link
+   *       MonitoredRule#GOV_GUARDRAILS}), judged when {@link EnactedGovView} is supplied;
+   *   <li>a proposal's parent must be its lineage's enacted root or a tabled action of that lineage
+   *       ({@code InvalidPrevGovActionId}, {@link MonitoredRule#GOV_PREV_ACTION}).
+   * </ul>
+   *
+   * Admission passes {@link #armedGate}; the block path counts them ({@link #blockMonitored}). The
+   * remaining GOV checks stay separate — vote semantics ({@link #requireDisallowedVoters}, {@link
+   * #requireVotesNotExpired}) and voter existence ({@link #requireVotersRegistered}, {@link
+   * #requirePoolVotersExist}). A no-op for a tx with no proposals.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:497-570} runs, per proposal,
+   * the return account, the treasury accounts, the deposit, the return network, then for a treasury
+   * withdrawal the target network, the guardrails and the zero sum (for a parameter change the
+   * guardrails), and last the parent. This method keeps its own earlier positions for the deposit
+   * and the return account (the NDC-5 order work owns them) and inserts the new rules at their
+   * upstream positions relative to their neighbours.
    */
-  private void requireGovernanceProposals(Transaction tx) {
+  private void requireGovernanceProposals(Transaction tx, GovGate gate) {
     if (tx.governanceProposals().isEmpty()) {
       return;
     }
@@ -3572,7 +4223,9 @@ public final class LedgerValidator implements AdmissionRules {
                 + id(tx));
       }
     }
-    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+    List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
+    for (int proposalIndex = 0; proposalIndex < proposals.size(); proposalIndex++) {
+      Governance.ProposalProcedure proposal = proposals.get(proposalIndex);
       if (pparams != null
           && pparams.govActionDeposit() > 0
           && proposal.deposit() != pparams.govActionDeposit()) {
@@ -3604,24 +4257,24 @@ public final class LedgerValidator implements AdmissionRules {
       if (returnAccountsJudged
           && !GovStateChecks.unregisteredReturnAccounts(List.of(proposal), afterCertificates)
               .isEmpty()) {
+        // ConwayGovPredFailure.ProposalReturnAccountDoesNotExist (GOV Sum 16): the AccountAddress
+        // of the first proposal whose return account is not registered (NDC-5 g).
         throw new ValidationException(
             "proposal return account stake credential is not registered "
                 + "(ProposalReturnAccountDoesNotExist) in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.ProposalReturnAccountDoesNotExist(account));
+      }
+      if (returnAccountsJudged
+          && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals targets) {
+        // NDC-4: GOV Sum 17, on the state CERTS left, at the return account's bootstrap guard.
+        gate.judge(
+            MonitoredRule.GOV_TREASURY_ACCOUNTS,
+            () -> requireTreasuryAccounts(tx, targets, afterCertificates));
       }
       if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
-        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
-        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
-        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
-        // and false-rejects a block the network accepts.
-        if (withdrawals.totalWithdrawal().signum() <= 0) {
-          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
-          // (#102).
-          throw new ValidationException(
-              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
-              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
-        }
         // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
+        // Upstream tests it before the guardrails and the zero sum (Gov.hs:539-549).
         if (networkId >= 0) {
           for (byte[] target : withdrawals.rewardAccounts()) {
             if (target.length > 0 && (target[0] & 0x0F) != networkId) {
@@ -3643,8 +4296,11 @@ public final class LedgerValidator implements AdmissionRules {
         // GOV23-1: TreasuryWithdrawalReturnAccountsDoNotExist — every beneficiary account the
         // action pays must be registered after this transaction's certificates (the post-bootstrap
         // form of ProposalReturnAccountDoesNotExist). After the two checks above so transactions
-        // without CertState, or failing those checks first, report exactly as before.
+        // without CertState, or failing those checks first, report exactly as before. Immediate
+        // throw at admission (armed or not); on the block path the same verdict is counted via
+        // GOV_TREASURY_ACCOUNTS (the gate.judge call above) instead.
         if (returnAccountsJudged
+            && gate == armedGate
             && !GovStateChecks.unregisteredTreasuryWithdrawalAccounts(
                     List.of(proposal), afterCertificates)
                 .isEmpty()) {
@@ -3652,6 +4308,18 @@ public final class LedgerValidator implements AdmissionRules {
               "treasury withdrawal target account stake credential is not registered "
                   + "(TreasuryWithdrawalReturnAccountsDoNotExist) in tx "
                   + id(tx));
+        }
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
+        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
+        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
+        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
+        // and false-rejects a block the network accepts.
+        if (withdrawals.totalWithdrawal().signum() <= 0) {
+          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+          // (#102).
+          throw new ValidationException(
+              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
+              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
         }
       } else if (proposal.action()
           instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
@@ -3680,7 +4348,66 @@ public final class LedgerValidator implements AdmissionRules {
         // GOV23-2: every added member must expire strictly after the current epoch
         // (ExpirationEpochTooSmall), judged at the recorded validation slot.
         requireCommitteeTermEpoch(tx, validationSlot);
+      } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
       }
+      // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
+      final int index = proposalIndex;
+      gate.judge(
+          MonitoredRule.GOV_PREV_ACTION,
+          () ->
+              settle(
+                  MonitoredRule.GOV_PREV_ACTION,
+                  GovTxRules.prevActionChains(
+                      tx, index, govState, enactedGovView, govStateRequired)));
+    }
+  }
+
+  /**
+   * GOV {@code TreasuryWithdrawalReturnAccountsDoNotExist} (Sum 17) for one treasury-withdrawal
+   * proposal, judged on the certificate state this transaction's certificates leave (see {@link
+   * GovStateChecks#unregisteredTreasuryAccounts}). Not judged without a certificate state: an armed
+   * validator has already failed closed on it, for the return account, ahead of this.
+   */
+  private void requireTreasuryAccounts(
+      Transaction tx,
+      Governance.GovAction.TreasuryWithdrawals withdrawals,
+      CertState afterCertificates) {
+    if (afterCertificates == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.GOV_TREASURY_ACCOUNTS);
+    List<byte[]> missing =
+        GovStateChecks.unregisteredTreasuryAccounts(withdrawals, afterCertificates);
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          missing.size()
+              + " treasury withdrawal account(s) not registered"
+              + " (TreasuryWithdrawalReturnAccountsDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist(missing));
+    }
+  }
+
+  /**
+   * GOV {@code InvalidGuardrailsScriptHash} (Sum 11) for one proposal (see {@link
+   * GovStateChecks#guardrailMismatch}). Not judged without an {@link EnactedGovView}: the
+   * constitution is never guessed.
+   */
+  private void requireGuardrails(Transaction tx, Governance.ProposalProcedure proposal) {
+    EnactedGovView view = enactedGovView;
+    if (view == null || view.guardrailScriptHash() == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.GOV_GUARDRAILS);
+    Optional<ConwayApplyTxErr.InvalidGuardrailsScriptHash> mismatch =
+        GovStateChecks.guardrailMismatch(proposal.action(), view.guardrailScriptHash());
+    if (mismatch.isPresent()) {
+      throw new ValidationException(
+          "proposal guardrails script hash differs from the constitution's"
+              + " (InvalidGuardrailsScriptHash) in tx "
+              + id(tx),
+          mismatch.get());
     }
   }
 
@@ -3861,14 +4588,50 @@ public final class LedgerValidator implements AdmissionRules {
    * completeness judgement), so an incomplete governance view can never cause a false reject. A
    * no-op when the tx casts no votes or no resolver is configured.
    *
-   * <p>GOV {@code DisallowedVotesDuringBootstrap} is judged here too, on the same resolved action
-   * and ahead of {@code DisallowedVoters}, as {@code conwayGovTransition} orders the two tests
-   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:606-608}): see {@link
-   * #voterMayVoteDuringBootstrap}. It binds only while {@link #protocolMajor} is the bootstrap
-   * major, so a validator no enacted major was wired into (the compiled-in default) never judges
-   * it.
+   * <p>This is the last test of the vote group. {@code GovActionsDoNotExist} and {@code
+   * DisallowedVotesDuringBootstrap} come before it, and {@code VotingOnExpiredGovAction} between
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-608}): see {@link
+   * #requireVoteActionsAndBootstrap} and {@link #requireVotesNotExpired}.
    */
   private void requireDisallowedVoters(Transaction tx) {
+    for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
+        tx.governance().votes().entrySet()) {
+      Governance.Voter voter = entry.getKey();
+      for (Governance.GovActionId actionId : entry.getValue().keySet()) {
+        Optional<Governance.GovAction> action = votedAction(tx, actionId);
+        if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
+          // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
+          // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
+          ConwayApplyTxErr.Voter wireVoter =
+              new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash());
+          throw new ValidationException(
+              "voter "
+                  + voter.role()
+                  + " not allowed to vote on "
+                  + action.get().getClass().getSimpleName()
+                  + " (DisallowedVoters) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.DisallowedVoters(
+                  List.of(
+                      new ConwayApplyTxErr.VoterVote(
+                          wireVoter, new Transaction.Input(actionId.txId(), actionId.index())))));
+        }
+      }
+    }
+  }
+
+  /**
+   * The first two tests of the vote group, in the order {@code conwayGovTransition} runs them
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-607}; the same lines in
+   * {@code cardano-ledger-conway-1.22.1.0}): {@code GovActionsDoNotExist} when the governance state
+   * is required (a vote on an action bean cannot resolve is otherwise deferred), then {@code
+   * DisallowedVotesDuringBootstrap} while {@link #protocolMajor} is the bootstrap major. They run
+   * before {@code VotingOnExpiredGovAction} ({@link #requireVotesNotExpired}), which runs before
+   * the role matrix ({@link #requireDisallowedVoters}), so a transaction with several of these
+   * defects is named as the stock node names it. The verdict of a transaction is the same in any
+   * order.
+   */
+  private void requireVoteActionsAndBootstrap(Transaction tx) {
     for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> entry :
         tx.governance().votes().entrySet()) {
       Governance.Voter voter = entry.getKey();
@@ -3892,23 +4655,6 @@ public final class LedgerValidator implements AdmissionRules {
                   + action.get().getClass().getSimpleName()
                   + " during the bootstrap phase (DisallowedVotesDuringBootstrap) in tx "
                   + id(tx));
-        }
-        if (action.isPresent() && !voterMayVoteOn(voter.role(), action.get())) {
-          // ConwayGovPredFailure.DisallowedVoters (GOV Sum 5): NonEmpty (Voter, GovActionId). The
-          // Governance.Role ordinal is exactly the wire Voter tag (0 CC-key … 4 pool) (#102).
-          ConwayApplyTxErr.Voter wireVoter =
-              new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash());
-          throw new ValidationException(
-              "voter "
-                  + voter.role()
-                  + " not allowed to vote on "
-                  + action.get().getClass().getSimpleName()
-                  + " (DisallowedVoters) in tx "
-                  + id(tx),
-              new ConwayApplyTxErr.DisallowedVoters(
-                  List.of(
-                      new ConwayApplyTxErr.VoterVote(
-                          wireVoter, new Transaction.Input(actionId.txId(), actionId.index())))));
         }
       }
     }
@@ -4038,11 +4784,59 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction. */
+  /**
+   * Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction.
+   *
+   * <p><b>Rule order (NDC-5 / O1).</b> The groups run in cardano-ledger's {@code LEDGER} → {@code
+   * UTXOW} → {@code UTXO} order ({@code Conway/Rules/Ledger.hs}: reference-script cap :381,
+   * withdrawals-delegated :396, CERTS :411, GOV :426, then UTXOW :445 unconditionally; both {@code
+   * a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0}), so the <em>first reported</em> failure
+   * of a transaction with several defects is the one the stock node reports. Every rule here is a
+   * read that runs before {@link #spendAndProduce}, so the order moves only which predicate is
+   * named first, never whether the transaction is admitted.
+   */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     // WS74-B: the AdmissionCostProbe markers below are default-off measurement hooks (no-ops).
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.INPUTS);
+    // INPUTS: bean's precondition (it resolves the UTxO view every later rule reads), then the
+    // two LEDGER tests that precede CERTS.
     requireInputs(tx);
+    requireRefScriptSizeCap(tx); // RUL-03 — LEDGER validateRefScriptSize, binds at admission too
+    // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
+    // rejected by the node, so bean must not admit (and then diffuse or forge) one.
+    requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
+    // CERTS
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
+    requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
+    // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
+    // trustworthy (BEAN-AR-20260818-04).
+    requireCertificateDeposits(tx);
+    requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
+    // NDC-4 DELEG Sum 6 before Sum 5: Deleg.hs:231-233 checks a StakeVote's pool before its DRep.
+    requireDelegateePoolsRegistered(tx); // armed validators only
+    // GOVCERT membership and the DELEG delegatee DRep at the tip; armed validators only
+    requireDRepRegistrations(tx);
+    // NDC-4 POOL Sum 0, ahead of the epoch bound (Pool.hs:308 precedes :309); armed validators only
+    requirePoolRetirementsRegistered(tx);
+    // WS47 / W42-7-R1: under W42 the occurrence count replaces the duplication refusal (the same
+    // dispatch the O1(d)-reordered group below uses); the check is pure, so judging it in both
+    // groups reports the same verdict twice.
+    requirePoolVrfKey(tx);
+    requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
+    requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
+    requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
+    requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
+    // GOV
+    // NDC-B4: GOV Sum 18 precedes the proposal fold (Gov.hs:478-481 against :568-570)
+    requireElectedCommitteeVoters(tx); // GOV Sum 18 (pv > 10), before the proposals
+    requireGovernanceProposals(tx, armedGate); // GOV: proposal deposit + reward-account network
+    requireVotersRegistered(tx); // GOV: a DRep/committee voter exists; armed validators only
+    requirePoolVotersExist(tx, armedGate); // GOV: a stake-pool voter exists; armed validators only
+    requireNotUnelectedBeforeEleven(tx); // MEMPOOL rule (pv <= 10), after the structured ones
+    requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
+    requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // GOV: not an expired action
+    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    // UTXOW
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
@@ -4069,9 +4863,17 @@ public final class LedgerValidator implements AdmissionRules {
     requireStakeRegistrations(tx); // DELEG membership at the tip; armed validators only
     requireDRepRegistrations(tx); // GOVCERT membership at the tip; armed validators only
     requirePoolVrfKey(tx); // WS47 / W42-7-R1: POOL Sum 6 VRFKeyHashAlreadyRegistered
+    requirePoolMinCostArmed(tx); // NDC-4 POOL Sum 3 StakePoolCostTooLowPOOL; armed validators only
     requirePoolRewardAccountNetwork(tx); // POOL Sum 4 WrongNetworkPOOL
     requirePoolMetadataHash(tx); // POOL Sum 5 PoolMedataHashTooBig
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
+    // NDC-2: UTXOW Sum 16 / 17, enforced at admission. After the missing / extraneous script test:
+    // babbageMissingScripts runs at Dijkstra Utxow.hs:277 and validateScriptsWellFormed at :301
+    // (pin d93c6546), so a tx that is both reports ExtraneousScriptWitnessesUTXOW first.
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WELL_FORMED);
+    requireScriptsWellFormed(tx, witnessSet);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
+    // UTXO
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
@@ -4085,7 +4887,6 @@ public final class LedgerValidator implements AdmissionRules {
     // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
     // no slot, so it compares with the current treasury.
     requireTreasuryValue(tx, OptionalLong.empty());
-    requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
     // percentage, or mismatched against the declared total, so bean must not admit (and then
@@ -4102,16 +4903,13 @@ public final class LedgerValidator implements AdmissionRules {
     //
     // The calls above and below — minUtxo, valueSize, collateralInputs, exUnits, network,
     // outputAddresses, bodyNetworkId — ARE the AdmissionRules set. They stay spelled out here
-    // rather than routed through requireOutputRules/requireTransactionCaps so this path's
-    // rejection order is untouched (it is observable in reject reasons, even though the rules
+    // rather than routed through requireOutputRules/requireTransactionCaps so the groups above
+    // keep their upstream order (it is observable in reject reasons, even though the rules
     // commute for the verdict). Adding one here means adding it to the seam as well, or the
     // Dijkstra per-level path silently stops enforcing it.
     requireNetwork(tx);
     requireOutputAddresses(tx, false);
     requireBodyNetworkId(tx);
-    requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
-    requireVotersRegistered(tx); // GOV: a DRep voter exists; armed validators only
-    requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.APPLY);
     spendAndProduce(tx);
     // #204: the tx is now accepted, so a pass judging later transactions must see its drains and
@@ -4169,6 +4967,15 @@ public final class LedgerValidator implements AdmissionRules {
       // (setHierarchyScripts).
       witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
       witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extra)
+    }
+    // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
+    // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
+    // After the missing / extraneous script test (Utxow.hs:277), so a tx that is both reports
+    // ExtraneousScriptWitnessesUTXOW first. The top transaction of a hierarchy defers it
+    // (setScriptWellFormedDeferred): its extraneous test is the aggregate over every level, which
+    // the caller runs after the sub-transactions, and UTXOW's well-formedness follows that.
+    if (!scriptWellFormedDeferred) {
+      requireScriptsWellFormed(tx, witnessSet);
     }
     // What makes the caller's aggregate conservation trustworthy (E3, N9): see the javadoc.
     requireCertificateDeposits(tx);
@@ -4791,6 +5598,68 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
+  /**
+   * {@link #requirePoolMinCost} at admission and in the forge re-check: only on an armed validator
+   * ({@link #enforceRegistrationRules}). {@link #applyTransaction} and {@link
+   * #requireLevelStateRules} are also how chain data is judged (the Dijkstra delegate folds
+   * certified closure transactions and judges block hierarchies through them), and a block-path
+   * verdict change goes through its {@link MonitoredRule}, not through here.
+   */
+  private void requirePoolMinCostArmed(Transaction tx) {
+    if (registrationRules) {
+      requirePoolMinCost(tx);
+    }
+  }
+
+  /**
+   * POOL Sum 3 {@code StakePoolCostTooLowPOOL} (NDC-4): the cost a pool registration declares is at
+   * least the protocol minimum, {@code sppCost >= ppMinPoolCost} (cardano-ledger {@code
+   * a8202cd7f3}, {@code Shelley/Rules/Pool.hs:252-261}, shared by every later era; the relays'
+   * {@code cardano-ledger-conway-1.22.1.0}: {@code :256-265}; Dijkstra pin {@code d93c6546}, {@code
+   * Dijkstra/Rules/Pool.hs:131-140}). Upstream runs it after the network and metadata-hash tests
+   * and before the VRF test, and gates it on no protocol version: it binds from Shelley on.
+   *
+   * <p>Both sides are coins, so the comparison is unsigned: a declared cost of {@code 2^63} or more
+   * arrives as a negative {@code long} and is a large cost, not a small one. {@link
+   * ProtocolParams#minPoolCost()} {@code == 0} is "unset" (a tool/test parameter set, or a
+   * pre-Conway array): the rule is then inert, as {@code keyDeposit}/{@code drepDeposit} are. A
+   * genuine minimum of zero accepts every cost, so the two readings agree.
+   *
+   * <p>Pure function of the transaction and the parameters. It holds at admission and in the forge
+   * re-check through {@link #requirePoolMinCostArmed} (armed validators only, since {@link
+   * #applyTransaction} also folds chain data) and, count-first under {@link
+   * MonitoredRule#POOL_MIN_COST}, on the block path.
+   */
+  private void requirePoolMinCost(Transaction tx) {
+    if (pparams == null || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    long minimum = pparams.minPoolCost();
+    if (minimum == ProtocolParams.MIN_POOL_COST_UNSET) {
+      return;
+    }
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      noteJudged(MonitoredRule.POOL_MIN_COST);
+      if (Long.compareUnsigned(reg.cost(), minimum) < 0) {
+        // ShelleyPoolPredFailure.StakePoolCostTooLowPOOL (POOL Sum 3): Mismatch [supplied,
+        // expected].
+        throw new ValidationException(
+            "pool "
+                + HEX.formatHex(reg.poolId())
+                + " declares cost "
+                + Long.toUnsignedString(reg.cost())
+                + ", below the minimum pool cost "
+                + Long.toUnsignedString(minimum)
+                + " (StakePoolCostTooLowPOOL) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.StakePoolCostTooLow(reg.cost(), minimum));
+      }
+    }
+  }
+
   /** One warning per process when a w41 pool registration's proof meets no verifier. */
   private static final java.util.concurrent.atomic.AtomicBoolean WARNED_UNVERIFIED_POOL_BLS_KEY =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -4934,6 +5803,7 @@ public final class LedgerValidator implements AdmissionRules {
       if (!(c instanceof Cert.PoolRegister reg)) {
         continue;
       }
+      noteJudged(MonitoredRule.POOL_VRF_DUPLICATE);
       String poolIdHex = HEX.formatHex(reg.poolId());
       String vrfHex = HEX.formatHex(reg.vrfKeyHash());
       String myActiveVrf = activeVrf.get(poolIdHex);
@@ -5415,6 +6285,21 @@ public final class LedgerValidator implements AdmissionRules {
       switch (c) {
         case Cert.RegStaking r -> registerAccount(tx, accounts, registeredInTx, r.stake());
         case Cert.RegDeleg r -> registerAccount(tx, accounts, registeredInTx, r.stake());
+        case Cert.DelegStaking d -> {
+          // NDC-4 DELEG: StakeKeyNotRegisteredDELEG on the delegating form too (Deleg.hs:284-287,
+          // ConwayDelegCert: lookupAccountStateIntern ... Nothing -> StakeKeyNotRegisteredDELEG).
+          // A delegation changes no registration, so nothing is recorded.
+          Boolean inTx = registeredInTx.get(d.stake());
+          if (!(inTx != null ? inTx : registeredAccount(tx, accounts, d.stake()))) {
+            throw new ValidationException(
+                "delegation from "
+                    + d.stake()
+                    + ", which is not a registered stake credential (StakeKeyNotRegisteredDELEG)"
+                    + " in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(d.stake())));
+          }
+        }
         case Cert.UnRegStaking u -> {
           Boolean inTx = registeredInTx.put(u.stake(), false);
           if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
@@ -5532,21 +6417,30 @@ public final class LedgerValidator implements AdmissionRules {
    * #recordDRepRegistrationEffects} or by the pass driver.
    */
   private void requireDRepRegistrations(Transaction tx) {
-    if (!registrationRules || !readsDRepRegistrations(tx)) {
+    if (!registrationRules) {
       return;
     }
-    if (drepRegistrations == null) {
-      if (certStateRequired) {
-        throw new ValidationException(
-            "certificate state unavailable: the DRep registration rules cannot be checked in tx "
-                + id(tx));
-      }
+    boolean readsDReps = readsDRepRegistrations(tx);
+    boolean committeeCerts = hasCommitteeCertificate(tx);
+    if (!readsDReps && !committeeCerts) {
+      return;
+    }
+    if (readsDReps && drepRegistrations == null && certStateRequired) {
+      throw new ValidationException(
+          "certificate state unavailable: the DRep registration rules cannot be checked in tx "
+              + id(tx));
+    }
+    final boolean dreps = readsDReps && drepRegistrations != null;
+    ConstitutionalCommitteeState committee =
+        committeeCerts ? committeeForAdmission(tx, "the committee certificate rules") : null;
+    if (!dreps && committee == null) {
       return;
     }
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    Map<Credential, Boolean> resignedInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegDRep r -> {
+        case Cert.RegDRep r when dreps -> {
           Boolean inTx = registeredInTx.put(r.drep(), true);
           if (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep())) {
             throw new ValidationException(
@@ -5557,7 +6451,7 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepAlreadyRegistered(wireCredential(r.drep())));
           }
         }
-        case Cert.UnRegDRep u -> {
+        case Cert.UnRegDRep u when dreps -> {
           Boolean inTx = registeredInTx.put(u.drep(), false);
           if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {
             throw new ValidationException(
@@ -5578,8 +6472,453 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }
+        // The DELEG arms read drepRegistrations like the two arms above: with no DRep
+        // registrations wired (a committee-only pass, NDC integration review) they are skipped.
+        case Cert.DelegStaking d when dreps ->
+            requireDelegateeDRep(
+                tx, d.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+        case Cert.RegDeleg r when dreps ->
+            requireDelegateeDRep(
+                tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+        case Cert.AuthHotCommittee a when committee != null ->
+            judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
+        case Cert.ResignColdCommittee r when committee != null ->
+            judgeCommitteeCertificate(tx, r.cold(), true, committee, resignedInTx);
+
         default -> {
-          // No other certificate is judged against the DRep registrations.
+          // No other certificate is judged against the DRep registrations or the committee.
+        }
+      }
+    }
+  }
+
+  /** Whether {@code tx} carries a committee hot-key authorisation or resignation (tags 14/15). */
+  private static boolean hasCommitteeCertificate(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if (cert instanceof Cert.AuthHotCommittee || cert instanceof Cert.ResignColdCommittee) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The committee view this validator judges against, or null when it is not wired (the {@link
+   * ConstitutionalCommitteeState#UNKNOWN} posture): nothing may then be claimed about a committee
+   * certificate or a committee voter.
+   */
+  private ConstitutionalCommitteeState wiredCommittee() {
+    if (certState == null) {
+      return null;
+    }
+    ConstitutionalCommitteeState committee = certState.committee();
+    return committee.known() ? committee : null;
+  }
+
+  /** Set once the first committee rule met an unwired committee, so the warning prints once. */
+  private static final java.util.concurrent.atomic.AtomicBoolean UNKNOWN_COMMITTEE_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * {@link #wiredCommittee} for an armed (admission) validator. An unwired committee ({@link
+   * ConstitutionalCommitteeState#UNKNOWN}: a boot without a RATIFY seed, or a source that has no
+   * answer) neither judges nor refuses, even under {@link #requireCertState}: the contract of the
+   * seam is that UNKNOWN claims nothing about a committee certificate or a committee voter, so the
+   * transaction is accepted as it was before the committee rules existed (NDC-B1). Only a known
+   * committee is judged. The first skip is logged at WARNING, once per process, because a node that
+   * should have a committee and has none enforces nothing here.
+   *
+   * <p>Failing closed was wrong for a committee: upstream accepts an elected member's vote and hot
+   * key rotation, so refusing every one of them on a node that merely lacks the view refused what
+   * the chain accepts at admission, at held-set revalidation, at the forge re-check and at Dijkstra
+   * admission.
+   */
+  private ConstitutionalCommitteeState committeeForAdmission(Transaction tx, String what) {
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null && UNKNOWN_COMMITTEE_WARNED.compareAndSet(false, true)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "committee state is not wired: the committee rules ("
+              + what
+              + ") are skipped, first in tx "
+              + id(tx)
+              + "; only a known committee is judged");
+    }
+    return committee;
+  }
+
+  /**
+   * GOVCERT {@code checkAndOverwriteCommitteeMemberState} for one committee certificate
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/GovCert.hs:188-207}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :191-210}, the same text, and Dijkstra {@code d93c6546}
+   * reuses the Conway transition):
+   *
+   * <pre>{@code
+   * coldCredResigned = Map.lookup coldCred csCommitteeCreds >>= \case
+   *   CommitteeMemberResigned {} -> Just coldCred; CommitteeHotCredential {} -> Nothing
+   * failOnJust coldCredResigned $ injectFailure . ConwayCommitteeHasPreviouslyResigned
+   * isCurrentMember || isPotentialFutureMember ?! (injectFailure . ConwayCommitteeIsUnknown) coldCred
+   * }</pre>
+   *
+   * The resignation test comes first, so a cold credential that is resigned and no longer a member
+   * reports {@code CommitteeHasPreviouslyResigned}. CERTS applies the certificates in order: {@code
+   * resignedInTx} carries what the earlier ones of this transaction left, a resignation before an
+   * authorisation included. A cold credential is a potential future member when a tabled {@code
+   * UpdateCommittee} proposal lists it in {@code added}; the proposals are the governance state
+   * before this transaction (this transaction's own {@code UpdateCommittee} does not count: GOV
+   * runs after CERTS), which is what the pinned {@link #govState} is.
+   */
+  private void judgeCommitteeCertificate(
+      Transaction tx,
+      Credential cold,
+      boolean resigning,
+      ConstitutionalCommitteeState committee,
+      Map<Credential, Boolean> resignedInTx) {
+    Boolean inTx = resignedInTx.put(cold, resigning);
+    if (inTx != null ? inTx : committee.isResigned(cold)) {
+      throw new ValidationException(
+          (resigning ? "resign_committee_cold" : "auth_committee_hot")
+              + " of "
+              + cold
+              + ", which has already resigned (ConwayCommitteeHasPreviouslyResigned) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.CommitteeHasPreviouslyResigned(wireCredential(cold)));
+    }
+    if (!committee.isMember(cold) && !proposesCommitteeMember(tx, cold)) {
+      throw new ValidationException(
+          (resigning ? "resign_committee_cold" : "auth_committee_hot")
+              + " of "
+              + cold
+              + ", which is neither a committee member nor proposed as one"
+              + " (ConwayCommitteeIsUnknown) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.UnknownCommitteeMember(wireCredential(cold)));
+    }
+  }
+
+  /**
+   * Whether a tabled {@code UpdateCommittee} lists {@code cold} in {@code added}. With no
+   * governance state the answer is unknown, never "no": a validator that {@link #requireGovState
+   * made missing state fail closed} refuses, any other judges the credential a potential member
+   * rather than reject on a gap in bean's own record.
+   */
+  private boolean proposesCommitteeMember(Transaction tx, Credential cold) {
+    if (govState == null) {
+      if (govStateRequired) {
+        throw new ValidationException(
+            "governance state unavailable: ConwayCommitteeIsUnknown cannot be checked in tx "
+                + id(tx));
+      }
+      return true;
+    }
+    for (Governance.ProposalProcedure proposal : govState.tabledProposals().values()) {
+      if (proposal.action() instanceof Governance.GovAction.UpdateCommittee update) {
+        for (Governance.CommitteeMember member : update.added()) {
+          if (member.coldCredential().equals(cold)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Block path: the committee half of GOVCERT for the followed block's {@code tx} ({@link
+   * MonitoredRule#COMMITTEE_CERTS}). Ungated by {@link #registrationRules} (the block path is never
+   * armed); it judges nothing, and counts nothing, while the committee is not wired. Judged against
+   * the pre-transaction {@link #certState}, which the chain-valid arm advances after each
+   * transaction.
+   */
+  private void judgeCommitteeCertificates(Transaction tx) {
+    if (!hasCommitteeCertificate(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.COMMITTEE_CERTS);
+    Map<Credential, Boolean> resignedInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.AuthHotCommittee a ->
+            judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
+        case Cert.ResignColdCommittee r ->
+            judgeCommitteeCertificate(tx, r.cold(), true, committee, resignedInTx);
+        default -> {
+          // No other certificate is a committee certificate.
+        }
+      }
+    }
+  }
+
+  /**
+   * DELEG Sum 5 {@code DelegateeDRepNotRegisteredDELEG} (NDC-4): the DRep a vote delegation names
+   * is registered, judged against {@code registeredInTx} (what this transaction's earlier
+   * certificates did) and then {@code registeredAtTip}. cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Deleg.hs:223-229}:
+   *
+   * <pre>{@code
+   * DRepAlwaysAbstain -> pure ()
+   * DRepAlwaysNoConfidence -> pure ()
+   * DRepCredential targetDRep ->
+   *   unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)) $
+   *     targetDRep `Map.member` dReps ?! DelegateeDRepNotRegisteredDELEG targetDRep
+   * }</pre>
+   *
+   * (the relays' {@code cardano-ledger-conway-1.22.1.0}: {@code :223-229}, {@code
+   * hardforkConwayBootstrapPhase} at {@code Era.hs:175-176}; Dijkstra pin {@code d93c6546} reuses
+   * the Conway transition). The bootstrap phase is protocol major 9, where a vote delegation may
+   * name any DRep; from 10 on it must be registered.
+   */
+  private void requireDelegateeDRep(
+      Transaction tx,
+      Cert.Delegatee delegatee,
+      Map<Credential, Boolean> registeredInTx,
+      java.util.function.Predicate<Credential> registeredAtTip) {
+    if (protocolMajor == CONWAY_BOOTSTRAP_MAJOR) {
+      return;
+    }
+    Credential drep = CertStateSource.delegateeDRep(delegatee);
+    if (drep == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.DELEG_DELEGATEE_DREP);
+    Boolean inTx = registeredInTx.get(drep);
+    if (!(inTx != null ? inTx : registeredAtTip.test(drep))) {
+      throw new ValidationException(
+          "vote delegation to "
+              + drep
+              + ", which is not a registered DRep (DelegateeDRepNotRegisteredDELEG) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.DelegateeDRepNotRegistered(wireCredential(drep)));
+    }
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATEE_DREP}): {@link
+   * #requireDelegateeDRep} judged against the leg's {@link #certState}, which {@link
+   * #recordCertificateEffects} advances through the block. Unjudged without one.
+   */
+  private void requireDelegateeDRepsRegistered(Transaction tx) {
+    if (certState == null
+        || protocolMajor == CONWAY_BOOTSTRAP_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegDRep r -> registeredInTx.put(r.drep(), true);
+        case Cert.UnRegDRep u -> registeredInTx.put(u.drep(), false);
+        case Cert.DelegStaking d ->
+            requireDelegateeDRep(tx, d.delegatee(), registeredInTx, certState::isDRepRegistered);
+        case Cert.RegDeleg r ->
+            requireDelegateeDRep(tx, r.delegatee(), registeredInTx, certState::isDRepRegistered);
+        default -> {
+          // No other certificate is judged against the registered DReps here.
+        }
+      }
+    }
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATOR_REGISTERED}): DELEG Sum 3 {@code
+   * StakeKeyNotRegisteredDELEG} on a delegation certificate whose delegator has no account (the
+   * admission twin is the {@code DelegStaking} arm of {@link
+   * #requireStakeRegistrations(Transaction, RewardAccountView.AccountFacts)}), judged against the
+   * leg's {@link #certState}. Certificates apply in order, so a registration or deregistration
+   * earlier in the same transaction counts. Unjudged without a certificate state.
+   */
+  private void requireDelegatorsRegistered(Transaction tx) {
+    if (certState == null || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    Map<Credential, Boolean> registeredInTx = new HashMap<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> registeredInTx.put(r.stake(), true);
+        case Cert.RegDeleg r -> registeredInTx.put(r.stake(), true);
+        case Cert.UnRegStaking u -> registeredInTx.put(u.stake(), false);
+        case Cert.DelegStaking d -> {
+          noteJudged(MonitoredRule.DELEG_DELEGATOR_REGISTERED);
+          Boolean inTx = registeredInTx.get(d.stake());
+          if (!(inTx != null ? inTx : certState.isStakeRegistered(d.stake()))) {
+            throw new ValidationException(
+                "delegation from "
+                    + d.stake()
+                    + ", which is not a registered stake credential (StakeKeyNotRegisteredDELEG)"
+                    + " in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.StakeKeyNotRegistered(wireCredential(d.stake())));
+          }
+        }
+        default -> {
+          // No other certificate is judged against the registered accounts here.
+        }
+      }
+    }
+  }
+
+  /**
+   * DELEG Sum 6 {@code DelegateeStakePoolNotRegisteredDELEG} (NDC-4), at admission and in the forge
+   * re-check, on an armed validator ({@link #enforceRegistrationRules}). cardano-ledger {@code
+   * a8202cd7f3}, {@code Conway/Rules/Deleg.hs:218-222} ({@code targetPool `Map.member` pools}),
+   * applied at {@code :231-233} for {@code DelegStake} and {@code DelegStakeVote}, and called at
+   * {@code :283} ({@code ConwayDelegCert}) and {@code :299} ({@code ConwayRegDelegCert}); the
+   * relays' {@code cardano-ledger-conway-1.22.1.0} has the same lines. The pools are {@code
+   * psStakePools}, so a pool scheduled for retirement is still a valid target until POOLREAP.
+   *
+   * <p>Certificates apply in order: a pool an earlier {@code PoolRegister} of this transaction
+   * registered counts, and an earlier transaction of the pass is already folded into {@link
+   * #certState}. With no certificate state the rule cannot be evaluated: that fails closed where
+   * {@link #requireCertState} made missing parent state do so, and is inert otherwise.
+   */
+  private void requireDelegateePoolsRegistered(Transaction tx) {
+    if (!registrationRules || !readsDelegateePool(tx)) {
+      return;
+    }
+    judgeDelegateePools(tx, true);
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#DELEG_DELEGATEE_POOL}); unjudged without state.
+   */
+  private void monitorDelegateePools(Transaction tx) {
+    if (readsDelegateePool(tx)) {
+      judgeDelegateePools(tx, false);
+    }
+  }
+
+  private static boolean readsDelegateePool(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      Cert cert = certs.get(i);
+      if ((cert instanceof Cert.DelegStaking d
+              && CertStateSource.delegateePool(d.delegatee()) != null)
+          || (cert instanceof Cert.RegDeleg r
+              && CertStateSource.delegateePool(r.delegatee()) != null)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The certificate state a pool-membership rule is judged against, or null when this call cannot
+   * judge it: no state on the block path ({@code admission} false), and no state at admission on a
+   * validator that does not require it. A validator that requires it refuses instead.
+   */
+  private CertState poolMembershipState(Transaction tx, boolean admission, String what) {
+    if (certState != null) {
+      return certState;
+    }
+    if (admission && certStateRequired) {
+      throw new ValidationException(
+          "certificate state unavailable: the " + what + " cannot be checked in tx " + id(tx));
+    }
+    return null;
+  }
+
+  private void judgeDelegateePools(Transaction tx, boolean admission) {
+    CertState state = poolMembershipState(tx, admission, "delegatee pool registration rule");
+    if (state == null) {
+      return;
+    }
+    java.util.Set<String> registeredInTx = new java.util.HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      byte[] pool;
+      Credential delegator;
+      if (c instanceof Cert.PoolRegister p) {
+        registeredInTx.add(HEX.formatHex(p.poolId()));
+        continue;
+      } else if (c instanceof Cert.DelegStaking d) {
+        pool = CertStateSource.delegateePool(d.delegatee());
+        delegator = d.stake();
+      } else if (c instanceof Cert.RegDeleg r) {
+        pool = CertStateSource.delegateePool(r.delegatee());
+        delegator = r.stake();
+      } else {
+        continue;
+      }
+      if (pool == null) {
+        continue;
+      }
+      noteJudged(MonitoredRule.DELEG_DELEGATEE_POOL);
+      String poolHex = HEX.formatHex(pool);
+      if (!registeredInTx.contains(poolHex) && !state.isPoolRegistered(poolHex)) {
+        throw new ValidationException(
+            "delegation from "
+                + delegator
+                + " to pool "
+                + poolHex
+                + ", which is not a registered stake pool (DelegateeStakePoolNotRegisteredDELEG)"
+                + " in tx "
+                + id(tx),
+            new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(pool));
+      }
+    }
+  }
+
+  /**
+   * POOL Sum 0 {@code StakePoolNotRegisteredOnKeyPOOL} (NDC-4), at admission and in the forge
+   * re-check, on an armed validator: a {@code PoolRetire} names a registered pool. cardano-ledger
+   * {@code a8202cd7f3}, {@code Shelley/Rules/Pool.hs:308} ({@code Map.member sppId psStakePools}),
+   * before the retirement-epoch bound at {@code :309-321}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :312}; Dijkstra pin {@code d93c6546}: {@code
+   * Dijkstra/Rules/Pool.hs:191}. A pool an earlier {@code PoolRegister} of this transaction
+   * registered counts; a second retirement of a retiring pool does too (it leaves {@code
+   * psStakePools} only at POOLREAP).
+   */
+  private void requirePoolRetirementsRegistered(Transaction tx) {
+    if (!registrationRules || !readsPoolRetirement(tx)) {
+      return;
+    }
+    judgePoolRetirements(tx, true);
+  }
+
+  /**
+   * Block path, count-first ({@link MonitoredRule#POOL_RETIRE_REGISTERED}); unjudged without state.
+   */
+  private void monitorPoolRetirements(Transaction tx) {
+    if (readsPoolRetirement(tx)) {
+      judgePoolRetirements(tx, false);
+    }
+  }
+
+  private static boolean readsPoolRetirement(Transaction tx) {
+    List<Cert> certs = tx.certificates().certs();
+    for (int i = 0; i < certs.size(); i++) {
+      if (certs.get(i) instanceof Cert.PoolRetire) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void judgePoolRetirements(Transaction tx, boolean admission) {
+    CertState state = poolMembershipState(tx, admission, "pool retirement registration rule");
+    if (state == null) {
+      return;
+    }
+    java.util.Set<String> registeredInTx = new java.util.HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      if (c instanceof Cert.PoolRegister p) {
+        registeredInTx.add(HEX.formatHex(p.poolId()));
+      } else if (c instanceof Cert.PoolRetire r) {
+        noteJudged(MonitoredRule.POOL_RETIRE_REGISTERED);
+        String poolHex = HEX.formatHex(r.poolId());
+        if (!registeredInTx.contains(poolHex) && !state.isPoolRegistered(poolHex)) {
+          throw new ValidationException(
+              "retirement of pool "
+                  + poolHex
+                  + ", which is not a registered stake pool (StakePoolNotRegisteredOnKeyPOOL) in"
+                  + " tx "
+                  + id(tx),
+              new ConwayApplyTxErr.PoolNotRegistered(r.poolId()));
         }
       }
     }
@@ -5606,57 +6945,447 @@ public final class LedgerValidator implements AdmissionRules {
    * certStateAfterCERTS}), so this transaction's own DRep certificates count: a DRep it registers
    * may vote in it, and one it deregisters may not.
    *
-   * <p>Only DRep voters are judged. The same upstream partition also drops an unknown stake pool
-   * and an unauthorised committee hot credential; those need the pool set and the committee state,
-   * which this validator does not read here.
+   * <p>The committee voters are judged against the committee state ({@link CertState#committee()})
+   * with this transaction's own tag-14/15 certificates folded in, as GOV reads the state CERTS
+   * left: a hot credential is known iff it is one of the non-resigned hot credentials of {@code
+   * authorizedHotCommitteeCredentials}, elected or not ({@code Gov.hs:593-604, 474}). The unknown
+   * voters of all three kinds (committee, DRep, stake pool) are reported in one failure, in
+   * upstream's {@code Set Voter} order (NDC-B9); the pool voters join when the certificate state
+   * that knows the pool set is pinned, and {@link #requirePoolVotersExist} keeps the posture for
+   * state that is missing.
    */
   private void requireVotersRegistered(Transaction tx) {
     if (!registrationRules || tx.governance().votes().isEmpty()) {
       return;
     }
     Map<Governance.Voter, Credential> drepVoters = new LinkedHashMap<>();
+    boolean committeeVoter = false;
     for (Governance.Voter voter : tx.governance().votes().keySet()) {
       Credential drep = drepOf(voter);
       if (drep != null) {
         drepVoters.put(voter, drep);
+      } else if (hotOf(voter) != null) {
+        committeeVoter = true;
       }
     }
-    if (drepVoters.isEmpty()) {
+    // NDC-B9: upstream reports DRep, stake-pool and committee voters in ONE VotersDoNotExist
+    // (Gov.hs:593-604), so the pool voters are folded in here whenever the certificate state that
+    // knows them is pinned; requirePoolVotersExist still owns the unavailable-state posture.
+    boolean judgePools = hasPoolVoters(tx) && certState != null;
+    if (drepVoters.isEmpty() && !committeeVoter && !judgePools) {
       return;
     }
-    if (drepRegistrations == null) {
+    boolean judgeDReps = !drepVoters.isEmpty();
+    if (judgeDReps && drepRegistrations == null) {
       if (certStateRequired) {
         throw new ValidationException(
             "certificate state unavailable: VotersDoNotExist cannot be checked in tx " + id(tx));
       }
+      judgeDReps = false;
+    }
+    ConstitutionalCommitteeState committee =
+        committeeVoter ? committeeForAdmission(tx, "VotersDoNotExist") : null;
+    if (!judgeDReps && committee == null && !judgePools) {
       return;
     }
-    Map<Credential, Boolean> afterCertificates = new HashMap<>();
-    for (Cert c : tx.certificates().certs()) {
-      switch (c) {
-        case Cert.RegDRep r -> afterCertificates.put(r.drep(), true);
-        case Cert.UnRegDRep u -> afterCertificates.put(u.drep(), false);
-        default -> {
-          // No other certificate changes which DReps are registered.
+    List<Governance.Voter> unknown = new ArrayList<>();
+    if (judgeDReps) {
+      Map<Credential, Boolean> afterCertificates = new HashMap<>();
+      for (Cert c : tx.certificates().certs()) {
+        switch (c) {
+          case Cert.RegDRep r -> afterCertificates.put(r.drep(), true);
+          case Cert.UnRegDRep u -> afterCertificates.put(u.drep(), false);
+          default -> {
+            // No other certificate changes which DReps are registered.
+          }
+        }
+      }
+      for (Map.Entry<Governance.Voter, Credential> voter : drepVoters.entrySet()) {
+        Boolean inTx = afterCertificates.get(voter.getValue());
+        if (!(inTx != null ? inTx : drepRegistrations.isRegistered(voter.getValue()))) {
+          unknown.add(voter.getKey());
         }
       }
     }
-    List<ConwayApplyTxErr.Voter> unknown = new ArrayList<>();
-    for (Map.Entry<Governance.Voter, Credential> voter : drepVoters.entrySet()) {
-      Boolean inTx = afterCertificates.get(voter.getValue());
-      if (!(inTx != null ? inTx : drepRegistrations.isRegistered(voter.getValue()))) {
-        // The Governance.Role ordinal is the wire Voter tag (2 DRep key, 3 DRep script).
-        unknown.add(
-            new ConwayApplyTxErr.Voter(voter.getKey().role().ordinal(), voter.getKey().hash()));
+    if (committee != null) {
+      unknown.addAll(unknownCommitteeVoters(tx, committee));
+    }
+    if (judgePools) {
+      for (ConwayApplyTxErr.Voter pool : GovTxRules.unknownPoolVoters(tx, certState)) {
+        unknown.add(new Governance.Voter(Governance.Role.POOL_KEY, pool.hash()));
       }
     }
     if (!unknown.isEmpty()) {
       throw new ValidationException(
           unknown.size()
-              + " vote(s) by a DRep that is not registered (VotersDoNotExist) in tx "
+              + " vote(s) by a voter that does not exist (VotersDoNotExist) in tx "
               + id(tx),
-          new ConwayApplyTxErr.VotersDoNotExist(unknown));
+          new ConwayApplyTxErr.VotersDoNotExist(sortedWireVoters(unknown)));
     }
+  }
+
+  /**
+   * The committee voters of {@code tx} that are not an authorised hot credential once this
+   * transaction's own committee certificates are applied (GOV reads {@code certStateAfterCERTS},
+   * cardano-ledger {@code a8202cd7f3} {@code Rules/Ledger.hs:410-433}).
+   */
+  private static List<Governance.Voter> unknownCommitteeVoters(
+      Transaction tx, ConstitutionalCommitteeState committee) {
+    Set<Credential> known = committee.applyCerts(tx.certificates().certs()).authorizedHot();
+    List<Governance.Voter> unknown = new ArrayList<>();
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential hot = hotOf(voter);
+      if (hot != null && !known.contains(hot)) {
+        unknown.add(voter);
+      }
+    }
+    return unknown;
+  }
+
+  /**
+   * {@code voters} as the wire {@code Voter}s in the order of upstream's {@code Set Voter}: the
+   * constructor first (committee, DRep, stake pool), a script before a key hash within one, then
+   * the hash bytes ({@code data Credential = ScriptHashObj | KeyHashObj}, derived {@code Ord}).
+   */
+  private static List<ConwayApplyTxErr.Voter> sortedWireVoters(List<Governance.Voter> voters) {
+    List<Governance.Voter> sorted = new ArrayList<>(voters);
+    sorted.sort(
+        Comparator.comparingInt((Governance.Voter v) -> voterConstructor(v.role()))
+            .thenComparing(v -> !voterIsScript(v.role()))
+            .thenComparing(Governance.Voter::hash, Arrays::compareUnsigned));
+    List<ConwayApplyTxErr.Voter> wire = new ArrayList<>(sorted.size());
+    for (Governance.Voter voter : sorted) {
+      // The Governance.Role ordinal is the wire Voter tag (0/1 committee, 2/3 DRep, 4 stake pool).
+      wire.add(new ConwayApplyTxErr.Voter(voter.role().ordinal(), voter.hash()));
+    }
+    return wire;
+  }
+
+  private static int voterConstructor(Governance.Role role) {
+    return switch (role) {
+      case CC_HOT_KEY, CC_HOT_SCRIPT -> 0;
+      case DREP_KEY, DREP_SCRIPT -> 1;
+      case POOL_KEY -> 2;
+    };
+  }
+
+  private static boolean voterIsScript(Governance.Role role) {
+    return role == Governance.Role.CC_HOT_SCRIPT || role == Governance.Role.DREP_SCRIPT;
+  }
+
+  /**
+   * GOV {@code UnelectedCommitteeVoters} (Sum 18), from protocol major 11. Judged only on an armed
+   * validator ({@link #enforceRegistrationRules}).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3} ({@code cardano-ledger-conway-1.22.1.0}):
+   *
+   * <pre>{@code
+   * when (hardforkConwayDisallowUnelectedCommitteeFromVoting pv) $         -- Gov.hs:478-481 (:489-492)
+   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes)
+   *                  (injectFailure . UnelectedCommitteeVoters)
+   * unelectedCommitteeVoters: hot voters not in authorizedElectedHotCommitteeCredentials
+   *   = csCommitteeCreds `Map.intersection` committeeMembers elected          -- Governance.hs:581-592
+   * }</pre>
+   *
+   * The hardfork test is {@code pvMajor > 10} ({@code Era.hs:262-263}, tag {@code :180-181}). GOV
+   * judges the state CERTS left, so this transaction's own certificates count. It runs before
+   * {@code VotersDoNotExist} ({@link #requireVotersRegistered}), as upstream does.
+   *
+   * <p><b>Below major 11 nothing is refused here.</b> The same set is refused by the MEMPOOL rule
+   * alone, which admission runs ({@link #requireNotUnelectedBeforeEleven}); a block carries such a
+   * vote validly, so the followed-block path never judges it.
+   */
+  private void requireElectedCommitteeVoters(Transaction tx) {
+    if (!registrationRules
+        || protocolMajor <= 10
+        || tx.governance().votes().isEmpty()
+        || !hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = committeeForAdmission(tx, "UnelectedCommitteeVoters");
+    if (committee == null) {
+      return;
+    }
+    List<Credential> unelected =
+        unelectedCommitteeVoters(tx, committee.applyCerts(tx.certificates().certs()));
+    if (!unelected.isEmpty()) {
+      throw unelectedVotersRefusal(tx, unelected);
+    }
+  }
+
+  /**
+   * The MEMPOOL rule's refusal of unelected committee voters below protocol major 11
+   * (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Mempool.hs:126-140}; the relays' {@code
+   * cardano-ledger-conway-1.22.1.0}: {@code :120-134}), a {@code ConwayMempoolFailure} (LEDGER Sum
+   * 7, {@link ConwayApplyTxErr.MempoolFailure}):
+   *
+   * <pre>{@code
+   * unless (hardforkConwayDisallowUnelectedCommitteeFromVoting protVer) $
+   *   failOnNonEmpty (unelectedCommitteeVoters committee committeeState votes)
+   *                  (ConwayMempoolFailure . ("Unelected committee members are not allowed to cast votes: " <>) ...)
+   * }</pre>
+   *
+   * Both upstream revisions run it in {@code applyTx} (MEMPOOL wraps LEDGER: {@code Conway.hs:57},
+   * tag {@code :53-55}), so production admission, the held-set revalidation and the forge re-check
+   * refuse what every stock node's mempool refuses. It judges the ledger state <em>before</em> this
+   * transaction (its own certificates do not count) and is admission policy only: the LEDGER rule a
+   * block runs has no such test, so the followed-block path never judges it, and a consumer that
+   * judges LEDGER semantics drops it by its structured error ({@link
+   * ConwayApplyTxErr.MempoolFailure#isUnelectedVotersPolicy}). Called after {@link
+   * #requireVotersRegistered} because that failure is the ledger's and structured; a voter it names
+   * is also unelected, so nothing the mempool refuses is admitted.
+   */
+  private void requireNotUnelectedBeforeEleven(Transaction tx) {
+    if (!registrationRules
+        || protocolMajor > 10
+        || tx.governance().votes().isEmpty()
+        || !hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee =
+        committeeForAdmission(tx, "the unelected committee voter policy");
+    if (committee == null) {
+      return;
+    }
+    List<Credential> unelected = unelectedCommitteeVoters(tx, committee);
+    if (!unelected.isEmpty()) {
+      throw new ValidationException(
+          ConwayApplyTxErr.MempoolFailure.UNELECTED_VOTERS_PREFIX
+              + hsShowCredentials(unelected)
+              + " in tx "
+              + id(tx),
+          new ConwayApplyTxErr.MempoolFailure(
+              ConwayApplyTxErr.MempoolFailure.UNELECTED_VOTERS_PREFIX
+                  + hsShowCredentials(unelected)));
+    }
+  }
+
+  /** Haskell {@code show} of a {@code [Credential kr]}, as the mempool text embeds it. */
+  private static String hsShowCredentials(List<Credential> credentials) {
+    StringBuilder out = new StringBuilder("[");
+    for (int i = 0; i < credentials.size(); i++) {
+      Credential c = credentials.get(i);
+      String hex = java.util.HexFormat.of().formatHex(c.hash());
+      out.append(i == 0 ? "" : ",")
+          .append(
+              c.isScript()
+                  ? "ScriptHashObj (ScriptHash \"" + hex + "\")"
+                  : "KeyHashObj (KeyHash {unKeyHash = \"" + hex + "\"})");
+    }
+    return out.append(']').toString();
+  }
+
+  private static boolean hasCommitteeVoter(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (hotOf(voter) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The distinct committee hot credentials of {@code tx}'s votes that are not an authorised hot
+   * credential of a member of the enacted committee, in upstream's {@code Set (Credential
+   * HotCommitteeRole)} order (a script before a key hash, then the hash bytes).
+   */
+  private static List<Credential> unelectedCommitteeVoters(
+      Transaction tx, ConstitutionalCommitteeState committee) {
+    Set<Credential> elected = committee.authorizedElectedHot();
+    java.util.TreeSet<Credential> unelected = new java.util.TreeSet<>(CREDENTIAL_ORDER);
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential hot = hotOf(voter);
+      if (hot != null && !elected.contains(hot)) {
+        unelected.add(hot);
+      }
+    }
+    return new ArrayList<>(unelected);
+  }
+
+  /**
+   * Haskell {@code Ord (Credential kr)}: {@code ScriptHashObj} before {@code KeyHashObj}, then
+   * hash.
+   */
+  private static final Comparator<Credential> CREDENTIAL_ORDER =
+      Comparator.comparing((Credential c) -> !c.isScript())
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
+  private ValidationException unelectedVotersRefusal(Transaction tx, List<Credential> unelected) {
+    List<ConwayApplyTxErr.Cred> wire = new ArrayList<>(unelected.size());
+    for (Credential hot : unelected) {
+      wire.add(wireCredential(hot));
+    }
+    return new ValidationException(
+        unelected.size()
+            + " vote(s) by a committee hot credential that is not an elected member"
+            + " (UnelectedCommitteeVoters) in tx "
+            + id(tx),
+        new ConwayApplyTxErr.UnelectedCommitteeVoters(wire));
+  }
+
+  /**
+   * Block path: the committee voters of the followed block's {@code tx} ({@link
+   * MonitoredRule#COMMITTEE_VOTERS}): {@code UnelectedCommitteeVoters} first, from protocol major
+   * 11 only (below it the check is the mempool's policy, not the ledger's), then the committee half
+   * of {@code VotersDoNotExist}, as GOV orders them. Judges, and counts, nothing while the
+   * committee is not wired; counts one judgement per transaction with a committee voter.
+   */
+  private void judgeCommitteeVotersOnBlock(Transaction tx) {
+    if (!hasCommitteeVoter(tx)) {
+      return;
+    }
+    ConstitutionalCommitteeState committee = wiredCommittee();
+    if (committee == null) {
+      return;
+    }
+    noteJudged(MonitoredRule.COMMITTEE_VOTERS);
+    if (protocolMajor > 10) {
+      List<Credential> unelected =
+          unelectedCommitteeVoters(tx, committee.applyCerts(tx.certificates().certs()));
+      if (!unelected.isEmpty()) {
+        throw unelectedVotersRefusal(tx, unelected);
+      }
+    }
+    List<Governance.Voter> unknown = unknownCommitteeVoters(tx, committee);
+    if (!unknown.isEmpty()) {
+      throw new ValidationException(
+          unknown.size()
+              + " vote(s) by a committee hot credential that is not authorised"
+              + " (VotersDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.VotersDoNotExist(sortedWireVoters(unknown)));
+    }
+  }
+
+  /**
+   * GOV {@code VotersDoNotExist} (Sum 14) for stake-pool voters: a pool that votes must be in the
+   * pool set CERTS left (see {@link GovTxRules#unknownPoolVoters}). Judged at admission only on an
+   * armed validator ({@link #armedGate}), against the certificate state the pass pinned; an armed
+   * validator whose state is missing fails closed when {@link #requireCertState} says so, and
+   * otherwise judges nothing. The block path counts the same verdict inside {@link
+   * #requireVotersExistOnBlock}.
+   */
+  private void requirePoolVotersExist(Transaction tx, GovGate gate) {
+    gate.judge(
+        MonitoredRule.GOV_VOTERS_EXIST,
+        () -> {
+          if (!hasPoolVoters(tx)) {
+            return;
+          }
+          if (certState == null) {
+            if (certStateRequired) {
+              throw new ValidationException(
+                  "certificate state unavailable: VotersDoNotExist cannot be checked in tx "
+                      + id(tx));
+            }
+            return;
+          }
+          noteJudged(MonitoredRule.GOV_VOTERS_EXIST);
+          List<ConwayApplyTxErr.Voter> unknown = GovTxRules.unknownPoolVoters(tx, certState);
+          if (!unknown.isEmpty()) {
+            throw new ValidationException(
+                unknown.size()
+                    + " vote(s) by a stake pool that is not registered (VotersDoNotExist) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.VotersDoNotExist(unknown));
+          }
+        });
+  }
+
+  /** Whether {@code tx} has a vote cast by a stake pool. */
+  static boolean hasPoolVoters(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (voter.role() == Governance.Role.POOL_KEY) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Block path: GOV {@code VotersDoNotExist} for the DRep and stake-pool voters of a followed
+   * transaction, one list as upstream reports it, against the certificate state before the
+   * transaction and this transaction's own certificates (CERTS runs first). Counted as {@link
+   * MonitoredRule#GOV_VOTERS_EXIST}: the block path has the cert state, not the pass-pinned DRep
+   * registrations the admission rule reads, and a voter missing from bean's record shows here as a
+   * divergence long before it may reject. A transaction whose cert state is unknown is not judged.
+   */
+  private void requireVotersExistOnBlock(Transaction tx) {
+    if (tx.governance().votes().isEmpty() || certState == null) {
+      return;
+    }
+    Map<Credential, Boolean> dRepsHere = null;
+    List<Governance.Voter> unknown = new ArrayList<>();
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      Credential drep = drepOf(voter);
+      if (drep != null) {
+        if (dRepsHere == null) {
+          dRepsHere = new HashMap<>();
+          for (Cert c : tx.certificates().certs()) {
+            switch (c) {
+              case Cert.RegDRep r -> dRepsHere.put(r.drep(), true);
+              case Cert.UnRegDRep u -> dRepsHere.put(u.drep(), false);
+              default -> {
+                // No other certificate changes which DReps are registered.
+              }
+            }
+          }
+        }
+        Boolean here = dRepsHere.get(drep);
+        if (!(here != null ? here : certState.isDRepRegistered(drep))) {
+          unknown.add(voter);
+        }
+      }
+    }
+    boolean judgedDReps = !unknown.isEmpty() || hasDRepVoters(tx);
+    boolean judgedPools = hasPoolVoters(tx);
+    if (judgedDReps || judgedPools) {
+      noteJudged(MonitoredRule.GOV_VOTERS_EXIST);
+    }
+    if (judgedPools) {
+      for (ConwayApplyTxErr.Voter pool : GovTxRules.unknownPoolVoters(tx, certState)) {
+        unknown.add(new Governance.Voter(Governance.Role.POOL_KEY, pool.hash()));
+      }
+    }
+    if (!unknown.isEmpty()) {
+      unknown.sort(GovTxRules::compareVoters);
+      List<ConwayApplyTxErr.Voter> wire = new ArrayList<>();
+      for (Governance.Voter voter : unknown) {
+        wire.add(GovTxRules.wireVoter(voter));
+      }
+      throw new ValidationException(
+          wire.size()
+              + " vote(s) by a voter that is not registered (VotersDoNotExist) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.VotersDoNotExist(wire));
+    }
+  }
+
+  private static boolean hasDRepVoters(Transaction tx) {
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      if (drepOf(voter) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * GOV {@code VotingOnExpiredGovAction} (Sum 9): a vote cast after the voted action's last epoch
+   * (see {@link GovTxRules#votesNotExpired}). {@code slot} is the block's slot on the block path;
+   * admission passes none and reads the admission slot source. Not judged for an action without
+   * recorded expiry, or when the epoch or the governance state is unknown.
+   */
+  private void requireVotesNotExpired(Transaction tx, GovGate gate, OptionalLong slot) {
+    if (tx.governance().votes().isEmpty()) {
+      return;
+    }
+    gate.judge(
+        MonitoredRule.GOV_VOTE_EXPIRY,
+        () ->
+            settle(
+                MonitoredRule.GOV_VOTE_EXPIRY,
+                GovTxRules.votesNotExpired(tx, govState, judgementEpoch(slot))));
   }
 
   /**
@@ -5754,9 +7483,41 @@ public final class LedgerValidator implements AdmissionRules {
    * the same reading {@link #shelleyDeregistrationRefunds} takes on the chain-valid arm.
    */
   private boolean requirePricedValueConservation(Transaction tx) {
-    requireAssetConservation(tx);
-    if (pparams == null) {
+    // The asset imbalance is found first and reported first; it carries the priced coin sides
+    // when they are known (NDC-5 g).
+    AssetMismatch assets = assetMismatch(tx);
+    BigInteger[] sides = pricedCoinSides(tx);
+    if (assets != null) {
+      throw assetsNotConserved(tx, assets, sides);
+    }
+    if (sides == null) {
       return false;
+    }
+    BigInteger consumed = sides[0];
+    BigInteger produced = sides[1];
+    if (!consumed.equals(produced)) {
+      throw new ValidationException(
+          "value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ", deposits and refunds priced from the parameters) in tx "
+              + id(tx),
+          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+              ? new ConwayApplyTxErr.ValueNotConserved(
+                  consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
+              : null);
+    }
+    return true;
+  }
+
+  /**
+   * The ADA sides {@code [consumed, produced]} of {@link #requirePricedValueConservation}, or
+   * {@code null} when a price it needs is unknown (see there).
+   */
+  private BigInteger[] pricedCoinSides(Transaction tx) {
+    if (pparams == null) {
+      return null;
     }
     long keyDeposit = pparams.keyDeposit();
     long poolDeposit = pparams.poolDeposit();
@@ -5769,14 +7530,14 @@ public final class LedgerValidator implements AdmissionRules {
       switch (c) {
         case Cert.RegStaking r -> {
           if (keyDeposit <= 0) {
-            return false;
+            return null;
           }
           produced = produced.add(u64(keyDeposit));
           registeredHere.add(r.stake());
         }
         case Cert.RegDeleg r -> {
           if (keyDeposit <= 0) {
-            return false;
+            return null;
           }
           produced = produced.add(u64(keyDeposit));
           registeredHere.add(r.stake());
@@ -5785,7 +7546,7 @@ public final class LedgerValidator implements AdmissionRules {
           if (registeredHere.remove(u.stake())) {
             consumed = consumed.add(u64(keyDeposit)); // > 0: its registration was priced above
           } else if (certState == null) {
-            return false; // whether the account exists, and what it deposited, is unknown
+            return null; // whether the account exists, and what it deposited, is unknown
           } else if (certState.isStakeRegistered(u.stake())) {
             // A15: a registered account whose deposit the state cannot name (a tag-0 registration
             // folded while σ did not know the parameter, X38) deposited the keyDeposit of its day.
@@ -5795,14 +7556,14 @@ public final class LedgerValidator implements AdmissionRules {
             // comparison out, so the transaction's coins did not have to balance.
             OptionalLong recorded = certState.stakeDeposit(u.stake());
             if (recorded.isEmpty() && keyDeposit <= 0) {
-              return false; // neither a record nor a parameter to price it with
+              return null; // neither a record nor a parameter to price it with
             }
             consumed = consumed.add(u64(recorded.isPresent() ? recorded.getAsLong() : keyDeposit));
           }
         }
         case Cert.PoolRegister p -> {
           if (certState == null || poolDeposit <= 0) {
-            return false;
+            return null;
           }
           String poolId = HEX.formatHex(p.poolId());
           if (!certState.isPoolRegistered(poolId) && newPools.add(poolId)) {
@@ -5811,7 +7572,7 @@ public final class LedgerValidator implements AdmissionRules {
         }
         case Cert.RegDRep r -> {
           if (drepDeposit <= 0) {
-            return false;
+            return null;
           }
           produced = produced.add(u64(drepDeposit));
         }
@@ -5822,7 +7583,7 @@ public final class LedgerValidator implements AdmissionRules {
     int proposals = tx.governanceProposals().size();
     if (proposals > 0) {
       if (pparams.govActionDeposit() <= 0) {
-        return false;
+        return null;
       }
       produced =
           produced.add(u64(pparams.govActionDeposit()).multiply(BigInteger.valueOf(proposals)));
@@ -5839,20 +7600,7 @@ public final class LedgerValidator implements AdmissionRules {
     for (Transaction.Output output : tx.outputs()) {
       produced = produced.add(u64(output.value().coin()));
     }
-    if (!consumed.equals(produced)) {
-      throw new ValidationException(
-          "value not conserved (consumed "
-              + consumed
-              + " != produced "
-              + produced
-              + ", deposits and refunds priced from the parameters) in tx "
-              + id(tx),
-          consumed.bitLength() <= 64 && produced.bitLength() <= 64
-              ? new ConwayApplyTxErr.ValueNotConserved(
-                  consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
-              : null);
-    }
-    return true;
+    return new BigInteger[] {consumed, produced};
   }
 
   /**
@@ -5905,14 +7653,71 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void requireValueConservation(Transaction tx) {
-    requireAssetConservation(tx); // native assets are independent of ADA deposits
+    // Native assets are independent of ADA deposits. The mismatch is found first and reported
+    // first, as before; it is only carried (with the coin sides) to name the Value upstream does.
+    AssetMismatch assets = assetMismatch(tx);
     Certificates certs = tx.certificates();
-    if (certs.poolRegistration() && pparams != null && certStateRequired && certState == null) {
+    if (assets == null
+        && certs.poolRegistration()
+        && pparams != null
+        && certStateRequired
+        && certState == null) {
       throw new ValidationException(
           "pool registration present but no certificate state is wired; cannot determine the"
               + " required pool deposit in tx "
               + id(tx));
     }
+    BigInteger[] sides = coinSides(tx);
+    if (assets != null) {
+      throw assetsNotConserved(tx, assets, sides);
+    }
+    if (sides == null) {
+      return; // the pool-registration carve-out of coinSides
+    }
+    BigInteger consumed = sides[0];
+    BigInteger produced = sides[1];
+    if (!consumed.equals(produced)) {
+      // ConwayUtxoPredFailure.ValueNotConservedUTxO (UTXO Sum 6): Mismatch Value → [consumed,
+      // produced]. The structured form carries the full MaryValue on each side; here we only have
+      // the *coin* sums (the asset bundles balance separately, by assetMismatch), so we
+      // surface the structured error with coin-only values — correct for the common pure-ada
+      // conservation failure (a plain payment), which is the dominant cardano-cli submit case.
+      //
+      // T20/F10: the cut-off is the UINT64 range, not the signed-long one. Upstream's Coin is an
+      // unbounded Integer and `EncCBOR Integer` emits a plain uint for everything below 2^64; bean
+      // holds coins as UNSIGNED longs (the u64() convention above) and CborWriter.writeUInt emits
+      // the full unsigned argument, so a sum in [2^63, 2^64) encodes and decodes bit-exactly. The
+      // earlier `bitLength() < 64` test was one bit too tight and silently degraded that whole
+      // half of the range to a text-only reject. Only a sum of 2^64 or more — which upstream would
+      // emit as a CBOR bignum, a shape ValueNotConserved's long fields cannot hold — still falls
+      // back to the text reason rather than emit a wrong value (#102).
+      ConwayApplyTxErr structured =
+          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+              ? new ConwayApplyTxErr.ValueNotConserved(
+                  consumed.longValue(), // exact 64 bits; ≥ 2^63 reads back negative (unsigned)
+                  MultiAsset.EMPTY,
+                  produced.longValue(),
+                  MultiAsset.EMPTY)
+              : null;
+      throw new ValidationException(
+          "value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ") in tx "
+              + id(tx),
+          structured);
+    }
+  }
+
+  /**
+   * The ADA sides of UTXO's value equation as bean prices them from the transaction's declared
+   * certificate coins ({@code [consumed, produced]}), or {@code null} when the pool-registration
+   * carve-out below leaves them unknown. Pure: it reads the UTxO view and the cert state and
+   * changes neither.
+   */
+  private BigInteger[] coinSides(Transaction tx) {
+    Certificates certs = tx.certificates();
     if (certs.poolRegistration() && (certState == null || pparams == null)) {
       // CARVE-OUT (pre-CertState): the pool deposit (500 ADA) is charged only on the FIRST
       // registration of a given pool; a re-registration charges nothing. Which case applies depends
@@ -5920,7 +7725,7 @@ public final class LedgerValidator implements AdmissionRules {
       // equality for pool-registration txs (asset conservation above still holds) rather than
       // wrongly reject a legitimate first-time registration (TX-11). With a CertState wired (HE-B4)
       // we DO account it below.
-      return;
+      return null;
     }
     // Coins are uint64 on the wire (CDDL {@code coin = uint}, the full [0, 2^64-1]) but bean
     // carries
@@ -6004,38 +7809,7 @@ public final class LedgerValidator implements AdmissionRules {
         consumed = consumed.add(shelleyDeregistrationRefunds(certs, keyDeposit));
       }
     }
-    if (!consumed.equals(produced)) {
-      // ConwayUtxoPredFailure.ValueNotConservedUTxO (UTXO Sum 6): Mismatch Value → [consumed,
-      // produced]. The structured form carries the full MaryValue on each side; here we only have
-      // the *coin* sums (the asset bundles balance separately, by requireAssetConservation), so we
-      // surface the structured error with coin-only values — correct for the common pure-ada
-      // conservation failure (a plain payment), which is the dominant cardano-cli submit case.
-      //
-      // T20/F10: the cut-off is the UINT64 range, not the signed-long one. Upstream's Coin is an
-      // unbounded Integer and `EncCBOR Integer` emits a plain uint for everything below 2^64; bean
-      // holds coins as UNSIGNED longs (the u64() convention above) and CborWriter.writeUInt emits
-      // the full unsigned argument, so a sum in [2^63, 2^64) encodes and decodes bit-exactly. The
-      // earlier `bitLength() < 64` test was one bit too tight and silently degraded that whole
-      // half of the range to a text-only reject. Only a sum of 2^64 or more — which upstream would
-      // emit as a CBOR bignum, a shape ValueNotConserved's long fields cannot hold — still falls
-      // back to the text reason rather than emit a wrong value (#102).
-      ConwayApplyTxErr structured =
-          consumed.bitLength() <= 64 && produced.bitLength() <= 64
-              ? new ConwayApplyTxErr.ValueNotConserved(
-                  consumed.longValue(), // exact 64 bits; ≥ 2^63 reads back negative (unsigned)
-                  MultiAsset.EMPTY,
-                  produced.longValue(),
-                  MultiAsset.EMPTY)
-              : null;
-      throw new ValidationException(
-          "value not conserved (consumed "
-              + consumed
-              + " != produced "
-              + produced
-              + ") in tx "
-              + id(tx),
-          structured);
-    }
+    return new BigInteger[] {consumed, produced};
   }
 
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
@@ -6051,11 +7825,21 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * Native-asset conservation: for every asset, {@code Σ output quantity − Σ input quantity == mint
-   * quantity} (mint may be negative — a burn). Computed as a single net map that must be all-zero.
-   * Independent of ADA deposits.
+   * The two native-asset bundles of UTXO's value equation when they differ (NDC-5 g): Mary's {@code
+   * getConsumedMaryValue} is the inputs' assets plus the positive part of the mint, {@code
+   * getProducedMaryValue} the outputs' assets plus the burned (negated negative) part of the mint
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/mary/impl/src/Cardano/Ledger/Mary/UTxO.hs}
+   * :55-85). Zero quantities are not carried.
    */
-  private void requireAssetConservation(Transaction tx) {
+  private record AssetMismatch(MultiAsset consumed, MultiAsset produced, String firstOffender) {}
+
+  /**
+   * Native-asset conservation: for every asset, {@code Σ output quantity − Σ input quantity == mint
+   * quantity} (mint may be negative — a burn). Computed as a single net map that must be all-zero;
+   * {@code null} when it is. Independent of ADA deposits. The caller throws, so the failure can
+   * carry the coin sides it computes.
+   */
+  private AssetMismatch assetMismatch(Transaction tx) {
     Map<AssetId, BigInteger> net = new HashMap<>();
     for (Transaction.Output output : tx.outputs()) {
       output.value().multiAsset().addInto(net, +1); // produced
@@ -6063,7 +7847,7 @@ public final class LedgerValidator implements AdmissionRules {
     for (Transaction.Input input : tx.inputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
-        // BEAN-AR2 CONWAY-5 (Low) — the sibling of the guard in requireValueConservation. Reached
+        // BEAN-AR2 CONWAY-5 (Low) — the sibling of the guard in coinSides. Reached
         // through requireParentStateRules, which re-checks conservation with NO requireInputs in
         // front of it; see that guard's comment for why an input can be absent there.
         throw new ValidationException(
@@ -6073,17 +7857,54 @@ public final class LedgerValidator implements AdmissionRules {
       entry.assets().addInto(net, -1); // consumed
     }
     tx.mint().addInto(net, -1); // produced - consumed must equal mint
+    String offender = null;
     for (Map.Entry<AssetId, BigInteger> entry : net.entrySet()) {
       if (entry.getValue().signum() != 0) {
-        throw new ValidationException(
-            "multi-asset not conserved for "
-                + entry.getKey()
-                + " (net "
-                + entry.getValue()
-                + ") in tx "
-                + HEX.formatHex(tx.txId()));
+        offender =
+            "multi-asset not conserved for " + entry.getKey() + " (net " + entry.getValue() + ")";
+        break;
       }
     }
+    if (offender == null) {
+      return null;
+    }
+    Map<AssetId, BigInteger> consumed = new HashMap<>();
+    Map<AssetId, BigInteger> produced = new HashMap<>();
+    for (Transaction.Output output : tx.outputs()) {
+      output.value().multiAsset().addInto(produced, +1);
+    }
+    for (Transaction.Input input : tx.inputs()) {
+      utxo.get(input).assets().addInto(consumed, +1);
+    }
+    for (Map.Entry<AssetId, BigInteger> mint : tx.mint().quantities().entrySet()) {
+      if (mint.getValue().signum() > 0) {
+        consumed.merge(mint.getKey(), mint.getValue(), BigInteger::add);
+      } else if (mint.getValue().signum() < 0) {
+        produced.merge(mint.getKey(), mint.getValue().negate(), BigInteger::add);
+      }
+    }
+    consumed.values().removeIf(q -> q.signum() == 0);
+    produced.values().removeIf(q -> q.signum() == 0);
+    return new AssetMismatch(new MultiAsset(consumed), new MultiAsset(produced), offender);
+  }
+
+  /**
+   * The {@code ValueNotConservedUTxO} (UTXO Sum 6) of a native-asset imbalance: the reason text
+   * names the first offending asset, as before; the structured failure carries both whole Values
+   * ({@code Mismatch RelEQ (Value era)}, consumed first) when the coin sides are known and fit the
+   * wire's unsigned 64 bits, else the text reason alone (the pool-registration carve-out and a sum
+   * of 2^64 or more, as for a coin-only imbalance).
+   */
+  private static ValidationException assetsNotConserved(
+      Transaction tx, AssetMismatch assets, BigInteger[] coinSides) {
+    ConwayApplyTxErr structured =
+        coinSides != null && coinSides[0].bitLength() <= 64 && coinSides[1].bitLength() <= 64
+            ? new ConwayApplyTxErr.ValueNotConserved(
+                coinSides[0].longValue(), assets.consumed(),
+                coinSides[1].longValue(), assets.produced())
+            : null;
+    return new ValidationException(
+        assets.firstOffender() + " in tx " + HEX.formatHex(tx.txId()), structured);
   }
 
   private void spendAndProduce(Transaction tx) {

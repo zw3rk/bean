@@ -670,6 +670,35 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * The guardrails script hash of the constitution in force, from {@code ConwayGovState} idx 2:
+   * {@code Constitution = [anchor, nullable scripthash]} ({@code encodeNullStrictMaybe}: the hash's
+   * bytes, or null for none; cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1040-1053}). Empty is the
+   * constitution having no guardrails script, not "unknown": a snapshot that cannot be read throws.
+   *
+   * @throws IllegalArgumentException on a gov state without a constitution or one that is not a
+   *     two-element array
+   */
+  public static Optional<byte[]> decodeConstitutionGuardrails(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    if (r.readArrayHeader() < 3) {
+      throw new IllegalArgumentException("ConwayGovState has no constitution field");
+    }
+    r.skipValue(); // proposals
+    r.skipValue(); // committee
+    long length = r.readArrayHeader(); // Constitution
+    if (length != 2) {
+      throw new IllegalArgumentException("Constitution is not a two-element array: " + length);
+    }
+    r.skipValue(); // anchor
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return Optional.empty();
+    }
+    return Optional.of(CborSegments.bytes(r.readByteString()));
+  }
+
+  /**
    * L-RATFRZ: each snapshot proposal's {@code gasProposedIn} — field 5 of the verbatim {@code
    * GovActionState} ({@link #loadProposalGovActionStatesRaw}).
    */

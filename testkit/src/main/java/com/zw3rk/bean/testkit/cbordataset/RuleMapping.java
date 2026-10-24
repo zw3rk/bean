@@ -125,6 +125,23 @@ public record RuleMapping(
     return new RuleMapping(rule, State.ROUND_TRIP, entryPoint, null, List.of(rejections), codec);
   }
 
+  /**
+   * A rule whose decode and re-encode are compared with the reference, and whose mapping states how
+   * the re-encoding is produced: {@code basis} names the production encoder and the upstream type
+   * it follows. It is the mapping's {@code reason}; a ROUND_TRIP mapping needs none, and the NDC
+   * report writes it as the rule's {@code reencoding_basis}.
+   */
+  @SafeVarargs
+  public static RuleMapping roundTrip(
+      String rule,
+      String entryPoint,
+      String basis,
+      Codec codec,
+      Class<? extends Throwable>... rejections) {
+    require(basis, rule + ": a stated re-encoding basis may not be blank");
+    return new RuleMapping(rule, State.ROUND_TRIP, entryPoint, basis, List.of(rejections), codec);
+  }
+
   /** A rule bean can only decode; {@code reason} says why, and where its bytes come from. */
   @SafeVarargs
   public static RuleMapping decodeOnly(

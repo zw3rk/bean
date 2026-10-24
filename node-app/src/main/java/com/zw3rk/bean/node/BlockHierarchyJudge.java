@@ -455,10 +455,12 @@ public final class BlockHierarchyJudge {
   }
 
   /**
-   * {@code validator.validate(decoded, slot, valid)}, then hand this transaction's {@code
-   * LEIOS_SUBTX_EXUNITS} and {@code LEIOS_INVALID_ARM} counts to {@code conway}, the leg's
-   * validator. {@link BlockValidator} folds that leg once. In a {@code finally}: a level judged
-   * before a later refusal still counted. A second fold of the same validator adds nothing.
+   * {@code validator.validate(decoded, slot, valid)}, then hand the evidence the validator's
+   * per-level delegates counted - the count-first {@code MonitoredRule}s (e.g. {@code
+   * SCRIPT_WELL_FORMED}) and this transaction's {@code LEIOS_SUBTX_EXUNITS} and {@code
+   * LEIOS_INVALID_ARM} counts to {@code conway}, the leg's validator, whose counters {@link
+   * BlockValidator} folds into its lifetime totals. In a {@code finally}: a level judged before a
+   * later one refused still counted. A second fold of the same validator adds nothing.
    */
   private static void validateFolding(
       DijkstraLedgerValidator validator,
@@ -483,6 +485,8 @@ public final class BlockHierarchyJudge {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(
             input -> Optional.ofNullable(view.get(input)), params, networkId);
+    // NDC-2: SCRIPT_WELL_FORMED is count-first on a followed block
+    validator.setWellFormedCountOnly(true);
     validator.setCertState(certState);
     validator.setGovState(govState);
     validator.setPoolVrfKeyHashSource(vrf);
