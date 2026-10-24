@@ -273,42 +273,71 @@ public final class GovStateChecks {
     if (proposals == null || proposals.isEmpty()) {
       return out;
     }
-    Map<GovActionId, GovAction> own = new java.util.HashMap<>();
     for (int i = 0; i < proposals.size(); i++) {
-      ProposalProcedure p = proposals.get(i);
-      GovAction action = p.action();
-      Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(action);
-      if (purpose.isPresent()) {
-        Optional<GovActionId> prev = action.prevActionId();
-        GovAction parent = prev.isEmpty() ? null : own.get(prev.get());
-        if (parent == null && prev.isPresent() && tabled != null) {
-          parent = tabled.apply(prev.get());
-        }
-        boolean sameLineage = parent != null && purpose.equals(RatifyRules.purposeOf(parent));
-        boolean ok;
-        if (roots.isPresent()) {
-          ok = prev.equals(roots.get().forPurpose(purpose.get())) || sameLineage;
-        } else {
-          // Unknown roots: only "tabled under another lineage" can be told.
-          ok = parent == null || sameLineage;
-        }
-        if (!ok) {
-          out.add(
-              new InvalidPrev(
-                  i,
-                  p,
-                  action.getClass().getSimpleName()
-                      + " prevActionId "
-                      + prev.map(GovStateChecks::idStr).orElse("none")
-                      + (parent != null
-                          ? " is tabled under another lineage"
-                          : " is neither the enacted root nor a tabled action of its lineage")));
-          return out;
-        }
+      InvalidPrev bad = checkOnePrevAction(proposals, i, roots, tabled, txId);
+      if (bad != null) {
+        out.add(bad);
+        return out;
       }
-      own.put(new GovActionId(txId, i), action);
     }
     return out;
+  }
+
+  /**
+   * PERF-DS-R5-01: judge proposal {@code i} of {@code proposals} exactly as {@link
+   * #invalidPrevActions} judges it — but resolve an earlier proposal of the same transaction in
+   * $O(1)$ by index instead of through a per-call {@code HashMap} keyed by freshly allocated {@code
+   * GovActionId}s (which cloned {@code txId} on every prefix entry). Identical verdicts: {@code
+   * GovActionId} equality is the tx id bytes plus the index, so a previous action of this
+   * transaction ({@code prev.txId == txId}, {@code 0 <= prev.index < i}) is exactly {@code
+   * proposals.get(prev.index()).action()}.
+   *
+   * @return the failure for proposal {@code i}, or {@code null} when it chains
+   */
+  static InvalidPrev checkOnePrevAction(
+      List<ProposalProcedure> proposals,
+      int i,
+      Optional<PrevRoots> roots,
+      java.util.function.Function<GovActionId, GovAction> tabled,
+      byte[] txId) {
+    ProposalProcedure p = proposals.get(i);
+    GovAction action = p.action();
+    Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(action);
+    if (purpose.isEmpty()) {
+      return null;
+    }
+    Optional<GovActionId> prev = action.prevActionId();
+    GovAction parent =
+        (prev.isPresent()
+                && txId != null
+                && java.util.Arrays.equals(prev.get().txId(), txId)
+                && prev.get().index() >= 0
+                && prev.get().index() < i)
+            ? proposals.get(prev.get().index()).action()
+            : null;
+    if (parent == null && prev.isPresent() && tabled != null) {
+      parent = tabled.apply(prev.get());
+    }
+    boolean sameLineage = parent != null && purpose.equals(RatifyRules.purposeOf(parent));
+    boolean ok;
+    if (roots.isPresent()) {
+      ok = prev.equals(roots.get().forPurpose(purpose.get())) || sameLineage;
+    } else {
+      // Unknown roots: only "tabled under another lineage" can be told.
+      ok = parent == null || sameLineage;
+    }
+    if (!ok) {
+      return new InvalidPrev(
+          i,
+          p,
+          action.getClass().getSimpleName()
+              + " prevActionId "
+              + prev.map(GovStateChecks::idStr).orElse("none")
+              + (parent != null
+                  ? " is tabled under another lineage"
+                  : " is neither the enacted root nor a tabled action of its lineage"));
+    }
+    return null;
   }
 
   /**

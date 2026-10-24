@@ -227,6 +227,10 @@ public final class RewardsCalculator {
     // Only the pools that made blocks have an entry: upstream's blockProducingPoolInfo.
     Map<String, BigInteger> poolPots = new HashMap<>(pools.size() * 2);
 
+    // PERF-DS-R4-02: each pool's owner set is built once here and reused by the member loop
+    // below, instead of rebuilding (leader loop) and linearly scanning (member loop) it per
+    // delegator. Identical result: the set holds exactly the registration's owners.
+    Map<String, Set<Credential>> poolOwners = new HashMap<>(Math.max(16, pools.size() * 2));
     // Leader rewards: one per pool, credited to the operator's reward account.
     for (Map.Entry<String, PoolParameters> e : pools.entrySet()) {
       String poolId = e.getKey();
@@ -235,7 +239,9 @@ public final class RewardsCalculator {
       // PERF-BYTES-1: decode the pool id once per pool; ownerStake compares bytes directly
       // instead of re-encoding every owner's delegation. Identical result: hex encoding is
       // injective, so equal strings <=> equal bytes.
-      long ownerStake = ownerStake(pp, hex.parseHex(poolId), stakeDist);
+      Set<Credential> owners = pp.owners().isEmpty() ? Set.of() : new HashSet<>(pp.owners());
+      poolOwners.put(poolId, owners);
+      long ownerStake = ownerStake(owners, hex.parseHex(poolId), stakeDist);
       // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
       // the
       // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
@@ -290,7 +296,8 @@ public final class RewardsCalculator {
       // of formatting the same pool id twice per delegator.
       String poolId = poolHex(pool, poolHexes, hex);
       PoolParameters pp = pools.get(poolId);
-      if (pp == null || (!cred.isScript() && containsOwner(pp, cred))) {
+      if (pp == null
+          || (!cred.isScript() && poolOwners.getOrDefault(poolId, Set.of()).contains(cred))) {
         continue; // owners earn leader rewards instead
       }
       // Upstream's member pulser looks the pool up among the block-producing pools only
@@ -396,9 +403,9 @@ public final class RewardsCalculator {
    * Decoding/Decoder.hs:942-952}), so the list is summed as the set it stands for. Adding an owner
    * once per entry put the operator's relative stake above the pool's and paid more than the pot.
    */
-  private static long ownerStake(PoolParameters pp, byte[] poolId, StakeSnapshot stakeDist) {
+  private static long ownerStake(Set<Credential> owners, byte[] poolId, StakeSnapshot stakeDist) {
     long total = 0;
-    for (Credential owner : new HashSet<>(pp.owners())) {
+    for (Credential owner : owners) {
       byte[] pool = stakeDist.delegations().get(owner);
       if (pool != null && Arrays.equals(pool, poolId)) {
         total += stakeDist.stake().getOrDefault(owner, 0L);
@@ -419,15 +426,6 @@ public final class RewardsCalculator {
       cache.put(key, id);
     }
     return id;
-  }
-
-  private static boolean containsOwner(PoolParameters pp, Credential cred) {
-    for (Credential owner : pp.owners()) {
-      if (owner.equals(cred)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   private static long sum(Iterable<Long> values) {

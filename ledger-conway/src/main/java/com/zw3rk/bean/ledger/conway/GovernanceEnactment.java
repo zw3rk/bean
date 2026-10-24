@@ -214,6 +214,20 @@ public final class GovernanceEnactment {
             inputs.committee().elected(),
             inputs.committee().healthy(),
             activeCommitteeSize(inputs.committee()));
+    // PERF-ALLOC-R4-03: decode the thresholds once per pparams array. RatifyLoop passes the exact
+    // same byte[] reference to the dRep and pool callbacks back-to-back, and swaps in a new
+    // reference only when a ParameterChange is enacted — so a reference-identity memoizer shares
+    // one decode across each pair. Identical result: the decode is a pure function of the bytes.
+    final byte[][] cachedPp = {null};
+    final RatifyThresholds.VotingThresholdsView[] cachedThresholds = {null};
+    java.util.function.Function<byte[], RatifyThresholds.VotingThresholdsView> thresholdsFor =
+        pp -> {
+          if (pp != cachedPp[0]) {
+            cachedThresholds[0] = RatifyThresholds.decode(pp);
+            cachedPp[0] = pp;
+          }
+          return cachedThresholds[0];
+        };
     return RatifyLoop.ratify(
         proposals,
         pparams,
@@ -231,8 +245,8 @@ public final class GovernanceEnactment {
         // multiple epochs without any activity"). Removal is at P + lifetime + 2.
         currentEpoch - 1,
         status,
-        pp -> RatifyThresholds.decode(pp).dRep(),
-        pp -> RatifyThresholds.decode(pp).pool(),
+        pp -> thresholdsFor.apply(pp).dRep(),
+        pp -> thresholdsFor.apply(pp).pool(),
         GovernanceEnactment::isBootstrap,
         inputs.treasury());
   }

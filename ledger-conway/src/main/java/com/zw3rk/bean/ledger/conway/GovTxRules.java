@@ -131,12 +131,36 @@ final class GovTxRules {
    * <p>The refusal carries the proposal's anchor when the decoder kept it; a hand-built proposal
    * has none, and is refused with the text reason only (never with invented anchor bytes).
    */
+  /**
+   * PERF-DS-R5-01: the cursor a caller threads through one transaction's {@link #prevActionChains}
+   * calls so proposals {@code 0..index} are judged at most once. Judging each prefix from scratch
+   * is quadratic in the proposal count; the cursor advances through the proposals once and caches
+   * the first {@code InvalidPrev} failure across the transaction (a later proposal is then
+   * unreached, exactly as the fold stopping early judges it).
+   */
+  static final class PrevActionCursor {
+    private int judgedThrough = -1;
+    private GovStateChecks.InvalidPrev firstFailure;
+
+    PrevActionCursor() {}
+  }
+
   static Verdict prevActionChains(
       Transaction tx,
       int index,
       GovState gov,
       LedgerValidator.EnactedGovView enacted,
       boolean govStateRequired) {
+    return prevActionChains(tx, index, gov, enacted, govStateRequired, new PrevActionCursor());
+  }
+
+  static Verdict prevActionChains(
+      Transaction tx,
+      int index,
+      GovState gov,
+      LedgerValidator.EnactedGovView enacted,
+      boolean govStateRequired,
+      PrevActionCursor prevCursor) {
     if (gov == null) {
       return Verdict.UNJUDGED;
     }
@@ -158,20 +182,35 @@ final class GovTxRules {
     if (roots.isEmpty() && !parentKnown) {
       return Verdict.UNJUDGED; // a parent not tabled could be the root, which is not known
     }
-    List<GovStateChecks.InvalidPrev> failed =
-        GovStateChecks.invalidPrevActions(
-            proposals.subList(0, index + 1), roots, tabled, tx.txId());
-    if (failed.isEmpty()) {
+    // Advance the cursor through 0..index at most once per transaction (instead of refolding
+    // every 0..index prefix): identical verdicts, since the fold stops at the first failure. A
+    // cached earlier failure is kept — later proposals were never reached, so they must not
+    // overwrite it (nor be judged against it: an earlier proposal that failed is not a valid
+    // parent).
+    if (prevCursor.firstFailure == null) {
+      for (int j = prevCursor.judgedThrough + 1; j <= index; j++) {
+        GovStateChecks.InvalidPrev bad =
+            GovStateChecks.checkOnePrevAction(proposals, j, roots, tabled, tx.txId());
+        prevCursor.judgedThrough = j;
+        if (bad != null) {
+          prevCursor.firstFailure = bad;
+          break;
+        }
+      }
+    }
+    if (prevCursor.firstFailure == null) {
       return Verdict.PASSED;
     }
-    if (failed.get(0).index() != index) {
+    if (prevCursor.firstFailure.index() != index) {
       return Verdict.UNJUDGED; // the fold stopped at an earlier proposal; this one was not reached
     }
     if (prev.isPresent() && !parentKnown && !govStateRequired) {
       return Verdict.UNJUDGED; // "not tabled" is only a verdict on an authoritative tabled set
     }
     String text =
-        failed.get(0).detail() + " (InvalidPrevGovActionId) in tx " + LedgerValidator.id(tx);
+        prevCursor.firstFailure.detail()
+            + " (InvalidPrevGovActionId) in tx "
+            + LedgerValidator.id(tx);
     return Verdict.refused(
         proposal.anchor().isEmpty()
             ? new ValidationException(text)
