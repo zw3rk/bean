@@ -315,6 +315,10 @@ public final class MultiPeerSelection {
     if (candidateTips.isEmpty()) {
       return Optional.empty();
     }
+    if (candidateTips.size() == 1) {
+      // No ordering to establish: the single candidate wins regardless of order.
+      return Optional.ofNullable(candidateTips.keySet().iterator().next());
+    }
     String best = null;
     SelectView bestView = null;
     List<Map.Entry<String, SelectView>> ordered = new ArrayList<>(candidateTips.entrySet());
@@ -341,6 +345,14 @@ public final class MultiPeerSelection {
       SelectView ourTip, Map<String, SelectView> candidateTips) {
     if (candidateTips.isEmpty()) {
       return Optional.empty();
+    }
+    if (candidateTips.size() == 1) {
+      // No ordering to establish: the single candidate wins iff it beats our tip.
+      Map.Entry<String, SelectView> only = candidateTips.entrySet().iterator().next();
+      if (!order.preferCandidate(ourTip, only.getValue())) {
+        return Optional.empty();
+      }
+      return Optional.ofNullable(only.getKey());
     }
     String best = null;
     SelectView bestView = null;

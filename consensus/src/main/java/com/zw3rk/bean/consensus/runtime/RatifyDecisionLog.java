@@ -413,8 +413,13 @@ public final class RatifyDecisionLog {
   static byte[] closureDigest(List<byte[]> closure) {
     try {
       java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] lenBytes = new byte[Integer.BYTES];
       for (byte[] entry : closure) {
-        md.update(java.nio.ByteBuffer.allocate(Integer.BYTES).putInt(entry.length).array());
+        lenBytes[0] = (byte) (entry.length >>> 24);
+        lenBytes[1] = (byte) (entry.length >>> 16);
+        lenBytes[2] = (byte) (entry.length >>> 8);
+        lenBytes[3] = (byte) entry.length;
+        md.update(lenBytes);
         md.update(entry);
       }
       return md.digest();
