@@ -536,7 +536,10 @@ public final class ScriptPurposePlan {
           "extraneous redeemer pointer(s) " + extraRedeemers + " in tx " + id(tx),
           new ConwayApplyTxErr.ExtraneousRedeemers(
               extraRedeemers.stream()
-                  .map(p -> new ConwayApplyTxErr.RedeemerPointer(p.tag().ordinal(), p.index()))
+                  .map(
+                      p ->
+                          new ConwayApplyTxErr.RedeemerPointer(
+                              p.tag().ordinal(), Integer.toUnsignedLong(p.index())))
                   .toList()));
     }
 
