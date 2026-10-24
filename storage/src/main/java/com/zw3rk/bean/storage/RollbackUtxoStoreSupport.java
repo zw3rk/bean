@@ -87,10 +87,10 @@ final class RollbackUtxoStoreSupport {
    * Every currently-open {@link SecureDirectory}, by identity. Process-wide and thread-safe — NOT
    * thread-local: a store is routinely opened on one thread and closed on another (a settler, a
    * shutdown hook, an executor), and a per-thread list only ever removes from the <em>closing</em>
-   * thread's list. That stranded the closed handle (and its whole {@code Path} graph) in the opening
-   * thread's list for that thread's lifetime, and made {@code crashAtForTest}'s durability model
-   * both incomplete (it could not see a directory opened on another thread) and wrong (it could snap
-   * a directory that was already closed).
+   * thread's list. That stranded the closed handle (and its whole {@code Path} graph) in the
+   * opening thread's list for that thread's lifetime, and made {@code crashAtForTest}'s durability
+   * model both incomplete (it could not see a directory opened on another thread) and wrong (it
+   * could snap a directory that was already closed).
    */
   private static final Set<SecureDirectory> OPEN_DIRECTORIES = ConcurrentHashMap.newKeySet();
 
@@ -140,7 +140,8 @@ final class RollbackUtxoStoreSupport {
     // Fires immediately after the directory fsync that makes a NEWLY CREATED segment file's
     // directory entry durable, and therefore before that segment's first record (S-IMM-DIRSYNC).
     IMMUTABLE_SEGMENT_DIRECTORY_FSYNC,
-    // Fires immediately BEFORE a segment's durability force. Injecting here models the Linux >= 4.13
+    // Fires immediately BEFORE a segment's durability force. Injecting here models the Linux >=
+    // 4.13
     // contract that an fsync error is reported once and the dirty pages are then dropped: the first
     // force fails, the retry "succeeds" on data that is gone (S-IMM-FSYNCERR).
     IMMUTABLE_SEGMENT_FSYNC,
@@ -255,10 +256,6 @@ final class RollbackUtxoStoreSupport {
     return MAXIMUM_METADATA_BYTES;
   }
 
-  static RootGuard openRoot(Path root) {
-    return new RootGuard(root);
-  }
-
   /**
    * Stable handle-relative access to one provider-owned directory.
    *
@@ -337,8 +334,8 @@ final class RollbackUtxoStoreSupport {
     }
 
     /**
-     * Whether this handle is still open <em>and</em> still names a live directory — the precondition
-     * a durability model needs before it can snapshot the directory's contents.
+     * Whether this handle is still open <em>and</em> still names a live directory — the
+     * precondition a durability model needs before it can snapshot the directory's contents.
      */
     boolean live() {
       if (closed) {
@@ -785,12 +782,6 @@ final class RollbackUtxoStoreSupport {
     }
   }
 
-  static final class RootGuard extends SecureDirectory {
-    private RootGuard(Path root) {
-      super(root);
-    }
-  }
-
   private static final class DurabilityModel {
     private final Map<SecureDirectory, Map<String, byte[]>> durable = new HashMap<>();
 
@@ -1056,148 +1047,6 @@ final class RollbackUtxoStoreSupport {
     Objects.requireNonNull(root, "root");
     return decodeTransition(
         root.readRegular(TRANSITION_FILE, MAXIMUM_TRANSITION_BYTES, "provider transition"));
-  }
-
-  record RecoveryInspection(
-      ChainMetadata metadata,
-      ChainMetadata metadataTemporary,
-      Transition transition,
-      Transition transitionTemporary,
-      long manifestSlot) {}
-
-  static RecoveryInspection inspectRecovery(
-      RootGuard root, RollbackUtxoStore.ChainIdentity expectedChain, long manifestSlot) {
-    Objects.requireNonNull(root, "root");
-    Objects.requireNonNull(expectedChain, "expectedChain");
-    ChainMetadata metadata = readMetadata(root);
-    ChainMetadata metadataTemporary =
-        root.exists(METADATA_TEMP_FILE)
-            ? decodeMetadata(
-                root.readRegular(
-                    METADATA_TEMP_FILE, MAXIMUM_METADATA_BYTES, "provider metadata temporary"))
-            : null;
-    Transition transition = root.exists(TRANSITION_FILE) ? readTransition(root) : null;
-    Transition transitionTemporary =
-        root.exists(TRANSITION_TEMP_FILE)
-            ? decodeTransition(
-                root.readRegular(
-                    TRANSITION_TEMP_FILE,
-                    MAXIMUM_TRANSITION_BYTES,
-                    "provider transition temporary"))
-            : null;
-    if (!metadata.chainIdentity().equals(expectedChain)) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "provider metadata belongs to a foreign chain");
-    }
-    if (transition != null && transitionTemporary != null) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "published and temporary provider transitions coexist");
-    }
-    if (transitionTemporary != null) {
-      if (!transitionTemporary.chainIdentity().equals(expectedChain)
-          || !transitionTemporary.chainIdentity().equals(metadata.chainIdentity())
-          || !transitionTemporary.basePoint().equals(metadata.basePoint())
-          || !transitionTemporary.oldPoint().equals(metadata.settledPoint())
-          || !Arrays.equals(
-              transitionTemporary.oldDeltaFingerprint(), metadata.settledDeltaFingerprint())
-          || manifestSlot != slotOf(metadata.settledPoint())) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "torn provider transition cannot be reconciled with the durable frontier");
-      }
-    }
-    if (transition == null) {
-      if (metadataTemporary != null) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "provider metadata temporary file has no published transition");
-      }
-      if (manifestSlot != slotOf(metadata.settledPoint())) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "provider manifest advanced without a published transition");
-      }
-      return new RecoveryInspection(metadata, null, null, transitionTemporary, manifestSlot);
-    }
-
-    if (!transition.chainIdentity().equals(expectedChain)
-        || !transition.chainIdentity().equals(metadata.chainIdentity())
-        || !transition.basePoint().equals(metadata.basePoint())) {
-      throw new RollbackUtxoStore.CorruptStoreException(
-          "provider transition belongs to a foreign chain or snapshot base");
-    }
-    if (metadataTemporary != null) {
-      ChainMetadata expectedPromoted =
-          new ChainMetadata(
-              transition.chainIdentity(),
-              transition.basePoint(),
-              transition.newPoint(),
-              transition.newDeltaFingerprint());
-      if (!metadataTemporary.equals(expectedPromoted)
-          || manifestSlot != transition.newPoint().slot()) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "provider metadata temporary file does not match the published transition");
-      }
-    }
-    boolean metadataOld =
-        metadata.settledPoint().equals(transition.oldPoint())
-            && Arrays.equals(metadata.settledDeltaFingerprint(), transition.oldDeltaFingerprint());
-    boolean metadataNew =
-        metadata.settledPoint().equals(transition.newPoint())
-            && Arrays.equals(metadata.settledDeltaFingerprint(), transition.newDeltaFingerprint());
-    if (metadataOld && manifestSlot == slotOf(transition.oldPoint())) {
-      if (metadataTemporary != null) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "metadata promotion started before the manifest advanced");
-      }
-      return new RecoveryInspection(metadata, null, transition, null, manifestSlot);
-    }
-    if (metadataOld && manifestSlot == transition.newPoint().slot()) {
-      return new RecoveryInspection(metadata, metadataTemporary, transition, null, manifestSlot);
-    }
-    if (metadataNew && manifestSlot == transition.newPoint().slot()) {
-      if (metadataTemporary != null) {
-        throw new RollbackUtxoStore.CorruptStoreException(
-            "promoted metadata coexists with a temporary replacement");
-      }
-      return new RecoveryInspection(metadata, null, transition, null, manifestSlot);
-    }
-    throw new RollbackUtxoStore.CorruptStoreException(
-        "provider transition, metadata, and manifest identify incompatible frontiers");
-  }
-
-  static ChainMetadata recoverTransition(RootGuard root, RecoveryInspection inspection) {
-    Objects.requireNonNull(root, "root");
-    Objects.requireNonNull(inspection, "inspection");
-    if (inspection.transitionTemporary() != null) {
-      root.deleteRegular(TRANSITION_TEMP_FILE, false);
-      return inspection.metadata();
-    }
-    if (inspection.transition() == null) {
-      return inspection.metadata();
-    }
-    Transition transition = inspection.transition();
-    ChainMetadata metadata = inspection.metadata();
-    boolean metadataOld =
-        metadata.settledPoint().equals(transition.oldPoint())
-            && Arrays.equals(metadata.settledDeltaFingerprint(), transition.oldDeltaFingerprint());
-    if (metadataOld && inspection.manifestSlot() == transition.newPoint().slot()) {
-      if (inspection.metadataTemporary() != null) {
-        root.deleteRegular(METADATA_TEMP_FILE, false);
-      }
-      ChainMetadata promoted =
-          new ChainMetadata(
-              transition.chainIdentity(),
-              transition.basePoint(),
-              transition.newPoint(),
-              transition.newDeltaFingerprint());
-      writeMetadata(root, promoted);
-      root.deleteRegular(TRANSITION_FILE, true);
-      return promoted;
-    }
-    root.deleteRegular(TRANSITION_FILE, true);
-    return metadata;
-  }
-
-  static void completeTransition(SecureDirectory root) {
-    root.deleteRegular(TRANSITION_FILE, true);
   }
 
   static byte[] fingerprint(RollbackUtxoStore.BlockChanges changes) {
