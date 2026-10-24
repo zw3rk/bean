@@ -299,6 +299,63 @@ public final class StockShapes {
   }
 
   /**
+   * {@code GovAction} of the network's Leios generation: {@link #GOV_ACTION}, except the
+   * parameter-change arm reads the update map with {@link #pparamsUpdate(LeiosPrototype)}, so on an
+   * rc-2026w41 network a proposal carrying the Leios tags 49-56 re-encodes instead of falling back
+   * to raw wire bytes.
+   */
+  public static Shape govAction(LeiosPrototype generation) {
+    Shape update = pparamsUpdate(generation);
+    if (update == PPARAMS_UPDATE) {
+      return GOV_ACTION;
+    }
+    return sum(
+        new Shape[] {PREVIOUS, update, nullable(BYTES)},
+        new Shape[] {PREVIOUS, PROTOCOL_VERSION},
+        new Shape[] {map(BYTES, UINT, StockCbor.ACCOUNT_ADDRESS_ORDER), nullable(BYTES)},
+        new Shape[] {PREVIOUS},
+        new Shape[] {
+          PREVIOUS,
+          set(CREDENTIAL, CREDENTIAL_ORDER),
+          map(CREDENTIAL, UINT, CREDENTIAL_ORDER),
+          RATIONAL
+        },
+        new Shape[] {PREVIOUS, CONSTITUTION},
+        new Shape[] {});
+  }
+
+  /**
+   * {@code ProposalProcedure} of the network's Leios generation: {@link #PROPOSAL_PROCEDURE} with
+   * the {@link #govAction(LeiosPrototype)} arm.
+   */
+  public static Shape proposalProcedure(LeiosPrototype generation) {
+    Shape action = govAction(generation);
+    if (action == GOV_ACTION) {
+      return PROPOSAL_PROCEDURE;
+    }
+    return rec(UINT, BYTES, action, ANCHOR);
+  }
+
+  /**
+   * {@code GovActionState} of the network's Leios generation: {@link #GOV_ACTION_STATE} with the
+   * {@link #proposalProcedure(LeiosPrototype)} arm.
+   */
+  public static Shape govActionState(LeiosPrototype generation) {
+    Shape procedure = proposalProcedure(generation);
+    if (procedure == PROPOSAL_PROCEDURE) {
+      return GOV_ACTION_STATE;
+    }
+    return rec(
+        GOV_ACTION_ID,
+        map(CREDENTIAL, UINT, CREDENTIAL_ORDER),
+        map(CREDENTIAL, UINT, CREDENTIAL_ORDER),
+        map(BYTES, UINT, BYTES_ORDER),
+        procedure,
+        UINT,
+        UINT);
+  }
+
+  /**
    * rc-2026w41 appends its eight parameters to the w36 array in tag order, 46 to 54 entries ({@code
    * 505fa722} {@code Dijkstra/PParams.hs:741-795}); in the array {@code perasBootstrapRound} is
    * {@link #strictMaybe}, not the update's {@code null}.
