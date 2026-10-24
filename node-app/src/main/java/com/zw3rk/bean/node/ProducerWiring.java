@@ -2655,8 +2655,10 @@ final class ProducerWiring {
     // the PARENT block on the v2 non-segwit forge path). The legacy segwit path keeps its
     // always-nil leios_cert (the deployed pre-respin behaviour).
     java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource = null;
+    // certifySource, not the certifyFor method reference: the source also declines a plain RB
+    // that would end an open EB (parent announced, closure held, no certificate).
     com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource leiosCertifySource =
-        leios != null ? leios::certifyFor : null;
+        leios != null ? leios.certifySource() : null;
     // WP5: the dedicated per-slot VOTE PULSE. The forge tick (onForged → onVoteTick) fires only
     // when BEAN forges — on a minority-forger net the [announce+3, announce+7] window essentially
     // never coincides with a forge, so votes were never cast (live: closures complete, votes
@@ -2875,8 +2877,10 @@ final class ProducerWiring {
                     leiosHeaderDetector));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
-        // parent announced ∧ gap > 10 ∧ closure held ∧ 3/4 cert ready (certifyFor). Absent (no
-        // --leios-produce) the loop keeps its never-certify default.
+        // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source
+        // declines the slot when the parent announced, the closure is held, and no cert will be
+        // embedded, so the plain child does not end the EB. Absent (no --leios-produce) the loop
+        // keeps its never-certify default.
         if (leiosCertifySource != null) {
           poolProducer.loop().setLeiosCertifySource(leiosCertifySource);
         }

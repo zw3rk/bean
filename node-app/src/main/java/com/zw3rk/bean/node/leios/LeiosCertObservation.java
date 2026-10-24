@@ -33,7 +33,9 @@ import java.util.function.Supplier;
  *
  * <p>One instance is shared by every fold sink on a node (UTxO, σ, governance). The verdict is
  * computed once per certifying block and cached, so a block seen by three sinks costs one pairing
- * and counts once.
+ * and counts once. {@link #rollbackTo} drops verdicts for blocks after that slot. The evidence book
+ * drops those certificates on the same rollback, and the supplier is what records them; a cached
+ * verdict would skip that recording when the same block is adopted again.
  */
 public final class LeiosCertObservation {
 
@@ -60,8 +62,9 @@ public final class LeiosCertObservation {
   private final AtomicLong error = new AtomicLong();
 
   /**
-   * The verdict for the certificate carried by {@code certBlockHex}: computed by {@code verify} the
-   * first time this block is seen, counted then, and returned from the cache afterwards.
+   * The verdict for the certificate carried by {@code certBlockHex} at {@code certifyingSlot}:
+   * computed by {@code verify} the first time this block is seen, counted then, and returned from
+   * the cache afterwards. {@code certifyingSlot} is what {@link #rollbackTo} matches.
    */
   public CertVerdict observe(String certBlockHex, Supplier<CertVerdict> verify) {
     return observe(certBlockHex, Long.MAX_VALUE, verify);
@@ -150,13 +153,17 @@ public final class LeiosCertObservation {
     }
   }
 
+  public boolean malformed(String certBlockHex, String what) {
+    return malformed(certBlockHex, Long.MIN_VALUE, what);
+  }
+
   /**
    * A structurally inconsistent block: {@code leios_certified} disagrees with the body's
    * certificate segment, or a certifying block has no parent. Counted once per block.
    *
    * @return {@code true} the first time this block is reported, {@code false} for a repeat
    */
-  public boolean malformed(String certBlockHex, String what) {
+  public boolean malformed(String certBlockHex, long certifyingSlot, String what) {
     synchronized (byBlock) {
       if (byBlock.putIfAbsent(
               "malformed/" + certBlockHex, new Observation(Long.MIN_VALUE, CertVerdict.INVALID))
@@ -173,6 +180,15 @@ public final class LeiosCertObservation {
               shortHex(certBlockHex), what, statusLine()));
     }
     return true;
+  }
+
+  /**
+   * Forget verdicts whose certifying block is after {@code slot}. The same cutoff as {@link
+   * LeiosSeatEvidenceBook#rollbackTo}: a certificate in a rolled-back block is no longer evidence,
+   * and adopting that block again must call {@code verify} so the book can record it again.
+   */
+  public void rollbackTo(long slot) {
+    rollbackAbove(slot);
   }
 
   public long verifiedCount() {

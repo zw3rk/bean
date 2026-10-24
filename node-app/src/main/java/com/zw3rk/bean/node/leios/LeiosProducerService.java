@@ -635,6 +635,16 @@ public final class LeiosProducerService {
   /** WP17-instr: certify decisions that EMBEDDED a cert (the on-chain-cert proof, when >0). */
   private final AtomicLong certifyEmbeds = new AtomicLong();
 
+  /**
+   * Leader slots declined because a plain RB would have ended an open EB. Incremented only when
+   * the forge asks {@link #declineKillingPlainRb} and that answer is yes, so a decision that is
+   * still going to embed, or a parent that did not announce, does not count.
+   */
+  private final AtomicLong killingChildSkips = new AtomicLong();
+
+  /** The certify decision just taken on this thread, so the forge veto reads the same one. */
+  private final ThreadLocal<OpenEbVeto> openEbVeto = new ThreadLocal<>();
+
   /** WP17-instr: the most recent certify SKIP reason — which of the four gates blocked. */
   private volatile String lastCertifySkipReason = "none-yet";
 
@@ -3471,7 +3481,69 @@ public final class LeiosProducerService {
             certReady,
             epochOk,
             reason));
+    // Same decision the log just printed. The forge calls declineKillingPlainRb on this thread
+    // before it publishes a plain RB. A missing closure is deliberately not a decline: the
+    // accepted policy gives up the slot only when the closure is already in hand. Forging the
+    // no-closure child still ends the EB.
+    openEbVeto.set(
+        new OpenEbVeto(
+            slot,
+            parentHash == null ? new byte[0] : parentHash.clone(),
+            parentSlot,
+            declineOpenEb(result.isPresent(), announcer, closure)));
     return result;
+  }
+
+  /**
+   * True when a plain RB at this slot would end an open EB under the policy the forge veto
+   * enforces: nothing is embedded, the parent announced, and the closure is held.
+   */
+  static boolean declineOpenEb(boolean embedded, boolean announcer, boolean closureHeld) {
+    return !embedded && announcer && closureHeld;
+  }
+
+  private record OpenEbVeto(long slot, byte[] parentHash, long parentSlot, boolean decline) {
+    boolean matches(long s, byte[] hash, long pslot) {
+      return slot == s && parentSlot == pslot && Arrays.equals(parentHash, hash);
+    }
+  }
+
+  /**
+   * Whether the forge should decline this slot rather than publish a plain RB. Reads the decision
+   * {@link #certifyFor} just recorded on this thread. A call that does not match that decision
+   * returns false, so a forge that did not consult {@code certifyFor} still publishes.
+   */
+  public boolean declineKillingPlainRb(long slot, byte[] parentHash, long parentSlot) {
+    OpenEbVeto veto = openEbVeto.get();
+    if (veto == null || !veto.matches(slot, parentHash, parentSlot)) {
+      return false;
+    }
+    openEbVeto.remove();
+    if (!veto.decline()) {
+      return false;
+    }
+    killingChildSkips.incrementAndGet();
+    return true;
+  }
+
+  /** The certify source installed on each pool's forge loop, including the plain-RB veto. */
+  public com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource certifySource() {
+    return new com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource() {
+      @Override
+      public Optional<byte[]> certFor(long slot, byte[] parentHash, long parentSlot) {
+        return certifyFor(slot, parentHash, parentSlot);
+      }
+
+      @Override
+      public boolean declinePlainRb(long slot, byte[] parentHash, long parentSlot) {
+        return declineKillingPlainRb(slot, parentHash, parentSlot);
+      }
+    };
+  }
+
+  /** Leader slots declined so a plain RB would not end an open EB. */
+  public long killingChildSkips() {
+    return killingChildSkips.get();
   }
 
   /**
@@ -4131,7 +4203,7 @@ public final class LeiosProducerService {
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | live-tallies: resolved=%d"
             + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
-            + " certify: decisions=%d embeds=%d last-skip=%s |"
+            + " certify: decisions=%d embeds=%d slot-skips=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
             // SEVEN trailing %s, one per optional fragment below, counted against the argument
@@ -4155,6 +4227,7 @@ public final class LeiosProducerService {
         invalidTotal,
         certifyDecisions.get(),
         certifyEmbeds.get(),
+        killingChildSkips.get(),
         lastCertifySkipReason,
         skipTipNotAnnouncer.get(),
         skipNoClosure.get(),
