@@ -382,13 +382,16 @@ final class ConwayOutputCodec {
       int[] valueSize = {0};
       RefScript[] refScript = {RefScript.NONE};
       Transaction.Output.OutputDatum[] datum = {null};
+      boolean enforceDistinctKeys =
+          !allowEmptyMultiAssetTop || StrictWireValidation.enforcementConfigured();
       int[] seenKeys = {0};
       forEachMapEntry(
           r,
           key -> {
-            // decodeRecordNamed / RecD rejects a repeated field key (Decoder.hs:1267-1276,
-            // Coders.hs:552-571): last-wins would silently keep a body the network refuses.
-            if (key >= 0 && key <= 3) {
+            // decodeSparseKeyed (Babbage/TxOut.hs:618-630, Decoder.hs:1267-1276) rejects a repeated
+            // field key at decoderVersion >= 12 (!allowEmptyMultiAssetTop), or on Conway when
+            // ADR-09 StrictWireValidation is enabled.
+            if (enforceDistinctKeys && key >= 0 && key <= 3) {
               if ((seenKeys[0] & (1 << key)) != 0) {
                 throw new IllegalStateException(
                     "duplicate transaction_output key " + key + " (the TxOut table is 0..3)");

@@ -615,13 +615,17 @@ public final class TxPartGrammar {
         }
         case 5 -> {
           long n = r.readMapHeader();
-          // Babbage/TxOut.hs:618-628 (decodeRecordNamed / RecD) rejects a repeated field key
-          // (Decoder.hs:1267-1276, Coders.hs:552-571): last-wins would keep bytes the network
-          // refuses.
+          // Babbage/TxOut.hs:618-630 (decodeSparseKeyed at decoderVersion >= 12) rejects a repeated
+          // field key (Decoder.hs:1267-1276); below 12 Conway's duplicate-key check is gated on
+          // ADR-09 strict-wire enforcement (StrictTxOutWireCheck / StrictWireValidation).
+          boolean enforceDistinctKeys =
+              !any()
+                  && (version >= RECORD_FIELDS_INSIDE_VERSION
+                      || Boolean.getBoolean("cardano.bean.strict-wire.enforce"));
           int seenKeys = 0;
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
             long key = key();
-            if (key >= 0 && key <= 3) {
+            if (enforceDistinctKeys && key >= 0 && key <= 3) {
               if ((seenKeys & (1 << key)) != 0) {
                 throw new CborException("duplicate transaction_output key " + key);
               }

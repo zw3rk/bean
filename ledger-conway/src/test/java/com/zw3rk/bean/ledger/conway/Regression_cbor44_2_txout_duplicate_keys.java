@@ -58,7 +58,7 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   private static Transaction.Output decode(String outputHex) {
     byte[] raw = HEX.parseHex(outputHex);
     return ConwayOutputCodec.decodeSizedOutput(
-        new CborReader(MemorySegment.ofArray(raw)), false, true);
+        new CborReader(MemorySegment.ofArray(raw)), false, false);
   }
 
   /** (-) Each repeated key 0..3 is refused. */
