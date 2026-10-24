@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.n2n;
 
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+
 /**
  * Pure state machine for a bounded pipelined ChainSync request window.
  *
@@ -73,6 +75,27 @@ public final class ChainSyncPipeline {
   public void onFinalReply() {
     if (inFlight > 0) {
       inFlight--;
+    }
+  }
+
+  /**
+   * Consume every outstanding pipelined reply without issuing new requests, leaving {@link
+   * #inFlight} at zero. The hot-to-warm demotion path calls this before dropping the fragment, so a
+   * re-promotion's {@code findIntersect} never reads a stale {@code MsgRollForward} left over from
+   * the demoted session. Mirrors {@link PipelinedFollow#receive} accounting (an {@code AwaitReply}
+   * is intermediate and frees no slot) but sends nothing.
+   */
+  public void drainInFlight(N2nFollowSession session) {
+    while (inFlight > 0) {
+      ChainSyncMessage reply = session.receiveNext();
+      switch (reply) {
+        case ChainSyncMessage.AwaitReply ignored -> onAwaitReply();
+        case ChainSyncMessage.RollForward rollForward -> {
+          onFinalReply();
+          observePeerTip(rollForward.tip().blockNo());
+        }
+        default -> onFinalReply();
+      }
     }
   }
 

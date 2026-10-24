@@ -4105,6 +4105,13 @@ public final class MultiPeerFollower {
         // (running → false) closes it (via the try-with-resources in runPeer). #64 safety
         // invariant.
         if (running.getAsBoolean() && !registry.isBanned(peer)) {
+          // NET43-1: drain the pipelined in-flight window before dropping the fragment, so a
+          // re-promotion's findIntersect never reads a stale MsgRollForward left over from this
+          // session. A drain failure propagates and closes/evicts the session — a desynchronized
+          // channel is never reused on re-promotion.
+          if (!hot.getAsBoolean() && pipe != null) {
+            pipe.drainInFlight(session);
+          }
           registry.remove(peer);
           nonceByPeer.remove(peer);
         }
