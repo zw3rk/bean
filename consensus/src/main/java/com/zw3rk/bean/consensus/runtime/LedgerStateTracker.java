@@ -893,12 +893,14 @@ public final class LedgerStateTracker
       // two hours before it arrived in a ranking block, so without this the σ fold would still
       // count a drop for exactly the shape the UTxO sink now folds, and the two halves would
       // disagree. Mirrors UtxoBlockDiff.openEnvelope, as isCborArray already mirrors its twin.
+      TxLevelProjection levelsProj = txLevels();
       byte[] rawBody = StandaloneTxEnvelope.body(bodyBytes);
-      if (rawBody != null && txLevels().foldsAsLevels(rawBody)) {
+      boolean foldsAsLevels = rawBody != null && levelsProj.foldsAsLevels(rawBody);
+      if (foldsAsLevels) {
         // Dijkstra top-level `is_valid=false` is a decode failure upstream
         // (decodeDijkstraTopTx: "Value `false` not allowed"), not a collateral fold. Failing here
         // keeps σ off the collateral branch below, matching the UTxO path.
-        if (!StandaloneTxEnvelope.isValid(bodyBytes)) {
+        if (rawBody != bodyBytes && !StandaloneTxEnvelope.isValid(bodyBytes)) {
           throw new IllegalStateException(
               "applyTxBody: Dijkstra hierarchy entry carries is_valid=false, which no Dijkstra"
                   + " transaction rule admits (phase-2 invalidity is a block-level"
@@ -916,17 +918,18 @@ public final class LedgerStateTracker
                   + " invalid_transactions index set)");
         }
         rawBody = decoded.rawBody();
+        foldsAsLevels = levelsProj.foldsAsLevels(rawBody);
       } else {
         // Bare transaction body map (an RB tx / our own EB forge / #167 vectors) — always valid.
         rawBody = bodyBytes;
       }
       // Every branch above either proved the entry valid or threw.
-      if (txLevels().foldsAsLevels(rawBody)) {
+      if (foldsAsLevels) {
         // A body the projection folds through levelsOf: a sub_transactions hierarchy, or a
         // single-level body carrying key 24, 25, 26 or 27. Decode every level and every level's
         // stake certificates BEFORE touching the state (the same decode-then-mutate discipline the
         // single-level branch below uses), then fold them. See #applyHierarchy for the rules.
-        List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(rawBody);
+        List<TxLevelProjection.TxLevel> levels = levelsProj.levelsOf(rawBody);
         List<StakeDelegationCerts.TxStakeCerts> certsPerLevel = new ArrayList<>(levels.size());
         for (TxLevelProjection.TxLevel level : levels) {
           certsPerLevel.add(StakeDelegationCerts.fromTxBody(level.rawBody()));

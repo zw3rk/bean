@@ -716,10 +716,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** One {@code { [txid, ix] => txOut }} entry, in the stock node's encoding (WS80/WS82). */
   private static void emitUtxo(StreamedMapWriter sink, UtxoKey key, byte[] value) {
-    CborWriter entry = new CborWriter();
-    entry.writeArrayHeader(2).writeBytes(key.txId()).writeUInt(key.ix()); // TxIn key
-    entry.writeEncoded(servedTxOut(new Transaction.Input(key.txId(), key.ix()), value));
-    sink.add(entry.toByteArray());
+    byte[] txId = key.txId();
+    int ix = Math.toIntExact(key.ix());
+    byte[] txOut = servedTxOut(new Transaction.Input(txId, ix), value);
+    sink.add(txId, ix, txOut);
   }
 
   /**
@@ -776,17 +776,48 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
     /** {@code entry} is one complete, pre-encoded {@code key ‖ value} CBOR pair. */
     void add(byte[] entry) {
-      entriesCount++;
-      payloadBytes += entry.length;
-      long projectedBytes = (entriesCount > StockCbor.LENGTH_THRESHOLD ? 2L : 1L) + payloadBytes;
-      if (projectedBytes > maxBytes || out.size() + entry.length > maxBytes) {
-        throw new UtxoQueryLimitExceededException(
-            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
-      }
+      admit(entry.length);
       if (headerWritten) {
         out.writeEncoded(entry);
         return;
       }
+      buffer(entry);
+    }
+
+    /**
+     * Add one {@code { [txid, ix] => txOut }} entry without first joining the pair: the key prefix
+     * encodes to a few dozen bytes, and once the map header is written both parts stream straight
+     * into {@code out} with no joint copy. Byte-identical to joining first — the same key bytes,
+     * the same value bytes, the same limit check.
+     */
+    void add(byte[] txId, int ix, byte[] txOut) {
+      CborWriter key = new CborWriter(43);
+      key.writeArrayHeader(2).writeBytes(txId).writeUInt(ix); // TxIn key
+      byte[] keyBytes = key.toByteArray();
+      admit(keyBytes.length + txOut.length);
+      if (headerWritten) {
+        out.writeEncoded(keyBytes);
+        out.writeEncoded(txOut);
+        return;
+      }
+      byte[] entry = Arrays.copyOf(keyBytes, keyBytes.length + txOut.length);
+      System.arraycopy(txOut, 0, entry, keyBytes.length, txOut.length);
+      buffer(entry);
+    }
+
+    /** Count one entry of {@code entryLen} bytes, refusing the response past {@code maxBytes}. */
+    private void admit(int entryLen) {
+      entriesCount++;
+      payloadBytes += entryLen;
+      long projectedBytes = (entriesCount > StockCbor.LENGTH_THRESHOLD ? 2L : 1L) + payloadBytes;
+      if (projectedBytes > maxBytes || out.size() + entryLen > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+      }
+    }
+
+    /** Hold one entry for the header decision, flushing to the indefinite form past the bound. */
+    private void buffer(byte[] entry) {
       buffered.add(entry);
       if (buffered.size() > StockCbor.LENGTH_THRESHOLD) {
         out.beginIndefiniteMap();

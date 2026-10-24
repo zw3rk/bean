@@ -94,7 +94,7 @@ public sealed interface LeiosFetch {
   record Done() implements LeiosFetch {}
 
   default byte[] encode() {
-    CborWriter w = new CborWriter();
+    CborWriter w = new CborWriter(encodeCapacity());
     switch (this) {
       case MultiBlockRequest m -> {
         w.writeArrayHeader(2).writeUInt(0);
@@ -120,6 +120,32 @@ public sealed interface LeiosFetch {
       case Done ignored -> w.writeArrayHeader(1).writeUInt(5);
     }
     return w.toByteArray();
+  }
+
+  /** Pre-size the {@link #encode} writer so the byte-carrying shapes never regrow. */
+  private int encodeCapacity() {
+    return switch (this) {
+      case MultiBlockRequest m -> 16 + m.ebHashes().size() * 40;
+      case Block m -> {
+        // The EB body re-encodes from its references (see EndorserBlock.encode): one 32-byte hash
+        // plus its size head per reference.
+        int total = 32 + 9 + m.eb().references().size() * 39;
+        for (byte[] tx : m.txs()) {
+          total += tx.length + 8;
+        }
+        yield total;
+      }
+      case NoMoreBlocks ignored -> 8;
+      case BlockTxsRequest m -> 64 + m.indices().size() * 4;
+      case BlockTxs m -> {
+        int total = 16;
+        for (byte[] tx : m.txs()) {
+          total += tx.length + 8;
+        }
+        yield total;
+      }
+      case Done ignored -> 8;
+    };
   }
 
   static LeiosFetch decode(byte[] bytes) {

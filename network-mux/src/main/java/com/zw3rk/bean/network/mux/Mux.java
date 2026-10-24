@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import jdk.net.ExtendedSocketOptions;
 
 /**
@@ -149,10 +150,17 @@ public final class Mux implements AutoCloseable {
 
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
+  // O(1) bearer-wide backlog (PERF): the sum of every channel's un-decoded bytes, maintained
+  // from MuxChannel.append/compact deltas instead of re-summing every channel on every SDU.
+  private final AtomicLong bufferedIngressBytes = new AtomicLong();
   // Priority-aware egress gate (replaces the plain egress-lock monitor): serializes bearer writes
   // AND admits a ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one, so a
   // TxSubmission2 flood cannot starve BlockFetch/ChainSync of egress. See EgressScheduler.
   private final EgressScheduler egress = new EgressScheduler();
+  // Reusable egress frame (PERF): one SDU's header plus its payload slice. Only ever touched
+  // while the caller holds the egress gate (begin..end), so no two writers share it; transient
+  // egress garbage per SDU chunk drops from one array to none.
+  private final byte[] egressFrame = new byte[SduHeader.SIZE + MAX_SDU_PAYLOAD];
   private final int writeTimeoutMillis;
   // The mini-protocol ids valid on this bearer (MUX-A2); null = all assigned ids (≤ the max),
   // the prior behaviour, kept for tests and the trusted-outbound path.
@@ -333,33 +341,47 @@ public final class Mux implements AutoCloseable {
     return this;
   }
 
-  /** Record traffic in either direction and re-arm the idle deadline from now. */
+  /** Record traffic in either direction: just move the stamp the armed idle check reads. */
   private void noteActivity() {
-    lastActivityNanos = System.nanoTime();
-    armIdleTimeout();
+    if (idleTimeoutMillis > 0 && !closed) {
+      lastActivityNanos = System.nanoTime();
+    }
   }
 
   private void armIdleTimeout() {
     long idle = idleTimeoutMillis;
-    if (idle <= 0) {
+    if (idle <= 0 || closed) {
       return;
     }
     ScheduledFuture<?> prev = idleTask;
-    if (prev != null) {
-      prev.cancel(false);
+    if (prev != null && !prev.isDone()) {
+      return; // already armed; noteActivity moved the stamp the check reads
     }
+    scheduleIdleCheck(idle);
+  }
+
+  /** Arm the single lazy idle check {@code idle} ms from now. */
+  private void scheduleIdleCheck(long idle) {
     idleTask =
         sduWatchdog.schedule(
             () -> {
               // Re-check actual idleness at fire time rather than comparing a stamp: an SDU
-              // that landed between the schedule and the fire must not be evicted.
-              if (System.nanoTime() - lastActivityNanos >= TimeUnit.MILLISECONDS.toNanos(idle)) {
+              // that landed between the schedule and the fire must not be evicted. On activity,
+              // reschedule for the remainder instead of evicting — the same eviction point as
+              // re-arming on every SDU, without a cancel+schedule per frame.
+              long idleNanos = TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis);
+              long elapsed = System.nanoTime() - lastActivityNanos;
+              if (elapsed >= idleNanos) {
                 closedLocally = true; // our eviction, not a peer reset
                 try {
                   bearer.close(); // the blocked read throws; ingress teardown follows
                 } catch (RuntimeException ignored) {
                   // best-effort
                 }
+              } else if (!closed) {
+                scheduleIdleCheck(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(idleNanos - elapsed)));
+              } else {
+                idleTask = null;
               }
             },
             idle,
@@ -437,15 +459,18 @@ public final class Mux implements AutoCloseable {
 
   /**
    * The un-decoded bytes every channel on this bearer is holding, totalled (N-SINK). Lock-free:
-   * each channel publishes its own backlog volatile, so this costs one read per open channel and
+   * each channel folds its backlog deltas into the shared counter, so this is one volatile read and
    * never contends with a reader draining one.
    */
   long bufferedIngressBytes() {
-    long total = 0;
-    for (MuxChannel channel : channels.values()) {
-      total += channel.bufferedBytes();
+    return bufferedIngressBytes.get();
+  }
+
+  /** Fold a channel's signed backlog change into the bearer-wide total. */
+  void addBufferedIngressBytes(long delta) {
+    if (delta != 0) {
+      bufferedIngressBytes.addAndGet(delta);
     }
-    return total;
   }
 
   /** Tag this mux with a human label for the remote end + direction (diagnostic logs only). */
@@ -1273,12 +1298,13 @@ public final class Mux implements AutoCloseable {
   private void writeFramedChunk(
       int protocolId, boolean responder, byte[] payload, int pos, int chunk) {
     int timestamp = (int) ((System.nanoTime() / 1000L) & 0xFFFF_FFFFL);
-    byte[] frame = new byte[SduHeader.SIZE + chunk];
-    new SduHeader(timestamp, protocolId, responder, chunk).encodeInto(frame, 0);
+    // PERF: encode into the shared egress frame (held under begin..end) instead of allocating one
+    // array per SDU chunk; the framed bytes on the wire are unchanged.
+    new SduHeader(timestamp, protocolId, responder, chunk).encodeInto(egressFrame, 0);
     if (chunk > 0) {
-      System.arraycopy(payload, pos, frame, SduHeader.SIZE, chunk);
+      System.arraycopy(payload, pos, egressFrame, SduHeader.SIZE, chunk);
     }
-    writeWithDeadline(frame);
+    writeWithDeadline(egressFrame, SduHeader.SIZE + chunk);
   }
 
   /**
@@ -1290,9 +1316,9 @@ public final class Mux implements AutoCloseable {
    * cancel race-free — whichever of the writer and the watchdog flips it first wins, so a write
    * that finishes at the deadline is never closed out from under a healthy connection.
    */
-  private void writeWithDeadline(byte[] bytes) {
+  private void writeWithDeadline(byte[] bytes, int length) {
     if (writeTimeoutMillis <= 0) {
-      bearer.writeFully(bytes, 0, bytes.length); // watchdog disabled: prior blocking behaviour
+      bearer.writeFully(bytes, 0, length); // watchdog disabled: prior blocking behaviour
       return;
     }
     AtomicBoolean settled = new AtomicBoolean(false);
@@ -1307,7 +1333,7 @@ public final class Mux implements AutoCloseable {
             writeTimeoutMillis,
             TimeUnit.MILLISECONDS);
     try {
-      bearer.writeFully(bytes, 0, bytes.length);
+      bearer.writeFully(bytes, 0, length);
     } finally {
       if (settled.compareAndSet(false, true)) {
         watchdog.cancel(false); // the write settled first — cancel the (un-fired) watchdog

@@ -332,16 +332,35 @@ public sealed interface DemoLeiosFetch {
   static List<ChunkBitmap> selectIndices(
       java.util.Collection<Integer> indices, LeiosResourceLimits.WireGeneration wire) {
     int max = wire.maxTxsPerEb();
-    java.util.TreeMap<Integer, Long> chunks = new java.util.TreeMap<>();
+    // Validate every index first so a late out-of-range index throws before any bitmap exists.
+    int maxIndex = -1;
     for (int index : indices) {
       if (index < 0 || index >= max) {
         throw new IllegalArgumentException("tx index must be in [0," + max + "): " + index);
       }
-      chunks.merge(index >>> 6, 1L << (63 - (index & 63)), (a, b) -> a | b);
+      if (index > maxIndex) {
+        maxIndex = index;
+      }
     }
-    List<ChunkBitmap> out = new ArrayList<>(chunks.size());
-    for (var e : chunks.entrySet()) {
-      out.add(new ChunkBitmap(e.getKey(), e.getValue()));
+    if (maxIndex < 0) {
+      return List.of();
+    }
+    // One bit per index, MSB-first within each 64-index chunk, exactly as the merge above set.
+    long[] words = new long[(maxIndex >>> 6) + 1];
+    for (int index : indices) {
+      words[index >>> 6] |= 1L << (63 - (index & 63));
+    }
+    int nonZero = 0;
+    for (long word : words) {
+      if (word != 0) {
+        nonZero++;
+      }
+    }
+    List<ChunkBitmap> out = new ArrayList<>(nonZero);
+    for (int chunk = 0; chunk < words.length; chunk++) {
+      if (words[chunk] != 0) {
+        out.add(new ChunkBitmap(chunk, words[chunk]));
+      }
     }
     return out;
   }
@@ -354,12 +373,18 @@ public sealed interface DemoLeiosFetch {
    */
   static List<Integer> selectedIndices(List<ChunkBitmap> bitmaps) {
     validateBitmaps(bitmaps, LeiosResourceLimits.MAX_BITMAP_ENTRIES_ANY_WIRE);
-    List<Integer> indices = new ArrayList<>();
+    int total = 0;
     for (ChunkBitmap cb : bitmaps) {
-      for (int j = 0; j < 64; j++) {
-        if (((cb.bitmap() >>> (63 - j)) & 1L) != 0) {
-          indices.add(cb.chunk() * 64 + j);
-        }
+      total += Long.bitCount(cb.bitmap());
+    }
+    List<Integer> indices = new ArrayList<>(total);
+    for (ChunkBitmap cb : bitmaps) {
+      // Highest set bit first: bit 63-j of chunk c is index c*64+j, ascending per chunk.
+      long bits = cb.bitmap();
+      while (bits != 0) {
+        int j = Long.numberOfLeadingZeros(bits);
+        indices.add(cb.chunk() * 64 + j);
+        bits &= ~Long.highestOneBit(bits);
       }
     }
     return indices;
