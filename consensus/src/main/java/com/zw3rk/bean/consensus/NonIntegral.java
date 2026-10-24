@@ -30,7 +30,8 @@ public final class NonIntegral {
   private NonIntegral() {}
 
   /** {@code eps = 1 / 10^24} — the continued-fraction / Taylor convergence threshold. */
-  private static final FixedPoint EPS = FixedPoint.ofRational(BigInteger.ONE, BigInteger.TEN.pow(24));
+  private static final FixedPoint EPS =
+      FixedPoint.ofRational(BigInteger.ONE, BigInteger.TEN.pow(24));
 
   /** {@code exp1 = exp' 1} — Euler's number in the FixedPoint substrate (computed once). */
   private static final FixedPoint EXP1 = exp(FixedPoint.ONE);
@@ -56,7 +57,9 @@ public final class NonIntegral {
     return FixedPoint.ofInteger(n).add(lncf(1000, xPrime));
   }
 
-  /** Exponential (cardano-ledger {@code exp'}): {@code (e^(x/⌈x⌉))^⌈x⌉}, the inner part by Taylor. */
+  /**
+   * Exponential (cardano-ledger {@code exp'}): {@code (e^(x/⌈x⌉))^⌈x⌉}, the inner part by Taylor.
+   */
   public static FixedPoint exp(FixedPoint x) {
     if (x.signum() < 0) {
       return FixedPoint.ONE.divide(exp(x.negate()));
@@ -67,7 +70,10 @@ public final class NonIntegral {
     return taylor.ipow(n.longValueExact());
   }
 
-  /** {@code taylorExp 1000 1 x 1 1 1}: the e^x Taylor series for {@code x} small (scaled into [0,1]). */
+  /**
+   * {@code taylorExp 1000 1 x 1 1 1}: the e^x Taylor series for {@code x} small (scaled into
+   * [0,1]).
+   */
   private static FixedPoint taylorExp(FixedPoint x) {
     FixedPoint lastX = FixedPoint.ONE;
     FixedPoint acc = FixedPoint.ONE;
@@ -156,13 +162,14 @@ public final class NonIntegral {
 
   /** {@code findE e x}: the integer {@code n} with {@code e^n <= x < e^(n+1)}. */
   private static BigInteger findE(FixedPoint e, FixedPoint x) {
-    BigInteger[] bounds = bound(e, x, FixedPoint.ONE.divide(e), e, BigInteger.valueOf(-1), BigInteger.ONE);
+    BigInteger[] bounds =
+        bound(x, FixedPoint.ONE.divide(e), e, BigInteger.valueOf(-1), BigInteger.ONE);
     return contract(e, x, bounds[0], bounds[1]);
   }
 
-  /** Double the bounds until {@code factor^l <= x <= factor^u}. */
+  /** Double the bounds until {@code low <= x <= high}. */
   private static BigInteger[] bound(
-      FixedPoint factor, FixedPoint x, FixedPoint low, FixedPoint high, BigInteger l, BigInteger u) {
+      FixedPoint x, FixedPoint low, FixedPoint high, BigInteger l, BigInteger u) {
     while (!(low.compareTo(x) <= 0 && x.compareTo(high) <= 0)) {
       low = low.multiply(low);
       high = high.multiply(high);

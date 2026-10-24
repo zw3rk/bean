@@ -364,23 +364,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   /** HDR27-1: the header-size bound in force at {@code slot}, or 0 when unknown/unreadable. */
   private long maxBlockHeaderSizeAt(long slot) {
-    java.util.function.LongUnaryOperator perSlot = maxBlockHeaderSizeAt;
-    if (perSlot != null) {
-      try {
-        return perSlot.applyAsLong(slot);
-      } catch (RuntimeException unavailable) {
-        return 0L; // an unreadable schedule never refuses an honest header
-      }
-    }
-    java.util.function.LongSupplier flat = maxBlockHeaderSize;
-    if (flat == null) {
-      return 0L;
-    }
-    try {
-      return flat.getAsLong();
-    } catch (RuntimeException unavailable) {
-      return 0L;
-    }
+    return HeaderValidationSources.maxBlockHeaderSizeAt(
+        slot, maxBlockHeaderSizeAt, maxBlockHeaderSize);
   }
 
   // LF4 (rc-2026w41, step 6): the Leios parameters in force per epoch, for the Leios header checks
@@ -428,15 +413,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   /** The Leios parameters in force at {@code slot}, or {@code null} when none can be had. */
   private LeiosParams leiosParamsAt(long slot) {
-    LongFunction<LeiosParams> source = leiosParams;
-    if (source == null) {
-      return null;
-    }
-    try {
-      return source.apply(epochs.epochOf(slot));
-    } catch (RuntimeException unavailable) {
-      return null; // judged as unknown parameters: refused, never admitted unjudged
-    }
+    return HeaderValidationSources.leiosParamsAt(slot, leiosParams, epochs::epochOf);
   }
 
   /** The undo journal's depth in headers (k for a production validator, KGP-RESIDUE). */
@@ -484,15 +461,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
 
   /** The wall-clock slot, or {@code < 0} when unknown (CON-2 fails open). */
   private long wallClockSlot() {
-    java.util.function.LongSupplier source = wallClockSlot;
-    if (source == null) {
-      return Long.MIN_VALUE;
-    }
-    try {
-      return source.getAsLong();
-    } catch (RuntimeException unavailable) {
-      return Long.MIN_VALUE;
-    }
+    return HeaderValidationSources.wallClockSlot(wallClockSlot);
   }
 
   PeerHeaderValidator(

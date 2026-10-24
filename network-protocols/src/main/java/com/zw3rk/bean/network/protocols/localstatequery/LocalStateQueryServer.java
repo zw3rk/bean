@@ -52,16 +52,16 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
  * MsgQuery} the peer is in {@code StQuerying}, where the <em>only</em> legal reply is {@code
  * MsgResult}. A real {@code cardano-cli} in {@code SingQuerying} rejects the out-of-turn {@code [2,
  * 2]} outright with a codec {@code DeserialiseFailure}: {@code codecLocalStateQuery (SingQuerying)
- * unexpected key (2, 2)} — the exact failure {@code query kes-period-info} hit against bean (bean
- * does not yet serve {@code GetGenesisConfig}/{@code GetProtocolState}, so its dispatcher's {@code
- * UnsupportedOperationException} landed here). There is no legal in-band way to say "I cannot
- * answer this query" partway through an acquired session, so we do what a real peer's decode
- * failure does: end the whole N2C connection (every mini-protocol shares one mux — see {@link
- * MuxChannel#mux()} — so ending only this responder's loop would leave the others silently
- * unanswered forever if the client never drives them, which is the common case: a {@code
- * cardano-cli} invocation typically speaks exactly one N2C mini-protocol per connection). The
- * client's blocked {@code receive()} then fails fast with a clear "connection closed", never a hang
- * and never a wire-format lie.
+ * unexpected key (2, 2)} — the exact failure {@code query kes-period-info} hit against bean before
+ * its dispatcher served {@code GetGenesisConfig} and wrapped {@code DebugNewEpochState}
+ * protocol-state replies (historical: only genuinely unsupported queries still land here). There is
+ * no legal in-band way to say "I cannot answer this query" partway through an acquired session, so
+ * we do what a real peer's decode failure does: end the whole N2C connection (every mini-protocol
+ * shares one mux — see {@link MuxChannel#mux()} — so ending only this responder's loop would leave
+ * the others silently unanswered forever if the client never drives them, which is the common case:
+ * a {@code cardano-cli} invocation typically speaks exactly one N2C mini-protocol per connection).
+ * The client's blocked {@code receive()} then fails fast with a clear "connection closed", never a
+ * hang and never a wire-format lie.
  */
 public final class LocalStateQueryServer {
 
