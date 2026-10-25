@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -87,7 +88,7 @@ final class ReorgCoordinatorTest {
   }
 
   /** Seed the main chain 0..3 into the ChainDb + sink, the way the follow loop would. */
-  private static void applyMainChain(ChainDb db, RecordingSink sink) {
+  private static void applyMainChain(ChainDb db, BlockSink sink) {
     for (int n = 0; n <= 3; n++) {
       byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
       ChainDb.Block b = storedBlock(n, 0, prev);
@@ -141,6 +142,56 @@ final class ReorgCoordinatorTest {
       assertEquals(4, db.tip().orElseThrow().blockNo());
       assertTrue(sink.rolledBackTo.isEmpty(), "no sink rollback on a refused switch");
       assertEquals(List.of(0L, 1L, 2L, 3L, 4L).size(), sink.applied.size());
+    }
+  }
+
+  /** A sink whose apply and (post-apply) rollback both throw, for the T14 double-failure path. */
+  private static final class FailApplyFailRollbackSink implements BlockSink {
+    final RuntimeException applyFailure = new RuntimeException("boom-apply");
+    final RuntimeException rollbackFailure = new RuntimeException("boom-rollback");
+    boolean armed;
+    boolean applyAttempted;
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      if (armed) {
+        applyAttempted = true;
+        throw applyFailure;
+      }
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      if (armed && applyAttempted) {
+        throw rollbackFailure;
+      }
+    }
+  }
+
+  @Test
+  void aFailingSinkRollbackStillRestoresTheChainStoreAndIsSuppressedOnTheApplyFailure(
+      @TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      FailApplyFailRollbackSink sink = new FailApplyFailRollbackSink();
+      applyMainChain(db, sink);
+      sink.armed = true;
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+
+      // Reorg off block 1; the first branch block fails to apply AND the sink rollback
+      // back to the ancestor fails too. The chain store must still be restored (no σ-drift),
+      // and the rollback failure must be attached as suppressed on the apply failure.
+      List<ReorgCoordinator.ForkBlock> branch =
+          List.of(fork(2, 1, hash(1)), fork(3, 1, hashV(2, 1)));
+      ReorgCoordinator.SwitchResult result =
+          coordinator.reorgReporting(hash(1), point(1, 0), branch, false);
+
+      assertFalse(result.switched());
+      ReorgCoordinator.RejectedBlock rejected = result.rejected();
+      assertEquals(0, rejected.index());
+      assertSame(sink.applyFailure, rejected.cause());
+      assertEquals(List.of(sink.rollbackFailure), List.of(rejected.cause().getSuppressed()));
+      assertEquals(1, db.tip().orElseThrow().blockNo());
+      assertTrue(java.util.Arrays.equals(hash(1), db.tip().orElseThrow().hash()));
     }
   }
 

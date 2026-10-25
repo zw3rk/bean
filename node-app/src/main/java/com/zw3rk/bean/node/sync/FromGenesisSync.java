@@ -290,7 +290,7 @@ public final class FromGenesisSync {
     ExecutorService deadlinePool =
         Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("sync-deadline-", 0).factory());
     this.openDeadlinePool = deadlinePool;
-    List<Thread> threads = new ArrayList<>();
+    List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
     AtomicReference<Throwable> failure = new AtomicReference<>();
     AtomicBoolean stop = new AtomicBoolean(false);
     // Reorder buffer + completion coordination, all guarded by `lock`.

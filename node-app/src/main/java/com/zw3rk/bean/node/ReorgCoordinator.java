@@ -369,8 +369,23 @@ public final class ReorgCoordinator {
             // +
             // re-applied next adoption instead of being skipped, then rethrow.
             LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
+            RuntimeException rollbackFailed = null;
             if (backPoint != null) {
-              sink.rollbackTo(backPoint);
+              try {
+                sink.rollbackTo(backPoint);
+              } catch (RuntimeException rf) {
+                rollbackFailed = rf;
+                if (rf != applyFailed) {
+                  applyFailed.addSuppressed(rf);
+                }
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "[reorg] sink rollback ALSO FAILED after apply failure at slot %d"
+                            + " (target slot %d) — continuing to restore the chain store: %s",
+                        fb.point().slot(), backPoint.slot(), rf),
+                    rf);
+              }
             }
             byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
             LOG.log(
@@ -391,8 +406,15 @@ public final class ReorgCoordinator {
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.
             rollChainBackOrFail(backHash, backPoint, applyFailed);
-            if (reportRejectedBlock && !NodeFatal.isNodeWide(applyFailed)) {
+            if (reportRejectedBlock
+                && !NodeFatal.isNodeWide(applyFailed)
+                && !NodeFatal.isNodeWide(rollbackFailed)) {
               throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
+            }
+            if (rollbackFailed != null
+                && NodeFatal.isNodeWide(rollbackFailed)
+                && !NodeFatal.isNodeWide(applyFailed)) {
+              throw rollbackFailed;
             }
             throw applyFailed;
           }
