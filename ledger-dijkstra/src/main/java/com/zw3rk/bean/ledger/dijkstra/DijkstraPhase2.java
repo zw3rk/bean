@@ -600,7 +600,7 @@ public final class DijkstraPhase2 {
       ProtocolParams pparams,
       List<CollectError> errors,
       List<Collected> collected) {
-    Map<Long, WitnessSet.Redeemer> redeemers = new HashMap<>();
+    PointerTable redeemers = new PointerTable(witnesses.redeemers().size());
     for (WitnessSet.Redeemer redeemer : witnesses.redeemers()) {
       redeemers.put(pointerKey(redeemer.tag(), redeemer.index()), redeemer);
     }
@@ -707,6 +707,61 @@ public final class DijkstraPhase2 {
   /** A redeemer pointer as one key: the tag's wire value, then the index. */
   private static long pointerKey(WitnessSet.Redeemer.Tag tag, int index) {
     return ((long) tag.ordinal() << 32) | (index & 0xffffffffL);
+  }
+
+  /**
+   * The per-level redeemer index without the {@code HashMap<Long, …>}: open addressing over the
+   * packed {@link #pointerKey} with linear probing — no per-key boxing, no entry nodes. Small (one
+   * level's redeemers), method-scoped, single-threaded; duplicates overwrite, exactly like the map
+   * it replaces.
+   */
+  private static final class PointerTable {
+    private final long[] keys;
+    private final WitnessSet.Redeemer[] vals;
+    private final boolean[] filled;
+    private final int mask;
+
+    PointerTable(int expected) {
+      int n = 2;
+      while (n < Math.max(2, expected * 2)) {
+        n <<= 1;
+      }
+      keys = new long[n];
+      vals = new WitnessSet.Redeemer[n];
+      filled = new boolean[n];
+      mask = n - 1;
+    }
+
+    private int slot(long k) {
+      long h = k ^ (k >>> 33);
+      h *= 0xff51afd7ed558ccdL;
+      return (int) (h ^ (h >>> 33)) & mask;
+    }
+
+    void put(long k, WitnessSet.Redeemer v) {
+      int i = slot(k);
+      while (filled[i]) {
+        if (keys[i] == k) {
+          vals[i] = v;
+          return;
+        }
+        i = (i + 1) & mask;
+      }
+      filled[i] = true;
+      keys[i] = k;
+      vals[i] = v;
+    }
+
+    WitnessSet.Redeemer get(long k) {
+      int i = slot(k);
+      while (filled[i]) {
+        if (keys[i] == k) {
+          return vals[i];
+        }
+        i = (i + 1) & mask;
+      }
+      return null;
+    }
   }
 
   // ---- the batch: scripts provided, scripts used ----------------------------------------------
