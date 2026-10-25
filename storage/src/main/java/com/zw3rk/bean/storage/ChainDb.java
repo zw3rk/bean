@@ -1333,7 +1333,11 @@ public final class ChainDb implements AutoCloseable {
    * Caller holds {@code this}.
    */
   private void forgetEvictedRollbackAnchor(byte[] hash) {
-    evictedRollbackAnchors.remove(ByteBuffer.wrap(hash));
+    // The anchor map is empty on the overwhelmingly common path: skip the wrap (and the lookup)
+    // when there is nothing to forget.
+    if (!evictedRollbackAnchors.isEmpty()) {
+      evictedRollbackAnchors.remove(ByteBuffer.wrap(hash));
+    }
   }
 
   /**

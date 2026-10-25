@@ -287,6 +287,65 @@ public final class MemTable {
    * value byte into the run file — before {@link #removeSettled} drops the keys, so the sharing
    * never outlives the memtable entries.
    */
+  /**
+   * The number of entries at or below {@code watermarkSlot} — the exact {@code count} the streaming
+   * {@link #settledRawIterator} sink needs, counted without materialising the entries.
+   */
+  long countSettled(long watermarkSlot) {
+    long count = 0;
+    for (Entry v : map.values()) {
+      if (v.slot <= watermarkSlot) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * The settled entries as a lazy {@link UtxoRun.RawEntry} stream in key order (the skiplist's
+   * iteration order): the same sharing as {@link #collectSettledRaw} — key/value arrays shared,
+   * never cloned — with no intermediate list. The caller builds the run synchronously before {@code
+   * removeSettled} drops the keys.
+   */
+  java.util.Iterator<UtxoRun.RawEntry> settledRawIterator(long watermarkSlot) {
+    java.util.Iterator<Map.Entry<Key, Entry>> it = map.entrySet().iterator();
+    return new java.util.Iterator<>() {
+      private UtxoRun.RawEntry next;
+
+      {
+        advance();
+      }
+
+      private void advance() {
+        next = null;
+        while (it.hasNext()) {
+          Map.Entry<Key, Entry> e = it.next();
+          Entry v = e.getValue();
+          if (v.slot <= watermarkSlot) {
+            Key k = e.getKey();
+            next = new UtxoRun.RawEntry(k.txId(), k.ix(), v.value, v.tombstone);
+            return;
+          }
+        }
+      }
+
+      @Override
+      public boolean hasNext() {
+        return next != null;
+      }
+
+      @Override
+      public UtxoRun.RawEntry next() {
+        if (next == null) {
+          throw new java.util.NoSuchElementException();
+        }
+        UtxoRun.RawEntry out = next;
+        advance();
+        return out;
+      }
+    };
+  }
+
   List<UtxoRun.RawEntry> collectSettledRaw(long settledSlot) {
     List<UtxoRun.RawEntry> out = new ArrayList<>();
     for (Map.Entry<Key, Entry> e : map.entrySet()) {
