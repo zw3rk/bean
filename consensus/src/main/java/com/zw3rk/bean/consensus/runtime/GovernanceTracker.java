@@ -1336,13 +1336,27 @@ public final class GovernanceTracker implements BlockSink {
       String where,
       long epoch,
       long lifetime) {
-    if (preDecoded != null && !TxLevelProjection.active().foldsAsLevels(bodyBytes)) {
+    TxLevelProjection projection = TxLevelProjection.active();
+    if (preDecoded != null && !projection.foldsAsLevels(bodyBytes)) {
       collectSingleGovernance(
           govs, dels, acts, cleanups, bodyBytes, preDecoded, where, epoch, lifetime);
       return;
     }
-    for (byte[] levelBody : levelBodies(bodyBytes)) {
-      collectLevelGovernance(govs, dels, acts, cleanups, levelBody, where, epoch, lifetime);
+    // No intermediate body list: a non-folded body is read once directly; a hierarchy's levels
+    // stream from the projection in fold order (a refused hierarchy reads the parent alone).
+    if (!projection.foldsAsLevels(bodyBytes)) {
+      collectLevelGovernance(govs, dels, acts, cleanups, bodyBytes, where, epoch, lifetime);
+      return;
+    }
+    java.util.List<TxLevelProjection.TxLevel> levels;
+    try {
+      levels = projection.levelsOf(bodyBytes);
+    } catch (RuntimeException refused) {
+      collectLevelGovernance(govs, dels, acts, cleanups, bodyBytes, where, epoch, lifetime);
+      return;
+    }
+    for (TxLevelProjection.TxLevel level : levels) {
+      collectLevelGovernance(govs, dels, acts, cleanups, level.rawBody(), where, epoch, lifetime);
     }
   }
 
@@ -1396,28 +1410,6 @@ public final class GovernanceTracker implements BlockSink {
     if (!act.isEmpty()) {
       acts.add(act);
     }
-  }
-
-  /**
-   * The bodies {@link #collectTxGovernance} reads, in fold order: a hierarchy's levels as the armed
-   * {@link TxLevelProjection} gives them, else (and for a hierarchy it refuses) the body itself.
-   */
-  private static java.util.List<byte[]> levelBodies(byte[] bodyBytes) {
-    TxLevelProjection projection = TxLevelProjection.active();
-    if (!projection.foldsAsLevels(bodyBytes)) {
-      return java.util.List.of(bodyBytes);
-    }
-    java.util.List<TxLevelProjection.TxLevel> levels;
-    try {
-      levels = projection.levelsOf(bodyBytes);
-    } catch (RuntimeException refused) {
-      return java.util.List.of(bodyBytes);
-    }
-    java.util.List<byte[]> bodies = new java.util.ArrayList<>(levels.size());
-    for (TxLevelProjection.TxLevel level : levels) {
-      bodies.add(level.rawBody());
-    }
-    return bodies;
   }
 
   /** One level of {@link #collectTxGovernance}: the governance and certificates of one body. */

@@ -881,16 +881,32 @@ public final class LeiosVoteTally {
       LeiosCert cert,
       long tauNum,
       long tauDen) {
+    return verify(committee, committeeKeys, rbHash, cert, null, tauNum, tauDen);
+  }
+
+  /**
+   * As {@link #verify(LeiosCommittee, List, byte[], LeiosCert, long, long)} over an
+   * already-expanded signer list: a caller that decoded the certificate once passes its {@code
+   * voterIds} expansion (or {@code null} to expand here) instead of expanding the bitfield twice.
+   */
+  public static boolean verify(
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      byte[] rbHash,
+      LeiosCert cert,
+      List<Integer> signerIds,
+      long tauNum,
+      long tauDen) {
     try {
       if (committeeKeys.size() != committee.size() || !cert.bitfieldSizedFor(committee.size())) {
         return false; // MalformedSigners
       }
-      List<Integer> signerIds = cert.voterIds(committee.size());
-      if (signerIds.isEmpty() || !committee.reachesQuorum(signerIds, tauNum, tauDen)) {
+      List<Integer> ids = signerIds != null ? signerIds : cert.voterIds(committee.size());
+      if (ids.isEmpty() || !committee.reachesQuorum(ids, tauNum, tauDen)) {
         return false; // InsufficientWeight
       }
-      List<byte[]> signerKeys = new ArrayList<>(signerIds.size());
-      for (int id : signerIds) {
+      List<byte[]> signerKeys = new ArrayList<>(ids.size());
+      for (int id : ids) {
         signerKeys.add(committeeKeys.get(id));
       }
       return BlsVote.verifyDemoVote(

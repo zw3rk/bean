@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
-import java.lang.foreign.MemorySegment;
 
 /**
  * Open an Endorser-Block-carried payload <b>structurally</b>, without decoding the transaction body
@@ -62,7 +60,7 @@ public final class StandaloneTxEnvelope {
    * form. A bare {@code transaction_body} is a map (major type 5).
    */
   static boolean isCborArray(byte[] cbor) {
-    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
+    return cbor != null && cbor.length > 0 && ((cbor[0] & 0xff) >>> 5) == 4;
   }
 
   /**

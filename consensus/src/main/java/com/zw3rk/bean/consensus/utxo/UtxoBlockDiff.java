@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.consensus.utxo;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -25,7 +24,6 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
-import java.lang.foreign.MemorySegment;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -298,7 +296,7 @@ public final class UtxoBlockDiff {
    * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx form.
    */
   private static boolean isCborArray(byte[] cbor) {
-    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
+    return cbor != null && cbor.length > 0 && ((cbor[0] & 0xff) >>> 5) == 4;
   }
 
   /**

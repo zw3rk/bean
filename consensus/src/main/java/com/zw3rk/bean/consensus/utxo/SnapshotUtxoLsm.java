@@ -730,12 +730,21 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * base side: the same unsigned-txId-then-numeric-ix order {@link UtxoKey#compareTo} implements.
    */
   private static int compareKey(UtxoKey a, byte[] txId, long ix) {
-    int c = Arrays.compareUnsigned(a.txId(), txId);
+    int c = Arrays.compareUnsigned(a.txIdReadOnly(), txId);
     return c != 0 ? c : Long.compare(a.ix(), ix);
   }
 
   /** One {@code { [txid, ix] => txOut }} entry, in the stock node's encoding (WS80/WS82). */
   private static void emitUtxo(StreamedMapWriter sink, byte[] txId, long ix, byte[] value) {
+    if (sink.headerWritten) {
+      // Past the buffering bound the entry streams straight into the response writer: the key
+      // and the stock-encoded value with no joint temporary (byte-identical to joining first).
+      int before = sink.writer().size();
+      sink.writeHeaderAndKey(txId, Math.toIntExact(ix));
+      writeServedTxOut(sink.writer(), txId, ix, value);
+      sink.recordEntryBytes(sink.writer().size() - before);
+      return;
+    }
     byte[] txOut = servedTxOut(txId, ix, value);
     sink.add(txId, Math.toIntExact(ix), txOut);
   }
@@ -823,6 +832,36 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       byte[] entry = Arrays.copyOf(keyBytes, keyBytes.length + txOut.length);
       System.arraycopy(txOut, 0, entry, keyBytes.length, txOut.length);
       buffer(entry);
+    }
+
+    /** The response writer entries stream into once {@link #headerWritten} is set. */
+    CborWriter writer() {
+      return out;
+    }
+
+    /**
+     * Write one {@code [txid, ix]} entry key straight into the response writer (the header is
+     * already written). Counts the entry exactly as {@link #admit} would; the matching {@link
+     * #recordEntryBytes} call afterwards folds the written bytes (key and value) into the limit.
+     */
+    void writeHeaderAndKey(byte[] txId, int ix) {
+      entriesCount++;
+      out.writeArrayHeader(2).writeBytes(txId).writeUInt(ix); // TxIn key
+    }
+
+    /**
+     * Fold {@code entryLen} freshly written bytes (a key plus its value) into the limit, throwing
+     * exactly as {@link #admit} would. The response is discarded on overflow either way, so
+     * checking after the write (the length is only known once the value is encoded) is equivalent
+     * to checking before it.
+     */
+    void recordEntryBytes(int entryLen) {
+      payloadBytes += entryLen;
+      long projectedBytes = (entriesCount > StockCbor.LENGTH_THRESHOLD ? 2L : 1L) + payloadBytes;
+      if (projectedBytes > maxBytes || out.size() > maxBytes) {
+        throw new UtxoQueryLimitExceededException(
+            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+      }
     }
 
     /**
@@ -1920,10 +1959,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     ordered.sort(Map.Entry.comparingByKey());
     for (Map.Entry<Transaction.Input, byte[]> e : ordered) {
       Transaction.Input in = e.getKey();
-      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
-      w.writeEncoded(
-          servedTxOut(
-              in.txId(), in.index(), e.getValue())); // TxOut value, as a stock node encodes it
+      byte[] txId = in.txIdReadOnly();
+      w.writeArrayHeader(2).writeBytes(txId).writeUInt(in.index()); // TxIn key
+      writeServedTxOut(
+          w, txId, in.index(), e.getValue()); // TxOut value, as a stock node encodes it
     }
     if (indefinite) {
       w.writeBreak(); // … 0xff
@@ -1933,8 +1972,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** The stock node's encoding of the output held at {@code txId#index} (WS80). */
   private static byte[] servedTxOut(byte[] txId, long index, byte[] held) {
+    CborWriter out = new CborWriter(held.length + 8);
+    writeServedTxOut(out, txId, index, held);
+    return out.toByteArray();
+  }
+
+  /**
+   * As {@link #servedTxOut(byte[], long, byte[])} but appending the stock encoding to {@code out}
+   * instead of allocating it: streaming query responses write the value straight into the response
+   * writer. Same error message — the entry identifies the unreadable held bytes either way.
+   */
+  private static void writeServedTxOut(CborWriter out, byte[] txId, long index, byte[] held) {
     try {
-      return StockTxOut.encode(held);
+      StockTxOut.encodeInto(held, out);
     } catch (CborException e) {
       throw new IllegalStateException(
           "the UTxO entry "

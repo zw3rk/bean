@@ -265,10 +265,13 @@ public final class CollateralFeeRecorder implements BlockSink {
    */
   public static Balances balances(
       ConwayBlockBody body, List<byte[]> closure, TxLevelProjection levels, CoinLookup parentUtxo) {
-    List<ConwayBlockBody.BlockTransaction> closureTxs = decodeClosure(closure, levels);
-    if (noneInvalid(body, closureTxs)) {
+    // The common block is all-valid: prove it off the already-typed ranking-block flags and the
+    // cheap closure-entry probe BEFORE decoding the closure — the discarded decode only runs when
+    // a fee is actually forfeited.
+    if (noneInvalid(body, closure)) {
       return NONE; // no phase-2-invalid transaction: nothing forfeited (almost every block)
     }
+    List<ConwayBlockBody.BlockTransaction> decodedClosure = decodeClosure(closure, levels);
     Map<UtxoKey, Long> created = new HashMap<>();
     Set<UtxoKey> spent = new HashSet<>();
     List<CollateralFeeStore.Fee> fees = new ArrayList<>();
@@ -276,7 +279,7 @@ public final class CollateralFeeRecorder implements BlockSink {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
     }
-    for (ConwayBlockBody.BlockTransaction bt : closureTxs) {
+    for (ConwayBlockBody.BlockTransaction bt : decodedClosure) {
       absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
     }
     return new Balances(fees, unresolved);
@@ -297,19 +300,30 @@ public final class CollateralFeeRecorder implements BlockSink {
     return decoded;
   }
 
-  private static boolean noneInvalid(
-      ConwayBlockBody body, List<ConwayBlockBody.BlockTransaction> closureTxs) {
+  /**
+   * Whether every transaction is phase-2-valid: the ranking-block flags are already typed, and each
+   * raw closure entry is probed (grammar + flag) without decoding its body or witness set. Every
+   * entry is evaluated even past an {@code is_valid == false} one, so malformed CBOR in any entry
+   * still throws {@link CborException} exactly as the decode would.
+   */
+  private static boolean noneInvalid(ConwayBlockBody body, List<byte[]> closure) {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.valid()) {
         return false;
       }
     }
-    for (ConwayBlockBody.BlockTransaction bt : closureTxs) {
-      if (!bt.valid()) {
-        return false;
+    boolean allValid = true;
+    if (closure != null
+        && !closure.isEmpty()
+        && LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+      for (byte[] entry : closure) {
+        // No early exit: a later entry's malformed CBOR must still throw.
+        if (!ConwayBlockBody.blockTransactionIsValid(entry)) {
+          allValid = false;
+        }
       }
     }
-    return true;
+    return allValid;
   }
 
   /** One transaction, ranking block or closure, in the order {@link UtxoBlockDiff#applyTx} uses. */

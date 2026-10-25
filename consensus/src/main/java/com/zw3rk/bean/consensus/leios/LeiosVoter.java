@@ -56,11 +56,20 @@ public final class LeiosVoter {
       BigInteger votingSecretKey,
       byte[] electionId,
       byte[] ebHash) {
-    var voterId = committee.voterId(poolId);
-    if (voterId.isEmpty()) {
+    int voterId = committee.voterIdOrMinusOne(poolId);
+    if (voterId < 0) {
       return Optional.empty();
     }
+    return vote(voterId, votingSecretKey, electionId, ebHash);
+  }
+
+  /**
+   * As {@link #vote(LeiosCommittee, byte[], BigInteger, byte[], byte[])} for a caller that already
+   * resolved the pool's {@code voterId} off the committee (no second seat lookup).
+   */
+  public static Optional<LeiosVote> vote(
+      int voterId, BigInteger votingSecretKey, byte[] electionId, byte[] ebHash) {
     byte[] sigmaM = BlsVote.signVoteMessage(votingSecretKey, electionId, ebHash);
-    return Optional.of(new LeiosVote.Persistent(electionId, voterId.getAsInt(), ebHash, sigmaM));
+    return Optional.of(new LeiosVote.Persistent(electionId, voterId, ebHash, sigmaM));
   }
 }

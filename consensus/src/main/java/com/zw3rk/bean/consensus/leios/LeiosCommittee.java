@@ -21,10 +21,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -87,8 +85,14 @@ public final class LeiosCommittee {
   private final long totalActiveStake;
   private final long committeeStake;
 
-  /** PERF-DS-4-4: pool id → voter_id, pre-indexed in member order (first occurrence wins). */
-  private final Map<PoolKey, Integer> voterIdByPool;
+  /**
+   * PERF-DS-4-4: pool id → voter_id, pre-indexed in member order (first occurrence wins) as a
+   * linear-probed open-addressed table — no key object per probe, no map node per member.
+   */
+  private final byte[][] poolIdTable;
+
+  private final int[] voterIdTable;
+  private final int tableMask;
 
   /** A binary pool-id key (equality identical to comparing the raw id bytes). */
   private record PoolKey(byte[] bytes, int hash) {
@@ -120,11 +124,36 @@ public final class LeiosCommittee {
     this.members = members;
     this.totalActiveStake = totalActiveStake;
     this.committeeStake = committeeStake;
-    Map<PoolKey, Integer> byPool = new HashMap<>(Math.max(16, members.size() * 2));
-    for (Member m : members) {
-      byPool.putIfAbsent(PoolKey.wrap(m.poolId()), m.voterId());
+    int cap = 16;
+    while (cap < members.size() * 2) {
+      cap <<= 1;
     }
-    this.voterIdByPool = Map.copyOf(byPool);
+    this.poolIdTable = new byte[cap][];
+    this.voterIdTable = new int[cap];
+    this.tableMask = cap - 1;
+    for (Member m : members) {
+      insertPoolId(m.poolId(), m.voterId());
+    }
+  }
+
+  /** Insert one pool id, keeping the first occurrence on collision (member order wins). */
+  private void insertPoolId(byte[] poolId, int voterId) {
+    int idx = mix(Arrays.hashCode(poolId)) & tableMask;
+    while (poolIdTable[idx] != null) {
+      if (Arrays.equals(poolIdTable[idx], poolId)) {
+        return; // first occurrence wins
+      }
+      idx = (idx + 1) & tableMask;
+    }
+    poolIdTable[idx] = poolId;
+    voterIdTable[idx] = voterId;
+  }
+
+  /** Spread a pool-id hash over the table (power-of-two mask reads the low bits). */
+  private static int mix(int h) {
+    h *= 0x9E3779B9;
+    h ^= h >>> 16;
+    return h;
   }
 
   /**
@@ -330,10 +359,37 @@ public final class LeiosCommittee {
     return committeeStake;
   }
 
+  /**
+   * The member's active stake at a {@code voter_id} the caller already proved in range (see {@link
+   * EbCertVerifier}): a single indexed read, no map probe.
+   */
+  long memberStake(int voterId) {
+    return members.get(voterId).stake();
+  }
+
+  /**
+   * The {@code voter_id} of a pool, or {@code -1} when absent (a {@code null} id is absent too) — a
+   * linear probe over the open-addressed table, no key object allocated.
+   */
+  public int voterIdOrMinusOne(byte[] poolId) {
+    if (poolId == null) {
+      return -1;
+    }
+    int idx = mix(Arrays.hashCode(poolId)) & tableMask;
+    byte[] slot;
+    while ((slot = poolIdTable[idx]) != null) {
+      if (Arrays.equals(slot, poolId)) {
+        return voterIdTable[idx];
+      }
+      idx = (idx + 1) & tableMask;
+    }
+    return -1;
+  }
+
   /** The {@code voter_id} of a pool, if it is on the committee. */
   public OptionalInt voterId(byte[] poolId) {
-    Integer id = voterIdByPool.get(PoolKey.wrap(poolId));
-    return id == null ? OptionalInt.empty() : OptionalInt.of(id);
+    int id = voterIdOrMinusOne(poolId);
+    return id < 0 ? OptionalInt.empty() : OptionalInt.of(id);
   }
 
   /** The member at a given {@code voter_id}, if in range. */
