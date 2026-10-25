@@ -101,6 +101,27 @@ final class BuiltinCbor {
    * implementation here was removed, and that test remains as the guard.
    */
   static byte[] encodeCborInteger(BigInteger n) {
+    // All 64-bit uint/nint values encode into one exact-sized array (the unsigned-64 comparisons
+    // in encodeCborHeader/headerSize keep 2^63..2^64-1 minimal-width); beyond Word64 the ledger
+    // codec's writeInteger writes the bignum tag form, as before.
+    if (n.signum() >= 0) {
+      if (n.bitLength() <= 64) {
+        long u = n.longValue();
+        byte[] out = new byte[headerSize(u)];
+        encodeCborHeader(out, 0, 0, u);
+        return out;
+      }
+    } else if (n.bitLength() <= 63) {
+      long u = -1L - n.longValue();
+      byte[] out = new byte[headerSize(u)];
+      encodeCborHeader(out, 0, 1, u);
+      return out;
+    } else if (n.compareTo(WORD64_MIN) >= 0) {
+      long u = n.negate().subtract(BigInteger.ONE).longValue();
+      byte[] out = new byte[headerSize(u)];
+      encodeCborHeader(out, 0, 1, u);
+      return out;
+    }
     return new CborWriter().writeInteger(n).toByteArray();
   }
 
@@ -249,19 +270,19 @@ final class BuiltinCbor {
   }
 
   private static int encodeCborHeader(byte[] buf, int pos, int majorType, long value) {
-    if (value < 24) {
+    if (Long.compareUnsigned(value, 24L) < 0) {
       buf[pos] = (byte) ((majorType << 5) | (int) value);
       return pos + 1;
-    } else if (value < 256) {
+    } else if (Long.compareUnsigned(value, 0xFFL) <= 0) {
       buf[pos] = (byte) ((majorType << 5) | 24);
       buf[pos + 1] = (byte) value;
       return pos + 2;
-    } else if (value < 65536) {
+    } else if (Long.compareUnsigned(value, 0xFFFFL) <= 0) {
       buf[pos] = (byte) ((majorType << 5) | 25);
       buf[pos + 1] = (byte) (value >> 8);
       buf[pos + 2] = (byte) value;
       return pos + 3;
-    } else if (value <= 0xFFFFFFFFL) {
+    } else if (Long.compareUnsigned(value, 0xFFFFFFFFL) <= 0) {
       buf[pos] = (byte) ((majorType << 5) | 26);
       buf[pos + 1] = (byte) (value >> 24);
       buf[pos + 2] = (byte) (value >> 16);
@@ -283,10 +304,10 @@ final class BuiltinCbor {
   }
 
   private static int headerSize(long len) {
-    if (len < 24) return 1;
-    if (len < 256) return 2;
-    if (len < 65536) return 3;
-    if (len <= 0xFFFFFFFFL) return 5;
+    if (Long.compareUnsigned(len, 24L) < 0) return 1;
+    if (Long.compareUnsigned(len, 0xFFL) <= 0) return 2;
+    if (Long.compareUnsigned(len, 0xFFFFL) <= 0) return 3;
+    if (Long.compareUnsigned(len, 0xFFFFFFFFL) <= 0) return 5;
     return 9;
   }
 

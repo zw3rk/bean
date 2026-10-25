@@ -88,7 +88,7 @@ public final class UtxoRun implements AutoCloseable {
   private static final int HEADER_BYTES = 16; // magic(4) ‖ version(4) ‖ count(8)
   private static final int CHECKSUM_BYTES = 4; // CRC32C trailer, version >= 2
   private static final int TX_ID_BYTES = 32;
-  private static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE)
+  static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE)
   private static final int RECORD_BYTES = 52; // key(40) ‖ offset(8) ‖ len(4)
 
   /** Sentinel {@code len} marking a tombstone (deletion) rather than a present value. */
@@ -1093,6 +1093,16 @@ public final class UtxoRun implements AutoCloseable {
     byte[] k = new byte[KEY_BYTES];
     MemorySegment.copy(index, ValueLayout.JAVA_BYTE, base, k, 0, KEY_BYTES);
     return k;
+  }
+
+  /**
+   * {@link #keyAt(long)} into a caller buffer: the merge cursor alternates two buffers so a
+   * stepped-ahead key never clobbers the key the tie-break is still comparing against.
+   */
+  byte[] keyAt(long i, byte[] dst) {
+    long base = HEADER_BYTES + i * RECORD_BYTES;
+    MemorySegment.copy(index, ValueLayout.JAVA_BYTE, base, dst, 0, KEY_BYTES);
+    return dst;
   }
 
   /** The value (or tombstone) of record {@code i}. For merge/iteration. */

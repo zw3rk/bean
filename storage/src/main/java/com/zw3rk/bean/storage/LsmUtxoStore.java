@@ -703,21 +703,27 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   @Override
   public synchronized UtxoRun flush(long settledSlot) throws IOException {
-    List<UtxoRun.RawEntry> settled = memtable.collectSettledRaw(settledSlot);
+    // Count first: the streaming iterator below needs the exact entry count, and an empty
+    // memtable (or nothing settled) skips the run build without materialising any entry.
+    long settledCount = memtable.countSettled(settledSlot);
     long flushedSlot = Math.max(highestFlushedSlot, settledSlot);
-    if (settled.isEmpty()) {
+    if (settledCount == 0) {
       commitManifest(runs.get(), flushedSlot, null);
       highestFlushedSlot = flushedSlot;
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
       return null;
     }
     long minSlot = highestFlushedSlot + 1;
-    // collectSettled walks the skiplist in UtxoKey order — already strictly ascending with
+    // settledRawIterator walks the skiplist in UtxoKey order — already strictly ascending with
     // unique keys (see UtxoKey) — so the sorted single-pass sink writes byte-identical runs
     // without buffering an index record per key on the heap.
     UtxoRun run =
         UtxoRun.buildSortedRaw(
-            providerDirectory, runName(nextRunSeq), settled.iterator(), settled.size(), bitsPerKey);
+            providerDirectory,
+            runName(nextRunSeq),
+            memtable.settledRawIterator(settledSlot),
+            settledCount,
+            bitsPerKey);
     nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
     List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
     commitManifest(next, flushedSlot, run);

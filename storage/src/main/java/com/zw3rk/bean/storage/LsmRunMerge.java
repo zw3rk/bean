@@ -121,12 +121,25 @@ final class LsmRunMerge {
     long pos;
     byte[] currentKey;
 
+    // Two reusable key buffers, alternated on every step: the tie-break in advance() compares
+    // the previous first.currentKey while first.step() reads the next key, so stepping into a
+    // single shared buffer would clobber the key under comparison.
+    private final byte[] bufA = new byte[UtxoRun.KEY_BYTES];
+    private final byte[] bufB = new byte[UtxoRun.KEY_BYTES];
+    private boolean useA = true;
+
+    private byte[] nextKeyBuf() {
+      byte[] dst = useA ? bufA : bufB;
+      useA = !useA;
+      return dst;
+    }
+
     Cursor(UtxoRun run, int idx) {
       this.run = run;
       this.idx = idx;
       this.size = run.size();
       this.pos = 0;
-      this.currentKey = size > 0 ? run.keyAt(0) : null;
+      this.currentKey = size > 0 ? run.keyAt(0, nextKeyBuf()) : null;
     }
 
     boolean hasCurrent() {
@@ -135,7 +148,7 @@ final class LsmRunMerge {
 
     void step() {
       pos++;
-      currentKey = pos < size ? run.keyAt(pos) : null;
+      currentKey = pos < size ? run.keyAt(pos, nextKeyBuf()) : null;
     }
   }
 }

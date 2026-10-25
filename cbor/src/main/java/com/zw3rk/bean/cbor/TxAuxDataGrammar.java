@@ -208,7 +208,7 @@ final class TxAuxDataGrammar {
     Deque<long[]> frames = new ArrayDeque<>();
     while (true) {
       switch (r.peekMajorType()) {
-        case 0, 1 -> r.readBigInteger(); // any width; tags 2/3 (bignums) are major 6
+        case 0, 1 -> r.skipValue(); // any width, discarded; tags 2/3 (bignums) are major 6
         case 2 -> {
           long size = r.readByteString().byteSize();
           if (size > MAX_METADATUM_BYTES) {
@@ -281,6 +281,19 @@ final class TxAuxDataGrammar {
     }
   }
 
+  /**
+   * One UTF-8 decoder per thread: a fresh {@code CharsetDecoder} per chunk costs an allocation and
+   * its internal state on every metadatum string. {@code CharsetDecoder.decode(ByteBuffer)} resets
+   * the decoder automatically, so sharing is safe.
+   */
+  private static final ThreadLocal<java.nio.charset.CharsetDecoder> UTF8_DECODER =
+      ThreadLocal.withInitial(
+          () ->
+              StandardCharsets.UTF_8
+                  .newDecoder()
+                  .onMalformedInput(CodingErrorAction.REPORT)
+                  .onUnmappableCharacter(CodingErrorAction.REPORT));
+
   /** Consume one definite text string, check it is valid UTF-8, return its length in bytes. */
   private static long utf8Chunk(CborReader r, byte[] src) {
     long start = r.position();
@@ -297,11 +310,7 @@ final class TxAuxDataGrammar {
     int from = (int) start + headerBytes;
     int length = (int) end - from;
     try {
-      StandardCharsets.UTF_8
-          .newDecoder()
-          .onMalformedInput(CodingErrorAction.REPORT)
-          .onUnmappableCharacter(CodingErrorAction.REPORT)
-          .decode(ByteBuffer.wrap(src, from, length));
+      UTF8_DECODER.get().decode(ByteBuffer.wrap(src, from, length));
     } catch (CharacterCodingException e) {
       throw new CborException("metadatum text is not valid UTF-8");
     }
