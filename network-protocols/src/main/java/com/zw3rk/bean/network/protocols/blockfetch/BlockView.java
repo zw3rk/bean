@@ -50,8 +50,21 @@ public record BlockView(
 
   public BlockView {
     headerCbor = headerCbor.clone();
-    bodySegments = bodySegments.stream().map(byte[]::clone).toList();
+    bodySegments = copySegments(bodySegments);
     raw = raw.clone();
+  }
+
+  private static List<byte[]> copySegments(List<byte[]> segments) {
+    if (segments instanceof DecodedSegments) {
+      return List.copyOf(segments);
+    }
+    return segments.stream().map(byte[]::clone).toList();
+  }
+
+  private static final class DecodedSegments extends ArrayList<byte[]> {
+    DecodedSegments(int capacity) {
+      super(capacity);
+    }
   }
 
   /** Conway's arm in the cardanoBlock union (block-fetch/block.cddl); from the era registry. */
@@ -191,29 +204,83 @@ public record BlockView(
         && (bareBlock[1] & 0xFF) != DIJKSTRA_BLOCK) {
       return bareBlock;
     }
-    BlockView view;
+    final NonSegregatedDijkstraSlice slice;
     try {
-      view = decode(bareBlock);
-    } catch (RuntimeException notABlock) {
+      slice = decodeNonSegregatedDijkstra(bareBlock);
+    } catch (RuntimeException malformed) {
       return bareBlock; // undecodable — leave untouched (fail closed)
     }
-    if (!view.isNonSegregatedDijkstra()) {
+    if (slice == null) {
       return bareBlock; // Conway / segregated / unparsed — the tx-array reshaping does not apply
     }
-    byte[] body = view.bodySegments().get(0);
-    byte[] matchingBody =
-        DijkstraNonSegregatedBody.bodyMatchingCommitment(body, view.header().bodyHash());
-    if (Arrays.equals(body, matchingBody)) {
+    byte[] canonicalBody =
+        DijkstraNonSegregatedBody.bodyMatchingCommitment(slice.body(), slice.bodyHash());
+    if (canonicalBody == slice.body()) {
       return bareBlock; // already the committed framing (or unreconcilable) — no re-encode, no
       // alloc
     }
-    return new CborWriter()
-        .writeArrayHeader(2)
-        .writeUInt(view.eraIndex())
-        .writeArrayHeader(2)
-        .writeEncoded(view.headerCbor())
-        .writeEncoded(matchingBody)
-        .toByteArray();
+    byte[] headerCbor = slice.headerCbor();
+    CborWriter w = new CborWriter(headerCbor.length + canonicalBody.length + 16);
+    w.writeArrayHeader(2);
+    w.writeUInt(slice.eraIndex());
+    w.writeArrayHeader(2);
+    w.writeEncoded(headerCbor);
+    w.writeEncoded(canonicalBody);
+    return w.toByteArray();
+  }
+
+  private record NonSegregatedDijkstraSlice(
+      int eraIndex, byte[] headerCbor, byte[] bodyHash, byte[] body) {}
+
+  /**
+   * The header and single body of a non-segregated Dijkstra block without building the owning
+   * {@link BlockView}: the same CBOR framing, header, single-body-segment, break and trailing-byte
+   * checks {@link #decode} applies (including the LF2 Dijkstra-era admission gate), so {@link
+   * #canonicalBareBlock} heals exactly the blocks the full decode would route to the commitment
+   * check.
+   */
+  private static NonSegregatedDijkstraSlice decodeNonSegregatedDijkstra(byte[] bareBlock)
+      throws CborException {
+    CborReader r = new CborReader(MemorySegment.ofArray(bareBlock));
+    if (r.peekMajorType() == 6) {
+      r = new CborReader(r.readCborInCbor());
+    }
+    long outerLen = r.readArrayHeader();
+    if (outerLen != 2) {
+      throw new CborException("BlockView: outer block must be 2-element array, got " + outerLen);
+    }
+    int eraIndex = new StrictCborReader(r).readSmallTag(255);
+    if (eraIndex != DIJKSTRA_BLOCK) {
+      return null;
+    }
+    final CborReader at = r;
+    DijkstraIntake.admit(
+        DijkstraIntake.Intake.BLOCK,
+        Era.DIJKSTRA,
+        () -> {
+          at.readArrayHeader();
+          return DijkstraIntake.blockOf(at.readRawItem());
+        });
+    long blockLen = r.readArrayHeader();
+    if (blockLen >= 0 && blockLen != 2) {
+      return null;
+    }
+    PraosHeaderCodec.Header typedHeader =
+        PraosHeaderCodec.readForSummary(r, BlockHeader.DIJKSTRA_ERA);
+    long bodyStart = r.position();
+    r.skipValue();
+    byte[] body = r.copyBytes(bodyStart, r.position());
+    if (blockLen < 0 && !r.tryReadBreak()) {
+      throw new CborException("BlockView: missing break after indefinite-length block");
+    }
+    if (outerLen < 0 && !r.tryReadBreak()) {
+      throw new CborException("BlockView: missing break after indefinite-length outer wrapper");
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("BlockView: trailing bytes after outer block");
+    }
+    return new NonSegregatedDijkstraSlice(
+        eraIndex, typedHeader.headerBytes(), typedHeader.bodyHash(), body);
   }
 
   /** Body segments of a Conway block; the block record has this many plus the header. */
@@ -311,7 +378,7 @@ public record BlockView(
       segmentCount = (int) elements - 1;
       segregated = true;
     }
-    List<byte[]> segments = new ArrayList<>();
+    List<byte[]> segments = new DecodedSegments(segmentCount);
     for (int i = 0; i < segmentCount; i++) {
       long start = r.position();
       if (segregated) {

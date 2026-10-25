@@ -80,7 +80,8 @@ public final class MuxIngressBudget {
    * node-wide total. Called once per delivered SDU by that bearer's ingress loop.
    */
   public long report(long previous, long current) {
-    return total.addAndGet(current - previous);
+    long delta = current - previous;
+    return delta == 0 ? total.get() : total.addAndGet(delta);
   }
 
   /** Retract one bearer's whole contribution (it is going away). Returns the new total. */

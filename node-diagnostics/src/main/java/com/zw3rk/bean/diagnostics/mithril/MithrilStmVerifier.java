@@ -159,12 +159,18 @@ public final class MithrilStmVerifier {
     byte[] msgp = concat(msg, avk.root());
     long maxTotalIndexes = maxTotalLotteryIndexes(); // resolved once, not per claimed index
 
-    LongOpenHashSet uniqueIndices = new LongOpenHashSet(256);
-    Set<java.nio.ByteBuffer> uniqueSigners = new HashSet<>();
+    int signerCount = proof.signatures().size();
+    long claimedIndices = 0;
+    for (int i = 0; i < signerCount; i++) {
+      claimedIndices += proof.signatures().get(i).indexes().length;
+    }
+    int expectedIndices = (int) Math.min(Math.max(claimedIndices, 16L), maxTotalIndexes);
+    LongOpenHashSet uniqueIndices = new LongOpenHashSet(expectedIndices);
+    Set<java.nio.ByteBuffer> uniqueSigners = HashSet.newHashSet(signerCount);
     int nrIndices = 0;
-    List<byte[]> leaves = new ArrayList<>();
-    List<byte[]> vks = new ArrayList<>();
-    List<byte[]> sigs = new ArrayList<>();
+    List<byte[]> leaves = new ArrayList<>(signerCount);
+    List<byte[]> vks = new ArrayList<>(signerCount);
+    List<byte[]> sigs = new ArrayList<>(signerCount);
 
     for (int i = 0; i < proof.signatures().size(); i++) {
       SigRegParty s = proof.signatures().get(i);
@@ -233,7 +239,7 @@ public final class MithrilStmVerifier {
           byte[] ev =
               MithrilBlsVerifier.evaluatePreparedDenseMapping(
                   densePreimage, denseIndexOffset, index);
-          if (!MithrilLottery.isWonWithExponent(lotteryX, ev)) {
+          if (!MithrilLottery.isWonWithExponentOwned(lotteryX, ev)) {
             return false; // lottery not won for this index
           }
         }

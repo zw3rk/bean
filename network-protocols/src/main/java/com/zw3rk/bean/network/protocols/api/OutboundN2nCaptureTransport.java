@@ -49,10 +49,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -75,7 +73,7 @@ public final class OutboundN2nCaptureTransport
   private final Dialer dialer;
   private final Optional<CaptureDelivery> captureDelivery;
   private final BlockingQueue<Event> events;
-  private final Set<Thread> deliveringThreads = ConcurrentHashMap.newKeySet();
+  private final ThreadLocal<Integer> deliveringDepth = ThreadLocal.withInitial(() -> 0);
   private final Object lifecycle = new Object();
   private final Map<PeerDeliveryObserver.Peer, TrackedLink> links = new LinkedHashMap<>();
   private boolean closed;
@@ -272,7 +270,7 @@ public final class OutboundN2nCaptureTransport
     List<TrackedLink> snapshot;
     synchronized (lifecycle) {
       if (closed) {
-        if (deliveringThreads.contains(Thread.currentThread())) {
+        if (deliveringDepth.get() > 0) {
           // Another callback is coordinating close and may be joining this callback's RealLink.
           // Waiting for closeComplete here would complete that cross-link join cycle.
           return;
@@ -349,28 +347,36 @@ public final class OutboundN2nCaptureTransport
   }
 
   private void deliver(CaptureEvent event) {
-    Thread current = Thread.currentThread();
-    deliveringThreads.add(current);
+    int depth = deliveringDepth.get();
+    deliveringDepth.set(depth + 1);
     try {
       captureDelivery.orElseThrow().deliver(event);
     } catch (RuntimeException failure) {
       emit(new Event.Violation(event.peer(), FailureKind.DELIVERY, detail(failure), Instant.now()));
       throw new DeliveryFailure(failure);
     } finally {
-      deliveringThreads.remove(current);
+      if (depth == 0) {
+        deliveringDepth.remove();
+      } else {
+        deliveringDepth.set(depth);
+      }
     }
   }
 
   private boolean hasTransaction(CaptureEvent.TransactionId event) {
-    Thread current = Thread.currentThread();
-    deliveringThreads.add(current);
+    int depth = deliveringDepth.get();
+    deliveringDepth.set(depth + 1);
     try {
       return captureDelivery.orElseThrow().hasTransaction(event);
     } catch (RuntimeException failure) {
       emit(new Event.Violation(event.peer(), FailureKind.DELIVERY, detail(failure), Instant.now()));
       throw new DeliveryFailure(failure);
     } finally {
-      deliveringThreads.remove(current);
+      if (depth == 0) {
+        deliveringDepth.remove();
+      } else {
+        deliveringDepth.set(depth);
+      }
     }
   }
 
