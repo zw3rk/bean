@@ -62,6 +62,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // version bump observed in a header, or a ratified ParameterChange) while N2C query threads read
   // them — the reference is replaced atomically, so a reader sees a complete old-or-new blob.
   private volatile byte[] rawPParams;
+  // The served protocol major, decoded once at construction and on every enactment (see {@link
+  // #decodeProtocolMajor}). Volatile like the params blob itself, so query threads observe the
+  // major of the params they serve.
+  private volatile int cachedProtocolMajor;
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO table was supplied
 
@@ -170,6 +174,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   SnapshotNodeQueryState(
       byte[] rawProtocolParams, SnapshotUtxoView utxo, ChainReader reader, boolean marker) {
     this.rawPParams = rawProtocolParams;
+    this.cachedProtocolMajor = decodeProtocolMajor(rawProtocolParams);
     this.reader = reader;
     this.utxo = utxo;
   }
@@ -194,6 +199,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    */
   public void enact(byte[] newProtocolParams) {
     this.rawPParams = newProtocolParams.clone();
+    this.cachedProtocolMajor = decodeProtocolMajor(newProtocolParams);
   }
 
   @Override
@@ -552,12 +558,15 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * The served protocol major for {@link #stakeSnapshotsCbor}: the major of the currently-served
-   * PParams array, falling back to {@code 10} when no pparams are served or the array does not
-   * parse (pre-Conway behaviour).
+   * The served protocol major for {@link #stakeSnapshotsCbor}: the cached {@link
+   * #cachedProtocolMajor}, decoded once per params version instead of once per query.
    */
   private int protocolMajor() {
-    byte[] raw = this.rawPParams;
+    return this.cachedProtocolMajor;
+  }
+
+  /** The major of a served PParams array, falling back to {@code 10} when absent or unparseable. */
+  private static int decodeProtocolMajor(byte[] raw) {
     if (raw == null) {
       return 10;
     }

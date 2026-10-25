@@ -3811,8 +3811,8 @@ public final class LeiosProducerService {
         // ledger state at vote time), so an epoch rotation mid-window signs the seats peers expect.
         CommitteeState current = committeeState;
         Optional<LocalPool> local = current.localPool(poolId);
-        OptionalInt voterId = current.committee().voterId(poolId);
-        if (local.isEmpty() || voterId.isEmpty()) {
+        int voterId = current.committee().voterIdOrMinusOne(poolId);
+        if (local.isEmpty() || voterId < 0) {
           continue; // this pool holds no votable seat on the CURRENT committee
         }
         // The at-most-once guard lives INSIDE the context monitor (reserveOwnIfFirst) and is scoped
@@ -3825,7 +3825,7 @@ public final class LeiosProducerService {
                 () ->
                     new DemoLeiosNotify.Vote(
                         ctx.rbHash,
-                        voterId.getAsInt(),
+                        voterId,
                         BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
         if (outcome.cast() == null) {
           continue; // already cast under this generation

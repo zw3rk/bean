@@ -249,7 +249,7 @@ final class StakingQueryCodec {
 
   /** Append a credential {@code [0|1, b28]} (key/script). */
   static void writeCredential(CborWriter w, Credential c) {
-    w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hash());
+    w.writeArrayHeader(2).writeUInt(c.isScript() ? 1 : 0).writeBytes(c.hashReadOnly());
   }
 
   /**
@@ -373,9 +373,8 @@ final class StakingQueryCodec {
       w.writeBytes(p.poolId());
       CborWriter held = new CborWriter(256);
       writeStakePool(held, p);
-      w.writeEncoded(
-          com.zw3rk.bean.ledger.conway.StockCbor.reencode(
-              com.zw3rk.bean.ledger.conway.StockShapes.STAKE_POOL_PARAMS, held.toByteArray()));
+      com.zw3rk.bean.ledger.conway.StockCbor.reencodeInto(
+          com.zw3rk.bean.ledger.conway.StockShapes.STAKE_POOL_PARAMS, held.toByteArray(), w);
     }
     finishVarLen(w, sorted.size());
   }
@@ -435,7 +434,7 @@ final class StakingQueryCodec {
    */
   static byte[] rewardAccountBytes(Credential rewardAccount, int networkId) {
     int header = 0xE0 | (rewardAccount.isScript() ? 0x10 : 0x00) | (networkId & 0x0f);
-    byte[] hash = rewardAccount.hash();
+    byte[] hash = rewardAccount.hashReadOnly();
     byte[] out = new byte[1 + hash.length];
     out[0] = (byte) header;
     System.arraycopy(hash, 0, out, 1, hash.length);
@@ -451,7 +450,7 @@ final class StakingQueryCodec {
   private static void writeOwnerSet(CborWriter w, List<Credential> owners) {
     List<byte[]> hashes = new ArrayList<>(owners.size());
     for (Credential c : owners) {
-      hashes.add(c.hash());
+      hashes.add(c.hashReadOnly());
     }
     hashes.sort(UNSIGNED_BYTES);
     writeSet258(w, hashes, CborWriter::writeBytes);

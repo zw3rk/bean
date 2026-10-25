@@ -1144,7 +1144,12 @@ public final class HeaderMonitor {
 
     boolean ok;
     if (stake != null) {
-      Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+      // The pool's exact relative stake, cached per pool id on the live distribution when the
+      // stake came from it (the snapshot fallback computes directly, as before).
+      Ratio sigma = livePd.isPresent() ? livePd.get().relativeStakeForId(issuerHex) : null;
+      if (sigma == null) {
+        sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+      }
       ok =
           headerCheck.verify(
               raw,
@@ -1156,7 +1161,7 @@ public final class HeaderMonitor {
               leadershipApplicable,
               // #202: the issuer IS in the distribution in force here, so its registered VRF key
               // hash is known and the header's VRF key must hash to it (VRFKeyWrongVRFKey).
-              stake.vrfKeyHash());
+              stake.vrfKeyHashReadOnly());
       if (leadershipApplicable) {
         leadershipChecked++;
       }

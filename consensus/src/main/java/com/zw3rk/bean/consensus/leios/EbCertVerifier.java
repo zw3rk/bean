@@ -122,16 +122,36 @@ public final class EbCertVerifier {
     if (signers.isEmpty()) {
       return Result.fail("certificate names no signers");
     }
-    if (!committee.allMembers(signers)) {
-      return Result.fail("certificate names a non-member signer");
+    // One pass over the signers instead of four (allMembers, distinct, reachesQuorum's stake sum,
+    // and the message's signedStake): a non-member fails immediately — non-membership still beats
+    // DUPLICATE_PERSISTENT exactly as the ordered checks did — repeats only set a flag, and new
+    // seats add their stake once.
+    int committeeSize = committee.size();
+    java.util.BitSet seen = new java.util.BitSet(committeeSize);
+    boolean duplicate = false;
+    long signedStake = 0;
+    for (Integer boxed : signers) {
+      if (boxed == null || boxed < 0 || boxed >= committeeSize) {
+        return Result.fail("certificate names a non-member signer");
+      }
+      int id = boxed;
+      if (seen.get(id)) {
+        duplicate = true;
+      } else {
+        seen.set(id);
+        signedStake += committee.memberStake(id);
+      }
     }
-    if (!distinct(signers)) {
+    if (duplicate) {
       return Result.fail(DUPLICATE_PERSISTENT);
     }
-    if (!committee.reachesQuorum(signers, tauNum, tauDen)) {
+    if (tauDen <= 0 || tauNum < 0) {
+      throw new IllegalArgumentException("invalid quorum threshold " + tauNum + "/" + tauDen);
+    }
+    if (!LeiosCommittee.atLeastRatio(signedStake, committee.totalActiveStake(), tauNum, tauDen)) {
       return Result.fail(
           "signed stake "
-              + committee.signedStake(signers)
+              + signedStake
               + " below quorum "
               + tauNum
               + "/"

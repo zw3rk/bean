@@ -31,8 +31,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <ul>
  *   <li>this pool is on the epoch's Fait-Accompli {@link LeiosCommittee};
  *   <li>the {@code 3·L_hdr} equivocation-detection window has elapsed ({@link
- *       LeiosParams#votingOpen}), so the whole network has had time to spot a producer that diffused
- *       two EBs for one slot;
+ *       LeiosParams#votingOpen}), so the whole network has had time to spot a producer that
+ *       diffused two EBs for one slot;
  *   <li>this loop has not already voted for that EB <em>in that election</em> (at most one vote per
  *       EB per election — a member that signs two votes for one EB in one election equivocates and
  *       would be slashed/ignored; a re-election of the same EB is a different, legitimate vote,
@@ -43,8 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * data-availability + phase-1 validation of the EB's transactions is the caller's responsibility
  * before invoking this (the caller fetches + validates the EB, then offers it here to vote).
  *
- * <p><b>Mutable, confined.</b> The per-EB dedup set is the only mutable state; it is a concurrent set
- * so the loop is safe to drive from the virtual-thread follow loop. One loop per epoch committee.
+ * <p><b>Mutable, confined.</b> The per-EB dedup set is the only mutable state; it is a concurrent
+ * set so the loop is safe to drive from the virtual-thread follow loop. One loop per epoch
+ * committee.
  */
 public final class LeiosVotingLoop {
 
@@ -66,13 +67,13 @@ public final class LeiosVotingLoop {
 
   /** Whether {@code poolId} is on this epoch's voting committee. */
   public boolean onCommittee(byte[] poolId) {
-    return committee.voterId(poolId).isPresent();
+    return committee.voterIdOrMinusOne(poolId) >= 0;
   }
 
   /**
    * Cast this pool's committee vote for the EB {@code ebHash} announced at {@code announceSlot}, if
-   * the policy permits at the current slot {@code now}. Empty when this pool is not on the committee,
-   * the equivocation window has not yet opened, or this loop already voted for that EB.
+   * the policy permits at the current slot {@code now}. Empty when this pool is not on the
+   * committee, the equivocation window has not yet opened, or this loop already voted for that EB.
    *
    * @param poolId this pool's id (must match the committee's pool ids)
    * @param votingSecretKey this pool's BLS voting secret key
@@ -91,19 +92,17 @@ public final class LeiosVotingLoop {
     if (!params.votingOpen(announceSlot, now)) {
       return Optional.empty(); // still inside the 3·L_hdr equivocation-detection window
     }
-    if (!onCommittee(poolId)) {
+    // One seat lookup for the whole call: the vote below reuses the id instead of looking it up
+    // again (a negative id rolls back nothing — the dedup mark is only taken for members).
+    int voterId = committee.voterIdOrMinusOne(poolId);
+    if (voterId < 0) {
       return Optional.empty(); // not a committee member this epoch
     }
     String key = dedupKey(electionId, ebHash);
     if (!voted.add(key)) {
       return Optional.empty(); // already voted for this EB in this election — do not equivocate
     }
-    Optional<LeiosVote> vote =
-        LeiosVoter.vote(committee, poolId, votingSecretKey, electionId, ebHash);
-    if (vote.isEmpty()) {
-      voted.remove(key); // membership re-checked inside vote(); roll back the dedup mark if it fails
-    }
-    return vote;
+    return LeiosVoter.vote(voterId, votingSecretKey, electionId, ebHash);
   }
 
   /**

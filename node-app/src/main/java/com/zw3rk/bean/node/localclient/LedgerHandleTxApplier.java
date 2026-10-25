@@ -301,8 +301,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    */
   public LedgerHandle applyDecoded(LedgerHandle state, DijkstraTx.DecodedTransaction decoded) {
     // (2) Validate first — throws on any phase-1 failure, BEFORE the handle is touched.
-    DijkstraLedgerValidator validator =
-        new DijkstraLedgerValidator(viewOf(state), pparams, networkId);
+    // One view and one level projection for the whole application: the Plutus input check below
+    // and the state application at the end resolve and fold the same levels.
+    DijkstraLedgerValidator.UtxoView view = viewOf(state);
+    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
+    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(view, pparams, networkId);
     validator.setCertState(certState);
     validator.setGovState(govState);
     // The Dijkstra tag-19 rule needs a BLS proof-of-possession check, and ledger-dijkstra must not
@@ -363,9 +366,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // — the same judgement the mempool and block paths apply.
     if (requireLiveState && decoded.body().prototype().atLeast(LeiosPrototype.W42)) {
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
-      for (TxLevelProjection.TxLevel level : DijkstraLedgerValidator.conwayLevels(decoded)) {
+      for (TxLevelProjection.TxLevel level : levels) {
         for (Transaction.Input input : level.inputs()) {
-          viewOf(state).resolve(input).ifPresent(entry -> resolved.putIfAbsent(input, entry));
+          view.resolve(input).ifPresent(entry -> resolved.putIfAbsent(input, entry));
         }
       }
       if (DijkstraPhase2.hasPlutus(decoded, resolved)) {
@@ -399,7 +402,6 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // DijkstraTxLevels (the armed TxLevelProjection) hands the live fold, so decide and apply now
     // run one code path; a hierarchy that projection refuses (a w35 sub-level withdrawal, or w35
     // sub-level certificates/governance) throws here exactly as the live fold refuses to fold it.
-    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
     boolean phase2Valid = decoded.valid();
     var diff = UtxoBlockDiff.ofLevels(levels, phase2Valid);
 
@@ -458,7 +460,7 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    * validation cannot advance the state.
    */
   static DijkstraLedgerValidator.UtxoView viewOf(LedgerHandle state) {
-    return input -> state.get(input.txId(), input.index()).map(ConwayTx::decodeTxOutEntry);
+    return input -> state.get(input.txIdReadOnly(), input.index()).map(ConwayTx::decodeTxOutEntry);
   }
 
   /** Human-readable detail for a failing CON7-1 Phase-2 outcome (collect errors or failed runs). */
