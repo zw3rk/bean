@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.dijkstra.plutus.PlutusV4Data;
 import com.zw3rk.bean.ledger.dijkstra.plutus.V4TopTxInfoBuilder;
 import com.zw3rk.bean.ledger.dijkstra.plutus.V4TxInfoBuilder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
+import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -47,6 +48,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -314,10 +316,13 @@ public final class DijkstraPhase2 {
      */
     public static Witnesses of(byte[] rawWitnessSet, LeiosPrototype generation) {
       requireW41(generation);
+      // One scan captures the key-8 value slice; the Conway decoder reads the rest and the V4
+      // scripts decode from the slice — no second scan of the witness map.
+      WitnessSplit split = splitPlutusV4Key(rawWitnessSet);
       return new Witnesses(
           ConwayTx.decodeWitnessSet(
-              withoutPlutusV4Key(rawWitnessSet), TxEnvelope.DIJKSTRA_DECODER_VERSION, generation),
-          DijkstraWitnessSet.plutusV4Scripts(rawWitnessSet, generation));
+              split.withoutKey8(), TxEnvelope.DIJKSTRA_DECODER_VERSION, generation),
+          DijkstraWitnessSet.plutusV4ScriptsOfValue(split.key8Value(), generation));
     }
 
     /** Every Plutus script of the witness set, V1 to V4. */
@@ -331,33 +336,41 @@ public final class DijkstraPhase2 {
     }
   }
 
+  /** The witness-set map without key 8, plus key 8's raw value slice when present. */
+  private record WitnessSplit(byte[] withoutKey8, MemorySegment key8Value) {}
+
   /**
-   * The witness-set map without key 8, every other entry's bytes verbatim, so the Conway decoder
-   * reads the rest. A repeated key 8 is refused (the witness set is a {@code SparseKeyed} map).
+   * Split the witness-set map: every entry but key 8 verbatim for the Conway decoder, and key 8's
+   * raw value slice for the V4-script read. A repeated key 8 is refused (the witness set is a
+   * {@code SparseKeyed} map). The first pass captures the slice ({@link CborReader#readRawItem}
+   * validates exactly as the skip it replaces); the V4 decode then needs no second scan of the map.
+   * Trailing-byte and duplicate checks are unchanged.
    */
-  private static byte[] withoutPlutusV4Key(byte[] rawWitnessSet) {
-    // First pass over keys and values: count the retained entries and find key 8. A set without
-    // key 8 and without trailing bytes is already what the Conway decoder reads, so it is
-    // returned as-is with no allocation.
+  private static WitnessSplit splitPlutusV4Key(byte[] rawWitnessSet) {
+    // First pass over keys and values: count the retained entries and capture key 8's value
+    // slice. A set without key 8 and without trailing bytes is already what the Conway decoder
+    // reads, so it is returned as-is with no allocation.
     CborReader scan = new CborReader(MemorySegment.ofArray(rawWitnessSet));
     long n = scan.readMapHeader();
     boolean indef = n < 0;
     int keptCount = 0;
     boolean seenKey8 = false;
+    MemorySegment key8Value = null;
     for (long i = 0; indef ? !scan.tryReadBreak() : i < n; i++) {
       long key = scan.readUInt();
-      scan.skipValue();
       if (key == 8) {
         if (seenKey8) {
           throw new IllegalStateException("duplicate witness_set key 8");
         }
         seenKey8 = true;
+        key8Value = scan.readRawItem();
         continue;
       }
+      scan.skipValue();
       keptCount++;
     }
     if (!seenKey8 && !scan.hasRemaining()) {
-      return rawWitnessSet;
+      return new WitnessSplit(rawWitnessSet, null);
     }
     // Key 8 (or trailing bytes) present: write the retained entries into a single pre-sized
     // writer, exactly as the single-pass version did.
@@ -377,10 +390,42 @@ public final class DijkstraPhase2 {
     if (r.hasRemaining()) {
       throw new CborException("trailing bytes after transaction_witness_set");
     }
-    return w.toByteArray();
+    return new WitnessSplit(w.toByteArray(), key8Value);
   }
 
   // ---- phase 2 ----------------------------------------------------------------------------------
+
+  /**
+   * Lazily-decoded witness sets of one transaction: the top's and each sub-transaction's, decoded
+   * at most once across the admission flow (decode, withdrawal rule, {@link #hasPlutus}, {@link
+   * #evaluate}). Keyed by level (top, then sub index) so repeated passes over the same decoded
+   * transaction share the parse; the entries travel with the admission decode cache they were built
+   * from, so a level always resolves against its own transaction. Single-threaded use within one
+   * admission call chain.
+   */
+  static final class WitnessCache {
+    private Witnesses top;
+    private final List<Witnesses> subs = new ArrayList<>();
+
+    Witnesses top(byte[] rawWitnessSet, LeiosPrototype generation) {
+      if (top == null) {
+        top = Witnesses.of(rawWitnessSet, generation);
+      }
+      return top;
+    }
+
+    Witnesses sub(int index, byte[] rawWitnessSet, LeiosPrototype generation) {
+      while (subs.size() <= index) {
+        subs.add(null);
+      }
+      Witnesses witnesses = subs.get(index);
+      if (witnesses == null) {
+        witnesses = Witnesses.of(rawWitnessSet, generation);
+        subs.set(index, witnesses);
+      }
+      return witnesses;
+    }
+  }
 
   /**
    * Whether {@code transaction} carries any Plutus witness script (V1 to V4) or, when {@code utxo}
@@ -389,16 +434,27 @@ public final class DijkstraPhase2 {
    */
   public static boolean hasPlutus(
       DijkstraTx.DecodedTransaction transaction, Map<Transaction.Input, UtxoEntry> utxo) {
+    return hasPlutus(transaction, utxo, new WitnessCache());
+  }
+
+  /**
+   * As {@link #hasPlutus(DijkstraTx.DecodedTransaction, Map)}, sharing decoded witness sets through
+   * {@code cache} with the other passes over the same transaction.
+   */
+  public static boolean hasPlutus(
+      DijkstraTx.DecodedTransaction transaction,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      WitnessCache cache) {
     DijkstraTransaction top = transaction.body();
     requireW41(top.prototype());
-    Witnesses topWitnesses = Witnesses.of(transaction.rawWitnessSet(), top.prototype());
+    Witnesses topWitnesses = cache.top(transaction.rawWitnessSet(), top.prototype());
     if (!topWitnesses.plutusScripts().isEmpty()) {
       return true;
     }
     List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
     List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
-    for (SubTransaction sub : subs) {
-      Witnesses witnesses = Witnesses.of(sub.rawWitnessSet(), top.prototype());
+    for (int i = 0; i < subs.size(); i++) {
+      Witnesses witnesses = cache.sub(i, subs.get(i).rawWitnessSet(), top.prototype());
       if (!witnesses.plutusScripts().isEmpty()) {
         return true;
       }
@@ -439,11 +495,26 @@ public final class DijkstraPhase2 {
       ProtocolParams pparams,
       SlotTime slotTime,
       int protocolMajor) {
+    return evaluate(transaction, utxo, pparams, slotTime, protocolMajor, new WitnessCache());
+  }
+
+  /**
+   * As {@link #evaluate(DijkstraTx.DecodedTransaction, Map, ProtocolParams, SlotTime, int)},
+   * sharing decoded witness sets through {@code cache} with the other passes over the same
+   * transaction.
+   */
+  public static Result evaluate(
+      DijkstraTx.DecodedTransaction transaction,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      SlotTime slotTime,
+      int protocolMajor,
+      WitnessCache cache) {
     DijkstraTransaction top = transaction.body();
     requireW41(top.prototype());
     Objects.requireNonNull(utxo, "utxo");
     Objects.requireNonNull(slotTime, "slotTime");
-    Batch batch = Batch.of(transaction, utxo);
+    Batch batch = Batch.of(transaction, utxo, cache);
     TopContext topContext = new TopContext(transaction, batch, utxo, slotTime, protocolMajor);
     List<CollectError> errors = new ArrayList<>();
     List<Collected> collected = new ArrayList<>();
@@ -457,7 +528,14 @@ public final class DijkstraPhase2 {
       collectLevel(
           sub.used(),
           sub.witnesses().typed(),
-          new SubContext(sub, i, utxo, slotTime, topContext.cachedSubTxInfo(i)),
+          new SubContext(
+              sub,
+              i,
+              utxo,
+              slotTime,
+              topContext.cachedSubTxInfo(i),
+              topContext.subLevelInfo(i),
+              topContext.subLevelCache(i)),
           pparams,
           errors,
           collected);
@@ -466,6 +544,9 @@ public final class DijkstraPhase2 {
       return new Result(errors, List.of());
     }
     List<ScriptRun> runs = new ArrayList<>(collected.size());
+    // One evaluation's scripts: redeemers invoking the same script instance share its
+    // flat-decoded program instead of decoding it per redeemer.
+    Map<WitnessSet.PlutusScript, UplcAst.Program> decodedPrograms = new IdentityHashMap<>();
     for (Collected c : collected) {
       Phase2Validator.ScriptRun run =
           Phase2Validator.evaluateWithArguments(
@@ -475,7 +556,8 @@ public final class DijkstraPhase2 {
               c.redeemer().exUnitsSteps(),
               pparams,
               protocolMajor,
-              top.prototype());
+              top.prototype(),
+              decodedPrograms);
       runs.add(
           new ScriptRun(
               c.used().tag(),
@@ -644,13 +726,24 @@ public final class DijkstraPhase2 {
 
     static Batch of(
         DijkstraTx.DecodedTransaction transaction, Map<Transaction.Input, UtxoEntry> utxo) {
+      return of(transaction, utxo, new WitnessCache());
+    }
+
+    /**
+     * {@link #of(DijkstraTx.DecodedTransaction, Map)} sharing decoded witness sets through {@code
+     * cache} with the other passes over the same transaction.
+     */
+    static Batch of(
+        DijkstraTx.DecodedTransaction transaction,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        WitnessCache cache) {
       DijkstraTransaction top = transaction.body();
       LeiosPrototype generation = top.prototype();
-      Witnesses topWitnesses = Witnesses.of(transaction.rawWitnessSet(), generation);
+      Witnesses topWitnesses = cache.top(transaction.rawWitnessSet(), generation);
       List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
       List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
-      for (SubTransaction sub : subs) {
-        subWitnesses.add(Witnesses.of(sub.rawWitnessSet(), generation));
+      for (int i = 0; i < subs.size(); i++) {
+        subWitnesses.add(cache.sub(i, subs.get(i).rawWitnessSet(), generation));
       }
       return of(transaction, topWitnesses, subs, subWitnesses, utxo);
     }
@@ -696,8 +789,12 @@ public final class DijkstraPhase2 {
     for (Transaction.Input in : level.readInputs()) {
       UtxoEntry entry = utxo.get(in);
       if (entry != null && entry.referenceScript() != null) {
-        provided.putIfAbsent(
-            ByteBuffer.wrap(entry.referenceScript().scriptHash()), entry.referenceScript());
+        // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
+        byte[] scriptHash =
+            entry.referenceScriptHash() != null
+                ? entry.referenceScriptHash()
+                : entry.referenceScript().scriptHash();
+        provided.putIfAbsent(ByteBuffer.wrap(scriptHash), entry.referenceScript());
       }
     }
     for (WitnessSet.PlutusScript script : witnesses.plutusScripts()) {
@@ -791,6 +888,7 @@ public final class DijkstraPhase2 {
     private V4TxInfoBuilder.LevelCache topCache;
     private V4TopTxInfoBuilder.LevelInfo cachedTopLevelInfo;
     private List<V4TopTxInfoBuilder.LevelInfo> cachedSubLevelInfos;
+    private List<V4TxInfoBuilder.LevelCache> cachedSubCaches;
     private List<PlutusV4Data.TxInfo> cachedSubInfos;
     private V4TxInfoBuilder.ContextError cachedSubInfosError;
     private V4TopTxInfoBuilder.CachedBatch cachedBatch;
@@ -944,6 +1042,7 @@ public final class DijkstraPhase2 {
     private List<V4TopTxInfoBuilder.LevelInfo> subLevelInfos() {
       if (cachedSubLevelInfos == null) {
         List<V4TopTxInfoBuilder.LevelInfo> out = new ArrayList<>(batch.subs().size());
+        List<V4TxInfoBuilder.LevelCache> caches = new ArrayList<>(batch.subs().size());
         for (int i = 0; i < batch.subs().size(); i++) {
           SubLevel sub = batch.subs().get(i);
           WitnessSet typed = sub.witnesses().typed();
@@ -955,10 +1054,23 @@ public final class DijkstraPhase2 {
                       typed.plutusDatums(),
                       OptionalLong.of(i)),
                   hashesUsed(sub.used())));
+          caches.add(V4TxInfoBuilder.LevelCache.of(sub.sub().body()));
         }
         cachedSubLevelInfos = out;
+        cachedSubCaches = caches;
       }
       return cachedSubLevelInfos;
+    }
+
+    /** One sub-transaction's level and hashes, shared with its {@link SubContext}. */
+    V4TopTxInfoBuilder.LevelInfo subLevelInfo(int index) {
+      return subLevelInfos().get(index);
+    }
+
+    /** One sub-transaction's pre-sorted views, shared with its {@link SubContext}. */
+    V4TxInfoBuilder.LevelCache subLevelCache(int index) {
+      subLevelInfos();
+      return cachedSubCaches.get(index);
     }
 
     /**
@@ -973,7 +1085,8 @@ public final class DijkstraPhase2 {
       }
       if (cachedSubInfos == null) {
         try {
-          cachedSubInfos = V4TopTxInfoBuilder.subTxInfos(subLevelInfos(), utxo, slotTime);
+          cachedSubInfos =
+              V4TopTxInfoBuilder.subTxInfos(subLevelInfos(), cachedSubCaches, utxo, slotTime);
         } catch (V4TxInfoBuilder.ContextError e) {
           cachedSubInfosError = e;
           throw e;
@@ -1028,6 +1141,8 @@ public final class DijkstraPhase2 {
     private final Map<Transaction.Input, UtxoEntry> utxo;
     private final SlotTime slotTime;
     private final PlutusV4Data.TxInfo precomputedTxInfo;
+    private final V4TopTxInfoBuilder.LevelInfo levelInfo;
+    private final V4TxInfoBuilder.LevelCache subCache;
     private V4TxInfoBuilder.Level level;
     private V4TxInfoBuilder.LevelCache cache;
     private Map<V4TxInfoBuilder.Pointer, byte[]> hashes;
@@ -1041,23 +1156,28 @@ public final class DijkstraPhase2 {
         int index,
         Map<Transaction.Input, UtxoEntry> utxo,
         SlotTime slotTime,
-        PlutusV4Data.TxInfo precomputedTxInfo) {
+        PlutusV4Data.TxInfo precomputedTxInfo,
+        V4TopTxInfoBuilder.LevelInfo levelInfo,
+        V4TxInfoBuilder.LevelCache subCache) {
       this.sub = sub;
       this.index = index;
       this.utxo = utxo;
       this.slotTime = slotTime;
       this.precomputedTxInfo = precomputedTxInfo;
+      this.levelInfo = levelInfo;
+      this.subCache = subCache;
     }
 
-    /** The level, cache, and hashes, built on first use (only levels running scripts need them). */
+    /**
+     * The level, cache, and hashes — reused from the top context's per-sub {@link
+     * V4TopTxInfoBuilder.LevelInfo} and pre-sorted views, built there once for the sub-transaction
+     * translations, instead of rebuilding them per script level.
+     */
     private void ensureLevel() {
       if (level == null) {
-        WitnessSet typed = sub.witnesses().typed();
-        level =
-            new V4TxInfoBuilder.Level(
-                sub.sub().body(), v4Redeemers(typed), typed.plutusDatums(), OptionalLong.of(index));
-        cache = V4TxInfoBuilder.LevelCache.of(sub.sub().body());
-        hashes = hashesUsed(sub.used());
+        level = levelInfo.level();
+        cache = subCache;
+        hashes = levelInfo.scriptHashesUsed();
       }
     }
 

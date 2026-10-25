@@ -2918,7 +2918,10 @@ public final class DijkstraLedgerValidator {
       UtxoEntry entry = resolved.get(in);
       if (entry != null && entry.referenceScript() != null) {
         WitnessSet.PlutusScript ref = entry.referenceScript();
-        out.putIfAbsent(HexFormat.of().formatHex(ref.scriptHash()), ref.language());
+        // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
+        byte[] scriptHash =
+            entry.referenceScriptHash() != null ? entry.referenceScriptHash() : ref.scriptHash();
+        out.putIfAbsent(HexFormat.of().formatHex(scriptHash), ref.language());
       }
     }
   }

@@ -722,17 +722,19 @@ public final class V4TxInfoBuilder {
    */
   private static byte[] output(Transaction.Output o, int ix) {
     String source = "TxOutFromOutput " + ix;
-    Credential payment = Addresses.paymentCredentialOf(o.address());
+    // One defensive clone shared by the three credential reads below (all read-only).
+    byte[] address = o.address();
+    Credential payment = Addresses.paymentCredentialOf(address);
     if (payment == null) {
       throw new ContextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, source);
     }
-    if (Addresses.stakePointerOf(o.address()) != null) {
+    if (Addresses.stakePointerOf(address) != null) {
       throw new ContextError(ContextError.Reason.POINTER_PRESENT_IN_OUTPUT, source);
     }
     return PlutusV4Data.txOut(
         PlutusV4Data.address(
             credential(payment),
-            Optional.ofNullable(Addresses.stakeCredentialOf(o.address()))
+            Optional.ofNullable(Addresses.stakeCredentialOf(address))
                 .map(ScriptDataBuilder::credential)),
         ScriptDataBuilder.value(u64(o.value().coin()), o.value().multiAsset(), true),
         ScriptContextBuilder.outputDatumFor(o.datum()),
