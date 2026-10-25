@@ -85,16 +85,36 @@ public final class IncrementalStake {
   public void produce(Transaction.Input outRef, byte[] address, long coin) {
     Credential stakeCred = Addresses.stakeCredentialOf(address);
     if (stakeCred == null) {
-      Addresses.StakePointer ptr = Addresses.stakePointerOf(address);
-      if (ptr == null) {
-        return; // no inline staking credential: contributes no stake
-      }
-      byPointer.merge(ptr, coin, Long::sum);
-      pointerIndex.put(outRef, new PointerStakeRef(ptr, coin));
+      producePointer(outRef, Addresses.stakePointerOf(address), coin);
       return;
+    }
+    produceCredential(outRef, stakeCred, coin);
+  }
+
+  /**
+   * Record an inline-credential output: its coin joins the credential's stake and the contribution
+   * is remembered for a later {@link #consume}. The recorded {@link LedgerState} path calls this
+   * directly with the already-resolved credential instead of re-deriving it from the address.
+   */
+  void produceCredential(Transaction.Input outRef, Credential stakeCred, long coin) {
+    if (stakeCred == null) {
+      return; // no inline staking credential: contributes no stake
     }
     byCredential.merge(stakeCred, coin, Long::sum);
     index.put(outRef, new StakeRef(stakeCred, coin));
+  }
+
+  /**
+   * Record a pointer-address output: its coin joins the certificate pointer's stake and the
+   * contribution is remembered for a later {@link #consume}. The recorded {@link LedgerState} path
+   * calls this directly with the already-resolved pointer.
+   */
+  void producePointer(Transaction.Input outRef, Addresses.StakePointer ptr, long coin) {
+    if (ptr == null) {
+      return; // no certificate pointer: contributes no stake
+    }
+    byPointer.merge(ptr, coin, Long::sum);
+    pointerIndex.put(outRef, new PointerStakeRef(ptr, coin));
   }
 
   /**

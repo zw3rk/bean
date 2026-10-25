@@ -530,7 +530,6 @@ public final class V4TopTxInfoBuilder {
     OptionalLong upper = OptionalLong.empty();
     TreeSet<Credential> requiredGuards = new TreeSet<>(Credential.LEDGER_ORDER);
     TreeSet<byte[]> redeemerHashes = new TreeSet<>(Arrays::compareUnsigned);
-    List<byte[]> datums = new ArrayList<>();
     Map<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> votes = new HashMap<>();
     for (int i = 0; i < batch.size(); i++) {
       LevelInfo l = batch.get(i);
@@ -568,7 +567,6 @@ public final class V4TopTxInfoBuilder {
         }
         redeemerHashes.add(sh);
       }
-      datums.addAll(l.level().witnessDatums());
       // VotingProcedures: Map.unionWith (flip Map.union), the later level's vote wins
       tx.governance()
           .votes()
@@ -596,11 +594,28 @@ public final class V4TopTxInfoBuilder {
         guards,
         requiredGuardData,
         new ArrayList<>(redeemerHashes),
-        ScriptContextBuilder.datumMap(datums),
+        mergeDatumMaps(batchInfos),
         V4TxInfoBuilder.votes(votes, voters),
         proposals,
         currentTreasuryAmount,
         donations);
+  }
+
+  /**
+   * The {@code data} map over the batch: the union of every level's already-hashed {@code
+   * TxInfo.data} entries, one per hash ascending — the same map {@code datumMap} builds by hashing
+   * every witness datum, without re-hashing. A hash present on several levels keeps the first
+   * level's entry (batch order is sub-transactions then top, the order the datum list had), and
+   * equal hashes name equal datums.
+   */
+  private static List<byte[][]> mergeDatumMaps(List<PlutusV4Data.TxInfo> batchInfos) {
+    TreeMap<byte[], byte[][]> byHash = new TreeMap<>(Arrays::compareUnsigned);
+    for (PlutusV4Data.TxInfo info : batchInfos) {
+      for (byte[][] entry : info.data()) {
+        byHash.putIfAbsent(entry[0], entry);
+      }
+    }
+    return new ArrayList<>(byHash.values());
   }
 
   /**

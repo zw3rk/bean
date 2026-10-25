@@ -218,22 +218,16 @@ public final class RewardsCalculator {
     // leader loop keys by pool; the member loop resolves each delegator's pool), so no delegation
     // graph needs to be retained.
     Map<String, Long> poolRewards = new HashMap<>(pools.size() * 2);
-    // The per-pool pots are kept as exact BigInteger intermediates: on a well-formed ledger they
-    // are
+    // The per-pool member state, computed once per block-producing pool instead of once per
+    // delegator below: memberRewardFromRate(rate, stake) == memberRewardExact(pot, ...) exactly.
+    // The pot itself is kept as an exact BigInteger intermediate: on a well-formed ledger pots are
     // small in-range lovelace amounts, but a degenerate (from-genesis approximate-reserves drift)
     // totalStake ≤ 0 can make the intermediate maxPool exceed a long. Keeping the pot wide lets it
-    // be
-    // combined into the final per-credential reward before narrowing (task #54).
-    // Only the pools that made blocks have an entry: upstream's blockProducingPoolInfo.
-    Map<String, BigInteger> poolPots = new HashMap<>(pools.size() * 2);
-    // The per-pool member rate, computed once per block-producing pool instead of once per
-    // delegator below: memberRewardFromRate(rate, stake) == memberRewardExact(pot, ...) exactly.
-    Map<String, Ratio> poolMemberRates = new HashMap<>(pools.size() * 2);
-
-    // PERF-DS-R4-02: each pool's owner set is built once here and reused by the member loop
-    // below, instead of rebuilding (leader loop) and linearly scanning (member loop) it per
-    // delegator. Identical result: the set holds exactly the registration's owners.
-    Map<String, Set<Credential>> poolOwners = new HashMap<>(Math.max(16, pools.size() * 2));
+    // be combined into the final per-credential reward before narrowing (task #54).
+    // Only the pools that made blocks have an entry: upstream's blockProducingPoolInfo. One map
+    // (owners + rate) replaces the three separate lookups (pools/pots/rates/owners) with a single
+    // lookup per delegator; presence in the map IS the block-producer gate.
+    Map<String, MemberPool> memberPools = HashMap.newHashMap(pools.size());
     // No blocks, no block rewards: both loops below are gated on a pool having made blocks
     // (the leader gate, the pot lookup), so with an empty block map they credit nothing — skip
     // them outright. (An empty ACTIVE stake is deliberately not a skip: a block-making pool with
@@ -247,8 +241,10 @@ public final class RewardsCalculator {
         // PERF-BYTES-1: decode the pool id once per pool; ownerStake compares bytes directly
         // instead of re-encoding every owner's delegation. Identical result: hex encoding is
         // injective, so equal strings <=> equal bytes.
+        // PERF-DS-R4-02: each pool's owner set is built once here and reused by the member loop
+        // below, instead of rebuilding (leader loop) and linearly scanning (member loop) it per
+        // delegator. Identical result: the set holds exactly the registration's owners.
         Set<Credential> owners = pp.owners().isEmpty() ? Set.of() : new HashSet<>(pp.owners());
-        poolOwners.put(poolId, owners);
         long ownerStake = ownerStake(owners, hex.parseHex(poolId), stakeDist);
         // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
         // the
@@ -283,10 +279,11 @@ public final class RewardsCalculator {
         // for
         // every pool with stake, and a pot kept here would be paid out to its members (P11).
         if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
-          poolPots.put(poolId, pot);
-          poolMemberRates.put(
+          memberPools.put(
               poolId,
-              Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake));
+              new MemberPool(
+                  owners,
+                  Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake)));
           if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
             continue; // T3: no leader reward; the pool's delegators are still paid from its pot
           }
@@ -299,7 +296,8 @@ public final class RewardsCalculator {
         }
       }
 
-      // Member rewards: each (non-owner) delegator of a pool that made blocks.
+      // Member rewards: each (non-owner) delegator of a pool that made blocks. One
+      // memberPools lookup per delegator carries its owners and member rate (see MemberPool).
       for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
         Credential cred = e.getKey();
         byte[] pool = stakeDist.delegations().get(cred);
@@ -309,19 +307,17 @@ public final class RewardsCalculator {
         // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
         // of formatting the same pool id twice per delegator.
         String poolId = poolHex(pool, poolHexes, hex);
-        PoolParameters pp = pools.get(poolId);
-        if (pp == null
-            || (!cred.isScript() && poolOwners.getOrDefault(poolId, Set.of()).contains(cred))) {
-          continue; // owners earn leader rewards instead
-        }
         // Upstream's member pulser looks the pool up among the block-producing pools only
         // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
         // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
-        BigInteger pot = poolPots.get(poolId);
-        if (pot == null) {
+        MemberPool mp = memberPools.get(poolId);
+        if (mp == null) {
           continue;
         }
-        long member = Rewards.memberRewardFromRate(poolMemberRates.get(poolId), e.getValue());
+        if (!cred.isScript() && mp.owners().contains(cred)) {
+          continue; // owners earn leader rewards instead
+        }
+        long member = Rewards.memberRewardFromRate(mp.memberRate(), e.getValue());
         if (member > 0) {
           if (prefilter && !registeredAtPulserStart.contains(cred)) {
             continue; // T3: no member reward
@@ -368,6 +364,13 @@ public final class RewardsCalculator {
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
     return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
   }
+
+  /**
+   * One block-producing pool's member state: the registration's owner set (owner delegators earn
+   * the leader reward instead) and the precomputed member rate, so the per-delegator loop needs a
+   * single map lookup instead of four.
+   */
+  private record MemberPool(Set<Credential> owners, Ratio memberRate) {}
 
   /** One reward of a credential below Allegra: upstream's {@code Reward}. */
   private record Kept(boolean leader, String poolId, byte[] poolIdBytes, long amount) {

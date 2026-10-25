@@ -138,12 +138,13 @@ public final class Governance {
     DREP_SCRIPT, // 3
     POOL_KEY; // 4
 
+    private static final Role[] VALUES = values();
+
     static Role of(long tag) {
-      Role[] vs = values();
-      if (tag < 0 || tag >= vs.length) {
+      if (tag < 0 || tag >= VALUES.length) {
         throw new IllegalStateException("invalid voter tag " + tag);
       }
-      return vs[(int) tag];
+      return VALUES[(int) tag];
     }
   }
 
@@ -487,7 +488,9 @@ public final class Governance {
     // An OSet (ProposalProcedure era) (Conway/TxBody.hs:140, :248-253 at a8202cd7f3): decodeOSet
     // fails when an element is already in the set (OSet/Strict.hs:109-110, :170-174;
     // Decoder.hs:1073-1075, :1043-1052), from decoder version 9, the lowest this field is read at.
-    Set<BytesKey> seen = new HashSet<>();
+    // The duplicate-procedure set exists only under a strict verdict: lenient mode never fills
+    // it (the check below short-circuits on rules.verdict() first), so no set is allocated.
+    Set<BytesKey> seen = rules.verdict() ? new HashSet<>() : null;
     forEachSetItem(
         r,
         () -> {

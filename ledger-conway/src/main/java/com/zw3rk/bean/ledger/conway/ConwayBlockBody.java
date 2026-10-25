@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.cbor.TxPartGrammar.Part;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
@@ -661,8 +662,21 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   public static BlockTransaction decodeBlockTransaction(
       byte[] encoded, TxLevelProjection dijkstra) {
-    Objects.requireNonNull(encoded, "encoded");
     Objects.requireNonNull(dijkstra, "dijkstra");
+    TxEnvelope.Parts parts = openBlockTransaction(encoded);
+    return pairAtMajor(
+        parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid(), 12, dijkstra);
+  }
+
+  /**
+   * Split one W42 closure entry — a {@code block_transaction}: {@code [transaction_body,
+   * transaction_witness_set, auxiliary_data / nil, is_valid]} — into its verbatim parts, without
+   * typing them (see the {@link #decodeBlockTransaction(byte[], TxLevelProjection) decoder} for the
+   * shape rules). A Dijkstra closure entry needs only the parts (it decodes the levels itself), so
+   * opening them here skips the discarded Conway body/witness decode.
+   */
+  public static TxEnvelope.Parts openBlockTransaction(byte[] encoded) {
+    Objects.requireNonNull(encoded, "encoded");
     if (encoded.length == 0 || (encoded[0] & 0xE0) != 0x80) {
       throw new IllegalStateException(
           "W42 block_transaction must be a 4-element array"
@@ -700,7 +714,71 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after W42 block_transaction");
     }
-    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, 12, dijkstra);
+    return new TxEnvelope.Parts(
+        bodyBytes, witnessBytes, auxBytes, true, valid, indefinite ? -1 : parts);
+  }
+
+  /**
+   * Whether {@code encoded} is a well-formed {@code block_transaction} (or 3-element mempool
+   * envelope) whose parts the Dijkstra decoder accepts — the same header and grammar checks as
+   * {@link #openBlockTransaction(byte[])} but without allocating the body/witness/auxiliary slices.
+   * Returns the {@code is_valid} flag (a flagless 3-element envelope reads as valid). Malformed
+   * input throws exactly as opening it would; only the slice allocation is skipped.
+   */
+  public static boolean blockTransactionIsValid(byte[] encoded) {
+    Objects.requireNonNull(encoded, "encoded");
+    if (encoded.length == 0 || (encoded[0] & 0xE0) != 0x80) {
+      throw new IllegalStateException(
+          "W42 block_transaction must be a 4-element array"
+              + " [body, witness_set, auxiliary_data/nil, is_valid]");
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(encoded));
+    long parts = r.readArrayHeader();
+    boolean indefinite = parts < 0;
+    if (!indefinite && parts != 3 && parts != W36_TRANSACTION_FIELDS) {
+      throw new IllegalStateException(
+          "W42 block_transaction must have 3 or "
+              + W36_TRANSACTION_FIELDS
+              + " elements, got "
+              + parts);
+    }
+    TxPartGrammar.read(r, Part.BODY, DIJKSTRA_DECODER_VERSION);
+    TxPartGrammar.read(r, Part.WITNESS_SET, DIJKSTRA_DECODER_VERSION);
+    if (r.peekMajorType() == 7) {
+      int simple = encoded[(int) r.position()] & 0xFF;
+      // CBOR_NULL is a signed byte (0xF6). Compare it unsigned, or nil never matches.
+      if (simple != (CBOR_NULL & 0xFF)) {
+        throw new IllegalStateException(
+            "W42 block_transaction auxiliary_data must be auxiliary data or nil");
+      }
+      r.readNull();
+    } else {
+      TxPartGrammar.read(r, Part.AUXILIARY_DATA, DIJKSTRA_DECODER_VERSION);
+    }
+    // The flag position depends on the shape: a 3-element envelope has no flag (reads valid),
+    // a 4-element one ends with the bool, and an indefinite one ends with whichever it carries.
+    boolean valid = true;
+    if (indefinite) {
+      if (r.atBool()) {
+        valid = r.readBool();
+        if (!r.tryReadBreak()) {
+          throw new IllegalStateException(
+              "W42 block_transaction carries more than " + W36_TRANSACTION_FIELDS + " elements");
+        }
+      } else if (!r.tryReadBreak()) {
+        // A fourth item that is neither the flag nor the break: malformed either way.
+        throw new IllegalStateException("W42 block_transaction must end with is_valid");
+      }
+    } else if (parts == W36_TRANSACTION_FIELDS) {
+      if (!r.atBool()) {
+        throw new IllegalStateException("W42 block_transaction must end with is_valid");
+      }
+      valid = r.readBool();
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after W42 block_transaction");
+    }
+    return valid;
   }
 
   /**

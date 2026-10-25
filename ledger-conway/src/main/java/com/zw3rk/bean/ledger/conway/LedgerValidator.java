@@ -3166,22 +3166,27 @@ public final class LedgerValidator implements AdmissionRules {
         exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
       }
     }
-    // Fast path: with no redeemers and no reference scripts both script fee terms are exactly
-    // zero (txScriptFeeExact short-circuits on zero ex-units; the tier term is floor(0 * price)),
-    // so the minimum is A*size+B. The multiplication is overflow-guarded; anything outside the
-    // guard — or below the long minimum — falls through to the exact BigInteger path, which alone
-    // can throw. The cost-per-byte null check keeps the fast path consistent with the exact path,
-    // whose tier term would throw on a null price instead of pricing at zero.
-    if ((redeemers == null || redeemers.isEmpty())
-        && refScriptsBytes == 0
-        && size >= 0
-        && pparams.minFeeRefScriptCostPerByte() != null) {
-      long feeA = pparams.minFeeA();
-      long feeB = pparams.minFeeB();
-      if (feeA == 0 || size <= (Long.MAX_VALUE - feeB) / feeA) {
-        if (tx.fee() >= size * feeA + feeB) {
+    // Fast path: with no reference scripts the tier term is exactly zero (floor(0 * price)), so
+    // the minimum is A*size+B+scriptFee — all accumulated in long with exact (throwing)
+    // arithmetic. Anything unrepresentable, or a fee below the long minimum, falls through to the
+    // exact BigInteger path, which alone can throw. The cost-per-byte null check keeps the fast
+    // path consistent with the exact path, whose tier term would throw on a null price instead of
+    // pricing at zero.
+    if (refScriptsBytes == 0 && size >= 0 && pparams.minFeeRefScriptCostPerByte() != null) {
+      try {
+        long feeA = pparams.minFeeA();
+        long feeB = pparams.minFeeB();
+        long sizeFee = feeA == 0 ? feeB : Math.addExact(Math.multiplyExact(size, feeA), feeB);
+        long total =
+            Math.addExact(
+                sizeFee,
+                ProtocolParams.txScriptFeeLong(
+                    exUnitsMem, exUnitsSteps, pparams.priceMem(), pparams.priceSteps()));
+        if (tx.fee() >= total) {
           return;
         }
+      } catch (ArithmeticException unrepresentable) {
+        // Fall through to the exact path below.
       }
     }
     // L-EXU: the comparison is made in the unbounded domain upstream's `Coin` (an `Integer`) uses.

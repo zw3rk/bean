@@ -1805,7 +1805,7 @@ public final class LedgerState implements RewardAccountView {
             stake.setByPointer(ptr, priorPtrStake);
             stake.setPointerIndex(ref, priorPtrEntry);
           });
-      stake.produce(ref, address, coin);
+      stake.producePointer(ref, ptr, coin);
       return;
     }
     long priorStake = stake.stakeOf(cred);
@@ -1815,7 +1815,7 @@ public final class LedgerState implements RewardAccountView {
           stake.setByCredential(cred, priorStake);
           stake.setIndex(ref, priorEntry);
         });
-    stake.produce(ref, address, coin);
+    stake.produceCredential(ref, cred, coin);
     watch("PRODUCE", cred, ref, coin);
   }
 
@@ -1927,7 +1927,7 @@ public final class LedgerState implements RewardAccountView {
     List<Transaction.Output> outs = tx.outputs();
     for (int i = 0; i < outs.size(); i++) {
       Transaction.Output o = outs.get(i);
-      recordedProduce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
+      recordedProduce(new Transaction.Input(tx.txId(), i), o.addressReadOnly(), o.value().coin());
     }
     // #160: a withdrawal debits a reward account, so the named credential's reward half of σ drops
     // (the withdrawn coin re-enters the UTxO via the tx's outputs above, where it is already

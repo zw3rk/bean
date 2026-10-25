@@ -575,6 +575,22 @@ public final class V4TxInfoBuilder {
   }
 
   /**
+   * The pointer and script-hash checks of {@link #scriptPurpose(Pointer, LevelCache, Map)} without
+   * the {@code ScriptPurpose} CBOR encoding: callers that only judge whether a purpose translates
+   * (the purpose bytes are built later, once, by {@code scriptInfo}) skip one encode per redeemer.
+   * Throws exactly what the encoding path would.
+   */
+  public static void requireScriptPurpose(
+      Pointer pointer, LevelCache level, Map<Pointer, byte[]> scriptHashesUsed) {
+    indexOf(pointer);
+    item(pointer, level);
+    if (scriptHashesUsed.get(pointer) == null) {
+      throw new ContextError(
+          ContextError.Reason.SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE, describe(pointer));
+    }
+  }
+
+  /**
    * {@link #scriptPurpose(Pointer, DijkstraTransaction, Map)} over a pre-sorted {@link LevelCache},
    * so every redeemer of the same level shares one round of sorting and guard decoding.
    */
@@ -693,7 +709,7 @@ public final class V4TxInfoBuilder {
 
   /** {@code TxOutRef} = {@code List [B txId, I index]} ({@code transTxInV4}, {@code :631-632}). */
   private static byte[] txOutRef(Transaction.Input in) {
-    return PlutusV4Data.txOutRef(in.txId(), in.index());
+    return PlutusV4Data.txOutRef(in.txIdReadOnly(), in.index());
   }
 
   /** {@code transTxInInfoV4} ({@code :634-647}): the input's output, from the UTxO. */

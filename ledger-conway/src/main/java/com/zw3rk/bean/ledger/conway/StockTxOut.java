@@ -74,6 +74,17 @@ public final class StockTxOut {
    * held} is not one well-formed output.
    */
   public static byte[] encode(byte[] held) {
+    CborWriter out = new CborWriter(held.length + 8);
+    encodeInto(held, out);
+    return out.toByteArray();
+  }
+
+  /**
+   * As {@link #encode(byte[])} but appending to {@code out} instead of allocating the result: a
+   * caller embedding the stock output inside a larger encoding (a block body, a witness set) avoids
+   * the intermediate copy.
+   */
+  public static void encodeInto(byte[] held, CborWriter out) {
     CborReader in = new CborReader(MemorySegment.ofArray(held));
     byte[] address = null;
     byte[] value = null;
@@ -136,7 +147,6 @@ public final class StockTxOut {
       throw new CborException("trailing bytes after the transaction output");
     }
     byte[] addr = compactAddress(address);
-    CborWriter out = new CborWriter(held.length + 8);
     if (datumKind == NO_DATUM && script == null) {
       out.writeArrayHeader(2).writeBytes(addr).writeEncoded(value);
     } else if (datumKind == DATUM_HASH && script == null) {
@@ -154,7 +164,6 @@ public final class StockTxOut {
         out.writeUInt(3).writeTag(NESTED_CBOR_TAG).writeBytes(script);
       }
     }
-    return out.toByteArray();
   }
 
   /** Read a {@code Value} (any accepted form) and return its stock encoding. */

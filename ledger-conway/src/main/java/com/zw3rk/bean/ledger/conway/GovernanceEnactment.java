@@ -161,6 +161,19 @@ public final class GovernanceEnactment {
         activeCommittee.add(m.hotCredential().get());
       }
     }
+    // The DRep/SPO electorates are constant across every tabled action: with more than one
+    // action, pre-index them once per epoch instead of re-testing expiry and re-walking the pool
+    // list inside every action's tally. (A lone action keeps the direct walk — no electorate to
+    // amortise.)
+    boolean useElectorates = govState.tabledProposals().size() > 1;
+    VoteTally.DRepElectorate dRepElectorate =
+        useElectorates
+            ? VoteTally.DRepElectorate.of(inputs.dRepDistribution(), inputs.dRepExpired())
+            : null;
+    VoteTally.SpoElectorate spoElectorate =
+        useElectorates
+            ? VoteTally.SpoElectorate.of(inputs.spoStakes(), inputs.totalActiveStake(), bootstrap)
+            : null;
     List<RatifyLoop.Proposal> proposals = new ArrayList<>();
     for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
       GovActionId id = e.getKey();
@@ -170,20 +183,24 @@ public final class GovernanceEnactment {
       boolean hardFork = action instanceof GovAction.HardForkInitiation;
 
       Ratio dRepRatio =
-          VoteTally.dRepAcceptedRatio(
-              inputs.dRepDistribution(),
-              votes.dRepVotes(),
-              noConfidence,
-              inputs.dRepExpired(),
-              dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
+          useElectorates
+              ? dRepElectorate.tally(votes.dRepVotes(), noConfidence).ratio()
+              : VoteTally.dRepAcceptedRatio(
+                  inputs.dRepDistribution(),
+                  votes.dRepVotes(),
+                  noConfidence,
+                  inputs.dRepExpired(),
+                  dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
       Ratio spoRatio =
-          VoteTally.spoAcceptedRatio(
-              inputs.spoStakes(),
-              votes.poolVotes(),
-              inputs.totalActiveStake(),
-              hardFork,
-              noConfidence,
-              bootstrap); // non-voting SPOs abstain during the Conway bootstrap phase
+          useElectorates
+              ? spoElectorate.tally(votes.poolVotes(), noConfidence, hardFork).ratio()
+              : VoteTally.spoAcceptedRatio(
+                  inputs.spoStakes(),
+                  votes.poolVotes(),
+                  inputs.totalActiveStake(),
+                  hardFork,
+                  noConfidence,
+                  bootstrap); // non-voting SPOs abstain during the Conway bootstrap phase
       Ratio committeeRatio =
           VoteTally.committeeAcceptedRatio(activeCommittee, votes.committeeVotes());
 
@@ -359,6 +376,17 @@ public final class GovernanceEnactment {
     boolean elected = inputs.committee().elected();
     boolean healthy = inputs.committee().healthy();
     Ratio quorum = inputs.committee().quorum();
+    // Mirror the enforcing path's branch: with more than one proposal the tallies run over the
+    // once-per-epoch electorates; a lone proposal keeps the direct walk.
+    boolean useElectorates = govState.tabledProposals().size() > 1;
+    VoteTally.DRepElectorate dRepElectorate =
+        useElectorates
+            ? VoteTally.DRepElectorate.of(inputs.dRepDistribution(), inputs.dRepExpired())
+            : null;
+    VoteTally.SpoElectorate spoElectorate =
+        useElectorates
+            ? VoteTally.SpoElectorate.of(inputs.spoStakes(), inputs.totalActiveStake(), bootstrap)
+            : null;
     List<ProposalDiagnostic> out = new ArrayList<>();
     for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
       GovActionId id = e.getKey();
@@ -367,19 +395,24 @@ public final class GovernanceEnactment {
       boolean noConfidence = action instanceof GovAction.NoConfidence;
       boolean hardFork = action instanceof GovAction.HardForkInitiation;
       Ratio dRepRatio =
-          VoteTally.dRepAcceptedRatio(
-              inputs.dRepDistribution(),
-              votes.dRepVotes(),
-              noConfidence,
-              inputs.dRepExpired(),
-              dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
+          useElectorates
+              ? dRepElectorate.tally(votes.dRepVotes(), noConfidence).ratio()
+              : VoteTally.dRepAcceptedRatio(
+                  inputs.dRepDistribution(),
+                  votes.dRepVotes(),
+                  noConfidence,
+                  inputs.dRepExpired(),
+                  dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
       Ratio spoRatio =
-          VoteTally.spoAcceptedRatio(
-              poolVotes(inputs.spoStakes(), votes.poolVotes()),
-              inputs.totalActiveStake(),
-              hardFork,
-              noConfidence,
-              bootstrap);
+          useElectorates
+              ? spoElectorate.tally(votes.poolVotes(), noConfidence, hardFork).ratio()
+              : VoteTally.spoAcceptedRatio(
+                  inputs.spoStakes(),
+                  votes.poolVotes(),
+                  inputs.totalActiveStake(),
+                  hardFork,
+                  noConfidence,
+                  bootstrap);
       Ratio committeeRatio =
           VoteTally.committeeAcceptedRatio(
               committeeVotes(inputs.committee(), votes.committeeVotes()));
@@ -409,19 +442,6 @@ public final class GovernanceEnactment {
               votes.dRepVotes().size(),
               dRepYes,
               paramKeysOf(action)));
-    }
-    return out;
-  }
-
-  /**
-   * Build the per-pool SPO tally entries: join each pool's stake/default with its vote (if any).
-   */
-  private static List<VoteTally.PoolVote> poolVotes(
-      List<SpoStake> pools, Map<Credential, Vote> poolVotes) {
-    List<VoteTally.PoolVote> out = new ArrayList<>(pools.size());
-    for (SpoStake pool : pools) {
-      out.add(
-          new VoteTally.PoolVote(pool.stake(), poolVotes.get(pool.poolId()), pool.defaultVote()));
     }
     return out;
   }

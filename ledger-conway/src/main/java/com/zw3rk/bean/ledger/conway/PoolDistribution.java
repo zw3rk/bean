@@ -41,6 +41,8 @@ public final class PoolDistribution {
   private final long totalActiveStake;
   private final Map<String, PoolStake> byPoolIdHex;
   private final Map<BytesKey, PoolStake> byPoolIdBytes;
+  private final java.util.concurrent.ConcurrentHashMap<String, Ratio> relativeStakeByPoolId =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   public PoolDistribution(List<PoolStake> pools, long totalActiveStake) {
     this.pools = List.copyOf(pools);
@@ -80,6 +82,33 @@ public final class PoolDistribution {
    */
   public PoolStake poolForId(byte[] poolId) {
     return poolId == null ? null : byPoolIdBytes.get(BytesKey.of(poolId));
+  }
+
+  /**
+   * A pool's exact relative stake ({@code numerator/denominator}) by its lowercase hex pool ID, in
+   * {@code O(1)} after the first call: the {@link Ratio} is built once per pool and cached (the
+   * distribution is immutable, so the cache never goes stale). Returns {@code null} when absent (or
+   * when {@code poolIdHex} is {@code null}).
+   */
+  public Ratio relativeStakeForId(String poolIdHex) {
+    if (poolIdHex == null) {
+      return null;
+    }
+    Ratio cached = relativeStakeByPoolId.get(poolIdHex);
+    if (cached != null) {
+      return cached;
+    }
+    PoolStake stake = byPoolIdHex.get(poolIdHex);
+    if (stake == null) {
+      return null;
+    }
+    // Mirrors PoolStake.relativeStake: a zero denominator reads as zero, not x/0.
+    Ratio ratio =
+        stake.stakeDenominator() == 0
+            ? Ratio.ZERO
+            : Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+    relativeStakeByPoolId.putIfAbsent(poolIdHex, ratio);
+    return ratio;
   }
 
   /** The sum of the per-pool relative stakes (≈ 1.0 for a well-formed distribution). */
@@ -129,6 +158,15 @@ public final class PoolDistribution {
     @Override
     public byte[] vrfKeyHash() {
       return vrfKeyHash == null ? null : vrfKeyHash.clone();
+    }
+
+    /**
+     * The VRF key hash array itself, without the defensive copy {@link #vrfKeyHash()} makes: for
+     * read-only hot-path use (comparisons, map keys) where the caller never mutates it. The
+     * canonical constructor cloned it at construction, so it is privately owned.
+     */
+    public byte[] vrfKeyHashReadOnly() {
+      return vrfKeyHash;
     }
 
     public double relativeStake() {

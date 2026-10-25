@@ -22,6 +22,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -423,11 +424,13 @@ public final class ScriptContextBuilder {
     private final int protocolMajor;
     private List<Transaction.Input> sortedInputs;
     private List<Transaction.Input> sortedRefInputs;
-    private Map<BytesKey, byte[]> datumByHash;
+    private Map<BytesKey, DatumEntry> datumByHash;
     private List<DatumEntry> sortedDatums;
     private List<byte[]> sortedMintPolicies;
     private List<Credential> sortedWithdrawalCredentials;
     private List<Governance.Voter> sortedVoters;
+    private List<Cert> certs;
+    private List<Governance.ProposalProcedure> proposals;
     private final Map<WitnessSet.PlutusScript.Language, byte[]> txInfo =
         new EnumMap<>(WitnessSet.PlutusScript.Language.class);
 
@@ -465,28 +468,30 @@ public final class ScriptContextBuilder {
      */
     byte[] datumByHash(byte[] hash) {
       ensureDatums(ws);
-      return hash == null ? null : datumByHash.get(BytesKey.of(hash));
+      if (hash == null) {
+        return null;
+      }
+      DatumEntry entry = datumByHash.get(BytesKey.of(hash));
+      return entry == null ? null : entry.datum();
     }
 
     /**
      * R5-S1-010: hash every witness datum once, populating both the by-hash lookup and the
      * hash-sorted datum list. A lone {@link #datumByHash} lookup used to hash the whole datum list,
-     * and every {@code txInfo} build hashed it again for the sorted view.
+     * and every {@code txInfo} build hashed it again for the sorted view. One map serves both: the
+     * lookup reads the entry's datum instead of keeping a second hash→bytes map.
      */
     private void ensureDatums(WitnessSet ws) {
       if (sortedDatums != null) {
         return;
       }
       List<byte[]> datums = ws.plutusDatums();
-      Map<BytesKey, byte[]> hashes = HashMap.newHashMap(datums.size());
       Map<BytesKey, DatumEntry> byHash = HashMap.newHashMap(datums.size());
       for (byte[] d : datums) {
         byte[] hash = Blake2b.hash256(d);
-        BytesKey key = BytesKey.of(hash);
-        hashes.putIfAbsent(key, d);
-        byHash.putIfAbsent(key, new DatumEntry(hash, d));
+        byHash.putIfAbsent(BytesKey.of(hash), new DatumEntry(hash, d));
       }
-      datumByHash = hashes;
+      datumByHash = byHash;
       List<DatumEntry> entries = new ArrayList<>(byHash.values());
       entries.sort((x, y) -> Arrays.compareUnsigned(x.hash(), y.hash()));
       sortedDatums = entries;
@@ -520,6 +525,29 @@ public final class ScriptContextBuilder {
         sortedVoters = ScriptContextBuilder.sortedVoters(tx);
       }
       return sortedVoters;
+    }
+
+    /**
+     * The transaction's certificates in redeemer-pointer order, resolved once per transaction.
+     * Every {@code Certifying} purpose of every redeemer indexes this same list, so the accessor
+     * chain ({@code certificates().certs()}) runs once instead of once per redeemer.
+     */
+    List<Cert> certs() {
+      if (certs == null) {
+        certs = tx.certificates().certs();
+      }
+      return certs;
+    }
+
+    /**
+     * The transaction's governance proposals in redeemer-pointer order, resolved once per
+     * transaction — the {@code Proposing} counterpart of {@link #certs()}.
+     */
+    List<Governance.ProposalProcedure> proposals() {
+      if (proposals == null) {
+        proposals = tx.governanceProposals();
+      }
+      return proposals;
     }
 
     /**
@@ -862,7 +890,7 @@ public final class ScriptContextBuilder {
       // indexes (like SPEND indexes an input). The cert→DCert translation is `transTxCertV1V2`,
       // matching the node exactly (see {@link #dcertV1V2}); a Conway-only cert (the unsupported
       // arms) throws, mirroring the node's `Left CertificateNotSupported`.
-      case CERT -> constr(3, List.of(dcertV1V2(certAtForCert(tx, redeemer.index()))));
+      case CERT -> constr(3, List.of(dcertV1V2(certAtForCert(tx, redeemer.index(), cache))));
       // Voting/proposing are Conway (PlutusV3) purposes — a V1/V2 script is never run for them.
       case VOTE, PROPOSE ->
           throw new IllegalStateException("voting/proposing redeemer with a PlutusV1/V2 script");
@@ -902,7 +930,11 @@ public final class ScriptContextBuilder {
    * there either).
    */
   private static Cert certAtForCert(Transaction tx, int index) {
-    List<Cert> certs = tx.certificates().certs();
+    return certAtForCert(tx, index, null);
+  }
+
+  private static Cert certAtForCert(Transaction tx, int index, TxContextCache cache) {
+    List<Cert> certs = cache != null ? cache.certs() : tx.certificates().certs();
     if (index < 0 || index >= certs.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.CERT, index);
     }
@@ -1021,14 +1053,15 @@ public final class ScriptContextBuilder {
               3,
               List.of(
                   i(Integer.toUnsignedLong(redeemer.index())),
-                  certAt(tx, redeemer.index(), protocolMajor)));
+                  certAt(tx, redeemer.index(), protocolMajor, cache)));
       // VotingScript=Constr 4 [Voter], ProposingScript=Constr 5 [Integer idx, ProposalProcedure].
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index(), cache)));
       case PROPOSE ->
           constr(
               5,
               List.of(
-                  i(Integer.toUnsignedLong(redeemer.index())), proposalAt(tx, redeemer.index())));
+                  i(Integer.toUnsignedLong(redeemer.index())),
+                  proposalAt(tx, redeemer.index(), cache)));
       case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
@@ -1070,11 +1103,13 @@ public final class ScriptContextBuilder {
       return List.of();
     }
     List<byte[]> policies = new ArrayList<>();
-    Set<BytesKey> seen = HashSet.newHashSet(tx.mint().quantities().size());
+    // Borrowed views: wrap the asset's bytes for the dedup probe and clone only the first
+    // occurrence into the output — one copy per distinct policy instead of one per mint entry.
+    Set<ByteBuffer> seen = HashSet.newHashSet(tx.mint().quantities().size());
     for (AssetId aid : tx.mint().quantities().keySet()) {
-      byte[] policy = aid.policyId();
-      if (seen.add(BytesKey.of(policy))) {
-        policies.add(policy);
+      byte[] policy = aid.policyIdReadOnly();
+      if (seen.add(ByteBuffer.wrap(policy))) {
+        policies.add(policy.clone());
       }
     }
     policies.sort(Arrays::compareUnsigned);
@@ -1139,9 +1174,9 @@ public final class ScriptContextBuilder {
                       ? cache.sortedWithdrawalCredentials()
                       : sortedWithdrawalCredentials(tx))
                   .size();
-      case CERT -> index < tx.certificates().certs().size();
+      case CERT -> index < (cache != null ? cache.certs() : tx.certificates().certs()).size();
       case VOTE -> index < (cache != null ? cache.sortedVoters() : sortedVoters(tx)).size();
-      case PROPOSE -> index < tx.governanceProposals().size();
+      case PROPOSE -> index < (cache != null ? cache.proposals() : tx.governanceProposals()).size();
       case GUARD -> false;
     };
   }
@@ -1168,14 +1203,15 @@ public final class ScriptContextBuilder {
               3,
               List.of(
                   i(Integer.toUnsignedLong(redeemer.index())),
-                  certAt(tx, redeemer.index(), protocolMajor)));
+                  certAt(tx, redeemer.index(), protocolMajor, cache)));
       // Voting=Constr 4 [Voter], Proposing=Constr 5 [Integer idx, ProposalProcedure] (B5a/B5b).
       case VOTE -> constr(4, List.of(voterAt(tx, redeemer.index(), cache)));
       case PROPOSE ->
           constr(
               5,
               List.of(
-                  i(Integer.toUnsignedLong(redeemer.index())), proposalAt(tx, redeemer.index())));
+                  i(Integer.toUnsignedLong(redeemer.index())),
+                  proposalAt(tx, redeemer.index(), cache)));
       case GUARD -> throw guardingInLegacyContext(redeemer);
     };
   }
@@ -1357,7 +1393,12 @@ public final class ScriptContextBuilder {
    * The Plutus {@code ProposalProcedure} a PROPOSE redeemer redeems — the tx proposal at the index.
    */
   private static byte[] proposalAt(Transaction tx, int index) {
-    List<Governance.ProposalProcedure> ps = tx.governanceProposals();
+    return proposalAt(tx, index, null);
+  }
+
+  private static byte[] proposalAt(Transaction tx, int index, TxContextCache cache) {
+    List<Governance.ProposalProcedure> ps =
+        cache != null ? cache.proposals() : tx.governanceProposals();
     if (index < 0 || index >= ps.size()) {
       throw ContextError.redeemerPointerPointsToNothing(WitnessSet.Redeemer.Tag.PROPOSE, index);
     }
@@ -1877,7 +1918,11 @@ public final class ScriptContextBuilder {
    * protocol-major version {@code protocolMajor} (see {@link #txCertV3} for the PV9 deposit rule).
    */
   private static byte[] certAt(Transaction tx, int index, int protocolMajor) {
-    return txCertV3(certAtForCert(tx, index), protocolMajor);
+    return certAt(tx, index, protocolMajor, null);
+  }
+
+  private static byte[] certAt(Transaction tx, int index, int protocolMajor, TxContextCache cache) {
+    return txCertV3(certAtForCert(tx, index, cache), protocolMajor);
   }
 
   /**

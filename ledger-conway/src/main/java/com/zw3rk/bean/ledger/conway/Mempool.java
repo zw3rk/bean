@@ -18,7 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.BytesKey;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.AbstractMap;
@@ -4005,12 +4005,13 @@ public final class Mempool {
       for (String idHex : removal) {
         for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
           for (Transaction.Input in : level.inputs()) {
-            String producerHex = HEX.formatHex(in.txId());
+            byte[] producerId = in.txIdReadOnly();
+            String producerHex = HEX.formatHex(producerId);
             if (removedLevelIds.contains(producerHex)) {
               continue; // an intra-closure or intra-hierarchy spend — erased in 2a
             }
             journal.add(new OverlayRestore(in, overlay.get(in)));
-            UtxoEntry surviving = survivingHeldOutput(producerHex, in.txId(), (int) in.index());
+            UtxoEntry surviving = survivingHeldOutput(producerHex, producerId, (int) in.index());
             if (surviving != null) {
               overlay.put(in, surviving);
             } else {
@@ -6033,12 +6034,13 @@ public final class Mempool {
             overlay.erase(out); // falls through to the base entry the block just produced
           }
           for (Transaction.Input in : level.inputs()) {
-            String producerHex = HEX.formatHex(in.txId());
+            byte[] producerId = in.txIdReadOnly();
+            String producerHex = HEX.formatHex(producerId);
             if (removedLevelIds.contains(producerHex)) {
               continue; // intra-set spend — its producer's outputs were erased above
             }
             journal.add(new OverlayRestore(in, overlay.get(in)));
-            UtxoEntry produced = survivingHeldOutput(producerHex, in.txId(), (int) in.index());
+            UtxoEntry produced = survivingHeldOutput(producerHex, producerId, (int) in.index());
             if (produced != null) {
               // Defensive: a confirmed tx cannot really spend a still-held tx's output (it could
               // not
@@ -7985,14 +7987,17 @@ public final class Mempool {
       return tx.transaction().readInputs();
     }
     LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
-    Set<BytesKey> producedEarlier = new HashSet<>();
+    // Borrowed views: ByteBuffer equals/hashCode are content-based, so no per-input key wrapper
+    // is allocated for the membership probes. The wrapped arrays are never mutated through the
+    // views (the set only probes membership).
+    Set<ByteBuffer> producedEarlier = new HashSet<>();
     for (TxLevelProjection.TxLevel level : levels) {
       for (Transaction.Input in : level.readInputs()) {
-        if (!producedEarlier.contains(BytesKey.of(in.txId()))) {
+        if (!producedEarlier.contains(ByteBuffer.wrap(in.txIdReadOnly()))) {
           all.add(in);
         }
       }
-      producedEarlier.add(BytesKey.of(level.txId()));
+      producedEarlier.add(ByteBuffer.wrap(level.txId()));
     }
     return all;
   }
