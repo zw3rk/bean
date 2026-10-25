@@ -121,8 +121,8 @@ class CekMachineTest {
                     yield new CekMachine.CekState.Returning(
                         new CekMachine.CekValue.ConstrApp(tag, List.of()));
                   }
-                  var rem = new ArrayList<>(fs);
-                  var fst = rem.removeFirst();
+                  var rem = new CekMachine.RemainingTerms(fs, 1);
+                  var fst = fs.getFirst();
                   stack.add(new CekMachine.CekFrame.ConstrArg(env, tag, List.of(), rem));
                   yield new CekMachine.CekState.Computing(fst, env);
                 }

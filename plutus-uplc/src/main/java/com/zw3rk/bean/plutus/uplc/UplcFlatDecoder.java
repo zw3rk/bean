@@ -863,24 +863,41 @@ public final class UplcFlatDecoder {
     if (secondLen == 0) {
       return java.util.Arrays.copyOfRange(r.buf, firstStart, firstStart + firstLen);
     }
-    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-    out.write(r.buf, firstStart, firstLen);
+    // Two-pass exact-size multi-chunk decode: scan the chunk lengths first (validating bounds as
+    // the stream would), then copy each chunk once into a single exact array — no growable buffer.
+    int scanPos = r.bytePos;
     int len = secondLen;
-    while (true) {
-      if (r.bytePos + len > r.buf.length) {
-        throw new IllegalArgumentException("flat: truncated byte-string chunk");
+    int total = firstLen;
+    while (len != 0) {
+      if (scanPos + len > r.buf.length) {
+        throw new IllegalArgumentException(
+            "flat bytes chunk overruns buffer: pos="
+                + scanPos
+                + " len="
+                + len
+                + " buf="
+                + r.buf.length);
       }
-      out.write(r.buf, r.bytePos, len);
-      r.bytePos += len;
-      if (r.bytePos >= r.buf.length) {
-        throw new IllegalArgumentException("flat: truncated byte-string block length");
+      scanPos += len;
+      total += len;
+      if (scanPos >= r.buf.length) {
+        throw new IllegalArgumentException("unexpected end of flat input in byte chunks");
       }
-      len = r.buf[r.bytePos++] & 0xFF;
-      if (len == 0) {
-        break;
-      }
+      len = r.buf[scanPos++] & 0xFF;
     }
-    return out.toByteArray();
+    byte[] out = new byte[total];
+    System.arraycopy(r.buf, firstStart, out, 0, firstLen);
+    int dst = firstLen;
+    int copyPos = r.bytePos;
+    len = secondLen;
+    while (len != 0) {
+      System.arraycopy(r.buf, copyPos, out, dst, len);
+      copyPos += len;
+      dst += len;
+      len = r.buf[copyPos++] & 0xFF;
+    }
+    r.bytePos = scanPos;
+    return out;
   }
 
   /**
