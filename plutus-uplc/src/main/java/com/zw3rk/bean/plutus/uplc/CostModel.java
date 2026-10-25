@@ -346,7 +346,20 @@ public final class CostModel {
    * count — see {@link BuiltinCostModel#cost(UplcAst.BuiltinFunction, List,
    * CostModelFromFlat.CostModelTemplate)}).
    */
+  /**
+   * Scratch CPU/memory pair for the allocation-free builtin charge below. Only ever touched while
+   * charging one builtin on this evaluator's thread, so no two charges share it.
+   */
+  private final long[] costScratch = new long[2];
+
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
+    if (!textShadowing && tally == null) {
+      // No shadow, no tally: charge the builtin straight out of the scratch pair, allocating
+      // nothing on the hot path.
+      builtins.costInto(builtin, args, textByBytes, costScratch);
+      charge(costScratch[0], costScratch[1]);
+      return;
+    }
     ExBudget delta = builtins.cost(builtin, args, textByBytes);
     if (textShadowing && isTextMeasuredBuiltin(builtin)) {
       // COUNT under A/B/C: `delta` is the legacy (bytes quot 4) charge; remember how far the

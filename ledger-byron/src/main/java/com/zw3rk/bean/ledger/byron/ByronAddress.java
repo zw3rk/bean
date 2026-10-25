@@ -71,7 +71,9 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       if (r.readArrayHeader() != 2) {
         throw new IllegalArgumentException("Byron address must be a 2-element array");
       }
-      byte[] payload = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE); // tag-24 bstr content
+      // The tag-24 payload stays a slice of the input: the CRC and the field decode below
+      // both read it without copying it to a byte[] first.
+      MemorySegment payload = r.readCborInCbor(); // tag-24 bstr content
       long crc = r.readUInt();
       if (r.hasRemaining()) {
         // A Byron address is exactly the 2-element array; trailing bytes are not part of it. Left
@@ -87,7 +89,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
                 + " but payload hashes to "
                 + recomputed);
       }
-      CborReader p = new CborReader(MemorySegment.ofArray(payload));
+      CborReader p = new CborReader(payload);
       if (p.readArrayHeader() != 3) {
         throw new IllegalArgumentException("Byron address payload must be a 3-element array");
       }
@@ -117,7 +119,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   public boolean crcValid() {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     r.readArrayHeader();
-    byte[] payload = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+    MemorySegment payload = r.readCborInCbor();
     return crc32(payload) == crc;
   }
 
@@ -169,6 +171,13 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   private static long crc32(byte[] data) {
     CRC32 crc = new CRC32();
     crc.update(data);
+    return crc.getValue();
+  }
+
+  /** As {@link #crc32(byte[])}, over a slice: no copy of the payload to hash. */
+  private static long crc32(MemorySegment data) {
+    CRC32 crc = new CRC32();
+    crc.update(data.asByteBuffer());
     return crc.getValue();
   }
 }

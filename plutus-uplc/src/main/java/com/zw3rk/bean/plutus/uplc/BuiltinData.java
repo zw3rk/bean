@@ -17,7 +17,6 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -85,17 +84,18 @@ final class BuiltinData {
     // The list is unlifted as [Data]: its type is checked before its elements, see getProtoListOf.
     var list = Builtins.getProtoListOf(args, 1, UplcAst.Type.DATA, "constrData");
 
-    if (variant.constrDataIndexMustFitWord64()
-        && (tag.signum() < 0 || tag.bitLength() > 64)) {
+    if (variant.constrDataIndexMustFitWord64() && (tag.signum() < 0 || tag.bitLength() > 64)) {
       throw new CekMachine.CekException(
           "constrData: constructor index must fit an unsigned 64-bit integer, got " + tag);
     }
 
     // Validate that list elements are Data values
-    for (int i = 0; i < list.elements().size(); i++) {
-      if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
+    int i = 0;
+    for (var elem : list.elements()) {
+      if (!(elem instanceof UplcAst.Const.DataValue)) {
         throw new IllegalArgumentException("constrData: argument " + i + " is not a Data value");
       }
+      i++;
     }
 
     byte[] cbor = BuiltinCbor.encodeCborConstr(tag, list);
@@ -108,9 +108,8 @@ final class BuiltinData {
     var list = Builtins.getProtoListOf(args, 0, PAIR_OF_DATA, "mapData");
 
     // The list must contain ProtoPairs of DataValues
-    List<UplcAst.Const.ProtoPair> pairs = new ArrayList<>();
-    for (int i = 0; i < list.elements().size(); i++) {
-      var elem = list.elements().get(i);
+    int i = 0;
+    for (var elem : list.elements()) {
       if (!(elem instanceof UplcAst.Const.ProtoPair pair)) {
         throw new IllegalArgumentException("mapData: element " + i + " is not a pair");
       }
@@ -120,10 +119,11 @@ final class BuiltinData {
       if (!(pair.snd() instanceof UplcAst.Const.DataValue)) {
         throw new IllegalArgumentException("mapData: element " + i + " value is not a Data value");
       }
-      pairs.add(pair);
+      i++;
     }
 
-    byte[] cbor = BuiltinCbor.encodeCborMap(pairs);
+    // The validated list encodes directly: no intermediate pair list.
+    byte[] cbor = BuiltinCbor.encodeCborMap(list);
     return new UplcAst.Const.DataValue(cbor);
   }
 
@@ -133,10 +133,12 @@ final class BuiltinData {
     var list = Builtins.getProtoListOf(args, 0, UplcAst.Type.DATA, "listData");
 
     // Validate that list elements are Data values
-    for (int i = 0; i < list.elements().size(); i++) {
-      if (!(list.elements().get(i) instanceof UplcAst.Const.DataValue)) {
+    int i = 0;
+    for (var elem : list.elements()) {
+      if (!(elem instanceof UplcAst.Const.DataValue)) {
         throw new IllegalArgumentException("listData: element " + i + " is not a Data value");
       }
+      i++;
     }
 
     byte[] cbor = BuiltinCbor.encodeCborList(list);

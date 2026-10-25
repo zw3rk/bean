@@ -18,9 +18,9 @@ package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Evaluation of UPLC builtin functions on constant arguments.
@@ -743,10 +743,140 @@ public final class Builtins {
               + " onto a list of "
               + listType);
     }
-    var elements = new ArrayList<UplcAst.Const>(tail.elements().size() + 1);
-    elements.add(head);
-    elements.addAll(tail.elements());
-    return new UplcAst.Const.ProtoList(listType, elements);
+    // O(1) persistent cons: the head plus a shared view of the tail's elements, materialised
+    // only if indexed access (or an array conversion) walks it more than once.
+    return new UplcAst.Const.ProtoList(listType, new ConsList(head, tail.elements()));
+  }
+
+  /**
+   * A persistent {@code head :: tail} element list: prepending without copying. {@link #get} and
+   * iteration walk the spine; the flat array is materialised once, on first repeated indexed
+   * access. Never mutated after construction (the {@code ProtoList} contract), and never empty.
+   */
+  static final class ConsList extends java.util.AbstractList<UplcAst.Const> {
+    private final UplcAst.Const head;
+    private final List<UplcAst.Const> tail;
+    private final int size;
+    private UplcAst.Const[] flat;
+
+    ConsList(UplcAst.Const head, List<UplcAst.Const> tail) {
+      this.head = Objects.requireNonNull(head, "element");
+      this.tail = tail;
+      this.size = Math.addExact(1, tail.size());
+    }
+
+    @Override
+    public int size() {
+      return size;
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return false;
+    }
+
+    @Override
+    public UplcAst.Const get(int index) {
+      Objects.checkIndex(index, size);
+      if (index == 0) {
+        return head;
+      }
+      return materialize()[index];
+    }
+
+    @Override
+    public List<UplcAst.Const> subList(int fromIndex, int toIndex) {
+      Objects.checkFromToIndex(fromIndex, toIndex, size);
+      if (fromIndex == toIndex) {
+        return List.of();
+      }
+      if (toIndex == size) {
+        if (fromIndex == 0) {
+          return this;
+        }
+        if (fromIndex == 1) {
+          return tail;
+        }
+        List<UplcAst.Const> cur = tail;
+        int rem = fromIndex - 1;
+        while (rem > 0 && cur instanceof ConsList cl) {
+          cur = cl.tail;
+          rem--;
+        }
+        return rem == 0 ? cur : cur.subList(rem, cur.size());
+      }
+      return java.util.Arrays.asList(materialize()).subList(fromIndex, toIndex);
+    }
+
+    @Override
+    public java.util.Iterator<UplcAst.Const> iterator() {
+      if (flat != null) {
+        return java.util.Arrays.asList(flat).iterator();
+      }
+      return new java.util.Iterator<>() {
+        private List<UplcAst.Const> cur = ConsList.this;
+        private java.util.Iterator<UplcAst.Const> tailIt;
+
+        @Override
+        public boolean hasNext() {
+          if (tailIt != null) {
+            return tailIt.hasNext();
+          }
+          return !cur.isEmpty();
+        }
+
+        @Override
+        public UplcAst.Const next() {
+          if (tailIt != null) {
+            return tailIt.next();
+          }
+          if (cur instanceof ConsList cl) {
+            cur = cl.tail;
+            return cl.head;
+          }
+          tailIt = cur.iterator();
+          return tailIt.next();
+        }
+      };
+    }
+
+    @Override
+    public Object[] toArray() {
+      return materialize().clone();
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public <T> T[] toArray(T[] a) {
+      UplcAst.Const[] arr = materialize();
+      if (a.length < size) {
+        return (T[]) java.util.Arrays.copyOf(arr, size, a.getClass());
+      }
+      System.arraycopy(arr, 0, a, 0, size);
+      if (a.length > size) {
+        a[size] = null;
+      }
+      return a;
+    }
+
+    private UplcAst.Const[] materialize() {
+      UplcAst.Const[] arr = flat;
+      if (arr != null) {
+        return arr;
+      }
+      arr = new UplcAst.Const[size];
+      int idx = 0;
+      List<UplcAst.Const> cur = this;
+      while (cur instanceof ConsList cl) {
+        arr[idx++] = cl.head;
+        cur = cl.tail;
+      }
+      for (UplcAst.Const c : cur) {
+        arr[idx++] = c;
+      }
+      flat = arr;
+      return arr;
+    }
   }
 
   /**
@@ -1254,7 +1384,13 @@ public final class Builtins {
     // element type of the list (upstream `fromValueOf (DefaultUniArray uniA)`, plutus-core
     // PlutusCore/Default/Builtins.hs:2381-2389 at 1.67.0.0), also when the list is empty.
     var list = getProtoList(args, 0, "listToArray");
-    return new UplcAst.Const.ProtoArray(list.elementType(), list.elements());
+    // An array promises constant-time indexing: keep an already random-access backing, and copy
+    // any other (e.g. a lazy cons spine) into one.
+    var elems =
+        list.elements() instanceof java.util.RandomAccess
+            ? list.elements()
+            : List.copyOf(list.elements());
+    return new UplcAst.Const.ProtoArray(list.elementType(), elems);
   }
 
   private static UplcAst.Const indexArray(List<UplcAst.Const> args) {

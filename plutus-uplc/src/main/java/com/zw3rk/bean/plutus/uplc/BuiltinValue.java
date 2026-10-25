@@ -128,6 +128,16 @@ final class BuiltinValue {
     var b = getValue(args, 1, "unionValue");
     var assets = UplcAst.Const.ValueValue.newOwnedOuter(a.assets());
     for (var pe : b.assets().entrySet()) {
+      var rightInner = pe.getValue();
+      if (!assets.containsKey(pe.getKey())
+          && !rightInner.isEmpty()
+          && isCanonicalInBounds(rightInner)) {
+        // The left value has no entry for this policy and every right quantity is already a
+        // canonical in-bounds nonzero amount: share the right inner map instead of re-summing
+        // token by token (the sums would equal these quantities, bounds-checked the same way).
+        assets.put(pe.getKey(), rightInner);
+        continue;
+      }
       var inner = mutableInner(assets.get(pe.getKey()));
       for (var te : pe.getValue().entrySet()) {
         BigInteger sum = inner.getOrDefault(te.getKey(), BigInteger.ZERO).add(te.getValue());
@@ -145,6 +155,19 @@ final class BuiltinValue {
       }
     }
     return UplcAst.Const.ValueValue.wrapOwned(assets);
+  }
+
+  /**
+   * Whether every quantity in {@code inner} is a canonical nonzero amount within coin bounds, so a
+   * union may share (rather than re-sum) a policy the other operand lacks.
+   */
+  private static boolean isCanonicalInBounds(java.util.SortedMap<String, BigInteger> inner) {
+    for (BigInteger q : inner.values()) {
+      if (q.signum() == 0 || q.compareTo(COIN_MIN) < 0 || q.compareTo(COIN_MAX) > 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static UplcAst.Const valueContains(List<UplcAst.Const> args) {
