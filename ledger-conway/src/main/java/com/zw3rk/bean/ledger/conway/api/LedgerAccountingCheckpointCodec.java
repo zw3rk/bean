@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -123,6 +124,15 @@ final class LedgerAccountingCheckpointCodec {
       Map<Credential, Long> byCredential,
       Map<Transaction.Input, IncrementalStake.StakeRef> index,
       Map<Transaction.Input, Long> liveOutputCoins) {
+    validateLiveStake(byCredential, index, Map.of(), Map.of(), liveOutputCoins);
+  }
+
+  static void validateLiveStake(
+      Map<Credential, Long> byCredential,
+      Map<Transaction.Input, IncrementalStake.StakeRef> index,
+      Map<Addresses.StakePointer, Long> byPointer,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex,
+      Map<Transaction.Input, Long> liveOutputCoins) {
     Map<Credential, Long> derived = new HashMap<>();
     for (Map.Entry<Transaction.Input, IncrementalStake.StakeRef> entry : index.entrySet()) {
       IncrementalStake.StakeRef ref = entry.getValue();
@@ -154,6 +164,44 @@ final class LedgerAccountingCheckpointCodec {
     if (!normalized.equals(derived)) {
       throw new IllegalStateException(
           "checkpoint live-stake aggregate does not match its per-output index");
+    }
+    for (Map.Entry<Transaction.Input, IncrementalStake.PointerStakeRef> entry :
+        pointerIndex.entrySet()) {
+      if (index.containsKey(entry.getKey())) {
+        throw new IllegalStateException(
+            "checkpoint live-stake input appears in both credential and pointer indices");
+      }
+      IncrementalStake.PointerStakeRef ref = entry.getValue();
+      if (ref.coin() < 0) {
+        throw new IllegalStateException(
+            "checkpoint live-stake pointer index contains a negative coin");
+      }
+      Long outputCoin = liveOutputCoins.get(entry.getKey());
+      if (outputCoin == null || outputCoin.longValue() != ref.coin()) {
+        throw new IllegalStateException(
+            "checkpoint live-stake pointer input is missing or differs in the all-output coin"
+                + " index");
+      }
+    }
+    Map<Addresses.StakePointer, Long> derivedPointers = new HashMap<>();
+    for (IncrementalStake.PointerStakeRef ref : pointerIndex.values()) {
+      derivedPointers.merge(ref.pointer(), ref.coin(), Math::addExact);
+    }
+    derivedPointers.entrySet().removeIf(entry -> entry.getValue() == 0);
+    Map<Addresses.StakePointer, Long> normalizedPointers = new HashMap<>();
+    byPointer.forEach(
+        (pointer, amount) -> {
+          if (amount < 0) {
+            throw new IllegalStateException(
+                "checkpoint live-stake pointer aggregate contains a negative coin");
+          }
+          if (amount != 0) {
+            normalizedPointers.put(pointer, amount);
+          }
+        });
+    if (!normalizedPointers.equals(derivedPointers)) {
+      throw new IllegalStateException(
+          "checkpoint pointer live-stake aggregate does not match its per-output index");
     }
   }
 

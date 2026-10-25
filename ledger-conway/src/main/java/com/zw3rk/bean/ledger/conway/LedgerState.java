@@ -2244,6 +2244,14 @@ public final class LedgerState implements RewardAccountView {
     return stake.indexView();
   }
 
+  public Map<Addresses.StakePointer, Long> incrementalStakeByPointer() {
+    return stake.byPointer();
+  }
+
+  public Map<Transaction.Input, IncrementalStake.PointerStakeRef> incrementalStakePointerIndex() {
+    return stake.pointerIndexView();
+  }
+
   /**
    * A staking credential's frozen active stake (UTxO coin + reward balance) from the {@code set}
    * snapshot — the per-epoch distribution governance ratification weights DRep/SPO votes by (the
@@ -2285,6 +2293,14 @@ public final class LedgerState implements RewardAccountView {
   public void restoreIncrementalStake(
       Map<Credential, Long> byCredential, Map<Transaction.Input, IncrementalStake.StakeRef> index) {
     stake.restore(byCredential, index);
+  }
+
+  public void restoreIncrementalStake(
+      Map<Credential, Long> byCredential,
+      Map<Transaction.Input, IncrementalStake.StakeRef> index,
+      Map<Addresses.StakePointer, Long> byPointer,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex) {
+    stake.restore(byCredential, index, byPointer, pointerIndex);
   }
 
   /** The number of staking credentials currently delegating to some pool. */

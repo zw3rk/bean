@@ -265,6 +265,11 @@ public final class IncrementalStake {
     return Collections.unmodifiableMap(byPointer);
   }
 
+  /** A read-only view of the pointer-address per-output index. */
+  public Map<Transaction.Input, PointerStakeRef> pointerIndexView() {
+    return Collections.unmodifiableMap(pointerIndex);
+  }
+
   /**
    * Bulk-restore the <b>complete</b> incremental stake — both the per-credential aggregate and the
    * per-output {@code index} — from a from-genesis accounting checkpoint (task&nbsp;#73). Unlike
@@ -278,6 +283,14 @@ public final class IncrementalStake {
    * are dropped (the ledger never stores a {@code Coin 0}).
    */
   public void restore(Map<Credential, Long> byCred, Map<Transaction.Input, StakeRef> idx) {
+    restore(byCred, idx, Map.of(), Map.of());
+  }
+
+  public void restore(
+      Map<Credential, Long> byCred,
+      Map<Transaction.Input, StakeRef> idx,
+      Map<Addresses.StakePointer, Long> byPtr,
+      Map<Transaction.Input, PointerStakeRef> ptrIdx) {
     byCredential.clear();
     for (Map.Entry<Credential, Long> e : byCred.entrySet()) {
       if (e.getValue() != 0L) {
@@ -286,5 +299,13 @@ public final class IncrementalStake {
     }
     index.clear();
     index.putAll(idx);
+    byPointer.clear();
+    for (Map.Entry<Addresses.StakePointer, Long> e : byPtr.entrySet()) {
+      if (e.getValue() != 0L) {
+        byPointer.put(e.getKey(), e.getValue());
+      }
+    }
+    pointerIndex.clear();
+    pointerIndex.putAll(ptrIdx);
   }
 }
