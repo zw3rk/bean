@@ -54,22 +54,29 @@ public final class TPraosHeaderVerify {
    */
   public static boolean verifyKesAndOpcert(
       byte[] header, long slotsPerKesPeriod, int maxKesEvolutions) {
-    CborReader r = new CborReader(MemorySegment.ofArray(header));
-    r.readArrayHeader(); // [header_body, kes_signature]
-    byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // the KES-signed message
-    byte[] kesSignature = CborSegments.bytes(r.readByteString());
+    if (header == null || slotsPerKesPeriod <= 0 || maxKesEvolutions <= 0) {
+      return false;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(header));
+      r.readArrayHeader(); // [header_body, kes_signature]
+      byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // the KES-signed message
+      byte[] kesSignature = CborSegments.bytes(r.readByteString());
 
-    TPraosHeader h = TPraosHeader.decode(header);
-    OperationalCert ocert =
-        new OperationalCert(h.ocertHotVkey(), h.ocertN(), h.ocertKesPeriod(), h.ocertSigma());
-    if (!ocert.verify(h.issuerVkey())) {
-      return false; // the cold key did not authorise this hot KES key
+      TPraosHeader h = TPraosHeader.decode(header);
+      OperationalCert ocert =
+          new OperationalCert(h.ocertHotVkey(), h.ocertN(), h.ocertKesPeriod(), h.ocertSigma());
+      if (!ocert.verify(h.issuerVkey())) {
+        return false; // the cold key did not authorise this hot KES key
+      }
+      long blockKesPeriod = Math.floorDiv(h.slot(), slotsPerKesPeriod);
+      if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
+        return false; // block's KES period outside the cert's evolution window
+      }
+      int keyPeriod = Math.toIntExact(blockKesPeriod - h.ocertKesPeriod());
+      return Sum6Kes.verify(h.ocertHotVkey(), keyPeriod, headerBody, kesSignature);
+    } catch (RuntimeException malformed) {
+      return false; // malformed bytes are not a verdict — fail closed, never throw
     }
-    long blockKesPeriod = Math.floorDiv(h.slot(), slotsPerKesPeriod);
-    if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
-      return false; // block's KES period outside the cert's evolution window
-    }
-    int keyPeriod = Math.toIntExact(blockKesPeriod - h.ocertKesPeriod());
-    return Sum6Kes.verify(h.ocertHotVkey(), keyPeriod, headerBody, kesSignature);
   }
 }

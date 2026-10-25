@@ -26,12 +26,17 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import com.zw3rk.bean.storage.UtxoKey;
+import com.zw3rk.bean.storage.UtxoLookup;
 import java.lang.foreign.MemorySegment;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -252,7 +257,8 @@ class SnapshotUtxoLsmTest {
       // (+) the legitimate fork switch — rollback first, then the competing block applies cleanly.
       utxo.rollbackTo(basePoint);
       utxo.apply(at100b, block);
-      assertEquals(0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent by the switched-in block");
+      assertEquals(
+          0, mapSize(utxo.byTxIn(txInQuery(txidA, 0))), "A spent by the switched-in block");
     }
   }
 
@@ -559,8 +565,8 @@ class SnapshotUtxoLsmTest {
   private record OrphanedFold(byte[] txidX, byte[] txid102) {}
 
   /**
-   * The DEF-2 scenario (mirrors {@code Regression_single_peer_reorg_utxo_rollback}): fund X at
-   * slot 101 (on both forks) by spending the base UTxO {@code txidA}; spend X at 102 (orphan-only);
+   * The DEF-2 scenario (mirrors {@code Regression_single_peer_reorg_utxo_rollback}): fund X at slot
+   * 101 (on both forks) by spending the base UTxO {@code txidA}; spend X at 102 (orphan-only);
    * fillers 103–105 push 101 and 102 {@code > maxHistory=3} deep so they FOLD (flushEvery=1) — the
    * orphaned spend of X is settled, the frontier (and any checkpoint) lands at 102.
    */
@@ -643,8 +649,7 @@ class SnapshotUtxoLsmTest {
           mapSize(resumed.byTxIn(txInQuery(f.txid102(), 0))),
           "the orphan-created 102 output is gone (the tainted runs were discarded)");
       assertFalse(Files.exists(pointFile), "the tainted checkpoint was removed by the heal");
-      assertFalse(
-          Files.exists(restoreMarker), "the restore-intent marker never survives a boot");
+      assertFalse(Files.exists(restoreMarker), "the restore-intent marker never survives a boot");
       reopened.close();
     }
   }
@@ -666,7 +671,8 @@ class SnapshotUtxoLsmTest {
             RawUtxoStore.build(
                 dir.resolve("base"),
                 List.of(
-                        new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)))
+                        new RawUtxoStore.Entry(
+                            txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)))
                     .iterator());
         LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
       SnapshotUtxoLsm impl = new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, null);
@@ -731,6 +737,38 @@ class SnapshotUtxoLsmTest {
           overlay.memtableSize() <= 2L * 8 + 50,
           "overlay memtable bounded to ~window, not all 200 blocks: " + overlay.memtableSize());
       assertTrue(overlay.runCount() >= 1, "settled blocks were flushed to runs");
+    }
+  }
+
+  @Test
+  void overlappingOverlayAndVolatileEntriesAreNotDoubleCounted(@TempDir Path dir) throws Exception {
+    // A volatile fold landing between the volatileNet snapshot and the overlay scan leaves the
+    // same key in BOTH layers. The byte accounting must charge the overlap once, or a tight
+    // maxBytes spuriously throws QueryReplyTooLargeException on a single live entry.
+    byte[] addrA = enterpriseAddr(0xAA);
+    byte[] txid = txId(0xDB);
+    byte[] value = conwayTxOut(addrA, 5_000_000);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(dir.resolve("base"), List.<RawUtxoStore.Entry>of().iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(
+              null, 0, base, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
+      // The settled overlay holds K ...
+      overlay.put(txid, 0, value, 60);
+      // ... while a not-yet-folded volatile layer holds the SAME key: the mid-fold state.
+      Field headField = SnapshotUtxoLsm.class.getDeclaredField("head");
+      headField.setAccessible(true);
+      LedgerHandle head = (LedgerHandle) headField.get(utxo);
+      LedgerHandle overlapped =
+          head.apply(Map.of(new UtxoKey(txid, 0), new UtxoLookup.Present(value)), 100);
+      headField.set(utxo, overlapped);
+
+      // Exactly one entry's bytes fit; two would not. Pre-fix the overlap is charged twice and
+      // this throws; post-fix the second charge is a zero delta and the entry is served once.
+      int singleBytes = 36 + value.length;
+      byte[] answer = utxo.byAddress(addrQuery(addrA), 2 * singleBytes - 1);
+      assertEquals(1, mapSize(answer), "the overlapping key is served once");
     }
   }
 }

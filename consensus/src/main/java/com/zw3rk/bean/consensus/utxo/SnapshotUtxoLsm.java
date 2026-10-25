@@ -583,18 +583,23 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         throw new UtxoQueryLimitExceededException(
             "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
       }
-      // Volatile (un-settled) creates paying these addresses.
+      // Volatile (un-settled) creates paying these addresses. A fold landing between the
+      // head snapshot above and the overlay scan duplicates those entries across both layers —
+      // charge only the delta when the key is already present, so the overlap is not
+      // double-counted against the byte cap.
       net.forEach(
           (k, v) -> {
             if (v instanceof UtxoLookup.Present p) {
               byte[] address = addressOfConway(p.value());
               if (address != null && wanted.contains(address)) {
-                accumulatedBytes[0] += 36L + p.value().length;
-                if (accumulatedBytes[0] > maxBytes) {
+                Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
+                byte[] prev = result.put(input, p.value());
+                long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
+                if (accumulatedBytes[0] + entryBytes > maxBytes) {
                   throw new UtxoQueryLimitExceededException(
                       "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
                 }
-                result.put(new Transaction.Input(k.txId(), k.ix()), p.value());
+                accumulatedBytes[0] += entryBytes;
               }
             }
           });
@@ -603,7 +608,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         throw new UtxoQueryLimitExceededException(
             "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
       }
-      byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
+      // Cache only when no mutation landed mid-scan: a bumped storeGeneration means the entry
+      // would be stamped with a generation no later query can ask for (stale-and-dead at best),
+      // so skip the store rather than poison the single-flight cache slot.
+      if (storeGeneration == generation) {
+        byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
+      }
       return encoded.clone(); // the cached array is shared; hand the caller its own
     } finally {
       utxoScanSingleFlight.release();
@@ -678,12 +688,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       net.forEach(
           (k, v) -> {
             if (v instanceof UtxoLookup.Present p) {
-              extraBytes[0] += 36L + p.value().length;
-              if (extraBytes[0] > maxBytes) {
+              // Same fold-race overlap as byAddress: charge only the delta on overwrite.
+              byte[] prev = extra.put(k, p.value());
+              long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
+              if (extraBytes[0] + entryBytes > maxBytes) {
                 throw new UtxoQueryLimitExceededException(
                     "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
               }
-              extra.put(k, p.value());
+              extraBytes[0] += entryBytes;
             }
           });
 

@@ -30,6 +30,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import jdk.net.ExtendedSocketOptions;
 
 /**
@@ -470,6 +471,9 @@ public final class Mux implements AutoCloseable {
       return;
     }
     synchronized (sharedLock) {
+      if (closed) {
+        return;
+      }
       // NET5-3: snapshot inside the lock so the read and the report are atomic: a frame
       // arriving between a pre-lock read and the report would be erased from the shared
       // budget while remaining buffered in the channel queue.
@@ -1357,31 +1361,54 @@ public final class Mux implements AutoCloseable {
   private void writeChunksYielding(
       int protocolId, boolean responder, byte[] payload, int off, int len) {
     int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
-    ScheduledFuture<?> messageWatchdog = null;
     // As above: no watchdog, no flag.
     AtomicBoolean messageSettled =
         (writeTimeoutMillis > 0 && chunks > 1) ? new AtomicBoolean(false) : null;
+    // T19: the instant this LOW writer started parking in egress.begin(LOW), or 0 while it is
+    // writing. Time parked behind our own HIGH writers is local scheduling contention, NOT peer
+    // stall, so a watchdog firing mid-park reschedules instead of tearing down a healthy peer.
+    // (The park start must be published before blocking: measuring the wait only after begin()
+    // returns leaves every mid-park firing with zero credit and defeats the guard.)
+    AtomicLong gateParkStartNanos = new AtomicLong();
+    AtomicReference<ScheduledFuture<?>> watchRef = new AtomicReference<>();
     if (writeTimeoutMillis > 0 && chunks > 1) {
       long budget =
           writeTimeoutMillis
               + (long) chunks * Math.max(1L, writeTimeoutMillis / DRAIN_ALLOWANCE_DIV);
-      messageWatchdog =
-          WRITE_WATCHDOG.schedule(
-              () -> {
-                if (messageSettled.compareAndSet(false, true)) {
-                  closedLocally = true;
-                  bearer.close(); // message exceeded its drain budget: peer dribbling
+      Runnable drainCheck =
+          new Runnable() {
+            @Override
+            public void run() {
+              long parkStart = gateParkStartNanos.get();
+              long creditNanos = parkStart > 0 ? Math.max(1L, System.nanoTime() - parkStart) : 0L;
+              if (creditNanos > 0 && !messageSettled.get()) {
+                ScheduledFuture<?> next =
+                    WRITE_WATCHDOG.schedule(
+                        this,
+                        Math.max(1L, TimeUnit.NANOSECONDS.toMillis(creditNanos)),
+                        TimeUnit.MILLISECONDS);
+                watchRef.set(next);
+                if (messageSettled.get()) {
+                  next.cancel(false);
                 }
-              },
-              budget,
-              TimeUnit.MILLISECONDS);
+                return;
+              }
+              if (messageSettled.compareAndSet(false, true)) {
+                closedLocally = true;
+                bearer.close(); // message exceeded its drain budget: peer dribbling
+              }
+            }
+          };
+      watchRef.set(WRITE_WATCHDOG.schedule(drainCheck, budget, TimeUnit.MILLISECONDS));
     }
     try {
       int pos = off;
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
+        gateParkStartNanos.set(System.nanoTime());
         egress.begin(EgressPriority.LOW);
+        gateParkStartNanos.set(0L);
         try {
           writeFramedChunk(protocolId, responder, payload, pos, chunk);
         } finally {
@@ -1392,7 +1419,10 @@ public final class Mux implements AutoCloseable {
       } while (remaining > 0);
     } finally {
       if (messageSettled != null && messageSettled.compareAndSet(false, true)) {
-        messageWatchdog.cancel(false);
+        ScheduledFuture<?> active = watchRef.get();
+        if (active != null) {
+          active.cancel(false);
+        }
       }
     }
   }
