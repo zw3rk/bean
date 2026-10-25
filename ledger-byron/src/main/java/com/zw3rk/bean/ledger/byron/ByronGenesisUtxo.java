@@ -105,18 +105,22 @@ public final class ByronGenesisUtxo {
     crc.update(inner);
     long crcValue = crc.getValue();
     // address = [ #6.24(bstr inner), crc32 ].  inner is < 256 bytes, so a one-byte bstr length
-    // form.
-    byte[] tag24 =
-        ByronWitness.concat(new byte[] {(byte) 0xd8, 0x18, 0x58, (byte) inner.length}, inner);
-    byte[] crcCbor =
-        new byte[] {
-          0x1a,
-          (byte) (crcValue >>> 24),
-          (byte) (crcValue >>> 16),
-          (byte) (crcValue >>> 8),
-          (byte) crcValue
-        };
-    return ByronWitness.concat(new byte[] {(byte) 0x82}, tag24, crcCbor);
+    // form. The whole 40-byte address is framed in one allocation instead of three concats.
+    byte[] address = new byte[1 + 4 + inner.length + 5];
+    int pos = 0;
+    address[pos++] = (byte) 0x82;
+    address[pos++] = (byte) 0xd8;
+    address[pos++] = 0x18;
+    address[pos++] = 0x58;
+    address[pos++] = (byte) inner.length;
+    System.arraycopy(inner, 0, address, pos, inner.length);
+    pos += inner.length;
+    address[pos++] = 0x1a;
+    address[pos++] = (byte) (crcValue >>> 24);
+    address[pos++] = (byte) (crcValue >>> 16);
+    address[pos++] = (byte) (crcValue >>> 8);
+    address[pos] = (byte) crcValue;
+    return address;
   }
 
   /**

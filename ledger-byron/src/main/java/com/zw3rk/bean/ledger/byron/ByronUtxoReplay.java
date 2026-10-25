@@ -158,7 +158,9 @@ public final class ByronUtxoReplay {
   public long apply(ByronTx tx) {
     txCount++;
     long dangling = 0;
-    CoinSum inputs = CoinSum.ZERO;
+    // Primitive coin sums that never wrap: addCoin sticks at -1 once an added coin is outside
+    // 0..2^63-1 or the addition would overflow — the same fail-closed rule CoinSum.plus enforces.
+    long inputs = 0L;
     // Byron treats a tx's inputs as a set (Validation.hs: S.fromList (txInputs tx)): a repeated
     // input is one spend and counts once in the fee and in the dangling tally.
     List<ByronTx.Input> ins = tx.inputs();
@@ -167,7 +169,7 @@ public final class ByronUtxoReplay {
       if (coin == null) {
         dangling++;
       } else {
-        inputs = inputs.plus(coin);
+        inputs = addCoin(inputs, coin);
       }
     } else {
       java.util.Set<OutRef> distinct = java.util.HashSet.newHashSet(ins.size());
@@ -179,18 +181,18 @@ public final class ByronUtxoReplay {
         if (coin == null) {
           dangling++;
         } else {
-          inputs = inputs.plus(coin);
+          inputs = addCoin(inputs, coin);
         }
       }
     }
     List<ByronTx.Output> outs = tx.outputs();
-    CoinSum outputs = CoinSum.ZERO;
+    long outputs = 0L;
     // One tx id (and its hash) shared by every output of this transaction.
     byte[] txId = tx.txId();
     int txIdHash = java.util.Arrays.hashCode(txId);
     for (int i = 0; i < outs.size(); i++) {
       ByronTx.Output out = outs.get(i);
-      outputs = outputs.plus(out.coin());
+      outputs = addCoin(outputs, out.coin());
       utxo.put(new OutRef(txId, txIdHash, i), out.coin());
     }
     // Conservation is only decidable when every input resolved: otherwise the input sum understates
@@ -198,8 +200,8 @@ public final class ByronUtxoReplay {
     if (dangling == 0) {
       conservationChecked++;
       CoinSum surplus =
-          inputs.representable() && outputs.representable() && inputs.total() >= outputs.total()
-              ? fees.plus(inputs.total() - outputs.total())
+          inputs >= 0 && outputs >= 0 && inputs >= outputs
+              ? fees.plus(inputs - outputs)
               : CoinSum.UNREPRESENTABLE;
       if (surplus.representable()) {
         fees = surplus;
@@ -211,6 +213,18 @@ public final class ByronUtxoReplay {
       }
     }
     return dangling;
+  }
+
+  /**
+   * Add one coin to a running total without wrapping: {@code -1} once the total is already
+   * unrepresentable, the coin is negative, or the addition would overflow {@code long} — sticky,
+   * exactly like {@link CoinSum#plus}.
+   */
+  private static long addCoin(long total, long coin) {
+    if (total < 0 || coin < 0 || total > Long.MAX_VALUE - coin) {
+      return -1L;
+    }
+    return total + coin;
   }
 
   /** The number of live unspent outputs currently tracked. */

@@ -28,6 +28,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
@@ -831,10 +832,25 @@ public final class EbTxStore implements AutoCloseable {
     if (magic == MAGIC) {
       // A6: bind the record to the key it was fetched under. The index maps (slot, EB hash) to an
       // offset; if that mapping is ever wrong, a CRC-clean record for a DIFFERENT EB would
-      // otherwise be returned as this EB's closure, which the CRC alone cannot detect.
-      byte[] storedHash = new byte[buf.getInt()];
-      buf.get(storedHash);
-      if (!Arrays.equals(storedHash, expectedHash)) {
+      // otherwise be returned as this EB's closure, which the CRC alone cannot detect. The stored
+      // hash is compared in place against the input array (no copy on the match path); only a
+      // mismatch allocates the bytes for the error message.
+      int hashLen = buf.getInt();
+      int hashAt = buf.position();
+      int absoluteAt = buf.arrayOffset() + hashAt;
+      boolean matches =
+          hashLen == expectedHash.length
+              && hashLen <= buf.remaining()
+              && Arrays.equals(
+                  expectedHash,
+                  0,
+                  expectedHash.length,
+                  buf.array(),
+                  absoluteAt,
+                  absoluteAt + hashLen);
+      if (!matches) {
+        byte[] storedHash = new byte[hashLen];
+        buf.get(storedHash);
         throw new StorageException(
             "corrupt EB record at slot "
                 + expectedSlot
@@ -842,6 +858,7 @@ public final class EbTxStore implements AutoCloseable {
                 + HexFormat.of().formatHex(storedHash)
                 + " does not match the requested key");
       }
+      buf.position(hashAt + hashLen);
     }
     // The same bounds scan() applies before it indexes a record. The CRC was checked, but a record
     // rewritten in place after the scan could carry any count, and each drives an allocation.
@@ -864,7 +881,7 @@ public final class EbTxStore implements AutoCloseable {
       buf.get(tx);
       txs.add(tx);
     }
-    return List.copyOf(txs);
+    return Collections.unmodifiableList(txs);
   }
 
   /**

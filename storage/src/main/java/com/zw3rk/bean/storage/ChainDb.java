@@ -1906,13 +1906,13 @@ public final class ChainDb implements AutoCloseable {
    * Same recent-first membership as {@link #get}, so it agrees with {@code get(hash).map(blockNo)}
    * on which block a hash names, at zero I/O.
    */
-  private java.util.OptionalLong blockNumberOf(byte[] hash) {
+  private long blockNumberOf(byte[] hash) {
     HashKey key = new HashKey(hash);
     StoredBlock v;
     synchronized (this) {
       v = fragment.byHash(key);
     }
-    return v != null ? java.util.OptionalLong.of(v.blockNo()) : immutable.blockNo(key);
+    return v != null ? v.blockNo() : immutable.blockNoOrElse(key, Long.MIN_VALUE);
   }
 
   /**
@@ -2000,9 +2000,9 @@ public final class ChainDb implements AutoCloseable {
     byte[] bestHash = null;
     long bestNo = Long.MIN_VALUE;
     for (byte[] candidate : candidates) {
-      java.util.OptionalLong no = blockNumberOf(candidate);
-      if (no.isPresent() && (bestHash == null || no.getAsLong() > bestNo)) {
-        bestNo = no.getAsLong();
+      long no = blockNumberOf(candidate);
+      if (no != Long.MIN_VALUE && (bestHash == null || no > bestNo)) {
+        bestNo = no;
         bestHash = candidate;
       }
     }
