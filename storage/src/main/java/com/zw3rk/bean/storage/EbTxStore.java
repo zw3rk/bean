@@ -33,6 +33,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -260,6 +261,15 @@ public final class EbTxStore implements AutoCloseable {
     byte[] hash = ebHash == null ? new byte[0] : ebHash.clone();
     if (hash.length > MAX_EB_HASH_LEN) {
       throw new StorageException("implausible EB hash length " + hash.length + " at slot " + slot);
+    }
+    if (txBodies.size() > MAX_TX_COUNT) {
+      throw new StorageException("implausible EB tx count " + txBodies.size() + " at slot " + slot);
+    }
+    for (byte[] tx : txBodies) {
+      Objects.requireNonNull(tx, "tx");
+      if (tx.length > MAX_TX_LEN) {
+        throw new StorageException("implausible EB tx length " + tx.length + " at slot " + slot);
+      }
     }
     byte[] record = encode(slot, hash, txBodies);
     try {

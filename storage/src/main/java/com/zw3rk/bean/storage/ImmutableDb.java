@@ -761,7 +761,10 @@ public final class ImmutableDb implements AutoCloseable {
     }
     try {
       for (Segment seg : segments.values()) {
-        seg.close();
+        seg.retire();
+        if (awaitInflightDrained(seg)) {
+          seg.close();
+        }
       }
     } catch (RuntimeException e) {
       if (failure == null) {

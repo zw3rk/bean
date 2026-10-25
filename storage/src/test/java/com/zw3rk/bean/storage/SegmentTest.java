@@ -244,4 +244,18 @@ final class SegmentTest {
     }
     assertTrue(Files.isRegularFile(fresh, java.nio.file.LinkOption.NOFOLLOW_LINKS));
   }
+
+  @Test
+  void closeRetiresTheSegmentSoLaterReadsReturnNullWithoutReopening(@TempDir Path dir) {
+    Segment seg = new Segment(0, dir.resolve("seg-00000.dat"));
+    seg.scan();
+    Segment.Located l = seg.append(1, 200, hash(1), header(1), body(1));
+    assertArrayEquals(
+        body(1), seg.read(l.headerOffset(), l.headerLen(), l.bodyOffset(), l.bodyLen()).body());
+    seg.close();
+    assertNull(
+        seg.read(l.headerOffset(), l.headerLen(), l.bodyOffset(), l.bodyLen()),
+        "a closed segment is retired: the read returns null instead of lazily reopening the"
+            + " channel");
+  }
 }

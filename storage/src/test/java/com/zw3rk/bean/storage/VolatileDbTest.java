@@ -19,6 +19,7 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -89,8 +90,7 @@ final class VolatileDbTest {
     // Truncate the file mid-record to simulate a crash.
     long fullSize = java.nio.file.Files.size(file);
     try (var ch =
-        java.nio.channels.FileChannel.open(
-            file, java.nio.file.StandardOpenOption.WRITE)) {
+        java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE)) {
       ch.truncate(fullSize - 5);
     }
     // Reopen: the truncated tail should be dropped.
@@ -175,8 +175,7 @@ final class VolatileDbTest {
                   try {
                     while (!done.get()) {
                       db.get((long) (Math.random() * n))
-                          .ifPresent(
-                              block -> assertEquals(64, block.length));
+                          .ifPresent(block -> assertEquals(64, block.length));
                     }
                   } catch (Throwable e) {
                     failure.compareAndSet(null, e);
@@ -194,6 +193,20 @@ final class VolatileDbTest {
         throw new AssertionError("concurrent access failed", failure.get());
       }
       assertEquals(n, db.size());
+    }
+  }
+
+  @Test
+  void poisonedDurabilityFailsClosed(@TempDir Path dir) {
+    Path file = dir.resolve("volatile.dat");
+    try (VolatileDb db = new VolatileDb(file)) {
+      assertTrue(db.put(1, block(10, 0xAA)));
+      db.poisonDurabilityForTest();
+      assertThrows(
+          StorageException.class,
+          () -> db.put(2, block(10, 0xBB)),
+          "after an unrecoverable fsync failure no later put may report durability");
+      assertArrayEquals(block(10, 0xAA), db.get(1).orElseThrow());
     }
   }
 }
