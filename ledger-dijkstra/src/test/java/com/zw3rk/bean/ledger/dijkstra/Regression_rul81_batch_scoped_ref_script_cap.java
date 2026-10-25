@@ -143,7 +143,7 @@ final class Regression_rul81_batch_scoped_ref_script_cap {
   /** A Dijkstra positional PParams array: Conway 0..30, then keys 34..37 at indices 31..34. */
   private static byte[] dijkstraArray(long maxRefScriptSizePerTx) {
     CborWriter w = new CborWriter().writeArrayHeader(35);
-    w.writeUInt(0).writeUInt(0).writeUInt(90_112).writeUInt(0).writeUInt(1_100); // 0..4
+    w.writeUInt(0).writeUInt(0).writeUInt(90_112).writeUInt(16_384).writeUInt(1_100); // 0..4
     w.writeUInt(0).writeUInt(0).writeUInt(18).writeUInt(500); // 5..8
     rational(w, 3, 10); // 9
     rational(w, 3, 1000); // 10

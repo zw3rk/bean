@@ -68,7 +68,9 @@ public record ProtocolParams(
     long minPoolCost,
     boolean maxTxExUnitsPresent,
     long refScriptCostStride,
-    Ratio refScriptCostMultiplier) {
+    Ratio refScriptCostMultiplier,
+    boolean maxTxSizePresent,
+    boolean maxValSizePresent) {
 
   /**
    * LED36-1: whether the {@code maxTxExUnits} caps are governed (set) as opposed to defaulted.
@@ -77,10 +79,14 @@ public record ProtocolParams(
    * additionally treats explicitly supplied positive caps as present, and {@link SnapshotLoader}
    * passes {@code true} whenever the served array carries the field ({@code fieldCount > 30}), even
    * for a governed {@code 0} (which then rejects any positive execution budget, upstream {@code
-   * ExUnitsTooBigUTxO} verbatim).
+   * ExUnitsTooBigUTxO} verbatim). The {@code maxTxSizePresent}/{@code maxValSizePresent} flags
+   * below play the same role for the {@code maxTxSize} (update key 3) and {@code maxValSize}
+   * (update key 22) caps.
    */
   public ProtocolParams {
     maxTxExUnitsPresent = maxTxExUnitsPresent || (maxTxExUnitsMem > 0 && maxTxExUnitsSteps > 0);
+    maxTxSizePresent = maxTxSizePresent || maxTxSize > 0;
+    maxValSizePresent = maxValSizePresent || maxValSize > 0;
     // LED40-1: Dijkstra-governed reference-script fee tiers default to the Conway constants when
     // the parameter set does not carry them (or carries a non-positive).
     refScriptCostStride = refScriptCostStride <= 0 ? REF_SCRIPT_COST_STRIDE : refScriptCostStride;
@@ -88,6 +94,74 @@ public record ProtocolParams(
         refScriptCostMultiplier == null || refScriptCostMultiplier.compareTo(Ratio.ZERO) <= 0
             ? REF_SCRIPT_COST_MULTIPLIER
             : refScriptCostMultiplier;
+  }
+
+  /**
+   * Compat overload: the pre-T25 28-arg canonical signature (no {@code maxTxSizePresent}, no {@code
+   * maxValSizePresent}). Presence is derived from the values, so existing 28-arg callers and the
+   * short compat constructors below keep their exact posture: a positive cap is enforced, a
+   * defaulted {@code 0} leaves the cap unchecked.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long drepDeposit,
+      long eMax,
+      long maxRefScriptSizePerTx,
+      long maxRefScriptSizePerBlock,
+      long maxBlockHeaderSize,
+      long minPoolCost,
+      boolean maxTxExUnitsPresent,
+      long refScriptCostStride,
+      Ratio refScriptCostMultiplier) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        maxTxSize > 0,
+        maxValSize > 0);
   }
 
   /**
@@ -358,7 +432,9 @@ public record ProtocolParams(
         minPoolCost,
         maxTxExUnitsPresent,
         refScriptCostStride,
-        refScriptCostMultiplier);
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent);
   }
 
   /**
@@ -395,7 +471,9 @@ public record ProtocolParams(
         minPoolCost,
         maxTxExUnitsPresent,
         refScriptCostStride,
-        refScriptCostMultiplier);
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent);
   }
 
   /**
@@ -432,7 +510,9 @@ public record ProtocolParams(
         newMinPoolCost,
         maxTxExUnitsPresent,
         refScriptCostStride,
-        refScriptCostMultiplier);
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent);
   }
 
   /**
@@ -469,7 +549,9 @@ public record ProtocolParams(
         minPoolCost,
         maxTxExUnitsPresent,
         stride,
-        multiplier);
+        multiplier,
+        maxTxSizePresent,
+        maxValSizePresent);
   }
 
   /**
@@ -527,7 +609,89 @@ public record ProtocolParams(
         minPoolCost,
         true,
         refScriptCostStride,
-        refScriptCostMultiplier);
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent);
+  }
+
+  /**
+   * T25: this parameter set with the {@code maxTxSize} presence flag replaced. {@link
+   * SnapshotLoader} sets it when the served array carries the {@code maxTxSize} field (index 3) —
+   * including a governed {@code 0}, which then rejects any positive-size transaction. Tests use it
+   * to build a governed-zero (or defaulted-zero) parameter set without CBOR.
+   */
+  public ProtocolParams withMaxTxSizePresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        true,
+        maxValSizePresent);
+  }
+
+  /**
+   * T25: this parameter set with the {@code maxValSize} presence flag replaced. {@link
+   * SnapshotLoader} sets it when the served array carries the {@code maxValSize} field (index 19) —
+   * including a governed {@code 0}, which then rejects any positive-size output. Tests use it to
+   * build a governed-zero (or defaulted-zero) parameter set without CBOR.
+   */
+  public ProtocolParams withMaxValSizePresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        true);
   }
 
   /**

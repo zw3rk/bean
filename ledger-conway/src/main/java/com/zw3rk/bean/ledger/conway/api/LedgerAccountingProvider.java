@@ -1500,12 +1500,14 @@ public final class LedgerAccountingProvider {
             new DecodedEffects(
                 transaction,
                 body.phase2Valid(),
-                LedgerTransactionProjection.fromBody(
-                    rawBody, body.phase2Valid(), body.bodyFormat()),
+                LedgerTransactionProjection.fromDecodedBody(
+                    transaction, rawBody, body.phase2Valid()),
                 StakeDelegationCerts.fromTxBody(rawBody),
                 DelegationCerts.fromTxBody(rawBody),
                 Governance.fromTxBody(rawBody),
-                LedgerStateEventProjection.fromBody(rawBody, body.phase2Valid(), body.bodyFormat()),
+                body.phase2Valid()
+                    ? LedgerStateEventProjection.fromTransaction(transaction)
+                    : LedgerStateEventProjection.Events.EMPTY,
                 body.bodyFormat(),
                 explicitTotalCollateral(rawBody),
                 withdrawalDeltas(transaction),

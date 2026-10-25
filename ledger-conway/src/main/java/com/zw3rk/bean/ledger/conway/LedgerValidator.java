@@ -3816,7 +3816,7 @@ public final class LedgerValidator implements AdmissionRules {
    * not the transaction has redeemers and on both sides of the is_valid split.
    */
   private void requireValueSize(Transaction tx) {
-    if (pparams == null || pparams.maxValSize() <= 0) {
+    if (pparams == null || (!pparams.maxValSizePresent() && pparams.maxValSize() <= 0)) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
@@ -4801,7 +4801,7 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
   private void requireMaxTxSize(long size) {
-    if (pparams == null || pparams.maxTxSize() <= 0) {
+    if (pparams == null || (!pparams.maxTxSizePresent() && pparams.maxTxSize() <= 0)) {
       return;
     }
     if (size > pparams.maxTxSize()) {
