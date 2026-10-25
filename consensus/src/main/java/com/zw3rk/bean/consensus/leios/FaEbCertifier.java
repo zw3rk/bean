@@ -108,6 +108,9 @@ public final class FaEbCertifier {
       return false; // wrong target
     }
     byte[] pool = np.poolId();
+    if (nonPersistent.containsKey(pool)) {
+      return false; // already have this pool's first vote
+    }
     Optional<byte[]> pk = registry.key(pool);
     if (pk.isEmpty()) {
       return false; // unregistered
@@ -121,9 +124,6 @@ public final class FaEbCertifier {
     if (!LeiosSortition.isEligible(
         nonPersistentVoters, fraction.get(), np.eligibilitySignature())) {
       return false; // did not win sortition
-    }
-    if (nonPersistent.containsKey(pool)) {
-      return false; // already have this pool's first vote
     }
     if (!BlsVote.verifyNonpersistentVote(
         pk.get(), electionId, ebHash, np.eligibilitySignature(), np.voteSignature())) {
