@@ -23,11 +23,11 @@ import java.util.Map;
 /**
  * A tiny, dependency-free JSON reader — the shared minimal JSON parser for the small structured
  * artifacts node bootstrap consumes: Mithril manifests and certificates, network genesis
- * configurations, and the exact historical cost-model tables. Parses objects, arrays, strings
- * (with the standard escapes incl. {@code \\uHHHH}), numbers, and the literals — returning {@link Map}
+ * configurations, and the exact historical cost-model tables. Parses objects, arrays, strings (with
+ * the standard escapes incl. {@code \\uHHHH}), numbers, and the literals — returning {@link Map}
  * ({@link LinkedHashMap}, insertion order preserved), {@link java.util.List}, {@link String},
- * {@link Long} (integral) or {@link BigDecimal} (fractional), {@link Boolean}, or {@code null}. It is
- * not a general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap
+ * {@link Long} (integral) or {@link BigDecimal} (fractional), {@link Boolean}, or {@code null}. It
+ * is not a general-purpose codec (bean speaks CBOR on the wire); it exists solely so node bootstrap
  * can read those small JSON files without a third-party dependency.
  */
 public final class DiagnosticsJson {
@@ -131,6 +131,19 @@ public final class DiagnosticsJson {
 
   private String string() {
     expect('"');
+    // Fast path: scan for the first backslash or closing quote. A string with no escapes is
+    // sliced directly — no StringBuilder, no per-character loop. Anything else (an escape, or a
+    // truncated string with neither) falls through to the loop below, which reports the same
+    // errors as before.
+    int start = i;
+    int j = start;
+    while (j < s.length() && s.charAt(j) != '\\' && s.charAt(j) != '"') {
+      j++;
+    }
+    if (j < s.length() && s.charAt(j) == '"') {
+      i = j + 1;
+      return s.substring(start, j);
+    }
     StringBuilder b = new StringBuilder();
     while (true) {
       char c = next();
@@ -152,11 +165,11 @@ public final class DiagnosticsJson {
             if (i + 4 > s.length()) {
               throw new IllegalArgumentException("truncated \\u escape");
             }
-            String hex4 = s.substring(i, i + 4);
             try {
-              b.append((char) Integer.parseInt(hex4, 16));
+              b.append((char) Integer.parseInt(s, i, i + 4, 16));
             } catch (NumberFormatException nfe) {
-              throw new IllegalArgumentException("bad \\u escape: \\u" + hex4, nfe);
+              throw new IllegalArgumentException(
+                  "bad \\u escape: \\u" + s.substring(i, i + 4), nfe);
             }
             i += 4;
           }
@@ -181,7 +194,6 @@ public final class DiagnosticsJson {
     if (i == start) {
       throw new IllegalArgumentException("unexpected character '" + s.charAt(i) + "' at " + i);
     }
-    String token = s.substring(start, i);
     // Integral numbers are kept as Long (exact). Mithril carries integral lovelace stakes
     // (per-signer + the AVK total_stake): the registered total is ~4.4e15 today (< 2^53), but kept
     // as Long — not double — so it stays exact if it grows past 2^53 (9.0e15), where a double would
@@ -191,13 +203,16 @@ public final class DiagnosticsJson {
     // is ever this large). Fractional numbers (e.g. phi_f, genesis rationals) are BigDecimal:
     // exact decimal digits, so high-precision decimals (>15-17 digits) survive without the double
     // rounding that used to corrupt ConwayGenesis.unitInterval / ShelleyGenesis rationals.
+    // The common integral path parses straight off the input (no token copy); the copy is made
+    // only for the BigDecimal path and the Double fallback, exactly as before.
     if (integral) {
       try {
-        return Long.parseLong(token);
+        return Long.parseLong(s, start, i, 10);
       } catch (NumberFormatException tooBig) {
-        return Double.parseDouble(token);
+        return Double.parseDouble(s.substring(start, i));
       }
     }
+    String token = s.substring(start, i);
     try {
       return new BigDecimal(token);
     } catch (NumberFormatException bad) {

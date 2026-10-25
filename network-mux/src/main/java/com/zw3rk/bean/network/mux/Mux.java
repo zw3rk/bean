@@ -111,6 +111,23 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
+   * Pre-boxed ids and {@code channels} keys for the bean-custom producer↔relay duplex protocols:
+   * the relay hot path looks these up per SDU, and boxing them once keeps it allocation-free.
+   * ({@link MiniProtocolId} is an enum, so the numbers are read off with {@code number()}.)
+   */
+  private static final Integer RELAY_AUTH_PROTOCOL_ID = MiniProtocolId.RELAY_UPSTREAM_AUTH.number();
+
+  private static final Integer RELAY_PUSH_PROTOCOL_ID = MiniProtocolId.RELAY_BLOCK_PUSH.number();
+  private static final Integer RELAY_AUTH_INITIATOR_KEY =
+      key(MiniProtocolId.RELAY_UPSTREAM_AUTH.number(), false);
+  private static final Integer RELAY_AUTH_RESPONDER_KEY =
+      key(MiniProtocolId.RELAY_UPSTREAM_AUTH.number(), true);
+  private static final Integer RELAY_PUSH_INITIATOR_KEY =
+      key(MiniProtocolId.RELAY_BLOCK_PUSH.number(), false);
+  private static final Integer RELAY_PUSH_RESPONDER_KEY =
+      key(MiniProtocolId.RELAY_BLOCK_PUSH.number(), true);
+
+  /**
    * N-SINK — the channel <b>direction(s)</b> this side of a bearer actually drains.
    *
    * <p>A mini-protocol runs in two independent instances on a duplex connection, told apart by the
@@ -307,7 +324,7 @@ public final class Mux implements AutoCloseable {
   private void noteIngress(int protocolId) {
     synchronized (ingressWatchLock) {
       IngressWatch watch = ingressWatch;
-      if (watch != null && !watch.excluded().contains(protocolId)) {
+      if (watch != null && !watch.excluded().contains(boxedProtocolId(protocolId))) {
         ingressWatch = null;
         watch.seen().complete(protocolId);
       }
@@ -772,7 +789,30 @@ public final class Mux implements AutoCloseable {
     if (protocolId >= 0 && protocolId <= LEIOS_PROTOCOL_MAX) {
       return responder ? RESPONDER_KEYS[protocolId] : INITIATOR_KEYS[protocolId];
     }
+    if (protocolId == MiniProtocolId.RELAY_UPSTREAM_AUTH.number()) {
+      return responder ? RELAY_AUTH_RESPONDER_KEY : RELAY_AUTH_INITIATOR_KEY;
+    }
+    if (protocolId == MiniProtocolId.RELAY_BLOCK_PUSH.number()) {
+      return responder ? RELAY_PUSH_RESPONDER_KEY : RELAY_PUSH_INITIATOR_KEY;
+    }
     return key(protocolId, responder);
+  }
+
+  /**
+   * The pre-boxed protocol id when admittable, a fresh box otherwise — for id-set probes ({@code
+   * excluded}, {@code allowedProtocols}) that must not box per SDU.
+   */
+  private static Integer boxedProtocolId(int protocolId) {
+    if (protocolId >= 0 && protocolId <= LEIOS_PROTOCOL_MAX) {
+      return INITIATOR_KEYS[protocolId];
+    }
+    if (protocolId == MiniProtocolId.RELAY_UPSTREAM_AUTH.number()) {
+      return RELAY_AUTH_PROTOCOL_ID;
+    }
+    if (protocolId == MiniProtocolId.RELAY_BLOCK_PUSH.number()) {
+      return RELAY_PUSH_PROTOCOL_ID;
+    }
+    return protocolId;
   }
 
   private MuxChannel channelFor(int protocolId, boolean responder) {
@@ -1021,7 +1061,7 @@ public final class Mux implements AutoCloseable {
       // provisional Leios range [LEIOS_PROTOCOL_MIN, LEIOS_PROTOCOL_MAX] (CIP-0164).
       boolean valid =
           allowedProtocols != null
-              ? allowedProtocols.contains(protocolId)
+              ? allowedProtocols.contains(boxedProtocolId(protocolId))
               : protocolId <= MAX_KNOWN_PROTOCOL
                   || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
       if (!valid) {

@@ -609,7 +609,17 @@ public final class LeiosRelayStore implements LeiosServable {
    *     ({@link LeiosOfferDiscipline#announcedPoint}), or the point was announced already
    */
   public boolean putAnnouncement(DemoLeiosNotify.BlockAnnouncement announcement) {
-    Optional<DemoPoint> point = LeiosOfferDiscipline.announcedPoint(announcement);
+    return putAnnouncement(announcement, LeiosOfferDiscipline.announcedPoint(announcement));
+  }
+
+  /**
+   * As {@link #putAnnouncement(DemoLeiosNotify.BlockAnnouncement)} over an already-decoded point: a
+   * follower that already held the announcement to the offer discipline passes the point it
+   * computed there instead of decoding the header twice.
+   */
+  boolean putAnnouncement(
+      DemoLeiosNotify.BlockAnnouncement announcement, Optional<DemoPoint> announcedPoint) {
+    Optional<DemoPoint> point = announcedPoint;
     if (point.isEmpty()) {
       return false;
     }

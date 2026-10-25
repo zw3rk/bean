@@ -70,9 +70,23 @@ public enum EgressPriority {
   /**
    * The egress class of the given mini-protocol number. Best-effort ids ({@link #BEST_EFFORT}) are
    * {@link #LOW}; everything else — consensus, control, N2C, unknown — is {@link #HIGH}. Total and
-   * side-effect-free.
+   * side-effect-free. The branch chain classifies exactly the {@link #BEST_EFFORT} ids without
+   * boxing the argument for a set probe on the hot path.
    */
   public static EgressPriority of(int protocolId) {
-    return BEST_EFFORT.contains(protocolId) ? LOW : HIGH;
+    return forProtocol(protocolId);
+  }
+
+  /**
+   * The egress class of the given mini-protocol number: TxSubmission2 and the provisional Leios
+   * range are {@link #LOW}, everything else {@link #HIGH}. Same classification as {@link #of(int)}
+   * (which delegates here); kept as a branch chain so the hot path boxes nothing.
+   */
+  public static EgressPriority forProtocol(int protocolId) {
+    return (protocolId == MiniProtocolId.TX_SUBMISSION2.number()
+            || (protocolId >= MiniProtocolId.LEIOS_ANNOUNCE.number()
+                && protocolId <= MiniProtocolId.LEIOS_VOTES.number()))
+        ? LOW
+        : HIGH;
   }
 }
