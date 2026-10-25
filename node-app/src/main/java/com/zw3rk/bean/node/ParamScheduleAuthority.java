@@ -22,8 +22,8 @@ import java.util.Locale;
 
 /**
  * PARAM-RESTORE (phase 1): whether the governed-parameter schedules ({@link
- * LeiosParamsSchedule}, {@link RefScriptCapSchedule}) hold what the network enacted, or only the
- * genesis values.
+ * LeiosParamsSchedule}, {@link RefScriptCapSchedule}) were rebuilt from the local chain, or hold
+ * only the genesis values.
  *
  * <p>Both schedules live in memory. On a from-genesis boot the re-fold of the local chain through
  * the RATIFY monitor rebuilds them (the sink is wired before the replay, {@code LedgerStage}); that
@@ -31,11 +31,18 @@ import java.util.Locale;
  * the resulting table, exports it as a gauge, and can refuse a producer that would run on genesis
  * values. It changes no schedule and no consensus decision.
  *
- * <p>A schedule is <b>authoritative</b> when it was rebuilt by a re-fold from block 0 with an armed
- * RATIFY monitor, or when the chain was empty (a cold start: the genesis values ARE the network's).
- * It is a <b>genesis fallback</b> when there is no monitor, when the re-fold was refused because
- * the store does not hold block 0 (STO25-1), or on a snapshot boot (the schedule is seeded from
- * the dijkstra genesis, not from the snapshot's array, until phase 2).
+ * <p>A schedule is <b>authoritative</b> when it was rebuilt from the local chain through the RATIFY
+ * monitor, from block 0, without a candidate failure; or when the chain was empty (a cold start:
+ * the genesis values ARE the network's). That is a statement about how the table was built, not a
+ * proof that it equals what the network enacted. Known blind spot: a boundary whose prior pulser
+ * was never frozen enacts nothing WITHOUT throwing ("no pulser frozen for E-1; enacting nothing"),
+ * so it is neither counted nor detected here.
+ *
+ * <p>It is not authoritative when the RATIFY candidate threw at one or more boundaries during the
+ * re-fold ({@link RatifyMonitor#enactCandidateFailures}: that boundary's enactment is missing from
+ * the table); it is a <b>genesis fallback</b> when there is no monitor, when the re-fold was
+ * refused because the store does not hold block 0 (STO25-1), or on a snapshot boot (the schedule
+ * is seeded from the dijkstra genesis, not from the snapshot's array, until phase 2).
  *
  * <p><b>Count first, then refuse</b> (owner decision 2026-10-25). While {@value #REFUSE_PROPERTY}
  * is false (the default) a genesis-fallback Leios schedule logs ERROR and exports gauge 0, and the
@@ -100,6 +107,20 @@ final class ParamScheduleAuthority {
    */
   static Decision decide(
       boolean snapshotBoot, boolean monitorPresent, boolean refoldComplete, long refoldedBlocks) {
+    return decide(snapshotBoot, monitorPresent, refoldComplete, refoldedBlocks, 0L);
+  }
+
+  /**
+   * As above, with the number of boundaries at which the RATIFY candidate threw during the re-fold
+   * ({@link RatifyMonitor#enactCandidateFailures}, read when the boot reports). Each is an
+   * enactment missing from the schedule, so a re-fold with any is not authoritative.
+   */
+  static Decision decide(
+      boolean snapshotBoot,
+      boolean monitorPresent,
+      boolean refoldComplete,
+      long refoldedBlocks,
+      long candidateFailures) {
     if (!monitorPresent) {
       return new Decision(
           Source.GENESIS_FALLBACK,
@@ -120,9 +141,19 @@ final class ParamScheduleAuthority {
           "the local chain was not re-folded from block 0 (the store does not hold the genesis"
               + " block, or the RATIFY monitor was not armed before the replay)");
     }
-    return refoldedBlocks == 0
-        ? new Decision(Source.COLD_START, true, "")
-        : new Decision(Source.REFOLD, true, "");
+    if (refoldedBlocks == 0) {
+      return new Decision(Source.COLD_START, true, "");
+    }
+    if (candidateFailures > 0) {
+      return new Decision(
+          Source.REFOLD,
+          false,
+          "the RATIFY candidate threw at "
+              + candidateFailures
+              + " boundary(ies) during the re-fold: their enactments are missing from the"
+              + " schedule");
+    }
+    return new Decision(Source.REFOLD, true, "");
   }
 
   /** The metric lines for the gauge and (when there is a monitor) the candidate-failure count. */
@@ -134,20 +165,22 @@ final class ParamScheduleAuthority {
     StringBuilder out = new StringBuilder();
     if (leios != null || caps != null) {
       out.append("# HELP bean_param_schedule_authoritative 1 when the governed-parameter schedule")
-          .append(" was rebuilt from the chain (re-fold from block 0), 0 when it holds genesis")
-          .append(" values only.\n")
+          .append(" was rebuilt from the chain (re-fold, no candidate failure), 0 when")
+          .append(" it holds genesis values only or lacks an enactment.\n")
           .append("# TYPE bean_param_schedule_authoritative gauge\n");
       String value = decision.authoritative() ? "1" : "0";
       if (leios != null) {
         out.append(gauge("leios", decision, value));
       }
-      if (caps != null) {
+      // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
+      if (caps != null && decision.source() != Source.SNAPSHOT_GENESIS_BASE) {
         out.append(gauge("ref_script_caps", decision, value));
       }
     }
     if (monitor != null) {
-      out.append("# HELP bean_ratify_enact_candidate_failed_total Epoch boundaries whose RATIFY")
-          .append(" enacted-set candidate threw, so the governed schedules were not updated.\n")
+      out.append("# HELP bean_ratify_enact_candidate_failed_total Epoch boundary crossings whose")
+          .append(" RATIFY enacted-set candidate threw, so the governed schedules were not")
+          .append(" updated.\n")
           .append("# TYPE bean_ratify_enact_candidate_failed_total counter\n")
           .append("bean_ratify_enact_candidate_failed_total ")
           .append(monitor.enactCandidateFailures())
@@ -201,12 +234,22 @@ final class ParamScheduleAuthority {
             .register(
                 "param-schedule", () -> prometheus(leios, caps, decision, monitor));
     String tip = tipEpoch < 0 ? "unknown" : Long.toString(tipEpoch);
+    long failures = monitor == null ? 0L : monitor.enactCandidateFailures();
     if (leios != null) {
-      line("leios", leios.describe(), decision, tip, refoldedBlocks, true);
+      line(
+          "leios", leios.describe(), decision, tip, refoldedBlocks, failures, true, refuse);
     }
     if (caps != null && decision.source() != Source.SNAPSHOT_GENESIS_BASE) {
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
-      line("ref-script-caps", caps.describe(), decision, tip, refoldedBlocks, false);
+      line(
+          "ref-script-caps",
+          caps.describe(),
+          decision,
+          tip,
+          refoldedBlocks,
+          failures,
+          false,
+          refuse);
     }
     if (leios != null && !decision.authoritative() && producerMode && refuse) {
       throw new Refused(
@@ -227,16 +270,20 @@ final class ParamScheduleAuthority {
       Decision d,
       String tipEpoch,
       long refoldedBlocks,
-      boolean errorWhenFallback) {
+      long candidateFailures,
+      boolean errorWhenFallback,
+      boolean refuse) {
     String head =
         String.format(
             Locale.ROOT,
-            "PARAM-RESTORE %s: source=%s authoritative=%s tipEpoch=%s refoldedBlocks=%d epochs=%s",
+            "PARAM-RESTORE %s: source=%s authoritative=%s tipEpoch=%s refoldedBlocks=%d"
+                + " candidateFailures=%d epochs=%s",
             name,
             d.source().label(),
             d.authoritative(),
             tipEpoch,
             refoldedBlocks,
+            candidateFailures,
             table);
     if (d.authoritative()) {
       LOG.log(System.Logger.Level.INFO, head);
@@ -246,9 +293,12 @@ final class ParamScheduleAuthority {
           head
               + " reason="
               + d.reason()
-              + " — the table above is the genesis values plus whatever is enacted from now on;"
+              + (d.source() == Source.REFOLD
+                  ? " - the table above lacks the enactment(s) of the failed boundary(ies);"
+                  : " - the table above is the genesis values plus whatever is enacted from now"
+                      + " on;")
               + " the network may use others (refusal is "
-              + (Boolean.getBoolean(REFUSE_PROPERTY) ? "ON" : "OFF, -D" + REFUSE_PROPERTY)
+              + (refuse ? "ON" : "OFF, -D" + REFUSE_PROPERTY)
               + ")");
     }
   }

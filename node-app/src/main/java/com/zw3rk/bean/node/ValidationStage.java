@@ -190,7 +190,8 @@ final class ValidationStage {
             snapshotBoot,
             ratifyMonitor != null,
             ledgerContext.refoldComplete(),
-            ledgerContext.refoldedBlocks());
+            ledgerContext.refoldedBlocks(),
+            ratifyMonitor == null ? 0L : ratifyMonitor.enactCandidateFailures());
     long tipEpoch = -1L;
     try {
       var tip = bootStorage.chainDb().tip();

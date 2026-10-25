@@ -237,18 +237,22 @@ final class ParamScheduleAuthorityTest {
   }
 
   @Test
-  void withTheRefusalOnAGenesisFallbackProducerIsRefused() {
+  void withTheRefusalOnAGenesisFallbackProducerIsRefusedAndTheLineSaysRefusalIsOn() {
     Decision fallback = ParamScheduleAuthority.decide(false, true, false, 500);
-    ParamScheduleAuthority.Refused refused =
-        assertThrows(
-            ParamScheduleAuthority.Refused.class,
+    ParamScheduleAuthority.Refused[] refused = new ParamScheduleAuthority.Refused[1];
+    Logs logs =
+        capture(
             () ->
-                capture(
-                    () ->
-                        ParamScheduleAuthority.report(
-                            genesisOnly(), null, fallback, true, 24, 500, null, true)));
-    assertTrue(refused.getMessage().contains(ParamScheduleAuthority.REFUSE_PROPERTY));
-    assertTrue(refused.getMessage().contains("genesis block"), refused.getMessage());
+                refused[0] =
+                    assertThrows(
+                        ParamScheduleAuthority.Refused.class,
+                        () ->
+                            ParamScheduleAuthority.report(
+                                genesisOnly(), null, fallback, true, 24, 500, null, true)));
+    assertTrue(refused[0].getMessage().contains(ParamScheduleAuthority.REFUSE_PROPERTY));
+    assertTrue(refused[0].getMessage().contains("genesis block"), refused[0].getMessage());
+    // The line reports the argument the refusal acts on, not the JVM property (unset here).
+    assertTrue(lineWith(logs.err(), "PARAM-RESTORE leios").contains("refusal is ON"), logs.err());
   }
 
   @Test
@@ -307,6 +311,110 @@ final class ParamScheduleAuthorityTest {
     String line = lineWith(logs.out(), "PARAM-RESTORE ref-script-caps");
     assertTrue(line.contains("genesis: perBlock=1048576,perTx=204800"), line);
     assertTrue(line.contains("24: perBlock=1048576,perTx=300000"), line);
+  }
+
+  // ----- candidate failures during the re-fold -----------------------------------------------
+
+  @Test
+  void aRefoldWithACandidateFailureIsNotAuthoritativeAndNamesTheCount() {
+    Decision d = ParamScheduleAuthority.decide(false, true, true, 21_514, 2);
+    assertEquals(Source.REFOLD, d.source());
+    assertFalse(d.authoritative());
+    assertTrue(d.reason().contains("threw at 2 boundary(ies) during the re-fold"), d.reason());
+  }
+
+  @Test
+  void aRefoldWithoutCandidateFailuresStaysAuthoritative() {
+    Decision d = ParamScheduleAuthority.decide(false, true, true, 21_514, 0);
+    assertEquals(Source.REFOLD, d.source());
+    assertTrue(d.authoritative());
+    assertEquals("", d.reason());
+  }
+
+  @Test
+  void aThrowingCandidateDuringTheRefoldGivesGaugeZeroErrorAndTheCountInTheLine() {
+    RatifyMonitor monitor = throwingMonitor();
+    monitor.enactedIdsForEpoch(1001); // the failure the re-fold would have seen
+    assertEquals(1L, monitor.enactCandidateFailures());
+    Decision d =
+        ParamScheduleAuthority.decide(false, true, true, 500, monitor.enactCandidateFailures());
+
+    Logs logs =
+        capture(
+            () ->
+                ParamScheduleAuthority.report(
+                    enacted(), null, d, true, 24, 500, monitor, false));
+    String line = lineWith(logs.err(), "PARAM-RESTORE leios");
+    assertTrue(line.contains("source=refold"), line);
+    assertTrue(line.contains("authoritative=false"), line);
+    assertTrue(line.contains("candidateFailures=1"), line);
+    assertTrue(line.contains("threw at 1 boundary(ies)"), line);
+    String metrics = MetricsSections.shared().render();
+    assertTrue(
+        metrics.contains(
+            "bean_param_schedule_authoritative{schedule=\"leios\",source=\"refold\"} 0"),
+        metrics);
+    assertTrue(metrics.contains("bean_ratify_enact_candidate_failed_total 1"), metrics);
+
+    assertThrows(
+        ParamScheduleAuthority.Refused.class,
+        () ->
+            capture(
+                () ->
+                    ParamScheduleAuthority.report(
+                        enacted(), null, d, true, 24, 500, monitor, true)));
+  }
+
+  @Test
+  void aCleanRefoldLineShowsZeroCandidateFailures() {
+    Logs logs =
+        capture(
+            () ->
+                ParamScheduleAuthority.report(
+                    enacted(), null, refold().get(), true, 24, 5, throwingMonitor(), true));
+    assertTrue(
+        lineWith(logs.out(), "PARAM-RESTORE leios").contains("candidateFailures=0"), logs.out());
+  }
+
+  // ----- the caps gauge on a snapshot boot ----------------------------------------------------
+
+  @Test
+  void aSnapshotBootExportsNoCapsGaugeButStillTheLeiosOne() {
+    Decision snapshot = ParamScheduleAuthority.decide(true, true, false, 0);
+    RefScriptCapSchedule caps = new RefScriptCapSchedule(1_048_576, 204_800);
+    String text = ParamScheduleAuthority.prometheus(genesisOnly(), caps, snapshot, null);
+    assertTrue(
+        text.contains(
+            "bean_param_schedule_authoritative{schedule=\"leios\","
+                + "source=\"snapshot-genesis-base\"} 0"),
+        text);
+    assertFalse(text.contains("ref_script_caps"), text);
+  }
+
+  @Test
+  void aFromGenesisBootExportsTheCapsGauge() {
+    RefScriptCapSchedule caps = new RefScriptCapSchedule(1_048_576, 204_800);
+    String text = ParamScheduleAuthority.prometheus(null, caps, refold().get(), null);
+    assertTrue(
+        text.contains(
+            "bean_param_schedule_authoritative{schedule=\"ref_script_caps\",source=\"refold\"}"
+                + " 1"),
+        text);
+  }
+
+  private static RatifyMonitor throwingMonitor() {
+    return new RatifyMonitor(
+        com.zw3rk.bean.consensus.runtime.EpochSchedule.forNetwork("preview"),
+        1000,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation.ROOT,
+        () -> {
+          throw new IllegalStateException("boom");
+        },
+        () -> com.zw3rk.bean.ledger.conway.VoteDelegationState.EMPTY,
+        (com.zw3rk.bean.ledger.conway.Credential c) -> 0L,
+        java.util.Map::of,
+        () -> new byte[0],
+        epoch -> null);
   }
 
   private static String lineWith(String text, String needle) {
