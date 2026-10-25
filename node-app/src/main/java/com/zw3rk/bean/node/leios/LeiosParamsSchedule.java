@@ -99,6 +99,25 @@ public final class LeiosParamsSchedule {
   }
 
   /**
+   * PARAM-RESTORE: the schedule as one line for the boot log, the genesis parameters first and then
+   * every epoch whose entry changes them, e.g. {@code {genesis: LeiosParams[...], 24:
+   * LeiosParams[...]}}. The values are the ones {@link #paramsFor} answers, so an operator reads
+   * the same numbers the enactment line logs.
+   */
+  public synchronized String describe() {
+    StringBuilder out = new StringBuilder("{genesis: ").append(derive(genesis));
+    for (Map.Entry<Long, LeiosGenesisParams> e : inForce.entrySet()) {
+      out.append(", ").append(e.getKey()).append(": ").append(derive(e.getValue()));
+    }
+    return out.append('}').toString();
+  }
+
+  /** The epochs with an entry of their own (an enactment that changed the parameters). */
+  public synchronized java.util.List<Long> changeEpochs() {
+    return List.copyOf(inForce.keySet());
+  }
+
+  /**
    * DIJKSTRA-REFSCRIPT-CAPS: the {@code maxRefScriptSizePerEndorserBlock} (update key 48) in force
    * during {@code epoch}, in bytes. {@link LeiosParams} does not carry it; the forge's EB packer
    * reads it here.

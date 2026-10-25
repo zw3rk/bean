@@ -164,7 +164,52 @@ final class ValidationStage {
           "🌿 [leios] no RATIFY monitor on this boot — the governed Leios parameters stay at"
               + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
     }
+    reportParamSchedules(bootConfig, bootStorage, ledgerContext, ratifyMonitor);
     return new ArmedValidation(ratifyMonitor);
+  }
+
+  /**
+   * PARAM-RESTORE: say, once per boot, whether the governed-parameter schedules were rebuilt from
+   * the chain; see {@link ParamScheduleAuthority}. Throws {@link ParamScheduleAuthority.Refused}
+   * for a producer on a genesis-fallback Leios schedule when {@code
+   * -Dcardano.bean.param.refuseGenesisFallback=true} (default false: count first, then refuse).
+   */
+  private static void reportParamSchedules(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      LedgerStage.LedgerContext ledgerContext,
+      RatifyMonitor ratifyMonitor) {
+    var leios = bootConfig.leiosParamsSchedule();
+    var caps = bootConfig.refScriptCapSchedule();
+    if (leios == null && caps == null) {
+      return;
+    }
+    boolean snapshotBoot = bootStorage.snapshotStateBytes() != null;
+    ParamScheduleAuthority.Decision decision =
+        ParamScheduleAuthority.decide(
+            snapshotBoot,
+            ratifyMonitor != null,
+            ledgerContext.refoldComplete(),
+            ledgerContext.refoldedBlocks());
+    long tipEpoch = -1L;
+    try {
+      var tip = bootStorage.chainDb().tip();
+      var epochs = ledgerContext.govWiring().govEpochs();
+      if (tip.isPresent() && epochs != null) {
+        tipEpoch = epochs.epochOf(tip.get().slotNo());
+      }
+    } catch (RuntimeException unknown) {
+      // the line says "unknown"; the table is the point
+    }
+    ParamScheduleAuthority.report(
+        leios,
+        caps,
+        decision,
+        bootConfig.producerMode(),
+        tipEpoch,
+        ledgerContext.refoldedBlocks(),
+        ratifyMonitor,
+        Boolean.getBoolean(ParamScheduleAuthority.REFUSE_PROPERTY));
   }
 
   /**

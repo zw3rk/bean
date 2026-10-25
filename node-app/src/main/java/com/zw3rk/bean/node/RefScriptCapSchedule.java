@@ -83,6 +83,27 @@ public final class RefScriptCapSchedule {
   }
 
   /**
+   * PARAM-RESTORE: the schedule as one line for the boot log, the genesis caps first and then every
+   * epoch whose entry changes them, e.g. {@code {genesis: perBlock=1,perTx=2, 24: perBlock=3,...}}.
+   */
+  public synchronized String describe() {
+    StringBuilder out = new StringBuilder("{genesis: ").append(show(genesis));
+    for (Map.Entry<Long, Caps> e : inForce.entrySet()) {
+      out.append(", ").append(e.getKey()).append(": ").append(show(e.getValue()));
+    }
+    return out.append('}').toString();
+  }
+
+  /** The epochs with an entry of their own (an enactment that changed the caps). */
+  public synchronized List<Long> changeEpochs() {
+    return List.copyOf(inForce.keySet());
+  }
+
+  private static String show(Caps c) {
+    return "perBlock=" + c.perBlock() + ",perTx=" + c.perTx();
+  }
+
+  /**
    * Record the {@code ParameterChange} updates enacted entering {@code epoch}; keys other than 34
    * and 35 are ignored here. An empty list clears the epoch (a re-crossing that enacts nothing).
    */

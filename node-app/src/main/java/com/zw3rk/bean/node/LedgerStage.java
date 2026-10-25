@@ -85,7 +85,11 @@ final class LedgerStage {
       // has no RATIFY seed), and whether it did; ValidationStage then uses it instead of building
       // one.
       RatifyMonitor ratifyMonitor,
-      boolean ratifyMonitorArmed) {}
+      boolean ratifyMonitorArmed,
+      // PARAM-RESTORE: the from-genesis re-fold really rebuilt the governed schedules (it ran over
+      // a store that holds block 0 with the monitor armed), and how many blocks it started with.
+      boolean refoldComplete,
+      long refoldedBlocks) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -693,6 +697,8 @@ final class LedgerStage {
     // the warm state equals the cold fold's; ValidationStage reuses the monitor armed here.
     RatifyMonitor fromGenesisRatifyMonitor = null;
     boolean ratifyMonitorArmed = false;
+    final long refoldedBlocks = chainDb.size();
+    boolean refoldComplete = false;
     if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
       // WS93 diagnostic (default off): with the certificate journal on, the replay consults a
       // ledger certificate verifier on this tracker, warmed in-fold at each boundary, so every
@@ -733,6 +739,11 @@ final class LedgerStage {
               FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
       FromGenesisCertStateReplay.setReplayCertObserver(null);
       ratifyMonitorArmed = true;
+      // The same question the replay asked of the store (STO25-1): a front-pruned store was not
+      // folded, so the schedules hold genesis values only.
+      refoldComplete =
+          fromGenesisRatifyMonitor != null
+              && FromGenesisCertStateReplay.holdsFromGenesis(chainDb);
     }
 
     FromGenesisEpochNonce fromGenesisEpochNonce =
@@ -772,6 +783,8 @@ final class LedgerStage {
         pvEnactor,
         settledBracket,
         fromGenesisRatifyMonitor,
-        ratifyMonitorArmed);
+        ratifyMonitorArmed,
+        refoldComplete,
+        refoldedBlocks);
   }
 }

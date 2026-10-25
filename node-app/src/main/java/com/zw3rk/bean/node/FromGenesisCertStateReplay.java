@@ -277,7 +277,7 @@ public final class FromGenesisCertStateReplay {
     // CertState/GovernanceState would silently drop every pre-prune certificate while logging
     // that the state reflects full history. Return 0L and leave the genesis seed untouched, so a
     // warm restart keeps obvious (and re-derivable) genesis state instead of corrupt tail state.
-    if (cursor.isPresent() && (cursor.get().blockNo() != 0 || !chainDb.holdsGenesis())) {
+    if (cursor.isPresent() && !startsAtGenesis(cursor.get(), chainDb)) {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
@@ -309,5 +309,22 @@ public final class FromGenesisCertStateReplay {
                 + " resumes from the tip with pools/σ reflecting full history",
             folded, (System.nanoTime() - started) / 1e9));
     return folded;
+  }
+
+  /**
+   * Whether the replay may fold {@code chainDb}: it is empty (a cold boot) or it holds the genesis
+   * block, so a fold from its oldest block starts from the genesis seed. A front-pruned store is
+   * refused by {@link #rebuildThrough} (STO25-1); the parameter-restore authority check
+   * ({@link ParamScheduleAuthority}) asks the same question so it cannot disagree with the replay.
+   */
+  static boolean holdsFromGenesis(ChainDb chainDb) {
+    if (chainDb.size() == 0) {
+      return true;
+    }
+    return chainDb.next(null).map(oldest -> startsAtGenesis(oldest, chainDb)).orElse(true);
+  }
+
+  private static boolean startsAtGenesis(StoredBlock oldest, ChainDb chainDb) {
+    return oldest.blockNo() == 0 && chainDb.holdsGenesis();
   }
 }
