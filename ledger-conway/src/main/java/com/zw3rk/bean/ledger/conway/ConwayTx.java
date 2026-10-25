@@ -112,6 +112,15 @@ public final class ConwayTx {
   }
 
   /**
+   * As {@link #decodeTransaction(byte[])}, over an already-split envelope: the caller (a block or
+   * mempool path holding {@code TxEnvelope.Parts}) skips the re-split and the witness/aux copies
+   * and goes straight to the typed decode.
+   */
+  public static DecodedTransaction decodeTransactionParts(TxEnvelope.Parts parts) {
+    return decode(9, parts, TxEnvelope.DIJKSTRA_DECODER_VERSION);
+  }
+
+  /**
    * As {@link #decodeTransaction(byte[])}, but at {@link TxEnvelope#CONWAY_DECODER_VERSION} (9)
    * rather than that entry's era-neutral (Dijkstra, 12) version — for a caller that already knows
    * the transaction is Conway, not merely "Conway or newer" (WS82). Below version 12 a body or

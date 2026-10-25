@@ -470,8 +470,10 @@ public final class MultiEraReplay {
     List<Witnessing.TxWitnesses> batch = new ArrayList<>(totalTxs);
     for (Object block : decoded) {
       if (block instanceof Segwit s) {
+        Set<Integer> invalid = s.invalid();
+        boolean hasInvalid = !invalid.isEmpty();
         for (int i = 0; i < s.txs().size(); i++) {
-          if (!s.invalid().contains(i)) {
+          if (!hasInvalid || !invalid.contains(i)) {
             batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
           }
         }
@@ -575,9 +577,11 @@ public final class MultiEraReplay {
         applyByronBlock(raw);
       } else {
         Segwit s = (Segwit) block;
+        Set<Integer> invalidSet = s.invalid();
+        boolean hasInvalid = !invalidSet.isEmpty();
         for (int i = 0; i < s.txs().size(); i++) {
           Transaction tx = s.txs().get(i);
-          boolean invalid = s.invalid().contains(i);
+          boolean invalid = hasInvalid && invalidSet.contains(i);
           byte[] credentials = null;
           if (consumers != null) {
             credentials =
@@ -653,7 +657,7 @@ public final class MultiEraReplay {
           List<Transaction.Input> collateral = tx.collateral().inputs();
           for (int k = 0; k < collateral.size(); k++) {
             Transaction.Input in = collateral.get(k);
-            byte[] inId = in.txId();
+            byte[] inId = in.txIdReadOnly();
             shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(
                 new ShardOp(tx, -1, in, inId, spent, k * CoinUtxoMap.CREDENTIAL_BYTES));
           }
@@ -668,7 +672,7 @@ public final class MultiEraReplay {
           List<Transaction.Input> inputs = tx.inputs();
           for (int k = 0; k < inputs.size(); k++) {
             Transaction.Input in = inputs.get(k);
-            byte[] inId = in.txId();
+            byte[] inId = in.txIdReadOnly();
             shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(
                 new ShardOp(tx, vi, in, inId, spent, k * CoinUtxoMap.CREDENTIAL_BYTES));
           }
@@ -801,7 +805,8 @@ public final class MultiEraReplay {
     for (int k = 0; k < inputs.size(); k++) {
       Transaction.Input in = inputs.get(k);
       long coin =
-          utxo.remove(in.txId(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
+          utxo.remove(
+              in.txIdReadOnly(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
       if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         allResolved = false;
         // A-MED-16: COUNT it. An input the carried UTxO cannot resolve means this fold's UTxO has
@@ -842,7 +847,7 @@ public final class MultiEraReplay {
    */
   private static byte[] credentialOf(Transaction.Output out, byte[] scratch) {
     if (scratch != null) {
-      OutputCredential.ofAddress(out.address(), scratch, 0);
+      OutputCredential.ofAddress(out.addressReadOnly(), scratch, 0);
     }
     return scratch;
   }
@@ -916,7 +921,8 @@ public final class MultiEraReplay {
     for (int k = 0; k < collateral.size(); k++) {
       Transaction.Input in = collateral.get(k);
       long coin =
-          utxo.remove(in.txId(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
+          utxo.remove(
+              in.txIdReadOnly(), in.index(), spentCredentials, k * CoinUtxoMap.CREDENTIAL_BYTES);
       if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
         danglingInputs++; // C7: collateral that is not in the UTxO
         noteDangling(tx, in);

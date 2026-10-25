@@ -435,7 +435,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     LedgerHandle h = head; // a consistent immutable snapshot for the whole query
     Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     for (Transaction.Input w : wanted) {
-      if (h.lookup(w.txId(), w.index()) instanceof UtxoLookup.Present p) {
+      if (h.lookup(w.txIdReadOnly(), w.index()) instanceof UtxoLookup.Present p) {
         result.put(w, p.value());
       }
     }
@@ -492,7 +492,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
       return cached.encoded().clone(); // callers own their response buffer
     }
-    Set<AddrKey> wanted = decodeAddressSet(addressSetCbor);
+    AddressSet wanted = decodeAddressSet(addressSetCbor);
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
@@ -508,7 +508,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             (input, value) -> {
               // Filter on the address first: the tombstone lookups and the UtxoKey allocation
               // below are skipped for every entry that pays no wanted address.
-              if (!wanted.contains(new AddrKey(MemPackTxOut.addressOf(value, networkId)))) {
+              if (!wanted.contains(MemPackTxOut.addressOf(value, networkId))) {
                 return;
               }
               if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
@@ -537,7 +537,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
               // Filter on the address first: the tombstone lookups and the UtxoKey/Input
               // allocations below are skipped for every entry that pays no wanted address.
               byte[] address = addressOfConway(value);
-              if (address == null || !wanted.contains(new AddrKey(address))) {
+              if (address == null || !wanted.contains(address)) {
                 return;
               }
               if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
@@ -566,7 +566,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             // Filter on the address first: the volatile-net lookup and the key copy below are
             // skipped for every live entry that pays no wanted address.
             byte[] address = addressOfConway(txOut);
-            if (address == null || !wanted.contains(new AddrKey(address))) {
+            if (address == null || !wanted.contains(address)) {
               return;
             }
             if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
@@ -587,7 +587,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
           (k, v) -> {
             if (v instanceof UtxoLookup.Present p) {
               byte[] address = addressOfConway(p.value());
-              if (address != null && wanted.contains(new AddrKey(address))) {
+              if (address != null && wanted.contains(address)) {
                 accumulatedBytes[0] += 36L + p.value().length;
                 if (accumulatedBytes[0] > maxBytes) {
                   throw new UtxoQueryLimitExceededException(
@@ -1030,7 +1030,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // the settled backing exactly. Cheap (a handful of lookups per block) and off the query path.
     Map<UtxoKey, UtxoLookup> preImage = new HashMap<>(Math.max(4, diff.size() * 2));
     for (UtxoKey k : diff.keySet()) {
-      preImage.put(k, head.lookup(k.txId(), k.ix()));
+      preImage.put(k, head.lookup(k));
     }
     head = head.apply(diff, point.slot());
     volatilePoints.addLast(point);
@@ -1193,13 +1193,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private void restoreSettled(UtxoKey k, UtxoLookup prior, long slot) {
     switch (prior) {
-      case UtxoLookup.Present p -> overlay.put(k.txId(), k.ix(), p.value(), slot);
-      case UtxoLookup.Tombstone t -> overlay.delete(k.txId(), k.ix(), slot);
+      case UtxoLookup.Present p -> overlay.put(k.txIdReadOnly(), k.ix(), p.value(), slot);
+      case UtxoLookup.Tombstone t -> overlay.delete(k.txIdReadOnly(), k.ix(), slot);
       // S-FLUSH twin: spend through overlay.delete, which removes a memtable Present only when
       // it was written above the flushed frontier. This used to test memtable Present itself and
       // removeUnflushed it, but a Present can also sit over a copy in a run (a flush that
       // published its run without dropping the memtable), and removing it uncovered that copy.
-      case UtxoLookup.Absent a -> overlay.delete(k.txId(), k.ix(), slot);
+      case UtxoLookup.Absent a -> overlay.delete(k.txIdReadOnly(), k.ix(), slot);
     }
   }
 
@@ -1524,7 +1524,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private static Optional<byte[]> rawConwayTxOut(LedgerHandle handle, Transaction.Input in) {
     try {
-      return handle.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
+      return handle.lookup(in.txIdReadOnly(), in.index()) instanceof UtxoLookup.Present p
           ? Optional.of(p.value())
           : Optional.empty();
     } catch (RuntimeException lookupFailed) {
@@ -1973,21 +1973,20 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /** A {@code Set Addr} (optional set tag 258) of address byte strings. */
-  private static Set<AddrKey> decodeAddressSet(byte[] cbor) {
-    Set<AddrKey> addrs = new HashSet<>();
-    if (cbor == null) {
-      return addrs;
+  private static AddressSet decodeAddressSet(byte[] cbor) {
+    List<byte[]> addrs = new ArrayList<>();
+    if (cbor != null) {
+      CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+      if (r.peekMajorType() == 6) {
+        r.readTag(); // 258 (set)
+      }
+      long n = r.readArrayHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        addrs.add(CborSegments.bytes(r.readByteString()));
+      }
     }
-    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
-    }
-    long n = r.readArrayHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      addrs.add(new AddrKey(CborSegments.bytes(r.readByteString())));
-    }
-    return addrs;
+    return AddressSet.copyOf(addrs);
   }
 
   /**
@@ -2045,16 +2044,76 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return ix;
   }
 
-  /** A byte[] wrapper with value equality, for using raw addresses as set keys. */
-  private record AddrKey(byte[] bytes) {
-    @Override
-    public boolean equals(Object o) {
-      return o instanceof AddrKey k && Arrays.equals(bytes, k.bytes);
+  /**
+   * The wanted-address set without per-lookup wrapper allocations: a direct comparison when it
+   * holds one address, an open-addressed {@code byte[][]} table above that. Duplicates in the
+   * decoded set collapse, so membership matches the set it replaces.
+   */
+  private static final class AddressSet {
+    private final byte[] single;
+    private final byte[][] table;
+    private final int mask;
+    private final int size;
+
+    private AddressSet(byte[] single, byte[][] table, int mask, int size) {
+      this.single = single;
+      this.table = table;
+      this.mask = mask;
+      this.size = size;
     }
 
-    @Override
-    public int hashCode() {
-      return Arrays.hashCode(bytes);
+    static AddressSet copyOf(List<byte[]> addrs) {
+      List<byte[]> distinct = new ArrayList<>(addrs.size());
+      outer:
+      for (byte[] a : addrs) {
+        for (byte[] d : distinct) {
+          if (Arrays.equals(d, a)) {
+            continue outer;
+          }
+        }
+        distinct.add(a);
+      }
+      if (distinct.isEmpty()) {
+        return new AddressSet(null, null, 0, 0);
+      }
+      if (distinct.size() == 1) {
+        return new AddressSet(distinct.get(0), null, 0, 1);
+      }
+      int cap = 16;
+      while (cap < distinct.size() * 2) {
+        cap <<= 1;
+      }
+      byte[][] table = new byte[cap][];
+      int mask = cap - 1;
+      for (byte[] a : distinct) {
+        int s = Arrays.hashCode(a) & mask;
+        while (table[s] != null) {
+          s = (s + 1) & mask;
+        }
+        table[s] = a;
+      }
+      return new AddressSet(null, table, mask, distinct.size());
+    }
+
+    boolean isEmpty() {
+      return size == 0;
+    }
+
+    boolean contains(byte[] addr) {
+      if (single != null) {
+        return Arrays.equals(single, addr);
+      }
+      if (table == null) {
+        return false;
+      }
+      int s = Arrays.hashCode(addr) & mask;
+      while (table[s] != null) {
+        if (Arrays.equals(table[s], addr)) {
+          return true;
+        }
+        s = (s + 1) & mask;
+      }
+      return false;
     }
   }
 

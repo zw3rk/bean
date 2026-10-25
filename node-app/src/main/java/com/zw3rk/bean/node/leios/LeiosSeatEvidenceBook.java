@@ -54,12 +54,31 @@ public final class LeiosSeatEvidenceBook {
   // PERF-ALLOC-S2-04: a 1-entry cache over the last evidenceFor answer. The producer polls
   // evidenceFor every forge tick while record/rollbackTo run only when the follow adopts or rolls
   // back, so the cache turns the per-tick O(entries) scan into an O(1) fingerprint comparison.
-  // LeiosSeatEvidence is immutable, so handing out the cached instance is safe.
+  // LeiosSeatEvidence is immutable, so handing out the cached instance is safe. The winning
+  // committee's key list object is stable across ticks, so the identity check below rescues even
+  // the fingerprint hash on the steady-state path.
   private boolean hasCache;
   private long cachedEpoch;
   private byte[] cachedFingerprint;
   private long cachedImmutableSlot;
+  private List<byte[]> cachedCommitteeKeys;
   private LeiosSeatEvidence cachedEvidence;
+
+  /** Whether two key lists hold the same key bytes in the same order. */
+  private static boolean sameKeys(List<byte[]> a, List<byte[]> b) {
+    if (a == b) {
+      return true;
+    }
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (int i = 0; i < a.size(); i++) {
+      if (!Arrays.equals(a.get(i), b.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /**
    * Record a certificate that verified under this node's committee for {@code epoch}.
@@ -113,11 +132,28 @@ public final class LeiosSeatEvidenceBook {
    */
   public synchronized LeiosSeatEvidence evidenceFor(
       long epoch, List<byte[]> committeeKeys, long immutableSlot) {
-    byte[] fingerprint = LeiosSeatEvidence.fingerprint(committeeKeys);
+    // Steady-state fast path: the producer passes the same key list object every tick, so the
+    // identity match skips even the fingerprint hash.
+    if (hasCache
+        && cachedEpoch == epoch
+        && cachedImmutableSlot == immutableSlot
+        && committeeKeys == cachedCommitteeKeys) {
+      return cachedEvidence;
+    }
+    // Same committee, new context (epoch/slot moved on, or a new list object): identical keys
+    // hash identically, so skip the re-hash and rescan the certificates into a fresh evidence.
+    byte[] fingerprint;
+    if (hasCache && sameKeys(committeeKeys, cachedCommitteeKeys)) {
+      fingerprint = cachedFingerprint;
+    } else {
+      fingerprint = LeiosSeatEvidence.fingerprint(committeeKeys);
+    }
     if (hasCache
         && cachedEpoch == epoch
         && cachedImmutableSlot == immutableSlot
         && Arrays.equals(cachedFingerprint, fingerprint)) {
+      // Same committee under a new list object: adopt it for the identity path above.
+      cachedCommitteeKeys = committeeKeys;
       return cachedEvidence;
     }
     LeiosSeatEvidence evidence = LeiosSeatEvidence.none(committeeKeys, fingerprint);
@@ -136,6 +172,7 @@ public final class LeiosSeatEvidenceBook {
     cachedEpoch = epoch;
     cachedFingerprint = fingerprint;
     cachedImmutableSlot = immutableSlot;
+    cachedCommitteeKeys = committeeKeys;
     cachedEvidence = evidence;
     return evidence;
   }

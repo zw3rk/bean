@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node.leios;
 
-import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
@@ -375,7 +374,7 @@ public final class LeiosProducerService {
   private volatile WireGeneration demoWire = WireGeneration.W36;
 
   /** Per-announcing-RB respin context (tally + cert). Created at most once per RB hash. */
-  private final ConcurrentHashMap<BytesKey, RbContext> byRbHash = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<HashKey, RbContext> byRbHash = new ConcurrentHashMap<>();
 
   /**
    * Bean's currently selected tip header hash — the respin vote gate ("vote only when the selected
@@ -461,10 +460,46 @@ public final class LeiosProducerService {
    * amortized over a map of at most {@value #EB_RETENTION} entries, on paths that already hash and
    * decode CBOR.
    */
+  /**
+   * A map key for fixed raw hashes with split ownership: {@link #of} clones for map storage (the
+   * map retains the key); {@link #wrap} borrows for {@code get}/{@code containsKey} probes (never
+   * retained). Saves the defensive copy — and the cached-hash recompute — {@code BytesKey.of} makes
+   * on every lookup.
+   */
+  private static final class HashKey {
+    private final byte[] bytes;
+    private final int hash;
+
+    private HashKey(byte[] bytes) {
+      this.bytes = bytes;
+      this.hash = Arrays.hashCode(bytes);
+    }
+
+    /** An owned key for map storage: the bytes are copied. */
+    static HashKey of(byte[] key) {
+      return new HashKey(key.clone());
+    }
+
+    /** A borrowed probe for lookups: the bytes must not be mutated during the call. */
+    static HashKey wrap(byte[] key) {
+      return new HashKey(key);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof HashKey k && Arrays.equals(bytes, k.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
   static final class BoundedEbMap<V> {
 
-    private final Map<BytesKey, V> entries = new java.util.LinkedHashMap<>();
-    private final Map<BytesKey, Long> weights = new java.util.HashMap<>();
+    private final Map<HashKey, V> entries = new java.util.LinkedHashMap<>();
+    private final Map<HashKey, Long> weights = new java.util.HashMap<>();
     private final java.util.function.ToLongFunction<V> weigher;
     private final long maxBytes;
     private long totalBytes;
@@ -482,14 +517,14 @@ public final class LeiosProducerService {
 
     /** Binary key (an EB hash): no hex formatting on the put path. */
     synchronized void put(byte[] key, V value) {
-      put(BytesKey.of(key), value);
+      put(HashKey.of(key), value);
     }
 
     synchronized void put(String key, V value) {
-      put(BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), value);
+      put(HashKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), value);
     }
 
-    private void put(BytesKey key, V value) {
+    private void put(HashKey key, V value) {
       forget(key); // re-insert: a repeat put counts as newest, not as its first sighting
       entries.put(key, value);
       if (weigher != null) {
@@ -497,13 +532,13 @@ public final class LeiosProducerService {
         weights.put(key, weight);
         totalBytes += weight;
       }
-      java.util.Iterator<BytesKey> oldest = entries.keySet().iterator();
+      java.util.Iterator<HashKey> oldest = entries.keySet().iterator();
       // Never evict the entry just put (it is the last in insertion order), so an oversized closure
       // is retained alone instead of making the map permanently empty.
       while (entries.size() > 1
           && (entries.size() > EB_RETENTION || totalBytes > maxBytes)
           && oldest.hasNext()) {
-        BytesKey evicted = oldest.next();
+        HashKey evicted = oldest.next();
         oldest.remove();
         Long weight = weights.remove(evicted);
         if (weight != null) {
@@ -512,7 +547,7 @@ public final class LeiosProducerService {
       }
     }
 
-    private void forget(BytesKey key) {
+    private void forget(HashKey key) {
       if (entries.remove(key) != null) {
         Long weight = weights.remove(key);
         if (weight != null) {
@@ -523,21 +558,21 @@ public final class LeiosProducerService {
 
     /** Binary key (an EB hash): no hex formatting on the read path. */
     synchronized V get(byte[] key) {
-      return entries.get(BytesKey.of(key));
+      return entries.get(HashKey.wrap(key));
     }
 
     synchronized V get(String key) {
-      return entries.get(BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+      return entries.get(HashKey.wrap(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     /** Binary key (an EB hash): no hex formatting on the read path. */
     synchronized boolean containsKey(byte[] key) {
-      return entries.containsKey(BytesKey.of(key));
+      return entries.containsKey(HashKey.wrap(key));
     }
 
     synchronized boolean containsKey(String key) {
       return entries.containsKey(
-          BytesKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+          HashKey.wrap(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     synchronized int size() {
@@ -953,7 +988,11 @@ public final class LeiosProducerService {
       List<LocalPool> localPools,
       long sourceEpoch,
       long firstEpoch,
-      long generation) {
+      long generation,
+      byte[] committeeFingerprint) {
+    CommitteeState {
+      committeeFingerprint = committeeFingerprint.clone();
+    }
 
     /**
      * The epochs this committee CONTENT is valid for run from {@code firstEpoch} (the epoch it was
@@ -968,7 +1007,13 @@ public final class LeiosProducerService {
     /** The same committee, stamped with the generation {@link #refreshCommittee} installs it as. */
     CommitteeState withGeneration(long generation) {
       return new CommitteeState(
-          committee, committeeKeys, localPools, sourceEpoch, firstEpoch, generation);
+          committee,
+          committeeKeys,
+          localPools,
+          sourceEpoch,
+          firstEpoch,
+          generation,
+          committeeFingerprint);
     }
 
     /**
@@ -979,7 +1024,13 @@ public final class LeiosProducerService {
      */
     CommitteeState withSourceEpoch(long sourceEpoch) {
       return new CommitteeState(
-          committee, committeeKeys, localPools, sourceEpoch, firstEpoch, generation);
+          committee,
+          committeeKeys,
+          localPools,
+          sourceEpoch,
+          firstEpoch,
+          generation,
+          committeeFingerprint);
     }
 
     /**
@@ -1091,9 +1142,16 @@ public final class LeiosProducerService {
 
     /** A fresh, empty generation bound to {@code state}. */
     static GenerationTally freshFor(CommitteeState state, byte[] rbHash, long tauNum, long tauDen) {
+      // The fingerprint is computed once per committee build, not once per RB tally.
       return new GenerationTally(
           state,
-          new LeiosVoteTally(state.committee(), state.committeeKeys(), rbHash, tauNum, tauDen),
+          new LeiosVoteTally(
+              state.committee(),
+              state.committeeKeys(),
+              rbHash,
+              tauNum,
+              tauDen,
+              state.committeeFingerprint()),
           new java.util.HashSet<>(),
           null);
     }
@@ -1250,6 +1308,14 @@ public final class LeiosProducerService {
     }
 
     /**
+     * This context's committee fingerprint, precomputed when the state was built — the evidence and
+     * tally cache checks read this instead of re-hashing the keys.
+     */
+    private synchronized byte[] committeeHash() {
+      return gen.state().committeeFingerprint();
+    }
+
+    /**
      * Re-label this context's generation-owned state onto {@code current} — the SAME committee and
      * the SAME generation, re-derived for a new epoch. Nothing is rebuilt: see {@link
      * GenerationTally#relabelled}.
@@ -1341,17 +1407,7 @@ public final class LeiosProducerService {
       if (!advanceTo(current)) {
         return false;
       }
-      return finalizeIfQuorum(gen.tally().offer(castOf(vote)));
-    }
-
-    /**
-     * The wire→consensus boundary conversion: the pre-freeze demo-wire vote as the field-for-field
-     * {@link CastVote} the tally consumes. It lives here, on the node-app side, so a testnet wire
-     * respin cannot reach into {@code consensus} (T5/F5a); the three fields are identical, so this
-     * is a copy and nothing about admission, weighting, or the certificate bitfield moves.
-     */
-    private static CastVote castOf(DemoLeiosNotify.Vote vote) {
-      return new CastVote(vote.rbHash(), vote.voterId(), vote.signature());
+      return finalizeIfQuorum(gen.tally().offer(vote.rbHash(), vote.voterId(), vote.signature()));
     }
 
     /**
@@ -1417,7 +1473,8 @@ public final class LeiosProducerService {
       // closed; the caller records it per seat. That is the mechanism reproduced locally, on the
       // one node we can observe. RbContext is static, so the counters live on the service.
       boolean afterCert = gen.certificate() != null;
-      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(castOf(vote))), afterCert);
+      boolean quorum = gen.tally().offerOwn(vote.rbHash(), vote.voterId(), vote.signature());
+      return new OwnApply(true, finalizeIfQuorum(quorum), afterCert);
     }
 
     /**
@@ -1839,7 +1896,8 @@ public final class LeiosProducerService {
             List.copyOf(locals),
             sourceEpoch,
             sourceEpoch,
-            0L));
+            0L,
+            LeiosSeatEvidence.fingerprint(committeeKeys)));
   }
 
   /**
@@ -2795,7 +2853,7 @@ public final class LeiosProducerService {
     try {
       CommitteeState state = committeeState;
       byRbHash.computeIfAbsent(
-          BytesKey.of(rbHash),
+          HashKey.of(rbHash),
           k -> {
             rbAnnounced.incrementAndGet();
             // Vote-ledger intake: exactly once per announcing RB (this lambda runs only on the
@@ -2901,7 +2959,7 @@ public final class LeiosProducerService {
    * seam: the per-RB lifecycle is not observable through the public surface.
    */
   RbContext contextFor(byte[] rbHash) {
-    return byRbHash.get(BytesKey.of(rbHash));
+    return byRbHash.get(HashKey.wrap(rbHash));
   }
 
   /**
@@ -3185,7 +3243,7 @@ public final class LeiosProducerService {
   public void onDemoVotes(List<DemoLeiosNotify.Vote> votes) {
     for (DemoLeiosNotify.Vote vote : votes) {
       votesReceived.incrementAndGet();
-      RbContext ctx = byRbHash.get(BytesKey.of(vote.rbHash()));
+      RbContext ctx = byRbHash.get(HashKey.wrap(vote.rbHash()));
       if (ctx == null) {
         votesForUnknownRb.incrementAndGet();
         // Vote-ledger: a follow gap worth an RCA row — peers vote on an RB bean never saw.
@@ -3408,7 +3466,7 @@ public final class LeiosProducerService {
       // A relabelled identical committee keeps verifying for the earlier epochs it was installed
       // for, so the test is the committee's validity RANGE, not its latest label alone.
       epochOk = inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot));
-      RbContext ctx = byRbHash.get(BytesKey.of(parentHash));
+      RbContext ctx = byRbHash.get(HashKey.wrap(parentHash));
       announcer = ctx != null;
       // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
       // prototype-2026w36 (derived from the three period lengths and the era's slot length —
@@ -3616,7 +3674,7 @@ public final class LeiosProducerService {
     if (tip.isEmpty()) {
       return; // tip unknown — cannot establish "tip IS the announcer"
     }
-    RbContext ctx = byRbHash.get(BytesKey.of(tip.get()));
+    RbContext ctx = byRbHash.get(HashKey.wrap(tip.get()));
     if (ctx == null) {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }

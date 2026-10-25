@@ -47,9 +47,15 @@ public final class StandaloneTxEnvelope {
 
   /**
    * A standalone transaction opened far enough to name its body and its {@code is_valid}, without
-   * decoding the body. {@code valid} is {@code true} when the flag is absent.
+   * decoding the body. {@code valid} is {@code true} when the flag is absent. {@code parts} is the
+   * split envelope the body came from ({@code null} for a bare body map, which was never split) so
+   * the typed decode can reuse it instead of re-splitting.
    */
-  public record Opened(byte[] rawBody, boolean valid) {}
+  public record Opened(byte[] rawBody, boolean valid, TxEnvelope.Parts parts) {
+    public Opened(byte[] rawBody, boolean valid) {
+      this(rawBody, valid, null);
+    }
+  }
 
   /**
    * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx wire
@@ -113,7 +119,7 @@ public final class StandaloneTxEnvelope {
       return new Opened(payload, true);
     }
     TxEnvelope.Parts envelope = TxEnvelope.read(payload);
-    return new Opened(envelope.body(), envelope.valid());
+    return new Opened(envelope.body(), envelope.valid(), envelope);
   }
 
   /**
@@ -131,7 +137,7 @@ public final class StandaloneTxEnvelope {
     }
     try {
       TxEnvelope.Parts envelope = TxEnvelope.read(payload);
-      return new Opened(envelope.body(), envelope.valid());
+      return new Opened(envelope.body(), envelope.valid(), envelope);
     } catch (RuntimeException notAWellFormedEnvelope) {
       return null;
     }

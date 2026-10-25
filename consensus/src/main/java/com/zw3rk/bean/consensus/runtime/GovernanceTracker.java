@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -680,6 +681,23 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * Fast-restart parallel-replay seam (part 3): fold a block whose view and body were precomputed
+   * off the fold thread. A {@code decoded} carrier reuses its shared {@link BlockView} + {@code
+   * ConwayBlockBody} without re-decoding; a {@code !decoded} carrier (or one with no view)
+   * re-decodes via {@link #applyBlock}, reproducing the serial path exactly.
+   */
+  @Override
+  public synchronized void applyDecoded(PreDecodedBlock pre) {
+    if (!pre.decoded() || pre.view() == null) {
+      applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
+      return;
+    }
+    Runnable tick = armedTick;
+    armedTick = null;
+    foldDecoded(pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies(), tick);
+  }
+
+  /**
    * The epoch tick of the next block this tracker folds, armed by {@link #foldAtTick}; {@code null}
    * when no caller marked the tick.
    */
@@ -744,30 +762,7 @@ public final class GovernanceTracker implements BlockSink {
       atTick.run();
       return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
     }
-    // Idempotent per point: ignore a block at or before the point we've already folded. This also
-    // guards the EB fold below — the EB governance of an already-folded RB must never be
-    // double-applied.
-    if (currentPoint != null && point.slot() <= currentPoint.slot()) {
-      // K-GOVGUARD (mirror of LedgerStateTracker's DEF-3, itself a mirror of
-      // SnapshotUtxoLsm.applyDiff): the guard compares SLOTS, but LedgerPoint carries a hash. A
-      // DIFFERENT block at the CURRENT slot with no intervening rollbackTo is not re-delivery — it
-      // is a multi-leader slot being folded without the fork switch that must precede it (a fork
-      // switch calls rollbackTo, which moves currentPoint back below this slot, so the legitimate
-      // path never reaches here). Silently discarding it would leave the served governance view —
-      // and every enactment GovernanceEnactor ratifies from it — on the losing side of the fork,
-      // unseen. The two sibling sinks behind the same CompositeBlockSink already fail loud on
-      // exactly this corner; all three see the same point stream, so all three must agree.
-      // Earlier slots and the same point re-delivered (catch-up→live overlap / batch re-fetch)
-      // remain legitimate and are skipped — that tolerance is load-bearing (G1).
-      atTick.run();
-      if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
-        throw new IllegalStateException(
-            "applyBlock: a different block at the current slot ("
-                + point
-                + " vs already-applied "
-                + currentPoint
-                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
-      }
+    if (skipFolded(point, atTick)) {
       return;
     }
     ConwayBlockBody body = ConwayShapedBody.of(block);
@@ -780,6 +775,59 @@ public final class GovernanceTracker implements BlockSink {
       unwindPendingChanges();
       throw t;
     }
+  }
+
+  /**
+   * {@link #fold} over a precomputed view and body: no {@code BlockView.decode} or {@code
+   * ConwayShapedBody.of} re-parse. A {@code null} body is a genuine era no-op (see {@link
+   * PreDecodedBlock}), folded as the serial path folds an unparsed era: tick, no mutations.
+   */
+  private void foldDecoded(
+      LedgerPoint point,
+      BlockView block,
+      ConwayBlockBody body,
+      java.util.List<byte[]> endorserBlockTxBodies,
+      Runnable tick) {
+    Runnable atTick = tick != null ? tick : () -> {};
+    if (!block.isParsed() || body == null) {
+      atTick.run();
+      return;
+    }
+    if (skipFolded(point, atTick)) {
+      return;
+    }
+    try {
+      foldChecked(point, body, endorserBlockTxBodies, atTick);
+    } catch (Throwable t) {
+      unwindPendingChanges();
+      throw t;
+    }
+  }
+
+  /**
+   * The idempotency guard of {@link #fold} (K-GOVGUARD, mirror of LedgerStateTracker's DEF-3,
+   * itself a mirror of SnapshotUtxoLsm.applyDiff): ignore a block at or before the point already
+   * folded — this also guards the EB fold, whose governance must never double-apply. A DIFFERENT
+   * block at the CURRENT slot with no intervening rollbackTo is a same-slot fork folded without a
+   * switch: fail loud instead of silently discarding it (the losing side of the fork would stay
+   * unseen). Earlier slots and the same re-delivered point stay legitimate skips (G1).
+   *
+   * @return true when the caller must return without folding.
+   */
+  private boolean skipFolded(LedgerPoint point, Runnable atTick) {
+    if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      atTick.run();
+      if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
+        throw new IllegalStateException(
+            "applyBlock: a different block at the current slot ("
+                + point
+                + " vs already-applied "
+                + currentPoint
+                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -892,6 +940,7 @@ public final class GovernanceTracker implements BlockSink {
           acts,
           cleanups,
           bt.bodyBytes(),
+          bt.decoded() ? bt.tx() : null,
           "RB tx at slot " + point.slot(),
           epoch,
           lifetime);
@@ -1016,7 +1065,15 @@ public final class GovernanceTracker implements BlockSink {
         }
       }
       collectTxGovernance(
-          govs, dels, acts, cleanups, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
+          govs,
+          dels,
+          acts,
+          cleanups,
+          ebBody,
+          null,
+          "EB tx at slot " + point.slot(),
+          epoch,
+          lifetime);
     }
   }
 
@@ -1049,6 +1106,7 @@ public final class GovernanceTracker implements BlockSink {
         acts,
         cleanups,
         bt.bodyBytes(),
+        bt.decoded() ? bt.tx() : null,
         "EB tx at slot " + point.slot(),
         epoch,
         lifetime);
@@ -1274,11 +1332,69 @@ public final class GovernanceTracker implements BlockSink {
       java.util.List<DRepActivity.TxActivity> acts,
       java.util.List<DRepVoteCleanup> cleanups,
       byte[] bodyBytes,
+      Transaction preDecoded,
       String where,
       long epoch,
       long lifetime) {
+    if (preDecoded != null && !TxLevelProjection.active().foldsAsLevels(bodyBytes)) {
+      collectSingleGovernance(
+          govs, dels, acts, cleanups, bodyBytes, preDecoded, where, epoch, lifetime);
+      return;
+    }
     for (byte[] levelBody : levelBodies(bodyBytes)) {
       collectLevelGovernance(govs, dels, acts, cleanups, levelBody, where, epoch, lifetime);
+    }
+  }
+
+  /**
+   * {@link #collectTxGovernance} for a single-level body whose transaction is already decoded: a
+   * body the transaction says carries no governance or certificates contributes the empty values
+   * without scanning the body bytes; anything it does carry scans exactly as before.
+   */
+  private void collectSingleGovernance(
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      java.util.List<DRepActivity.TxActivity> acts,
+      java.util.List<DRepVoteCleanup> cleanups,
+      byte[] bodyBytes,
+      Transaction preDecoded,
+      String where,
+      long epoch,
+      long lifetime) {
+    Governance.TxGovernance gov = Governance.TxGovernance.EMPTY;
+    DelegationCerts.TxDelegations certs = DelegationCerts.TxDelegations.EMPTY;
+    if (preDecoded.hasGovernanceActions() || !preDecoded.governance().isEmpty()) {
+      try {
+        Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
+        gov = gw.gov();
+        if (!gov.isEmpty()) {
+          govs.add(
+              epoch >= 0
+                  ? new GovState.TxGov(
+                      ConwayTx.txId(bodyBytes), gov, gw.rawProcedures(), epoch, lifetime)
+                  : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
+        }
+      } catch (RuntimeException e) {
+        recordDrop("proposals/votes", where, e);
+      }
+    }
+    if (!preDecoded.certificates().isEmpty()) {
+      try {
+        DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
+        certs = d;
+        if (!d.isEmpty()) {
+          dels.add(d);
+        }
+        if (!d.dRepUnregistrations().isEmpty()) {
+          cleanups.add(new DRepVoteCleanup(govs.size(), d.dRepUnregistrations()));
+        }
+      } catch (RuntimeException e) {
+        recordDrop("delegation certs", where, e);
+      }
+    }
+    DRepActivity.TxActivity act = DRepActivity.TxActivity.of(gov, certs);
+    if (!act.isEmpty()) {
+      acts.add(act);
     }
   }
 

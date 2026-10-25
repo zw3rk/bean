@@ -647,7 +647,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   private static byte[] utxoOrEmpty(byte[] utxo) {
-    return utxo != null ? utxo : new CborWriter().writeMapHeader(0).toByteArray();
+    // `{}` without the writer: one 1-byte array, no buffer or copy.
+    return utxo != null ? utxo : new byte[] {(byte) 0xA0};
   }
 
   /**
@@ -660,9 +661,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * can override.
    */
   private static byte[] delegationsAndRewardsOrEmpty(byte[] dr) {
-    return dr != null
-        ? dr
-        : new CborWriter().writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0).toByteArray();
+    // `[{}, {}]` without the writer: one 3-byte array, no buffer or copy.
+    return dr != null ? dr : new byte[] {(byte) 0x82, (byte) 0xA0, (byte) 0xA0};
   }
 
   /**
@@ -683,7 +683,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * node not tracking the delegation state, or a fresh registration, sees.
    */
   private static byte[] stakeDelegDepositsOrEmpty(byte[] deposits) {
-    return deposits != null ? deposits : new CborWriter().writeMapHeader(0).toByteArray();
+    return deposits != null ? deposits : new byte[] {(byte) 0xA0};
   }
 
   /**
@@ -691,7 +691,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * registered pool). A node that does not track the pool state answers an <b>empty map</b>.
    */
   private static byte[] poolParamsOrEmpty(byte[] params) {
-    return params != null ? params : new CborWriter().writeMapHeader(0).toByteArray();
+    return params != null ? params : new byte[] {(byte) 0xA0};
   }
 
   /**
@@ -711,7 +711,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * NodeQueryState}).
    */
   private static byte[] voteDelegateesOrEmpty(byte[] delegatees) {
-    return delegatees != null ? delegatees : new CborWriter().writeMapHeader(0).toByteArray();
+    return delegatees != null ? delegatees : new byte[] {(byte) 0xA0};
   }
 
   /**
@@ -721,7 +721,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * zero array) that {@code query stake-address-info} accepts for an address with no proposals.
    */
   private static byte[] proposalsOrEmpty(byte[] proposals) {
-    return proposals != null ? proposals : new CborWriter().writeArrayHeader(0).toByteArray();
+    return proposals != null ? proposals : new byte[] {(byte) 0x80};
   }
 
   /**

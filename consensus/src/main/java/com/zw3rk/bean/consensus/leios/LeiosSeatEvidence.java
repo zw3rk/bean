@@ -93,12 +93,15 @@ public final class LeiosSeatEvidence {
   public static LeiosSeatEvidence none(List<byte[]> committeeKeys, byte[] precomputedFingerprint) {
     int n = committeeKeys.size();
     Map<BytesKey, Integer> counts = HashMap.newHashMap(n);
-    for (byte[] k : committeeKeys) {
-      counts.merge(BytesKey.of(k), 1, Integer::sum);
+    // One BytesKey per seat, reused by both loops instead of wrapping twice.
+    BytesKey[] keys = new BytesKey[n];
+    for (int i = 0; i < n; i++) {
+      keys[i] = BytesKey.of(committeeKeys.get(i));
+      counts.merge(keys[i], 1, Integer::sum);
     }
     boolean[] unique = new boolean[n];
     for (int i = 0; i < n; i++) {
-      unique[i] = counts.get(BytesKey.of(committeeKeys.get(i))) == 1;
+      unique[i] = counts.get(keys[i]) == 1;
     }
     return new LeiosSeatEvidence(
         precomputedFingerprint.clone(), n, new int[n], new boolean[n], unique, 0);

@@ -783,7 +783,7 @@ public final class LedgerStateTracker
           continue;
         }
         if (bt.valid()) {
-          applyTxBody(bt.bodyBytes(), "RB tx", authority);
+          applyTxBody(bt.bodyBytes(), bt.decoded() ? bt.tx() : null, "RB tx", authority);
         } else {
           // #159: a phase-2-INVALID tx still mutates the UTxO via its collateral (the off-heap UTxO
           // sink consumes the collateral inputs + produces the collateral-return output). The
@@ -864,7 +864,7 @@ public final class LedgerStateTracker
   private void foldW42ClosureEntry(LedgerPoint point, byte[] entry, FoldAuthority authority) {
     ConwayBlockBody.BlockTransaction bt = ConwayBlockBody.decodeBlockTransaction(entry, txLevels());
     if (bt.valid()) {
-      applyTxBody(bt.bodyBytes(), "EB tx", authority);
+      applyTxBody(bt.bodyBytes(), bt.decoded() ? bt.tx() : null, "EB tx", authority);
     } else {
       applyInvalidCollateral(point, bt.bodyBytes(), authority);
     }
@@ -882,6 +882,17 @@ public final class LedgerStateTracker
    * see {@link #applyCertifiedBlock}.
    */
   private synchronized void applyTxBody(byte[] bodyBytes, String source, FoldAuthority authority) {
+    applyTxBody(bodyBytes, null, source, authority);
+  }
+
+  /**
+   * As {@link #applyTxBody(byte[], String, FoldAuthority)}, reusing an already-decoded {@code
+   * Transaction} when the caller holds one (a block transaction the block decode admitted): the
+   * single-level branch folds it directly instead of calling {@code ConwayTx.decodeBody(rawBody)}
+   * again, and the certificate scan is skipped when it carries none.
+   */
+  private synchronized void applyTxBody(
+      byte[] bodyBytes, Transaction preDecoded, String source, FoldAuthority authority) {
     // The savepoint for this transaction's mutations inside the block's undo frame, taken BEFORE
     // any decode so a mid-mutation throw can be unwound precisely (see recordFoldFailure).
     final int mark = ledgerState.undoMark();
@@ -910,10 +921,16 @@ public final class LedgerStateTracker
                   + " transaction rule admits (phase-2 invalidity is a block-level"
                   + " invalid_transactions index set)");
         }
-      } else if (StandaloneTxEnvelope.isCborArray(bodyBytes)) {
+      } else if (preDecoded == null && StandaloneTxEnvelope.isCborArray(bodyBytes)) {
         // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
         // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
-        ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bodyBytes);
+        // The envelope was already split by tryOpen above, so decode from its parts directly.
+        // Skipped when the caller already decoded the body (preDecoded): the block decode admitted
+        // it, so the refusal check below cannot fire.
+        ConwayTx.DecodedTransaction decoded =
+            opened != null && opened.parts() != null
+                ? ConwayTx.decodeTransactionParts(opened.parts())
+                : ConwayTx.decodeTransaction(bodyBytes);
         if (!decoded.valid()) {
           // WS44: refused before any mutation (a clean drop), exactly as the UTxO fold refuses it.
           throw new IllegalStateException(
@@ -923,10 +940,11 @@ public final class LedgerStateTracker
         }
         standalone = decoded;
         rawBody = decoded.rawBody();
-      } else {
+      } else if (preDecoded == null) {
         // Bare transaction body map (an RB tx / our own EB forge / #167 vectors) — always valid.
         rawBody = bodyBytes;
       }
+      // else: the caller already decoded the body — the structural rawBody from tryOpen stands.
       // Every branch above either proved the entry valid or threw.
       if (foldsAsLevels) {
         // A body the projection folds through levelsOf: a sub_transactions hierarchy, or a
@@ -936,16 +954,31 @@ public final class LedgerStateTracker
         List<TxLevelProjection.TxLevel> levels = levelsProj.levelsOf(rawBody);
         List<StakeDelegationCerts.TxStakeCerts> certsPerLevel = new ArrayList<>(levels.size());
         for (TxLevelProjection.TxLevel level : levels) {
-          certsPerLevel.add(StakeDelegationCerts.fromTxBody(level.rawBody()));
+          // A level without certificates contributes nothing: skip the body-map walk.
+          certsPerLevel.add(
+              level.tx().certificates().isEmpty()
+                  ? StakeDelegationCerts.TxStakeCerts.EMPTY
+                  : StakeDelegationCerts.fromTxBody(level.rawBody()));
         }
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
         applyHierarchy(levels, certsPerLevel);
       } else {
         // The standalone branch already decoded this exact body (strict verdict rules, which the
         // re-read's LENIENT rules can only agree with past that admission); reuse it instead of
-        // decoding the same bytes a second time.
-        Transaction tx = standalone != null ? standalone.body() : ConwayTx.decodeBody(rawBody);
-        StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(rawBody);
+        // decoding the same bytes a second time. A caller-held decode wins over both.
+        Transaction tx;
+        if (preDecoded != null) {
+          tx = preDecoded;
+        } else if (standalone != null) {
+          tx = standalone.body();
+        } else {
+          tx = ConwayTx.decodeBody(rawBody);
+        }
+        // A certificate-free body contributes no stake certs: skip the body-map walk.
+        StakeDelegationCerts.TxStakeCerts certs =
+            tx.certificates().isEmpty()
+                ? StakeDelegationCerts.TxStakeCerts.EMPTY
+                : StakeDelegationCerts.fromTxBody(rawBody);
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
         ledgerState.applyTransaction(tx);
         ledgerState.accrueFees(tx.fee()); // fees fund the next epoch's reward pot
