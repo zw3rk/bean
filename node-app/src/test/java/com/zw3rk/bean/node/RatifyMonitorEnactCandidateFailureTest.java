@@ -1,0 +1,125 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.Test;
+
+/**
+ * PARAM-RESTORE phase 1: when the RATIFY candidate for a boundary cannot be computed,
+ * {@link RatifyMonitor#enactedIdsForEpoch} still answers empty (unchanged), but the failure is now
+ * counted and logged, and the governed-parameter sink is not called, so the schedule keeps the
+ * entry it had. Before this, the boundary was skipped without a trace.
+ */
+final class RatifyMonitorEnactCandidateFailureTest {
+
+  private static final byte[] PPARAMS = HexFormat.of().parseHex("8D000000000000000000000000820A00");
+
+  private static RatifyMonitor monitor(EpochSchedule epochs, Supplier<GovState> liveGov) {
+    return new RatifyMonitor(
+        epochs,
+        1000,
+        GovRelation.ROOT,
+        liveGov,
+        () -> VoteDelegationState.EMPTY,
+        (Credential c) -> 0L,
+        Map::of,
+        () -> PPARAMS,
+        epoch ->
+            new Inputs(
+                new DRepStakeDistribution(Map.of()),
+                cred -> false,
+                List.of(),
+                0L,
+                new CommitteeState(List.of(), Ratio.ZERO, false, false),
+                id -> 1_000_000L,
+                GovernanceEnactment.UNBOUNDED_TREASURY));
+  }
+
+  @Test
+  void aCandidateThatThrowsIsCountedLoggedAndStillAnswersEmpty() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m =
+        monitor(
+            epochs,
+            () -> {
+              throw new IllegalStateException("boom");
+            });
+    List<Long> delivered = new ArrayList<>();
+    m.setEnactedParameterUpdatesSink((epoch, updates) -> delivered.add(epoch));
+    assertEquals(0L, m.enactCandidateFailures());
+
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    List<?> ids;
+    try {
+      System.setErr(new PrintStream(err, true));
+      ids = m.enactedIdsForEpoch(1001);
+    } finally {
+      System.setErr(saved);
+    }
+
+    assertTrue(ids.isEmpty(), "the return value is unchanged: empty");
+    assertEquals(1L, m.enactCandidateFailures());
+    assertTrue(delivered.isEmpty(), "the sink is not called, so the schedule keeps its entry");
+    String log = err.toString();
+    assertTrue(log.contains("candidate for epoch 1001 failed"), log);
+    assertTrue(log.contains("boom"), log);
+    m.enactedIdsForEpoch(1002);
+    assertEquals(2L, m.enactCandidateFailures(), "one per failed boundary");
+  }
+
+  @Test
+  void aCandidateThatSucceedsIsNotCountedAndDeliversToTheSink() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m = monitor(epochs, () -> GovState.EMPTY);
+    List<Long> delivered = new ArrayList<>();
+    m.setEnactedParameterUpdatesSink((epoch, updates) -> delivered.add(epoch));
+
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    try {
+      System.setErr(new PrintStream(err, true));
+      m.enactedIdsForEpoch(1001);
+    } finally {
+      System.setErr(saved);
+    }
+
+    assertEquals(0L, m.enactCandidateFailures());
+    assertEquals(List.of(1001L), delivered, "an empty enactment is still delivered (clears)");
+    assertTrue(!err.toString().contains("failed"), err.toString());
+  }
+}

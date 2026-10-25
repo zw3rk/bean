@@ -1905,6 +1905,18 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
+  /** Boundaries whose enacted-set candidate threw in {@link #enactedIdsForEpoch}. */
+  private final java.util.concurrent.atomic.AtomicLong enactCandidateFailures =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * How many times {@link #enactedIdsForEpoch} could not compute its candidate and answered empty,
+   * so the enacted parameter updates of that boundary did not reach the governed schedules.
+   */
+  public long enactCandidateFailures() {
+    return enactCandidateFailures.get();
+  }
+
   /**
    * #31: the actions the candidate RATIFY enacts entering {@code epoch} — the source {@link
    * LedgerStateTracker} uses (only under the gated recurring enact) to return their deposits at the
@@ -1919,6 +1931,16 @@ public final class RatifyMonitor implements BlockSink {
     try {
       ids = candidateForEpoch(epoch).enactedIds();
     } catch (RuntimeException e) {
+      // PARAM-RESTORE: the schedules fed by the sink below keep their previous entry for this
+      // epoch, and until now nothing said so. Count and log it; the answer stays empty.
+      enactCandidateFailures.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: enacted-set candidate for epoch "
+              + epoch
+              + " failed; the enacted parameter updates for it are NOT delivered to the governed"
+              + " parameter schedules (they keep the entry they had): "
+              + e);
       return List.of();
     }
     // L-GOVPARAM: the same enacted set, as parameter updates. Isolated from the ids: a consumer
