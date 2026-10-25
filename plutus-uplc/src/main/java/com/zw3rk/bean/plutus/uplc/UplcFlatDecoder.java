@@ -675,11 +675,7 @@ public final class UplcFlatDecoder {
         // or per-branch-tagged sequence. Branches are positional: branch i handles constr tag i, so
         // assign constrTag = list index (matching the textual parser and the CEK's by-tag select).
         UplcAst.Term scrutinee = decodeTerm(r);
-        List<UplcAst.Term> branchTerms = decodeTermList(r);
-        List<UplcAst.Term.Branch> branches = new ArrayList<>();
-        for (int i = 0; i < branchTerms.size(); i++) {
-          branches.add(new UplcAst.Term.Branch(i, List.of(), branchTerms.get(i)));
-        }
+        List<UplcAst.Term.Branch> branches = decodeCaseBranches(r);
         yield new UplcAst.Term.Case(scrutinee, branches);
       }
       default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
@@ -785,7 +781,7 @@ public final class UplcFlatDecoder {
             case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
             case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
             case UNIT -> new UplcAst.Const.UnitValue();
-            case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
+            case BOOL -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
             // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
             // Data's Flat instance is `deriving via FlatViaSerialise` (FlatInstances.hs:126), whose
             // decode runs the full PlutusCore.Data.decodeData (Data.hs:208-307). bean used to store
@@ -1047,5 +1043,21 @@ public final class UplcFlatDecoder {
       terms.add(decodeTerm(r));
     }
     return terms;
+  }
+
+  /**
+   * Decode a case-branch list: the ordinary cons-bit term list, but assigning each branch its
+   * positional constr tag inline (branch {@code i} handles constr tag {@code i}) instead of
+   * materialising an intermediate term list and re-tagging it afterwards.
+   */
+  private static List<UplcAst.Term.Branch> decodeCaseBranches(FlatReader r) {
+    List<UplcAst.Term.Branch> branches = new ArrayList<>();
+    int tag = 0;
+    while (true) {
+      int more = r.readBit();
+      if (more == 0) break;
+      branches.add(new UplcAst.Term.Branch(tag++, List.of(), decodeTerm(r)));
+    }
+    return branches;
   }
 }

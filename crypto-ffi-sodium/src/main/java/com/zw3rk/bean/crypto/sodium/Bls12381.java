@@ -333,10 +333,16 @@ public final class Bls12381 {
       MemorySegment term = n > 0 ? arena.allocate(P1) : null;
       MemorySegment next = n > 0 ? arena.allocate(P1) : null;
       MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
+      // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
+      // input/affine/jacobian segments per element.
+      MemorySegment in = n > 0 ? arena.allocate(COMP_G1) : null;
+      MemorySegment affine = n > 0 ? arena.allocate(P1_AFFINE) : null;
+      MemorySegment jac = n > 0 ? arena.allocate(P1) : null;
       for (int i = 0; i < n; i++) {
         scalarSeg.fill((byte) 0);
         writeScalarLE(scalarSeg, scalars[i]);
-        P1_MULT.invokeExact(term, decodeG1Jac(arena, points[i]), scalarSeg, 255L);
+        decodeG1JacInto(in, affine, jac, points[i]);
+        P1_MULT.invokeExact(term, jac, scalarSeg, 255L);
         P1_ADD.invokeExact(next, acc, term);
         MemorySegment tmp = acc;
         acc = next;
@@ -430,11 +436,21 @@ public final class Bls12381 {
   }
 
   public static byte[] g1HashToGroup(byte[] msg, byte[] dst) {
+    return g1HashToGroup(msg, dst, null);
+  }
+
+  /**
+   * As {@link #g1HashToGroup(byte[], byte[])}, with blst's {@code aug} augmentation passed straight
+   * to hash-to-curve instead of concatenating it onto the message first. A {@code null}
+   * augmentation hashes exactly as the 2-arg form.
+   */
+  public static byte[] g1HashToGroup(byte[] msg, byte[] dst, byte[] aug) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment out = arena.allocate(P1);
       MemorySegment m = optBytes(arena, msg);
       MemorySegment d = optBytes(arena, dst);
-      HASH_TO_G1.invokeExact(out, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
+      MemorySegment a = optBytes(arena, aug);
+      HASH_TO_G1.invokeExact(out, m, (long) len(msg), d, (long) len(dst), a, (long) len(aug));
       return compressG1(arena, out);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_hashToGroup", t);
@@ -505,10 +521,16 @@ public final class Bls12381 {
       MemorySegment term = n > 0 ? arena.allocate(P2) : null;
       MemorySegment next = n > 0 ? arena.allocate(P2) : null;
       MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
+      // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
+      // input/affine/jacobian segments per element.
+      MemorySegment in = n > 0 ? arena.allocate(COMP_G2) : null;
+      MemorySegment affine = n > 0 ? arena.allocate(P2_AFFINE) : null;
+      MemorySegment jac = n > 0 ? arena.allocate(P2) : null;
       for (int i = 0; i < n; i++) {
         scalarSeg.fill((byte) 0);
         writeScalarLE(scalarSeg, scalars[i]);
-        P2_MULT.invokeExact(term, decodeG2Jac(arena, points[i]), scalarSeg, 255L);
+        decodeG2JacInto(in, affine, jac, points[i]);
+        P2_MULT.invokeExact(term, jac, scalarSeg, 255L);
         P2_ADD.invokeExact(next, acc, term);
         MemorySegment tmp = acc;
         acc = next;
@@ -778,6 +800,16 @@ public final class Bls12381 {
    */
   static boolean verifyPairingUnderDst(
       byte[] pkG2, byte[] msg, byte[] dst, byte[] sigG1, byte[] g2Generator) {
+    return verifyPairingUnderDst(pkG2, msg, dst, null, sigG1, g2Generator);
+  }
+
+  /**
+   * As {@link #verifyPairingUnderDst(byte[], byte[], byte[], byte[], byte[])}, with blst's {@code
+   * aug} augmentation passed straight to hash-to-curve instead of concatenating it onto the message
+   * first. A {@code null} augmentation verifies exactly as the 5-arg form.
+   */
+  static boolean verifyPairingUnderDst(
+      byte[] pkG2, byte[] msg, byte[] dst, byte[] aug, byte[] sigG1, byte[] g2Generator) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment pkAff;
       try {
@@ -794,9 +826,9 @@ public final class Bls12381 {
       try {
         MemorySegment m = optBytes(arena, msg);
         MemorySegment d = optBytes(arena, dst);
+        MemorySegment a = optBytes(arena, aug);
         MemorySegment hProj = arena.allocate(P1);
-        HASH_TO_G1.invokeExact(
-            hProj, m, (long) len(msg), d, (long) len(dst), MemorySegment.NULL, 0L);
+        HASH_TO_G1.invokeExact(hProj, m, (long) len(msg), d, (long) len(dst), a, (long) len(aug));
         // The hashed point converts straight from projective to affine (no subgroup check —
         // there was none on the chained g1HashToGroup + millerLoop path either).
         MemorySegment hAff = arena.allocate(P1_AFFINE);
@@ -1130,6 +1162,40 @@ public final class Bls12381 {
     return jac;
   }
 
+  /**
+   * {@link #decodeG1Jac} into caller-owned segments: the same uncompress (no subgroup check — MSM
+   * callers rely on it), with the input, affine, and jacobian scratch allocated once outside the
+   * loop instead of per element.
+   */
+  private static void decodeG1JacInto(
+      MemorySegment in, MemorySegment affine, MemorySegment jac, byte[] compressed)
+      throws Throwable {
+    checkLength(compressed, COMP_G1, "G1");
+    MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
+    int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
+    if (err != BLST_SUCCESS) {
+      throw new IllegalArgumentException("bls12_381 G1 uncompress failed (blst error " + err + ")");
+    }
+    P1_FROM_AFFINE.invokeExact(jac, affine);
+  }
+
+  /**
+   * {@link #decodeG2Jac} into caller-owned segments: the same uncompress (no subgroup check — MSM
+   * callers rely on it), with the input, affine, and jacobian scratch allocated once outside the
+   * loop instead of per element.
+   */
+  private static void decodeG2JacInto(
+      MemorySegment in, MemorySegment affine, MemorySegment jac, byte[] compressed)
+      throws Throwable {
+    checkLength(compressed, COMP_G2, "G2");
+    MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G2);
+    int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
+    if (err != BLST_SUCCESS) {
+      throw new IllegalArgumentException("bls12_381 G2 uncompress failed (blst error " + err + ")");
+    }
+    P2_FROM_AFFINE.invokeExact(jac, affine);
+  }
+
   private static void add1(MemorySegment out, MemorySegment a, MemorySegment b) throws Throwable {
     P1_ADD.invokeExact(out, a, b);
   }
@@ -1188,6 +1254,14 @@ public final class Bls12381 {
   }
 
   private static MemorySegment bytesIn(Arena arena, byte[] bytes, int expected, String which) {
+    checkLength(bytes, expected, which);
+    MemorySegment seg = arena.allocate(expected);
+    MemorySegment.copy(bytes, 0, seg, ValueLayout.JAVA_BYTE, 0, expected);
+    return seg;
+  }
+
+  /** Length validation shared by {@link #bytesIn} and the {@code *Into} scratch decodes. */
+  private static void checkLength(byte[] bytes, int expected, String which) {
     if (bytes == null || bytes.length != expected) {
       throw new IllegalArgumentException(
           "bls12_381 "
@@ -1197,9 +1271,6 @@ public final class Bls12381 {
               + " bytes, got "
               + (bytes == null ? "null" : bytes.length));
     }
-    MemorySegment seg = arena.allocate(expected);
-    MemorySegment.copy(bytes, 0, seg, ValueLayout.JAVA_BYTE, 0, expected);
-    return seg;
   }
 
   private static int len(byte[] b) {

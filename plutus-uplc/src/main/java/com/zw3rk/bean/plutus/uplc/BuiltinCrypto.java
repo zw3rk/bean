@@ -131,7 +131,7 @@ final class BuiltinCrypto {
     byte[] message = Builtins.getByteString(args, 1, "verifyEd25519");
     byte[] signature = Builtins.getByteString(args, 2, "verifyEd25519");
     boolean valid = Ed25519.verifyOrThrow(publicKey, message, signature);
-    return new UplcAst.Const.BoolValue(valid);
+    return UplcAst.Const.BoolValue.of(valid);
   }
 
   // ===========================================================================
@@ -186,26 +186,26 @@ final class BuiltinCrypto {
     if (s.compareTo(SECP256K1_N) >= 0)
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: s out of range");
     // Reject high-S signatures (BIP62 low-S rule): validate the key point first (PLT5-5), then
-    // return False without running ECDSASigner.
+    // return False without running ECDSASigner. The all-zero (r, s) probe decodes the key (throwing
+    // on an off-curve key, exactly as validateCompressedPublicKey did) and returns false on the
+    // zero range check — so no second public-key validation path is needed.
     if (s.compareTo(SECP256K1_N_HALF) > 0) {
       try {
-        com.zw3rk.bean.crypto.Secp256k1.validateCompressedPublicKey(publicKey);
+        com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(
+            publicKey, message, java.math.BigInteger.ZERO, java.math.BigInteger.ZERO);
       } catch (IllegalArgumentException e) {
         throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
       }
-      return new UplcAst.Const.BoolValue(false);
+      return UplcAst.Const.BoolValue.of(false);
     }
     try {
-      // Single decode: verifyOrThrow decompresses publicKey once BEFORE checking r/s <= 0, so an
-      // off-curve key with r==0 / s==0 still throws IllegalArgumentException (PLT5-5), while a
-      // valid key with r==0 / s==0 returns false.
-      boolean valid =
-          com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, signature);
-      return new UplcAst.Const.BoolValue(valid);
+      // Single parse above, single key decode inside verifyOrThrow — which decompresses publicKey
+      // once BEFORE checking r/s <= 0, so an off-curve key with r==0 / s==0 still throws
+      // IllegalArgumentException (PLT5-5), while a valid key with r==0 / s==0 returns false.
+      boolean valid = com.zw3rk.bean.crypto.Secp256k1.verifyOrThrow(publicKey, message, r, s);
+      return UplcAst.Const.BoolValue.of(valid);
     } catch (IllegalArgumentException e) {
       throw new CekMachine.CekException("verifyEcdsaSecp256k1Signature: invalid public key");
-    } catch (java.io.IOException e) {
-      throw new RuntimeException("secp256k1 signature decoding failed", e);
     }
   }
 
@@ -216,6 +216,6 @@ final class BuiltinCrypto {
     byte[] signature = Builtins.getByteString(args, 2, "verifySchnorrSecp256k1Signature");
     boolean valid =
         com.zw3rk.bean.crypto.SchnorrBip340.verifyOrThrow(publicKey, message, signature);
-    return new UplcAst.Const.BoolValue(valid);
+    return UplcAst.Const.BoolValue.of(valid);
   }
 }

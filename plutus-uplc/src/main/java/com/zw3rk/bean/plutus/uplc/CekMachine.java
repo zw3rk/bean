@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.RandomAccess;
 
 /**
  * The CEK (Control/Environment/Continuation) machine evaluator for UPLC.
@@ -72,9 +74,20 @@ public final class CekMachine {
       }
 
       public BuiltinApp withArg(CekValue arg) {
-        var newArgs = new ArrayList<CekValue>(args.size() + 1);
-        newArgs.addAll(args);
-        newArgs.add(arg);
+        // Immutable small lists: collecting an argument costs one list node instead of a growable
+        // ArrayList copy.
+        List<CekValue> newArgs =
+            switch (args.size()) {
+              case 0 -> List.of(arg);
+              case 1 -> List.of(args.get(0), arg);
+              case 2 -> List.of(args.get(0), args.get(1), arg);
+              default -> {
+                var next = new ArrayList<CekValue>(args.size() + 1);
+                next.addAll(args);
+                next.add(arg);
+                yield next;
+              }
+            };
         return new BuiltinApp(builtin, newArgs, forces);
       }
     }
@@ -897,6 +910,30 @@ public final class CekMachine {
    * Evaluate a builtin function with its CEK value arguments. Unwraps each CekValue.Con to its
    * underlying Const and delegates to {@link Builtins#evaluateBuiltin}.
    */
+  /**
+   * The validated constants of a saturated builtin application, viewed (not copied) over the
+   * argument list. Every element is a {@link CekValue.Con} — checked by the caller before
+   * constructing the view — so {@link #get} is a plain unwrap.
+   */
+  private static final class ConstArgsView extends AbstractList<UplcAst.Const>
+      implements RandomAccess {
+    private final List<CekValue> args;
+
+    ConstArgsView(List<CekValue> args) {
+      this.args = args;
+    }
+
+    @Override
+    public UplcAst.Const get(int index) {
+      return ((CekValue.Con) args.get(index)).value();
+    }
+
+    @Override
+    public int size() {
+      return args.size();
+    }
+  }
+
   static CekValue evalBuiltin(
       UplcAst.BuiltinFunction builtin, List<CekValue> args, CostModel costModel) {
     // The "special" builtins below may return non-constant values (a branch,
@@ -996,15 +1033,15 @@ public final class CekMachine {
         // not special — fall through to the generic const-argument path below
       }
     }
-    List<UplcAst.Const> constArgs = new ArrayList<>(args.size());
-    for (CekValue arg : args) {
-      UplcAst.Const c = forceToConst(arg);
-      if (c == null) {
+    // Validate up front (the exact same failure as the per-element unwrap below), then expose
+    // the constants through a view: no per-argument ArrayList, no per-constant copy.
+    for (int i = 0, n = args.size(); i < n; i++) {
+      if (!(args.get(i) instanceof CekValue.Con)) {
         throw new CekException(
-            "Builtin argument must be a constant, got " + arg.getClass().getSimpleName());
+            "Builtin argument must be a constant, got " + args.get(i).getClass().getSimpleName());
       }
-      constArgs.add(c);
     }
+    List<UplcAst.Const> constArgs = new ConstArgsView(args);
     // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
     // forced) input arg sizes, so it is known here; charging first means a builtin whose result
     // would exceed the budget throws BudgetExhausted before materializing that (potentially large)

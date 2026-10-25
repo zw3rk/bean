@@ -21,6 +21,7 @@ import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * A CBOR encoder that writes every data-item head in the canonical shortest form (RFC 8949 §4.2.1),
@@ -197,6 +198,44 @@ public final class CborWriter {
   /** Append pre-encoded CBOR verbatim (e.g. to embed a header as a bare item). */
   public CborWriter writeEncoded(byte[] rawCbor) {
     writeRaw(rawCbor);
+    return this;
+  }
+
+  /**
+   * Append this writer's buffered bytes to {@code destination} without copying through an
+   * intermediate array (shared-pair splicing). Returns the destination.
+   */
+  public CborWriter writeTo(CborWriter destination) {
+    Objects.requireNonNull(destination, "destination");
+    destination.ensure(len);
+    System.arraycopy(buf, 0, destination.buf, destination.len, len);
+    destination.len += len;
+    return destination;
+  }
+
+  /**
+   * Write a hex string as a CBOR byte string, decoding the digits directly into the buffer. The
+   * whole string is validated up front so invalid hex never leaves a partial byte-string header
+   * behind.
+   */
+  public CborWriter writeHexBytes(String hex) {
+    Objects.requireNonNull(hex, "hex");
+    if ((hex.length() & 1) != 0) {
+      throw new IllegalArgumentException("Odd-length hex string");
+    }
+    for (int i = 0, n = hex.length(); i < n; i++) {
+      if (Character.digit(hex.charAt(i), 16) < 0) {
+        throw new IllegalArgumentException("Invalid hex digit at index " + i);
+      }
+    }
+    int byteLen = hex.length() >>> 1;
+    writeTypeAndArgument(2, byteLen);
+    ensure(byteLen);
+    for (int i = 0, n = hex.length(); i < n; i += 2) {
+      buf[len++] =
+          (byte)
+              ((Character.digit(hex.charAt(i), 16) << 4) | Character.digit(hex.charAt(i + 1), 16));
+    }
     return this;
   }
 

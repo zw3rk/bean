@@ -183,39 +183,53 @@ public final class Secp256k1 {
    */
   public static boolean verifyOrThrow(byte[] publicKey, byte[] message, byte[] signature)
       throws java.io.IOException {
-    // Validate the key shape up front: 33-byte compressed (0x02/0x03) or 65-byte uncompressed
-    // (0x04). A wrong length keeps ensureUncompressed's exact refusal; a wrong prefix is a bad
-    // encoding.
-    if (publicKey.length != 33 && publicKey.length != 65) {
-      throw new IllegalArgumentException("Invalid public key length: " + publicKey.length);
+    if (publicKey == null || message == null || signature == null) {
+      throw new IllegalArgumentException("secp256k1 verifyOrThrow: null input");
     }
-    if (!((publicKey.length == 33 && (publicKey[0] == 0x02 || publicKey[0] == 0x03))
-        || (publicKey.length == 65 && publicKey[0] == 0x04))) {
-      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
-    }
-    // Single ECPoint decompression (decodePoint also rejects an x-coordinate that is not on the
-    // curve). The old path decompressed twice: once in ensureUncompressed to re-encode
-    // uncompressed, and again on that encoding.
-    ECPoint q = DOMAIN.getCurve().decodePoint(publicKey);
-    if (q.isInfinity()) {
-      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
-    }
-
-    // Parse signature
+    checkKeyShape(publicKey);
+    // Parse signature once (compact zero-slice, no copyOfRange temporaries; DER via
+    // ASN1Sequence.getInstance, which validates the structure and accepts both DER and DL sequence
+    // encodings). The single ECPoint decompression and the r/s range check happen in the shared
+    // tail below — the decompression strictly before the range check (PLT5-5).
     BigInteger r, s;
     if (signature.length == 64) {
-      // Compact format: 32 bytes r, 32 bytes s — zero-slice parse, no copyOfRange temporaries.
+      // Compact format: 32 bytes r, 32 bytes s.
       r = new BigInteger(1, signature, 0, 32);
       s = new BigInteger(1, signature, 32, 32);
     } else {
-      // DER format. ASN1Sequence.getInstance validates the structure and accepts both DER and DL
-      // sequence encodings — the old (DERSequence) cast threw ClassCastException on a non-DER
-      // sequence form (which the lenient catch in verify() then turned into a spurious "false").
       ASN1Sequence seq = ASN1Sequence.getInstance(signature);
       r = ((ASN1Integer) seq.getObjectAt(0)).getValue();
       s = ((ASN1Integer) seq.getObjectAt(1)).getValue();
     }
+    return verifyDecoded(publicKey, message, r, s);
+  }
 
+  /**
+   * Verify an already-parsed {@code (r, s)} against {@code publicKey} with full validation — throws
+   * on malformed inputs. The single ECPoint decompression runs before the {@code r}/{@code s} range
+   * check, so an off-curve key throws even when {@code r} or {@code s} is out of range (PLT5-5).
+   * Callers that parsed the signature themselves (no re-parse here) use this.
+   */
+  public static boolean verifyOrThrow(
+      byte[] publicKey, byte[] message, BigInteger r, BigInteger s) {
+    if (publicKey == null || message == null || r == null || s == null) {
+      throw new IllegalArgumentException("secp256k1 verifyOrThrow: null input");
+    }
+    if (message.length != 32) {
+      throw new IllegalArgumentException(
+          "secp256k1 verifyOrThrow: message must be 32 bytes, got " + message.length);
+    }
+    return verifyDecoded(publicKey, message, r, s);
+  }
+
+  /**
+   * The shared tail: validate the key shape, decompress once, range-check {@code r}/{@code s},
+   * verify. General message lengths are the caller's contract (the 3-arg form is permissive; the
+   * {@link BigInteger} form pins 32 bytes itself).
+   */
+  private static boolean verifyDecoded(
+      byte[] publicKey, byte[] message, BigInteger r, BigInteger s) {
+    ECPoint q = decodeKeyPoint(publicKey);
     // An out-of-range half is not a verifying signature (the signer returned false for these, and
     // verify() maps every refusal to false the same way).
     BigInteger n = DOMAIN.getN();
@@ -223,5 +237,29 @@ public final class Secp256k1 {
       return false;
     }
     return verifyPoint(q, message, r, s);
+  }
+
+  /** Validate the key shape up front: 33-byte compressed (0x02/0x03) or 65-byte uncompressed. */
+  private static void checkKeyShape(byte[] publicKey) {
+    if (publicKey.length != 33 && publicKey.length != 65) {
+      throw new IllegalArgumentException("Invalid public key length: " + publicKey.length);
+    }
+    if (!((publicKey.length == 33 && (publicKey[0] == 0x02 || publicKey[0] == 0x03))
+        || (publicKey.length == 65 && publicKey[0] == 0x04))) {
+      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
+    }
+  }
+
+  /**
+   * Validate the key shape and decompress it once (decodePoint also rejects an x-coordinate that is
+   * not on the curve).
+   */
+  private static ECPoint decodeKeyPoint(byte[] publicKey) {
+    checkKeyShape(publicKey);
+    ECPoint q = DOMAIN.getCurve().decodePoint(publicKey);
+    if (q.isInfinity()) {
+      throw new IllegalArgumentException("Invalid secp256k1 public key encoding");
+    }
+    return q;
   }
 }

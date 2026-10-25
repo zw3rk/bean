@@ -161,7 +161,18 @@ public final class UplcAst {
 
     record UnitValue() implements Const {}
 
-    record BoolValue(boolean value) implements Const {}
+    record BoolValue(boolean value) implements Const {
+      /** Shared {@code False} instance — booleans are values, so every use can share one. */
+      public static final BoolValue FALSE = new BoolValue(false);
+
+      /** Shared {@code True} instance — booleans are values, so every use can share one. */
+      public static final BoolValue TRUE = new BoolValue(true);
+
+      /** The shared instance for {@code value}, avoiding one allocation per boolean result. */
+      public static BoolValue of(boolean value) {
+        return value ? TRUE : FALSE;
+      }
+    }
 
     record DataValue(byte[] cbor) implements Const {
       public DataValue {

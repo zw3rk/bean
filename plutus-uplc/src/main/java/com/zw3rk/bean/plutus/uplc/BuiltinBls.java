@@ -68,7 +68,7 @@ final class BuiltinBls {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_equal"), args, 2);
     byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
     byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
-    return new UplcAst.Const.BoolValue(Bls12381.g1Equal(a, b));
+    return UplcAst.Const.BoolValue.of(Bls12381.g1Equal(a, b));
   }
 
   static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
@@ -116,7 +116,7 @@ final class BuiltinBls {
 
   static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_equal"), args, 2);
-    return new UplcAst.Const.BoolValue(Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
+    return UplcAst.Const.BoolValue.of(Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
   }
 
   static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {
@@ -203,7 +203,7 @@ final class BuiltinBls {
 
   static UplcAst.Const blsFinalVerify(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_finalVerify", args, 2);
-    return new UplcAst.Const.BoolValue(
+    return UplcAst.Const.BoolValue.of(
         Bls12381.finalVerify(mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
 
@@ -221,7 +221,7 @@ final class BuiltinBls {
 
   static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_G1_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(
+    return UplcAst.Const.BoolValue.of(
         Bls12381.g1VerifyAggregate(
             Builtins.getByteString(args, 0, "bls12_381_G1_verifyAggregate"),
             Builtins.getByteString(args, 1, "bls12_381_G1_verifyAggregate")));
@@ -229,7 +229,7 @@ final class BuiltinBls {
 
   static UplcAst.Const blsG2VerifyAggregate(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_G2_verifyAggregate", args, 2);
-    return new UplcAst.Const.BoolValue(
+    return UplcAst.Const.BoolValue.of(
         Bls12381.g2VerifyAggregate(
             Builtins.getByteString(args, 0, "bls12_381_G2_verifyAggregate"),
             Builtins.getByteString(args, 1, "bls12_381_G2_verifyAggregate")));
@@ -237,7 +237,7 @@ final class BuiltinBls {
 
   static UplcAst.Const blsGgVerifyAggregate(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_GG_verifyAggregate", args, 3);
-    return new UplcAst.Const.BoolValue(
+    return UplcAst.Const.BoolValue.of(
         Bls12381.ggVerifyAggregate(
             Builtins.getByteString(args, 0, "bls12_381_GG_verifyAggregate"),
             Builtins.getByteString(args, 1, "bls12_381_GG_verifyAggregate")));
