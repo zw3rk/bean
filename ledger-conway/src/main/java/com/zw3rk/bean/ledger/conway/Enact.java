@@ -67,29 +67,168 @@ public final class Enact {
   private static final System.Logger LOG = System.getLogger(Enact.class.getName());
 
   /**
-   * How many {@code protocol_param_update} entries were tolerated-but-skipped because their index
-   * exceeded the served pparams array. Non-zero means bean's enacted parameters have diverged from
-   * the network's; exposed so a monitor can alarm on it rather than waiting for the symptom.
+   * How many {@code protocol_param_update} entries this process skipped because their index lies
+   * past the end of the array they were applied to, counted once per (key, update) within a short
+   * window ({@link #SKIP_WINDOW_NANOS}). One enacted update is applied to the RATIFY monitor's own
+   * working copy by several recomputations of the same boundary ({@code
+   * RatifyMonitor.candidateForEpoch}, called by each consumer of the candidate) within
+   * milliseconds, and each skips the same key; they must not multiply the count. The same update
+   * at a later boundary, or a different update for the same key, counts again.
+   *
+   * <p>This counts what the array handed to {@link #applyParameterChange} could not hold. It is
+   * <em>not</em> a measure of network divergence: components registered through {@link
+   * #registerFollower} follow keys from the enacted updates without this array.
    */
   private static final java.util.concurrent.atomic.AtomicLong skippedUpdateKeys =
       new java.util.concurrent.atomic.AtomicLong();
 
-  /** Total {@code protocol_param_update} entries dropped for want of a wide enough served array. */
+  /** How long a reported skip is remembered; the passes of one boundary are within 200 ms. */
+  static final long SKIP_WINDOW_NANOS = 60_000_000_000L;
+
+  /** Backstop on remembered skips; the oldest (first-in, first-out) is forgotten first. */
+  private static final int SEEN_SKIPS_CAP = 1024;
+
+  /** Time source for the dedupe window; tests substitute it. */
+  private static volatile java.util.function.LongSupplier skipClock = System::nanoTime;
+
+  /** One skipped entry: the key plus the exact bytes of the update it arrived in. */
+  private record SkipId(long key, java.nio.ByteBuffer update) {}
+
+  /** Skip → time of first report, in insertion (= age) order. Guarded by itself. */
+  private static final java.util.LinkedHashMap<SkipId, Long> SEEN_SKIPS =
+      new java.util.LinkedHashMap<>();
+
+  /** Whether (key, update) is not already reported within the window; records it. */
+  private static boolean firstSkip(long key, byte[] update) {
+    SkipId id = new SkipId(key, java.nio.ByteBuffer.wrap(update.clone()));
+    synchronized (SEEN_SKIPS) {
+      long now = skipClock.getAsLong();
+      var it = SEEN_SKIPS.values().iterator();
+      while (it.hasNext() && now - it.next() >= SKIP_WINDOW_NANOS) {
+        it.remove();
+      }
+      if (SEEN_SKIPS.containsKey(id)) {
+        return false;
+      }
+      SEEN_SKIPS.put(id, now);
+      if (SEEN_SKIPS.size() > SEEN_SKIPS_CAP) {
+        var eldest = SEEN_SKIPS.values().iterator();
+        eldest.next();
+        eldest.remove();
+      }
+      return true;
+    }
+  }
+
+  /** Substitute the dedupe clock (nanoseconds). For tests; {@link #resetSkipStateForTesting}. */
+  static void setSkipClockForTesting(java.util.function.LongSupplier clock) {
+    skipClock = clock;
+  }
+
+  /** Forget reported skips, restore the real clock and zero the counter. For tests. */
+  static void resetSkipStateForTesting() {
+    synchronized (SEEN_SKIPS) {
+      SEEN_SKIPS.clear();
+    }
+    skipClock = System::nanoTime;
+    skippedUpdateKeys.set(0);
+  }
+
+  private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.Set<String>>
+      FOLLOWERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * Declare that {@code component} follows update key {@code key} from the enacted updates
+   * regardless of this array. Called by the code that actually installs the consumer, so the skip
+   * message names only followers that exist in this process. Thread-safe and idempotent (a boot
+   * harness may boot several times per JVM).
+   */
+  public static void registerFollower(long key, String component) {
+    FOLLOWERS
+        .computeIfAbsent(key, k -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+        .add(component);
+  }
+
+  /** The components registered as following {@code key}, sorted; empty when none. */
+  public static java.util.SortedSet<String> followersOf(long key) {
+    java.util.Set<String> who = FOLLOWERS.get(key);
+    return who == null ? new java.util.TreeSet<>() : new java.util.TreeSet<>(who);
+  }
+
+  /** Forget every registered follower. For tests. */
+  public static void resetFollowersForTesting() {
+    FOLLOWERS.clear();
+  }
+
+  /**
+   * {@code protocol_param_update} entries skipped for want of a wide enough array, once per (key,
+   * update) within a short window (see the counter's note; not a divergence measure).
+   */
   public static long skippedUpdateKeyCount() {
     return skippedUpdateKeys.get();
   }
 
-  /**
-   * {@link #skippedUpdateKeyCount} in Prometheus text form. Non-zero means an enacted parameter
-   * change was not applied for want of a wide enough served array (see the counter's note).
-   */
+  /** {@link #skippedUpdateKeyCount} in Prometheus text form. */
   public static String prometheus() {
-    return "# HELP bean_enact_skipped_update_keys_total protocol_param_update entries not enacted"
-        + " because the served pparams array is too short for their index (cumulative)\n"
+    return "# HELP bean_enact_skipped_update_keys_total protocol_param_update entries"
+        + " skipped because the array they were applied to is too short for their index; other"
+        + " components may follow those keys separately, so this is not a count of parameters"
+        + " the node failed to follow (cumulative, per (key, update) within a short window)\n"
         + "# TYPE bean_enact_skipped_update_keys_total counter\n"
         + "bean_enact_skipped_update_keys_total "
         + skippedUpdateKeyCount()
         + "\n";
+  }
+
+  private static final String[] UPDATE_KEY_NAMES = {
+    "maxRefScriptSizePerBlock", // 34
+    "maxRefScriptSizePerTx", // 35
+    "refScriptCostStride", // 36
+    "refScriptCostMultiplier", // 37
+    "maxPledgeLeverage", // 38
+    "minPoolMargin", // 39
+    "leiosAnnouncementPeriodLength", // 40
+    "leiosVotePeriodLength", // 41
+    "leiosDiffusionPeriodLength", // 42
+    "leiosCommitteeSize", // 43
+    "leiosQuorumStakeThreshold", // 44
+    "maxEndorserBlockReferencesSize", // 45
+    "maxEndorserBlockTxsSize", // 46
+    "maxEndorserBlockExecutionUnits", // 47
+    "maxRefScriptSizePerEndorserBlock", // 48
+    "perasMinCandidateBlockAge", // 49
+    "perasHealingFactor", // 50
+    "perasCertBoost", // 51
+    "perasTargetCommitteeSize", // 52
+    "perasBootstrapRound", // 53
+    "perasQuorumThresholdSafetyMargin", // 54
+    "refInputsCostPerMultiAssetPolicy", // 55
+    "refInputsCostPerDatumByte" // 56
+  };
+
+  /** The parameter name of Dijkstra update key {@code key} (34..56), or {@code null}. */
+  static String updateKeyName(long key) {
+    int i = (int) key - 34;
+    return key >= 34 && i < UPDATE_KEY_NAMES.length ? UPDATE_KEY_NAMES[i] : null;
+  }
+
+  /**
+   * The log line for one skipped entry: what was skipped, in which array, that THIS copy keeps its
+   * old value, and which component (if any) is registered as following the key regardless. Pure,
+   * for tests.
+   */
+  static String skippedKeyMessage(long key, int idx, int arrayLength, long skippedSoFar) {
+    String name = updateKeyName(key);
+    java.util.SortedSet<String> who = followersOf(key);
+    String follower =
+        who.isEmpty()
+            ? "no component in this process follows it"
+            : String.join(", ", who) + " follows it";
+    return String.format(
+        "[enact] protocol_param_update key %d%s maps to array index %d, but the array it was"
+            + " applied to holds only %d entries — this copy keeps its old value; %s"
+            + " (distinct skips so far: %d)",
+        key, name == null ? "" : " (" + name + ")", idx, arrayLength, follower, skippedSoFar);
   }
 
   private Enact() {}
@@ -97,7 +236,11 @@ public final class Enact {
   /** The positional index of {@code protocolVersion} in the Conway PParams array. */
   public static final int PROTOCOL_VERSION_INDEX = 12;
 
-  /** The highest {@code protocol_param_update} key any era bean follows can carry. */
+  /**
+   * The highest {@code protocol_param_update} key available without a Leios generation: 48. Under
+   * {@link LeiosPrototype#W42} keys up to {@link DijkstraW41Parameters#LAST_UPDATE_KEY} (56) are
+   * mapped too, see {@link #arrayIndexForUpdateKey}.
+   */
   public static final int MAX_UPDATE_KEY = 48;
 
   /** The {@code protocol_param_update} key of {@code costModels}. */
@@ -119,13 +262,15 @@ public final class Enact {
   /**
    * The PParams positional-array index a {@code protocol_param_update} map key maps to, or {@code
    * -1} for keys that do not correspond to an updatable parameter (12–15, which the non-updatable
-   * {@code protocolVersion} occupies in the array, and anything out of range).
+   * {@code protocolVersion} occupies in the array, 49–56 unless {@link LeiosPrototype#W42} is
+   * armed, and anything else out of range).
    *
-   * <p>The window runs to <b>48</b>, not 33: Dijkstra adds the ref-script fee tiers (34–37), max
-   * pledge leverage (38) and min pool margin (39), and cardano-ledger#6002 adds the nine Leios
-   * parameters (40–48). {@code applyParameterChange} treats an unmapped key as a malformed proposal
-   * and throws, so leaving them out meant that ratifying any Dijkstra-era parameter change aborted
-   * the whole epoch boundary's enactment and left bean serving stale parameters.
+   * <p>The window runs to <b>48</b> (56 under W42, see below), not 33: Dijkstra adds the
+   * ref-script fee tiers (34–37), max pledge leverage (38) and min pool margin (39), and
+   * cardano-ledger#6002 adds the nine Leios parameters (40–48). {@code applyParameterChange}
+   * treats an unmapped key as a malformed proposal and throws, so leaving them out meant that
+   * ratifying any Dijkstra-era parameter change aborted the whole epoch boundary's enactment and
+   * left bean serving stale parameters.
    *
    * <p><b>[inferred]</b> The index mapping simply continues past 33 ({@code key - 3}), which
    * assumes the served Dijkstra parameters array appends 34–48 in tag order after Conway's 31
@@ -166,19 +311,18 @@ public final class Enact {
     CborReader r = new CborReader(MemorySegment.ofArray(protocolParamUpdate));
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
-    BitSet seen = new BitSet(MAX_UPDATE_KEY + 1);
+    BitSet seen = new BitSet(DijkstraW41Parameters.LAST_UPDATE_KEY + 1);
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       long key = r.readUInt();
       byte[] value = raw(r.readRawItem());
       int idx = arrayIndexForUpdateKey(key);
       if (idx < 0) {
-        // AR4-11b: a key that maps to NO updatable parameter (the 12–15 protocolVersion gap, or
-        // out of the 0–48 range) is a malformed ParameterChange — upstream fails the
-        // proposal DECODE rather than silently dropping the entry, which would quietly enact a
-        // DIFFERENT change than the one on the wire. Reject it. (The enact path is gated off by
-        // default, -Dcardano.bean.ratify.enact; a caller treats a throw as "do not enact this
-        // candidate".) A valid key whose index simply exceeds a shorter served array is NOT this
-        // case — it is tolerated (skipped) below, the prior behaviour, so a pre-Conway-length
+        // AR4-11b: a key that maps to NO updatable parameter (the 12–15 protocolVersion gap, out of
+        // the 0–48 range, or 49–56 while W42 is not armed) is a malformed ParameterChange —
+        // upstream fails the proposal DECODE rather than silently dropping the entry, which would
+        // quietly enact a DIFFERENT change than the one on the wire. Reject it. (A caller treats a
+        // throw as "do not enact this candidate".) A valid key whose index simply exceeds a shorter
+        // served array is NOT this case — it is tolerated (skipped) below, so a pre-Conway-length
         // array does not reject a Conway-era update.
         throw new IllegalArgumentException(
             "protocol_param_update carries an unknown/non-updatable key " + key);
@@ -211,23 +355,16 @@ public final class Enact {
                 ? CostModels.updateEncoded(fields.get(idx), value)
                 : value);
       } else {
-        // Tolerated, but never SILENT. The skip itself is deliberate (see the javadoc above): a
-        // valid key whose index exceeds a shorter served array must not reject the whole update.
-        // But a dropped enactment diverges bean's parameters from the network's permanently and
-        // with no other signal — exactly the failure the sigma census and the sub-level fold guard
-        // exist to make loud. Upstream (post-9edd1c66) added update keys 38-48, so this is now
-        // reachable in practice whenever bean serves a shorter array than the enacted era's, and
-        // the operator needs to see it the first time rather than infer it from drifting pparams.
-        skippedUpdateKeys.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            () ->
-                String.format(
-                    "[enact] protocol_param_update key %d maps to array index %d, but the served"
-                        + " pparams array holds only %d entries — the change is NOT enacted."
-                        + " bean's parameters will differ from the network's until the served"
-                        + " array is widened to the enacted era's shape (skipped so far: %d)",
-                    key, idx, fields.size(), skippedUpdateKeys.get()));
+        // Tolerated, but never SILENT: a valid key whose index exceeds a shorter array must not
+        // reject the whole update, but the operator should see it once. The same enacted update is
+        // applied by several passes, so report each (key, update) once. Whether the node still
+        // follows the key through another component is the message's business.
+        if (firstSkip(key, protocolParamUpdate)) {
+          long total = skippedUpdateKeys.incrementAndGet();
+          final int arrayLength = fields.size();
+          LOG.log(
+              System.Logger.Level.WARNING, () -> skippedKeyMessage(key, idx, arrayLength, total));
+        }
       }
     }
     return encodeArray(fields);

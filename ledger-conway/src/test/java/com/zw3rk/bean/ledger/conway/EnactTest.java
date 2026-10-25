@@ -28,6 +28,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -39,6 +40,12 @@ import org.junit.jupiter.api.Test;
  * replaces idx 12.
  */
 final class EnactTest {
+
+  /** The skip counter and its once-per-(key, update) memory are static; start each test clean. */
+  @BeforeEach
+  void freshSkipState() {
+    Enact.resetSkipStateForTesting();
+  }
 
   /** A 31-field Conway PParams positional array: idx i = uint i, except idx 12 = [pvMajor, 0]. */
   private static byte[] pparams(int pvMajor) {
@@ -136,9 +143,9 @@ final class EnactTest {
     // array must not reject the whole update (a pre-Conway-length array would otherwise refuse a
     // Conway-era change). What must not happen is that it is silent. Upstream added update keys
     // 38-48 after bean's pinned revision, so a real ParameterChange on one of them, applied
-    // against a 31-entry Conway array, is dropped — and bean's enacted parameters then differ from
-    // the network's for the rest of the chain with no other signal. The counter is how an operator
-    // learns that the first time instead of inferring it from drifting parameters.
+    // against a 31-entry Conway array, is not applied to THAT copy (other components may follow
+    // the key from the enacted updates). The counter is how an operator learns that the array was
+    // too short, instead of inferring it from the log alone.
     long before = Enact.skippedUpdateKeyCount();
     byte[] base = pparams(9);
 

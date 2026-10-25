@@ -20,6 +20,7 @@ import static com.zw3rk.bean.node.FullNodeMain.buildRatifyMonitor;
 
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -182,6 +183,16 @@ final class ValidationStage {
         refScriptCapSchedule != null && mempool != null && fromGenesisMempoolBase != null
             ? refScriptCapSchedule.mempoolSink(mempool, fromGenesisMempoolBase)
             : null;
+    // Enact reports a skipped key in its own array copy; name only followers installed here.
+    if (caps != null) {
+      Enact.registerFollower(34, "RefScriptCapSchedule");
+      Enact.registerFollower(35, "RefScriptCapSchedule");
+    }
+    if (leiosParamsSchedule != null) {
+      for (int key = 40; key <= 48; key++) {
+        Enact.registerFollower(key, "LeiosParamsSchedule");
+      }
+    }
     if (leiosParamsSchedule == null) {
       return caps;
     }

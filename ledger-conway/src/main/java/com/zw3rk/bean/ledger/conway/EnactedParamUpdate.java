@@ -73,6 +73,28 @@ public record EnactedParamUpdate(
   /** Dijkstra key 38: {@code StrictMaybe NonNegativeInterval ; max pledge leverage (CIP-50)}. */
   static final int MAX_PLEDGE_LEVERAGE_KEY = 38;
 
+  /** Every update key this record reads (the ones {@link #decode} keeps). */
+  private static final int[] FOLLOWED_KEYS = {
+    KEY_DEPOSIT_KEY,
+    POOL_DEPOSIT_KEY,
+    N_OPT_KEY,
+    A0_KEY,
+    RHO_KEY,
+    TAU_KEY,
+    GOV_ACTION_LIFETIME_KEY,
+    MAX_PLEDGE_LEVERAGE_KEY
+  };
+
+  /**
+   * Tell {@link Enact} that {@code component} reads these keys from the enacted updates, so a
+   * skipped key in an array copy is reported as followed. Call where the reader is installed.
+   */
+  public static void registerFollower(String component) {
+    for (int key : FOLLOWED_KEYS) {
+      Enact.registerFollower(key, component);
+    }
+  }
+
   /** Without the key deposit — the shape before X38: an update that does not set key 5. */
   public EnactedParamUpdate(
       OptionalLong nOpt,
