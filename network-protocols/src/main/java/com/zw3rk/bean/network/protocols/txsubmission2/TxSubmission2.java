@@ -114,17 +114,7 @@ public final class TxSubmission2 {
         yield w.writeBreak().toByteArray();
       }
       case TxSubmission2Message.ReplyTxs r -> {
-        // [era, #6.24(tx)]: 2-array head + uint + tag + bstr head + the tx bytes.
-        int capacity = 16;
-        for (byte[] tx : r.txs()) {
-          capacity += tx.length + 8;
-        }
-        CborWriter w =
-            new CborWriter(capacity).writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
-        for (byte[] tx : r.txs()) {
-          writeTx(w, tx, eraIndex);
-        }
-        yield w.writeBreak().toByteArray();
+        yield encodeReplyTxs(r.txs(), eraIndex);
       }
     };
   }
@@ -134,9 +124,72 @@ public final class TxSubmission2 {
     w.writeArrayHeader(2).writeUInt(eraIndex).writeBytes(txId);
   }
 
-  /** A tx on the wire: the era arm {@code [eraIndex, #6.24(bstr .cbor tx)]}. */
-  private static void writeTx(CborWriter w, byte[] tx, int eraIndex) {
-    w.writeArrayHeader(2).writeUInt(eraIndex).writeCborInCbor(tx);
+  /**
+   * {@code ReplyTxs} in a single allocation: the outer {@code [3, [_ ...]]} framing is four fixed
+   * bytes, the era arm is identical for every tx so its bytes are encoded once, and each tx
+   * contributes exactly {@link #txWireSize} (tag 24 + byte-string head + tx). Byte-identical to the
+   * {@code [2, era, #6.24(bstr tx)]} per-tx writer encoding this replaces.
+   */
+  private static byte[] encodeReplyTxs(List<byte[]> txs, int eraIndex) {
+    byte[] eraArm = new CborWriter(8).writeArrayHeader(2).writeUInt(eraIndex).toByteArray();
+    int total = 4; // 0x82 0x03 0x9F ... 0xFF
+    for (byte[] tx : txs) {
+      total += eraArm.length + (int) txWireSize(tx.length);
+    }
+    byte[] out = new byte[total];
+    out[0] = (byte) 0x82;
+    out[1] = (byte) 0x03;
+    out[2] = (byte) 0x9F;
+    int pos = 3;
+    for (byte[] tx : txs) {
+      System.arraycopy(eraArm, 0, out, pos, eraArm.length);
+      pos += eraArm.length;
+      out[pos++] = (byte) 0xD8; // tag(24)
+      out[pos++] = (byte) 0x18;
+      pos = putBytesHead(out, pos, tx.length);
+      System.arraycopy(tx, 0, out, pos, tx.length);
+      pos += tx.length;
+    }
+    out[pos] = (byte) 0xFF;
+    return out;
+  }
+
+  /**
+   * Write the canonical byte-string head for {@code n} payload bytes (major type 2) at {@code pos};
+   * returns the position after it.
+   */
+  private static int putBytesHead(byte[] out, int pos, int n) {
+    long v = Integer.toUnsignedLong(n);
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      out[pos] = (byte) (0x40 | v);
+      return pos + 1;
+    } else if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      out[pos] = (byte) 0x58;
+      out[pos + 1] = (byte) v;
+      return pos + 2;
+    } else if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      out[pos] = (byte) 0x59;
+      out[pos + 1] = (byte) (v >> 8);
+      out[pos + 2] = (byte) v;
+      return pos + 3;
+    } else if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      out[pos] = (byte) 0x5A;
+      out[pos + 1] = (byte) (v >> 24);
+      out[pos + 2] = (byte) (v >> 16);
+      out[pos + 3] = (byte) (v >> 8);
+      out[pos + 4] = (byte) v;
+      return pos + 5;
+    }
+    out[pos] = (byte) 0x5B;
+    out[pos + 1] = (byte) (v >> 56);
+    out[pos + 2] = (byte) (v >> 48);
+    out[pos + 3] = (byte) (v >> 40);
+    out[pos + 4] = (byte) (v >> 32);
+    out[pos + 5] = (byte) (v >> 24);
+    out[pos + 6] = (byte) (v >> 16);
+    out[pos + 7] = (byte) (v >> 8);
+    out[pos + 8] = (byte) v;
+    return pos + 9;
   }
 
   // ----- wire size -----

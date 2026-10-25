@@ -273,7 +273,7 @@ public final class PraosHeaderCodec {
    * @throws CborException on any byte sequence the Haskell decoder of this process's generation
    *     refuses
    */
-  static Header readForSummary(CborReader source, int eraIndex) {
+  public static Header readForSummary(CborReader source, int eraIndex) {
     return read(source, eraIndex, rules, true);
   }
 

@@ -109,11 +109,92 @@ public final class ChainSync {
 
   /** {@code header} is the verbatim era-tagged CBOR item, spliced in unchanged. */
   public static byte[] rollForward(byte[] header, Tip tip) {
-    // PERF-ALLOC-4-4: size for the header plus the array/tag/tip framing.
-    CborWriter w = new CborWriter(header.length + 64);
-    w.writeArrayHeader(3).writeUInt(MSG_ROLL_FORWARD).writeEncoded(header);
-    writeTip(w, tip);
-    return w.toByteArray();
+    // Single allocation: the two-byte fixed prefix, the verbatim header item, then the tip —
+    // byte-identical to the writer path (canonical shortest-form heads throughout).
+    Point point = tip.point();
+    byte[] hash = point.isOrigin() ? null : point.hash();
+    int pointLen =
+        point.isOrigin() ? 1 : 1 + uintSize(point.slotNo()) + uintSize(hash.length) + hash.length;
+    byte[] out = new byte[2 + header.length + 1 + pointLen + uintSize(tip.blockNo())];
+    out[0] = (byte) 0x83; // array(3)
+    out[1] = (byte) MSG_ROLL_FORWARD;
+    int pos = 2;
+    System.arraycopy(header, 0, out, pos, header.length);
+    pos += header.length;
+    out[pos++] = (byte) 0x82; // array(2): the tip
+    if (point.isOrigin()) {
+      out[pos++] = (byte) 0x80; // array(0)
+    } else {
+      out[pos++] = (byte) 0x82; // array(2)
+      pos = putHead(out, pos, point.slotNo());
+      pos = putBytesHead(out, pos, hash.length);
+      System.arraycopy(hash, 0, out, pos, hash.length);
+      pos += hash.length;
+    }
+    pos = putHead(out, pos, tip.blockNo());
+    return out;
+  }
+
+  /** Canonical head size for the unsigned integer {@code v} (major type 0). */
+  private static int uintSize(long v) {
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      return 1;
+    } else if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      return 2;
+    } else if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      return 3;
+    } else if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      return 5;
+    }
+    return 9;
+  }
+
+  /**
+   * Write the canonical head for the unsigned integer {@code v} (major type 0) at {@code pos};
+   * returns the position after it.
+   */
+  private static int putHead(byte[] out, int pos, long v) {
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      out[pos] = (byte) v;
+      return pos + 1;
+    } else if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      out[pos] = (byte) 0x18;
+      out[pos + 1] = (byte) v;
+      return pos + 2;
+    } else if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      out[pos] = (byte) 0x19;
+      out[pos + 1] = (byte) (v >> 8);
+      out[pos + 2] = (byte) v;
+      return pos + 3;
+    } else if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      out[pos] = (byte) 0x1A;
+      out[pos + 1] = (byte) (v >> 24);
+      out[pos + 2] = (byte) (v >> 16);
+      out[pos + 3] = (byte) (v >> 8);
+      out[pos + 4] = (byte) v;
+      return pos + 5;
+    }
+    out[pos] = (byte) 0x1B;
+    out[pos + 1] = (byte) (v >> 56);
+    out[pos + 2] = (byte) (v >> 48);
+    out[pos + 3] = (byte) (v >> 40);
+    out[pos + 4] = (byte) (v >> 32);
+    out[pos + 5] = (byte) (v >> 24);
+    out[pos + 6] = (byte) (v >> 16);
+    out[pos + 7] = (byte) (v >> 8);
+    out[pos + 8] = (byte) v;
+    return pos + 9;
+  }
+
+  /**
+   * Write the canonical byte-string head for {@code n} payload bytes (major type 2) at {@code pos};
+   * returns the position after it.
+   */
+  private static int putBytesHead(byte[] out, int pos, int n) {
+    // A byte-string head is the argument head with major 2 instead of major 0.
+    int after = putHead(out, pos, Integer.toUnsignedLong(n));
+    out[pos] = (byte) ((out[pos] & 0x1F) | 0x40);
+    return after;
   }
 
   public static byte[] rollBackward(Point point, Tip tip) {

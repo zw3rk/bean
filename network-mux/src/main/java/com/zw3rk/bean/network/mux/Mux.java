@@ -827,8 +827,9 @@ public final class Mux implements AutoCloseable {
         noteActivity();
         int protocolId = inboundProtocolId;
         boolean fromResponder = inboundFromResponder;
+        int payloadLength = inboundPayloadLength;
         sdus++;
-        bytes += SduHeader.SIZE + payload.length;
+        bytes += SduHeader.SIZE + payloadLength;
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
         MuxChannel target = channelFor(protocolId, !fromResponder);
         // MUX-5: a deliver failure is a framing-integrity violation — most notably the per-channel
@@ -836,7 +837,7 @@ public final class Mux implements AutoCloseable {
         // catch so the whole connection is torn down, rather than shedding one channel and
         // continuing on a now-desynchronised stream (which a peer could re-seed into a zombie
         // channel and keep buffering into).
-        target.deliver(payload, 0, payload.length);
+        target.deliver(payload, 0, payloadLength);
         noteIngress(protocolId);
         // N-SINK: the AGGREGATE backlog bound. Each channel's own cap is correct, but a peer simply
         // uses many: ten admitted ids in two directions came to ~119 MiB per inbound connection,
@@ -961,6 +962,16 @@ public final class Mux implements AutoCloseable {
   private boolean inboundFromResponder;
 
   /**
+   * The last SDU's payload length, and the scratch buffer it was read into ({@link #readSdu} return
+   * value). Confined to the single ingress thread like the header fields above: {@link
+   * MuxChannel#deliver} copies synchronously, so the next SDU reuses the same array. The delivered
+   * length rides alongside because the buffer is only grown, never shrunk.
+   */
+  private int inboundPayloadLength;
+
+  private byte[] ingressPayload;
+
+  /**
    * Read and admit one SDU (N-SDU). The wait for its first header byte has no deadline; from that
    * byte on, the rest of the header and the whole payload share one {@link #sduReadTimeoutMillis}
    * deadline, as in ouroboros-network's socket bearer. When the deadline expires a watchdog closes
@@ -1047,12 +1058,18 @@ public final class Mux implements AutoCloseable {
         throw new MuxException(
             "SDU length " + length + " for mini-protocol " + protocolId + " exceeds cap " + sduCap);
       }
-      byte[] payload = new byte[length];
+      // Reuse the ingress scratch buffer (growing only): deliver() copies synchronously, so
+      // the next SDU may overwrite it. The length rides in inboundPayloadLength.
+      if (ingressPayload == null || length > ingressPayload.length) {
+        ingressPayload = new byte[length];
+      }
+      byte[] payload = ingressPayload;
       if (length > 0) {
         bearer.readFully(payload, 0, length);
       }
       inboundProtocolId = protocolId;
       inboundFromResponder = fromResponder;
+      inboundPayloadLength = length;
       return payload;
     } catch (MuxException e) {
       if (sduTimedOut) {
@@ -1242,8 +1259,10 @@ public final class Mux implements AutoCloseable {
     // One deadline spans the whole multi-chunk message: the per-chunk watchdog alone lets a peer
     // that drains one frame per window hold the HIGH egress slot for chunks x window.
     ScheduledFuture<?> messageWatchdog = null;
-    AtomicBoolean messageSettled = new AtomicBoolean(false);
     int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
+    // Single-SDU writes (and the untimed path) never arm the watchdog, so they need no flag.
+    AtomicBoolean messageSettled =
+        (writeTimeoutMillis > 0 && chunks > 1) ? new AtomicBoolean(false) : null;
     if (writeTimeoutMillis > 0 && chunks > 1) {
       long budget =
           writeTimeoutMillis
@@ -1269,7 +1288,7 @@ public final class Mux implements AutoCloseable {
         remaining -= chunk;
       } while (remaining > 0);
     } finally {
-      if (messageWatchdog != null && messageSettled.compareAndSet(false, true)) {
+      if (messageSettled != null && messageSettled.compareAndSet(false, true)) {
         messageWatchdog.cancel(false);
       }
       egress.end();
@@ -1296,7 +1315,9 @@ public final class Mux implements AutoCloseable {
       int protocolId, boolean responder, byte[] payload, int off, int len) {
     int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
     ScheduledFuture<?> messageWatchdog = null;
-    AtomicBoolean messageSettled = new AtomicBoolean(false);
+    // As above: no watchdog, no flag.
+    AtomicBoolean messageSettled =
+        (writeTimeoutMillis > 0 && chunks > 1) ? new AtomicBoolean(false) : null;
     if (writeTimeoutMillis > 0 && chunks > 1) {
       long budget =
           writeTimeoutMillis
@@ -1327,7 +1348,7 @@ public final class Mux implements AutoCloseable {
         remaining -= chunk;
       } while (remaining > 0);
     } finally {
-      if (messageWatchdog != null && messageSettled.compareAndSet(false, true)) {
+      if (messageSettled != null && messageSettled.compareAndSet(false, true)) {
         messageWatchdog.cancel(false);
       }
     }
