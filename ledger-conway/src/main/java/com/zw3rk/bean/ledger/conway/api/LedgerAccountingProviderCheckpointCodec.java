@@ -57,7 +57,10 @@ final class LedgerAccountingProviderCheckpointCodec {
   static ChainIdentity readIdentity(CborReader r) {
     LedgerAccountingProvider.requireArray(r, 4, "chain identity");
     return new ChainIdentity(
-        r.readTextString(), Math.toIntExact(r.readUInt()), r.readUInt(), CborSegments.bytes(r.readByteString()));
+        r.readTextString(),
+        Math.toIntExact(r.readUInt()),
+        r.readUInt(),
+        CborSegments.bytes(r.readByteString()));
   }
 
   static void writeConfiguration(CborWriter w, Configuration configuration) {
@@ -124,7 +127,8 @@ final class LedgerAccountingProviderCheckpointCodec {
   }
 
   static void writeStringLongMap(CborWriter w, Map<String, Long> values) {
-    List<String> keys = values.keySet().stream().sorted(LedgerAccountingProvider.STRING_ORDER).toList();
+    List<String> keys =
+        values.keySet().stream().sorted(LedgerAccountingProvider.STRING_ORDER).toList();
     w.writeMapHeader(keys.size());
     for (String key : keys) {
       w.writeText(key).writeUInt(values.get(key));
@@ -149,7 +153,8 @@ final class LedgerAccountingProviderCheckpointCodec {
   }
 
   static void writeCredentialLongMap(CborWriter w, Map<Credential, Long> values) {
-    List<Credential> keys = values.keySet().stream().sorted(LedgerAccountingProvider.CREDENTIAL_ORDER).toList();
+    List<Credential> keys =
+        values.keySet().stream().sorted(LedgerAccountingProvider.CREDENTIAL_ORDER).toList();
     w.writeMapHeader(keys.size());
     for (Credential credential : keys) {
       writeCredential(w, credential);
@@ -163,7 +168,8 @@ final class LedgerAccountingProviderCheckpointCodec {
     Credential previous = null;
     for (long i = 0; i < count; i++) {
       Credential credential = readCredential(r);
-      if (previous != null && LedgerAccountingProvider.CREDENTIAL_ORDER.compare(previous, credential) >= 0) {
+      if (previous != null
+          && LedgerAccountingProvider.CREDENTIAL_ORDER.compare(previous, credential) >= 0) {
         throw new IllegalStateException("live-stake credentials are not in strict order");
       }
       if (out.put(credential, r.readUInt()) != null) {
@@ -176,7 +182,8 @@ final class LedgerAccountingProviderCheckpointCodec {
 
   static void writeLiveIndex(
       CborWriter w, Map<Transaction.Input, IncrementalStake.StakeRef> values) {
-    List<Transaction.Input> keys = values.keySet().stream().sorted(LedgerAccountingProvider.INPUT_ORDER).toList();
+    List<Transaction.Input> keys =
+        values.keySet().stream().sorted(LedgerAccountingProvider.INPUT_ORDER).toList();
     w.writeMapHeader(keys.size());
     for (Transaction.Input input : keys) {
       w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
@@ -193,7 +200,8 @@ final class LedgerAccountingProviderCheckpointCodec {
     Transaction.Input previous = null;
     for (long i = 0; i < count; i++) {
       LedgerAccountingProvider.requireArray(r, 2, "live-stake input");
-      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
+      Transaction.Input input =
+          new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
       if (previous != null && LedgerAccountingProvider.INPUT_ORDER.compare(previous, input) >= 0) {
         throw new IllegalStateException("live-stake inputs are not in strict order");
       }
@@ -209,7 +217,8 @@ final class LedgerAccountingProviderCheckpointCodec {
   }
 
   static void writeInputLongMap(CborWriter w, Map<Transaction.Input, Long> values) {
-    List<Transaction.Input> keys = values.keySet().stream().sorted(LedgerAccountingProvider.INPUT_ORDER).toList();
+    List<Transaction.Input> keys =
+        values.keySet().stream().sorted(LedgerAccountingProvider.INPUT_ORDER).toList();
     w.writeMapHeader(keys.size());
     for (Transaction.Input input : keys) {
       w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
@@ -223,7 +232,8 @@ final class LedgerAccountingProviderCheckpointCodec {
     Transaction.Input previous = null;
     for (long i = 0; i < count; i++) {
       LedgerAccountingProvider.requireArray(r, 2, label + " input");
-      Transaction.Input input = new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
+      Transaction.Input input =
+          new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
       if (previous != null && LedgerAccountingProvider.INPUT_ORDER.compare(previous, input) >= 0) {
         throw new IllegalStateException(label + " inputs are not in strict order");
       }
@@ -236,7 +246,7 @@ final class LedgerAccountingProviderCheckpointCodec {
   }
 
   private static void writeCredential(CborWriter w, Credential credential) {
-    w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hash());
+    w.writeArrayHeader(2).writeBool(credential.isScript()).writeBytes(credential.hashReadOnly());
   }
 
   private static Credential readCredential(CborReader r) {

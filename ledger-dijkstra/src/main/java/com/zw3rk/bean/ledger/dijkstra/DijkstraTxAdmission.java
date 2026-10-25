@@ -238,6 +238,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     // Freshly decoded: a fresh witness cache, shared by the withdrawal rule below and every
     // later pass over this decoded transaction.
     DijkstraPhase2.WitnessCache witnessCache = new DijkstraPhase2.WitnessCache();
+    witnessCache.seedSubs(decoded.body(), subs);
     WitnessSet witnessSet =
         decoded
             .witnessSet()
@@ -280,15 +281,16 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     }
     LeiosPrototype gen = generation();
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
+    DijkstraPhase2.WitnessCache witnessCache = CACHED_DECODE.get().witnessCache();
     return hierarchyWithdrawalRule(
         decoded,
-        decoded.body().subTransactionsDecoded().orElse(List.of()),
+        witnessCache.subs(decoded.body()),
         tx.transaction(),
         tx.witnessSet(),
         tx.levels(),
         working != null ? working : Map.of(),
         gen,
-        CACHED_DECODE.get().witnessCache());
+        witnessCache);
   }
 
   @Override

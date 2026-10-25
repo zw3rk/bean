@@ -3159,14 +3159,38 @@ public final class LedgerValidator implements AdmissionRules {
     // redeemers — is the base for txscriptfee. Accumulated as BigInteger so no redeemer population
     // can overflow the aggregate before it is priced, and left at zero when no witness set is
     // supplied (a caller with no redeemers to price).
-    BigInteger exUnitsMem = BigInteger.ZERO;
-    BigInteger exUnitsSteps = BigInteger.ZERO;
+    long memSum = 0L;
+    long stepsSum = 0L;
+    BigInteger totalMem = null;
+    BigInteger totalSteps = null;
     if (redeemers != null) {
       for (WitnessSet.Redeemer redeemer : redeemers) {
-        exUnitsMem = exUnitsMem.add(BigInteger.valueOf(redeemer.exUnitsMem()));
-        exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
+        long m = redeemer.exUnitsMem();
+        if (totalMem == null && m >= 0L && Long.MAX_VALUE - memSum >= m) {
+          memSum += m;
+        } else {
+          if (totalMem == null) {
+            totalMem = BigInteger.valueOf(memSum);
+          }
+          totalMem = totalMem.add(BigInteger.valueOf(m));
+        }
+        long st = redeemer.exUnitsSteps();
+        if (totalSteps == null && st >= 0L && Long.MAX_VALUE - stepsSum >= st) {
+          stepsSum += st;
+        } else {
+          if (totalSteps == null) {
+            totalSteps = BigInteger.valueOf(stepsSum);
+          }
+          totalSteps = totalSteps.add(BigInteger.valueOf(st));
+        }
       }
     }
+    BigInteger exUnitsMem =
+        totalMem != null ? totalMem : memSum == 0L ? BigInteger.ZERO : BigInteger.valueOf(memSum);
+    BigInteger exUnitsSteps =
+        totalSteps != null
+            ? totalSteps
+            : stepsSum == 0L ? BigInteger.ZERO : BigInteger.valueOf(stepsSum);
     // Fast path: with no reference scripts the tier term is exactly zero (floor(0 * price)), so
     // the minimum is A*size+B+scriptFee — all accumulated in long with exact (throwing)
     // arithmetic. Anything unrepresentable, or a fee below the long minimum, falls through to the
@@ -7760,9 +7784,9 @@ public final class LedgerValidator implements AdmissionRules {
     if (!sided) {
       return; // the pool-registration carve-out of coinSides
     }
-    BigInteger consumedSum = consumed.toBigInteger();
-    BigInteger producedSum = produced.toBigInteger();
     if (!consumed.sameValue(produced)) {
+      BigInteger consumedSum = consumed.toBigInteger();
+      BigInteger producedSum = produced.toBigInteger();
       // ConwayUtxoPredFailure.ValueNotConservedUTxO (UTXO Sum 6): Mismatch Value → [consumed,
       // produced]. The structured form carries the full MaryValue on each side; here we only have
       // the *coin* sums (the asset bundles balance separately, by assetMismatch), so we
