@@ -117,6 +117,14 @@ public final class MuxChannel {
   private final ReentrantLock lock = new ReentrantLock();
   private final Condition more = lock.newCondition();
   private byte[] buf = new byte[BASELINE_BUF_BYTES];
+
+  /**
+   * The {@link #buf} array as a segment, refreshed at every reassignment: the framer and the
+   * decoder share it instead of wrapping the array per message. Same lock discipline as {@code buf}
+   * itself.
+   */
+  private MemorySegment bufSegment = MemorySegment.ofArray(buf);
+
   private int readPos;
   private int writePos;
   private boolean closed;
@@ -276,7 +284,7 @@ public final class MuxChannel {
       if (!framed) {
         return INCOMPLETE;
       }
-      CborReader reader = new CborReader(MemorySegment.ofArray(buf), readPos, frameEnd);
+      CborReader reader = new CborReader(bufSegment, readPos, frameEnd);
       try {
         Object message = decoder.decode(reader);
         readPos = (int) reader.position();
@@ -803,6 +811,7 @@ public final class MuxChannel {
           cap <<= 1;
         }
         buf = Arrays.copyOf(buf, Math.min(cap, maxMessageBytes));
+        bufSegment = MemorySegment.ofArray(buf);
       }
     }
     System.arraycopy(data, off, buf, writePos, len);
@@ -840,6 +849,7 @@ public final class MuxChannel {
       // so there is no allocate/free thrash on the steady-state small-message path.
       if (buf.length > SHRINK_THRESHOLD) {
         buf = new byte[BASELINE_BUF_BYTES];
+        bufSegment = MemorySegment.ofArray(buf);
       }
     } else if (buf.length > SHRINK_THRESHOLD) {
       // C27: a tail remains but the array is over-grown. Sliding in place would keep the whole
@@ -853,6 +863,7 @@ public final class MuxChannel {
         byte[] fresh = new byte[Math.max(tail, BASELINE_BUF_BYTES)];
         System.arraycopy(buf, readPos, fresh, 0, tail);
         buf = fresh;
+        bufSegment = MemorySegment.ofArray(buf);
         writePos = tail;
         readPos = 0;
       }
