@@ -296,6 +296,15 @@ public record Transaction(
     public byte[] rewardAccount() {
       return rewardAccount.clone();
     }
+
+    /**
+     * The account bytes without the defensive copy {@link #rewardAccount()} makes: for read-only
+     * hot-path use (header probes) where the caller never mutates them. The canonical constructor
+     * cloned at construction, so they are privately owned.
+     */
+    byte[] rewardAccountReadOnly() {
+      return rewardAccount;
+    }
   }
 
   /**

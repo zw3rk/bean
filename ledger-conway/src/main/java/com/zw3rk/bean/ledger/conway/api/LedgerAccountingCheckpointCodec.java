@@ -49,19 +49,21 @@ final class LedgerAccountingCheckpointCodec {
   private LedgerAccountingCheckpointCodec() {}
 
   static byte[] wrap(byte[] payload) {
-    byte[] owned = payload.clone();
-    return new CborWriter((int) Math.min(Integer.MAX_VALUE, (long) owned.length + 128))
+    // No defensive copy: writeBytes copies into the writer and sha256 only reads, so the payload
+    // is never retained — the clone only added a full pass over the bytes.
+    return new CborWriter((int) Math.min(Integer.MAX_VALUE, (long) payload.length + 128))
         .writeArrayHeader(WRAPPER_ARITY)
         .writeText(MAGIC)
         .writeUInt(VERSION)
-        .writeBytes(owned)
-        .writeBytes(sha256(owned))
+        .writeBytes(payload)
+        .writeBytes(sha256(payload))
         .toByteArray();
   }
 
   static Decoded unwrap(byte[] checkpoint) {
-    byte[] input = checkpoint.clone();
-    CborReader reader = new CborReader(MemorySegment.ofArray(input));
+    // No defensive copy: the reader only reads, and the extracted payload and hash are copied out
+    // by CborSegments.bytes — the clone only added a full pass over the bytes.
+    CborReader reader = new CborReader(MemorySegment.ofArray(checkpoint));
     requireArray(reader, WRAPPER_ARITY, "accounting provider checkpoint");
     String magic = reader.readTextString();
     if (!MAGIC.equals(magic)) {
