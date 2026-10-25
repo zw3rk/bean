@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -202,14 +203,68 @@ public sealed interface DemoLeiosFetch {
    * calling {@code error} on the hash check, tearing down that peer's fetch client and connection.
    */
   static byte[] encodeEbBody(List<TxRef> references) {
-    // bstr32 (2-byte head + 32 bytes) + minimal-width size uint per entry.
-    CborWriter w = new CborWriter(9 + references.size() * 39);
-    w.writeMapHeader(references.size());
+    // Single pass into an exactly-sized array: the map head plus, per entry, the hash's bstr
+    // head + bytes and the size's minimal-width uint head (cborg's wordMP). No writer, no copy.
+    long total = uintHeadSize(references.size());
     for (TxRef r : references) {
-      w.writeBytes(r.txHash());
-      w.writeUInt(r.txSize()); // minimal width, matching cborg's wordMP
+      total += uintHeadSize(r.txHash().length) + r.txHash().length + uintHeadSize(r.txSize());
     }
-    return w.toByteArray();
+    byte[] out = new byte[Math.toIntExact(total)];
+    int pos = writeHead(out, 0, 5, references.size());
+    for (TxRef r : references) {
+      pos = writeHead(out, pos, 2, r.txHash().length);
+      System.arraycopy(r.txHash(), 0, out, pos, r.txHash().length);
+      pos += r.txHash().length;
+      pos = writeHead(out, pos, 0, r.txSize()); // minimal width, matching cborg's wordMP
+    }
+    return out;
+  }
+
+  /** The shortest-form width of a non-negative uint head (mirrors CborWriter's table). */
+  private static long uintHeadSize(long n) {
+    if (n < 24) {
+      return 1;
+    }
+    if (n <= 0xFFL) {
+      return 2;
+    }
+    if (n <= 0xFFFFL) {
+      return 3;
+    }
+    if (n <= 0xFFFFFFFFL) {
+      return 5;
+    }
+    return 9;
+  }
+
+  /**
+   * Write a shortest-form head for a non-negative argument (mirrors {@code
+   * CborWriter.writeTypeAndArgument}, big-endian multi-byte arms).
+   */
+  private static int writeHead(byte[] out, int pos, int major, long arg) {
+    int hi = major << 5;
+    if (arg < 24) {
+      out[pos++] = (byte) (hi | (int) arg);
+    } else if (arg <= 0xFFL) {
+      out[pos++] = (byte) (hi | 24);
+      out[pos++] = (byte) arg;
+    } else if (arg <= 0xFFFFL) {
+      out[pos++] = (byte) (hi | 25);
+      out[pos++] = (byte) (arg >>> 8);
+      out[pos++] = (byte) arg;
+    } else if (arg <= 0xFFFFFFFFL) {
+      out[pos++] = (byte) (hi | 26);
+      out[pos++] = (byte) (arg >>> 24);
+      out[pos++] = (byte) (arg >>> 16);
+      out[pos++] = (byte) (arg >>> 8);
+      out[pos++] = (byte) arg;
+    } else {
+      out[pos++] = (byte) (hi | 27);
+      for (int shift = 56; shift >= 0; shift -= 8) {
+        out[pos++] = (byte) (arg >>> shift);
+      }
+    }
+    return pos;
   }
 
   /**
@@ -298,8 +353,50 @@ public sealed interface DemoLeiosFetch {
       for (byte[] t : txs) {
         copy.add(t.clone());
       }
-      txs = List.copyOf(copy);
+      // `copy` is already fresh and fully owned: wrap it instead of copying it a second time.
+      txs = Collections.unmodifiableList(copy);
     }
+  }
+
+  /**
+   * Encode a {@code BlockTxs} reply without constructing the record (which deep-clones every tx):
+   * the tx bytes are only read into the writer, never retained. Byte-identical to {@code new
+   * BlockTxs(point, bitmaps, txs, shape).encode(wire)}.
+   */
+  static byte[] encodeBlockTxs(
+      DemoPoint point,
+      List<ChunkBitmap> bitmaps,
+      List<byte[]> txs,
+      BlockTxsShape shape,
+      WireGeneration wire) {
+    requireCollectionSize(txs.size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
+    int key = wire == WireGeneration.W36 ? 3 : 4;
+    int total = 64 + bitmaps.size() * 16;
+    for (byte[] tx : txs) {
+      total += tx.length + 8;
+    }
+    CborWriter w = new CborWriter(total);
+    if (wire == WireGeneration.W42 && shape == BlockTxsShape.TAG_PIN) {
+      // 840e789b: definite list of #6.24(bytes), no echoed point or bitmaps.
+      w.writeArrayHeader(2).writeUInt(key);
+      w.writeArrayHeader(txs.size());
+      for (byte[] tx : txs) {
+        w.writeCborInCbor(tx);
+      }
+    } else {
+      if (point == null) {
+        throw new IllegalArgumentException(
+            "LeiosFetch MsgLeiosBlockTxs on this shape echoes the request point");
+      }
+      w.writeArrayHeader(4).writeUInt(key);
+      point.encode(w);
+      encodeBitmaps(w, bitmaps, wire);
+      w.writeArrayHeader(txs.size());
+      for (byte[] tx : txs) {
+        w.writeBytes(tx);
+      }
+    }
+    return w.toByteArray();
   }
 
   /** {@code [9]} (W36) / {@code [0]} (W41) — end the protocol; the consumer sends it. */
@@ -326,6 +423,45 @@ public sealed interface DemoLeiosFetch {
    */
   static List<ChunkBitmap> selectIndices(java.util.Collection<Integer> indices) {
     return selectIndices(indices, LeiosResourceLimits.WireGeneration.W36);
+  }
+
+  /**
+   * {@link #selectIndices(java.util.Collection, LeiosResourceLimits.WireGeneration)} over a
+   * primitive index array — no per-index boxing.
+   */
+  static List<ChunkBitmap> selectIndices(int[] indices, LeiosResourceLimits.WireGeneration wire) {
+    int max = wire.maxTxsPerEb();
+    // Validate every index first so a late out-of-range index throws before any bitmap exists.
+    int maxIndex = -1;
+    for (int index : indices) {
+      if (index < 0 || index >= max) {
+        throw new IllegalArgumentException("tx index must be in [0," + max + "): " + index);
+      }
+      if (index > maxIndex) {
+        maxIndex = index;
+      }
+    }
+    if (maxIndex < 0) {
+      return List.of();
+    }
+    // One bit per index, MSB-first within each 64-index chunk, exactly as the merge above set.
+    long[] words = new long[(maxIndex >>> 6) + 1];
+    for (int index : indices) {
+      words[index >>> 6] |= 1L << (63 - (index & 63));
+    }
+    int nonZero = 0;
+    for (long word : words) {
+      if (word != 0) {
+        nonZero++;
+      }
+    }
+    List<ChunkBitmap> out = new ArrayList<>(nonZero);
+    for (int chunk = 0; chunk < words.length; chunk++) {
+      if (words[chunk] != 0) {
+        out.add(new ChunkBitmap(chunk, words[chunk]));
+      }
+    }
+    return out;
   }
 
   static List<ChunkBitmap> selectIndices(

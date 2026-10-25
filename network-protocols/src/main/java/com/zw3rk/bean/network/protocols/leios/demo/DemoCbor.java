@@ -20,9 +20,8 @@ package com.zw3rk.bean.network.protocols.leios.demo;
  * A small <b>lenient</b> CBOR reader for the Leios testnet "demo" wire. The testnet's Haskell node
  * (cborg) encodes integers with <b>fixed-width</b> tokens — {@code encodeWord16}/{@code Word32}
  * always emit the 2-/4-byte form even for small values — which bean's strict, canonical-only {@link
- * com.zw3rk.bean.cbor.CborReader} (correctly) rejects for the on-chain hashing path. The
- * Leios mini-protocol messages are <em>not</em> hashed, so here we deliberately accept any integer
- * width.
+ * com.zw3rk.bean.cbor.CborReader} (correctly) rejects for the on-chain hashing path. The Leios
+ * mini-protocol messages are <em>not</em> hashed, so here we deliberately accept any integer width.
  *
  * <p>Encoding back to the testnet uses bean's canonical {@code CborWriter} (cborg's decoders accept
  * canonical input), so this reader exists only for the receive side. Minimal surface: the major
@@ -89,6 +88,24 @@ public final class DemoCbor {
   /** Read a definite-length map header; returns the pair count. */
   public long readMapLen() {
     return readContainer(5);
+  }
+
+  /**
+   * Skip a definite-length byte string without copying it — for payloads consumed only to advance
+   * past them.
+   */
+  public void skipBytes() {
+    int major = (b[pos] & 0xFF) >>> 5;
+    if (major != 2) {
+      throw new IllegalStateException("expected byte string (major 2) but found major " + major);
+    }
+    long n = readArg();
+    int len = Math.toIntExact(n);
+    if (len < 0) {
+      throw new IllegalStateException("negative byte string length " + len);
+    }
+    java.util.Objects.checkFromIndexSize(pos, len, b.length);
+    pos += len;
   }
 
   /** Read a definite-length byte string. */

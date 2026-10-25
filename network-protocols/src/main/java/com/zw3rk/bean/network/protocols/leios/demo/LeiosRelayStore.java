@@ -521,7 +521,24 @@ public final class LeiosRelayStore implements LeiosServable {
       storedWeight += c.length;
       copy.add(c);
     }
-    List<byte[]> stored = Collections.unmodifiableList(copy);
+    depositTxs(point, Collections.unmodifiableList(copy), storedWeight);
+  }
+
+  /**
+   * {@link #putTxs} without the per-body clone: the caller hands over a {@code byte[][]} it freshly
+   * filled (no other owner retains the bodies), so wrapping it is sufficient. The list wrapper
+   * copies only the references, not the bodies.
+   */
+  void putTxsOwned(DemoPoint point, byte[][] txsInReferenceOrder) {
+    long storedWeight = 0;
+    for (byte[] t : txsInReferenceOrder) {
+      storedWeight += t.length;
+    }
+    depositTxs(point, List.of(txsInReferenceOrder), storedWeight);
+  }
+
+  /** The synchronized deposit core shared by {@link #putTxs} and {@link #putTxsOwned}. */
+  private void depositTxs(DemoPoint point, List<byte[]> stored, long storedWeight) {
     synchronized (this) {
       List<byte[]> previous = ebTxs.put(point, stored);
       haveTxs.add(point);

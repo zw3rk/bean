@@ -65,9 +65,22 @@ public final class LeiosNotifyConsumer {
 
   private LeiosNotifyConsumer() {}
 
+  /**
+   * The {@code RequestNext} encoding ({@code [key]} = {@code 0x81 key}) per wire: W36 keys it 0,
+   * W41/W42 key it 3. Shared constants: {@code send} copies into mux frames, so the arrays are
+   * never retained or mutated.
+   */
+  private static final byte[] REQUEST_NEXT_W36 = new byte[] {(byte) 0x81, (byte) 0x00};
+
+  private static final byte[] REQUEST_NEXT_W41 = new byte[] {(byte) 0x81, (byte) 0x03};
+
   /** Send {@code MsgLeiosNotificationRequestNext} on {@code wire}'s table. */
   public static void requestNext(MuxChannel notify, WireGeneration wire) {
-    notify.send(new DemoLeiosNotify.RequestNext().encode(wire));
+    notify.send(
+        switch (wire) {
+          case W36 -> REQUEST_NEXT_W36;
+          case W41, W42 -> REQUEST_NEXT_W41;
+        });
   }
 
   /**

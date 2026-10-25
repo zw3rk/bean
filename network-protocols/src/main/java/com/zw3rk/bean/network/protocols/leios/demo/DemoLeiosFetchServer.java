@@ -151,9 +151,12 @@ public final class DemoLeiosFetchServer {
                     ? replyShapes().answer(peer, channel.mux().peerLabel())
                     : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
             channel.send(
-                new DemoLeiosFetch.BlockTxs(
-                        req.point(), req.bitmaps(), store.txs(req.point(), req.bitmaps()), shape)
-                    .encode(wire));
+                DemoLeiosFetch.encodeBlockTxs(
+                    req.point(),
+                    req.bitmaps(),
+                    store.txs(req.point(), req.bitmaps()),
+                    shape,
+                    wire));
           }
           case DemoLeiosFetch.Done ignored -> {
             return;
