@@ -59,7 +59,7 @@ final class ConwayOutputCodec {
     Transaction.Output o =
         decodeOutput(
             new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true, true, new int[1]);
-    byte[] rawAddr = o.address();
+    byte[] rawAddr = o.addressReadOnly();
     return new UtxoEntry(
         o.value().coin(),
         Addresses.paymentCredentialOf(rawAddr),

@@ -421,7 +421,7 @@ final class WitnessValidator {
   private static Set<String> mintPolicyHashes(Transaction tx) {
     Set<String> policies = new HashSet<>();
     for (AssetId asset : tx.mint().quantities().keySet()) {
-      policies.add(HEX.formatHex(asset.policyId()));
+      policies.add(HEX.formatHex(asset.policyIdReadOnly()));
     }
     return policies;
   }

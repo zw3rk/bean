@@ -183,6 +183,10 @@ public final class DijkstraLedgerValidator {
 
   private final UtxoView view;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
+
+  /** Reused on the hex-format path: one stateless formatter, not one per hash. */
+  private static final HexFormat HEX = HexFormat.of();
+
   private final int networkId; // -1 => skip the network-id checks
 
   /**
@@ -2251,7 +2255,7 @@ public final class DijkstraLedgerValidator {
 
   private static void addDatumHash(Set<String> hashes, Transaction.Output.OutputDatum datum) {
     if (datum != null && datum.hash() != null) {
-      hashes.add(HexFormat.of().formatHex(datum.hash()));
+      hashes.add(HEX.formatHex(datum.hash()));
     }
   }
 
@@ -2261,7 +2265,7 @@ public final class DijkstraLedgerValidator {
     for (Transaction level : levels) {
       for (Cert cert : level.certificates().certs()) {
         if (cert instanceof Cert.PoolRegister registration) {
-          pools.add(HexFormat.of().formatHex(registration.poolId()));
+          pools.add(HEX.formatHex(registration.poolId()));
         }
       }
     }
@@ -2518,7 +2522,7 @@ public final class DijkstraLedgerValidator {
     Set<String> newPools = new HashSet<>();
     for (Cert cert : level.certificates().certs()) {
       if (cert instanceof Cert.PoolRegister registration) {
-        String poolId = HexFormat.of().formatHex(registration.poolId());
+        String poolId = HEX.formatHex(registration.poolId());
         if (!certState.isPoolRegistered(poolId) && !priced.contains(poolId)) {
           newPools.add(poolId);
         }
@@ -2903,16 +2907,16 @@ public final class DijkstraLedgerValidator {
       List<WitnessSet.PlutusScript> v4Scripts,
       Map<Transaction.Input, UtxoEntry> resolved) {
     for (WitnessSet.PlutusScript ps : wits.plutusV1Scripts()) {
-      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+      out.putIfAbsent(HEX.formatHex(ps.scriptHash()), ps.language());
     }
     for (WitnessSet.PlutusScript ps : wits.plutusV2Scripts()) {
-      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+      out.putIfAbsent(HEX.formatHex(ps.scriptHash()), ps.language());
     }
     for (WitnessSet.PlutusScript ps : wits.plutusV3Scripts()) {
-      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+      out.putIfAbsent(HEX.formatHex(ps.scriptHash()), ps.language());
     }
     for (WitnessSet.PlutusScript ps : v4Scripts) {
-      out.putIfAbsent(HexFormat.of().formatHex(ps.scriptHash()), ps.language());
+      out.putIfAbsent(HEX.formatHex(ps.scriptHash()), ps.language());
     }
     for (Transaction.Input in : tx.readInputs()) {
       UtxoEntry entry = resolved.get(in);
@@ -2921,7 +2925,7 @@ public final class DijkstraLedgerValidator {
         // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
         byte[] scriptHash =
             entry.referenceScriptHash() != null ? entry.referenceScriptHash() : ref.scriptHash();
-        out.putIfAbsent(HexFormat.of().formatHex(scriptHash), ref.language());
+        out.putIfAbsent(HEX.formatHex(scriptHash), ref.language());
       }
     }
   }
@@ -3587,6 +3591,6 @@ public final class DijkstraLedgerValidator {
   }
 
   private static String idHex(byte[] txId) {
-    return java.util.HexFormat.of().formatHex(txId);
+    return HEX.formatHex(txId);
   }
 }

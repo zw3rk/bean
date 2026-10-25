@@ -528,6 +528,15 @@ public record Transaction(
       return address == null ? null : address.clone();
     }
 
+    /**
+     * The address <b>without</b> the defensive copy — for read-only decode/check call sites that
+     * never retain the array. The record stays immutable: callers must treat the result as
+     * read-only.
+     */
+    public byte[] addressReadOnly() {
+      return address;
+    }
+
     @Override
     public byte[] referenceScriptHash() {
       return referenceScriptHash == null ? null : referenceScriptHash.clone();

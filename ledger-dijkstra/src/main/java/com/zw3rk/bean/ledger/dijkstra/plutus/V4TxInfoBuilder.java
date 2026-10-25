@@ -125,6 +125,9 @@ public final class V4TxInfoBuilder {
 
   private V4TxInfoBuilder() {}
 
+  /** Reused on the context-error path: one stateless formatter, not one per error. */
+  private static final HexFormat HEX = HexFormat.of();
+
   // ---- redeemer pointers ---------------------------------------------------
 
   /**
@@ -423,7 +426,7 @@ public final class V4TxInfoBuilder {
       super(
           Reason.SUB_TX_CONTEXT_ERROR.upstreamName()
               + ": "
-              + HexFormat.of().formatHex(subTxId)
+              + HEX.formatHex(subTxId)
               + ": "
               + err.getMessage(),
           err);
