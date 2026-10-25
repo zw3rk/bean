@@ -28,9 +28,9 @@ import org.junit.jupiter.api.Test;
  * walking map keys ({@code decodeCborMap}) could read zero-padded keys or short arrays instead of
  * failing.
  *
- * <p>Oracle: the AR2-24 pattern already applied to {@code decodeCborMap} /
- * {@code decodeCborArrayElements} (see {@code Regression_ar2_24_data_map_and_list_truncation}):
- * truncation is a decode failure, never a short value. Well-formed inputs must skip exactly.
+ * <p>Oracle: the AR2-24 pattern already applied to {@code decodeCborMap} / {@code
+ * decodeCborArrayElements} (see {@code Regression_ar2_24_data_map_and_list_truncation}): truncation
+ * is a decode failure, never a short value. Well-formed inputs must skip exactly.
  */
 final class Regression_sec_plt7_skip_cbor_value_bounds {
 
@@ -122,6 +122,57 @@ final class Regression_sec_plt7_skip_cbor_value_bounds {
         IllegalArgumentException.class,
         () -> skipped("fb 0102"),
         "a truncated float tail must fail, not point past the data");
+  }
+
+  @Test
+  void reservedAdditionalInfoIsRejected() {
+    // 0x1c/0x3d/0x5e = reserved additional info 28/29/30 on uint/nint/bytes.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("1c"),
+        "reserved additional info 28 must fail closed, not skip a zero-length head");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("3d"),
+        "reserved additional info 29 must fail closed, not skip a zero-length head");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("5e"),
+        "reserved additional info 30 must fail closed, not skip a zero-length head");
+  }
+
+  @Test
+  void misplacedIndefiniteLengthIsRejected() {
+    // 0x1f/0x3f/0xdf = indefinite-length marker on uint/nint/tag.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("1f"),
+        "indefinite length on major type 0 must fail closed");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("3f"),
+        "indefinite length on major type 1 must fail closed");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("df"),
+        "indefinite length on major type 6 must fail closed");
+  }
+
+  @Test
+  void truncatedLengthHeadersAreRejected() {
+    // 0x18/0x19/0x1a with fewer length bytes than the additional info demands.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("18"),
+        "a truncated 1-byte length header must fail");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("1901"),
+        "a truncated 2-byte length header must fail");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("1a010203"),
+        "a truncated 4-byte length header must fail");
   }
 
   @Test
