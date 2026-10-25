@@ -659,11 +659,17 @@ public final class CekMachine {
             UplcAst.Term.Branch branch = null;
             if (tag.bitLength() <= 63) {
               long target = tag.longValue();
-              for (int i = 0, n = branches.size(); i < n; i++) {
-                UplcAst.Term.Branch b = branches.get(i);
-                if (b.constrTag() == target) {
-                  branch = b;
-                  break;
+              if (branches instanceof UplcFlatDecoder.PositionalBranches) {
+                if (target >= 0 && target < branches.size()) {
+                  branch = branches.get((int) target);
+                }
+              } else {
+                for (int i = 0, n = branches.size(); i < n; i++) {
+                  UplcAst.Term.Branch b = branches.get(i);
+                  if (b.constrTag() == target) {
+                    branch = b;
+                    break;
+                  }
                 }
               }
             }

@@ -1067,8 +1067,10 @@ public final class UplcFlatDecoder {
    * positional constr tag inline (branch {@code i} handles constr tag {@code i}) instead of
    * materialising an intermediate term list and re-tagging it afterwards.
    */
+  static final class PositionalBranches extends ArrayList<UplcAst.Term.Branch> {}
+
   private static List<UplcAst.Term.Branch> decodeCaseBranches(FlatReader r) {
-    List<UplcAst.Term.Branch> branches = new ArrayList<>();
+    PositionalBranches branches = new PositionalBranches();
     int tag = 0;
     while (true) {
       int more = r.readBit();

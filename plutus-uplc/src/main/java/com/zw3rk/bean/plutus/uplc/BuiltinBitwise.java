@@ -183,7 +183,7 @@ final class BuiltinBitwise {
     }
     // X58: the amount is unlifted before the denotation runs, so the empty bytestring comes back
     // unchanged only once the amount passed (Bitwise.hs:596-608 runs after the Int unlifting).
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s);
     if (shift > totalBits) shift = totalBits;
     if (shift < -totalBits) shift = -totalBits;
     byte[] result = new byte[s.length];
@@ -209,7 +209,7 @@ final class BuiltinBitwise {
         }
       }
     } else {
-      return new UplcAst.Const.ByteStringValue(s.clone());
+      return new UplcAst.Const.ByteStringValue(s);
     }
     return new UplcAst.Const.ByteStringValue(result);
   }
@@ -235,10 +235,10 @@ final class BuiltinBitwise {
       }
     }
     // X58: as for shiftByteString, the empty bytestring comes back only after the amount passed.
-    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    if (s.length == 0) return new UplcAst.Const.ByteStringValue(s);
     int totalBits = s.length * 8;
     long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
-    if (shift == 0) return new UplcAst.Const.ByteStringValue(s.clone());
+    if (shift == 0) return new UplcAst.Const.ByteStringValue(s);
     byte[] result = new byte[s.length];
     long byteShift = shift / 8;
     long bitShift = shift % 8;
