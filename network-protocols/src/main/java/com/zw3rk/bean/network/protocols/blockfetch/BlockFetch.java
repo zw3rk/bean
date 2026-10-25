@@ -72,12 +72,69 @@ public final class BlockFetch {
 
   /** {@code block} is the era-tagged block bytes; sent wrapped as {@code #6.24(bytes)}. */
   public static byte[] block(byte[] block) {
-    // PERF-ALLOC-4-4: size for the array head + tag-24 wrapper + the block itself.
-    return new CborWriter(block.length + 16)
-        .writeArrayHeader(2)
-        .writeUInt(MSG_BLOCK)
-        .writeCborInCbor(block)
-        .toByteArray();
+    // Single allocation: `[4, #6.24(bstr(block))]` — byte-identical to the writer path (tag 24 as
+    // 0xD8 0x18, then the canonical byte-string head).
+    int n = block.length;
+    byte[] out = new byte[4 + uintSize(n) + n];
+    out[0] = (byte) 0x82; // array(2)
+    out[1] = (byte) MSG_BLOCK;
+    out[2] = (byte) 0xD8; // tag(24)
+    out[3] = (byte) 0x18;
+    int pos = putBytesHead(out, 4, n);
+    System.arraycopy(block, 0, out, pos, n);
+    return out;
+  }
+
+  /** Canonical head size for the unsigned integer {@code v} (major type 0). */
+  private static int uintSize(long v) {
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      return 1;
+    } else if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      return 2;
+    } else if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      return 3;
+    } else if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      return 5;
+    }
+    return 9;
+  }
+
+  /**
+   * Write the canonical byte-string head for {@code n} payload bytes (major type 2) at {@code pos};
+   * returns the position after it.
+   */
+  private static int putBytesHead(byte[] out, int pos, int n) {
+    long v = Integer.toUnsignedLong(n);
+    if (Long.compareUnsigned(v, 24L) < 0) {
+      out[pos] = (byte) (0x40 | v);
+      return pos + 1;
+    } else if (Long.compareUnsigned(v, 0xFFL) <= 0) {
+      out[pos] = (byte) 0x58;
+      out[pos + 1] = (byte) v;
+      return pos + 2;
+    } else if (Long.compareUnsigned(v, 0xFFFFL) <= 0) {
+      out[pos] = (byte) 0x59;
+      out[pos + 1] = (byte) (v >> 8);
+      out[pos + 2] = (byte) v;
+      return pos + 3;
+    } else if (Long.compareUnsigned(v, 0xFFFFFFFFL) <= 0) {
+      out[pos] = (byte) 0x5A;
+      out[pos + 1] = (byte) (v >> 24);
+      out[pos + 2] = (byte) (v >> 16);
+      out[pos + 3] = (byte) (v >> 8);
+      out[pos + 4] = (byte) v;
+      return pos + 5;
+    }
+    out[pos] = (byte) 0x5B;
+    out[pos + 1] = (byte) (v >> 56);
+    out[pos + 2] = (byte) (v >> 48);
+    out[pos + 3] = (byte) (v >> 40);
+    out[pos + 4] = (byte) (v >> 32);
+    out[pos + 5] = (byte) (v >> 24);
+    out[pos + 6] = (byte) (v >> 16);
+    out[pos + 7] = (byte) (v >> 8);
+    out[pos + 8] = (byte) v;
+    return pos + 9;
   }
 
   public static byte[] batchDone() {

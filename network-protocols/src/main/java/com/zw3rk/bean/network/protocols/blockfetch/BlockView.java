@@ -262,7 +262,9 @@ public record BlockView(
     // structural skip first: the codec ends the header where the node's decoder does, including the
     // consensus form `9f ff body sig` that a skip would cut after two bytes.
     int headerEra = era == CONWAY_BLOCK ? BlockHeader.CONWAY_ERA : BlockHeader.DIJKSTRA_ERA;
-    PraosHeaderCodec.Header typedHeader = PraosHeaderCodec.read(r, headerEra);
+    // The summary read: BlockView keeps the header bytes and the parsed fields, never the
+    // bodyBytes/announcementRaw copies.
+    PraosHeaderCodec.Header typedHeader = PraosHeaderCodec.readForSummary(r, headerEra);
     byte[] headerCbor = typedHeader.headerBytes();
     // WS75 (D-ENV-RECD-QUIRK): a segregated segment ends where the node's decoder ends it, which is
     // not where a structural skip does once a transaction part holds a record framed header-first
