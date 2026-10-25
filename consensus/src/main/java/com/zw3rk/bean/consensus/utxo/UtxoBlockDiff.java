@@ -245,15 +245,17 @@ public final class UtxoBlockDiff {
     // STRUCTURALLY first and the hierarchy branch taken before any Conway body decode. On
     // magic-164 this payload class arrived on the EB route (2026-09-16T19:04:35Z) two hours before
     // it arrived in a ranking block, so this is not the hypothetical half of the fold.
-    Envelope envelope = openEnvelope(ebTx);
-    if (levels.foldsAsLevels(envelope.rawBody())) {
-      if (!envelope.valid()) {
+    // One structural opening per entry: the body, the flag and the parts below all come out
+    // of this single split instead of re-splitting per consumer.
+    StandaloneTxEnvelope.Opened opened = StandaloneTxEnvelope.open(ebTx);
+    if (levels.foldsAsLevels(opened.rawBody())) {
+      if (!opened.valid()) {
         throw new IllegalStateException(
             "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
                 + " rule admits (phase-2 invalidity is a block-level invalid_transactions index"
                 + " set)");
       }
-      applyLevels(levels.levelsOf(envelope.rawBody()), true, diff);
+      applyLevels(levels.levelsOf(opened.rawBody()), true, diff);
       return;
     }
     Transaction tx;
@@ -261,8 +263,11 @@ public final class UtxoBlockDiff {
     if (isCborArray(ebTx)) {
       // Standalone transaction wire form — decode it and recover the body bytes. A 4-element form
       // must carry is_valid == true (Dijkstra transaction_mempool); anything else is not
-      // admissible.
-      ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(ebTx);
+      // admissible. The envelope was already split above, so decode from its parts directly.
+      ConwayTx.DecodedTransaction decoded =
+          opened.parts() != null
+              ? ConwayTx.decodeTransactionParts(opened.parts())
+              : ConwayTx.decodeTransaction(ebTx);
       if (!decoded.valid()) {
         throw new IllegalStateException(
             "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
@@ -281,7 +286,7 @@ public final class UtxoBlockDiff {
     // second hash pass.
     byte[] txId = tx.txId();
     for (Transaction.Input in : tx.inputs()) {
-      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+      diff.put(new UtxoKey(in.txIdReadOnly(), in.index()), UtxoLookup.TOMBSTONE);
     }
     List<byte[]> outs = ConwayTx.rawOutputs(rawBody);
     for (int i = 0; i < outs.size(); i++) {
@@ -294,24 +299,6 @@ public final class UtxoBlockDiff {
    */
   private static boolean isCborArray(byte[] cbor) {
     return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
-  }
-
-  /** An EB closure entry's transaction body bytes and its declared validity. */
-  private record Envelope(byte[] rawBody, boolean valid) {}
-
-  /**
-   * Open an EB closure entry far enough to name its body bytes and its {@code is_valid}, <b>without
-   * decoding the body</b> — the only way to see a body this era's Conway decoder refuses. An array
-   * is the standalone form (a boolean after the witness set is the deprecated {@code is_valid};
-   * Dijkstra moved validity to block level, so its 3-element form has none), a map is a bare body
-   * and is always valid. A malformed envelope throws, and the caller's #172-B best-effort skip logs
-   * it, exactly as it would have logged the decode failure.
-   */
-  private static Envelope openEnvelope(byte[] ebTx) {
-    // Same record-size rules as StandaloneTxEnvelope.open (decodeRecordNamed): a definite 4-array
-    // whose third item is not a bool is rejected, and an indefinite encoding must end on the break.
-    StandaloneTxEnvelope.Opened opened = StandaloneTxEnvelope.open(ebTx);
-    return new Envelope(opened.rawBody(), opened.valid());
   }
 
   /**
@@ -398,7 +385,7 @@ public final class UtxoBlockDiff {
     byte[] txId = ConwayTx.txId(bt.bodyBytes());
     if (bt.valid()) {
       for (Transaction.Input in : bt.tx().inputs()) {
-        diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+        diff.put(new UtxoKey(in.txIdReadOnly(), in.index()), UtxoLookup.TOMBSTONE);
       }
       List<byte[]> outs = ConwayTx.rawOutputs(bt.bodyBytes());
       for (int i = 0; i < outs.size(); i++) {
@@ -410,7 +397,7 @@ public final class UtxoBlockDiff {
       Transaction.Collateral col = bt.tx().collateral();
       if (col != null && !col.isEmpty()) {
         for (Transaction.Input in : col.inputs()) {
-          diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+          diff.put(new UtxoKey(in.txIdReadOnly(), in.index()), UtxoLookup.TOMBSTONE);
         }
         byte[] ret = ConwayTx.rawCollateralReturn(bt.bodyBytes());
         if (ret != null) {
@@ -452,7 +439,7 @@ public final class UtxoBlockDiff {
     if (valid) {
       for (TxLevelProjection.TxLevel level : levels) {
         for (Transaction.Input in : level.tx().inputs()) {
-          diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+          diff.put(new UtxoKey(in.txIdReadOnly(), in.index()), UtxoLookup.TOMBSTONE);
         }
         List<byte[]> outs = level.rawOutputs();
         for (int i = 0; i < outs.size(); i++) {
@@ -467,7 +454,7 @@ public final class UtxoBlockDiff {
       return;
     }
     for (Transaction.Input in : col.inputs()) {
-      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+      diff.put(new UtxoKey(in.txIdReadOnly(), in.index()), UtxoLookup.TOMBSTONE);
     }
     byte[] ret = ConwayTx.rawCollateralReturn(parent.rawBody());
     if (ret != null) {

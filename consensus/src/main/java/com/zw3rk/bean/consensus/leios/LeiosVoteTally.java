@@ -91,7 +91,11 @@ public final class LeiosVoteTally {
    * The <b>local</b> committee seats already credited (WP16 dedup by signer identity): a pool that
    * signs cannot be counted twice even if it (maliciously) claims two different network seats.
    */
-  private final java.util.Set<Integer> countedSigners = new java.util.HashSet<>();
+  /**
+   * The signer seats counted so far — a bit per seat instead of a boxed set. Seats are non-negative
+   * committee indices (invalid resolutions return before this is touched).
+   */
+  private final java.util.BitSet countedSigners = new java.util.BitSet();
 
   /** WP16-instr: votes counted only because identity-recovery placed them at a permuted seat. */
   private int recoveredVotes;
@@ -206,6 +210,21 @@ public final class LeiosVoteTally {
       byte[] rbHash,
       long tauNum,
       long tauDen) {
+    this(committee, committeeKeys, rbHash, tauNum, tauDen, null);
+  }
+
+  /**
+   * As {@link #LeiosVoteTally(LeiosCommittee, List, byte[], long, long)}, with the committee
+   * fingerprint supplied by a caller that already holds it (its seat-evidence cache check) —
+   * skipping the re-hash. A {@code null} fingerprint is computed as before.
+   */
+  public LeiosVoteTally(
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      byte[] rbHash,
+      long tauNum,
+      long tauDen,
+      byte[] precomputedFingerprint) {
     if (committeeKeys.size() != committee.size()) {
       throw new IllegalArgumentException(
           "committee keys must be voter-indexed: "
@@ -216,7 +235,10 @@ public final class LeiosVoteTally {
     }
     this.committee = committee;
     this.committeeKeys = List.copyOf(committeeKeys);
-    this.committeeFingerprint = LeiosSeatEvidence.fingerprint(this.committeeKeys);
+    this.committeeFingerprint =
+        precomputedFingerprint == null
+            ? LeiosSeatEvidence.fingerprint(this.committeeKeys)
+            : precomputedFingerprint.clone();
     this.rbHash = rbHash.clone();
     this.preimage = preimage(rbHash);
     this.tauNum = tauNum;
@@ -248,9 +270,19 @@ public final class LeiosVoteTally {
    * so it can drop it when the orderings are shown to differ.
    */
   public boolean offerOwn(CastVote vote) {
-    boolean accepted = offer(vote);
+    return offerOwn(vote.rbHash(), vote.voterId(), vote.signature());
+  }
+
+  /**
+   * {@link #offerOwn(CastVote)} over borrowed wire arrays: {@code voteRbHash} and {@code signature}
+   * are only read during validation; the stored {@code Accepted} carries its own copy of the
+   * signature. The caller must not mutate them for the duration of the call (no retention past
+   * return).
+   */
+  public boolean offerOwn(byte[] voteRbHash, int voterId, byte[] signature) {
+    boolean accepted = offer(voteRbHash, voterId, signature);
     if (accepted) {
-      ownSeat = vote.voterId();
+      ownSeat = voterId;
     }
     return accepted;
   }
@@ -277,10 +309,19 @@ public final class LeiosVoteTally {
    * the signature counts the vote.
    */
   public boolean offer(CastVote vote) {
-    if (!Arrays.equals(vote.rbHash(), rbHash)) {
+    return offer(vote.rbHash(), vote.voterId(), vote.signature());
+  }
+
+  /**
+   * {@link #offer(CastVote)} over borrowed wire arrays: {@code voteRbHash} and {@code signature}
+   * are only read during validation; the stored {@code Accepted} carries its own copy of the
+   * signature. The caller must not mutate them for the duration of the call (no retention past
+   * return).
+   */
+  public boolean offer(byte[] voteRbHash, int voterId, byte[] signature) {
+    if (!Arrays.equals(voteRbHash, rbHash)) {
       return false; // a vote for a different announcing RB
     }
-    int voterId = vote.voterId();
     if (voterId < 0 || voterId >= committee.size()) {
       return false; // SignerNotInCommittee (voter_id past the committee bound)
     }
@@ -288,7 +329,7 @@ public final class LeiosVoteTally {
       return false; // AlreadyKnown — one vote per network seat
     }
     if (!rejectedSignatures.isEmpty()
-        && rejectedSignatures.containsKey(new RejectedSignature(vote.signature()))) {
+        && rejectedSignatures.containsKey(new RejectedSignature(signature))) {
       // CON-3: this exact signature already resolved INVALID on this tally (fixed preimage +
       // fixed committee, so the verdict cannot change) — drop the replay without spending a
       // pairing. Counted exactly like a fresh INVALID so the status-line rate stays truthful.
@@ -297,7 +338,7 @@ public final class LeiosVoteTally {
       return false;
     }
     resolvedVotes++;
-    Resolution resolution = resolveSignerSeat(voterId, vote.signature());
+    Resolution resolution = resolveSignerSeat(voterId, signature);
     int signerSeat = resolution.seat();
     if (signerSeat == RESOLVE_INVALID) {
       // WP16-instr: NOT a σ-drift permutation — no committee key at all verifies this signature,
@@ -305,7 +346,7 @@ public final class LeiosVoteTally {
       // the set difference the drift analysis can only bound from below, and it used to be
       // counted and thrown away. Naming the claimed seat here is what turns "bean is short some
       // pools" into "bean is short THESE pools" (throttled — see logInvalid).
-      rejectedSignatures.put(new RejectedSignature(copySignature(vote.signature())), Boolean.TRUE);
+      rejectedSignatures.put(new RejectedSignature(copySignature(signature)), Boolean.TRUE);
       logInvalid(voterId, ++invalidVotes);
       return false; // no committee key verifies it (forged, wrong message, or a foreign RB's vote)
     }
@@ -318,14 +359,16 @@ public final class LeiosVoteTally {
       logUnrecoverable(voterId, resolution.verifiedSeat());
       return false;
     }
-    if (!countedSigners.add(signerSeat)) {
+    if (countedSigners.get(signerSeat)) {
       return false; // this pool already signed (under another claimed seat) — count it once
     }
+    countedSigners.set(signerSeat);
     if (signerSeat != voterId) {
       recoveredVotes++; // WP16-instr: counted only because identity-recovery placed it
       logRecovery("recovered", voterId, signerSeat);
     }
-    signatures.put(voterId, new Accepted(signerSeat, vote.signature()));
+    // The stored signature is an owned copy: the caller's array is only borrowed.
+    signatures.put(voterId, new Accepted(signerSeat, signature.clone()));
     if (cachedSignedCount == signatures.size() - 1 && cachedSignedWeight >= 0L) {
       cachedSignedWeight += committee.members().get(signerSeat).stake();
       cachedSignedCount = signatures.size();

@@ -356,7 +356,7 @@ public final class CollateralFeeRecorder implements BlockSink {
   private static void spendAndCreate(
       Transaction tx, byte[] txId, Map<UtxoKey, Long> created, Set<UtxoKey> spent) {
     for (Transaction.Input in : tx.inputs()) {
-      UtxoKey k = new UtxoKey(in.txId(), in.index());
+      UtxoKey k = new UtxoKey(in.txIdReadOnly(), in.index());
       created.remove(k);
       spent.add(k);
     }
@@ -390,7 +390,7 @@ public final class CollateralFeeRecorder implements BlockSink {
     long balance = 0;
     boolean resolved = true;
     for (Transaction.Input in : col.inputs()) {
-      UtxoKey k = new UtxoKey(in.txId(), in.index());
+      UtxoKey k = new UtxoKey(in.txIdReadOnly(), in.index());
       Long coin = created.remove(k);
       if (coin == null && !spent.contains(k)) {
         OptionalLong parent = parentUtxo.coinOf(in);
