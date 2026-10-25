@@ -253,43 +253,55 @@ final class BuiltinValue {
 
   static UplcAst.Const unValueData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unValueData"), args, 1);
-    byte[] cbor = Builtins.getData(args, 0, "unValueData");
-    var outer = BuiltinCbor.decodeCborMap(cbor);
-    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
-    String prevCs = null;
-    for (var e : outer.elements()) {
-      var pair = (UplcAst.Const.ProtoPair) e;
-      byte[] cs = BuiltinCbor.decodeCborByteString(((UplcAst.Const.DataValue) pair.fst()).cbor());
-      if (cs.length > ASSET_KEY_MAX)
-        throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
-      String csHex = HEX.formatHex(cs);
-      if (prevCs != null && csHex.compareTo(prevCs) <= 0)
-        throw new CekMachine.CekException(
-            "unValueData: non-canonical (currency keys not strictly ascending)");
-      prevCs = csHex;
-      var innerMap = BuiltinCbor.decodeCborMap(((UplcAst.Const.DataValue) pair.snd()).cbor());
-      var inner = new TreeMap<String, BigInteger>();
-      String prevTn = null;
-      for (var ie : innerMap.elements()) {
-        var ip = (UplcAst.Const.ProtoPair) ie;
-        byte[] tn = BuiltinCbor.decodeCborByteString(((UplcAst.Const.DataValue) ip.fst()).cbor());
-        if (tn.length > ASSET_KEY_MAX)
-          throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
-        String tnHex = HEX.formatHex(tn);
-        if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
+    byte[] d = Builtins.getData(args, 0, "unValueData");
+    // Direct cursor decode: no intermediate ProtoList/ProtoPair/DataValue allocations, and no
+    // per-key/per-value sub-array slices. Validation order is unchanged (currency-symbol bytes and
+    // ascending order, inner map header, token-name bytes and ascending order, quantity zero and
+    // coin bounds, non-empty inner map).
+    try {
+      int[] posRef = {0};
+      long numPairs = BuiltinCbor.decodeCborMapHeader(d, posRef);
+      var assets = UplcAst.Const.ValueValue.newOwnedOuter();
+      String prevCs = null;
+      for (long i = 0; BuiltinCbor.hasNextCborMapEntry(d, posRef, numPairs, i); i++) {
+        byte[] cs = BuiltinCbor.decodeCborByteString(d, posRef);
+        if (cs.length > ASSET_KEY_MAX)
+          throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
+        String csHex = HEX.formatHex(cs);
+        if (prevCs != null && csHex.compareTo(prevCs) <= 0)
           throw new CekMachine.CekException(
-              "unValueData: non-canonical (token keys not strictly ascending)");
-        prevTn = tnHex;
-        BigInteger q = BuiltinCbor.decodeCborInteger(((UplcAst.Const.DataValue) ip.snd()).cbor());
-        if (q.signum() == 0)
-          throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
-        checkCoinBounds(q, "unValueData");
-        inner.put(tnHex, q);
+              "unValueData: non-canonical (currency keys not strictly ascending)");
+        prevCs = csHex;
+        long numTokens = BuiltinCbor.decodeCborMapHeader(d, posRef);
+        var inner = new TreeMap<String, BigInteger>();
+        String prevTn = null;
+        for (long j = 0; BuiltinCbor.hasNextCborMapEntry(d, posRef, numTokens, j); j++) {
+          byte[] tn = BuiltinCbor.decodeCborByteString(d, posRef);
+          if (tn.length > ASSET_KEY_MAX)
+            throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
+          String tnHex = HEX.formatHex(tn);
+          if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
+            throw new CekMachine.CekException(
+                "unValueData: non-canonical (token keys not strictly ascending)");
+          prevTn = tnHex;
+          BigInteger q = BuiltinCbor.decodeCborInteger(d, posRef);
+          if (q.signum() == 0)
+            throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
+          checkCoinBounds(q, "unValueData");
+          inner.put(tnHex, q);
+        }
+        if (inner.isEmpty())
+          throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
+        assets.put(csHex, inner);
       }
-      if (inner.isEmpty())
-        throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
-      assets.put(csHex, inner);
+      if (posRef[0] != d.length) {
+        throw new CekMachine.CekException("unValueData: trailing bytes in Data");
+      }
+      return UplcAst.Const.ValueValue.wrapOwned(assets);
+    } catch (IllegalArgumentException malformed) {
+      // The cursor codec signals malformed CBOR with IllegalArgumentException (CekException, the
+      // builtin-failure signal, is a sibling type and passes through untouched).
+      throw new CekMachine.CekException("unValueData: malformed Data: " + malformed.getMessage());
     }
-    return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 }

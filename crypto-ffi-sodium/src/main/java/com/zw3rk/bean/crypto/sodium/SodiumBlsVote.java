@@ -162,7 +162,7 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return signature -> {
       byte[] sigGt;
       try {
-        sigGt = Bls12381.finalExp(Bls12381.millerLoop(validG1(signature), G2_GENERATOR));
+        sigGt = Bls12381.finalExpMillerLoopValidG1(signature, G2_GENERATOR);
       } catch (RuntimeException notAPoint) {
         return java.util.Optional.empty(); // no key verifies an invalid signature point
       }
@@ -171,12 +171,14 @@ public final class SodiumBlsVote implements BlsVote.Backend {
             if (!keyDone[index]) {
               keyDone[index] = true;
               try {
-                keyGt[index] = Bls12381.finalExp(Bls12381.millerLoop(h, validG2(keys.get(index))));
+                keyGt[index] = Bls12381.finalExpMillerLoopValidG2(h, keys.get(index));
               } catch (RuntimeException badKey) {
                 keyGt[index] = null; // a malformed key verifies nothing
               }
             }
-            return keyGt[index] != null && Bls12381.fp12Equal(sigGt, keyGt[index]);
+            // Both sides are canonical finalExp outputs, so byte equality is GT equality
+            // (Bls12381.fp12Equal is kept as a public method for other callers).
+            return keyGt[index] != null && java.util.Arrays.equals(sigGt, keyGt[index]);
           });
     };
   }
@@ -253,9 +255,7 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   @Override
   public byte[] hashSigs(List<byte[]> sigmaEids) {
     MessageDigest sha = newSha256();
-    for (byte[] sig : sigmaEids) {
-      sha.update(Bls12381.g1SerializeValidated(sig));
-    }
+    Bls12381.hashValidatedG1Sigs(sigmaEids, sha);
     return sha.digest();
   }
 

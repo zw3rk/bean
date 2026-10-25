@@ -703,7 +703,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   @Override
   public synchronized UtxoRun flush(long settledSlot) throws IOException {
-    List<UtxoRun.Entry> settled = memtable.collectSettled(settledSlot);
+    List<UtxoRun.RawEntry> settled = memtable.collectSettledRaw(settledSlot);
     long flushedSlot = Math.max(highestFlushedSlot, settledSlot);
     if (settled.isEmpty()) {
       commitManifest(runs.get(), flushedSlot, null);
@@ -716,7 +716,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     // unique keys (see UtxoKey) — so the sorted single-pass sink writes byte-identical runs
     // without buffering an index record per key on the heap.
     UtxoRun run =
-        UtxoRun.buildSorted(
+        UtxoRun.buildSortedRaw(
             providerDirectory, runName(nextRunSeq), settled.iterator(), settled.size(), bitsPerKey);
     nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
     List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
@@ -872,7 +872,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       mergedUpperBound = Math.addExact(mergedUpperBound, rr.entryCount());
     }
     UtxoRun merged =
-        UtxoRun.buildSortedUpTo(
+        UtxoRun.buildSortedUpToRaw(
             providerDirectory,
             runName(nextRunSeq),
             mergeIterator(segment, dropTombstones, baseFloor),
@@ -904,7 +904,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * A streaming k-way merge of {@code segment} (newest-first): at each key the newest run's value
    * wins; shadowed entries are skipped; tombstones are emitted unless {@code dropTombstones}.
    */
-  private static Iterator<UtxoRun.Entry> mergeIterator(
+  private static Iterator<UtxoRun.RawEntry> mergeIterator(
       List<RunRef> segment, boolean dropTombstones, BaseFloor baseFloor) {
     return LsmRunMerge.mergeIterator(segment, dropTombstones, baseFloor);
   }

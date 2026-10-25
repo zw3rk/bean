@@ -492,6 +492,36 @@ public final class UplcFlatDecoder {
     }
 
     /**
+     * Primitive-{@code long} variant of {@link #readNaturalWord64}: the same ten-chunk unsigned
+     * 64-bit field, returned as the raw bits (a value ≥ 2<sup>63</sup> comes back negative) without
+     * a {@link BigInteger} allocation. Callers needing the magnitude compare unsigned or widen with
+     * {@code Long.toUnsignedString}.
+     */
+    long readNaturalWord64Bits() {
+      long low = 0; // bits 0..62: the first nine chunks
+      for (int i = 0; i < 9; i++) {
+        boolean more = readBit() == 1;
+        long chunk = readBits(7);
+        low |= chunk << (7 * i);
+        if (!more) {
+          return low; // < 2^63, never negative
+        }
+      }
+      // lastStep 63: the tenth chunk must end the field and may hold only bit 63.
+      boolean more = readBit() == 1;
+      int chunk = readBits(7);
+      if (more) {
+        throw new IllegalArgumentException(
+            "flat: unexpected extra byte in an unsigned 64-bit field (more than ten chunks)");
+      }
+      if (chunk > 1) {
+        throw new IllegalArgumentException(
+            "flat: unsigned 64-bit field overflows: tenth chunk payload " + chunk);
+      }
+      return chunk == 1 ? (low | Long.MIN_VALUE) : low;
+    }
+
+    /**
      * U-4 / P-FLAT: consume the trailing filler and require the input to end exactly there. The
      * pinned decoder reads the program with {@code postAlignedDecoder} (a {@link #readFiller
      * filler}) under {@code strictDecoder}, which fails unless the cursor then sits at the end of
@@ -591,14 +621,17 @@ public final class UplcFlatDecoder {
         // phase 2 (Eval.hs:123-125). Never (int)-truncate it into an unrelated in-range index (a
         // determinism hazard, PLUTUS-2 / review C3): remember it, keep decoding with a placeholder
         // that is never returned, and let decodeProgram throw FreeVariableException at the end.
-        BigInteger idx = r.readNaturalWord64();
-        if (idx.bitLength() > 31) {
+        // The primitive 64-bit read avoids a BigInteger per variable; the range check is the
+        // same (an unsigned value >= 2^31 comes back as a negative long or above MAX_VALUE).
+        long idx = r.readNaturalWord64Bits();
+        if (idx < 0 || idx > Integer.MAX_VALUE) {
           if (r.freeIndex == null) {
-            r.freeIndex = "flat: de Bruijn variable index out of range: " + idx;
+            r.freeIndex =
+                "flat: de Bruijn variable index out of range: " + Long.toUnsignedString(idx);
           }
           yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(Integer.MAX_VALUE));
         }
-        yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(idx.intValue()));
+        yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn((int) idx));
       }
       case 1 -> // DELAY
           new UplcAst.Term.Delay(decodeTerm(r));
@@ -950,6 +983,11 @@ public final class UplcFlatDecoder {
   /** Decode a zigzag-encoded integer: positive n → 2n, negative n → -2n-1. */
   private static BigInteger decodeZigzag(FlatReader r) {
     BigInteger encoded = r.readNatural();
+    if (encoded.bitLength() <= 63) {
+      // Fits a signed long: decode with shifts instead of BigInteger arithmetic.
+      long e = encoded.longValue();
+      return BigInteger.valueOf((e >>> 1) ^ -(e & 1L));
+    }
     // zigzag: if even → n/2, if odd → -(n+1)/2
     if (encoded.testBit(0)) {
       // odd → negative

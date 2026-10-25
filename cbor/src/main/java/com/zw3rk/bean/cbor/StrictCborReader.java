@@ -599,46 +599,51 @@ public final class StrictCborReader {
       CborReader r = owner.reader;
       // `seenMask`/`overflowSeen` do double duty here — the duplicate-key policy *and* the
       // required-key presence check — so this decoder keeps its own sets rather than going through
-      // forEachKeyedEntry; the header/definite/indefinite loop is still the shared one.
-      long[] seenMask = {0L};
-      @SuppressWarnings("unchecked")
-      Set<Integer>[] overflowSeen = new Set[1];
-      iterateMap(
-          r,
-          requireDefinite,
-          () -> {
-            // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
-            // duplicate is caught regardless of whether a handler is registered for the key.
-            int key = owner.readSmallTag(Integer.MAX_VALUE);
-            final FieldHandler handler;
-            if (key >= 0 && key < 64) {
-              long bit = 1L << key;
-              if ((seenMask[0] & bit) != 0L && duplicateKeys == DuplicateKeyPolicy.REJECT) {
-                throw new CborException("duplicate key " + key + " in a keyed map");
-              }
-              seenMask[0] |= bit;
-              handler = fastHandlers[key];
-            } else {
-              if (overflowSeen[0] == null) {
-                overflowSeen[0] = new HashSet<>();
-              }
-              if (!overflowSeen[0].add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
-                throw new CborException("duplicate key " + key + " in a keyed map");
-              }
-              handler = overflowHandlers != null ? overflowHandlers.get(key) : null;
-            }
-            if (handler != null) {
-              handler.read(owner);
-            } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
-              r.skipValue(); // discard the whole value subtree of the unknown key
-            } else {
-              throw new CborException("unknown key " + key + " in a keyed map");
-            }
-          });
-      long missingMask = requiredMask & ~seenMask[0];
+      // forEachKeyedEntry. The header/definite/indefinite loop is inlined (not routed through the
+      // shared `iterateMap` + capturing lambda) so the hot path allocates nothing: no holder
+      // arrays, no lambda, and the overflow set only when a key outside 0..63 ever appears.
+      long seenMask = 0L;
+      Set<Integer> overflowSeen = null;
+      long n = r.readMapHeader();
+      if (n < 0 && requireDefinite) {
+        throw new CborException(
+            "expected a definite-length map but found an indefinite-length map");
+      }
+      long i = 0;
+      while (n < 0 ? !r.tryReadBreak() : i < n) {
+        i++;
+        // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
+        // duplicate is caught regardless of whether a handler is registered for the key.
+        int key = owner.readSmallTag(Integer.MAX_VALUE);
+        final FieldHandler handler;
+        if (key >= 0 && key < 64) {
+          long bit = 1L << key;
+          if ((seenMask & bit) != 0L && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+            throw new CborException("duplicate key " + key + " in a keyed map");
+          }
+          seenMask |= bit;
+          handler = fastHandlers[key];
+        } else {
+          if (overflowSeen == null) {
+            overflowSeen = new HashSet<>();
+          }
+          if (!overflowSeen.add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+            throw new CborException("duplicate key " + key + " in a keyed map");
+          }
+          handler = overflowHandlers != null ? overflowHandlers.get(key) : null;
+        }
+        if (handler != null) {
+          handler.read(owner);
+        } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
+          r.skipValue(); // discard the whole value subtree of the unknown key
+        } else {
+          throw new CborException("unknown key " + key + " in a keyed map");
+        }
+      }
+      long missingMask = requiredMask & ~seenMask;
       boolean missingOverflow =
           overflowRequired != null
-              && (overflowSeen[0] == null || !overflowSeen[0].containsAll(overflowRequired));
+              && (overflowSeen == null || !overflowSeen.containsAll(overflowRequired));
       if (missingMask != 0L || missingOverflow) {
         // Fast-path keys report in ascending order; any missing overflow keys follow.
         List<Integer> missing = new ArrayList<>();
@@ -649,7 +654,7 @@ public final class StrictCborReader {
         }
         if (missingOverflow) {
           for (int k : overflowRequired) {
-            if (overflowSeen[0] == null || !overflowSeen[0].contains(k)) {
+            if (overflowSeen == null || !overflowSeen.contains(k)) {
               missing.add(k);
             }
           }

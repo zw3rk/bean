@@ -179,6 +179,11 @@ final class BuiltinCbor {
         out.writeBytes(mag);
       }
     } else {
+      // A value in [-2^63, -1] needs no BigInteger arithmetic: -1 - n fits a signed long.
+      if (n.bitLength() <= 63) {
+        writeMajorHead(out, 1, -1L - n.longValue());
+        return;
+      }
       BigInteger m = n.negate().subtract(BigInteger.ONE); // -1 - n = |n| - 1, >= 0
       if (m.bitLength() <= 64) {
         writeMajorHead(out, 1, m.longValue());
@@ -537,7 +542,10 @@ final class BuiltinCbor {
     return decodeCborInteger(cbor, new int[] {pos});
   }
 
-  private static BigInteger decodeCborInteger(byte[] cbor, int[] posRef) {
+  static BigInteger decodeCborInteger(byte[] cbor, int[] posRef) {
+    if (posRef[0] >= cbor.length) {
+      throw new IllegalArgumentException("empty CBOR data for integer");
+    }
     int pos = posRef[0];
     int initial = cbor[pos] & 0xFF;
     int majorType = initial >> 5;
@@ -548,10 +556,17 @@ final class BuiltinCbor {
       // Positive integer
       return decodeCborUintValue(cbor, posRef, additional);
     } else if (majorType == 1) {
-      // Negative integer: -1 - n
-      // decodeCborUintValue already advances posRef past the uint value
-      BigInteger n = decodeCborUintValue(cbor, posRef, additional);
-      return n.negate().subtract(BigInteger.ONE);
+      // Negative integer: -1 - n. The definite widths below 8 bytes always yield a
+      // non-negative long, so the common case needs no BigInteger arithmetic.
+      long v = decodeCborLength(cbor, posRef, additional);
+      if (v >= 0) {
+        return BigInteger.valueOf(-1L - v);
+      }
+      // An 8-byte width with the high bit set: the true magnitude is v + 2^64.
+      return BigInteger.valueOf(v)
+          .add(BigInteger.ONE.shiftLeft(64))
+          .negate()
+          .subtract(BigInteger.ONE);
     } else if (majorType == 6 && (additional == 2 || additional == 3)) {
       // Tagged bignum: tag 2 = positive, tag 3 = negative. The 1-byte tag
       // (0xC2/0xC3) is followed by the magnitude byte string — skip the tag.
@@ -584,6 +599,37 @@ final class BuiltinCbor {
    * non-canonical — forms. {@code decodeCborArrayElements}' count unroll and the truncation-lenient
    * {@code readCborLength} keep their own form.
    */
+  /**
+   * Value-only definite-length read at the absolute position {@code pos} (positioned just past the
+   * initial byte) given that byte's {@code additional} bits — the same unroll as {@link
+   * #decodeCborLength} but without a {@code posRef} allocation or cursor advance, for callers that
+   * only need the value (tag reads in {@code classifyAt}, map-header iteration).
+   */
+  private static long decodeCborLengthAt(byte[] data, int pos, int additional) {
+    if (additional < 24) {
+      return additional;
+    } else if (additional == 24 && pos < data.length) {
+      return data[pos] & 0xFF;
+    } else if (additional == 25 && pos + 1 < data.length) {
+      return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
+    } else if (additional == 26 && pos + 3 < data.length) {
+      return ((long) (data[pos] & 0xFF) << 24)
+          | ((long) (data[pos + 1] & 0xFF) << 16)
+          | ((long) (data[pos + 2] & 0xFF) << 8)
+          | (data[pos + 3] & 0xFF);
+    } else if (additional == 27 && pos + 7 < data.length) {
+      return ((long) (data[pos] & 0xFF) << 56)
+          | ((long) (data[pos + 1] & 0xFF) << 48)
+          | ((long) (data[pos + 2] & 0xFF) << 40)
+          | ((long) (data[pos + 3] & 0xFF) << 32)
+          | ((long) (data[pos + 4] & 0xFF) << 24)
+          | ((long) (data[pos + 5] & 0xFF) << 16)
+          | ((long) (data[pos + 6] & 0xFF) << 8)
+          | (data[pos + 7] & 0xFF);
+    }
+    throw new IllegalArgumentException("invalid CBOR length encoding");
+  }
+
   private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
     int pos = posRef[0];
     if (additional < 24) {
@@ -631,7 +677,7 @@ final class BuiltinCbor {
     return decodeCborByteString(cbor, posRef);
   }
 
-  private static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
+  static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
     return decodeCborByteString(cbor, posRef, 0);
   }
 
@@ -871,6 +917,69 @@ final class BuiltinCbor {
 
     return new UplcAst.Const.ProtoPair(
         new UplcAst.Const.IntegerValue(constructorTag), new UplcAst.Const.ProtoList(args));
+  }
+
+  /**
+   * Read a CBOR map header at {@code posRef[0]}, advancing past it. Returns the definite pair
+   * count, or {@code -1} for an indefinite-length map (terminated by a {@code 0xFF} break, which
+   * {@link #hasNextCborMapEntry} consumes). Error shape and messages match {@link #decodeCborMap}
+   * so cursor decodes fail exactly where the slice decode did — without slicing every key/value
+   * into its own array first.
+   */
+  static long decodeCborMapHeader(byte[] cbor, int[] posRef) {
+    int pos = posRef[0];
+    if (pos >= cbor.length) {
+      throw new IllegalArgumentException("unMapData: empty data");
+    }
+    int initial = cbor[pos++] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    if (majorType != 5) {
+      throw new IllegalArgumentException(
+          "unMapData: expected map (major type 5), got " + majorType);
+    }
+    if (additional == 31) {
+      posRef[0] = pos;
+      return -1L; // indefinite map — sentinel, terminated by a break
+    }
+    int[] lenRef = {pos};
+    long numPairs = decodeCborLength(cbor, lenRef, additional);
+    // AR2-24: >= 2^63 pairs wraps negative as a long, which would make the entry loop run zero
+    // times and return an EMPTY map — the same silent-truncation guard decodeCborMap carries.
+    if (numPairs < 0) {
+      throw new IllegalArgumentException("unMapData: map length exceeds the signed 64-bit bound");
+    }
+    posRef[0] = lenRef[0];
+    return numPairs;
+  }
+
+  /**
+   * Whether another entry follows in the map opened by {@link #decodeCborMapHeader}: for a definite
+   * map, whether {@code index} is below the count (failing closed on truncated input exactly as the
+   * slice decode did); for an indefinite map ({@code numPairs < 0}), consuming a terminating break
+   * and returning {@code false}, or failing closed when the input ends first.
+   */
+  static boolean hasNextCborMapEntry(byte[] cbor, int[] posRef, long numPairs, long index) {
+    int pos = posRef[0];
+    if (numPairs < 0) {
+      if (pos >= cbor.length) {
+        throw new IllegalArgumentException(
+            "unMapData: indefinite-length map is not terminated by a break");
+      }
+      if ((cbor[pos] & 0xFF) == 0xFF) {
+        posRef[0] = pos + 1;
+        return false;
+      }
+      return true;
+    }
+    if (index >= numPairs) {
+      return false;
+    }
+    if (pos >= cbor.length) {
+      throw new IllegalArgumentException(
+          "unMapData: map claims " + numPairs + " pairs but the data ends after " + index);
+    }
+    return true;
   }
 
   static UplcAst.Const.ProtoList decodeCborMap(byte[] cbor) {
@@ -1172,7 +1281,7 @@ final class BuiltinCbor {
         // settled for array lengths.
         long tag;
         try {
-          tag = decodeCborLength(cbor, new int[] {pos + 1}, additional);
+          tag = decodeCborLengthAt(cbor, pos + 1, additional);
         } catch (RuntimeException e) {
           throw new CekMachine.CekException(
               "classifyData: truncated/unrecognised CBOR tag encoding is not a valid Data shape");

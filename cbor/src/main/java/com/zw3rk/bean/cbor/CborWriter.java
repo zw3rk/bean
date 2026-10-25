@@ -78,12 +78,17 @@ public final class CborWriter {
         writeBytes(unsignedBigEndian(value));
       }
     } else {
-      BigInteger m = value.negate().subtract(BigInteger.ONE); // -1 - value = |value| - 1, >= 0
-      if (m.bitLength() <= 64) {
-        writeTypeAndArgument(1, m.longValue());
+      // A value in [-2^63, -1] needs no BigInteger arithmetic: -1 - value fits a signed long.
+      if (value.bitLength() <= 63) {
+        writeTypeAndArgument(1, -1L - value.longValue());
       } else {
-        writeTag(3);
-        writeBytes(unsignedBigEndian(m));
+        BigInteger m = value.negate().subtract(BigInteger.ONE); // -1 - value = |value| - 1, >= 0
+        if (m.bitLength() <= 64) {
+          writeTypeAndArgument(1, m.longValue());
+        } else {
+          writeTag(3);
+          writeBytes(unsignedBigEndian(m));
+        }
       }
     }
     return this;

@@ -186,6 +186,10 @@ public final class CborReader {
       throw new CborException("expected integer (major 0/1) but found major type " + major);
     }
     long arg = readArgument(initial & 0x1F);
+    if (major == 1 && arg >= 0) {
+      // The common negative-int case needs no BigInteger arithmetic: -1 - arg fits a signed long.
+      return BigInteger.valueOf(-1L - arg);
+    }
     BigInteger n = arg >= 0 ? BigInteger.valueOf(arg) : BigInteger.valueOf(arg).add(TWO_POW_64);
     return major == 0 ? n : BigInteger.valueOf(-1).subtract(n); // major 1: -1 - n
   }

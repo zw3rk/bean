@@ -190,7 +190,7 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   /** One run entry: a present value, or a tombstone (deletion marker) for {@code (txId, ix)}. */
-  public record Entry(byte[] txId, long ix, byte[] value, boolean tombstone) {
+  public record Entry(byte[] txId, long ix, byte[] value, boolean tombstone) implements RunRecord {
     public Entry {
       if (txId.length != 32) {
         throw new IllegalArgumentException("txId must be 32 bytes, was " + txId.length);
@@ -203,7 +203,7 @@ public final class UtxoRun implements AutoCloseable {
             "value must be non-null (use Entry.tombstone for a delete)");
       }
       txId = txId.clone();
-      value = value.clone();
+      value = value.length == 0 ? EMPTY : value.clone();
     }
 
     public static Entry of(byte[] txId, long ix, byte[] value) {
@@ -214,6 +214,29 @@ public final class UtxoRun implements AutoCloseable {
       return new Entry(txId, ix, EMPTY, true);
     }
   }
+
+  /**
+   * Structural view over a sorted-run entry for the single-pass build sink — implemented by {@link
+   * Entry} and {@link RawEntry} alike so the flush/compaction builders share one streaming core.
+   */
+  interface RunRecord {
+    byte[] txId();
+
+    long ix();
+
+    byte[] value();
+
+    boolean tombstone();
+  }
+
+  /**
+   * One run entry borrowing its arrays: a present value, or a tombstone (deletion marker) for
+   * {@code (txId, ix)}. Unlike {@link Entry} there is no validation and no defensive cloning — the
+   * producer ({@link MemTable#collectSettledRaw}, the merge iterator) hands over arrays the build
+   * consumes synchronously, so every byte is copied into the run file before the source can be
+   * dropped or mutated.
+   */
+  record RawEntry(byte[] txId, long ix, byte[] value, boolean tombstone) implements RunRecord {}
 
   // Lookups return the shared {@link UtxoLookup} (Present | Tombstone | Absent) so the engine can
   // merge a run with the memtable and other runs uniformly.
@@ -531,6 +554,22 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   /**
+   * Zero-copy sibling of {@link #buildSorted} for an exact-count stream of borrowed {@link
+   * RawEntry} records — what a flush has. The entry arrays are shared (never cloned) and every
+   * value byte is copied into the run file synchronously, so the producer must keep its arrays
+   * alive only for the call.
+   */
+  static UtxoRun buildSortedRaw(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<RawEntry> sortedEntries,
+      long expectedCount,
+      int bitsPerKey)
+      throws IOException {
+    return buildSortedInternal(directory, name, sortedEntries, expectedCount, true, bitsPerKey);
+  }
+
+  /**
    * Count-tolerant sibling of {@link #buildSorted}: the caller knows only an UPPER BOUND on how
    * many records the sorted stream will yield (S-LSM-COMPACT-HEAP).
    *
@@ -561,10 +600,24 @@ public final class UtxoRun implements AutoCloseable {
     return buildSortedInternal(directory, name, sortedEntries, maximumCount, false, bitsPerKey);
   }
 
+  /**
+   * Zero-copy sibling of {@link #buildSortedUpTo} for an upper-bounded stream of borrowed {@link
+   * RawEntry} records — what a compaction has. See {@link #buildSortedRaw}.
+   */
+  static UtxoRun buildSortedUpToRaw(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<RawEntry> sortedEntries,
+      long maximumCount,
+      int bitsPerKey)
+      throws IOException {
+    return buildSortedInternal(directory, name, sortedEntries, maximumCount, false, bitsPerKey);
+  }
+
   private static UtxoRun buildSortedInternal(
       RollbackUtxoStoreSupport.SecureDirectory directory,
       String name,
-      Iterator<Entry> sortedEntries,
+      Iterator<? extends RunRecord> sortedEntries,
       long declaredCount,
       boolean exactCount,
       int bitsPerKey)
@@ -605,7 +658,7 @@ public final class UtxoRun implements AutoCloseable {
           if (count >= expectedCount) {
             throw new StorageException("sorted run input exceeds declared count " + expectedCount);
           }
-          Entry entry = sortedEntries.next();
+          RunRecord entry = sortedEntries.next();
           packKeyInto(entry.txId(), entry.ix(), key);
           if (hasPrevious && compareKey(previousKey, key) >= 0) {
             throw new StorageException("sorted run input is out of order or contains a duplicate");
