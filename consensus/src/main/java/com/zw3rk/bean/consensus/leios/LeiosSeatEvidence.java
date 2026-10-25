@@ -125,7 +125,15 @@ public final class LeiosSeatEvidence {
 
   /** Whether this evidence is about exactly the committee whose seat keys are {@code keys}. */
   public boolean describes(List<byte[]> committeeKeys) {
-    return committeeKeys.size() == size && Arrays.equals(fingerprint(committeeKeys), fingerprint);
+    return describes(committeeKeys, fingerprint(committeeKeys));
+  }
+
+  /**
+   * As {@link #describes(List)}, taking the caller's fingerprint of {@code keys} so a caller that
+   * already holds it (its own cache check) skips the re-hash.
+   */
+  public boolean describes(List<byte[]> committeeKeys, byte[] keysFingerprint) {
+    return committeeKeys.size() == size && Arrays.equals(keysFingerprint, fingerprint);
   }
 
   /** The fingerprint of the committee this evidence is about. */

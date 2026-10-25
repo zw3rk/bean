@@ -1143,7 +1143,9 @@ public final class LedgerStateTracker
         txId = parent.txId();
       } else {
         tx = ConwayTx.decodeBody(bodyBytes);
-        txId = ConwayTx.txId(bodyBytes);
+        // The decoded transaction carries its own id (Blake2b-256 of these same bytes): no
+        // second hash pass.
+        txId = tx.txId();
       }
       mutated = true;
       ledgerState.applyInvalidTransactionCollateral(tx);
