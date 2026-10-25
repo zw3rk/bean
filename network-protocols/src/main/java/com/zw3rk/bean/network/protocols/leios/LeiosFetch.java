@@ -65,6 +65,12 @@ public sealed interface LeiosFetch {
     public Block {
       txs = copyOf(txs);
     }
+
+    private static final class DecodedByteList extends ArrayList<byte[]> {
+      DecodedByteList(int capacity) {
+        super(capacity);
+      }
+    }
   }
 
   /** {@code [2]} — no more blocks for the multi-block request. */
@@ -179,7 +185,7 @@ public sealed interface LeiosFetch {
 
   private static List<byte[]> readByteList(CborReader r) {
     long len = requireDeclaredCount(r.readArrayHeader(), "byte-string");
-    List<byte[]> out = new ArrayList<>((int) len);
+    List<byte[]> out = new Block.DecodedByteList((int) len);
     for (long i = 0; i < len; i++) {
       out.add(CborSegments.bytes(r.readByteString()));
     }
@@ -234,6 +240,9 @@ public sealed interface LeiosFetch {
   }
 
   private static List<byte[]> copyOf(List<byte[]> in) {
+    if (in instanceof Block.DecodedByteList) {
+      return List.copyOf(in);
+    }
     List<byte[]> out = new ArrayList<>(in.size());
     for (byte[] b : in) {
       out.add(b.clone());

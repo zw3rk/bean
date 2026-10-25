@@ -349,12 +349,28 @@ public sealed interface DemoLeiosFetch {
       requireCollectionSize(
           txs.size(), LeiosResourceLimits.MAX_TXS_PER_EB_ANY_WIRE, "LeiosFetch transaction");
       bitmaps = List.copyOf(bitmaps);
+      // The decode path hands over already-fresh bytes (marked by DecodedTxs): those are wrapped
+      // without a second copy. Any other caller keeps the old deep-clone semantics.
+      txs = copyOf(txs);
+    }
+
+    private static List<byte[]> copyOf(List<byte[]> txs) {
+      if (txs instanceof DecodedTxs) {
+        return List.copyOf(txs);
+      }
       List<byte[]> copy = new ArrayList<>(txs.size());
       for (byte[] t : txs) {
         copy.add(t.clone());
       }
-      // `copy` is already fresh and fully owned: wrap it instead of copying it a second time.
-      txs = Collections.unmodifiableList(copy);
+      return Collections.unmodifiableList(copy);
+    }
+
+    private static final class DecodedTxs extends ArrayList<byte[]> {
+      DecodedTxs() {}
+
+      DecodedTxs(int capacity) {
+        super(capacity);
+      }
     }
   }
 
@@ -763,7 +779,7 @@ public sealed interface DemoLeiosFetch {
     long n = r.readArrayLen();
     List<byte[]> txs;
     if (n < 0) {
-      txs = new ArrayList<>();
+      txs = new BlockTxs.DecodedTxs();
       while (!r.tryBreak()) {
         if (txs.size() >= max) {
           throw new IllegalStateException(
@@ -775,7 +791,7 @@ public sealed interface DemoLeiosFetch {
       if (n > max) {
         throw new IllegalStateException("MsgLeiosBlockTxs: tx count " + n + " exceeds " + max);
       }
-      txs = new ArrayList<>((int) n);
+      txs = new BlockTxs.DecodedTxs((int) n);
       for (long i = 0; i < n; i++) {
         txs.add(readTag24Bytes(r));
       }
@@ -867,7 +883,7 @@ public sealed interface DemoLeiosFetch {
     List<ChunkBitmap> bitmaps = decodeBitmaps(r, wire);
     long n = r.readArrayLen();
     requireDeclaredCount(n, wire.maxTxsPerEb(), "LeiosFetch transaction");
-    List<byte[]> txs = new ArrayList<>((int) Math.min(n, 1 << 16));
+    List<byte[]> txs = new BlockTxs.DecodedTxs((int) Math.min(n, 1 << 16));
     for (long i = 0; i < n; i++) {
       txs.add(r.readBytes()); // tx = bytes(raw cbor)
     }

@@ -33,9 +33,9 @@ import com.zw3rk.bean.network.protocols.leios.LeiosFetchClient;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosVotesClient;
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -321,7 +321,9 @@ public final class LeiosObservationSession implements AutoCloseable {
    */
   static final class OfferFetchPolicy {
     private final int maximumRemembered;
-    private final ArrayDeque<ByteKey> order = new ArrayDeque<>();
+    // Insertion-ordered set: eviction takes the eldest via the iterator and `forget` removes by
+    // key, both O(1) — an ArrayDeque made `forget` an O(n) scan.
+    private final LinkedHashSet<ByteKey> order = new LinkedHashSet<>();
     private final java.util.Map<ByteKey, Boolean> remembered = new java.util.HashMap<>();
 
     OfferFetchPolicy(int maximumRemembered) {
@@ -354,9 +356,12 @@ public final class LeiosObservationSession implements AutoCloseable {
         return Optional.of(candidate);
       }
       remembered.put(key, slotted);
-      order.addLast(key);
+      order.add(key);
       while (order.size() > maximumRemembered) {
-        remembered.remove(order.removeFirst());
+        var oldest = order.iterator();
+        ByteKey victim = oldest.next();
+        oldest.remove();
+        remembered.remove(victim);
       }
       return Optional.of(candidate);
     }

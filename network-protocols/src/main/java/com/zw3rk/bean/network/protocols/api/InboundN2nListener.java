@@ -1020,9 +1020,7 @@ public final class InboundN2nListener {
         return chain
             .nextHeader(ApiPoints.fromInternal(cursor))
             .map(
-                header ->
-                    new ServedHeader(
-                        ApiPoints.toInternal(header.point()), header.rawCbor().clone()));
+                header -> new ServedHeader(ApiPoints.toInternal(header.point()), header.rawCbor()));
       }
 
       @Override
@@ -1080,9 +1078,7 @@ public final class InboundN2nListener {
         return chain
             .awaitNextHeader(ApiPoints.fromInternal(cursor), timeout)
             .map(
-                header ->
-                    new ServedHeader(
-                        ApiPoints.toInternal(header.point()), header.rawCbor().clone()));
+                header -> new ServedHeader(ApiPoints.toInternal(header.point()), header.rawCbor()));
       }
 
       @Override
