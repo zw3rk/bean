@@ -7426,7 +7426,6 @@ public final class Mempool {
     // with several defects moves. A tx without Plutus keeps its place for the block, after the
     // script-integrity, auxiliary-data and metadata checks (so its reports do not move at all).
     final boolean plutus = hasPlutus(tx, working);
-    boolean phase1Done = false;
     if (plutus) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
@@ -7464,7 +7463,6 @@ public final class Mempool {
       if (phase1.isPresent()) {
         return phase1;
       }
-      phase1Done = true;
       Optional<Reject> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
         return phase2;
@@ -7498,13 +7496,14 @@ public final class Mempool {
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));
     }
-    if (!phase1Done) {
-      seam = activeTxAdmissionSeam();
-      seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
-      if (phase1.isPresent()) {
-        return phase1;
-      }
+    // Full validation always runs the UTXO phase-1 rules here (after the script-integrity
+    // and auxiliary-data checks): the same seam claim, the same inputs, the same verdict —
+    // the plutus fast path above no longer skips this second pass.
+    seam = activeTxAdmissionSeam();
+    seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+    Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
+    if (phase1.isPresent()) {
+      return phase1;
     }
     boolean stateful = false;
     boolean registrations = false;

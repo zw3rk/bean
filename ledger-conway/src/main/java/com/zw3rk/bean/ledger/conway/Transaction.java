@@ -436,6 +436,15 @@ public record Transaction(
       return txId.clone();
     }
 
+    /**
+     * The backing {@code txId} array itself, without the defensive copy {@link #txId()} makes: for
+     * read-only hot-path use (projections, index keys) where the caller never mutates it. The
+     * canonical constructor cloned it at construction, so it is privately owned.
+     */
+    public byte[] txIdReadOnly() {
+      return txId;
+    }
+
     @Override
     public int compareTo(Input other) {
       final int cmp = Arrays.compareUnsigned(this.txId, other.txId);
