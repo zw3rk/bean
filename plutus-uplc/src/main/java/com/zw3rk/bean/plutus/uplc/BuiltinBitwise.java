@@ -177,8 +177,9 @@ final class BuiltinBitwise {
             "shiftByteString: shift amount does not fit in a 64-bit integer");
       }
     } else {
-      shift =
-          n.max(BigInteger.valueOf(-totalBits)).min(BigInteger.valueOf(totalBits)).longValueExact();
+      // A 63-bit-or-less magnitude fits in a long directly (exact, no allocation); anything
+      // larger saturates the clamp the same way max/min would.
+      shift = n.bitLength() <= 63 ? n.longValue() : (n.signum() < 0 ? -totalBits : totalBits);
     }
     // X58: the amount is unlifted before the denotation runs, so the empty bytestring comes back
     // unchanged only once the amount passed (Bitwise.hs:596-608 runs after the Int unlifting).

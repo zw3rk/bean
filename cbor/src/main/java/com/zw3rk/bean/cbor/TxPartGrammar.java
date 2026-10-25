@@ -17,7 +17,6 @@
 package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -738,8 +737,7 @@ public final class TxPartGrammar {
         typed();
         return;
       }
-      TxAuxDataGrammar.scriptRefPayload(
-          nestedCborBytes("script_ref").toArray(ValueLayout.JAVA_BYTE), version);
+      TxAuxDataGrammar.scriptRefPayload(nestedCborBytes("script_ref"), version);
     }
 
     /** {@code value = coin / [coin, multiasset]}: the pair is a record (Mary/Value.hs:306-318). */

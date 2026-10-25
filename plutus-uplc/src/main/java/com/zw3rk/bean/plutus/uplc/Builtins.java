@@ -535,9 +535,10 @@ public final class Builtins {
     checkDivisionByZero(b, "modInteger");
 
     // Floor-compatible mod: result has same sign as divisor
-    BigInteger r = a.mod(b.abs());
+    BigInteger modulus = b.abs();
+    BigInteger r = a.mod(modulus);
     if (b.signum() < 0 && r.signum() != 0) {
-      r = r.subtract(b.abs());
+      r = r.subtract(modulus);
     }
     return new UplcAst.Const.IntegerValue(r);
   }

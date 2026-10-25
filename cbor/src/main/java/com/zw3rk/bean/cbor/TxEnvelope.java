@@ -18,6 +18,7 @@ package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * The one reader (and writer) of the <b>standalone transaction envelope</b> {@code [body,
@@ -415,7 +416,92 @@ public final class TxEnvelope {
    * are the block encoding, so {@code true} and {@code false} do not hash equal.
    */
   public static byte[] blockInclusionOf(byte[] mempoolEnvelope) {
-    Parts parts = read(mempoolEnvelope);
-    return blockInclusion(parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid());
+    Objects.requireNonNull(mempoolEnvelope, "mempoolEnvelope");
+    // Same validation as read() at the Dijkstra decoder version, but the sections are spliced
+    // straight out of the input into the block encoding: no intermediate body/witness/auxiliary
+    // copies (read() plus blockInclusion(...) copied each part twice).
+    CborReader r = new CborReader(MemorySegment.ofArray(mempoolEnvelope));
+    long n = r.readArrayHeader();
+    if (n >= 0 && n != 3 && n != 4) {
+      throw new Malformed(
+          Defect.SIZE_MISMATCH,
+          n,
+          "standalone tx envelope has " + n + " elements; expected 3 or 4");
+    }
+    int bodyStart = (int) r.position();
+    TxPartGrammar.read(r, TxPartGrammar.Part.BODY, DIJKSTRA_DECODER_VERSION);
+    int bodyEnd = (int) r.position();
+    int witnessStart = bodyEnd;
+    TxPartGrammar.read(r, TxPartGrammar.Part.WITNESS_SET, DIJKSTRA_DECODER_VERSION);
+    int witnessEnd = (int) r.position();
+    boolean flagPresent = r.atBool();
+    boolean valid = !flagPresent || r.readBool();
+    if (r.atBreak()) {
+      throw new Malformed(
+          Defect.ENDED_BEFORE_AUX, n, "standalone tx envelope ended before auxiliary_data");
+    }
+    boolean auxIsNull = false;
+    int auxStart = -1;
+    int auxEnd = -1;
+    if (r.hasRemaining() && r.peekMajorType() == 7) {
+      if ((mempoolEnvelope[(int) r.position()] & 0xFF) != 0xF6) {
+        throw new Malformed(
+            Defect.AUX_NOT_DATA,
+            n,
+            "standalone tx envelope auxiliary_data is neither null nor auxiliary data");
+      }
+      r.readNull();
+      auxIsNull = true;
+    } else {
+      auxStart = (int) r.position();
+      try {
+        TxAuxDataGrammar.read(r, mempoolEnvelope, DIJKSTRA_DECODER_VERSION);
+      } catch (CborUnderflowException underflow) {
+        throw underflow;
+      } catch (CborException notAuxData) {
+        throw new Malformed(
+            Defect.AUX_NOT_DATA,
+            n,
+            "standalone tx envelope auxiliary_data: " + notAuxData.getMessage());
+      }
+      auxEnd = (int) r.position();
+    }
+    int expected = flagPresent ? 4 : 3;
+    if (n >= 0) {
+      if (n != expected) {
+        throw new Malformed(
+            Defect.SIZE_MISMATCH,
+            n,
+            "standalone tx envelope has "
+                + n
+                + " elements; expected "
+                + expected
+                + (flagPresent ? " (is_valid present)" : " (is_valid absent)"));
+      }
+    } else if (!r.tryReadBreak()) {
+      throw new Malformed(
+          Defect.EXCESS_TERMS, n, "excess terms in an indefinite transaction envelope");
+    }
+    if (r.hasRemaining()) {
+      throw new Malformed(Defect.TRAILING_BYTES, n, "trailing bytes after transaction envelope");
+    }
+    int bodyLen = bodyEnd - bodyStart;
+    int witnessLen = witnessEnd - witnessStart;
+    int auxLen = auxIsNull ? 1 : auxEnd - auxStart;
+    byte[] out = new byte[1 + bodyLen + witnessLen + auxLen + 1];
+    out[0] = (byte) 0x84;
+    int pos = 1;
+    System.arraycopy(mempoolEnvelope, bodyStart, out, pos, bodyLen);
+    pos += bodyLen;
+    System.arraycopy(mempoolEnvelope, witnessStart, out, pos, witnessLen);
+    pos += witnessLen;
+    if (auxIsNull) {
+      out[pos++] = (byte) 0xF6;
+    } else {
+      System.arraycopy(mempoolEnvelope, auxStart, out, pos, auxLen);
+      pos += auxLen;
+    }
+    out[pos] = (byte) (valid ? 0xF5 : 0xF4);
+    return out;
   }
 }

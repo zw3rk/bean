@@ -73,7 +73,7 @@ public final class SchnorrBip340 {
     }
     try {
       ECPoint pk = decodeXOnlyPublicKey(publicKey);
-      return verifyDecoded(pk, publicKey, message, signature);
+      return verifyDecoded(pk, publicKey, message, signature, r, s);
     } catch (Exception e) {
       return false;
     }
@@ -109,6 +109,11 @@ public final class SchnorrBip340 {
     }
     BigInteger r = new BigInteger(1, signature, 0, 32);
     BigInteger s = new BigInteger(1, signature, 32, 32);
+    return verifyDecoded(pk, publicKey, message, signature, r, s);
+  }
+
+  private static boolean verifyDecoded(
+      ECPoint pk, byte[] publicKey, byte[] message, byte[] signature, BigInteger r, BigInteger s) {
     if (r.compareTo(P) >= 0 || s.compareTo(N) >= 0) {
       return false;
     }
@@ -131,9 +136,9 @@ public final class SchnorrBip340 {
       return false;
     }
 
-    // Check x(R) == r and even y
+    // Check x(R) == r and even y (testBit(0) reads the parity without a division).
     BigInteger rxActual = R.getAffineXCoord().toBigInteger();
-    boolean evenY = R.getAffineYCoord().toBigInteger().mod(BigInteger.TWO).equals(BigInteger.ZERO);
+    boolean evenY = !R.getAffineYCoord().toBigInteger().testBit(0);
     return rxActual.equals(r) && evenY;
   }
 }

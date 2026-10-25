@@ -375,7 +375,11 @@ final class TxAuxDataGrammar {
    * fail.
    */
   static void scriptRefPayload(byte[] payload, int version) {
-    CborReader r = new CborReader(MemorySegment.ofArray(payload));
+    scriptRefPayload(MemorySegment.ofArray(payload), version);
+  }
+
+  static void scriptRefPayload(MemorySegment payload, int version) {
+    CborReader r = new CborReader(payload);
     if (!r.hasRemaining() || r.peekMajorType() != 4) {
       throw new CborException("script_ref content is not a [type, script] record");
     }
