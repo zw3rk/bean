@@ -153,6 +153,14 @@ public final class GovernanceEnactment {
     // HardForkInitiation
     // bumps the major to 10 (upstream hardforkConwayBootstrapPhase).
     boolean bootstrap = isBootstrap(pparams);
+    // The committee is constant across every tabled action: resolve its active hot credentials
+    // once per epoch instead of re-scanning the members inside every action's tally.
+    List<Credential> activeCommittee = new ArrayList<>();
+    for (CommitteeMember m : inputs.committee().members()) {
+      if (m.active() && m.hotCredential().isPresent()) {
+        activeCommittee.add(m.hotCredential().get());
+      }
+    }
     List<RatifyLoop.Proposal> proposals = new ArrayList<>();
     for (Map.Entry<GovActionId, ProposalProcedure> e : govState.tabledProposals().entrySet()) {
       GovActionId id = e.getKey();
@@ -177,7 +185,7 @@ public final class GovernanceEnactment {
               noConfidence,
               bootstrap); // non-voting SPOs abstain during the Conway bootstrap phase
       Ratio committeeRatio =
-          VoteTally.committeeAcceptedRatio(inputs.committee(), votes.committeeVotes());
+          VoteTally.committeeAcceptedRatio(activeCommittee, votes.committeeVotes());
 
       proposals.add(
           new RatifyLoop.Proposal(

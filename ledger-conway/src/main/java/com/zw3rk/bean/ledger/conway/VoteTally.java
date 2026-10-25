@@ -311,6 +311,35 @@ public final class VoteTally {
    * intermediate {@link CommitteeVote} list. Numerically identical to building that list and
    * delegating.
    */
+  /**
+   * As {@link #committeeAcceptedRatio(GovernanceEnactment.CommitteeState, Map)}, over a precomputed
+   * active hot-credential set: the per-epoch caller builds it once and shares it across every
+   * action's tally instead of re-scanning the members per action.
+   */
+  static Ratio committeeAcceptedRatio(
+      List<Credential> activeHotCredentials, Map<Credential, Vote> committeeVotes) {
+    long yes = 0;
+    long total = 0;
+    for (Credential hot : activeHotCredentials) {
+      Vote v = committeeVotes.get(hot);
+      if (v == null) {
+        total += 1; // did not vote → counts as No (denominator only)
+      } else {
+        switch (v) {
+          case YES -> {
+            yes += 1;
+            total += 1;
+          }
+          case NO -> total += 1;
+          case ABSTAIN -> {
+            /* abstain — removed from the total */
+          }
+        }
+      }
+    }
+    return total == 0 ? Ratio.ZERO : Ratio.of(yes, total);
+  }
+
   static Ratio committeeAcceptedRatio(
       GovernanceEnactment.CommitteeState committee, Map<Credential, Vote> committeeVotes) {
     long yes = 0;

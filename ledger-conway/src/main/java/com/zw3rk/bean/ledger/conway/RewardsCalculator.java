@@ -234,97 +234,107 @@ public final class RewardsCalculator {
     // below, instead of rebuilding (leader loop) and linearly scanning (member loop) it per
     // delegator. Identical result: the set holds exactly the registration's owners.
     Map<String, Set<Credential>> poolOwners = new HashMap<>(Math.max(16, pools.size() * 2));
-    // Leader rewards: one per pool, credited to the operator's reward account.
-    for (Map.Entry<String, PoolParameters> e : pools.entrySet()) {
-      String poolId = e.getKey();
-      PoolParameters pp = e.getValue();
-      long stake = poolStake.getOrDefault(poolId, 0L);
-      // PERF-BYTES-1: decode the pool id once per pool; ownerStake compares bytes directly
-      // instead of re-encoding every owner's delegation. Identical result: hex encoding is
-      // injective, so equal strings <=> equal bytes.
-      Set<Credential> owners = pp.owners().isEmpty() ? Set.of() : new HashSet<>(pp.owners());
-      poolOwners.put(poolId, owners);
-      long ownerStake = ownerStake(owners, hex.parseHex(poolId), stakeDist);
-      // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
-      // the
-      // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is used
-      // consistently across the calculator.
-      Ratio blocksRatio = Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
-      // Thread d so the ledger's d ≥ 0.8 ⇒ apparent-performance = 1 cap applies (early-Shelley
-      // from-genesis; inert on the d = 0 Praos nets bean runs today). mkApparentPerformance.
-      Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake, rp.d());
-      BigInteger optimal =
-          Rewards.optimalRewardExact(
-              availableRewards,
-              rp.a0(),
-              rp.nOpt(),
-              pp.pledge(),
-              stake,
-              totalStake,
-              rp.maxPledgeLeverage());
-      BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
-      long leader =
-          Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
-      // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
-      // credits its operator's reward account, even when the leader share floors to
-      // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
-      //
-      // The pot is kept under the same gate. A pool with no BlocksMade entry gets no
-      // PoolRewardInfo at all (mkPoolRewardInfo's `Nothing -> Left`, Shelley/Rewards.hs:351-355,
-      // taken before mkApparentPerformance), so its delegators are paid nothing either. Below
-      // d = 4/5 such a pool's pot is 0 anyway; at d >= 4/5 the apparent performance above is 1 for
-      // every pool with stake, and a pot kept here would be paid out to its members (P11).
-      if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
-        poolPots.put(poolId, pot);
-        poolMemberRates.put(
-            poolId, Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake));
-        if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
-          continue; // T3: no leader reward; the pool's delegators are still paid from its pot
+    // No blocks, no block rewards: both loops below are gated on a pool having made blocks
+    // (the leader gate, the pot lookup), so with an empty block map they credit nothing — skip
+    // them outright. (An empty ACTIVE stake is deliberately not a skip: a block-making pool with
+    // no stake still credits its (possibly zero) leader share into the map, which is observable.)
+    if (!blocksByPool.isEmpty()) {
+      // Leader rewards: one per pool, credited to the operator's reward account.
+      for (Map.Entry<String, PoolParameters> e : pools.entrySet()) {
+        String poolId = e.getKey();
+        PoolParameters pp = e.getValue();
+        long stake = poolStake.getOrDefault(poolId, 0L);
+        // PERF-BYTES-1: decode the pool id once per pool; ownerStake compares bytes directly
+        // instead of re-encoding every owner's delegation. Identical result: hex encoding is
+        // injective, so equal strings <=> equal bytes.
+        Set<Credential> owners = pp.owners().isEmpty() ? Set.of() : new HashSet<>(pp.owners());
+        poolOwners.put(poolId, owners);
+        long ownerStake = ownerStake(owners, hex.parseHex(poolId), stakeDist);
+        // beta = blocksN / max(1, blocksTotal) (mkApparentPerformance): the max(1, …) both matches
+        // the
+        // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is
+        // used
+        // consistently across the calculator.
+        Ratio blocksRatio =
+            Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
+        // Thread d so the ledger's d ≥ 0.8 ⇒ apparent-performance = 1 cap applies (early-Shelley
+        // from-genesis; inert on the d = 0 Praos nets bean runs today). mkApparentPerformance.
+        Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake, rp.d());
+        BigInteger optimal =
+            Rewards.optimalRewardExact(
+                availableRewards,
+                rp.a0(),
+                rp.nOpt(),
+                pp.pledge(),
+                stake,
+                totalStake,
+                rp.maxPledgeLeverage());
+        BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
+        long leader =
+            Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
+        // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
+        // credits its operator's reward account, even when the leader share floors to
+        // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
+        //
+        // The pot is kept under the same gate. A pool with no BlocksMade entry gets no
+        // PoolRewardInfo at all (mkPoolRewardInfo's `Nothing -> Left`, Shelley/Rewards.hs:351-355,
+        // taken before mkApparentPerformance), so its delegators are paid nothing either. Below
+        // d = 4/5 such a pool's pot is 0 anyway; at d >= 4/5 the apparent performance above is 1
+        // for
+        // every pool with stake, and a pot kept here would be paid out to its members (P11).
+        if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
+          poolPots.put(poolId, pot);
+          poolMemberRates.put(
+              poolId,
+              Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake));
+          if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
+            continue; // T3: no leader reward; the pool's delegators are still paid from its pot
+          }
+          if (kept != null) {
+            keep(kept, pp.rewardAccount(), new Kept(true, poolId, hex.parseHex(poolId), leader));
+            continue; // T4: paid below if it sorts first among the credential's rewards
+          }
+          rewards.merge(pp.rewardAccount(), leader, Long::sum);
+          poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
         }
-        if (kept != null) {
-          keep(kept, pp.rewardAccount(), new Kept(true, poolId, hex.parseHex(poolId), leader));
-          continue; // T4: paid below if it sorts first among the credential's rewards
-        }
-        rewards.merge(pp.rewardAccount(), leader, Long::sum);
-        poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
       }
-    }
 
-    // Member rewards: each (non-owner) delegator of a pool that made blocks.
-    for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
-      Credential cred = e.getKey();
-      byte[] pool = stakeDist.delegations().get(cred);
-      if (pool == null) {
-        continue;
-      }
-      // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
-      // of formatting the same pool id twice per delegator.
-      String poolId = poolHex(pool, poolHexes, hex);
-      PoolParameters pp = pools.get(poolId);
-      if (pp == null
-          || (!cred.isScript() && poolOwners.getOrDefault(poolId, Set.of()).contains(cred))) {
-        continue; // owners earn leader rewards instead
-      }
-      // Upstream's member pulser looks the pool up among the block-producing pools only
-      // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
-      // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
-      BigInteger pot = poolPots.get(poolId);
-      if (pot == null) {
-        continue;
-      }
-      long member = Rewards.memberRewardFromRate(poolMemberRates.get(poolId), e.getValue());
-      if (member > 0) {
-        if (prefilter && !registeredAtPulserStart.contains(cred)) {
-          continue; // T3: no member reward
+      // Member rewards: each (non-owner) delegator of a pool that made blocks.
+      for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
+        Credential cred = e.getKey();
+        byte[] pool = stakeDist.delegations().get(cred);
+        if (pool == null) {
+          continue;
         }
-        if (kept != null) {
-          keep(kept, cred, new Kept(false, poolId, hex.parseHex(poolId), member));
-          continue; // T4: paid below if it sorts first among the credential's rewards
+        // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
+        // of formatting the same pool id twice per delegator.
+        String poolId = poolHex(pool, poolHexes, hex);
+        PoolParameters pp = pools.get(poolId);
+        if (pp == null
+            || (!cred.isScript() && poolOwners.getOrDefault(poolId, Set.of()).contains(cred))) {
+          continue; // owners earn leader rewards instead
         }
-        rewards.merge(cred, member, Long::sum);
-        poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+        // Upstream's member pulser looks the pool up among the block-producing pools only
+        // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
+        // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
+        BigInteger pot = poolPots.get(poolId);
+        if (pot == null) {
+          continue;
+        }
+        long member = Rewards.memberRewardFromRate(poolMemberRates.get(poolId), e.getValue());
+        if (member > 0) {
+          if (prefilter && !registeredAtPulserStart.contains(cred)) {
+            continue; // T3: no member reward
+          }
+          if (kept != null) {
+            keep(kept, cred, new Kept(false, poolId, hex.parseHex(poolId), member));
+            continue; // T4: paid below if it sorts first among the credential's rewards
+          }
+          rewards.merge(cred, member, Long::sum);
+          poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+        }
       }
-    }
+    } // !blocksByPool.isEmpty(): no block rewards to credit
     if (kept != null) {
       // T4: what filterRewards delivers below Allegra, attributed to the pool it was earned from.
       for (Map.Entry<Credential, Kept> e : kept.entrySet()) {
