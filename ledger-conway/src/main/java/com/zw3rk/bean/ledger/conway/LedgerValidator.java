@@ -7503,67 +7503,78 @@ public final class LedgerValidator implements AdmissionRules {
     // The asset imbalance is found first and reported first; it carries the priced coin sides
     // when they are known (NDC-5 g).
     AssetMismatch assets = assetMismatch(tx);
-    BigInteger[] sides = pricedCoinSides(tx);
+    CoinAccumulator consumed = new CoinAccumulator();
+    CoinAccumulator produced = new CoinAccumulator();
+    boolean priced = pricedCoinSides(tx, consumed, produced);
     if (assets != null) {
-      throw assetsNotConserved(tx, assets, sides);
+      throw assetsNotConserved(
+          tx,
+          assets,
+          priced ? consumed.toBigInteger() : null,
+          priced ? produced.toBigInteger() : null);
     }
-    if (sides == null) {
+    if (!priced) {
       return false;
     }
-    BigInteger consumed = sides[0];
-    BigInteger produced = sides[1];
-    if (!consumed.equals(produced)) {
+    if (!consumed.sameValue(produced)) {
+      BigInteger consumedSum = consumed.toBigInteger();
+      BigInteger producedSum = produced.toBigInteger();
       throw new ValidationException(
           "value not conserved (consumed "
-              + consumed
+              + consumedSum
               + " != produced "
-              + produced
+              + producedSum
               + ", deposits and refunds priced from the parameters) in tx "
               + id(tx),
-          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+          consumedSum.bitLength() <= 64 && producedSum.bitLength() <= 64
               ? new ConwayApplyTxErr.ValueNotConserved(
-                  consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
+                  consumedSum.longValue(),
+                  MultiAsset.EMPTY,
+                  producedSum.longValue(),
+                  MultiAsset.EMPTY)
               : null);
     }
     return true;
   }
 
   /**
-   * The ADA sides {@code [consumed, produced]} of {@link #requirePricedValueConservation}, or
-   * {@code null} when a price it needs is unknown (see there).
+   * Accumulate the ADA sides (consumed, produced) of {@link #requirePricedValueConservation} into
+   * the given accumulators, returning {@code false} when a price it needs is unknown (see there).
    */
-  private BigInteger[] pricedCoinSides(Transaction tx) {
+  private boolean pricedCoinSides(
+      Transaction tx, CoinAccumulator consumed, CoinAccumulator produced) {
     if (pparams == null) {
-      return null;
+      return false;
     }
     long keyDeposit = pparams.keyDeposit();
     long poolDeposit = pparams.poolDeposit();
     long drepDeposit = pparams.drepDeposit();
-    BigInteger consumed = u64(tx.withdrawals());
-    BigInteger produced = u64(tx.fee()).add(u64(tx.donation()));
+    consumed.add(tx.withdrawals());
+    produced.add(tx.fee());
+    produced.add(tx.donation());
     Set<Credential> registeredHere = new HashSet<>();
     Set<String> newPools = new HashSet<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegStaking r -> {
           if (keyDeposit <= 0) {
-            return null;
+            return false;
           }
-          produced = produced.add(u64(keyDeposit));
+          produced.add(keyDeposit);
           registeredHere.add(r.stake());
         }
         case Cert.RegDeleg r -> {
           if (keyDeposit <= 0) {
-            return null;
+            return false;
           }
-          produced = produced.add(u64(keyDeposit));
+          produced.add(keyDeposit);
           registeredHere.add(r.stake());
         }
         case Cert.UnRegStaking u -> {
           if (registeredHere.remove(u.stake())) {
-            consumed = consumed.add(u64(keyDeposit)); // > 0: its registration was priced above
+            consumed.add(keyDeposit); // > 0: its registration was priced above
           } else if (certState == null) {
-            return null; // whether the account exists, and what it deposited, is unknown
+            return false; // whether the account exists, and what it deposited, is unknown
           } else if (certState.isStakeRegistered(u.stake())) {
             // A15: a registered account whose deposit the state cannot name (a tag-0 registration
             // folded while σ did not know the parameter, X38) deposited the keyDeposit of its day.
@@ -7573,37 +7584,36 @@ public final class LedgerValidator implements AdmissionRules {
             // comparison out, so the transaction's coins did not have to balance.
             OptionalLong recorded = certState.stakeDeposit(u.stake());
             if (recorded.isEmpty() && keyDeposit <= 0) {
-              return null; // neither a record nor a parameter to price it with
+              return false; // neither a record nor a parameter to price it with
             }
-            consumed = consumed.add(u64(recorded.isPresent() ? recorded.getAsLong() : keyDeposit));
+            consumed.add(recorded.isPresent() ? recorded.getAsLong() : keyDeposit);
           }
         }
         case Cert.PoolRegister p -> {
           if (certState == null || poolDeposit <= 0) {
-            return null;
+            return false;
           }
           String poolId = HEX.formatHex(p.poolId());
           if (!certState.isPoolRegistered(poolId) && newPools.add(poolId)) {
-            produced = produced.add(u64(poolDeposit));
+            produced.add(poolDeposit);
           }
         }
         case Cert.RegDRep r -> {
           if (drepDeposit <= 0) {
-            return null;
+            return false;
           }
-          produced = produced.add(u64(drepDeposit));
+          produced.add(drepDeposit);
         }
-        case Cert.UnRegDRep u -> consumed = consumed.add(u64(u.refund()));
+        case Cert.UnRegDRep u -> consumed.add(u.refund());
         default -> {}
       }
     }
     int proposals = tx.governanceProposals().size();
     if (proposals > 0) {
       if (pparams.govActionDeposit() <= 0) {
-        return null;
+        return false;
       }
-      produced =
-          produced.add(u64(pparams.govActionDeposit()).multiply(BigInteger.valueOf(proposals)));
+      produced.addScaled(pparams.govActionDeposit(), proposals);
     }
     for (Transaction.Input input : tx.inputs()) {
       UtxoEntry entry = utxo.get(input);
@@ -7612,12 +7622,12 @@ public final class LedgerValidator implements AdmissionRules {
             "input not found in UTxO: " + input,
             new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
       }
-      consumed = consumed.add(u64(entry.coin()));
+      consumed.add(entry.coin());
     }
     for (Transaction.Output output : tx.outputs()) {
-      produced = produced.add(u64(output.value().coin()));
+      produced.add(output.value().coin());
     }
-    return new BigInteger[] {consumed, produced};
+    return true;
   }
 
   /**
@@ -7643,8 +7653,8 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>A {@link Certificates} summary that counts more tag-1 deregistrations than its list holds (a
    * synthetic summary without the list) has the remainder priced at the parameter.
    */
-  private BigInteger shelleyDeregistrationRefunds(Certificates certs, BigInteger keyDeposit) {
-    BigInteger refunds = BigInteger.ZERO;
+  private void shelleyDeregistrationRefunds(
+      Certificates certs, long keyDeposit, CoinAccumulator into) {
     int listed = 0;
     Set<Credential> registeredHere = new HashSet<>();
     for (Cert c : certs.certs()) {
@@ -7656,7 +7666,7 @@ public final class LedgerValidator implements AdmissionRules {
           if (u.refund().isEmpty()) {
             OptionalLong recorded =
                 byThisTransaction ? OptionalLong.empty() : recordedStakeDeposit(u.stake());
-            refunds = refunds.add(recorded.isPresent() ? u64(recorded.getAsLong()) : keyDeposit);
+            into.add(recorded.isPresent() ? recorded.getAsLong() : keyDeposit);
             listed++;
           }
         }
@@ -7666,7 +7676,7 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     int unlisted = Math.max(0, certs.keyDeregistrations() - listed);
-    return refunds.add(keyDeposit.multiply(BigInteger.valueOf(unlisted)));
+    into.addScaled(keyDeposit, unlisted);
   }
 
   /**
@@ -7696,16 +7706,22 @@ public final class LedgerValidator implements AdmissionRules {
               + " required pool deposit in tx "
               + id(tx));
     }
-    BigInteger[] sides = coinSides(tx);
+    CoinAccumulator consumed = new CoinAccumulator();
+    CoinAccumulator produced = new CoinAccumulator();
+    boolean sided = coinSides(tx, consumed, produced);
     if (assets != null) {
-      throw assetsNotConserved(tx, assets, sides);
+      throw assetsNotConserved(
+          tx,
+          assets,
+          sided ? consumed.toBigInteger() : null,
+          sided ? produced.toBigInteger() : null);
     }
-    if (sides == null) {
+    if (!sided) {
       return; // the pool-registration carve-out of coinSides
     }
-    BigInteger consumed = sides[0];
-    BigInteger produced = sides[1];
-    if (!consumed.equals(produced)) {
+    BigInteger consumedSum = consumed.toBigInteger();
+    BigInteger producedSum = produced.toBigInteger();
+    if (!consumed.sameValue(produced)) {
       // ConwayUtxoPredFailure.ValueNotConservedUTxO (UTXO Sum 6): Mismatch Value → [consumed,
       // produced]. The structured form carries the full MaryValue on each side; here we only have
       // the *coin* sums (the asset bundles balance separately, by assetMismatch), so we
@@ -7721,18 +7737,18 @@ public final class LedgerValidator implements AdmissionRules {
       // emit as a CBOR bignum, a shape ValueNotConserved's long fields cannot hold — still falls
       // back to the text reason rather than emit a wrong value (#102).
       ConwayApplyTxErr structured =
-          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+          consumedSum.bitLength() <= 64 && producedSum.bitLength() <= 64
               ? new ConwayApplyTxErr.ValueNotConserved(
-                  consumed.longValue(), // exact 64 bits; ≥ 2^63 reads back negative (unsigned)
+                  consumedSum.longValue(), // exact 64 bits; ≥ 2^63 reads back negative (unsigned)
                   MultiAsset.EMPTY,
-                  produced.longValue(),
+                  producedSum.longValue(),
                   MultiAsset.EMPTY)
               : null;
       throw new ValidationException(
           "value not conserved (consumed "
-              + consumed
+              + consumedSum
               + " != produced "
-              + produced
+              + producedSum
               + ") in tx "
               + id(tx),
           structured);
@@ -7745,7 +7761,7 @@ public final class LedgerValidator implements AdmissionRules {
    * carve-out below leaves them unknown. Pure: it reads the UTxO view and the cert state and
    * changes neither.
    */
-  private BigInteger[] coinSides(Transaction tx) {
+  private boolean coinSides(Transaction tx, CoinAccumulator consumed, CoinAccumulator produced) {
     Certificates certs = tx.certificates();
     if (certs.poolRegistration() && (certState == null || pparams == null)) {
       // CARVE-OUT (pre-CertState): the pool deposit (500 ADA) is charged only on the FIRST
@@ -7754,17 +7770,19 @@ public final class LedgerValidator implements AdmissionRules {
       // equality for pool-registration txs (asset conservation above still holds) rather than
       // wrongly reject a legitimate first-time registration (TX-11). With a CertState wired (HE-B4)
       // we DO account it below.
-      return null;
+      return false;
     }
     // Coins are uint64 on the wire (CDDL {@code coin = uint}, the full [0, 2^64-1]) but bean
     // carries
     // them as Java long; cardano-ledger's Coin is an unbounded Integer. Summing in long would wrap
     // mod 2^64, so an adversarial multi-output tx whose output coins total 2^64 + consumed wraps
     // `produced` back to exactly `consumed` — a false balance the node (true-sum Integer) rejects,
-    // i.e. accept-what-the-node-rejects. Sum as unsigned-64 BigInteger so the consumed==produced
+    // i.e. accept-what-the-node-rejects. The accumulator keeps the primitive sum while it fits
+    // and promotes to the exact unsigned-64 BigInteger past that, so the consumed==produced
     // decision matches the node across the whole range; for valid data every coin < total supply
     // (~2^55) so this is identical to the long sum. Regression_value_conservation_coin_overflow.
-    BigInteger consumed = u64(tx.withdrawals()).add(u64(certs.explicitRefunds()));
+    consumed.add(tx.withdrawals());
+    consumed.add(certs.explicitRefunds());
     for (Transaction.Input input : tx.inputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
@@ -7779,18 +7797,20 @@ public final class LedgerValidator implements AdmissionRules {
             "input not found in UTxO: " + input,
             new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
       }
-      consumed = consumed.add(u64(entry.coin()));
+      consumed.add(entry.coin());
     }
-    BigInteger produced = u64(tx.fee()).add(u64(tx.donation())).add(u64(certs.explicitDeposits()));
+    produced.add(tx.fee());
+    produced.add(tx.donation());
+    produced.add(certs.explicitDeposits());
     for (Transaction.Output output : tx.outputs()) {
-      produced = produced.add(u64(output.value().coin()));
+      produced.add(output.value().coin());
     }
     // GOV: each governance proposal locks its deposit (== govActionDeposit, enforced by
     // requireGovernanceProposals), refunded on enactment/expiry — so it is part of "produced",
     // exactly like a certificate deposit. Without this a real proposal tx (in = out + fee +
     // govActionDeposit) would fail conservation.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
-      produced = produced.add(u64(proposal.deposit()));
+      produced.add(proposal.deposit());
     }
     // E17: a Dijkstra direct deposit (body key 25) is produced value of the level that declares it
     // — localProducedValue ends with `inject (fold (unDirectDeposits ...))` (cardano-ledger
@@ -7798,7 +7818,7 @@ public final class LedgerValidator implements AdmissionRules {
     // then paid into the account. A transaction carries one only where its generation applies it
     // (Transaction.DirectDeposit); a Conway transaction carries none.
     for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
-      produced = produced.add(u64(deposit.coin()));
+      produced.add(deposit.coin());
     }
     // HE-B4: account each pool registration's deposit (reached only with a live CertState +
     // pparams,
@@ -7824,7 +7844,7 @@ public final class LedgerValidator implements AdmissionRules {
           // add() is true only the first time this id is seen in the tx; combined with the pre-tx
           // registered check, the deposit is charged at most once per distinct new pool.
           if (!certState.isPoolRegistered(poolIdHex) && registeredInTx.add(poolIdHex)) {
-            produced = produced.add(u64(pparams.poolDeposit()));
+            produced.add(pparams.poolDeposit());
           }
         }
       }
@@ -7833,15 +7853,70 @@ public final class LedgerValidator implements AdmissionRules {
       // Key deposits depend on pparams; when unavailable, skip deposit adjustments
       // but still enforce the basic ADA conservation check.
       if (pparams != null) {
-        BigInteger keyDeposit = u64(pparams.keyDeposit());
-        produced = produced.add(keyDeposit.multiply(BigInteger.valueOf(certs.keyRegistrations())));
-        consumed = consumed.add(shelleyDeregistrationRefunds(certs, keyDeposit));
+        produced.addScaled(pparams.keyDeposit(), certs.keyRegistrations());
+        shelleyDeregistrationRefunds(certs, pparams.keyDeposit(), consumed);
       }
     }
-    return new BigInteger[] {consumed, produced};
+    return true;
   }
 
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
+  /**
+   * Primitive-first unsigned coin accumulator for value conservation: nonnegative coins that fit
+   * the running total stay in a primitive {@code long}; a negative (high-bit u64) coin or an
+   * overflowing addition promotes the exact sum to {@code BigInteger} once. Valid traffic never
+   * leaves the {@code long} path, while the promoted total is bit-identical to the unbounded
+   * unsigned sum (see the overflow note on {@link #coinSides}).
+   */
+  private static final class CoinAccumulator {
+    private long sum;
+    private BigInteger big;
+
+    /**
+     * Add a coin (a signed {@code long} holding an unsigned-64 value, the {@link #u64} reading).
+     */
+    void add(long coin) {
+      if (big != null) {
+        big = big.add(u64(coin));
+        return;
+      }
+      if (coin >= 0 && sum <= Long.MAX_VALUE - coin) {
+        sum += coin;
+        return;
+      }
+      big = BigInteger.valueOf(sum).add(u64(coin));
+    }
+
+    /** Add {@code unit * factor} (a deposit times a count), promoting exactly on overflow. */
+    void addScaled(long unit, long factor) {
+      if (factor == 0) {
+        return;
+      }
+      if (big == null && unit >= 0 && factor > 0) {
+        try {
+          add(Math.multiplyExact(unit, factor));
+          return;
+        } catch (ArithmeticException overflow) {
+          // Falls through to the BigInteger product below.
+        }
+      }
+      big = toBigInteger().add(u64(unit).multiply(BigInteger.valueOf(factor)));
+    }
+
+    /** The exact total. Allocates only for promoted (out-of-long-range) sums. */
+    BigInteger toBigInteger() {
+      return big != null ? big : BigInteger.valueOf(sum);
+    }
+
+    /** Whether both accumulators hold the same exact total. */
+    boolean sameValue(CoinAccumulator other) {
+      if (big == null && other.big == null) {
+        return sum == other.sum;
+      }
+      return toBigInteger().equals(other.toBigInteger());
+    }
+  }
 
   /**
    * A coin/deposit field as its exact <em>unsigned</em> 64-bit magnitude. Coins are uint64 on the
@@ -7925,12 +8000,12 @@ public final class LedgerValidator implements AdmissionRules {
    * of 2^64 or more, as for a coin-only imbalance).
    */
   private static ValidationException assetsNotConserved(
-      Transaction tx, AssetMismatch assets, BigInteger[] coinSides) {
+      Transaction tx, AssetMismatch assets, BigInteger consumed, BigInteger produced) {
     ConwayApplyTxErr structured =
-        coinSides != null && coinSides[0].bitLength() <= 64 && coinSides[1].bitLength() <= 64
+        consumed != null && consumed.bitLength() <= 64 && produced.bitLength() <= 64
             ? new ConwayApplyTxErr.ValueNotConserved(
-                coinSides[0].longValue(), assets.consumed(),
-                coinSides[1].longValue(), assets.produced())
+                consumed.longValue(), assets.consumed(),
+                produced.longValue(), assets.produced())
             : null;
     return new ValidationException(
         assets.firstOffender() + " in tx " + HEX.formatHex(tx.txId()), structured);

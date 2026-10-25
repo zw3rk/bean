@@ -274,16 +274,29 @@ public final class ScriptIntegrity {
     if (indefinite) {
       out.write(0x9F); // indefinite-length array start
       for (long p : params) {
-        writeAll(out, cborInt(p));
+        writeCborInt(out, p);
       }
       out.write(0xFF); // break
     } else {
       writeMajorHeader(out, 4, params.length); // definite array header
       for (long p : params) {
-        writeAll(out, cborInt(p));
+        writeCborInt(out, p);
       }
     }
     return out.toByteArray();
+  }
+
+  /**
+   * Write a CBOR signed integer directly: non-negative ⇒ major 0, negative ⇒ major 1 ({@code
+   * -1-v}), both in minimal-length form — so cost-model parameters encode with no per-element
+   * array.
+   */
+  private static void writeCborInt(ByteArrayOutputStream out, long v) {
+    if (v >= 0) {
+      writeMajorHeader(out, 0, v);
+    } else {
+      writeMajorHeader(out, 1, -1 - v);
+    }
   }
 
   /** Wrap {@code bytes} in a CBOR byte-string (major type 2). */
@@ -297,11 +310,6 @@ public final class ScriptIntegrity {
   /** A CBOR unsigned integer (major type 0). */
   private static byte[] cborUInt(long v) {
     return majorHeader(0, v);
-  }
-
-  /** A CBOR signed integer: non-negative ⇒ major 0, negative ⇒ major 1 ({@code -1-v}). */
-  private static byte[] cborInt(long v) {
-    return v >= 0 ? majorHeader(0, v) : majorHeader(1, -1 - v);
   }
 
   /** A CBOR head for {@code major} with argument {@code n} (canonical minimal-length encoding). */

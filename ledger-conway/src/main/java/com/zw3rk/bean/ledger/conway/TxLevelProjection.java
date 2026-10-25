@@ -269,13 +269,10 @@ public interface TxLevelProjection {
 
         @Override
         public List<TxLevel> levelsOf(byte[] rawBody) {
-          return List.of(
-              new TxLevel(
-                  ConwayTx.txId(rawBody),
-                  rawBody,
-                  ConwayTx.decodeBody(rawBody),
-                  ConwayTx.rawOutputs(rawBody),
-                  true));
+          // Decode once: the transaction carries its id (Blake2b-256 of this same body), so no
+          // second hash pass is needed.
+          Transaction tx = ConwayTx.decodeBody(rawBody);
+          return List.of(new TxLevel(tx.txId(), rawBody, tx, ConwayTx.rawOutputs(rawBody), true));
         }
 
         @Override
