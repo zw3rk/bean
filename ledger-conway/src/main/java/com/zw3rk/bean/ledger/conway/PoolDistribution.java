@@ -102,11 +102,9 @@ public final class PoolDistribution {
     if (stake == null) {
       return null;
     }
-    // Mirrors PoolStake.relativeStake: a zero denominator reads as zero, not x/0.
-    Ratio ratio =
-        stake.stakeDenominator() == 0
-            ? Ratio.ZERO
-            : Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
+    // Exactly Ratio.of(numerator, denominator) — including a zero denominator, which the threshold
+    // comparison downstream reads exactly as the freshly built ratio would.
+    Ratio ratio = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
     relativeStakeByPoolId.putIfAbsent(poolIdHex, ratio);
     return ratio;
   }

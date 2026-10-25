@@ -802,8 +802,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // without reading the stake (TPraos/BlockHeader.hs:381-388). The σ = 0 below is still what the
     // chain is handed for such an issuer, but no verdict rests on it.
     boolean issuerAbsent = leadershipApplicable && stake == null;
+    // The pool's exact relative stake, cached per pool id on the live distribution: the same
+    // Ratio.of the pool list walk would build, without rebuilding the BigIntegers per header.
     Ratio sigma =
-        stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
+        livePd.isPresent()
+            ? livePd.get().relativeStakeForId(issuerHex)
+            : (stake != null
+                ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator())
+                : Ratio.ZERO);
+    if (sigma == null) {
+      sigma = Ratio.ZERO; // absent issuer: σ = 0, exactly as the direct computation reads
+    }
     boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
     // The same switch that decides whether the leader threshold refuses decides whether absence
     // does: enforce refuses, monitor reports (below), off asserts neither.
@@ -812,7 +821,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // epoch's distribution (calculatePoolDistr', State/SnapShots.hs:467-487). Never fall back to
     // the boot-epoch stakeByPoolId map when stake is null — past the boot epoch that map holds the
     // boot epoch's VRF hash and false-rejects any pool that rotated its VRF key since.
-    byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHash() : null;
+    byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHashReadOnly() : null;
     // CON-11: the opcert-counter verdict is already known here — a header it refuses must not
     // cost full Ed25519 + KES + VRF verification first. Skip the crypto chain; the shared reject
     // block below restores the tick, records the violation and attributes the cheap failure

@@ -358,7 +358,7 @@ final class W42LedgerQueries {
   private static List<byte[]> ownerHashes(PoolParameters params) {
     List<byte[]> hashes = new ArrayList<>(params.owners().size());
     for (Credential owner : params.owners()) {
-      hashes.add(owner.hash());
+      hashes.add(owner.hashReadOnly());
     }
     return hashes;
   }

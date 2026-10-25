@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCertVerifier;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
@@ -148,10 +149,39 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
           EbFoldingBlockSink.CertVerdict.UNVERIFIABLE);
     }
     EpochCommittee c = committee.get();
-    boolean valid =
-        LeiosCertVerifier.verify(
-            certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen());
     LeiosSeatEvidenceBook book = seatEvidence;
+    // A 0x82-leading cert is the arity-2 LeiosCert shape the evidence book records: decode it
+    // once, expand the voter bitfield once, verify off the expansion, and hand the same expansion
+    // to the book — no second decode, no second expansion. Anything else (arity-5 certificates,
+    // empty or malformed input, or no book to record into) verifies through the dispatching
+    // verifier exactly as before.
+    com.zw3rk.bean.network.protocols.leios.LeiosCert preDecoded = null;
+    List<Integer> signerIds = null;
+    if (book != null
+        && certifyingSlot >= 0
+        && certBytes != null
+        && certBytes.length > 0
+        && (certBytes[0] & 0xFF) == 0x82) {
+      try {
+        preDecoded = com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes);
+        signerIds = preDecoded.voterIds(c.committee().size());
+      } catch (RuntimeException malformed) {
+        preDecoded = null;
+        signerIds = null;
+      }
+    }
+    boolean valid =
+        preDecoded != null
+            ? LeiosVoteTally.verify(
+                c.committee(),
+                c.keys(),
+                parentAnnounceHash,
+                preDecoded,
+                signerIds,
+                c.tauNum(),
+                c.tauDen())
+            : LeiosCertVerifier.verify(
+                certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen());
     if (valid && book != null && certifyingSlot >= 0) {
       try {
         book.record(
@@ -159,8 +189,10 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
             com.zw3rk.bean.consensus.leios.LeiosSeatEvidence.fingerprint(c.keys()),
             certifyingSlot,
             parentAnnounceHash,
-            com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
-                .voterIds(c.committee().size()));
+            signerIds != null
+                ? signerIds
+                : com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
+                    .voterIds(c.committee().size()));
       } catch (RuntimeException e) {
         // A VALID certificate decodes; a failure here only costs one piece of evidence.
         LOG.log(System.Logger.Level.WARNING, "🌿 Leios seat evidence not recorded: " + e);

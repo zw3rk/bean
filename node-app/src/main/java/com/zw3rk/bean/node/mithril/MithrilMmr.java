@@ -136,7 +136,11 @@ public final class MithrilMmr {
       byte[] node = leaf;
       while (top > 0 && heights[top - 1] == height) {
         top--;
-        node = Blake2s.hash256(nodes[top], node);
+        // Release the merged peak now: its bytes are folded into the parent hash, and keeping the
+        // reference would pin the whole subtree until the peaks list is replaced.
+        byte[] left = nodes[top];
+        nodes[top] = null;
+        node = Blake2s.hash256(left, node);
         height++;
       }
       heights[top] = height;
