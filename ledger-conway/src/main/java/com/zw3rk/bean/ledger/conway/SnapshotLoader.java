@@ -396,7 +396,12 @@ public final class SnapshotLoader {
         // governed, even when it is 0.
         fieldCount > 30,
         refScriptCostStride, // LED40-1
-        refScriptCostMultiplier); // LED40-1
+        refScriptCostMultiplier, // LED40-1
+        // T25: a full 31+ Conway/Dijkstra served array carries governed maxTxSize (idx 3) and
+        // maxValSize (idx 19), even when governed to 0; short 15-field test arrays stay false
+        // when 0.
+        fieldCount > 30,
+        fieldCount > 30);
   }
 
   /**

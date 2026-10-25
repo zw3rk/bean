@@ -163,10 +163,27 @@ public final class LedgerTransactionProjection {
       byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat) {
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
     Objects.requireNonNull(bodyFormat, "bodyFormat");
-    requireSinglePart(snapshot, TxPartGrammar.Part.BODY, "bodyCbor");
     Transaction decoded =
         ConwayTx.decodeBody(
             snapshot, bodyFormat == LedgerStateEventProjection.BodyFormat.PRE_CONWAY);
+    return projectSnapshot(decoded, snapshot, phase2Valid);
+  }
+
+  /**
+   * Project an already-decoded transaction body without decoding it again. The provider uses this
+   * for block replay where the body was just decoded; the callers that only hold the raw bytes keep
+   * using {@link #fromBody}.
+   */
+  static TransactionView fromDecodedBody(
+      Transaction decoded, byte[] bodyCbor, boolean phase2Valid) {
+    Objects.requireNonNull(decoded, "decoded");
+    byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+    return projectSnapshot(decoded, snapshot, phase2Valid);
+  }
+
+  private static TransactionView projectSnapshot(
+      Transaction decoded, byte[] snapshot, boolean phase2Valid) {
+    requireSinglePart(snapshot, TxPartGrammar.Part.BODY, "bodyCbor");
     byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] standalone = standalone(snapshot, witnesses, phase2Valid, null);
     return project(decoded, snapshot, witnesses, null, phase2Valid, standalone);

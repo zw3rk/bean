@@ -2511,13 +2511,13 @@ public final class DijkstraLedgerValidator {
           case Cert.RegStaking r ->
               produced =
                   produced.add(
-                      ValueConservation.u64(keyDeposit > 0 ? keyDeposit : r.deposit().orElse(0L)));
+                      ValueConservation.u64(pparams != null ? keyDeposit : r.deposit().orElse(0L)));
           case Cert.RegDeleg r ->
               produced =
-                  produced.add(ValueConservation.u64(keyDeposit > 0 ? keyDeposit : r.deposit()));
+                  produced.add(ValueConservation.u64(pparams != null ? keyDeposit : r.deposit()));
           case Cert.RegDRep r ->
               produced =
-                  produced.add(ValueConservation.u64(drepDeposit > 0 ? drepDeposit : r.deposit()));
+                  produced.add(ValueConservation.u64(pparams != null ? drepDeposit : r.deposit()));
           default -> {}
         }
       }
@@ -2531,7 +2531,7 @@ public final class DijkstraLedgerValidator {
       }
     }
     int proposals = tx.governanceProposals().size();
-    if (pparams != null && pparams.govActionDeposit() > 0) {
+    if (pparams != null) {
       produced =
           produced.add(
               ValueConservation.u64(pparams.govActionDeposit())

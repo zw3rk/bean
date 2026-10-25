@@ -1236,6 +1236,9 @@ public final class LedgerStateCheckpointCodec {
   private static Relay readRelay(CborReader r) {
     long len = requireArrayNonNeg(r, "relay");
     long tag = r.readUInt();
+    if (tag < 0 || tag > 2) {
+      throw new IllegalStateException("unknown relay tag: " + tag);
+    }
     int consumed = 1;
     Relay relay;
     switch ((int) tag) {
