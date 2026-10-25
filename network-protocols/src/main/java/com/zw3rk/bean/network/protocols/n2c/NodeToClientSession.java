@@ -502,10 +502,14 @@ public final class NodeToClientSession implements AutoCloseable {
       return new MempoolSize(sizes.capacityBytes(), sizes.sizeBytes(), sizes.numberOfTxs());
     }
 
-    /** Next era-wrapped GenTx in the snapshot, or empty once exhausted. */
+    /**
+     * Next era-wrapped GenTx in the snapshot, or empty once exhausted. The bytes are the decode's
+     * own (its record already cloned at construction and never escapes), so no further copy is
+     * made.
+     */
     public synchronized Optional<byte[]> nextTransaction() {
       requireAcquired();
-      return monitorClient.nextTx().map(byte[]::clone);
+      return monitorClient.nextTx();
     }
 
     /** Release the current snapshot and return the mini-protocol to idle. */

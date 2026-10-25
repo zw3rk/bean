@@ -44,8 +44,7 @@ import java.util.function.BooleanSupplier;
  */
 public final class RelayBlockPushClient {
 
-  private static final System.Logger LOG =
-      System.getLogger(RelayBlockPushClient.class.getName());
+  private static final System.Logger LOG = System.getLogger(RelayBlockPushClient.class.getName());
 
   /** How long a push waits for the relay's {@code msgAck} before treating the backhaul as dead. */
   private static final long ACK_DEADLINE_MILLIS = 5_000;
@@ -94,7 +93,9 @@ public final class RelayBlockPushClient {
         // already-consistent
         // blocks (bean's own forge is always definite-framed today). See
         // BlockView#canonicalBareBlock.
-        channel.send(RelayBlockPush.pushBlock(n.header(), BlockView.canonicalBareBlock(n.block())));
+        channel.send(
+            RelayBlockPush.pushBlock(
+                n.headerReadOnly(), BlockView.canonicalBareBlock(n.blockReadOnly())));
         pushed++;
         // Await the relay's verdict, bounded — a relay that accepts the push but never acks (a
         // black-holed backhaul) must not pin this thread. A miss throws MuxException → we return
@@ -148,6 +149,24 @@ public final class RelayBlockPushClient {
       @Override
       public byte[] block() {
         return block.clone();
+      }
+
+      /**
+       * The header bytes without the defensive copy {@link #header()} makes: for read-only hot-path
+       * use (framing) where the caller never mutates them. The canonical constructor cloned at
+       * construction, so they are privately owned.
+       */
+      byte[] headerReadOnly() {
+        return header;
+      }
+
+      /**
+       * The block bytes without the defensive copy {@link #block()} makes: for read-only hot-path
+       * use (framing) where the caller never mutates them. The canonical constructor cloned at
+       * construction, so they are privately owned.
+       */
+      byte[] blockReadOnly() {
+        return block;
       }
     }
 

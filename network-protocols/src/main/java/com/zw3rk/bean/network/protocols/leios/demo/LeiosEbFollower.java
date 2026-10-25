@@ -2031,26 +2031,32 @@ public final class LeiosEbFollower {
             skipWithoutClosureBound(txOffer.point());
             break;
           }
-          DemoLeiosFetch.Block eb =
-              fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
-          if (eb == null) {
-            LOG.log(
-                System.Logger.Level.WARNING,
-                "🌿 LeiosFetch: no EB-body reply for tx-offered "
-                    + txOffer.point()
-                    + " — skipping");
-            if (puller != null && !store.hasTxs(txOffer.point())) {
-              // L-BODY10S: as in the BlockOffer branch, but the peer has already declared the
-              // closure complete, so there is nothing left to wait for — engage the ladder at once
-              // (escalate, not ebOffered) on a throwaway connection, off this thread.
-              puller.escalate(txOffer.point());
+          // Reuse a body the store already holds (hash-verified at insert, like the
+          // BlockOffer branch): the old path re-fetched it over the network every offer.
+          DemoLeiosFetch.Block eb = store.block(txOffer.point()).orElse(null);
+          boolean fromStore = (eb != null);
+          if (!fromStore) {
+            eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
+            if (eb == null) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "🌿 LeiosFetch: no EB-body reply for tx-offered "
+                      + txOffer.point()
+                      + " — skipping");
+              if (puller != null && !store.hasTxs(txOffer.point())) {
+                // L-BODY10S: as in the BlockOffer branch, but the peer has already declared the
+                // closure complete, so there is nothing left to wait for — engage the ladder at
+                // once (escalate, not ebOffered) on a throwaway connection, off this thread.
+                puller.escalate(txOffer.point());
+              }
+              break;
             }
-            break;
           }
           // One hash computation per offer: ebHashOf re-encodes and hashes the whole body.
-          // The W41 gate stays on the sizing check only, as before.
+          // The W41 gate stays on the sizing check only, as before. A stored body hashed to
+          // this point at insert, so it matches without recomputing.
           boolean ebHashMatches =
-              Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash());
+              fromStore || Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash());
           if (wire.atLeast(WireGeneration.W41) && ebHashMatches) {
             // A closure offer states no size, so only the closure bound applies to this body.
             checkW41Body(
@@ -2067,7 +2073,7 @@ public final class LeiosEbFollower {
           // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
           // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
           // BlockOffer-discovered EBs; this is a store-consistency repair.
-          if (store.block(txOffer.point()).isEmpty() && ebHashMatches) {
+          if (!fromStore && ebHashMatches && store.block(txOffer.point()).isEmpty()) {
             store.putEb(txOffer.point(), eb);
           }
           if (ebHashMatches) {
@@ -2134,7 +2140,13 @@ public final class LeiosEbFollower {
         }
         case DemoLeiosNotify.BlockAnnouncement announcement -> {
           if (wire.atLeast(WireGeneration.W41)) {
-            store.putAnnouncement(announcement);
+            // The announcement already passed through the offer discipline (which decoded its
+            // point), so the store reuses that decode instead of decoding the header again.
+            store.putAnnouncement(
+                announcement,
+                offers != null
+                    ? offers.announcedPointOf(announcement)
+                    : LeiosOfferDiscipline.announcedPoint(announcement));
           }
         }
         default -> {

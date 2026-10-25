@@ -165,6 +165,16 @@ public final class LeiosOfferDiscipline {
     private final TreeMap<DemoPoint, Integer> announced = new TreeMap<>(POINT_ORDER);
 
     /**
+     * The last announcement this connection accepted and the point it computed to, so a consumer
+     * that already held the announcement to the discipline (every W41 message passes through {@link
+     * #accept}) can reuse the decoded point instead of decoding the header twice — once here, once
+     * at the store.
+     */
+    private DemoLeiosNotify.BlockAnnouncement lastAnnouncement;
+
+    private Optional<DemoPoint> lastAnnouncedPoint = Optional.empty();
+
+    /**
      * @param immutableTipSlot this node's immutable tip slot, read before each check; {@link
      *     #ORIGIN} where it is not known
      */
@@ -216,11 +226,23 @@ public final class LeiosOfferDiscipline {
         throw new ProtocolException(
             "LeiosNotify: rejected BlockAnnouncement (ExnLeiosInvalidAnnouncement)");
       }
-      announcedPoint(announcement).ifPresent(p -> announced.putIfAbsent(p, 0));
+      Optional<DemoPoint> announced = announcedPoint(announcement);
+      announced.ifPresent(p -> this.announced.putIfAbsent(p, 0));
+      lastAnnouncement = announcement;
+      lastAnnouncedPoint = announced;
       prune();
-      while (announced.size() > MAX_TRACKED_POINTS) {
-        announced.pollFirstEntry();
+      while (this.announced.size() > MAX_TRACKED_POINTS) {
+        this.announced.pollFirstEntry();
       }
+    }
+
+    /**
+     * The point {@code announcement} announces, reusing the decode {@link #onAnnouncement} already
+     * ran when this connection held it to the discipline (reference equality — a different object
+     * announcing the same point decodes again, which is still exact).
+     */
+    Optional<DemoPoint> announcedPointOf(DemoLeiosNotify.BlockAnnouncement announcement) {
+      return announcement == lastAnnouncement ? lastAnnouncedPoint : announcedPoint(announcement);
     }
 
     /**

@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -169,6 +170,17 @@ public record BlockView(
    * DijkstraNonSegregatedBody#bodyMatchingCommitment} (mirrors nfrisby's {@code LeiosWibble}).
    */
   public static byte[] canonicalBareBlock(byte[] bareBlock) {
+    Objects.requireNonNull(bareBlock, "bareBlock");
+    // Fast path: a definite 2-element legacy segregated Dijkstra ranking block (arm 8, a
+    // header plus LEGACY_DIJKSTRA_SEGMENTS body parts) is never a non-segregated body, so decode
+    // would return it untouched — skip the parse when the Dijkstra era runs.
+    if (bareBlock.length >= 3
+        && (bareBlock[0] & 0xFF) == 0x82
+        && (bareBlock[1] & 0xFF) == DIJKSTRA_BLOCK
+        && (bareBlock[2] & 0xFF) == (0x80 | (LEGACY_DIJKSTRA_SEGMENTS + 1))
+        && Era.dijkstraEnabled()) {
+      return bareBlock;
+    }
     // Fast path: a definite 2-element array (0x82) with a minimal (< 24) non-Dijkstra era tag is
     // never a non-segregated Dijkstra body, so decode would return it untouched — skip the parse.
     // Dijkstra (arm 8), tag-24-wrapped, indefinite, or non-minimal era encodings take the decode

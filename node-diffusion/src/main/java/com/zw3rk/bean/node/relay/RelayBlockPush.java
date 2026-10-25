@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.util.Objects;
 
 /**
  * Codec for the bean-custom <b>trusted block-push</b> mini-protocol (id {@code
@@ -82,15 +83,56 @@ public final class RelayBlockPush {
 
   // ---- encode (producer initiator) --------------------------------------------------------------
 
-  /** Encode {@code msgPushBlock} — a forged block's ns8Header + cardanoBlock union-arm bytes. */
+  /**
+   * Encode {@code msgPushBlock} — a forged block's ns8Header + cardanoBlock union-arm bytes, framed
+   * in a single allocation (array(3), tag 0, two byte strings) instead of through a writer.
+   */
   public static byte[] pushBlock(byte[] ns8Header, byte[] cardanoBlock) {
-    // PERF-ALLOC-4-4: size for both byte strings plus the array/bytes framing.
-    return new CborWriter(ns8Header.length + cardanoBlock.length + 24)
-        .writeArrayHeader(3)
-        .writeUInt(0)
-        .writeBytes(ns8Header)
-        .writeBytes(cardanoBlock)
-        .toByteArray();
+    Objects.requireNonNull(ns8Header, "ns8Header");
+    Objects.requireNonNull(cardanoBlock, "cardanoBlock");
+    int total =
+        2
+            + bstrHeadLen(ns8Header.length)
+            + ns8Header.length
+            + bstrHeadLen(cardanoBlock.length)
+            + cardanoBlock.length;
+    byte[] out = new byte[total];
+    out[0] = (byte) 0x83; // array(3)
+    out[1] = 0x00; // TAG_PUSH_BLOCK = 0
+    int pos = writeBstr(out, 2, ns8Header);
+    writeBstr(out, pos, cardanoBlock);
+    return out;
+  }
+
+  /** The definite byte-string head length for a payload of {@code len} bytes. */
+  private static int bstrHeadLen(int len) {
+    if (len < 24) return 1;
+    if (len <= 0xFF) return 2;
+    if (len <= 0xFFFF) return 3;
+    return 5;
+  }
+
+  /** Write a definite byte string at {@code pos}, returning the position past it. */
+  private static int writeBstr(byte[] out, int pos, byte[] payload) {
+    int len = payload.length;
+    if (len < 24) {
+      out[pos++] = (byte) (0x40 | len);
+    } else if (len <= 0xFF) {
+      out[pos++] = 0x58;
+      out[pos++] = (byte) len;
+    } else if (len <= 0xFFFF) {
+      out[pos++] = 0x59;
+      out[pos++] = (byte) (len >>> 8);
+      out[pos++] = (byte) len;
+    } else {
+      out[pos++] = 0x5A;
+      out[pos++] = (byte) (len >>> 24);
+      out[pos++] = (byte) (len >>> 16);
+      out[pos++] = (byte) (len >>> 8);
+      out[pos++] = (byte) len;
+    }
+    System.arraycopy(payload, 0, out, pos, len);
+    return pos + len;
   }
 
   /** Encode {@code msgDone}. */

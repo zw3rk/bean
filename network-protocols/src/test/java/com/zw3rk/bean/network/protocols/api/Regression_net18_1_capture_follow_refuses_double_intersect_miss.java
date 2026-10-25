@@ -88,8 +88,10 @@ final class Regression_net18_1_capture_follow_refuses_double_intersect_miss {
   void intersectMissThenFoundOnRetryStreamsLiveRollForward() throws Exception {
     Point tip1 = Point.at(100, filled(32, 0x11));
     Point tip2 = Point.at(200, filled(32, 0x22));
-    try (ScriptedPeer peer = ScriptedPeer.missThenFound(tip1, tip2);
-        OutboundN2nCaptureTransport transport = OutboundN2nCaptureTransport.open(settings())) {
+    // Close order: the peer (server side, sets closing) tears down before the transport (which
+    // closes the client socket), so the serve loop observes the peer's clean shutdown first.
+    try (OutboundN2nCaptureTransport transport = OutboundN2nCaptureTransport.open(settings());
+        ScriptedPeer peer = ScriptedPeer.missThenFound(tip1, tip2)) {
       PeerSelectionRuntime.Connection connection = transport.connect(peer.peer()).orElseThrow();
       connection.activate();
 
@@ -327,7 +329,14 @@ final class Regression_net18_1_capture_follow_refuses_double_intersect_miss {
           } else if (nexts == 2) {
             chainSync.send(ChainSync.rollForward(liveHeader(), tip2));
           } else {
-            chainSync.send(ChainSync.awaitReply());
+            // Close-order race: test teardown (transport.close()) can close the client socket
+            // while this AwaitReply is in flight, after the live RollForward was already
+            // delivered — a send failure then is the expected shutdown, not a test failure.
+            try {
+              chainSync.send(ChainSync.awaitReply());
+            } catch (RuntimeException closed) {
+              return;
+            }
           }
         } else {
           return;
