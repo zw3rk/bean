@@ -248,7 +248,6 @@ public final class HeaderValidator {
       byte[] registeredVrfKeyHash,
       VrfKeyBinding binding,
       boolean issuerAbsent) {
-    VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
     Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
       if (DIAG) {
@@ -256,7 +255,45 @@ public final class HeaderValidator {
       }
       return false; // malformed header (a negative slot, a wrong-size ocert key, bad CBOR)
     }
-    PraosHeaderCodec.Header d = decoded.get();
+    return verify(
+        decoded.get(),
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        slotsPerKesPeriod,
+        maxKesEvolutions,
+        checkLeadership,
+        registeredVrfKeyHash,
+        binding,
+        issuerAbsent);
+  }
+
+  /**
+   * {@link #verify(byte[], byte[], Ratio, Ratio, long, int, boolean, byte[], VrfKeyBinding,
+   * boolean)} over an already-decoded header: the structural decode is skipped and the
+   * cryptographic chain (steps 1–4) runs directly on {@code decodedHeader}, which is still passed
+   * through {@link #accept} exactly as the decoded bytes are.
+   */
+  public static boolean verify(
+      PraosHeaderCodec.Header decodedHeader,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash,
+      VrfKeyBinding binding,
+      boolean issuerAbsent) {
+    VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
+    Optional<PraosHeaderCodec.Header> accepted = accept(decodedHeader);
+    if (accepted.isEmpty()) {
+      if (DIAG) {
+        LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
+      }
+      return false;
+    }
+    PraosHeaderCodec.Header d = accepted.get();
 
     OperationalCert ocert =
         new OperationalCert(d.hotVkey(), d.counter(), d.kesPeriod(), d.ocertSigma());
@@ -674,6 +711,23 @@ public final class HeaderValidator {
   }
 
   /**
+   * The header the Leios checks judge, read once under the armed rc-2026w41 rules: empty when the
+   * checks do not apply to {@code header} (not a Dijkstra header, or the w41 rules are not armed),
+   * so a caller holding no header at all skips both the read and the checks. Otherwise the decoded
+   * header, raising {@link CborException} on bytes that are not a header — the caller reports those
+   * as {@link LeiosHeaderFailure#MALFORMED}, exactly as {@link #leiosHeaderChecks(BlockHeader,
+   * LeiosPredecessor, LongFunction, LongUnaryOperator)} does.
+   */
+  public static Optional<PraosHeaderCodec.Header> decodeLeiosHeader(BlockHeader header) {
+    if (!leiosHeaderChecksApply(header)) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        PraosHeaderCodec.read(
+            reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41));
+  }
+
+  /**
    * {@link #leiosHeaderChecks(BlockHeader, LeiosPredecessor, LongFunction)} with the slot-to-epoch
    * map. While {@link LeiosPrototype#active()} is at least {@link LeiosPrototype#W42}, an
    * announcement whose slot falls in an earlier epoch than the header has been cleared by the epoch
@@ -701,6 +755,19 @@ public final class HeaderValidator {
           String.valueOf(e.getMessage()),
           LeiosPredecessor.after(header.slot(), false));
     }
+    return leiosHeaderChecks(h, predecessor, paramsAtSlot, epochOfSlot);
+  }
+
+  /**
+   * {@link #leiosHeaderChecks(BlockHeader, LeiosPredecessor, LongFunction, LongUnaryOperator)} over
+   * an already-decoded rc-2026w41 Dijkstra header, so a caller holding {@code h} does not decode it
+   * again.
+   */
+  private static LeiosHeaderVerdict leiosHeaderChecks(
+      PraosHeaderCodec.Header h,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot) {
     boolean announces = h.announcedHash() != null;
     LeiosPredecessor next = LeiosPredecessor.after(h.slot(), announces);
     LeiosParams params = paramsAtSlot == null ? null : paramsAtSlot.apply(h.slot());
@@ -770,7 +837,39 @@ public final class HeaderValidator {
       LongFunction<LeiosParams> paramsAtSlot,
       LongUnaryOperator epochOfSlot,
       Consumer<String> onCount) {
-    LeiosHeaderVerdict verdict = leiosHeaderChecks(header, predecessor, paramsAtSlot, epochOfSlot);
+    return leiosBlockPathChecks(header, null, predecessor, paramsAtSlot, epochOfSlot, onCount);
+  }
+
+  /**
+   * {@link #leiosBlockPathChecks(BlockHeader, LeiosPredecessor, LongFunction, LongUnaryOperator,
+   * Consumer)} over an already-decoded rc-2026w41 Dijkstra header: the cross-epoch recount
+   * re-judges {@code decoded} instead of decoding the header a second time. A {@code null} {@code
+   * decoded} decodes the header here, exactly once.
+   */
+  public static LeiosHeaderVerdict leiosBlockPathChecks(
+      BlockHeader header,
+      PraosHeaderCodec.Header decoded,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot,
+      Consumer<String> onCount) {
+    if (!leiosHeaderChecksApply(header)) {
+      return new LeiosHeaderVerdict(null, "", leiosPredecessorAfter(header));
+    }
+    final PraosHeaderCodec.Header h;
+    try {
+      h =
+          decoded != null
+              ? decoded
+              : PraosHeaderCodec.read(
+                  reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
+    } catch (CborException e) {
+      return new LeiosHeaderVerdict(
+          LeiosHeaderFailure.MALFORMED,
+          String.valueOf(e.getMessage()),
+          LeiosPredecessor.after(header.slot(), false));
+    }
+    LeiosHeaderVerdict verdict = leiosHeaderChecks(h, predecessor, paramsAtSlot, epochOfSlot);
     if (verdict.crossEpochDetail() == null
         || MonitoredRule.LEIOS_CERT_CROSS_EPOCH.enforcementConfigured()) {
       return verdict;
@@ -778,7 +877,7 @@ public final class HeaderValidator {
     if (onCount != null) {
       onCount.accept(verdict.crossEpochDetail());
     }
-    return leiosHeaderChecks(header, predecessor, paramsAtSlot, null);
+    return leiosHeaderChecks(h, predecessor, paramsAtSlot, null);
   }
 
   /**

@@ -717,7 +717,7 @@ public final class BlockValidator {
     try {
       List<byte[]> segments = view.bodySegments();
       if (view.isNonSegregatedDijkstra()) {
-        certificate = NonSegregatedBlockBody.decode(segments.get(0)).perasCertificate();
+        certificate = NonSegregatedBlockBody.perasCertificate(segments.get(0));
       } else {
         certificate =
             segments.size() >= 6 ? DijkstraBlock.strictMaybe(segments.get(5)) : Optional.empty();
@@ -1761,9 +1761,14 @@ public final class BlockValidator {
    * Does not mutate the live view.
    */
   public List<String> divergences(long slot, ConwayBlockBody body) {
+    return divergences(slot, body, null);
+  }
+
+  List<String> divergences(
+      long slot, ConwayBlockBody body, PreDecodedHierarchy[] preDecodedHierarchies) {
     // A throwaway overlay per block: this entry point judges ONE block against the live view and
     // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
-    return divergencesOver(new OverlayUtxoMap(liveView), slot, body);
+    return divergencesOver(new OverlayUtxoMap(liveView), slot, body, false, preDecodedHierarchies);
   }
 
   /**
@@ -1782,8 +1787,42 @@ public final class BlockValidator {
     return divergencesOver(view, slot, body, false);
   }
 
+  /**
+   * One block transaction's Dijkstra decode, shared between the phase-2 pass (which decodes each
+   * undecoded transaction to evaluate it) and the reward-accounts pass (whose hierarchy judge would
+   * decode the same transaction again). Decoded once per block step on first use; a transaction
+   * only one pass touches still decodes exactly once. Package-visible for {@link
+   * BlockHierarchyJudge}, which consumes the shared decode.
+   */
+  record PreDecodedHierarchy(DijkstraTx.DecodedTransaction decoded, RuntimeException decodeError) {
+    static PreDecodedHierarchy decode(
+        ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
+      try {
+        return new PreDecodedHierarchy(BlockHierarchyJudge.decode(bt, generation), null);
+      } catch (RuntimeException e) {
+        return new PreDecodedHierarchy(null, e);
+      }
+    }
+
+    DijkstraTx.DecodedTransaction decodedOrThrow() {
+      if (decodeError != null) {
+        throw decodeError;
+      }
+      return decoded;
+    }
+  }
+
   List<String> divergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body, boolean closure) {
+    return divergencesOver(view, slot, body, closure, null);
+  }
+
+  List<String> divergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      long slot,
+      ConwayBlockBody body,
+      boolean closure,
+      PreDecodedHierarchy[] preDecodedHierarchies) {
     // A leg of one block: exactly the state the live follower judges a single block against.
     Leg leg = openLeg(view, slot, List.of(body));
     if (leg.unjudgeable() != null) {
@@ -1792,7 +1831,8 @@ public final class BlockValidator {
       return List.of("block: NOT JUDGED: " + leg.unjudgeable());
     }
     try {
-      return divergencesInAccountsPass(leg.validator(), leg.hierarchies(), body, slot, closure);
+      return divergencesInAccountsPass(
+          leg.validator(), leg.hierarchies(), body, slot, closure, preDecodedHierarchies);
     } finally {
       closeLeg(leg.validator());
     }
@@ -2788,14 +2828,16 @@ public final class BlockValidator {
           boolean closure = step.fold() != null;
           int redeemers = timing != null ? redeemerCount(s.body()) : 0;
           long phase2Start = timing != null ? System.nanoTime() : 0L;
-          for (String d : phase2DivergencesOver(threaded, s.slot(), s.body())) {
+          PreDecodedHierarchy[] preDecoded =
+              new PreDecodedHierarchy[s.body().transactions().size()];
+          for (String d : phase2DivergencesOver(threaded, s.slot(), s.body(), preDecoded)) {
             phase2.add(where(s) + ": " + d);
           }
           long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
           long phase1Start = timing != null ? System.nanoTime() : 0L;
           if (step.alone()) {
             // X20: a leg of its own, in the epoch of its announce slot (see above).
-            for (String d : divergencesOver(threaded, s.slot(), s.body(), closure)) {
+            for (String d : divergencesOver(threaded, s.slot(), s.body(), closure, preDecoded)) {
               phase1.add(where(s) + ": " + d);
             }
           } else {
@@ -2815,7 +2857,8 @@ public final class BlockValidator {
               hierarchies = leg.hierarchies();
             }
             for (String d :
-                divergencesInAccountsPass(validator, hierarchies, s.body(), s.slot(), closure)) {
+                divergencesInAccountsPass(
+                    validator, hierarchies, s.body(), s.slot(), closure, preDecoded)) {
               phase1.add(where(s) + ": " + d);
             }
           }
@@ -2981,6 +3024,16 @@ public final class BlockValidator {
       ConwayBlockBody body,
       long slot,
       boolean closure) {
+    return divergencesInAccountsPass(validator, hierarchies, body, slot, closure, null);
+  }
+
+  private List<String> divergencesInAccountsPass(
+      LedgerValidator validator,
+      BlockHierarchyJudge hierarchies,
+      ConwayBlockBody body,
+      long slot,
+      boolean closure,
+      PreDecodedHierarchy[] preDecodedHierarchies) {
     validator.beginBlock();
     validator.noteBlockSlot(slot); // NDC-B18: committee divergences are attributed to their slot
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
@@ -3033,11 +3086,18 @@ public final class BlockValidator {
         }
       }
     }
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
+    for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
+      ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
       if (hierarchies != null && hierarchies.claims(bt)) {
         // P8: a Dijkstra transaction hierarchy is judged by the Dijkstra rules, and what it
         // accepts is applied to the state the next transaction meets.
-        String refused = hierarchies.judge(bt, slot, validator);
+        String refused =
+            hierarchies.judge(
+                bt,
+                slot,
+                validator,
+                preDecodedHierarchies != null ? preDecodedHierarchies[txIndex] : null);
         if (refused != null) {
           out.add(HEX.formatHex(bt.tx().txId()) + ": " + refused);
         }
@@ -3131,7 +3191,16 @@ public final class BlockValidator {
    */
   List<String> phase2DivergencesOver(
       Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
-    return phase2DivergencesOver(view, rulesForSlot(slot), OptionalLong.of(slot), body);
+    return phase2DivergencesOver(view, slot, body, null);
+  }
+
+  List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      long slot,
+      ConwayBlockBody body,
+      PreDecodedHierarchy[] preDecodedHierarchies) {
+    return phase2DivergencesOver(
+        view, rulesForSlot(slot), OptionalLong.of(slot), body, preDecodedHierarchies);
   }
 
   private List<String> phase2DivergencesOver(
@@ -3139,6 +3208,15 @@ public final class BlockValidator {
       Rules rules,
       OptionalLong blockSlot,
       ConwayBlockBody body) {
+    return phase2DivergencesOver(view, rules, blockSlot, body, null);
+  }
+
+  private List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      Rules rules,
+      OptionalLong blockSlot,
+      ConwayBlockBody body,
+      PreDecodedHierarchy[] preDecodedHierarchies) {
     List<String> out = new ArrayList<>();
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
@@ -3149,17 +3227,28 @@ public final class BlockValidator {
     long[] blockExUnits = new long[2];
     boolean[] blockExUnitsOverflow = new boolean[1];
     boolean blockExUnitsExceeded = false;
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
+    for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
+      ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
       // R5-S2-02: decode each undecoded Dijkstra transaction once here; dijkstraPhase2 reuses
-      // the decoded form (plus any decode failure) instead of decoding a second time.
+      // the decoded form (plus any decode failure) instead of decoding a second time. When the
+      // caller shares hierarchy decodes with the accounts pass, the decode is stored for the
+      // hierarchy judge instead of being decoded again there.
       DijkstraTx.DecodedTransaction undecoded = null;
       RuntimeException undecodedError = null;
       List<WitnessSet.Redeemer> btRedeemers;
       if (bt.decoded()) {
         btRedeemers = bt.witnessSet().redeemers();
       } else {
+        if (preDecodedHierarchies != null && preDecodedHierarchies[txIndex] == null) {
+          preDecodedHierarchies[txIndex] = PreDecodedHierarchy.decode(bt, generation);
+        }
+        PreDecodedHierarchy pre =
+            preDecodedHierarchies != null
+                ? preDecodedHierarchies[txIndex]
+                : PreDecodedHierarchy.decode(bt, generation);
         try {
-          undecoded = BlockHierarchyJudge.decode(bt, generation);
+          undecoded = pre.decodedOrThrow();
           btRedeemers = redeemersOf(undecoded, generation);
         } catch (RuntimeException undecodable) {
           undecodedError = undecodable;
@@ -3764,7 +3853,9 @@ public final class BlockValidator {
       }
     }
     transactionsChecked += decoded;
-    List<String> phase2 = phase2DivergencesOver(liveView, slot, body);
+    PreDecodedHierarchy[] preDecodedHierarchies =
+        new PreDecodedHierarchy[body.transactions().size()];
+    List<String> phase2 = phase2DivergencesOver(liveView, slot, body, preDecodedHierarchies);
     if (!phase2.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -3795,7 +3886,7 @@ public final class BlockValidator {
               + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
-    List<String> divergences = divergences(slot, body);
+    List<String> divergences = divergences(slot, body, preDecodedHierarchies);
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.

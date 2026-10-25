@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolation;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -119,6 +120,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         boolean issuerAbsent) {
       return verify(rawConwayHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash);
     }
+
+    /**
+     * As {@link #verify(byte[], byte[], Ratio, boolean, byte[], boolean)}, with the header the
+     * validator already decoded under the Leios rules: a production chain runs the cryptographic
+     * chain on {@code decodedHeader} when non-{@code null} instead of decoding {@code
+     * rawConwayHeader} again, and decodes as before when {@code null}. Mock and spy chains keep
+     * their behaviour through this default, which drops the decoded header and delegates to the
+     * six-argument form.
+     */
+    default boolean verify(
+        PraosHeaderCodec.Header decodedHeader,
+        byte[] rawConwayHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
+      return verify(
+          rawConwayHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash, issuerAbsent);
+    }
   }
 
   /**
@@ -150,6 +171,41 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         boolean checkLeadership,
         byte[] registeredVrfKeyHash,
         boolean issuerAbsent) {
+      return HeaderValidator.verify(
+          rawHeader,
+          epochNonce,
+          sigma,
+          activeSlotCoeff,
+          slotsPerKesPeriod,
+          maxKesEvolutions,
+          checkLeadership,
+          registeredVrfKeyHash,
+          vrfKeyBinding,
+          issuerAbsent);
+    }
+
+    @Override
+    public boolean verify(
+        PraosHeaderCodec.Header decodedHeader,
+        byte[] rawHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash,
+        boolean issuerAbsent) {
+      if (decodedHeader != null) {
+        return HeaderValidator.verify(
+            decodedHeader,
+            epochNonce,
+            sigma,
+            activeSlotCoeff,
+            slotsPerKesPeriod,
+            maxKesEvolutions,
+            checkLeadership,
+            registeredVrfKeyHash,
+            vrfKeyBinding,
+            issuerAbsent);
+      }
       return HeaderValidator.verify(
           rawHeader,
           epochNonce,
@@ -682,9 +738,19 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // foldBlock) is not this state's successor: its predecessor is not known here, and it leaves
     // the state as it is.
     boolean redelivered = slot <= lastFoldedSlot;
+    // Decode the Dijkstra header once for the Leios checks and the crypto chain below. Bytes
+    // that are not a header decode to null here; the block path then reads them again and reports
+    // the malformed verdict, exactly as decoding them twice did.
+    PraosHeaderCodec.Header decodedLeios;
+    try {
+      decodedLeios = HeaderValidator.decodeLeiosHeader(header).orElse(null);
+    } catch (RuntimeException malformed) {
+      decodedLeios = null;
+    }
     HeaderValidator.LeiosHeaderVerdict leios =
         HeaderValidator.leiosBlockPathChecks(
             header,
+            decodedLeios,
             redelivered ? HeaderValidator.LeiosPredecessor.UNKNOWN : leiosPredecessor,
             this::leiosParamsAt,
             epochs::epochOf,
@@ -833,6 +899,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     boolean cryptoOk =
         !cryptoSkipped
             && crypto.verify(
+                decodedLeios,
                 header.rawHeader(),
                 nonces.epoch().value(),
                 sigma,
@@ -853,7 +920,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
           // it was counted and logged. Passing no hash here keeps a mismatch from being logged and
           // counted a second time; the leadership verdict (step 4) does not depend on it.
           crypto.verify(
-              header.rawHeader(), nonces.epoch().value(), sigma, true, null, issuerAbsent);
+              decodedLeios,
+              header.rawHeader(),
+              nonces.epoch().value(),
+              sigma,
+              true,
+              null,
+              issuerAbsent);
       // C26: enforce refuses an absent issuer whatever the chain answers, so monitor reports it
       // whatever the chain answers.
       if (issuerAbsent || !chainWouldPass) {

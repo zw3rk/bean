@@ -24,6 +24,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -356,10 +357,53 @@ public record NonSegregatedBlockBody(
    * multi-byte present values correctly.
    */
   private static Optional<byte[]> readStrictMaybe(CborReader r) {
-    byte[] item = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    if (item.length == 1 && item[0] == CBOR_NULL) {
+    MemorySegment item = r.readRawItem();
+    if (item.byteSize() == 1 && (item.get(ValueLayout.JAVA_BYTE, 0) & 0xFF) == 0xF6) {
       return Optional.empty();
     }
-    return Optional.of(item);
+    return Optional.of(item.toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /**
+   * The {@code peras_certificate} slot of a non-segregated {@code block_body} without decoding the
+   * whole body: the same framing {@link #decode} accepts (a definite 3- or 4-field array, or the
+   * indefinite form reframed by {@code definiteOuter}), walking past the transactions and the Leios
+   * certificate with {@code skipValue} instead of materialising every transaction, so judging the
+   * slot costs no per-transaction allocation. Refusals are {@link IllegalArgumentException},
+   * exactly as {@link #decode}'s are, so callers handle both the same way.
+   */
+  public static Optional<byte[]> perasCertificate(byte[] blockBody) {
+    Objects.requireNonNull(blockBody, "blockBody");
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+      long fields = r.readArrayHeader();
+      if (fields < 0) {
+        r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+        fields = r.readArrayHeader();
+      }
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body must be a "
+                + W36_BODY_FIELDS
+                + "-element (prototype-2026w36) or "
+                + BODY_FIELDS
+                + "-element (prototype-2026w35) array, got "
+                + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
+      }
+      if (fields == BODY_FIELDS) {
+        r.skipValue(); // invalid_transactions (prototype-2026w35 only)
+      }
+      if (r.peekMajorType() != MAJOR_ARRAY) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body transactions field must be an array");
+      }
+      r.skipValue(); // transactions: skipped whole, never materialised
+      r.skipValue(); // leios_certificate
+      return readStrictMaybe(r);
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Dijkstra block_body", e);
+    }
   }
 }

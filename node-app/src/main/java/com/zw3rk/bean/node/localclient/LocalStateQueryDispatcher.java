@@ -643,7 +643,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
         };
     // QueryIfCurrent success (current era) = [1, result].
-    return new CborWriter(1 + result.length).writeArrayHeader(1).writeEncoded(result).toByteArray();
+    byte[] response = new byte[1 + result.length];
+    response[0] = (byte) 0x81;
+    System.arraycopy(result, 0, response, 1, result.length);
+    return response;
   }
 
   private static byte[] utxoOrEmpty(byte[] utxo) {
