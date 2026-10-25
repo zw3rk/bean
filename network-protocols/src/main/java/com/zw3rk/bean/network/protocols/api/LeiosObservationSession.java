@@ -309,6 +309,10 @@ public final class LeiosObservationSession implements AutoCloseable {
     public byte[] objectId() {
       return objectId.clone();
     }
+
+    byte[] objectIdReadOnly() {
+      return objectId;
+    }
   }
 
   /**
@@ -345,7 +349,7 @@ public final class LeiosObservationSession implements AutoCloseable {
             case LeiosBlockNotify.Done ignored ->
                 throw new ProtocolException("observer cannot fetch Done");
           };
-      ByteKey key = new ByteKey(candidate.objectId());
+      ByteKey key = ByteKey.wrap(candidate.objectIdReadOnly());
       boolean slotted = candidate.observedSlot().isPresent();
       Boolean known = remembered.get(key);
       if (known != null) {
@@ -367,7 +371,7 @@ public final class LeiosObservationSession implements AutoCloseable {
     }
 
     synchronized void forget(byte[] objectId) {
-      ByteKey key = new ByteKey(objectId);
+      ByteKey key = ByteKey.wrap(objectId);
       remembered.remove(key);
       order.remove(key);
     }
@@ -379,13 +383,23 @@ public final class LeiosObservationSession implements AutoCloseable {
 
   private static final class ByteKey {
     private final byte[] bytes;
+    private final int hash;
 
-    private ByteKey(byte[] bytes) {
+    private ByteKey(byte[] bytes, boolean clone) {
       Objects.requireNonNull(bytes, "bytes");
       if (bytes.length != 32) {
         throw new IllegalArgumentException("offer hash must be 32 bytes");
       }
-      this.bytes = bytes.clone();
+      this.bytes = clone ? bytes.clone() : bytes;
+      this.hash = Arrays.hashCode(this.bytes);
+    }
+
+    ByteKey(byte[] bytes) {
+      this(bytes, true);
+    }
+
+    static ByteKey wrap(byte[] trustedBytes) {
+      return new ByteKey(trustedBytes, false);
     }
 
     @Override
@@ -395,7 +409,7 @@ public final class LeiosObservationSession implements AutoCloseable {
 
     @Override
     public int hashCode() {
-      return Arrays.hashCode(bytes);
+      return hash;
     }
   }
 
@@ -408,7 +422,7 @@ public final class LeiosObservationSession implements AutoCloseable {
     java.util.Map<ByteKey, OfferFetch> byHash = new java.util.LinkedHashMap<>();
     for (OfferFetch fetch : batch) {
       byHash.merge(
-          new ByteKey(fetch.objectId()),
+          ByteKey.wrap(fetch.objectIdReadOnly()),
           fetch,
           (kept, next) -> kept.observedSlot().isPresent() ? kept : next);
     }
@@ -424,21 +438,30 @@ public final class LeiosObservationSession implements AutoCloseable {
       List<OfferFetch> requests,
       List<LeiosFetch.Block> blocks,
       java.util.function.Consumer<Observation> sink) {
-    List<OfferFetch> unresolved = new ArrayList<>(requests);
+    Objects.requireNonNull(requests, "requests");
+    Objects.requireNonNull(blocks, "blocks");
+    Objects.requireNonNull(sink, "sink");
+    if (blocks.size() > requests.size()) {
+      throw new CborException(
+          "fetch batch returned " + blocks.size() + " blocks for " + requests.size() + " requests");
+    }
+    java.util.LinkedHashMap<ByteKey, OfferFetch> unresolved =
+        java.util.LinkedHashMap.newLinkedHashMap(requests.size());
+    for (OfferFetch req : requests) {
+      unresolved.putIfAbsent(ByteKey.wrap(req.objectIdReadOnly()), req);
+    }
     for (LeiosFetch.Block block : blocks) {
       byte[] ebCbor = block.eb().encode();
       byte[] actualHash = Blake2b.hash256(ebCbor);
-      OfferFetch requested =
-          unresolved.stream()
-              .filter(offer -> Arrays.equals(offer.objectId(), actualHash))
-              .findFirst()
-              .orElseThrow(() -> new CborException("fetch returned an unrequested endorser block"));
-      unresolved.remove(requested);
+      OfferFetch requested = unresolved.remove(ByteKey.wrap(actualHash));
+      if (requested == null) {
+        throw new CborException("fetch returned an unrequested endorser block");
+      }
       blockObservationsWithEncoded(
-              requested.observedSlot(), requested.objectId(), block, actualHash, ebCbor)
+              requested.observedSlot(), requested.objectIdReadOnly(), block, actualHash, ebCbor)
           .forEach(sink);
     }
-    return unresolved;
+    return new ArrayList<>(unresolved.values());
   }
 
   static List<Observation> blockObservations(
@@ -650,10 +673,10 @@ public final class LeiosObservationSession implements AutoCloseable {
 
     private void fetchBatch(LeiosFetchClient fetch, List<OfferFetch> batch) {
       List<OfferFetch> requests = collapseByHash(batch);
-      List<byte[]> hashes = requests.stream().map(OfferFetch::objectId).toList();
+      List<byte[]> hashes = requests.stream().map(OfferFetch::objectIdReadOnly).toList();
       List<LeiosFetch.Block> blocks = fetch.fetchBlocks(hashes);
       for (OfferFetch missing : resolveBlocks(requests, blocks, this::emit)) {
-        offers.forget(missing.objectId());
+        offers.forget(missing.objectIdReadOnly());
       }
     }
 

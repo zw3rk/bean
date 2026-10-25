@@ -322,6 +322,9 @@ public final class Mux implements AutoCloseable {
 
   /** Complete the pending watch if {@code protocolId} is outside its excluded set. */
   private void noteIngress(int protocolId) {
+    if (ingressWatch == null) {
+      return;
+    }
     synchronized (ingressWatchLock) {
       IngressWatch watch = ingressWatch;
       if (watch != null && !watch.excluded().contains(boxedProtocolId(protocolId))) {

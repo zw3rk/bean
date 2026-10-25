@@ -291,7 +291,7 @@ public final class TxSubmission2 {
                   requireDecodableEra(era, "tx");
                   eras.add((int) era);
                   byte[] tx = rr.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
-                  admitEra(era, () -> DijkstraIntake.txOf(tx));
+                  admitTxEra(era, tx);
                   return tx;
                 });
         yield new TxSubmission2Message.ReplyTxs(txs, List.copyOf(eras));
@@ -313,7 +313,7 @@ public final class TxSubmission2 {
       throw new ProtocolException(
           "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);
     }
-    admitEra(era, () -> "txid " + HexFormat.of().formatHex(txId));
+    admitTxIdEra(era, txId);
     return txId;
   }
 
@@ -322,9 +322,19 @@ public final class TxSubmission2 {
    * does not run the Dijkstra era ({@code --leios} off). The responder ends on it as on any other
    * refusal of the peer's data.
    */
-  private static void admitEra(long era, java.util.function.Supplier<String> what) {
+  private static void admitTxEra(long era, byte[] tx) {
     if (era == DIJKSTRA_ERA) {
-      DijkstraIntake.admit(DijkstraIntake.Intake.PEER_TX, Era.DIJKSTRA, what);
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.PEER_TX, Era.DIJKSTRA, () -> DijkstraIntake.txOf(tx));
+    }
+  }
+
+  private static void admitTxIdEra(long era, byte[] txId) {
+    if (era == DIJKSTRA_ERA) {
+      DijkstraIntake.admit(
+          DijkstraIntake.Intake.PEER_TX,
+          Era.DIJKSTRA,
+          () -> "txid " + HexFormat.of().formatHex(txId));
     }
   }
 

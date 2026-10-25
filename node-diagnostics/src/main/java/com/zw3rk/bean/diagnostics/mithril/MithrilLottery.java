@@ -82,6 +82,21 @@ public final class MithrilLottery {
     return taylorComparison(1000, q, x);
   }
 
+  static boolean isWonWithExponentOwned(Ratio x, byte[] ownedEv) {
+    BigInteger evValue = evToBigIntegerInPlace(ownedEv);
+    Ratio q = new Ratio(EV_MAX, EV_MAX.subtract(evValue));
+    return taylorComparison(1000, q, x);
+  }
+
+  static BigInteger evToBigIntegerInPlace(byte[] ownedEv) {
+    for (int i = 0, j = ownedEv.length - 1; i < j; i++, j--) {
+      byte tmp = ownedEv[i];
+      ownedEv[i] = ownedEv[j];
+      ownedEv[j] = tmp;
+    }
+    return new BigInteger(1, ownedEv);
+  }
+
   /**
    * Whether {@code cmp < exp(x)}, via the Taylor expansion of {@code exp} with an early exact stop:
    * once {@code cmp} is provably above ({@code phi + error}) or below ({@code phi − error}) the
