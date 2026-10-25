@@ -455,7 +455,24 @@ public final class LedgerStateCheckpointCodec {
             + 48L * s.poolDeposits().size()
             + 128L * s.w42BlsStamps().size()
             + 96L * s.stakePointers().size();
+    if (s.snapshots().isPresent()) {
+      LedgerState.Snapshot.Snapshots snaps = s.snapshots().get();
+      est +=
+          estimatedStakeSnapshotCapacity(snaps.mark())
+              + estimatedStakeSnapshotCapacity(snaps.set())
+              + estimatedStakeSnapshotCapacity(snaps.go());
+    }
     return (int) Math.min(1 << 29, Math.max(256L, est));
+  }
+
+  private static long estimatedStakeSnapshotCapacity(StakeSnapshot snap) {
+    if (snap == null) {
+      return 0L;
+    }
+    return 64L * snap.stake().size()
+        + 96L * snap.delegations().size()
+        + (snap.poolVrfs() == null ? 0L : 96L * snap.poolVrfs().size())
+        + (snap.poolParams() == null ? 0L : 256L * snap.poolParams().size());
   }
 
   /**
@@ -686,7 +703,7 @@ public final class LedgerStateCheckpointCodec {
   }
 
   public static void writeCredential(CborWriter w, Credential c) {
-    w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hash());
+    w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hashReadOnly());
   }
 
   /**

@@ -249,14 +249,24 @@ public final class Phase2Validator {
         // pinned deserializer does (scriptFlat); then flat-decode. Redeemers invoking the same
         // script instance share the decoded program.
         UplcAst.Program program = decodedPrograms.get(script);
+        boolean scopeChecked = program != null;
         if (program == null) {
-          program =
-              UplcFlatDecoder.decode(
-                  scriptFlat(script.cborReadOnly(), script.language()),
-                  decodeLanguage(script.language()),
-                  plutusMajor,
-                  rules);
-          decodedPrograms.put(script, program);
+          try {
+            program =
+                UplcFlatDecoder.decode(
+                    scriptFlat(script.cborReadOnly(), script.language()),
+                    decodeLanguage(script.language()),
+                    plutusMajor,
+                    rules);
+          } catch (RuntimeException e) {
+            throw new ValidationException(
+                "ValidationTagMismatch: malformed Plutus script bytes for redeemer ("
+                    + redeemer.tag()
+                    + ", "
+                    + redeemer.index()
+                    + "): "
+                    + e.getMessage());
+          }
         }
 
         // Build the ScriptContext and apply it under the language's calling convention
@@ -303,7 +313,10 @@ public final class Phase2Validator {
         // dormant free variable must fail phase 2 even when the evaluator would never force it.
         // Inside the try so DeBruijnError lands in catch (Throwable) as an ordinary phase-2
         // failure, not a planInvalid / CollectErrors failure.
-        checkScope(applied);
+        if (!scopeChecked) {
+          checkScope(applied);
+          decodedPrograms.put(script, program);
+        }
         CekMachine.EvalResult result =
             CekMachine.evaluateWithinBudget(
                 applied,
@@ -732,16 +745,22 @@ public final class Phase2Validator {
     int plutusMajor = rules.protocolVersion(protocolMajor);
     ExBudget declared = new ExBudget(exUnitsSteps, exUnitsMem);
     try {
-      UplcAst.Program program = decodedPrograms == null ? null : decodedPrograms.get(script);
+      UplcAst.Program program = decodedPrograms != null ? decodedPrograms.get(script) : null;
+      boolean scopeChecked = program != null;
       if (program == null) {
-        program =
-            UplcFlatDecoder.decode(
-                scriptFlat(script.cborReadOnly(), script.language()),
-                decodeLanguage(script.language()),
-                plutusMajor,
-                rules);
-        if (decodedPrograms != null) {
-          decodedPrograms.put(script, program);
+        try {
+          program =
+              UplcFlatDecoder.decode(
+                  scriptFlat(script.cborReadOnly(), script.language()),
+                  decodeLanguage(script.language()),
+                  plutusMajor,
+                  rules);
+        } catch (RuntimeException e) {
+          throw new ValidationException(
+              "ValidationTagMismatch: malformed Plutus script bytes for "
+                  + script.language()
+                  + ": "
+                  + e.getMessage());
         }
       }
       UplcAst.Term applied = program.term();
@@ -752,7 +771,12 @@ public final class Phase2Validator {
       }
       CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
       // Same upstream scope check as evaluateScripts (fail closed inside the try).
-      checkScope(applied);
+      if (!scopeChecked) {
+        checkScope(applied);
+        if (decodedPrograms != null) {
+          decodedPrograms.put(script, program);
+        }
+      }
       CekMachine.EvalResult result =
           CekMachine.evaluateWithinBudget(
               applied,

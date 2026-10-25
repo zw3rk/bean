@@ -420,6 +420,21 @@ public final class DijkstraPhase2 {
   static final class WitnessCache {
     private Witnesses top;
     private final List<Witnesses> subs = new ArrayList<>();
+    private DijkstraTransaction subBodiesOwner;
+    private List<SubTransaction> subBodies;
+
+    void seedSubs(DijkstraTransaction top, List<SubTransaction> decodedSubs) {
+      this.subBodiesOwner = top;
+      this.subBodies = List.copyOf(decodedSubs);
+    }
+
+    List<SubTransaction> subs(DijkstraTransaction top) {
+      if (subBodiesOwner != top || subBodies == null) {
+        subBodiesOwner = top;
+        subBodies = top.subTransactionsDecoded().orElse(List.of());
+      }
+      return subBodies;
+    }
 
     Witnesses top(byte[] rawWitnessSet, LeiosPrototype generation) {
       if (top == null) {
@@ -486,7 +501,7 @@ public final class DijkstraPhase2 {
     if (!topWitnesses.plutusScripts().isEmpty()) {
       return true;
     }
-    List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
+    List<SubTransaction> subs = cache.subs(top);
     List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
     for (int i = 0; i < subs.size(); i++) {
       Witnesses witnesses =
@@ -832,7 +847,7 @@ public final class DijkstraPhase2 {
       LeiosPrototype generation = top.prototype();
       Witnesses topWitnesses =
           cache.top(transaction.witnessSet(), transaction.rawWitnessSet(), generation);
-      List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
+      List<SubTransaction> subs = cache.subs(top);
       List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
       for (int i = 0; i < subs.size(); i++) {
         subWitnesses.add(

@@ -655,10 +655,11 @@ final class LedgerSnapshotCodec {
   private static LedgerSnapshotReader.InlineDatum inlineDatum(
       PackReader reader, LedgerSnapshotReader.Limits limits) {
     byte[] source = reader.binaryData(limits.maxDatumBytes(), "inline datum");
-    // Validate the structure (canonicalItem refuses what is not one well-formed data item), but
-    // expose the SOURCE bytes: upstream keeps an inline datum verbatim (cardano-ledger BinaryData)
-    // and its hash is Blake2b-256 of exactly those bytes, so any re-encoding would change the hash.
-    canonicalItem(source, "inline datum");
+    // Validate the structure (validateSemanticItem refuses what is not one well-formed data item),
+    // but expose the SOURCE bytes: upstream keeps an inline datum verbatim (cardano-ledger
+    // BinaryData) and its hash is Blake2b-256 of exactly those bytes, so any re-encoding would
+    // change the hash.
+    validateSemanticItem(source, "inline datum");
     return new LedgerSnapshotReader.InlineDatum(source);
   }
 
@@ -874,6 +875,85 @@ final class LedgerSnapshotCodec {
       }
       default -> throw new DecodeException("unknown CBOR major type " + major);
     };
+  }
+
+  /**
+   * In-place validation of one semantic-CBOR item: the same accept/refuse shape as {@link
+   * #canonicalItem(CborReader, MemorySegment, int)} (datum grammar: no text strings, bignum tags 2
+   * and 3 wrap a byte string, depth-bounded), but walking the source without re-encoding it into a
+   * {@code CborWriter} / {@code ArrayList} / {@code byte[]} at every node.
+   */
+  private static void validateSemanticItem(byte[] source, String label) {
+    try {
+      MemorySegment segment = MemorySegment.ofArray(source);
+      CborReader reader = new CborReader(segment);
+      validateSemanticItem(reader, segment, 0);
+      requireConsumed(reader, label);
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed " + label + " CBOR: " + safeMessage(e), e);
+    }
+  }
+
+  private static void validateSemanticItem(CborReader reader, MemorySegment source, int depth) {
+    if (depth > MAX_CANONICAL_DEPTH) {
+      throw new DecodeException("semantic CBOR nesting exceeds " + MAX_CANONICAL_DEPTH);
+    }
+    int major = reader.peekMajorType();
+    switch (major) {
+      case 0, 1 -> reader.readBigInteger();
+      case 2 -> reader.readByteString();
+      case 3 ->
+          throw new DecodeException(
+              "text strings are outside Plutus-data/native-script semantic CBOR");
+      case 4 -> {
+        long count = reader.readArrayHeader();
+        if (count < 0) {
+          while (!reader.tryReadBreak()) {
+            validateSemanticItem(reader, source, depth + 1);
+          }
+        } else {
+          for (long i = 0; i < count; i++) {
+            validateSemanticItem(reader, source, depth + 1);
+          }
+        }
+      }
+      case 5 -> {
+        long count = reader.readMapHeader();
+        if (count < 0) {
+          while (!reader.tryReadBreak()) {
+            validateSemanticItem(reader, source, depth + 1);
+            validateSemanticItem(reader, source, depth + 1);
+          }
+        } else {
+          for (long i = 0; i < count; i++) {
+            validateSemanticItem(reader, source, depth + 1);
+            validateSemanticItem(reader, source, depth + 1);
+          }
+        }
+      }
+      case 6 -> {
+        long tag = reader.readTag();
+        if (tag == 2 || tag == 3) {
+          reader.readByteString();
+        } else {
+          validateSemanticItem(reader, source, depth + 1);
+        }
+      }
+      case 7 -> {
+        int initial = source.get(ValueLayout.JAVA_BYTE, reader.position()) & 0xFF;
+        if (initial == 0xF4 || initial == 0xF5) {
+          reader.readBool();
+        } else if (initial == 0xF6) {
+          reader.readNull();
+        } else {
+          throw new DecodeException(
+              "unsupported semantic CBOR simple/float value 0x" + Integer.toHexString(initial));
+        }
+      }
+      default -> throw new DecodeException("unknown CBOR major type " + major);
+    }
   }
 
   private record CanonicalMapEntry(byte[] key, byte[] value) {}

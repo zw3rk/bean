@@ -1545,14 +1545,22 @@ public final class ScriptContextBuilder {
    */
   private static List<byte[][]> treasuryWithdrawalsMap(
       Governance.GovAction.TreasuryWithdrawals tw) {
-    List<Integer> order = new ArrayList<>(tw.rewardAccounts().size());
-    for (int k = 0; k < tw.rewardAccounts().size(); k++) {
+    List<byte[]> accounts = tw.rewardAccounts();
+    List<Integer> order = new ArrayList<>(accounts.size());
+    for (int k = 0; k < accounts.size(); k++) {
       order.add(k);
     }
     order.sort(
-        Comparator.<Integer>comparingInt(k -> tw.rewardAccounts().get(k)[0] & 0x0F)
-            .thenComparing(
-                k -> accountCredential(tw.rewardAccounts().get(k)), Credential.LEDGER_ORDER));
+        (i, j) -> {
+          byte[] a = accounts.get(i);
+          byte[] b = accounts.get(j);
+          int net = Integer.compare(a[0] & 0x0F, b[0] & 0x0F);
+          if (net != 0) {
+            return net;
+          }
+          int script = Integer.compare((a[0] & 0x10) != 0 ? 0 : 1, (b[0] & 0x10) != 0 ? 0 : 1);
+          return script != 0 ? script : Arrays.compareUnsigned(a, 1, a.length, b, 1, b.length);
+        });
     List<byte[][]> out = new ArrayList<>(order.size());
     for (int k : order) {
       out.add(
