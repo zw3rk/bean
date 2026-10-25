@@ -123,8 +123,10 @@ public final class MemPackTxOut {
     // appendix. Layouts reverse-engineered against a live cardano-node (the soak cross-check):
     //   tag 1 — a raw DataHash (SafeHash, same packing as a TxId) → key 2 = [0, $hash];
     //   tag 3 — a DataHash32 (four host-endian Word64)            → key 2 = [0, $hash];
-    //   tag 4 — a bare inline BinaryData                          → key 2 = [1, #6.24(plutus_data)];
-    //   tag 5 — a full Datum sum then a Script                    → key 2 (per the Datum tag) + key 3
+    //   tag 4 — a bare inline BinaryData                          → key 2 = [1,
+    // #6.24(plutus_data)];
+    //   tag 5 — a full Datum sum then a Script                    → key 2 (per the Datum tag) + key
+    // 3
     // (script_ref).
     // Tag 4's field is a bare BinaryData (no sum tag, the constructor already says "inline"); tag
     // 5's is the Datum sum NoDatum(0)/DatumHash(1)/Datum-inline(2). Tag 5's DatumHash is a raw
@@ -328,7 +330,7 @@ public final class MemPackTxOut {
    * Group {@code {AssetId => amount}} into {@code {policy => {name => amount}}} in canonical order.
    */
   private static void writeMultiAsset(CborWriter w, MultiAsset multiAsset) {
-    var byPolicy = multiAsset.grouped(CANONICAL);
+    var byPolicy = multiAsset.groupedReadOnly(CANONICAL);
     w.writeMapHeader(byPolicy.size());
     byPolicy.forEach(
         (policy, assets) -> {

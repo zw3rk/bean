@@ -405,8 +405,49 @@ public final class ConwayTx {
    * indefinite container).
    */
   private static void walkMetadataLeaves(CborReader r) {
+    // Fast path: a scalar root (integer, bytes, text) or an empty definite container carries no
+    // nested leaves — bound it directly without allocating the frame stack. Anything else seeds
+    // the root frame with its header already consumed and runs the iterative walk below.
+    long[] root;
+    switch (r.peekMajorType()) {
+      case 0, 1 -> {
+        r.skipValue(); // an integer leaf, any width
+        return;
+      }
+      case 2 -> { // byte string leaf
+        long len = r.readByteString().byteSize();
+        if (len > MAX_METADATUM_BYTES) {
+          throw new IllegalStateException(
+              "metadatum byte string " + len + " > " + MAX_METADATUM_BYTES + " bytes");
+        }
+        return;
+      }
+      case 3 -> { // text string leaf — bounded by its UTF-8 byte length
+        int len = r.readTextString().getBytes(StandardCharsets.UTF_8).length;
+        if (len > MAX_METADATUM_BYTES) {
+          throw new IllegalStateException(
+              "metadatum text string " + len + " > " + MAX_METADATUM_BYTES + " bytes");
+        }
+        return;
+      }
+      case 4 -> {
+        long n = r.readArrayHeader();
+        if (n == 0) {
+          return; // empty array — no leaves to bound
+        }
+        root = new long[] {n, 0};
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        if (n == 0) {
+          return; // empty map — no leaves to bound
+        }
+        root = new long[] {n, 1};
+      }
+      default -> root = new long[] {1, 0}; // one top-level item: the metadatum
+    }
     Deque<long[]> stack = new ArrayDeque<>();
-    stack.push(new long[] {1, 0}); // one top-level item: the metadatum
+    stack.push(root);
     while (!stack.isEmpty()) {
       long[] top = stack.peek();
       if (top[0] == 0) {

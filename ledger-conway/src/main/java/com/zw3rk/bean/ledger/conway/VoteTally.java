@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -145,6 +146,214 @@ public final class VoteTally {
    * it did not vote and the action is not a hard fork and we are past the bootstrap phase).
    */
   public record PoolVote(long stake, Vote vote, DefaultVote defaultVote) {}
+
+  /**
+   * One per-action tally: the accepted {@code yes} stake and the {@code total} it is divided by.
+   * Both electorates below tally by iterating only the action's vote map (votes are sparse — most
+   * of the electorate does not vote on most actions); non-voters contribute through the aggregates
+   * precomputed at build. Totals are non-negative by construction, so {@code total <= 0} is exactly
+   * the upstream safe-division guard ({@code %?} for SPOs, {@code total == 0} for DReps).
+   */
+  public record StakeTally(long yes, long total) {
+    /** The accepted ratio, with the upstream safe-division guard. */
+    public Ratio ratio() {
+      return total <= 0 ? Ratio.ZERO : Ratio.of(yes, total);
+    }
+  }
+
+  /**
+   * A DRep electorate pre-indexed once per epoch: the expiry test and the pseudo-DRep branches run
+   * once at build, and each action's tally iterates only that action's (sparse) vote map. The
+   * {@code yesProvablyActive} gate of {@link #dRepAcceptedRatio(DRepStakeDistribution, Map,
+   * boolean, Predicate, Predicate)} is not re-tested per action: every production electorate is
+   * exact (see {@code GovernanceEnactment.DRepYesProof.ALWAYS}), so every Yes from a credential in
+   * the electorate counts; a Yes from an unknown or expired credential is skipped, exactly as the
+   * distribution walk would never reach it.
+   */
+  static final class DRepElectorate {
+    private final long noConfidenceStake;
+    private final long baseCredentialedTotal;
+    private final Map<Credential, Long> activeStakeByCredential;
+
+    private DRepElectorate(
+        long noConfidenceStake, long baseCredentialedTotal, Map<Credential, Long> byCredential) {
+      this.noConfidenceStake = noConfidenceStake;
+      this.baseCredentialedTotal = baseCredentialedTotal;
+      this.activeStakeByCredential = byCredential;
+    }
+
+    /**
+     * Index {@code distr} once: skip the always-abstain pseudo-DRep, expired credentialed DReps,
+     * and non-positive stakes (all three contribute nothing to any tally — a zero stake adds and
+     * subtracts zero, so dropping it is exact).
+     */
+    static DRepElectorate of(DRepStakeDistribution distr, Predicate<Credential> isExpired) {
+      long noConfidenceStake = 0;
+      long base = 0;
+      Map<Credential, Long> byCredential = new HashMap<>();
+      for (Map.Entry<DRep, Long> e : distr.perDRep().entrySet()) {
+        long stake = e.getValue();
+        if (stake <= 0) {
+          continue;
+        }
+        switch (e.getKey()) {
+          case DRep.Credentialed c -> {
+            if (isExpired.test(c.credential())) {
+              continue;
+            }
+            base += stake;
+            byCredential.put(c.credential(), stake);
+          }
+          case DRep.NoConfidence n -> noConfidenceStake += stake;
+          case DRep.Abstain a -> {
+            /* always-abstain — excluded from the total */
+          }
+        }
+      }
+      return new DRepElectorate(noConfidenceStake, base, byCredential);
+    }
+
+    /**
+     * The accepted ratio's numerator and denominator for one action, iterating only {@code
+     * dRepVotes}: non-voters stay in the precomputed base, an explicit {@code ABSTAIN} removes its
+     * stake, and a {@code YES} adds its stake (exact-electorate semantics — see the class doc).
+     * Numerically identical to the distribution walk.
+     */
+    StakeTally tally(Map<Credential, Vote> dRepVotes, boolean govActionIsNoConfidence) {
+      long yes = govActionIsNoConfidence ? noConfidenceStake : 0;
+      long total = baseCredentialedTotal + noConfidenceStake;
+      for (Map.Entry<Credential, Vote> e : dRepVotes.entrySet()) {
+        Long stake = activeStakeByCredential.get(e.getKey());
+        if (stake == null) {
+          continue; // unknown or expired voter — the distribution walk never reaches it
+        }
+        switch (e.getValue()) {
+          case YES -> yes += stake;
+          case NO -> {
+            /* No (denominator only — already in the base) */
+          }
+          case ABSTAIN -> total -= stake;
+        }
+      }
+      return new StakeTally(yes, total);
+    }
+  }
+
+  /**
+   * A non-voting pool's default disposition: what the tally counts when the pool casts no vote on
+   * an action that is neither a hard-fork initiation (a non-vote is a No there) nor in a phase
+   * whose non-voters abstain (baked at build — see {@link SpoElectorate#of}).
+   */
+  enum DefaultDisposition {
+    DEFAULT_ABSTAIN,
+    DEFAULT_NO_CONFIDENCE,
+    DEFAULT_NO
+  }
+
+  /** One pool's indexed entry: its active stake and its default disposition. */
+  record PoolEntry(long stake, DefaultDisposition disposition) {}
+
+  /**
+   * An SPO electorate pre-indexed once per epoch: each active pool's stake and default disposition
+   * by pool id, plus the aggregate stakes. Each action's tally iterates only that action's (sparse)
+   * vote map; non-voters contribute through the precomputed aggregates.
+   */
+  static final class SpoElectorate {
+    private final long totalPoolStake;
+    private final long defaultAbstainStake;
+    private final long defaultNoConfidenceStake;
+    private final Map<Credential, PoolEntry> byPoolId;
+
+    private SpoElectorate(
+        long totalPoolStake,
+        long defaultAbstainStake,
+        long defaultNoConfidenceStake,
+        Map<Credential, PoolEntry> byPoolId) {
+      this.totalPoolStake = totalPoolStake;
+      this.defaultAbstainStake = defaultAbstainStake;
+      this.defaultNoConfidenceStake = defaultNoConfidenceStake;
+      this.byPoolId = byPoolId;
+    }
+
+    /**
+     * Index {@code pools} once. {@code totalActiveStake} is the epoch's pool total as the caller
+     * passes it to the pool-list tally — it is NOT recomputed here: the live tally's GOV36-1
+     * minimum-1 base can make it exceed the pool sum by one, and the denominator must match
+     * exactly. The Conway bootstrap phase (non-voting SPOs abstain) is fixed for the epoch, so it
+     * is baked into the dispositions here instead of re-branched per action: pass the epoch's
+     * bootstrap flag.
+     */
+    static SpoElectorate of(
+        List<GovernanceEnactment.SpoStake> pools, long totalActiveStake, boolean bootstrapPhase) {
+      long abstain = 0;
+      long noConfidence = 0;
+      Map<Credential, PoolEntry> byPoolId = HashMap.newHashMap(pools.size());
+      for (GovernanceEnactment.SpoStake pool : pools) {
+        long stake = pool.stake();
+        if (stake <= 0) {
+          continue; // a zero stake adds and subtracts zero in every tally — dropping it is exact
+        }
+        DefaultDisposition disposition =
+            bootstrapPhase
+                ? DefaultDisposition.DEFAULT_ABSTAIN // bootstrap: non-voters abstain
+                : switch (pool.defaultVote()) {
+                  case ABSTAIN -> DefaultDisposition.DEFAULT_ABSTAIN;
+                  case NO_CONFIDENCE -> DefaultDisposition.DEFAULT_NO_CONFIDENCE;
+                  case NO -> DefaultDisposition.DEFAULT_NO;
+                };
+        if (disposition == DefaultDisposition.DEFAULT_ABSTAIN) {
+          abstain += stake;
+        } else if (disposition == DefaultDisposition.DEFAULT_NO_CONFIDENCE) {
+          noConfidence += stake;
+        }
+        byPoolId.put(pool.poolId(), new PoolEntry(stake, disposition));
+      }
+      return new SpoElectorate(totalActiveStake, abstain, noConfidence, byPoolId);
+    }
+
+    /**
+     * The accepted ratio's numerator and denominator for one action, iterating only {@code
+     * poolVotes}: a vote by an unknown (or zero-stake) pool is skipped, exactly as the pool-list
+     * walk would never reach it; non-voters contribute through the precomputed aggregates (a
+     * hard-fork initiation turns every non-vote into a No). Numerically identical to the pool-list
+     * walk.
+     */
+    StakeTally tally(
+        Map<Credential, Vote> poolVotes,
+        boolean govActionIsNoConfidence,
+        boolean hardForkInitiation) {
+      long yes = 0;
+      long abstain = 0;
+      long votedAbstainDefault = 0;
+      long votedNoConfidenceDefault = 0;
+      for (Map.Entry<Credential, Vote> e : poolVotes.entrySet()) {
+        PoolEntry entry = byPoolId.get(e.getKey());
+        if (entry == null) {
+          continue;
+        }
+        long stake = entry.stake();
+        if (entry.disposition() == DefaultDisposition.DEFAULT_ABSTAIN) {
+          votedAbstainDefault += stake;
+        } else if (entry.disposition() == DefaultDisposition.DEFAULT_NO_CONFIDENCE) {
+          votedNoConfidenceDefault += stake;
+        }
+        switch (e.getValue()) {
+          case YES -> yes += stake;
+          case ABSTAIN -> abstain += stake;
+          case NO -> {
+            /* No (denominator only) */
+          }
+        }
+      }
+      if (!hardForkInitiation) {
+        abstain += defaultAbstainStake - votedAbstainDefault;
+        if (govActionIsNoConfidence) {
+          yes += defaultNoConfidenceStake - votedNoConfidenceDefault;
+        }
+      }
+      return new StakeTally(yes, totalPoolStake - abstain);
+    }
+  }
 
   /**
    * The SPO accepted ratio {@code yes / (totalActiveStake - abstain)} for a governance action,

@@ -58,11 +58,22 @@ final class ConwayOutputCodec {
     // The address bytes are decoded once and shared by the credential and payment-address reads.
     Transaction.Output o =
         decodeOutput(
-            new CborReader(MemorySegment.ofArray(conwayTxOut)), false, true, true, new int[1]);
+            new CborReader(MemorySegment.ofArray(conwayTxOut)),
+            false,
+            true,
+            true,
+            new OutputDecodeState());
     byte[] rawAddr = o.addressReadOnly();
+    // Decode once: the payment credential rides along on the Shelley variant instead of being
+    // re-derived with a second address scan.
+    Addresses.PaymentAddress paymentAddr = Addresses.decodePaymentAddress(rawAddr);
     return new UtxoEntry(
         o.value().coin(),
-        Addresses.paymentCredentialOf(rawAddr),
+        switch (paymentAddr) {
+          case Addresses.PaymentAddress.Shelley s -> s.credential();
+          case Addresses.PaymentAddress.Bootstrap ignored -> null;
+          default -> Addresses.paymentCredentialOf(rawAddr);
+        },
         Addresses.stakeCredentialOf(rawAddr),
         o.value().multiAsset(),
         o.referenceScript(),
@@ -70,7 +81,7 @@ final class ConwayOutputCodec {
         o.referenceScriptHash(),
         o.datum(),
         o.refScriptSize(),
-        Addresses.decodePaymentAddress(rawAddr));
+        paymentAddr);
   }
 
   /**
@@ -115,7 +126,7 @@ final class ConwayOutputCodec {
     // scripts too (referenceScript() is null for those). A block-created output thus carries the
     // size needed for the Conway reference-script min-fee surcharge when a later transaction
     // resolves it (entryOf / LedgerDbBlockSink). decodeOutput fills all three in one pass.
-    return decodeOutput(r, preConway, false, allowEmptyMultiAssetTop, new int[1]);
+    return decodeOutput(r, preConway, false, allowEmptyMultiAssetTop, new OutputDecodeState());
   }
 
   /**
@@ -198,10 +209,25 @@ final class ConwayOutputCodec {
    * never throws, it returns {@link RefScript#NONE}, and it counts and logs the script it cannot
    * read (the bytes were accepted earlier, by this or by another node).
    */
+  /**
+   * The mutable per-output decode accumulator: the map-form walk fills it field by field (the
+   * single-element capture arrays it replaces cost one allocation per field per output), and the
+   * finished output is built from it in one constructor call.
+   */
+  static final class OutputDecodeState {
+    byte[] address;
+    Transaction.Value value;
+    int valueSize;
+    RefScript refScript = RefScript.NONE;
+    Transaction.Output.OutputDatum datum;
+    int seenKeys;
+    int refScriptSize;
+  }
+
   private static RefScript decodeReferenceScript(
-      MemorySegment inner, boolean atRest, int[] refScriptSize) {
+      MemorySegment inner, boolean atRest, OutputDecodeState state) {
     try {
-      return readReferenceScript(inner, atRest, refScriptSize);
+      return readReferenceScript(inner, atRest, state);
     } catch (RuntimeException unreadable) {
       if (!atRest) {
         throw unreadable;
@@ -224,10 +250,10 @@ final class ConwayOutputCodec {
   }
 
   private static RefScript readReferenceScript(
-      MemorySegment inner, boolean atRest, int[] refScriptSize) {
+      MemorySegment inner, boolean atRest, OutputDecodeState state) {
     // The size measure rides the script parse: the whole inner payload until the content bytes
     // are known, then the content alone (the ledger's originalBytes).
-    refScriptSize[0] = (int) inner.byteSize();
+    state.refScriptSize = (int) inner.byteSize();
     CborReader sr = new CborReader(inner);
     long head = sr.readArrayHeader(); // [type, script]
     if (sr.peekMajorType() != 0) {
@@ -248,7 +274,7 @@ final class ConwayOutputCodec {
     // Native (0): the script element is the native_script CBOR array itself — hash over its raw
     // bytes. Plutus (1-4): the element is a bytestring holding the plutus_vN value.
     byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());
-    refScriptSize[0] = scriptBytes.length;
+    state.refScriptSize = scriptBytes.length;
     if (head >= 0 ? head != 2 : !sr.tryReadBreak()) {
       throw new IllegalStateException("script_ref is not a record of exactly two fields");
     }
@@ -338,19 +364,13 @@ final class ConwayOutputCodec {
       boolean preConway,
       boolean atRest,
       boolean allowEmptyMultiAssetTop,
-      int[] refScriptSize) {
+      OutputDecodeState state) {
     // The output's own wire size (TX-8) spans this whole item; the map and legacy arms fill it
     // from the same start.
     long start = r.position();
     if (r.peekMajorType() == 5) { // post-alonzo map form
-      byte[][] address = {null};
-      Transaction.Value[] value = {null};
-      int[] valueSize = {0};
-      RefScript[] refScript = {RefScript.NONE};
-      Transaction.Output.OutputDatum[] datum = {null};
       boolean enforceDistinctKeys =
           !allowEmptyMultiAssetTop || StrictWireValidation.enforcementConfigured();
-      int[] seenKeys = {0};
       forEachMapEntry(
           r,
           key -> {
@@ -358,51 +378,51 @@ final class ConwayOutputCodec {
             // field key at decoderVersion >= 12 (!allowEmptyMultiAssetTop), or on Conway when
             // ADR-09 StrictWireValidation is enabled.
             if (enforceDistinctKeys && key >= 0 && key <= 3) {
-              if ((seenKeys[0] & (1 << key)) != 0) {
+              if ((state.seenKeys & (1 << key)) != 0) {
                 throw new IllegalStateException(
                     "duplicate transaction_output key " + key + " (the TxOut table is 0..3)");
               }
-              seenKeys[0] |= 1 << key;
+              state.seenKeys |= 1 << key;
             }
             switch (key) {
-              case 0 -> address[0] = bytes(r.readByteString());
+              case 0 -> state.address = bytes(r.readByteString());
               case 1 -> {
                 // Capture the value's serialized byte size for the maxValueSize check (TX-8).
                 long valStart = r.position();
-                value[0] = decodeValue(r, preConway, allowEmptyMultiAssetTop);
-                valueSize[0] = Math.toIntExact(r.position() - valStart);
+                state.value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
+                state.valueSize = Math.toIntExact(r.position() - valStart);
               }
-              case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
+              case 2 -> state.datum = decodeDatumOption(r); // datum hash or inline datum
               case 3 -> {
                 // Peel tag 24 + the byte string once: the inner payload feeds both the script
                 // decode and the originalBytes size measure, so no second parse ever runs.
                 MemorySegment inner = r.readCborInCbor();
-                refScript[0] =
-                    decodeReferenceScript(inner, atRest, refScriptSize); // the on-chain script
+                state.refScript =
+                    decodeReferenceScript(inner, atRest, state); // the on-chain script
               }
               default ->
                   throw new IllegalStateException(
                       "unknown transaction_output key " + key + " (the TxOut table is 0..3)");
             }
           });
-      if (address[0] == null) {
+      if (state.address == null) {
         throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
-      if (value[0] == null) {
+      if (state.value == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
       // The whole-output size (TX-8) and the refScriptSize captured inline at key 3 above
       // ride this same pass — no second parse, no re-wrap by the callers.
       return new Transaction.Output(
-          address[0],
-          value[0],
+          state.address,
+          state.value,
           Math.toIntExact(r.position() - start),
-          valueSize[0],
-          refScript[0].plutus(),
-          refScript[0].nativeScript(),
-          refScript[0].hash(),
-          datum[0],
-          refScriptSize[0]);
+          state.valueSize,
+          state.refScript.plutus(),
+          state.refScript.nativeScript(),
+          state.refScript.hash(),
+          state.datum,
+          state.refScriptSize);
     }
     // legacy array form: [address, value, ?datum_hash] — the optional 3rd element is a datum hash.
     // oldTxOut (Babbage/TxOut.hs:559-582 at a8202cd7f3, :568 at d93c6546) reads 2 or 3 terms,
@@ -444,7 +464,7 @@ final class ConwayOutputCodec {
         null,
         null,
         datum,
-        refScriptSize[0]);
+        state.refScriptSize);
   }
 
   /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */
@@ -608,12 +628,10 @@ final class ConwayOutputCodec {
       CborReader r, boolean mint, boolean allowEmptyMultiAssetTop) {
     Map<AssetId, BigInteger> quantities = new HashMap<>();
     Set<ByteBuffer> nonEmptyPolicies = new HashSet<>();
-    int[] policies = {0};
     forEachByteKey(
         r,
         DuplicateKeyPolicy.ALLOW,
         policyId -> {
-          policies[0]++;
           // policy_id is a minting-policy script hash — hash28 (exactly 28 bytes). cardano-node's
           // Hash decoder rejects any other length; bean must too, or it admits a value the network
           // rejects at decode (the wrong-length-hash / Poison-Piggy class). Era-invariant, so it
@@ -626,12 +644,12 @@ final class ConwayOutputCodec {
           if (!nonEmptyPolicies.add(policyKey)) {
             throw new CborException("duplicate PolicyID in multiasset map");
           }
-          int[] assets = {0};
+          // An empty asset map adds nothing: compare the flat value's size before and after.
+          int assetsBefore = quantities.size();
           forEachByteKey(
               r,
               DuplicateKeyPolicy.ALLOW,
               assetName -> {
-                assets[0]++;
                 // asset_name = bytes .size (0..32); a longer name is off-grammar (the ledger
                 // rejects it). Found by the tx-fuzzer (lode/research/fuzzing/).
                 if (assetName.length > 32) {
@@ -647,7 +665,7 @@ final class ConwayOutputCodec {
               });
           // Conway's CDDL requires at least one asset per policy, so an empty map is malformed
           // there (no pruning exists on this path to empty one).
-          if (assets[0] == 0) {
+          if (quantities.size() == assetsBefore) {
             throw new IllegalStateException(
                 "native-asset policy with an empty asset map is malformed");
           }
@@ -656,7 +674,7 @@ final class ConwayOutputCodec {
     // outer multiasset map must be non-empty — upstream `decodeMultiAsset` fails `[coin, {}]`
     // with "Empty Assets are not allowed" (Mary/Value.hs:334-353). The mint domain (mint == true)
     // is exempt: an empty mint map is the common "no mint" case.
-    if (!mint && !allowEmptyMultiAssetTop && policies[0] == 0) {
+    if (!mint && !allowEmptyMultiAssetTop && nonEmptyPolicies.isEmpty()) {
       throw new CborException("Empty Assets are not allowed");
     }
     // CBOR-35 / FEE-09 / RUL-26: upstream `isMultiAssetSmallEnough` decoder check

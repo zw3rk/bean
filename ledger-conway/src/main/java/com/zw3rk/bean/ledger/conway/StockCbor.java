@@ -79,13 +79,22 @@ public final class StockCbor {
    * CborException} when {@code held} is not one well-formed value of that shape.
    */
   public static byte[] reencode(Shape shape, byte[] held) {
-    CborReader in = new CborReader(MemorySegment.ofArray(held));
     CborWriter out = new CborWriter(held.length + 16);
+    reencodeInto(shape, held, out);
+    return out.toByteArray();
+  }
+
+  /**
+   * As {@link #reencode(Shape, byte[])} but appending to {@code out} instead of allocating the
+   * result: a caller embedding the stock value inside a larger encoding avoids the intermediate
+   * copy.
+   */
+  public static void reencodeInto(Shape shape, byte[] held, CborWriter out) {
+    CborReader in = new CborReader(MemorySegment.ofArray(held));
     shape.copy(in, out);
     if (in.hasRemaining()) {
       throw new CborException("trailing bytes after the value");
     }
-    return out.toByteArray();
   }
 
   // ---- primitives -------------------------------------------------------------------------------

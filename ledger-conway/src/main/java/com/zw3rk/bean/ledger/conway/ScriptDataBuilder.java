@@ -201,7 +201,9 @@ public final class ScriptDataBuilder {
 
   /** {@code Credential}: PubKeyCredential=Constr 0, ScriptCredential=Constr 1. */
   public static byte[] credential(Credential c) {
-    return c.isScript() ? constr(1, List.of(b(c.hash()))) : constr(0, List.of(b(c.hash())));
+    return c.isScript()
+        ? constr(1, List.of(b(c.hashReadOnly())))
+        : constr(0, List.of(b(c.hashReadOnly())));
   }
 
   /** {@code StakingCredential}: StakingHash=Constr 0 [Credential]. */
@@ -327,7 +329,7 @@ public final class ScriptDataBuilder {
     // consensus order) — via the shared MultiAsset.grouped combinator (one O(n log n) pass, where
     // this previously re-derived the groups with quadratic stream/keySet scans).
     assets
-        .grouped(java.util.Arrays::compareUnsigned)
+        .groupedReadOnly(java.util.Arrays::compareUnsigned)
         .forEach(
             (policy, names) -> {
               List<byte[][]> inner = new ArrayList<>(names.size());
@@ -467,7 +469,9 @@ public final class ScriptDataBuilder {
   }
 
   static byte[] txOutRef(Transaction.Input input, boolean wrapTxId) {
-    byte[] txId = wrapTxId ? constr(0, List.of(b(input.txId()))) : b(input.txId());
+    // Read once without the defensive copy: b() only encodes the bytes.
+    byte[] rawTxId = input.txIdReadOnly();
+    byte[] txId = wrapTxId ? constr(0, List.of(b(rawTxId))) : b(rawTxId);
     return constr(0, List.of(txId, i(input.index())));
   }
 

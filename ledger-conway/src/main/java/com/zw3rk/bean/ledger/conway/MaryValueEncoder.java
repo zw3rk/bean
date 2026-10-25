@@ -95,7 +95,7 @@ public final class MaryValueEncoder {
     // CBOR-36: cardano-ledger's encodeMapSkel (Binary/Encoding/Encoder.hs:402-407, 432-443)
     // writes indefinite-length map framing (2 overhead bytes: 0xbf ... 0xff) whenever a map
     // has MORE than 23 entries, so the byte measure used by OutputTooBigUTxO must do the same.
-    var byPolicy = ma.grouped(LEX);
+    var byPolicy = ma.groupedReadOnly(LEX);
     boolean outerIndef = byPolicy.size() > 23;
     if (outerIndef) {
       w.beginIndefiniteMap();

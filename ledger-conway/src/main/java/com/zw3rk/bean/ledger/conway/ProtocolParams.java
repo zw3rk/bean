@@ -997,6 +997,37 @@ public record ProtocolParams(
   }
 
   /**
+   * {@link #txScriptFeeExact} in {@code long}: the ceiling of the exact rational sum, computed over
+   * the single common denominator instead of the two intermediate {@code Ratio}s (which cost an
+   * allocation and a gcd each). Throws {@link ArithmeticException} when any value, price, cross
+   * product, or sum does not fit — the caller falls back to the exact path. Bit-for-bit the exact
+   * result whenever it returns (a per-term floor would under-charge; the ceiling is taken once over
+   * the whole sum here, exactly as there).
+   */
+  static long txScriptFeeLong(
+      BigInteger exUnitsMem, BigInteger exUnitsSteps, Ratio memPrice, Ratio stepPrice) {
+    long mem = exUnitsMem.signum() > 0 ? exUnitsMem.longValueExact() : 0L;
+    long steps = exUnitsSteps.signum() > 0 ? exUnitsSteps.longValueExact() : 0L;
+    Ratio mp = memPrice == null ? Ratio.ZERO : memPrice;
+    Ratio sp = stepPrice == null ? Ratio.ZERO : stepPrice;
+    long mpNum = mp.numerator().longValueExact();
+    long mpDen = mp.denominator().longValueExact();
+    long spNum = sp.numerator().longValueExact();
+    long spDen = sp.denominator().longValueExact();
+    // Exact numerator of mem*mp + steps*sp over mpDen*spDen (denominators stay positive: the
+    // Ratio constructor normalises the sign and rejects zero).
+    long num =
+        Math.addExact(
+            Math.multiplyExact(Math.multiplyExact(mem, mpNum), spDen),
+            Math.multiplyExact(Math.multiplyExact(steps, spNum), mpDen));
+    long den = Math.multiplyExact(mpDen, spDen);
+    if (num <= 0) {
+      return 0L;
+    }
+    return (num - 1) / den + 1;
+  }
+
+  /**
    * The tiered reference-script fee: the first {@link #REF_SCRIPT_COST_STRIDE} bytes are priced at
    * {@code costPerByte}, each subsequent stride at a price multiplied by {@link
    * #REF_SCRIPT_COST_MULTIPLIER}. The running price and accumulator stay exact rationals; the floor

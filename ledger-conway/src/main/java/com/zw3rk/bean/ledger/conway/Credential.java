@@ -48,6 +48,14 @@ public record Credential(boolean isScript, byte[] hash) {
   }
 
   /**
+   * The credential hash <b>without</b> the defensive copy — for read-only encode/compare call sites
+   * that never retain the array. The record stays immutable: treat the result as read-only.
+   */
+  public byte[] hashReadOnly() {
+    return hash;
+  }
+
+  /**
    * Unsigned lexicographic comparison of the 28-byte hashes (a zero-clone {@link
    * Arrays#compareUnsigned} over the internal arrays). Returns 0 if and only if the hashes are
    * content-equal, consistent with {@link #equals}.

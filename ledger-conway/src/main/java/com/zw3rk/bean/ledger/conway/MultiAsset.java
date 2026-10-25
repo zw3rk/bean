@@ -82,4 +82,19 @@ public record MultiAsset(Map<AssetId, BigInteger> quantities) {
                 .put(id.assetName(), amount));
     return byPolicy;
   }
+
+  /**
+   * {@link #grouped} without the per-asset defensive copies: the nested maps borrow the {@code
+   * AssetId} component arrays. The keys stay valid as long as this {@code MultiAsset} (which
+   * retains the ids) is alive and are never mutated through the returned maps.
+   */
+  NavigableMap<byte[], NavigableMap<byte[], BigInteger>> groupedReadOnly(Comparator<byte[]> order) {
+    NavigableMap<byte[], NavigableMap<byte[], BigInteger>> out = new TreeMap<>(order);
+    for (Map.Entry<AssetId, BigInteger> e : quantities.entrySet()) {
+      AssetId id = e.getKey();
+      out.computeIfAbsent(id.policyIdReadOnly(), k -> new TreeMap<>(order))
+          .put(id.assetNameReadOnly(), e.getValue());
+    }
+    return out;
+  }
 }
