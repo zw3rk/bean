@@ -383,7 +383,7 @@ public final class TxSubmission2Client {
               + ") → announcing "
               + announced.size()
               + ":"
-              + idList(announced.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList()));
+              + idListEntries(announced));
     }
     channel.send(
         TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced), eraIndex.getAsInt()));
@@ -551,9 +551,24 @@ public final class TxSubmission2Client {
   /** Render a list of tx ids as space-separated hex, for the diffusion debug log. */
   private static String idList(List<byte[]> txIds) {
     HexFormat hex = HexFormat.of();
-    StringBuilder sb = new StringBuilder();
-    for (byte[] id : txIds) {
-      sb.append(' ').append(hex.formatHex(id));
+    StringBuilder sb = new StringBuilder(txIds.size() * 65);
+    for (int i = 0; i < txIds.size(); i++) {
+      sb.append(' ');
+      hex.formatHex(sb, txIds.get(i));
+    }
+    return sb.toString();
+  }
+
+  /**
+   * {@link #idList(List)} over announced entries — renders the ids without the intermediate mapped
+   * id list the announce trace used to allocate.
+   */
+  private static String idListEntries(List<TxSubmission2Message.TxIdAndSize> entries) {
+    HexFormat hex = HexFormat.of();
+    StringBuilder sb = new StringBuilder(entries.size() * 65);
+    for (int i = 0; i < entries.size(); i++) {
+      sb.append(' ');
+      hex.formatHex(sb, entries.get(i).txId());
     }
     return sb.toString();
   }

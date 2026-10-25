@@ -223,10 +223,16 @@ public final class MithrilStmVerifier {
           everyTicketWins
               ? null
               : MithrilLottery.signerExponent(lotteryC, s.stake(), avk.totalStake());
+      // The message and signature copies are hoisted out of the index loop: one prepared
+      // preimage per signer, patched in place per index.
+      byte[] densePreimage = MithrilBlsVerifier.prepareDenseMappingPreimage(s.sigma(), msgp);
+      int denseIndexOffset = 3 + msgp.length;
       for (long index : s.indexes()) {
         LOTTERY_CALLS.incrementAndGet();
         if (lotteryX != null) {
-          byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
+          byte[] ev =
+              MithrilBlsVerifier.evaluatePreparedDenseMapping(
+                  densePreimage, denseIndexOffset, index);
           if (!MithrilLottery.isWonWithExponent(lotteryX, ev)) {
             return false; // lottery not won for this index
           }

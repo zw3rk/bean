@@ -20,7 +20,6 @@ import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -296,43 +295,35 @@ public record MithrilCertificate(
     md.update(parameters.computeHash().getBytes(StandardCharsets.UTF_8));
     md.update(beI64(epochNanos(str(metadata.get("initiated_at"), "metadata.initiated_at"))));
     md.update(beI64(epochNanos(str(metadata.get("sealed_at"), "metadata.sealed_at"))));
-    for (StakeDistributionParty party : signersOf(metadata.get("signers"))) {
-      md.update(party.computeHash().getBytes(StandardCharsets.UTF_8));
-    }
+    updateSignersHash(md, metadata.get("signers"));
     return HexFormat.of().formatHex(md.digest());
   }
 
-  /** One metadata signer: upstream {@code StakeDistributionParty}. */
-  private record StakeDistributionParty(String partyId, long stake) {
-    /** Upstream {@code StakeDistributionParty::compute_hash}. */
-    String computeHash() {
-      MessageDigest md = sha256();
-      md.update(partyId.getBytes(StandardCharsets.UTF_8));
-      md.update(beU64(stake));
-      return HexFormat.of().formatHex(md.digest());
-    }
-  }
-
+  /**
+   * Feed the metadata signers' party hashes into {@code md} directly from the parsed JSON list —
+   * upstream {@code StakeDistributionParty::compute_hash} per signer ({@code sha256_hex(party_id ‖
+   * beU64(stake))}), with one reused party digest and no intermediate record list.
+   */
   @SuppressWarnings("unchecked")
-  private static List<StakeDistributionParty> signersOf(Object signers) {
-    List<StakeDistributionParty> out = new ArrayList<>();
+  private static void updateSignersHash(MessageDigest md, Object signers) {
     if (signers == null) {
-      return out;
+      return;
     }
     if (!(signers instanceof List<?> list)) {
       throw new IllegalArgumentException("certificate metadata.signers is not an array");
     }
+    MessageDigest partyMd = sha256();
     for (Object entry : list) {
       if (!(entry instanceof Map<?, ?> m)) {
         throw new IllegalArgumentException("certificate metadata.signers entry is not an object");
       }
       Map<String, Object> s = (Map<String, Object>) m;
-      out.add(
-          new StakeDistributionParty(
-              str(s.get("party_id"), "metadata.signers.party_id"),
-              longOf(s.get("stake"), "metadata.signers.stake")));
+      partyMd.update(
+          str(s.get("party_id"), "metadata.signers.party_id").getBytes(StandardCharsets.UTF_8));
+      partyMd.update(beU64(longOf(s.get("stake"), "metadata.signers.stake")));
+      // digest() resets the party digest; the outer hash takes the hex, exactly as before.
+      md.update(HexFormat.of().formatHex(partyMd.digest()).getBytes(StandardCharsets.UTF_8));
     }
-    return out;
   }
 
   /**

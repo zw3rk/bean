@@ -53,11 +53,12 @@ public final class LocalStateQuery {
 
   /** {@code [4, result]} — a result (the result appended verbatim as one CBOR item). */
   public static byte[] result(byte[] resultCbor) {
-    return new CborWriter(resultCbor.length + 2)
-        .writeArrayHeader(2)
-        .writeUInt(4)
-        .writeEncoded(resultCbor)
-        .toByteArray();
+    // Hand-rolled: [4, resultCbor] is 0x82 0x04 + the verbatim bytes — no writer alloc.
+    byte[] out = new byte[2 + resultCbor.length];
+    out[0] = (byte) 0x82;
+    out[1] = (byte) 0x04;
+    System.arraycopy(resultCbor, 0, out, 2, resultCbor.length);
+    return out;
   }
 
   /** {@code [5]} — release. */

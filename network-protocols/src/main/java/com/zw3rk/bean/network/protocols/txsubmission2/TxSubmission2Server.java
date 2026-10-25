@@ -788,7 +788,15 @@ public final class TxSubmission2Server {
    */
   private static byte[] txIdOf(byte[] standaloneTx, int era) {
     try {
-      return Blake2b.hash256(envelopeAtArm(standaloneTx, era).body());
+      // Body-only: the id hashes the body, so skip the witness-set/auxiliary copies and the
+      // typed arm decode — readBody validates the envelope exactly as read does. Conway's arm
+      // reads at 9, Dijkstra's (and an unknown arm, which only a bean-built reply carries) at 12.
+      return Blake2b.hash256(
+          TxEnvelope.readBody(
+              standaloneTx,
+              era == TxSubmission2.CONWAY_ERA
+                  ? TxEnvelope.CONWAY_DECODER_VERSION
+                  : TxEnvelope.DIJKSTRA_DECODER_VERSION));
     } catch (TxEnvelope.Malformed malformed) {
       throw new ProtocolException(
           "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
@@ -800,19 +808,6 @@ public final class TxSubmission2Server {
   /** {@link #txIdOf(byte[], int)} for a tx whose era arm is not known: read at version 12. */
   private static byte[] txIdOf(byte[] standaloneTx) {
     return txIdOf(standaloneTx, -1);
-  }
-
-  /**
-   * The envelope read at the decoder version of the era {@code era} names (see txIdOf): Conway's
-   * arm at 9, Dijkstra's — and an unknown arm, which only a reply bean built itself carries — at
-   * 12.
-   */
-  private static TxEnvelope.Parts envelopeAtArm(byte[] standaloneTx, int era) {
-    return TxEnvelope.read(
-        standaloneTx,
-        era == TxSubmission2.CONWAY_ERA
-            ? TxEnvelope.CONWAY_DECODER_VERSION
-            : TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
   /**

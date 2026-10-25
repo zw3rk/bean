@@ -103,7 +103,7 @@ public sealed interface LeiosFetch {
       }
       case Block m -> {
         w.writeArrayHeader(3).writeUInt(1);
-        w.writeEncoded(m.eb().encode());
+        m.eb().encodeTo(w);
         LeiosCbor.writeByteList(w, m.txs());
       }
       case NoMoreBlocks ignored -> w.writeArrayHeader(1).writeUInt(2);
@@ -215,6 +215,22 @@ public sealed interface LeiosFetch {
           "LeiosFetch " + field + " list too large: " + count + " > " + LeiosCbor.MAX_LIST_ITEMS);
     }
     return count;
+  }
+
+  /**
+   * Encode {@code [4, [*txs]]} without constructing a {@link BlockTxs} (which deep-clones every
+   * {@code byte[]}). The tx bytes are only read into the writer, never retained, so the clone is
+   * pure cost here.
+   */
+  static byte[] encodeBlockTxs(List<byte[]> txs) {
+    int total = 16;
+    for (byte[] tx : txs) {
+      total += tx.length + 8;
+    }
+    CborWriter w = new CborWriter(total);
+    w.writeArrayHeader(2).writeUInt(4);
+    LeiosCbor.writeByteList(w, txs);
+    return w.toByteArray();
   }
 
   private static List<byte[]> copyOf(List<byte[]> in) {

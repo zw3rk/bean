@@ -55,11 +55,12 @@ public final class LocalTxMonitor {
 
   /** {@code [6, tx]} — the next transaction (era-wrapped GenTx, appended verbatim). */
   public static byte[] replyNextTx(byte[] txCbor) {
-    return new CborWriter(txCbor.length + 2)
-        .writeArrayHeader(2)
-        .writeUInt(6)
-        .writeEncoded(txCbor)
-        .toByteArray();
+    // Hand-rolled: [6, txCbor] is 0x82 0x06 + the verbatim bytes — no writer alloc.
+    byte[] out = new byte[2 + txCbor.length];
+    out[0] = (byte) 0x82;
+    out[1] = (byte) 0x06;
+    System.arraycopy(txCbor, 0, out, 2, txCbor.length);
+    return out;
   }
 
   /** {@code [6]} — no more transactions in the snapshot. */
@@ -78,7 +79,8 @@ public final class LocalTxMonitor {
 
   /** {@code [8, bool]} — presence. */
   public static byte[] replyHasTx(boolean present) {
-    return new CborWriter().writeArrayHeader(2).writeUInt(8).writeBool(present).toByteArray();
+    // Hand-rolled: [8, bool] is 0x82 0x08 + 0xF5/0xF4 — no writer alloc.
+    return new byte[] {(byte) 0x82, (byte) 0x08, (byte) (present ? 0xF5 : 0xF4)};
   }
 
   /** {@code [9]} — get mempool sizes. */

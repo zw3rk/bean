@@ -1454,21 +1454,36 @@ public final class LeiosEbFollower {
       long offeredSize,
       long maxEbTxsSize,
       LeiosRelayStore store) {
-    java.util.Set<java.nio.ByteBuffer> seenTxHashes =
-        new java.util.HashSet<>(Math.max(16, eb.references().size() * 2));
+    java.util.List<DemoLeiosFetch.TxRef> refs = eb.references();
+    // Open-addressed duplicate-hash index over the reference positions (slot holds refIndex + 1,
+    // 0 = empty): no per-hash ByteBuffer or HashSet node. Full bytes are compared on hash hits,
+    // so the verdict matches the set exactly.
+    int cap = 16;
+    while (cap < refs.size() * 2) {
+      cap <<= 1;
+    }
+    int mask = cap - 1;
+    int[] seenSlot = new int[cap];
     // One pass over the reference list: the duplicate-hash check plus the announced-size and
     // closure-byte accumulations (the same sums announcedEbSize/totalTxBytes compute), so a body
     // with a repeated hash fails before any sizing work and a good body is sized while scanning.
-    long size = DemoLeiosFetch.cborIntBytesSize(eb.references().size());
+    long size = DemoLeiosFetch.cborIntBytesSize(refs.size());
     long closure = 0;
-    for (DemoLeiosFetch.TxRef ref : eb.references()) {
-      if (!seenTxHashes.add(java.nio.ByteBuffer.wrap(ref.txHash()))) {
-        throw w41BodyRejected(
-            point,
-            "its reference list repeats tx hash "
-                + java.util.HexFormat.of().formatHex(ref.txHash())
-                + " (MsgLeiosBlock duplicate tx hashes)");
+    for (int i = 0; i < refs.size(); i++) {
+      DemoLeiosFetch.TxRef ref = refs.get(i);
+      byte[] hash = ref.txHash();
+      int s = Arrays.hashCode(hash) & mask;
+      while (seenSlot[s] != 0) {
+        if (Arrays.equals(refs.get(seenSlot[s] - 1).txHash(), hash)) {
+          throw w41BodyRejected(
+              point,
+              "its reference list repeats tx hash "
+                  + java.util.HexFormat.of().formatHex(hash)
+                  + " (MsgLeiosBlock duplicate tx hashes)");
+        }
+        s = (s + 1) & mask;
       }
+      seenSlot[s] = i + 1;
       size += 34 + DemoLeiosFetch.cborIntBytesSize(ref.txSize());
       closure += ref.txSize();
     }
@@ -2032,8 +2047,11 @@ public final class LeiosEbFollower {
             }
             break;
           }
-          if (wire.atLeast(WireGeneration.W41)
-              && Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
+          // One hash computation per offer: ebHashOf re-encodes and hashes the whole body.
+          // The W41 gate stays on the sizing check only, as before.
+          boolean ebHashMatches =
+              Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash());
+          if (wire.atLeast(WireGeneration.W41) && ebHashMatches) {
             // A closure offer states no size, so only the closure bound applies to this body.
             checkW41Body(
                 txOffer.point(),
@@ -2049,11 +2067,10 @@ public final class LeiosEbFollower {
           // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
           // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
           // BlockOffer-discovered EBs; this is a store-consistency repair.
-          if (store.block(txOffer.point()).isEmpty()
-              && Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
+          if (store.block(txOffer.point()).isEmpty() && ebHashMatches) {
             store.putEb(txOffer.point(), eb);
           }
-          if (Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
+          if (ebHashMatches) {
             if (puller != null) {
               // The offer is the peer's completeness signal — a deferred ladder stands down and
               // the pull happens HERE on the standing link (it cannot hit the error-kill).
@@ -2202,15 +2219,20 @@ public final class LeiosEbFollower {
     boolean timedOut = false;
     int batchSeq = 0; // which request on this channel failed: the FIRST, or the Nth?
     for (int attempt = 0; attempt < MAX_CLOSURE_ATTEMPTS && missing > 0; attempt++) {
-      // The still-missing indices, batched under the per-request byte budget.
-      java.util.List<Integer> want = new java.util.ArrayList<>(missing);
+      // The still-missing indices, batched under the per-request byte budget — a packed
+      // array, so neither the want list nor the batches box an Integer per transaction.
+      int[] want = new int[missing];
+      int w = 0;
       for (int idx = 0; idx < n; idx++) {
         if (bodies[idx] == null) {
-          want.add(idx);
+          want[w++] = idx;
         }
       }
+      if (w != want.length) {
+        want = java.util.Arrays.copyOf(want, w);
+      }
       rounds++;
-      for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
+      for (int[] batch : byteBudgetBatches(want, eb)) {
         // N-TXS: the TOTAL budget, checked between batches. WP15's per-reply deadline bounds one
         // reply; this bounds the whole pull, which is what a caller on the vote-critical standing
         // thread needs (MAX_CLOSURE_ATTEMPTS rounds x N batches x the deadline, otherwise).
@@ -2231,7 +2253,7 @@ public final class LeiosEbFollower {
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the vote drain resumes at once
         }
-        requested += batch.size();
+        requested += batch.length;
         batchSeq++;
         long batchBytes = 0;
         for (int idx : batch) {
@@ -2253,7 +2275,7 @@ public final class LeiosEbFollower {
               fetch,
               point,
               n,
-              batch.size(),
+              batch.length,
               batchBytes,
               batchSeq,
               verified,
@@ -2296,7 +2318,7 @@ public final class LeiosEbFollower {
                     + " carries "
                     + reply.txs().size()
                     + " txs; the head outstanding request asked for "
-                    + batch.size()
+                    + batch.length
                     + ". Not applied");
             return verified;
           }
@@ -2369,7 +2391,9 @@ public final class LeiosEbFollower {
     // still arrive here with a complete closure. Depositing it again would re-append a redundant
     // BlockTxsOffer and re-fire the #193 persist for bytes the store already holds.
     if (missing == 0 && !store.hasTxs(point)) {
-      store.putTxs(point, java.util.List.of(bodies));
+      // `bodies` is freshly filled here from this pull's decoded replies, which nothing else
+      // retains — hand it over without re-cloning every body.
+      store.putTxsOwned(point, bodies);
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
@@ -2440,13 +2464,29 @@ public final class LeiosEbFollower {
       java.util.List<byte[]> txs,
       java.util.List<DemoLeiosFetch.TxRef> refs,
       byte[][] bodies) {
-    if (txs.size() != requested.size()) {
+    int[] packed = new int[requested.size()];
+    for (int k = 0; k < packed.length; k++) {
+      packed[k] = requested.get(k);
+    }
+    return acceptW42Closure(packed, txs, refs, bodies);
+  }
+
+  /**
+   * {@link #acceptW42Closure(java.util.List, java.util.List, java.util.List, byte[][])} over a
+   * packed index array — no per-index boxing on the pull path.
+   */
+  static int acceptW42Closure(
+      int[] requested,
+      java.util.List<byte[]> txs,
+      java.util.List<DemoLeiosFetch.TxRef> refs,
+      byte[][] bodies) {
+    if (txs.size() != requested.length) {
       return -1;
     }
     int accepted = 0;
     int n = bodies.length;
-    for (int k = 0; k < requested.size(); k++) {
-      int idx = requested.get(k);
+    for (int k = 0; k < requested.length; k++) {
+      int idx = requested[k];
       byte[] tx = txs.get(k);
       if (idx >= 0
           && idx < n
@@ -2657,23 +2697,30 @@ public final class LeiosEbFollower {
    * {@link #MAX_REQUEST_BYTES}, always taking at least one tx per batch (a single oversize tx still
    * gets its own request).
    */
-  private static java.util.List<java.util.List<Integer>> byteBudgetBatches(
-      java.util.List<Integer> indices, DemoLeiosFetch.Block eb) {
-    java.util.List<java.util.List<Integer>> batches = new java.util.ArrayList<>();
-    java.util.List<Integer> current = new java.util.ArrayList<>();
+  /**
+   * Batch packed request indices under the per-request byte budget — the same grouping the boxed
+   * list form produced, without boxing an {@link Integer} per transaction.
+   */
+  private static java.util.List<int[]> byteBudgetBatches(int[] indices, DemoLeiosFetch.Block eb) {
+    java.util.List<int[]> batches = new java.util.ArrayList<>();
+    int[] current = new int[Math.max(1, Math.min(indices.length, 64))];
+    int count = 0;
     long bytes = 0;
     for (int idx : indices) {
       long size = eb.references().get(idx).txSize();
-      if (!current.isEmpty() && bytes + size > MAX_REQUEST_BYTES) {
-        batches.add(current);
-        current = new java.util.ArrayList<>();
+      if (count > 0 && bytes + size > MAX_REQUEST_BYTES) {
+        batches.add(java.util.Arrays.copyOf(current, count));
+        count = 0;
         bytes = 0;
       }
-      current.add(idx);
+      if (count == current.length) {
+        current = java.util.Arrays.copyOf(current, current.length * 2);
+      }
+      current[count++] = idx;
       bytes += size;
     }
-    if (!current.isEmpty()) {
-      batches.add(current);
+    if (count > 0) {
+      batches.add(java.util.Arrays.copyOf(current, count));
     }
     return batches;
   }

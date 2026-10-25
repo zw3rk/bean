@@ -493,7 +493,7 @@ public sealed interface DemoLeiosNotify {
       throw new IllegalStateException(
           "LeiosNotify announcement: expected the CBOR-in-CBOR tag 24 but found " + tag);
     }
-    r.readBytes(); // the header, consumed to advance past it
+    r.skipBytes(); // the header, consumed to advance past it
     byte[] rbHeader = r.slice(start, r.position());
     return new BlockAnnouncement(announcedEb(rbHeader), rbHeader);
   }

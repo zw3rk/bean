@@ -59,8 +59,7 @@ public final class LeiosFetchServer {
             channel.send(new LeiosFetch.NoMoreBlocks().encode());
           }
           case LeiosFetch.BlockTxsRequest req ->
-              channel.send(
-                  new LeiosFetch.BlockTxs(responder.txs(req.ebHash(), req.indices())).encode());
+              channel.send(LeiosFetch.encodeBlockTxs(responder.txs(req.ebHash(), req.indices())));
           case LeiosFetch.Done ignored -> {
             return;
           }
