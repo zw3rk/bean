@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
@@ -71,13 +72,25 @@ public record ProtocolMessage(EnumMap<PartKey, String> parts) {
       return wire;
     }
 
-    static Optional<PartKey> fromWire(String wire) {
+    /**
+     * The wire strings to keys, built once: {@link #fromWire} is on the certificate-parse path and
+     * must not rescan the enum per part.
+     */
+    private static final Map<String, PartKey> BY_WIRE;
+
+    static {
+      Map<String, PartKey> byWire = new HashMap<>();
       for (PartKey k : values()) {
-        if (k.wire.equals(wire)) {
-          return Optional.of(k);
-        }
+        byWire.put(k.wire, k);
       }
-      return Optional.empty();
+      BY_WIRE = Map.copyOf(byWire);
+    }
+
+    static Optional<PartKey> fromWire(String wire) {
+      if (wire == null) {
+        return Optional.empty();
+      }
+      return Optional.ofNullable(BY_WIRE.get(wire));
     }
   }
 
