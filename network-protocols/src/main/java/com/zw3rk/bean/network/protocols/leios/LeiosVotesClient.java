@@ -60,6 +60,12 @@ public final class LeiosVotesClient {
             throw new ProtocolException("consumer received a RequestNext on LeiosVotes");
       }
       // A vote was consumed; replenish credit at the window boundary to keep streaming.
+      // Fail closed on an over-window push: the auto-regrant above keeps remaining in
+      // [1, credit] at every decrement, so reaching here at zero means the window accounting
+      // itself is corrupt — never silently extend it.
+      if (remaining <= 0) {
+        throw new ProtocolException("producer exceeded granted credit window");
+      }
       if (--remaining == 0) {
         channel.send(new LeiosVotes.RequestNext(credit).encode());
         remaining = credit;
