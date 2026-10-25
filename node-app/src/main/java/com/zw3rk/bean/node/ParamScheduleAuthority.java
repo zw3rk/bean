@@ -41,8 +41,13 @@ import java.util.Locale;
  * <p>It is not authoritative when the RATIFY candidate threw at one or more boundaries during the
  * re-fold ({@link RatifyMonitor#enactCandidateFailures}: that boundary's enactment is missing from
  * the table); it is a <b>genesis fallback</b> when there is no monitor, when the re-fold was
- * refused because the store does not hold block 0 (STO25-1), or on a snapshot boot (the schedule
- * is seeded from the dijkstra genesis, not from the snapshot's array, until phase 2).
+ * refused because the store does not hold block 0 (STO25-1), or on a snapshot boot whose array has
+ * no Leios keys (the schedule starts from the dijkstra genesis file).
+ *
+ * <p>Phase 2 adds two authoritative sources: {@link Source#SNAPSHOT_ARRAY} (a snapshot boot seeded
+ * from the Leios keys of the snapshot's array, the follow then re-crossing every later boundary)
+ * and {@link Source#CHECKPOINT_SIDECAR} (a TRUST resume: that base plus the enacted history stored
+ * with the checkpoint, {@link ParamRestore}). Both are subject to the same candidate-failure rule.
  *
  * <p><b>Count first, then refuse</b> (owner decision 2026-10-25). While {@value #REFUSE_PROPERTY}
  * is false (the default) a genesis-fallback Leios schedule logs ERROR and exports gauge 0, and the
@@ -64,8 +69,15 @@ final class ParamScheduleAuthority {
     REFOLD("refold"),
     /** The chain store was empty: the genesis values are the network's. */
     COLD_START("cold-start"),
-    /** A snapshot boot: seeded from the dijkstra genesis, not the snapshot's array. */
+    /**
+     * A snapshot boot whose array has no Leios keys: seeded from the dijkstra genesis. Not
+     * authoritative, since an enactment at or before the snapshot cannot be told from none.
+     */
     SNAPSHOT_GENESIS_BASE("snapshot-genesis-base"),
+    /** A snapshot boot seeded from the Leios keys of the snapshot's array (phase 2). */
+    SNAPSHOT_ARRAY("snapshot-array"),
+    /** A TRUST resume: the snapshot array plus the enacted history stored with the checkpoint. */
+    CHECKPOINT_SIDECAR("checkpoint-sidecar"),
     /** No usable re-fold: only the genesis values. */
     GENESIS_FALLBACK("genesis-fallback");
 
@@ -78,14 +90,26 @@ final class ParamScheduleAuthority {
     String label() {
       return label;
     }
+
+    /** A snapshot boot: its mempool takes the ref-script caps from the served array. */
+    boolean fromSnapshot() {
+      return this == SNAPSHOT_GENESIS_BASE || this == SNAPSHOT_ARRAY || this == CHECKPOINT_SIDECAR;
+    }
   }
 
   /**
    * @param source where the content came from
    * @param authoritative whether it is what the network enacted (see the class doc)
    * @param reason why not, or an empty string
+   * @param candidateFailures the RATIFY candidate failures the decision was taken with; the log
+   *     line prints this value, so the line and the decision cannot disagree
    */
-  record Decision(Source source, boolean authoritative, String reason) {}
+  record Decision(
+      Source source, boolean authoritative, String reason, long candidateFailures) {
+    Decision(Source source, boolean authoritative, String reason) {
+      this(source, authoritative, reason, 0L);
+    }
+  }
 
   /** The boot refused by {@link #report} when {@value #REFUSE_PROPERTY} is true. */
   static final class Refused extends IllegalStateException {
@@ -121,39 +145,73 @@ final class ParamScheduleAuthority {
       boolean refoldComplete,
       long refoldedBlocks,
       long candidateFailures) {
+    return decide(
+        snapshotBoot,
+        monitorPresent,
+        refoldComplete,
+        refoldedBlocks,
+        candidateFailures,
+        ParamRestore.Seeded.NONE);
+  }
+
+  /**
+   * As above, with what the snapshot / checkpoint seeding did ({@link ParamRestore#apply}). A
+   * snapshot boot is authoritative only when the array carried the Leios keys that became the
+   * base; a Conway-length array leaves {@link Source#SNAPSHOT_GENESIS_BASE}.
+   */
+  static Decision decide(
+      boolean snapshotBoot,
+      boolean monitorPresent,
+      boolean refoldComplete,
+      long refoldedBlocks,
+      long candidateFailures,
+      ParamRestore.Seeded seed) {
     if (!monitorPresent) {
       return new Decision(
           Source.GENESIS_FALLBACK,
           false,
-          "no RATIFY monitor on this boot: an enacted change is not followed");
+          "no RATIFY monitor on this boot: an enacted change is not followed",
+          candidateFailures);
     }
     if (snapshotBoot) {
-      return new Decision(
-          Source.SNAPSHOT_GENESIS_BASE,
-          false,
-          "snapshot boot: the schedules start from the dijkstra genesis, not from the snapshot's"
-              + " parameter array, so an enactment at or before the snapshot is not in them");
+      if (!seed.arrayCarriedLeiosKeys()) {
+        return new Decision(
+            Source.SNAPSHOT_GENESIS_BASE,
+            false,
+            "snapshot boot: the snapshot's parameter array carries no Leios keys, so the"
+                + " schedules start from the dijkstra genesis and an enactment at or before the"
+                + " snapshot is not in them",
+            candidateFailures);
+      }
+      Source source = seed.historyRestored() ? Source.CHECKPOINT_SIDECAR : Source.SNAPSHOT_ARRAY;
+      return candidateFailures > 0
+          ? new Decision(source, false, failureReason(candidateFailures, "fold"), candidateFailures)
+          : new Decision(source, true, "", 0L);
     }
     if (!refoldComplete) {
       return new Decision(
           Source.GENESIS_FALLBACK,
           false,
           "the local chain was not re-folded from block 0 (the store does not hold the genesis"
-              + " block, or the RATIFY monitor was not armed before the replay)");
+              + " block, or the RATIFY monitor was not armed before the replay)",
+          candidateFailures);
     }
     if (refoldedBlocks == 0) {
-      return new Decision(Source.COLD_START, true, "");
+      return new Decision(Source.COLD_START, true, "", candidateFailures);
     }
     if (candidateFailures > 0) {
       return new Decision(
-          Source.REFOLD,
-          false,
-          "the RATIFY candidate threw at "
-              + candidateFailures
-              + " boundary(ies) during the re-fold: their enactments are missing from the"
-              + " schedule");
+          Source.REFOLD, false, failureReason(candidateFailures, "re-fold"), candidateFailures);
     }
-    return new Decision(Source.REFOLD, true, "");
+    return new Decision(Source.REFOLD, true, "", 0L);
+  }
+
+  private static String failureReason(long failures, String what) {
+    return "the RATIFY candidate threw at "
+        + failures
+        + " boundary(ies) during the "
+        + what
+        + ": their enactments may be missing from the schedule";
   }
 
   /** The metric lines for the gauge and (when there is a monitor) the candidate-failure count. */
@@ -173,7 +231,7 @@ final class ParamScheduleAuthority {
         out.append(gauge("leios", decision, value));
       }
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
-      if (caps != null && decision.source() != Source.SNAPSHOT_GENESIS_BASE) {
+      if (caps != null && !decision.source().fromSnapshot()) {
         out.append(gauge("ref_script_caps", decision, value));
       }
     }
@@ -234,12 +292,11 @@ final class ParamScheduleAuthority {
             .register(
                 "param-schedule", () -> prometheus(leios, caps, decision, monitor));
     String tip = tipEpoch < 0 ? "unknown" : Long.toString(tipEpoch);
-    long failures = monitor == null ? 0L : monitor.enactCandidateFailures();
     if (leios != null) {
       line(
-          "leios", leios.describe(), decision, tip, refoldedBlocks, failures, true, refuse);
+          "leios", leios.describe(), decision, tip, refoldedBlocks, true, refuse);
     }
-    if (caps != null && decision.source() != Source.SNAPSHOT_GENESIS_BASE) {
+    if (caps != null && !decision.source().fromSnapshot()) {
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
       line(
           "ref-script-caps",
@@ -247,7 +304,6 @@ final class ParamScheduleAuthority {
           decision,
           tip,
           refoldedBlocks,
-          failures,
           false,
           refuse);
     }
@@ -270,7 +326,6 @@ final class ParamScheduleAuthority {
       Decision d,
       String tipEpoch,
       long refoldedBlocks,
-      long candidateFailures,
       boolean errorWhenFallback,
       boolean refuse) {
     String head =
@@ -283,7 +338,7 @@ final class ParamScheduleAuthority {
             d.authoritative(),
             tipEpoch,
             refoldedBlocks,
-            candidateFailures,
+            d.candidateFailures(),
             table);
     if (d.authoritative()) {
       LOG.log(System.Logger.Level.INFO, head);
@@ -293,8 +348,8 @@ final class ParamScheduleAuthority {
           head
               + " reason="
               + d.reason()
-              + (d.source() == Source.REFOLD
-                  ? " - the table above lacks the enactment(s) of the failed boundary(ies);"
+              + (d.candidateFailures() > 0
+                  ? " - the table above may lack the enactment(s) of the failed boundary(ies);"
                   : " - the table above is the genesis values plus whatever is enacted from now"
                       + " on;")
               + " the network may use others (refusal is "

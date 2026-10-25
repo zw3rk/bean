@@ -89,7 +89,10 @@ final class LedgerStage {
       // PARAM-RESTORE: the from-genesis re-fold really rebuilt the governed schedules (it ran over
       // a store that holds block 0 with the monitor armed), and how many blocks it started with.
       boolean refoldComplete,
-      long refoldedBlocks) {}
+      long refoldedBlocks,
+      // PARAM-RESTORE (phase 2): what seeding the schedules from the snapshot array and the
+      // checkpoint's parameter history did on this boot.
+      ParamRestore.Seeded paramSeed) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -510,6 +513,19 @@ final class LedgerStage {
             },
             resumedCommitteeHotKeys);
     SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
+    // PARAM-RESTORE (phase 2): on a snapshot boot the governed-parameter schedules start from the
+    // snapshot's array (not the genesis file), and a TRUST resume adds the enacted history stored
+    // with the checkpoint. Before the RATIFY monitor's sink is installed and the follow starts.
+    final ParamRestore.Seeded paramSeed =
+        ParamRestore.apply(
+            bootConfig.leiosParamsSchedule(),
+            bootConfig.refScriptCapSchedule(),
+            snapshotStateBytes,
+            snapshotStateBytes == null || govWiring.govEpochs() == null
+                ? 0L
+                : govWiring.govEpochs().epochOf(basePoint.slot()),
+            dbDir,
+            sigmaResume && ledgerResume.isPresent() ? ledgerResume.get().settledPoint() : null);
     GovernanceTracker governanceTracker = govWiring.governanceTracker();
     if (committeeMarkersLost && governanceTracker != null) {
       governanceTracker.markCommitteeMarkersUnknown();
@@ -738,6 +754,12 @@ final class LedgerStage {
               bootConfig.leiosParamsForEpoch(),
               FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
       FromGenesisCertStateReplay.setReplayCertObserver(null);
+      if (fromGenesisRatifyMonitor != null) {
+        // PARAM-RESTORE: a rollback past an enacting boundary drops that boundary's entries.
+        fromGenesisRatifyMonitor.setRolledBackToEpochSink(
+            ValidationStage.rolledBackSink(
+                bootConfig.leiosParamsSchedule(), bootConfig.refScriptCapSchedule()));
+      }
       ratifyMonitorArmed = true;
       // The same question the replay asked of the store (STO25-1): a front-pruned store was not
       // folded, so the schedules hold genesis values only.
@@ -785,6 +807,7 @@ final class LedgerStage {
         fromGenesisRatifyMonitor,
         ratifyMonitorArmed,
         refoldComplete,
-        refoldedBlocks);
+        refoldedBlocks,
+        paramSeed);
   }
 }

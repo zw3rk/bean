@@ -231,6 +231,18 @@ public final class RatifyMonitor implements BlockSink {
     this.enactedParameterUpdates = java.util.Objects.requireNonNull(sink, "sink");
   }
 
+  /**
+   * PARAM-RESTORE: told, on a rollback, the epoch of the point rolled back to. The governed-
+   * parameter schedules drop the entries above it (boundaries the rollback undid); a re-crossing
+   * enacts again. Called under this monitor's lock, so it must only update those schedules.
+   */
+  private java.util.function.LongConsumer rolledBackToEpoch = epoch -> {};
+
+  /** Install the {@link #rolledBackToEpoch} hook; {@code null} restores the no-op default. */
+  public synchronized void setRolledBackToEpochSink(java.util.function.LongConsumer sink) {
+    this.rolledBackToEpoch = sink == null ? epoch -> {} : sink;
+  }
+
   /** WS48: the committee each freeze records; {@code null} when nothing tracks one. */
   private Supplier<CommitteeMembership> committee = () -> null;
 
@@ -2351,6 +2363,18 @@ public final class RatifyMonitor implements BlockSink {
   public synchronized void rollbackTo(LedgerPoint point) {
     // WS58: a rollback that crosses a boundary puts back the relation, the committee and the
     // parameter array from before it, as the rest of the state is put back by its own journal.
+    if (point != null) {
+      try {
+        rolledBackToEpoch.accept(epochs.epochOf(point.slot()));
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-monitor: governed-parameter rollback hook failed at slot "
+                + point.slot()
+                + ": "
+                + e);
+      }
+    }
     if (point != null) {
       // WS68: a capture whose block never reached applyBlock left its adoption unrecorded. It is
       // newer than every remembered boundary, so it is undone first.

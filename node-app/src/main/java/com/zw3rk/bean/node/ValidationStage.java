@@ -108,6 +108,22 @@ final class ValidationStage {
         // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
         ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
       }
+      ratifyMonitor.setRolledBackToEpochSink(
+          rolledBackSink(leiosParamsSchedule, bootConfig.refScriptCapSchedule()));
+    }
+    {
+      // PARAM-RESTORE (phase 2): the enacted history goes into ledger-checkpoint.params beside
+      // each checkpoint, cut at the settled point's epoch (those boundaries cannot roll back).
+      var checkpointer = localServices.ledgerCheckpointerRef().get();
+      var epochs = govWiring.govEpochs();
+      var caps = bootConfig.refScriptCapSchedule();
+      if (checkpointer != null && epochs != null && (leiosParamsSchedule != null || caps != null)) {
+        checkpointer.setParamHistorySidecar(
+            point ->
+                java.util.Optional.of(
+                    ParamRestore.encodePayload(
+                        leiosParamsSchedule, caps, epochs.epochOf(point.slotNo()))));
+      }
     }
     if (ratifyMonitor != null) {
       var checkpointer = localServices.ledgerCheckpointerRef().get();
@@ -169,6 +185,26 @@ final class ValidationStage {
   }
 
   /**
+   * PARAM-RESTORE (phase 2): the RATIFY monitor's rollback hook for the governed schedules: a
+   * rollback to a point in {@code epoch} drops the entries above it. {@code null} when there is no
+   * schedule.
+   */
+  static java.util.function.LongConsumer rolledBackSink(
+      com.zw3rk.bean.node.leios.LeiosParamsSchedule leios, RefScriptCapSchedule caps) {
+    if (leios == null && caps == null) {
+      return null;
+    }
+    return epoch -> {
+      if (leios != null) {
+        leios.discardAfter(epoch);
+      }
+      if (caps != null) {
+        caps.discardAfter(epoch);
+      }
+    };
+  }
+
+  /**
    * PARAM-RESTORE: say, once per boot, whether the governed-parameter schedules were rebuilt from
    * the chain; see {@link ParamScheduleAuthority}. Throws {@link ParamScheduleAuthority.Refused}
    * for a producer on a genesis-fallback Leios schedule when {@code
@@ -191,7 +227,8 @@ final class ValidationStage {
             ratifyMonitor != null,
             ledgerContext.refoldComplete(),
             ledgerContext.refoldedBlocks(),
-            ratifyMonitor == null ? 0L : ratifyMonitor.enactCandidateFailures());
+            ratifyMonitor == null ? 0L : ratifyMonitor.enactCandidateFailures(),
+            ledgerContext.paramSeed());
     long tipEpoch = -1L;
     try {
       var tip = bootStorage.chainDb().tip();
