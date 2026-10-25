@@ -343,6 +343,8 @@ public final class CollateralFeeRecorder implements BlockSink {
     if (!bt.decoded()) {
       return; // the UTxO fold skips a body bean cannot decode (UtxoBlockDiff.applyTx)
     }
+    // As in UtxoBlockDiff.applyTx: the id is hashed from the body bytes, never trusted from
+    // the paired transaction (which fixtures may shorthand).
     byte[] txId = ConwayTx.txId(bt.bodyBytes());
     if (bt.valid()) {
       spendAndCreate(bt.tx(), txId, created, spent);

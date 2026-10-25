@@ -277,7 +277,9 @@ public final class UtxoBlockDiff {
       rawBody = ebTx;
       tx = ConwayTx.decodeBody(ebTx);
     }
-    byte[] txId = ConwayTx.txId(rawBody);
+    // The decoded transaction carries its own id (Blake2b-256 of this same raw body): no
+    // second hash pass.
+    byte[] txId = tx.txId();
     for (Transaction.Input in : tx.inputs()) {
       diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
     }
@@ -390,6 +392,9 @@ public final class UtxoBlockDiff {
               + bt.decodeFailure());
       return;
     }
+    // The id is always hashed from the body bytes here: a BlockTransaction's paired
+    // Transaction is not guaranteed to carry the hash (test fixtures pair shorthand
+    // transactions with real bodies), so the decode cannot be trusted for the key.
     byte[] txId = ConwayTx.txId(bt.bodyBytes());
     if (bt.valid()) {
       for (Transaction.Input in : bt.tx().inputs()) {

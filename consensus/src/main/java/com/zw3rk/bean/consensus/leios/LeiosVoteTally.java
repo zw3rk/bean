@@ -58,6 +58,13 @@ public final class LeiosVoteTally {
 
   private final LeiosCommittee committee;
   private final List<byte[]> committeeKeys;
+
+  /**
+   * This tally's committee fingerprint, hashed once at construction: every {@code
+   * certificate(evidence)} committee check reuses it instead of re-hashing the seat keys.
+   */
+  private final byte[] committeeFingerprint;
+
   private final byte[] rbHash;
   private final byte[] preimage;
   private final long tauNum;
@@ -209,6 +216,7 @@ public final class LeiosVoteTally {
     }
     this.committee = committee;
     this.committeeKeys = List.copyOf(committeeKeys);
+    this.committeeFingerprint = LeiosSeatEvidence.fingerprint(this.committeeKeys);
     this.rbHash = rbHash.clone();
     this.preimage = preimage(rbHash);
     this.tauNum = tauNum;
@@ -766,7 +774,7 @@ public final class LeiosVoteTally {
     if (!hasQuorum()) {
       return Optional.empty();
     }
-    if (!evidence.describes(committeeKeys)) {
+    if (!evidence.describes(committeeKeys, committeeFingerprint)) {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(

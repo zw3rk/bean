@@ -381,12 +381,20 @@ public final class LeiosCommittee {
 
   // ---- internals ------------------------------------------------------------
 
-  /** {@code value/total ≥ num/den}, computed exactly via BigInteger to avoid overflow. */
+  /**
+   * {@code value/total ≥ num/den}, computed exactly. The primitive products answer it directly when
+   * neither overflows; only the overflowing (absurd-stake) case falls back to BigInteger — same
+   * comparison, no allocation on the quorum path.
+   */
   static boolean atLeastRatio(long value, long total, long num, long den) {
-    return BigInteger.valueOf(value)
-            .multiply(BigInteger.valueOf(den))
-            .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))
-        >= 0;
+    try {
+      return Math.multiplyExact(value, den) >= Math.multiplyExact(total, num);
+    } catch (ArithmeticException overflow) {
+      return BigInteger.valueOf(value)
+              .multiply(BigInteger.valueOf(den))
+              .compareTo(BigInteger.valueOf(total).multiply(BigInteger.valueOf(num)))
+          >= 0;
+    }
   }
 
   /**
