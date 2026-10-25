@@ -233,10 +233,10 @@ final class BuiltinValue {
     CborWriter w = new CborWriter(Math.max(16, (int) totalSize * 48));
     w.writeMapHeader(v.assets().size());
     for (var pe : v.assets().entrySet()) {
-      w.writeBytes(HEX.parseHex(pe.getKey()));
+      w.writeHexBytes(pe.getKey());
       w.writeMapHeader(pe.getValue().size());
       for (var te : pe.getValue().entrySet()) {
-        w.writeBytes(HEX.parseHex(te.getKey()));
+        w.writeHexBytes(te.getKey());
         w.writeInteger(te.getValue());
       }
     }

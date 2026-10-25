@@ -616,6 +616,16 @@ public final class ImmutableDb implements AutoCloseable {
     return t == null ? OptionalLong.empty() : OptionalLong.of(t.blockNo());
   }
 
+  /**
+   * The block number of the current tip, or {@link Long#MIN_VALUE} when the store is empty — the
+   * same volatile read as {@link #tipNumber()} but without the {@link OptionalLong} box, for the
+   * per-lookup frontier checks.
+   */
+  public long tipNumberOrElse(long emptyValue) {
+    Entry t = tip; // volatile read — monotone non-decreasing while open (appends only advance it)
+    return t == null ? emptyValue : t.blockNo();
+  }
+
   /** The newest block covered by a completed force, or empty before the first durable append. */
   public Optional<StoredBlock> durableTip() {
     return read(durableTip);

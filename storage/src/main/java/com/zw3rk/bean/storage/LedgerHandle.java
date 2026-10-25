@@ -71,14 +71,21 @@ public final class LedgerHandle {
    * shared settled runs.
    */
   public UtxoLookup lookup(byte[] txId, long ix) {
-    UtxoKey key = new UtxoKey(txId, ix);
+    return lookup(new UtxoKey(txId, ix));
+  }
+
+  /**
+   * The 3-state lookup for an already-built key: the walk borrows the key's bytes (layers never
+   * retain lookup keys) and the settled fall-through uses the read-only id without re-cloning it.
+   */
+  public UtxoLookup lookup(UtxoKey key) {
     for (OverlayLayer l = head; l != null; l = l.parent()) {
       UtxoLookup r = l.lookup(key);
       if (!(r instanceof UtxoLookup.Absent)) {
         return r; // a Present/Tombstone in the volatile window wins over the settled backing
       }
     }
-    return settled.lookup(txId, ix);
+    return settled.lookup(key.txIdReadOnly(), key.ix());
   }
 
   /** The live value at {@code (txId, ix)}, or empty if spent (tombstoned) or absent. */

@@ -181,7 +181,7 @@ final class BuiltinData {
     // indefinite lengths, bignum vs not, chunked vs not). A bean-constructed Data
     // compared against an on-chain one byte-wise would wrongly differ — so compare
     // the decoded trees.
-    return new UplcAst.Const.BoolValue(dataStructEquals(a, b));
+    return UplcAst.Const.BoolValue.of(dataStructEquals(a, b));
   }
 
   /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */

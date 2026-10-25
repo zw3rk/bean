@@ -546,21 +546,21 @@ public final class Builtins {
     checkArgCount(builtinName("equalsInteger"), args, 2);
     var a = getInteger(args, 0, "equalsInteger");
     var b = getInteger(args, 1, "equalsInteger");
-    return new UplcAst.Const.BoolValue(a.equals(b));
+    return UplcAst.Const.BoolValue.of(a.equals(b));
   }
 
   private static UplcAst.Const lessThanInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lessThanInteger"), args, 2);
     var a = getInteger(args, 0, "lessThanInteger");
     var b = getInteger(args, 1, "lessThanInteger");
-    return new UplcAst.Const.BoolValue(a.compareTo(b) < 0);
+    return UplcAst.Const.BoolValue.of(a.compareTo(b) < 0);
   }
 
   private static UplcAst.Const lessThanEqualsInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lessThanEqualsInteger"), args, 2);
     var a = getInteger(args, 0, "lessThanEqualsInteger");
     var b = getInteger(args, 1, "lessThanEqualsInteger");
-    return new UplcAst.Const.BoolValue(a.compareTo(b) <= 0);
+    return UplcAst.Const.BoolValue.of(a.compareTo(b) <= 0);
   }
 
   // ===========================================================================
@@ -601,10 +601,10 @@ public final class Builtins {
 
     int b;
     if (variant.consByteStringWrapsByte()) {
-      // V1-meaning (PlutusV1/V2): reduce modulo 256, never fail. BigInteger.mod takes a positive
-      // modulus and returns a non-negative result in [0,255] for any sign of i — exactly the
-      // Word8-truncation Haskell's `fromIntegral` performs (low 8 bits, two's complement).
-      b = byteVal.mod(BigInteger.valueOf(256)).intValueExact();
+      // V1-meaning (PlutusV1/V2): reduce modulo 256, never fail. The low 8 bits of the
+      // two's-complement truncation are exactly BigInteger.mod(256)'s non-negative result in
+      // [0,255] — what Haskell's `fromIntegral` Word8-truncation performs — without the temporary.
+      b = byteVal.intValue() & 0xFF;
     } else {
       // V2-meaning (PlutusV3): strict [0,255]. .intValueExact() throws "BigInteger out of int
       // range" for |i| ≥ 2^31 — a stricter rejection of the same out-of-range argument.
@@ -681,7 +681,7 @@ public final class Builtins {
     checkArgCount(builtinName("equalsByteString"), args, 2);
     byte[] a = getByteString(args, 0, "equalsByteString");
     byte[] b = getByteString(args, 1, "equalsByteString");
-    return new UplcAst.Const.BoolValue(Arrays.equals(a, b));
+    return UplcAst.Const.BoolValue.of(Arrays.equals(a, b));
   }
 
   // ===========================================================================
@@ -977,7 +977,7 @@ public final class Builtins {
   private static UplcAst.Const nullList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("nullList"), args, 1);
     var list = getProtoList(args, 0, "nullList");
-    return new UplcAst.Const.BoolValue(list.elements().isEmpty());
+    return UplcAst.Const.BoolValue.of(list.elements().isEmpty());
   }
 
   // ===========================================================================
@@ -1022,7 +1022,7 @@ public final class Builtins {
     checkArgCount(builtinName("equalsString"), args, 2);
     String a = getString(args, 0, "equalsString");
     String b = getString(args, 1, "equalsString");
-    return new UplcAst.Const.BoolValue(a.equals(b));
+    return UplcAst.Const.BoolValue.of(a.equals(b));
   }
 
   // ===========================================================================
@@ -1336,9 +1336,9 @@ public final class Builtins {
     int minLen = Math.min(a.length, b.length);
     for (int i = 0; i < minLen; i++) {
       int ba = a[i] & 0xFF, bb = b[i] & 0xFF;
-      if (ba != bb) return new UplcAst.Const.BoolValue(ba < bb);
+      if (ba != bb) return UplcAst.Const.BoolValue.of(ba < bb);
     }
-    return new UplcAst.Const.BoolValue(a.length < b.length);
+    return UplcAst.Const.BoolValue.of(a.length < b.length);
   }
 
   private static UplcAst.Const lessThanEqualsByteString(List<UplcAst.Const> args) {
@@ -1348,9 +1348,9 @@ public final class Builtins {
     int minLen = Math.min(a.length, b.length);
     for (int i = 0; i < minLen; i++) {
       int ba = a[i] & 0xFF, bb = b[i] & 0xFF;
-      if (ba != bb) return new UplcAst.Const.BoolValue(ba < bb);
+      if (ba != bb) return UplcAst.Const.BoolValue.of(ba < bb);
     }
-    return new UplcAst.Const.BoolValue(a.length <= b.length);
+    return UplcAst.Const.BoolValue.of(a.length <= b.length);
   }
 
   // ===========================================================================

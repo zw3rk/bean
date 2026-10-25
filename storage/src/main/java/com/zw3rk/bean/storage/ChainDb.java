@@ -1817,7 +1817,7 @@ public final class ChainDb implements AutoCloseable {
       StoredBlock v = fragment.byHash(key);
       if (v != null) {
         long nextNo = v.blockNo() + 1;
-        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        long immutableTip = immutable.tipNumberOrElse(Long.MIN_VALUE);
         if (nextNo > immutableTip) {
           return Optional.ofNullable(fragment.byNumber(nextNo));
         }
@@ -1864,7 +1864,7 @@ public final class ChainDb implements AutoCloseable {
       StoredBlock v = fragment.byHash(key);
       if (v != null) {
         long nextNo = v.blockNo() + 1;
-        long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+        long immutableTip = immutable.tipNumberOrElse(Long.MIN_VALUE);
         if (nextNo > immutableTip) {
           return Optional.ofNullable(fragment.byNumber(nextNo)).map(ChainDb::headerOf);
         }
@@ -1977,7 +1977,7 @@ public final class ChainDb implements AutoCloseable {
    * monitor (like every other fragment-side read here).
    */
   private Optional<ChainExtension.Parent> atNumberParent(long blockNo) {
-    long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE);
+    long immutableTip = immutable.tipNumberOrElse(Long.MIN_VALUE);
     if (blockNo <= immutableTip) {
       return immutable.atNumberParent(blockNo);
     }
@@ -2136,7 +2136,7 @@ public final class ChainDb implements AutoCloseable {
    * scan of the whole local chain (e.g. the from-genesis CertState rebuild) at one read per block.
    */
   public Optional<StoredBlock> atNumber(long blockNo) {
-    long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE); // lock-free; no disk
+    long immutableTip = immutable.tipNumberOrElse(Long.MIN_VALUE); // lock-free; no disk
     if (blockNo <= immutableTip) {
       return immutable.atNumber(blockNo);
     }
@@ -2153,7 +2153,7 @@ public final class ChainDb implements AutoCloseable {
    * bytes from disk (Z-BFPREBODY).
    */
   public Optional<ImmutableDb.StoredHeader> atNumberHeader(long blockNo) {
-    long immutableTip = immutable.tipNumber().orElse(Long.MIN_VALUE); // lock-free; no disk
+    long immutableTip = immutable.tipNumberOrElse(Long.MIN_VALUE); // lock-free; no disk
     if (blockNo <= immutableTip) {
       return immutable.atNumberHeader(blockNo);
     }

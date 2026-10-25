@@ -631,33 +631,13 @@ final class BuiltinCbor {
   }
 
   private static long decodeCborLength(byte[] data, int[] posRef, int additional) {
+    // Single unroll (shared with decodeCborLengthAt): the value read is identical, and the cursor
+    // advances by the width sizeOfAdditional reports. Out-of-range widths throw inside
+    // decodeCborLengthAt with the same message as before.
     int pos = posRef[0];
-    if (additional < 24) {
-      return additional;
-    } else if (additional == 24 && pos < data.length) {
-      posRef[0] = pos + 1;
-      return data[pos] & 0xFF;
-    } else if (additional == 25 && pos + 1 < data.length) {
-      posRef[0] = pos + 2;
-      return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
-    } else if (additional == 26 && pos + 3 < data.length) {
-      posRef[0] = pos + 4;
-      return ((long) (data[pos] & 0xFF) << 24)
-          | ((long) (data[pos + 1] & 0xFF) << 16)
-          | ((long) (data[pos + 2] & 0xFF) << 8)
-          | (data[pos + 3] & 0xFF);
-    } else if (additional == 27 && pos + 7 < data.length) {
-      posRef[0] = pos + 8;
-      return ((long) (data[pos] & 0xFF) << 56)
-          | ((long) (data[pos + 1] & 0xFF) << 48)
-          | ((long) (data[pos + 2] & 0xFF) << 40)
-          | ((long) (data[pos + 3] & 0xFF) << 32)
-          | ((long) (data[pos + 4] & 0xFF) << 24)
-          | ((long) (data[pos + 5] & 0xFF) << 16)
-          | ((long) (data[pos + 6] & 0xFF) << 8)
-          | (data[pos + 7] & 0xFF);
-    }
-    throw new IllegalArgumentException("invalid CBOR length encoding");
+    long value = decodeCborLengthAt(data, pos, additional);
+    posRef[0] = pos + sizeOfAdditional(additional);
+    return value;
   }
 
   private static BigInteger decodeCborUintValue(byte[] cbor, int[] posRef, int additional) {
@@ -730,9 +710,8 @@ final class BuiltinCbor {
           throw new IllegalArgumentException(
               "expected CBOR bytestring (major type 2), got " + chunkMajor);
         }
-        int[] chunkLenRef = {pos + 1};
-        long chunkLen = decodeCborLength(cbor, chunkLenRef, chunkAdditional);
-        int chunkPos = chunkLenRef[0];
+        long chunkLen = decodeCborLengthAt(cbor, pos + 1, chunkAdditional);
+        int chunkPos = pos + 1 + sizeOfAdditional(chunkAdditional);
         if (chunkLen < 0 || Long.compareUnsigned(chunkLen, cbor.length - chunkPos) > 0) {
           throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + chunkLen);
         }
@@ -804,6 +783,8 @@ final class BuiltinCbor {
       // by a break (0xFF). Only the summed length is kept, never the bytes.
       long total = 0;
       boolean sawBreak = false;
+      // One reusable cursor for the definite-chunk measurements below (no per-chunk allocation).
+      int[] chunkRef = {0};
       while (pos < cbor.length) {
         if ((cbor[pos] & 0xFF) == 0xFF) {
           sawBreak = true;
@@ -816,7 +797,7 @@ final class BuiltinCbor {
           throw new IllegalArgumentException(
               "nested indefinite-length byte-string chunk at offset " + pos);
         }
-        int[] chunkRef = {pos};
+        chunkRef[0] = pos;
         total += skipAndMeasureCborByteString(cbor, chunkRef, depth + 1); // each chunk is definite
         pos = chunkRef[0];
       }
@@ -830,9 +811,8 @@ final class BuiltinCbor {
       return (int) total;
     }
 
-    int[] lenRef = {pos};
-    long len = decodeCborLength(cbor, lenRef, additional);
-    pos = lenRef[0];
+    long len = decodeCborLengthAt(cbor, pos, additional);
+    pos += sizeOfAdditional(additional);
 
     // Same unsigned-64 bounds discipline as the decoder (C1 / DOS-01): a negative (i.e. ≥2^63)
     // length and any length exceeding the remaining bytes fail before advancing.
@@ -864,13 +844,12 @@ final class BuiltinCbor {
     // negative long and matches no Data tag range, so it lands on the "not a constructor" verdict
     // below, i.e. upstream's `fail ("Unrecognized tag " ++ show t)`.
     long tag;
-    int[] tagPos = {pos};
     try {
-      tag = decodeCborLength(cbor, tagPos, additional);
+      tag = decodeCborLengthAt(cbor, pos, additional);
+      pos += sizeOfAdditional(additional);
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("unConstrData: invalid tag encoding");
     }
-    pos = tagPos[0];
 
     // The Plutus Data Constr index is an arbitrary-precision Integer (the node keeps it unbounded),
     // so it must stay a BigInteger end-to-end. The general (tag-102) form can carry an index up to
@@ -2162,9 +2141,8 @@ final class BuiltinCbor {
     }
     int initial = cbor[pos] & 0xFF;
     if ((initial >> 5) == 2 && (initial & 0x1F) != 31) {
-      int[] lenRef = {pos + 1};
-      long len = decodeCborLength(cbor, lenRef, initial & 0x1F);
-      int start = lenRef[0];
+      long len = decodeCborLengthAt(cbor, pos + 1, initial & 0x1F);
+      int start = pos + 1 + sizeOfAdditional(initial & 0x1F);
       if (len < 0 || Long.compareUnsigned(len, cbor.length - start) > 0) {
         throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
       }

@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The blst-backed implementation of the Leios BLS vote scheme — {@link BlsVote.Backend}, composed
@@ -102,7 +103,9 @@ public final class SodiumBlsVote implements BlsVote.Backend {
 
   @Override
   public byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message) {
-    byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
+    Objects.requireNonNull(aug, "aug");
+    Objects.requireNonNull(message, "message");
+    byte[] h = Bls12381.g1HashToGroup(message, LEIOS_DST, aug);
     return Bls12381.g1ScalarMul(h, reduce(secretKey));
   }
 
@@ -114,9 +117,12 @@ public final class SodiumBlsVote implements BlsVote.Backend {
    */
   @Override
   public boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
+    if (publicKey == null || aug == null || message == null || signature == null) {
+      return false;
+    }
     try {
       return Bls12381.verifyPairingUnderDst(
-          publicKey, concat(aug, message), LEIOS_DST, signature, G2_GENERATOR);
+          publicKey, message, LEIOS_DST, aug, signature, G2_GENERATOR);
     } catch (RuntimeException e) {
       return false;
     }

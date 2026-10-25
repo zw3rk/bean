@@ -175,6 +175,81 @@ public final class TxEnvelope {
   }
 
   /**
+   * The body of a standalone transaction envelope, validated exactly as {@link #read(byte[])}
+   * validates it — same array-header, witness-set, flag, auxiliary-data, size, and trailing-byte
+   * checks — but without copying the witness set or the auxiliary data. For callers that only need
+   * {@code body} (hashing, forwarding), this skips two of the three part copies.
+   */
+  public static byte[] readBody(byte[] tx) {
+    return readBody(tx, CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #readBody(byte[])}, with the parts framed exactly as upstream's decoder at {@code
+   * decoderVersion} does it.
+   */
+  public static byte[] readBody(byte[] tx, int decoderVersion) {
+    CborReader r = new CborReader(MemorySegment.ofArray(tx));
+    long n = r.readArrayHeader();
+    if (n >= 0 && n != 3 && n != 4) {
+      throw new Malformed(
+          Defect.SIZE_MISMATCH,
+          n,
+          "standalone tx envelope has " + n + " elements; expected 3 or 4");
+    }
+    byte[] body = TxPartGrammar.readPart(r, TxPartGrammar.Part.BODY, decoderVersion);
+    TxPartGrammar.read(r, TxPartGrammar.Part.WITNESS_SET, decoderVersion);
+    boolean flagPresent = r.atBool();
+    if (flagPresent) {
+      r.readBool();
+    }
+    if (r.atBreak()) {
+      throw new Malformed(
+          Defect.ENDED_BEFORE_AUX, n, "standalone tx envelope ended before auxiliary_data");
+    }
+    if (r.hasRemaining() && r.peekMajorType() == 7) {
+      if ((tx[(int) r.position()] & 0xFF) != 0xF6) {
+        throw new Malformed(
+            Defect.AUX_NOT_DATA,
+            n,
+            "standalone tx envelope auxiliary_data is neither null nor auxiliary data");
+      }
+      r.readNull();
+    } else {
+      try {
+        TxAuxDataGrammar.read(r, tx, decoderVersion);
+      } catch (CborUnderflowException underflow) {
+        throw underflow;
+      } catch (CborException notAuxData) {
+        throw new Malformed(
+            Defect.AUX_NOT_DATA,
+            n,
+            "standalone tx envelope auxiliary_data: " + notAuxData.getMessage());
+      }
+    }
+    int expected = flagPresent ? 4 : 3;
+    if (n >= 0) {
+      if (n != expected) {
+        throw new Malformed(
+            Defect.SIZE_MISMATCH,
+            n,
+            "standalone tx envelope has "
+                + n
+                + " elements; expected "
+                + expected
+                + (flagPresent ? " (is_valid present)" : " (is_valid absent)"));
+      }
+    } else if (!r.tryReadBreak()) {
+      throw new Malformed(
+          Defect.EXCESS_TERMS, n, "excess terms in an indefinite transaction envelope");
+    }
+    if (r.hasRemaining()) {
+      throw new Malformed(Defect.TRAILING_BYTES, n, "trailing bytes after transaction envelope");
+    }
+    return body;
+  }
+
+  /**
    * As {@link #read(byte[])}, with the parts framed and the auxiliary-data slot typed exactly as
    * upstream's decoder at {@code decoderVersion} does it ({@link #CONWAY_DECODER_VERSION} or {@link
    * #DIJKSTRA_DECODER_VERSION}; see {@link #decoderVersionFor}). The envelope record itself does
@@ -257,17 +332,23 @@ public final class TxEnvelope {
    * null]}, a definite array of four over the verbatim parts ({@code Alonzo/Tx.hs:496-503}).
    */
   public static byte[] conway(byte[] body, byte[] witnessSet, boolean valid, byte[] auxiliaryData) {
-    CborWriter w =
-        new CborWriter(
-                2
-                    + body.length
-                    + witnessSet.length
-                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
-            .writeArrayHeader(4)
-            .writeEncoded(body)
-            .writeEncoded(witnessSet)
-            .writeBool(valid);
-    return withAux(w, auxiliaryData);
+    // Single allocation: the 4-tuple framing is 0x84, the verbatim parts, one flag byte, and the
+    // auxiliary data (or one 0xf6 byte) — byte-identical to the writer path.
+    int auxLen = auxiliaryData == null ? 1 : auxiliaryData.length;
+    byte[] out = new byte[1 + body.length + witnessSet.length + 1 + auxLen];
+    out[0] = (byte) 0x84;
+    int pos = 1;
+    System.arraycopy(body, 0, out, pos, body.length);
+    pos += body.length;
+    System.arraycopy(witnessSet, 0, out, pos, witnessSet.length);
+    pos += witnessSet.length;
+    out[pos++] = (byte) (valid ? 0xF5 : 0xF4);
+    if (auxiliaryData == null) {
+      out[pos] = (byte) 0xF6;
+    } else {
+      System.arraycopy(auxiliaryData, 0, out, pos, auxiliaryData.length);
+    }
+    return out;
   }
 
   /**
@@ -276,16 +357,22 @@ public final class TxEnvelope {
    * Dijkstra/Tx.hs:391-398} at {@code a8202cd7f3}, {@code :459-466} at {@code d93c6546}).
    */
   public static byte[] dijkstra(byte[] body, byte[] witnessSet, byte[] auxiliaryData) {
-    CborWriter w =
-        new CborWriter(
-                2
-                    + body.length
-                    + witnessSet.length
-                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
-            .writeArrayHeader(3)
-            .writeEncoded(body)
-            .writeEncoded(witnessSet);
-    return withAux(w, auxiliaryData);
+    // Single allocation: the 3-tuple framing is 0x83, the verbatim parts, and the auxiliary data
+    // (or one 0xf6 byte) — byte-identical to the writer path.
+    int auxLen = auxiliaryData == null ? 1 : auxiliaryData.length;
+    byte[] out = new byte[1 + body.length + witnessSet.length + auxLen];
+    out[0] = (byte) 0x83;
+    int pos = 1;
+    System.arraycopy(body, 0, out, pos, body.length);
+    pos += body.length;
+    System.arraycopy(witnessSet, 0, out, pos, witnessSet.length);
+    pos += witnessSet.length;
+    if (auxiliaryData == null) {
+      out[pos] = (byte) 0xF6;
+    } else {
+      System.arraycopy(auxiliaryData, 0, out, pos, auxiliaryData.length);
+    }
+    return out;
   }
 
   /**
@@ -301,22 +388,24 @@ public final class TxEnvelope {
    */
   public static byte[] blockInclusion(
       byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean valid) {
-    CborWriter w =
-        new CborWriter(
-                2
-                    + body.length
-                    + witnessSet.length
-                    + (auxiliaryData == null ? 1 : auxiliaryData.length))
-            .writeArrayHeader(4)
-            .writeEncoded(body)
-            .writeEncoded(witnessSet);
+    // Single allocation: 0x84, the verbatim parts, the auxiliary data (or one 0xf6 byte), and one
+    // flag byte — byte-identical to the writer path.
+    int auxLen = auxiliaryData == null ? 1 : auxiliaryData.length;
+    byte[] out = new byte[1 + body.length + witnessSet.length + auxLen + 1];
+    out[0] = (byte) 0x84;
+    int pos = 1;
+    System.arraycopy(body, 0, out, pos, body.length);
+    pos += body.length;
+    System.arraycopy(witnessSet, 0, out, pos, witnessSet.length);
+    pos += witnessSet.length;
     if (auxiliaryData == null) {
-      w.writeNull();
+      out[pos++] = (byte) 0xF6;
     } else {
-      w.writeEncoded(auxiliaryData);
+      System.arraycopy(auxiliaryData, 0, out, pos, auxiliaryData.length);
+      pos += auxiliaryData.length;
     }
-    w.writeBool(valid);
-    return w.toByteArray();
+    out[pos] = (byte) (valid ? 0xF5 : 0xF4);
+    return out;
   }
 
   /**
@@ -328,14 +417,5 @@ public final class TxEnvelope {
   public static byte[] blockInclusionOf(byte[] mempoolEnvelope) {
     Parts parts = read(mempoolEnvelope);
     return blockInclusion(parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid());
-  }
-
-  private static byte[] withAux(CborWriter w, byte[] auxiliaryData) {
-    if (auxiliaryData == null) {
-      w.writeNull();
-    } else {
-      w.writeEncoded(auxiliaryData);
-    }
-    return w.toByteArray();
   }
 }
