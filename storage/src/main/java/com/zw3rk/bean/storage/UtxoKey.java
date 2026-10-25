@@ -40,6 +40,14 @@ public record UtxoKey(byte[] txId, long ix) implements Comparable<UtxoKey> {
     txId = txId.clone();
   }
 
+  /**
+   * The transaction id <b>without</b> the defensive copy — for read-only lookups that never retain
+   * the array. The record stays immutable: callers must treat the result as read-only.
+   */
+  public byte[] txIdReadOnly() {
+    return txId;
+  }
+
   @Override
   public int compareTo(UtxoKey o) {
     int c = Arrays.compareUnsigned(txId, o.txId);
