@@ -2710,6 +2710,11 @@ public final class ConwayTx {
     int base = out.size();
     long[] ptrs = new long[4];
     int ptrLen = 0;
+    // R7-S1-09: StrictCborReader is a stateless facade over `r`, so one instance serves every
+    // redeemer below; the ex-units pair likewise reuses one two-slot array instead of
+    // allocating per redeemer.
+    StrictCborReader sr = new StrictCborReader(r);
+    long[] units = new long[2];
     if (r.peekMajorType() == 5) { // Conway map form
       long n = r.readMapHeader();
       boolean indef = n < 0;
@@ -2719,7 +2724,7 @@ public final class ConwayTx {
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         // key: [tag, index] is a CBORGroup (PlutusPurpose AsIx): decodeRecordNamed, either spelling
         // (Group.hs:33-35, Conway/Scripts.hs:292, a8202cd7f3).
-        StrictCborReader sr = new StrictCborReader(r);
+        // `sr` is hoisted above (one stateless facade for the whole call).
         boolean keyIndef = sr.readRecordHeader(2);
         // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8
         // enum —
@@ -2735,7 +2740,7 @@ public final class ConwayTx {
         // reader sees only parts the walk has admitted, so it reads both spellings.
         boolean valueIndef = sr.readRecordHeader(2);
         byte[] data = bytes(r.readRawItem());
-        long[] units = readExUnits(r, sr);
+        readExUnits(sr, units);
         sr.readRecordEnd(valueIndef);
         long mem = units[0];
         long steps = units[1];
@@ -2767,14 +2772,14 @@ public final class ConwayTx {
       }
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         // decodeRecordNamed "Redeemer" (const 4) (Alonzo/TxWits.hs:591-599), either spelling.
-        StrictCborReader sr = new StrictCborReader(r);
+        // `sr` is hoisted above (one stateless facade for the whole call).
         boolean redeemerIndef = sr.readRecordHeader(4); // [tag, index, data, ex_units]
         // Full-64-bit tag and index domain check, exactly as the map-form branch above
         // (C-CRIT-01, DEF-02).
         int tag = sr.readSmallTag(6);
         int index = sr.readWord32();
         byte[] data = bytes(r.readRawItem());
-        long[] units = readExUnits(r, sr);
+        readExUnits(sr, units);
         sr.readRecordEnd(redeemerIndef);
         long mem = units[0];
         long steps = units[1];
@@ -2806,17 +2811,16 @@ public final class ConwayTx {
    * only the definite and the header-first form are valid there; {@code TxPartGrammar} gates that,
    * and this reader, which sees only admitted parts, reads both spellings.
    */
-  private static long[] readExUnits(CborReader r, StrictCborReader sr) {
+  private static void readExUnits(StrictCborReader sr, long[] units) {
     boolean indef = sr.readRecordHeader(2);
-    long mem = readExecutionUnit(r, "memory");
-    long steps = readExecutionUnit(r, "steps");
+    units[0] = readExecutionUnit(sr, "memory");
+    units[1] = readExecutionUnit(sr, "steps");
     sr.readRecordEnd(indef);
-    return new long[] {mem, steps};
   }
 
-  private static long readExecutionUnit(CborReader r, String dimension) {
+  private static long readExecutionUnit(StrictCborReader sr, String dimension) {
     try {
-      return new StrictCborReader(r).readUInt63();
+      return sr.readUInt63();
     } catch (RuntimeException outsideDomain) {
       throw new IllegalStateException(
           "redeemer execution-unit " + dimension + " is outside 0..2^63-1", outsideDomain);

@@ -8002,9 +8002,13 @@ public final class Mempool {
    * levels of {@code tx} ∪ top-level collateral.
    */
   private static Iterable<Transaction.Input> adoptionInputs(Tx tx) {
-    Transaction.Collateral collateral = tx.transaction().collateral();
+    Transaction top = tx.transaction();
+    Transaction.Collateral collateral = top.collateral();
     if (tx.levels().size() == 1 && (collateral == null || collateral.inputs().isEmpty())) {
-      return tx.transaction().readInputs();
+      // Fast path: no collateral and a single level, so the read set is the top level's own
+      // inputs — and with no reference inputs it IS that list, not a re-deduplicated copy.
+      // All callers only iterate (existence checks), so sharing the list is safe.
+      return top.referenceInputs().isEmpty() ? top.inputs() : top.readInputs();
     }
     LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
     for (Transaction.Input in : externalReadInputs(tx)) {

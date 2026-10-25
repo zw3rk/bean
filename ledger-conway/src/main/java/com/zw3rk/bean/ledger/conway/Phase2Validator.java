@@ -252,7 +252,7 @@ public final class Phase2Validator {
         if (program == null) {
           program =
               UplcFlatDecoder.decode(
-                  scriptFlat(script.cbor(), script.language()),
+                  scriptFlat(script.cborReadOnly(), script.language()),
                   decodeLanguage(script.language()),
                   plutusMajor,
                   rules);
@@ -630,7 +630,7 @@ public final class Phase2Validator {
       try {
         UplcAst.Program program =
             UplcFlatDecoder.decode(
-                scriptFlat(script.cbor(), script.language()),
+                scriptFlat(script.cborReadOnly(), script.language()),
                 decodeLanguage(script.language()),
                 plutusMajor,
                 rules);
@@ -704,6 +704,26 @@ public final class Phase2Validator {
       ProtocolParams pparams,
       int protocolMajor,
       LeiosPrototype generation) {
+    return evaluateWithArguments(
+        script, arguments, exUnitsMem, exUnitsSteps, pparams, protocolMajor, generation, null);
+  }
+
+  /**
+   * As {@link #evaluateWithArguments(WitnessSet.PlutusScript, List, long, long, ProtocolParams,
+   * int, LeiosPrototype)}, sharing flat-decoded programs across the calls of one evaluation through
+   * {@code decodedPrograms} (a per-evaluation {@link IdentityHashMap}, as in {@link
+   * #evaluateScripts}): redeemers invoking the same script instance decode it once. A {@code null}
+   * cache decodes every script.
+   */
+  public static ScriptRun evaluateWithArguments(
+      WitnessSet.PlutusScript script,
+      List<byte[]> arguments,
+      long exUnitsMem,
+      long exUnitsSteps,
+      ProtocolParams pparams,
+      int protocolMajor,
+      LeiosPrototype generation,
+      Map<WitnessSet.PlutusScript, UplcAst.Program> decodedPrograms) {
     if (!hasCostModel(script.language(), pparams)) {
       throw new IllegalStateException(
           "NoCostModel: no deployed cost model for Plutus" + script.language());
@@ -712,12 +732,18 @@ public final class Phase2Validator {
     int plutusMajor = rules.protocolVersion(protocolMajor);
     ExBudget declared = new ExBudget(exUnitsSteps, exUnitsMem);
     try {
-      UplcAst.Program program =
-          UplcFlatDecoder.decode(
-              scriptFlat(script.cbor(), script.language()),
-              decodeLanguage(script.language()),
-              plutusMajor,
-              rules);
+      UplcAst.Program program = decodedPrograms == null ? null : decodedPrograms.get(script);
+      if (program == null) {
+        program =
+            UplcFlatDecoder.decode(
+                scriptFlat(script.cborReadOnly(), script.language()),
+                decodeLanguage(script.language()),
+                plutusMajor,
+                rules);
+        if (decodedPrograms != null) {
+          decodedPrograms.put(script, program);
+        }
+      }
       UplcAst.Term applied = program.term();
       for (byte[] argument : arguments) {
         applied =
@@ -1252,13 +1278,23 @@ public final class Phase2Validator {
       for (Transaction.Input in : tx.inputs()) {
         UtxoEntry e = utxo.get(in);
         if (e != null && e.referenceScript() != null) {
-          index.putIfAbsent(BytesKey.of(e.referenceScript().scriptHash()), e.referenceScript());
+          // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
+          byte[] hash =
+              e.referenceScriptHash() != null
+                  ? e.referenceScriptHash()
+                  : e.referenceScript().scriptHash();
+          index.putIfAbsent(BytesKey.of(hash), e.referenceScript());
         }
       }
       for (Transaction.Input in : tx.referenceInputs()) {
         UtxoEntry e = utxo.get(in);
         if (e != null && e.referenceScript() != null) {
-          index.putIfAbsent(BytesKey.of(e.referenceScript().scriptHash()), e.referenceScript());
+          // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
+          byte[] hash =
+              e.referenceScriptHash() != null
+                  ? e.referenceScriptHash()
+                  : e.referenceScript().scriptHash();
+          index.putIfAbsent(BytesKey.of(hash), e.referenceScript());
         }
       }
     }
@@ -1458,7 +1494,11 @@ public final class Phase2Validator {
         UtxoEntry e = utxo.get(in);
         if (e != null
             && e.referenceScript() != null
-            && Arrays.equals(e.referenceScript().scriptHash(), targetHash)) {
+            && Arrays.equals(
+                e.referenceScriptHash() != null
+                    ? e.referenceScriptHash()
+                    : e.referenceScript().scriptHash(),
+                targetHash)) {
           return e.referenceScript();
         }
       }

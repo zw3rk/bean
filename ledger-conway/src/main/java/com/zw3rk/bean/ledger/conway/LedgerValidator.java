@@ -3718,6 +3718,20 @@ public final class LedgerValidator implements AdmissionRules {
    * raw bits no coin can carry).
    */
   private void requireMinUtxo(Transaction tx, Transaction.Output output, String what) {
+    // Primitive fast path: when (160 + size) * price fits a signed long, the unsigned coin
+    // comparison needs no BigInteger arithmetic. Only an early pass — a failure still falls
+    // through to the exact path below so the reported minimum is unchanged.
+    long price = pparams.coinsPerUtxoByte();
+    long size = output.serializedSize();
+    if (price >= 0 && size >= 0 && size <= Long.MAX_VALUE - 160L) {
+      long sizedBytes = 160L + size;
+      if (price <= Long.MAX_VALUE / sizedBytes) {
+        long minCoin = sizedBytes * price;
+        if (Long.compareUnsigned(output.value().coin(), minCoin) >= 0) {
+          return;
+        }
+      }
+    }
     BigInteger minCoinExact = pparams.minUtxoExact(output.serializedSize());
     BigInteger outCoinExact = ProtocolParams.unsignedWord64(output.value().coin());
     if (outCoinExact.compareTo(minCoinExact) < 0) {

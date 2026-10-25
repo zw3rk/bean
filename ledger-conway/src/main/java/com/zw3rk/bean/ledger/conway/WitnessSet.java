@@ -289,6 +289,15 @@ public record WitnessSet(
     }
 
     /**
+     * The script bytes <b>without</b> the defensive copy — for read-only consumers (flat-script
+     * decoding) that never retain or mutate the array. The record stays immutable: callers must
+     * treat the result as read-only.
+     */
+    byte[] cborReadOnly() {
+      return cbor;
+    }
+
+    /**
      * The ledger language, in cardano-ledger's {@code Language} order: the {@code ordinal} is the
      * wire value ({@code PlutusV1 = 0} to {@code PlutusV4 = 3}, a derived {@code Enum}), so V1 to
      * V3 keep ordinals 0 to 2 (cardano-ledger {@code 505fa722}, {@code

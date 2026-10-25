@@ -253,7 +253,7 @@ public final class ScriptWellFormedness {
     }
     try {
       UplcFlatDecoder.decode(
-          Phase2Validator.scriptFlat(script.cbor(), script.language()),
+          Phase2Validator.scriptFlat(script.cborReadOnly(), script.language()),
           Phase2Validator.decodeLanguage(script.language()),
           plutusMajor,
           rules);

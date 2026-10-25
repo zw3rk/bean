@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.crypto.BytesKey;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -198,8 +198,8 @@ public final class RewardsCalculator {
     // a pool reaped or re-registered since then is paid its frozen row, as upstream pays it.
     // PERF-BYTES-1: each distinct pool id is hex-encoded once per compute (not once per
     // delegator per loop). Delegation byte arrays are distinct instances per credential (the
-    // snapshot clones them), so the cache is keyed by content via BytesKey.
-    Map<BytesKey, String> poolHexes = new HashMap<>(Math.max(16, pools.size() * 2));
+    // snapshot clones them), so the cache is keyed by content (a borrowed ByteBuffer view).
+    Map<ByteBuffer, String> poolHexes = new HashMap<>(Math.max(16, pools.size() * 2));
     Map<String, Long> poolStake = HashMap.newHashMap(pools.size());
     long activeStake = 0;
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
@@ -426,8 +426,10 @@ public final class RewardsCalculator {
    * Hex-encode {@code pool} via the per-compute {@code cache}, encoding each distinct pool id only
    * once. Returns the same string {@code hex.formatHex(pool)} would.
    */
-  private static String poolHex(byte[] pool, Map<BytesKey, String> cache, HexFormat hex) {
-    BytesKey key = BytesKey.of(pool);
+  private static String poolHex(byte[] pool, Map<ByteBuffer, String> cache, HexFormat hex) {
+    // A borrowed view: no 28-byte clone per delegator — ByteBuffer equals/hashCode are
+    // content-based, so distinct array instances with the same pool id share one entry.
+    ByteBuffer key = ByteBuffer.wrap(pool);
     String id = cache.get(key);
     if (id == null) {
       id = hex.formatHex(pool);
