@@ -689,6 +689,20 @@ public final class Bls12381 {
    * #g1Uncompress}'s and must stay in sync with it.
    */
   private static MemorySegment checkedG1Affine(Arena arena, byte[] pt) {
+    MemorySegment in = arena.allocate(COMP_G1);
+    MemorySegment affine = arena.allocate(P1_AFFINE);
+    checkedG1AffineInto(in, affine, pt);
+    return affine;
+  }
+
+  /**
+   * {@link #checkedG1Affine} into caller-owned segments: validates {@code pt} (length, non-identity
+   * — a {@code null} point fails with a NullPointerException, as before), copies it into the
+   * pre-allocated {@code in}, and uncompresses + subgroup-checks into the pre-allocated {@code
+   * affine}. Lets multi-point loops reuse one segment pair instead of allocating per element.
+   * Throws exactly as {@link #checkedG1Affine} does, including the rethrow operation.
+   */
+  private static void checkedG1AffineInto(MemorySegment in, MemorySegment affine, byte[] pt) {
     if (pt.length != COMP_G1) {
       throw new IllegalArgumentException("G1 point must be " + COMP_G1 + " bytes");
     }
@@ -696,11 +710,15 @@ public final class Bls12381 {
       throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
     }
     try {
-      MemorySegment affine = uncompressG1(arena, pt);
+      MemorySegment.copy(pt, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
+      int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G1 uncompress failed (blst error " + err + ")");
+      }
       if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
       }
-      return affine;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_uncompress", t);
     }
@@ -712,6 +730,20 @@ public final class Bls12381 {
    * message duplicates {@link #g2Uncompress}'s and must stay in sync with it.
    */
   private static MemorySegment checkedG2Affine(Arena arena, byte[] pt) {
+    MemorySegment in = arena.allocate(COMP_G2);
+    MemorySegment affine = arena.allocate(P2_AFFINE);
+    checkedG2AffineInto(in, affine, pt);
+    return affine;
+  }
+
+  /**
+   * {@link #checkedG2Affine} into caller-owned segments: validates {@code pt} (length, non-identity
+   * — a {@code null} point fails with a NullPointerException, as before), copies it into the
+   * pre-allocated {@code in}, and uncompresses + subgroup-checks into the pre-allocated {@code
+   * affine}. Lets multi-point loops reuse one segment pair instead of allocating per element.
+   * Throws exactly as {@link #checkedG2Affine} does, including the rethrow operation.
+   */
+  private static void checkedG2AffineInto(MemorySegment in, MemorySegment affine, byte[] pt) {
     if (pt.length != COMP_G2) {
       throw new IllegalArgumentException("G2 point must be " + COMP_G2 + " bytes");
     }
@@ -719,11 +751,15 @@ public final class Bls12381 {
       throw new IllegalArgumentException("G2 point is the identity (point at infinity)");
     }
     try {
-      MemorySegment affine = uncompressG2(arena, pt);
+      MemorySegment.copy(pt, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G2);
+      int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G2 uncompress failed (blst error " + err + ")");
+      }
       if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
       }
-      return affine;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_uncompress", t);
     }
@@ -785,14 +821,16 @@ public final class Bls12381 {
    */
   static byte[] foldValidG1(List<byte[]> points) {
     try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment aff = arena.allocate(P1_AFFINE);
       MemorySegment acc = arena.allocate(P1);
       MemorySegment proj = arena.allocate(P1);
       for (int i = 0; i < points.size(); i++) {
-        MemorySegment a = checkedG1Affine(arena, points.get(i));
+        checkedG1AffineInto(in, aff, points.get(i));
         if (i == 0) {
-          P1_FROM_AFFINE.invokeExact(acc, a);
+          P1_FROM_AFFINE.invokeExact(acc, aff);
         } else {
-          P1_FROM_AFFINE.invokeExact(proj, a);
+          P1_FROM_AFFINE.invokeExact(proj, aff);
           P1_ADD.invokeExact(acc, acc, proj);
         }
       }
@@ -809,14 +847,16 @@ public final class Bls12381 {
    */
   static byte[] foldValidG2(List<byte[]> points) {
     try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G2);
+      MemorySegment aff = arena.allocate(P2_AFFINE);
       MemorySegment acc = arena.allocate(P2);
       MemorySegment proj = arena.allocate(P2);
       for (int i = 0; i < points.size(); i++) {
-        MemorySegment a = checkedG2Affine(arena, points.get(i));
+        checkedG2AffineInto(in, aff, points.get(i));
         if (i == 0) {
-          P2_FROM_AFFINE.invokeExact(acc, a);
+          P2_FROM_AFFINE.invokeExact(acc, aff);
         } else {
-          P2_FROM_AFFINE.invokeExact(proj, a);
+          P2_FROM_AFFINE.invokeExact(proj, aff);
           P2_ADD.invokeExact(acc, acc, proj);
         }
       }
@@ -839,12 +879,14 @@ public final class Bls12381 {
       return null;
     }
     try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment aff = arena.allocate(P1_AFFINE);
       MemorySegment acc = arena.allocate(P1);
       MemorySegment proj = arena.allocate(P1);
       MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
       for (int i = 0; i < points.size(); i++) {
-        MemorySegment a = checkedG1Affine(arena, points.get(i));
-        P1_FROM_AFFINE.invokeExact(proj, a);
+        checkedG1AffineInto(in, aff, points.get(i));
+        P1_FROM_AFFINE.invokeExact(proj, aff);
         if (!BigInteger.ONE.equals(scalars[i])) {
           scalarSeg.fill((byte) 0);
           writeScalarLE(scalarSeg, scalars[i]);
@@ -871,12 +913,14 @@ public final class Bls12381 {
       return null;
     }
     try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G2);
+      MemorySegment aff = arena.allocate(P2_AFFINE);
       MemorySegment acc = arena.allocate(P2);
       MemorySegment proj = arena.allocate(P2);
       MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
       for (int i = 0; i < points.size(); i++) {
-        MemorySegment a = checkedG2Affine(arena, points.get(i));
-        P2_FROM_AFFINE.invokeExact(proj, a);
+        checkedG2AffineInto(in, aff, points.get(i));
+        P2_FROM_AFFINE.invokeExact(proj, aff);
         if (!BigInteger.ONE.equals(scalars[i])) {
           scalarSeg.fill((byte) 0);
           writeScalarLE(scalarSeg, scalars[i]);
@@ -891,6 +935,72 @@ public final class Bls12381 {
       return compressG2(arena, acc);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_multiScalarMul", t);
+    }
+  }
+
+  /**
+   * {@code finalExp(millerLoop(sigG1, g2Generator))} in a single arena: the validated-G1 signature
+   * is uncompressed and subgroup-checked once, the G2 generator uncompressed without a subgroup
+   * check (exactly as the chained {@code millerLoop} treated it), then one Miller loop and one
+   * final exponentiation. Package-private: only SodiumBlsVote calls it.
+   */
+  static byte[] finalExpMillerLoopValidG1(byte[] sigG1, byte[] g2Generator) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment sigAff = checkedG1Affine(arena, sigG1);
+      MemorySegment genAff = decodeG2Affine(arena, g2Generator);
+      MemorySegment ml = arena.allocate(FP12);
+      MemorySegment out = arena.allocate(FP12);
+      MILLER_LOOP.invokeExact(ml, genAff, sigAff);
+      FINAL_EXP.invokeExact(out, ml);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_finalExp", t);
+    }
+  }
+
+  /**
+   * {@code finalExp(millerLoop(hG1, pkG2))} in a single arena: the validated-G2 key is uncompressed
+   * and subgroup-checked once, {@code hG1} uncompressed without a subgroup check (exactly as the
+   * chained {@code millerLoop} treated it), then one Miller loop and one final exponentiation.
+   * Package-private: only SodiumBlsVote calls it.
+   */
+  static byte[] finalExpMillerLoopValidG2(byte[] hG1, byte[] pkG2) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment pkAff = checkedG2Affine(arena, pkG2);
+      MemorySegment hAff = decodeG1Affine(arena, hG1);
+      MemorySegment ml = arena.allocate(FP12);
+      MemorySegment out = arena.allocate(FP12);
+      MILLER_LOOP.invokeExact(ml, pkAff, hAff);
+      FINAL_EXP.invokeExact(out, ml);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_finalExp", t);
+    }
+  }
+
+  /**
+   * Hash validated G1 signatures in their 96-byte uncompressed form into {@code sha} in a single
+   * arena — the fused {@code hashSigs}: every signature carries the exact {@code validG1}
+   * validation above, and an empty input hashes nothing (as the chained per-signature loop did).
+   * Package-private: only SodiumBlsVote calls it.
+   */
+  static void hashValidatedG1Sigs(List<byte[]> sigs, java.security.MessageDigest sha) {
+    if (sigs.isEmpty()) {
+      return;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment affine = arena.allocate(P1_AFFINE);
+      MemorySegment out = arena.allocate(UNCOMP_G1);
+      byte[] buf = new byte[UNCOMP_G1];
+      for (int i = 0, n = sigs.size(); i < n; i++) {
+        checkedG1AffineInto(in, affine, sigs.get(i));
+        P1_AFFINE_SERIALIZE.invokeExact(out, affine);
+        MemorySegment.copy(out, ValueLayout.JAVA_BYTE, 0, buf, 0, UNCOMP_G1);
+        sha.update(buf, 0, UNCOMP_G1);
+      }
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_g1_serialize", t);
     }
   }
 

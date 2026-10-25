@@ -116,7 +116,11 @@ public final class UplcFlatEncoder {
     }
 
     void writeZigzag(BigInteger n) {
-      if (n.signum() >= 0) {
+      if (n.bitLength() <= 62) {
+        // Fits a signed long after encoding: zigzag directly instead of BigInteger arithmetic.
+        long v = n.longValue();
+        writeNatural((v << 1) ^ (v >> 63));
+      } else if (n.signum() >= 0) {
         writeNatural(n.multiply(BigInteger.TWO));
       } else {
         writeNatural(n.abs().multiply(BigInteger.TWO).subtract(BigInteger.ONE));
