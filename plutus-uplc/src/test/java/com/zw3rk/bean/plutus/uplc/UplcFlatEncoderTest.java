@@ -60,4 +60,18 @@ final class UplcFlatEncoderTest {
     assertDoesNotThrow(() -> m.invoke(w, BigInteger.valueOf(42)));
     assertDoesNotThrow(() -> m.invoke(w, BigInteger.ONE.shiftLeft(100)));
   }
+
+  @Test
+  void ensureCapacityRejectsOverflowInsteadOfLoopingForever() throws Exception {
+    Class<?> writerClass = Class.forName("com.zw3rk.bean.plutus.uplc.UplcFlatEncoder$Writer");
+    Method ensure = writerClass.getDeclaredMethod("ensureCapacity", int.class);
+    ensure.setAccessible(true);
+    java.lang.reflect.Field lenField = writerClass.getDeclaredField("len");
+    lenField.setAccessible(true);
+    Object w = newWriter();
+    lenField.setInt(w, 1 << 30);
+    InvocationTargetException e =
+        assertThrows(InvocationTargetException.class, () -> ensure.invoke(w, 1 << 30));
+    assertInstanceOf(IllegalArgumentException.class, e.getCause());
+  }
 }

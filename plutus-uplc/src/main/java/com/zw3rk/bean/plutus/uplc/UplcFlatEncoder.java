@@ -42,19 +42,21 @@ public final class UplcFlatEncoder {
     int bitCount = 0;
 
     private void appendByte(int b) {
-      if (len == buf.length) {
-        buf = Arrays.copyOf(buf, len * 2);
-      }
+      ensureCapacity(1);
       buf[len++] = (byte) b;
     }
 
     private void ensureCapacity(int additional) {
-      if ((long) len + additional > buf.length) {
-        int cap = buf.length;
-        while ((long) cap < (long) len + additional) {
-          cap *= 2;
+      long required = (long) len + additional;
+      if (required > Integer.MAX_VALUE - 8) {
+        throw new IllegalArgumentException("flat buffer exceeds maximum size: " + required);
+      }
+      if (required > buf.length) {
+        long cap = Math.max(1L, buf.length);
+        while (cap < required) {
+          cap = Math.min(Integer.MAX_VALUE - 8L, cap * 2);
         }
-        buf = Arrays.copyOf(buf, cap);
+        buf = Arrays.copyOf(buf, (int) cap);
       }
     }
 

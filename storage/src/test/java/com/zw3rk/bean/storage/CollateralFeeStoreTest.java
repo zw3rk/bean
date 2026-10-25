@@ -135,4 +135,160 @@ final class CollateralFeeStoreTest {
     s.markCompleteFromGenesis();
     assertTrue(s.completeFromGenesis());
   }
+
+  @Test
+  void recordRejectsNullOrExcessiveFeeCountWithoutTouchingDisk(@TempDir Path dir) {
+    try (CollateralFeeStore s = CollateralFeeStore.open(dir)) {
+      org.junit.jupiter.api.Assertions.assertThrows(
+          NullPointerException.class, () -> s.record(10L, filled(0xA1), null));
+      List<CollateralFeeStore.Fee> tooMany =
+          java.util.Collections.nCopies(
+              (1 << 16) + 1, new CollateralFeeStore.Fee(filled(0x01), 5L));
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class, () -> s.record(10L, filled(0xA1), tooMany));
+      assertEquals(0, s.blockCount());
+    }
+  }
+
+  @Test
+  void failedForceTruncatesPartialBytesAndPoisonsStore(@TempDir Path dir) throws Exception {
+    try (CollateralFeeStore s = CollateralFeeStore.open(dir)) {
+      s.record(10L, filled(0xA1), List.of(new CollateralFeeStore.Fee(filled(0x01), 5L)));
+      long goodSize = Files.size(dir.resolve(CollateralFeeStore.DATA_FILE));
+
+      java.lang.reflect.Field chField = CollateralFeeStore.class.getDeclaredField("channel");
+      chField.setAccessible(true);
+      java.nio.channels.FileChannel real = (java.nio.channels.FileChannel) chField.get(s);
+      chField.set(s, new FailingForceFileChannel(real));
+
+      org.junit.jupiter.api.Assertions.assertThrows(
+          StorageException.class,
+          () -> s.record(11L, filled(0xA2), List.of(new CollateralFeeStore.Fee(filled(0x02), 6L))));
+      assertEquals(
+          goodSize,
+          Files.size(dir.resolve(CollateralFeeStore.DATA_FILE)),
+          "failed force truncates the un-forced record back to writeOffset");
+      assertEquals(OptionalLong.empty(), s.fee(filled(0xA2), filled(0x02)));
+      org.junit.jupiter.api.Assertions.assertThrows(
+          StorageException.class,
+          () -> s.record(12L, filled(0xA3), List.of(new CollateralFeeStore.Fee(filled(0x03), 7L))),
+          "poisoned store refuses subsequent appends");
+      org.junit.jupiter.api.Assertions.assertThrows(
+          StorageException.class,
+          s::markCompleteFromGenesis,
+          "poisoned store refuses completeness marker");
+    }
+    try (CollateralFeeStore reopened = CollateralFeeStore.open(dir)) {
+      assertEquals(OptionalLong.of(5L), reopened.fee(filled(0xA1), filled(0x01)));
+      assertEquals(
+          OptionalLong.empty(),
+          reopened.fee(filled(0xA2), filled(0x02)),
+          "the failed record does not resurrect on reopen");
+    }
+  }
+
+  private static final class FailingForceFileChannel extends java.nio.channels.FileChannel {
+    private final java.nio.channels.FileChannel delegate;
+    private boolean failNextForce = true;
+
+    FailingForceFileChannel(java.nio.channels.FileChannel delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public int read(java.nio.ByteBuffer dst) throws java.io.IOException {
+      return delegate.read(dst);
+    }
+
+    @Override
+    public long read(java.nio.ByteBuffer[] dsts, int offset, int length)
+        throws java.io.IOException {
+      return delegate.read(dsts, offset, length);
+    }
+
+    @Override
+    public int write(java.nio.ByteBuffer src) throws java.io.IOException {
+      return delegate.write(src);
+    }
+
+    @Override
+    public long write(java.nio.ByteBuffer[] srcs, int offset, int length)
+        throws java.io.IOException {
+      return delegate.write(srcs, offset, length);
+    }
+
+    @Override
+    public long position() throws java.io.IOException {
+      return delegate.position();
+    }
+
+    @Override
+    public java.nio.channels.FileChannel position(long newPosition) throws java.io.IOException {
+      return delegate.position(newPosition);
+    }
+
+    @Override
+    public long size() throws java.io.IOException {
+      return delegate.size();
+    }
+
+    @Override
+    public java.nio.channels.FileChannel truncate(long size) throws java.io.IOException {
+      return delegate.truncate(size);
+    }
+
+    @Override
+    public void force(boolean metaData) throws java.io.IOException {
+      if (failNextForce) {
+        failNextForce = false;
+        throw new java.io.IOException("simulated fsync failure");
+      }
+      delegate.force(metaData);
+    }
+
+    @Override
+    public long transferTo(long position, long count, java.nio.channels.WritableByteChannel target)
+        throws java.io.IOException {
+      return delegate.transferTo(position, count, target);
+    }
+
+    @Override
+    public long transferFrom(java.nio.channels.ReadableByteChannel src, long position, long count)
+        throws java.io.IOException {
+      return delegate.transferFrom(src, position, count);
+    }
+
+    @Override
+    public int read(java.nio.ByteBuffer dst, long position) throws java.io.IOException {
+      return delegate.read(dst, position);
+    }
+
+    @Override
+    public int write(java.nio.ByteBuffer src, long position) throws java.io.IOException {
+      return delegate.write(src, position);
+    }
+
+    @Override
+    public java.nio.MappedByteBuffer map(MapMode mode, long position, long size)
+        throws java.io.IOException {
+      return delegate.map(mode, position, size);
+    }
+
+    @Override
+    public java.nio.channels.FileLock lock(long position, long size, boolean shared)
+        throws java.io.IOException {
+      return delegate.lock(position, size, shared);
+    }
+
+    @Override
+    public java.nio.channels.FileLock tryLock(long position, long size, boolean shared)
+        throws java.io.IOException {
+      return delegate.tryLock(position, size, shared);
+    }
+
+    @Override
+    protected void implCloseChannel() throws java.io.IOException {
+      delegate.close();
+    }
+  }
 }

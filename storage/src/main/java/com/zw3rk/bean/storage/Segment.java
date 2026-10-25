@@ -626,6 +626,27 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot append");
     }
+    if (hash == null || hash.length == 0 || hash.length > MAX_HASH_LEN) {
+      throw new IllegalArgumentException(
+          "block hash length must be in [1, "
+              + MAX_HASH_LEN
+              + "]: "
+              + (hash == null ? "null" : hash.length));
+    }
+    if (header == null || header.length > MAX_BLOCK_LEN) {
+      throw new IllegalArgumentException(
+          "block header length must be in [0, "
+              + MAX_BLOCK_LEN
+              + "]: "
+              + (header == null ? "null" : header.length));
+    }
+    if (body == null || body.length > MAX_BLOCK_LEN) {
+      throw new IllegalArgumentException(
+          "block body length must be in [0, "
+              + MAX_BLOCK_LEN
+              + "]: "
+              + (body == null ? "null" : body.length));
+    }
     healTornTail(); // never write a record in front of a recorded torn tail (S-IMM-ENOSPC)
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);

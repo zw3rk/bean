@@ -224,7 +224,7 @@ public final class CborWriter {
       throw new IllegalArgumentException("Odd-length hex string");
     }
     for (int i = 0, n = hex.length(); i < n; i++) {
-      if (Character.digit(hex.charAt(i), 16) < 0) {
+      if (hexNibble(hex.charAt(i)) < 0) {
         throw new IllegalArgumentException("Invalid hex digit at index " + i);
       }
     }
@@ -232,11 +232,22 @@ public final class CborWriter {
     writeTypeAndArgument(2, byteLen);
     ensure(byteLen);
     for (int i = 0, n = hex.length(); i < n; i += 2) {
-      buf[len++] =
-          (byte)
-              ((Character.digit(hex.charAt(i), 16) << 4) | Character.digit(hex.charAt(i + 1), 16));
+      buf[len++] = (byte) ((hexNibble(hex.charAt(i)) << 4) | hexNibble(hex.charAt(i + 1)));
     }
     return this;
+  }
+
+  private static int hexNibble(char c) {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+      return c - 'A' + 10;
+    }
+    return -1;
   }
 
   /**
