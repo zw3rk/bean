@@ -69,12 +69,16 @@ public final class LeiosFetchClient {
    * {@code ebHashes.size() + 1} receives.
    */
   public List<LeiosFetch.Block> fetchBlocks(List<byte[]> ebHashes) {
-    channel.send(new LeiosFetch.MultiBlockRequest(ebHashes).encode());
-    List<LeiosFetch.Block> blocks = new ArrayList<>();
-    Set<ByteBuffer> requested = new HashSet<>();
-    for (byte[] h : ebHashes) {
-      requested.add(ByteBuffer.wrap(h.clone()));
+    // The request owns a private copy of the hashes (see MultiBlockRequest), so the set below
+    // wraps those copies instead of cloning the caller's arrays a second time.
+    LeiosFetch.MultiBlockRequest request = new LeiosFetch.MultiBlockRequest(ebHashes);
+    channel.send(request.encode());
+
+    Set<ByteBuffer> requested = new HashSet<>(request.ebHashes().size() * 2);
+    for (byte[] h : request.ebHashes()) {
+      requested.add(ByteBuffer.wrap(h));
     }
+    List<LeiosFetch.Block> blocks = new ArrayList<>();
     Set<ByteBuffer> seen = new HashSet<>();
     while (true) {
       LeiosFetch msg = channel.receive(LeiosFetch::decode, messageTimeoutNanos);

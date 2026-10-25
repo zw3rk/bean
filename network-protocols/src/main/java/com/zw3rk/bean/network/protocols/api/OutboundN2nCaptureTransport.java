@@ -322,7 +322,7 @@ public final class OutboundN2nCaptureTransport
                   forward.peer(),
                   forward.point(),
                   forward.tip(),
-                  forward.rawHeaderCbor(),
+                  forward.rawHeaderCborForCapture(),
                   forward.at()));
           return;
         }
@@ -632,6 +632,10 @@ public final class OutboundN2nCaptureTransport
       @Override
       public byte[] rawHeaderCbor() {
         return rawHeaderCbor.clone();
+      }
+
+      byte[] rawHeaderCborForCapture() {
+        return rawHeaderCbor;
       }
     }
 
@@ -985,7 +989,7 @@ public final class OutboundN2nCaptureTransport
         List<byte[]> blocks =
             new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
                 .fetchRange(ApiPoints.toInternal(point), ApiPoints.toInternal(point));
-        return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst().clone());
+        return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst());
       }
     }
 

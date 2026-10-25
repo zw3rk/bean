@@ -175,11 +175,13 @@ public final class LeiosVoteBuffer implements LeiosServable {
         if (!isShapeValid(vote)) {
           continue;
         }
-        // R3-S3-014: probe without cloning — allocate the owning key only for a new vote.
-        if (dedup.contains(VoteKey.probe(vote))) {
+        // R3-S3-014: probe without cloning — promote to an owning key only for a new vote.
+        VoteKey key = VoteKey.probe(vote);
+        if (dedup.contains(key)) {
           continue; // already held — a buggy/hostile producer cannot multiply one vote
         }
-        dedup.add(voteKey(vote));
+        key.ownBytes();
+        dedup.add(key);
         if (nextIndex - headIndex == ring.length) {
           DemoLeiosNotify.Vote evicted = ring[(int) (headIndex % ring.length)];
           dedup.remove(VoteKey.probe(evicted));
@@ -226,10 +228,20 @@ public final class LeiosVoteBuffer implements LeiosServable {
    * instead of formatting and hashing variable-length hex strings.
    */
   static final class VoteKey {
-    private final byte[] rbHash;
+    private byte[] rbHash;
     private final int voterId;
-    private final byte[] signature;
+    private byte[] signature;
     private final int hashCode;
+
+    /**
+     * Promote a probe to an owning key in place: clone the borrowed arrays so the key stays valid
+     * after the vote's bytes are reused or mutated. The contents are unchanged, so the precomputed
+     * hash stays exact.
+     */
+    void ownBytes() {
+      rbHash = rbHash.clone();
+      signature = signature.clone();
+    }
 
     VoteKey(byte[] rbHash, int voterId, byte[] signature) {
       this(rbHash, voterId, signature, true);

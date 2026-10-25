@@ -81,11 +81,13 @@ public final class LeiosEbProducer {
         break; // budget exhausted; preserve mempool order
       }
       refs.add(new DemoLeiosFetch.TxRef(Blake2b.hash256(body), body.length));
-      packed.add(body.clone());
+      packed.add(body);
       total += body.length;
     }
     DemoLeiosFetch.Block eb = new DemoLeiosFetch.Block(refs);
-    return new ForgedEb(new DemoPoint(slot, eb.computeEbHash()), eb, packed);
+    // `eb` was built from the references alone, so its bytes are already the canonical encoding
+    // `computeEbHash` would re-encode: hash them directly.
+    return new ForgedEb(new DemoPoint(slot, Blake2b.hash256(eb.ebBytes())), eb, packed);
   }
 
   /**

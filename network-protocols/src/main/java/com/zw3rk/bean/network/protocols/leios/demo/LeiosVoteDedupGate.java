@@ -88,11 +88,14 @@ public final class LeiosVoteDedupGate {
     synchronized (seen) {
       for (int i = 0; i < batch.size(); i++) {
         DemoLeiosNotify.Vote vote = batch.get(i);
-        // R3-S3-015: probe without cloning — allocate the owning key only for a new vote.
-        boolean duplicate =
-            vote == null
-                || seen.contains(LeiosVoteBuffer.VoteKey.probe(vote))
-                || !seen.add(LeiosVoteBuffer.voteKey(vote));
+        // R3-S3-015: probe without cloning — promote to an owning key only for a new vote.
+        LeiosVoteBuffer.VoteKey candidate =
+            vote == null ? null : LeiosVoteBuffer.VoteKey.probe(vote);
+        boolean duplicate = candidate == null || seen.contains(candidate);
+        if (!duplicate) {
+          candidate.ownBytes();
+          duplicate = !seen.add(candidate);
+        }
         if (duplicate) {
           duplicateCount.incrementAndGet();
           if (fresh == null) {
