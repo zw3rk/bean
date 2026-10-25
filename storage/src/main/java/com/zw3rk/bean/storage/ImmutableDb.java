@@ -500,6 +500,15 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
+   * As {@link #blockNo(HashKey)} but unboxed: the entry's block number, or {@code emptyValue} when
+   * absent — for hot paths that must not allocate an {@link OptionalLong} per probe.
+   */
+  long blockNoOrElse(HashKey key, long emptyValue) {
+    Entry e = byHash.get(key);
+    return e == null ? emptyValue : e.blockNo();
+  }
+
+  /**
    * The stored body length of the block with header hash {@code hash}, from the heap index alone —
    * <b>no segment read</b>, so {@link #bodyReadCount()} is untouched (N-BFPRE, the same index-only
    * discipline as {@link #blockNo}).

@@ -117,7 +117,7 @@ final class BuiltinCbor {
       encodeCborHeader(out, 0, 1, u);
       return out;
     } else if (n.compareTo(WORD64_MIN) >= 0) {
-      long u = n.negate().subtract(BigInteger.ONE).longValue();
+      long u = n.not().longValue();
       byte[] out = new byte[headerSize(u)];
       encodeCborHeader(out, 0, 1, u);
       return out;
@@ -125,9 +125,11 @@ final class BuiltinCbor {
     return new CborWriter().writeInteger(n).toByteArray();
   }
 
+  /** {@code 2^64}, hoisted: the bignum boundary probed on every wide integer. */
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
   /** {@code 2^64 - 1}. Integers in {@code [-2^64, 2^64 - 1]} use an ordinary CBOR head. */
-  private static final BigInteger WORD64_MAX =
-      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+  private static final BigInteger WORD64_MAX = TWO_POW_64.subtract(BigInteger.ONE);
 
   /** {@code -2^64}, which is {@code -1 - (2^64 - 1)}. */
   private static final BigInteger WORD64_MIN = WORD64_MAX.negate().subtract(BigInteger.ONE);
@@ -146,8 +148,7 @@ final class BuiltinCbor {
     if (i.signum() >= 0) {
       return prefix((byte) 0xC2, canonicalBytes(unsignedMagnitude(i)));
     }
-    return prefix(
-        (byte) 0xC3, canonicalBytes(unsignedMagnitude(i.negate().subtract(BigInteger.ONE))));
+    return prefix((byte) 0xC3, canonicalBytes(unsignedMagnitude(i.not())));
   }
 
   /**
@@ -205,7 +206,7 @@ final class BuiltinCbor {
         writeMajorHead(out, 1, -1L - n.longValue());
         return;
       }
-      BigInteger m = n.negate().subtract(BigInteger.ONE); // -1 - n = |n| - 1, >= 0
+      BigInteger m = n.not(); // -1 - n = |n| - 1, >= 0
       if (m.bitLength() <= 64) {
         writeMajorHead(out, 1, m.longValue());
       } else {
@@ -233,7 +234,7 @@ final class BuiltinCbor {
       return;
     }
     out.write(0xC3);
-    canonicalBytesInto(unsignedMagnitude(i.negate().subtract(BigInteger.ONE)), out);
+    canonicalBytesInto(unsignedMagnitude(i.not()), out);
   }
 
   /**
@@ -584,10 +585,8 @@ final class BuiltinCbor {
         return BigInteger.valueOf(-1L - v);
       }
       // An 8-byte width with the high bit set: the true magnitude is v + 2^64.
-      return BigInteger.valueOf(v)
-          .add(BigInteger.ONE.shiftLeft(64))
-          .negate()
-          .subtract(BigInteger.ONE);
+      // .not() is -x - 1 without the intermediate negation object.
+      return BigInteger.valueOf(v).add(TWO_POW_64).not();
     } else if (majorType == 6 && (additional == 2 || additional == 3)) {
       // Tagged bignum: tag 2 = positive, tag 3 = negative. The 1-byte tag
       // (0xC2/0xC3) is followed by the magnitude byte string — skip the tag.
@@ -596,7 +595,7 @@ final class BuiltinCbor {
       BigInteger n = new BigInteger(1, bytes); // unsigned
       if (additional == 3) {
         // Negative bignum: tag 3 means -(n+1)
-        n = n.negate().subtract(BigInteger.ONE);
+        n = n.not();
       }
       return n;
     } else {
@@ -665,7 +664,7 @@ final class BuiltinCbor {
     long v = decodeCborLength(cbor, posRef, additional);
     // additional==27 may carry an unsigned 64-bit value that overflowed signed long: correct it.
     if (additional == 27 && v < 0) {
-      return BigInteger.valueOf(v).add(BigInteger.ONE.shiftLeft(64));
+      return BigInteger.valueOf(v).add(TWO_POW_64);
     }
     return BigInteger.valueOf(v);
   }

@@ -72,8 +72,12 @@ final class ExMemory {
     if (abs.signum() == 0) {
       return 0;
     }
-    BigInteger words =
-        abs.subtract(BigInteger.ONE).divide(BigInteger.valueOf(8)).add(BigInteger.ONE);
+    if (abs.bitLength() <= 63) {
+      // Fits a long: plain arithmetic, no BigInteger divide.
+      long value = abs.longValue();
+      return ((value - 1) / 8) + 1;
+    }
+    BigInteger words = abs.subtract(BigInteger.ONE).shiftRight(3).add(BigInteger.ONE);
     return clampToLong(words);
   }
 
