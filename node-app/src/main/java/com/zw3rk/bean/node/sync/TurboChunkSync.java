@@ -185,12 +185,15 @@ public final class TurboChunkSync {
         for (ImmutableChunk.Block b : blocks) {
           raw.add(b.raw());
         }
+        // Decode once: the prefix drop and the store below share the batch's metas instead of
+        // decoding the remaining suffix a second time.
+        ChainStore.DecodedBatch batch = store.decodeBatch(raw);
         if (idx == startChunk) {
           // P38: a run killed mid-chunk left a stored prefix of this chunk; continue after it.
-          raw = store.dropStoredPrefix(raw);
+          batch = store.dropStoredPrefix(batch);
         }
-        if (!raw.isEmpty()) {
-          store.applyAndStore(raw);
+        if (!batch.blocks().isEmpty()) {
+          store.applyAndStore(batch);
         }
         budget.lock();
         try {

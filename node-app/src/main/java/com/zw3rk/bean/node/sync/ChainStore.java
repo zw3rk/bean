@@ -17,8 +17,9 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.HeaderFacts;
-import com.zw3rk.bean.consensus.SegwitBlock;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -201,19 +202,39 @@ public final class ChainStore implements SyncStore {
    * contains the tip is refused as before.
    */
   public List<byte[]> dropStoredPrefix(List<byte[]> blocks) {
+    return dropStoredPrefix(decodeBatch(blocks)).blocks();
+  }
+
+  /**
+   * Decode a batch once, keeping each block aligned with its {@link Meta}. A caller that chains
+   * {@link #dropStoredPrefix(DecodedBatch)} and {@link #applyAndStore(DecodedBatch)} decodes every
+   * block exactly once instead of re-decoding the remaining suffix after the prefix drop.
+   */
+  DecodedBatch decodeBatch(List<byte[]> blocks) {
+    return new DecodedBatch(blocks, blocks.parallelStream().map(this::decodeMeta).toList());
+  }
+
+  /**
+   * The {@link DecodedBatch} form of {@link #dropStoredPrefix(List)}: drops the stored prefix by
+   * hash comparison and returns the remaining blocks together with their already-decoded metas,
+   * still aligned, so a chained {@link #applyAndStore(DecodedBatch)} reuses them.
+   */
+  DecodedBatch dropStoredPrefix(DecodedBatch batch) {
+    List<byte[]> blocks = batch.blocks();
     if (lastHash == null || blocks.isEmpty()) {
-      return blocks;
+      return batch;
     }
-    List<Meta> metas = blocks.parallelStream().map(this::decodeMeta).toList();
+    List<Meta> metas = batch.metas();
     if (Arrays.equals(metas.get(0).prevHash(), lastHash)) {
-      return blocks;
+      return batch;
     }
     for (int i = 0; i < metas.size(); i++) {
       if (Arrays.equals(metas.get(i).hash(), lastHash)) {
-        return blocks.subList(i + 1, blocks.size());
+        return new DecodedBatch(
+            blocks.subList(i + 1, blocks.size()), metas.subList(i + 1, metas.size()));
       }
     }
-    return blocks;
+    return batch;
   }
 
   /** The {@code cardanoBlock} arm of a Byron epoch boundary block. */
@@ -226,8 +247,24 @@ public final class ChainStore implements SyncStore {
    * One block's arm, chain-point metadata + its verbatim header bytes (for re-serving). {@code
    * byronEpoch} is the epoch a Byron block names, and -1 for every other block.
    */
-  private record Meta(
-      int arm, long byronEpoch, long slot, byte[] hash, byte[] prevHash, byte[] header) {}
+  /**
+   * One decoded block header plus its body hash. {@code bodyHash} is the header-committed {@code
+   * block_body_hash} recomputed from the body segments during decode (null for Byron, which carries
+   * no such commitment). Package-visible so {@link TurboChunkSync} can decode a chunk once and hand
+   * the batch to {@link #applyAndStore(DecodedBatch)} without re-decoding the blocks {@link
+   * #dropStoredPrefix} already walked.
+   */
+  record Meta(
+      int arm,
+      long byronEpoch,
+      long slot,
+      byte[] hash,
+      byte[] prevHash,
+      byte[] header,
+      byte[] bodyHash) {}
+
+  /** A chunk's blocks together with their already-decoded {@link Meta}s, in the same order. */
+  record DecodedBatch(List<byte[]> blocks, List<Meta> metas) {}
 
   /**
    * Validate a batch of era-tagged blocks (in chain order) and append them to the store. The
@@ -249,10 +286,21 @@ public final class ChainStore implements SyncStore {
    * continuity before the fold also means a bad batch costs no witness verification at all.
    */
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
-    // Phase 1 — compute each block's (slot, hash, prevHash, header) in PARALLEL. The per-block
-    // Blake2b header hash is pure + independent and was a serial store cost; the parallel map keeps
-    // encounter order so the in-order checks + append below are unchanged (M8-net #29).
-    List<Meta> metas = eraTaggedBlocks.parallelStream().map(this::decodeMeta).toList();
+    applyAndStore(decodeBatch(eraTaggedBlocks));
+  }
+
+  /**
+   * The {@link DecodedBatch} form of {@link #applyAndStore(List)}: validates and stores blocks
+   * whose {@link Meta}s are already decoded (e.g. by a chained {@link #dropStoredPrefix}), so the
+   * remaining suffix is not decoded a second time.
+   */
+  void applyAndStore(DecodedBatch batch) {
+    List<byte[]> eraTaggedBlocks = batch.blocks();
+    // Phase 1 — each block's (slot, hash, prevHash, header, bodyHash) was decoded in PARALLEL by
+    // decodeBatch. The per-block Blake2b header hash is pure + independent and was a serial store
+    // cost; the parallel map keeps encounter order so the in-order checks + append below are
+    // unchanged (M8-net #29).
+    List<Meta> metas = batch.metas();
     // Phase 2 — continuity, BEFORE any ledger fold or append (A-HIGH-07). Each block must link onto
     // its predecessor in this batch, and the first onto the stored tip. The first block of an empty
     // store has no stored predecessor: it must be the chain's first block (P23).
@@ -660,14 +708,110 @@ public final class ChainStore implements SyncStore {
           b.absoluteSlot(byronSlotsPerEpoch),
           b.hash(),
           b.prevHash(),
-          byronHeaderBytes(r));
+          byronHeaderBytes(r),
+          null); // Byron carries no block_body_hash commitment
     }
-    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
+    long blockFields =
+        r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
     byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     EraHeaderPoint p = EraHeaderPoint.fromSegwitHeader(arm, header);
-    requireBodyMatchesHeader(arm, eraTaggedBlock, header, p);
-    return new Meta(arm, -1, p.slot(), p.headerHash(), p.prevHash(), header);
+    // The reader is now positioned at element 1 (the first body section): hash the body
+    // segments directly instead of re-decoding the whole block from byte 0. Null only for a
+    // CIP-176 non-segregated Dijkstra body, whose accept-either framing needs the full decode.
+    // A Meta only exists for a block whose body hashed to its header's commitment.
+    byte[] bodyHash;
+    boolean matches;
+    try {
+      byte[] committed = HeaderFacts.decodeBlockArm(arm, header).blockBodyHash();
+      bodyHash = computeSegwitBodyHash(r, blockFields, arm);
+      if (bodyHash == null) {
+        BlockView v = BlockView.decode(eraTaggedBlock);
+        matches = v.bodyHashMatches(committed);
+        bodyHash = v.computedBodyHash();
+      } else {
+        matches = Arrays.equals(bodyHash, committed);
+      }
+    } catch (RuntimeException e) {
+      throw new ProtocolException(
+          "[BODY] from-genesis block "
+              + shortHex(p.headerHash())
+              + " has a body or header that cannot be read for the body-hash check: "
+              + e.getMessage());
+    }
+    if (!matches) {
+      throw new ProtocolException(
+          "[BODY] from-genesis block "
+              + shortHex(p.headerHash())
+              + " at slot "
+              + Long.toUnsignedString(p.slot())
+              + ": the body does not hash to the header's block_body_hash — refusing the batch"
+              + " rather than appending it to the permanent store");
+    }
+    return new Meta(arm, -1, p.slot(), p.headerHash(), p.prevHash(), header, bodyHash);
   }
+
+  /**
+   * Recompute {@code block_body_hash} = Blake2b256(|| Blake2b256(segment)) over the eraBlock body
+   * segments, reading them straight from the positioned reader: each segment starts where the
+   * previous ended and ends where the node's decoder ({@link TxPartGrammar#skipBodySegment} for
+   * segregated bodies, one whole item for a CIP-176 body) ends it — the exact cuts {@link
+   * SegwitBlock#computedBodyHash} and {@link BlockView#computedBodyHash} hash, so the result is
+   * byte-identical without decoding a single transaction, witness set, or auxiliary entry.
+   *
+   * @param r reader positioned at element 1 of the eraBlock array (just after the header)
+   * @param blockFields the eraBlock array header: definite length, or -1 when indefinite
+   * @return the body hash, or null for a CIP-176 non-segregated Dijkstra body (a single whole
+   *     segment), whose accept-either framing rule has no segment form
+   */
+  private static byte[] computeSegwitBodyHash(CborReader r, long blockFields, int arm) {
+    boolean indefinite = blockFields < 0;
+    long segmentCount;
+    boolean segregated;
+    if (arm >= 2 && arm <= 4) {
+      if (!indefinite && blockFields != 4) {
+        throw new IllegalArgumentException("no block record arity for block arm " + arm);
+      }
+      segmentCount = 3;
+      segregated = true;
+    } else if (arm == 5 || arm == 6 || arm == 7) {
+      if (!indefinite && blockFields != 5) {
+        throw new IllegalArgumentException("no block record arity for block arm " + arm);
+      }
+      segmentCount = 4;
+      segregated = true;
+    } else if (arm == 8) {
+      if (indefinite || blockFields == 2) {
+        return null; // CIP-176 non-segregated body: the full-decode fallback verifies it
+      }
+      if (blockFields != 5 && blockFields != 7) {
+        throw new IllegalArgumentException("no block record arity for block arm " + arm);
+      }
+      segmentCount = blockFields - 1;
+      segregated = true;
+    } else {
+      throw new IllegalArgumentException("no block record arity for block arm " + arm);
+    }
+    int decoderVersion = TxPartGrammar.decoderVersionOfBlockArm(arm);
+    byte[] concat = new byte[(int) segmentCount * 32];
+    for (int i = 0; i < segmentCount; i++) {
+      long start = r.position();
+      if (segregated) {
+        TxPartGrammar.skipBodySegment(r, i, decoderVersion);
+      } else {
+        r.skipValue();
+      }
+      System.arraycopy(Blake2b.hash256(r.copyBytes(start, r.position())), 0, concat, i * 32, 32);
+    }
+    if (indefinite && !r.tryReadBreak()) {
+      throw new IllegalArgumentException("excess terms in indefinite-length era block");
+    }
+    return Blake2b.hash256(concat);
+  }
+
+  // Note: body-hash verification now happens inside decodeMeta via computeSegwitBodyHash
+  // (segment hashing, no full decode), with the CIP-176 non-segregated Dijkstra accept-either
+  // rule falling back to the full BlockView decode there. There is no separate post-decode
+  // check: a Meta only exists for a block whose body hashed to its header's commitment.
 
   /**
    * P24: the body must hash to the {@code block_body_hash} the header commits to. cardano-ledger
@@ -676,33 +820,10 @@ public final class ChainStore implements SyncStore {
    * (header hash only) nor the vkey witnesses (they sign the transaction id) bind the body to its
    * header. Byron's body proof is not checked here.
    */
-  private static void requireBodyMatchesHeader(
-      int arm, byte[] eraTaggedBlock, byte[] header, EraHeaderPoint point) {
-    boolean matches;
-    try {
-      byte[] committed = HeaderFacts.decodeBlockArm(arm, header).blockBodyHash();
-      if (arm >= BlockView.CONWAY_BLOCK) {
-        matches = BlockView.decode(eraTaggedBlock).bodyHashMatches(committed);
-      } else {
-        matches = Arrays.equals(SegwitBlock.decode(eraTaggedBlock).computedBodyHash(), committed);
-      }
-    } catch (RuntimeException e) {
-      throw new ProtocolException(
-          "[BODY] from-genesis block "
-              + shortHex(point.headerHash())
-              + " has a body or header that cannot be read for the body-hash check: "
-              + e.getMessage());
-    }
-    if (!matches) {
-      throw new ProtocolException(
-          "[BODY] from-genesis block "
-              + shortHex(point.headerHash())
-              + " at slot "
-              + Long.toUnsignedString(point.slot())
-              + ": the body does not hash to the header's block_body_hash — refusing the batch"
-              + " rather than appending it to the permanent store");
-    }
-  }
+  // Note: the old requireBodyMatchesHeader full-decode check now lives inside decodeMeta (see
+  // computeSegwitBodyHash): the body hash is verified while the segments are still under the
+  // reader, and only the CIP-176 non-segregated Dijkstra accept-either rule still needs the
+  // full BlockView decode.
 
   /**
    * The verbatim Byron header bytes (element 0 of the block's {@code [header, body, extra]} inner

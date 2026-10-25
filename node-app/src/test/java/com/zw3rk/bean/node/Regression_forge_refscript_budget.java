@@ -51,8 +51,8 @@ import org.junit.jupiter.api.Test;
  * every stock node rejects.
  *
  * <p>Five such transactions (1 024 000 bytes) fit under 1 048 576; the sixth must be left for a
- * later block (here: the EB overflow share), and so must everything after it, as upstream's
- * mempool snapshot takes a prefix.
+ * later block (here: the EB overflow share), and so must everything after it, as upstream's mempool
+ * snapshot takes a prefix.
  */
 final class Regression_forge_refscript_budget {
 
@@ -246,7 +246,7 @@ final class Regression_forge_refscript_budget {
     w.writeUInt(0); // 0  minFeeA
     w.writeUInt(0); // 1  minFeeB
     w.writeUInt(90_112); // 2  maxBlockBodySize
-    w.writeUInt(0); // 3  maxTxSize
+    w.writeUInt(16_384); // 3  maxTxSize
     w.writeUInt(1_100); // 4  maxBlockHeaderSize
     w.writeUInt(0); // 5  keyDeposit
     w.writeUInt(0); // 6  poolDeposit

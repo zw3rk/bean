@@ -29,8 +29,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>A self-forge is appended by {@code ForgeLoop} and then folded on the producer thread, while a
  * network follow may be folding concurrently. The underlying composite is atomic within one call,
  * but it is not a cross-caller monitor. This coordinator supplies that single writer. A reorg batch
- * holds the lock from {@link #beginReorgBatch()} through {@link #endReorgBatch()}, so local adoption
- * cannot interleave with its rollback/apply sequence.
+ * holds the lock from {@link #beginReorgBatch()} through {@link #endReorgBatch()}, so local
+ * adoption cannot interleave with its rollback/apply sequence.
  */
 final class AdoptionSinkCoordinator implements BlockSink {
   private final BlockSink delegate;
@@ -67,6 +67,11 @@ final class AdoptionSinkCoordinator implements BlockSink {
    * block — so the block is unwound. {@code afterApply} (the mempool drain of the block's
    * transactions) runs inside the lock for the same reason: a rollback that re-admits drained
    * transactions must never run between the apply and the drain.
+   *
+   * <p>Lock order: callers must hold the chainDb monitor while calling this method. The canonical
+   * order is chainDb -&gt; {@code lock} (see {@link ReorgCoordinator#reorgReportingGuarded} and
+   * {@link ProducerWiring#selfAdoptForged}); acquiring them in the opposite order deadlocks against
+   * a concurrent reorg.
    *
    * @return whether the block was applied; {@code false} means it was displaced and nothing ran
    */
