@@ -165,6 +165,21 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   private record EbSizes(long totalTxBytes, long offeredSize) {}
 
+  /**
+   * Both sizes of one EB in a single reference-list pass: the closure byte sum ({@code
+   * Block.totalTxBytes}) and the offered reference-list size ({@code announcedEbSize}). The same
+   * sums, in the same order, as the two separate scans this replaces.
+   */
+  private static EbSizes sizesOf(DemoLeiosFetch.Block eb) {
+    long closure = 0;
+    long size = DemoLeiosFetch.cborIntBytesSize(eb.references().size());
+    for (DemoLeiosFetch.TxRef ref : eb.references()) {
+      size += 34 + DemoLeiosFetch.cborIntBytesSize(ref.txSize());
+      closure += ref.txSize();
+    }
+    return new EbSizes(closure, size);
+  }
+
   /** Per-point offer sizes, populated by {@link #putEb} alongside {@link #ebOrder}. */
   private final Map<DemoPoint, EbSizes> ebSizes = new ConcurrentHashMap<>();
 
@@ -479,7 +494,7 @@ public final class LeiosRelayStore implements LeiosServable {
         return; // already held — re-offering it tells no subscriber anything new
       }
       ebOrder.add(point);
-      EbSizes sizes = new EbSizes(eb.totalTxBytes(), LeiosOfferDiscipline.offeredSize(eb));
+      EbSizes sizes = sizesOf(eb);
       ebSizes.put(point, sizes);
       verifiedClosures.remove(point);
       chargeRetention(point, weightOfEb(eb));
