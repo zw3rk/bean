@@ -27,18 +27,21 @@ final class LsmRunMerge {
 
   private LsmRunMerge() {}
 
+  /** Shared empty value for emitted tombstones (the build ignores a tombstone's value bytes). */
+  private static final byte[] EMPTY_TOMBSTONE_VALUE = new byte[0];
+
   /**
    * A streaming k-way merge of {@code segment} (newest-first): at each key the newest run's value
    * wins; shadowed entries are skipped; tombstones are emitted unless {@code dropTombstones}.
    */
-  static Iterator<UtxoRun.Entry> mergeIterator(
+  static Iterator<UtxoRun.RawEntry> mergeIterator(
       List<LsmUtxoStore.RunRef> segment, boolean dropTombstones, LsmUtxoStore.BaseFloor baseFloor) {
     return new Iterator<>() {
       final PriorityQueue<Cursor> pq =
           new PriorityQueue<>(
               Comparator.<Cursor, byte[]>comparing(c -> c.currentKey, UtxoRun::compareKey)
                   .thenComparingInt(c -> c.idx)); // ties: lowest idx = newest run wins
-      UtxoRun.Entry nextEntry;
+      UtxoRun.RawEntry nextEntry;
 
       {
         for (int i = 0; i < segment.size(); i++) {
@@ -56,11 +59,11 @@ final class LsmRunMerge {
       }
 
       @Override
-      public UtxoRun.Entry next() {
+      public UtxoRun.RawEntry next() {
         if (nextEntry == null) {
           throw new NoSuchElementException();
         }
-        UtxoRun.Entry e = nextEntry;
+        UtxoRun.RawEntry e = nextEntry;
         advance();
         return e;
       }
@@ -82,17 +85,28 @@ final class LsmRunMerge {
               pq.add(shadowed);
             }
           }
+          if (dropTombstones && winner instanceof UtxoLookup.Tombstone) {
+            // Oldest level and no base value beneath — drop the tombstone. When there is no base
+            // floor at all there is nothing to shadow, so skip the key split entirely.
+            if (baseFloor == null) {
+              continue;
+            }
+            byte[] txId = UtxoRun.txIdOf(key);
+            long ix = UtxoRun.ixOf(key);
+            if (!baseFloor.shadowsBase(txId, ix)) {
+              continue;
+            }
+            nextEntry = new UtxoRun.RawEntry(txId, ix, EMPTY_TOMBSTONE_VALUE, true);
+            return;
+          }
+          // Borrowed entries: the txId split and the run's value bytes are shared, never
+          // cloned — the compaction build copies every value byte synchronously.
           byte[] txId = UtxoRun.txIdOf(key);
           long ix = UtxoRun.ixOf(key);
-          if (dropTombstones
-              && winner instanceof UtxoLookup.Tombstone
-              && (baseFloor == null || !baseFloor.shadowsBase(txId, ix))) {
-            continue; // oldest level and no base value beneath — drop the tombstone
-          }
           nextEntry =
               winner instanceof UtxoLookup.Present p
-                  ? UtxoRun.Entry.of(txId, ix, p.value())
-                  : UtxoRun.Entry.tombstone(txId, ix);
+                  ? new UtxoRun.RawEntry(txId, ix, p.value(), false)
+                  : new UtxoRun.RawEntry(txId, ix, EMPTY_TOMBSTONE_VALUE, true);
           return;
         }
       }

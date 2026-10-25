@@ -72,13 +72,22 @@ public final class MemTable {
    * key order ({@code txId} as unsigned bytes, then {@code ix} numerically).
    */
   private static final class Key implements Comparable<Key> {
-    final byte[] txId;
-    final long ix;
+    byte[] txId;
+    long ix;
 
     private Key(byte[] txId, long ix) {
       this.txId = txId;
       this.ix = ix;
     }
+
+    /**
+     * Reusable thread-local probe: lookups ({@link #probe}) borrow this instead of allocating a key
+     * per read. Never enters the map — insertion paths ({@link #owned}, {@link #toOwned}) always
+     * allocate — and never escapes the calling thread, so sharing is safe. The fields are non-final
+     * only for this reuse.
+     */
+    private static final ThreadLocal<Key> PROBE =
+        ThreadLocal.withInitial(() -> new Key(new byte[32], 0L));
 
     private static void validate(byte[] txId, long ix) {
       if (txId.length != 32) {
@@ -99,7 +108,10 @@ public final class MemTable {
     /** A borrowing key: shares {@code txId} without cloning. For lookups only. */
     static Key probe(byte[] txId, long ix) {
       validate(txId, ix);
-      return new Key(txId, ix);
+      Key p = PROBE.get();
+      p.txId = txId;
+      p.ix = ix;
+      return p;
     }
 
     /** An owning copy of this key, for the one insertion path that first probed. */
@@ -263,6 +275,25 @@ public final class MemTable {
             v.tombstone
                 ? UtxoRun.Entry.tombstone(k.txId(), k.ix())
                 : UtxoRun.Entry.of(k.txId(), k.ix(), v.value));
+      }
+    }
+    return out; // skiplist iteration is in Key order == UtxoRun key order
+  }
+
+  /**
+   * Zero-copy sibling of {@link #collectSettled}: the same settled entries as {@link
+   * UtxoRun.RawEntry} sharing the memtable's key/value arrays (no {@code txId}/{@code value}
+   * clones). The caller ({@link LsmUtxoStore#flush}) builds the run synchronously — copying every
+   * value byte into the run file — before {@link #removeSettled} drops the keys, so the sharing
+   * never outlives the memtable entries.
+   */
+  List<UtxoRun.RawEntry> collectSettledRaw(long settledSlot) {
+    List<UtxoRun.RawEntry> out = new ArrayList<>();
+    for (Map.Entry<Key, Entry> e : map.entrySet()) {
+      Entry v = e.getValue();
+      if (v.slot <= settledSlot) {
+        Key k = e.getKey();
+        out.add(new UtxoRun.RawEntry(k.txId(), k.ix(), v.value, v.tombstone));
       }
     }
     return out; // skiplist iteration is in Key order == UtxoRun key order
