@@ -52,6 +52,12 @@ public final class VolatileDb implements AutoCloseable {
   private final ConcurrentHashMap<Long, long[]> index =
       new ConcurrentHashMap<>(); // blockNo -> {offset, len}
   private long appendOffset;
+  private boolean fsyncFailed;
+
+  /** Test seam: simulate an unrecoverable fsync failure so the poison posture is exercisable. */
+  void poisonDurabilityForTest() {
+    this.fsyncFailed = true;
+  }
 
   public VolatileDb(Path file) {
     try {
@@ -77,6 +83,10 @@ public final class VolatileDb implements AutoCloseable {
    * bound (M-10). On success the record is fsync'd so a crash/power-loss cannot lose it (C-2).
    */
   public synchronized boolean put(long blockNo, byte[] block) {
+    if (fsyncFailed) {
+      throw new StorageException(
+          "VolatileDb at " + channel + " has an unrecoverable fsync failure");
+    }
     // Reject at the door what the scan would reject on the next open. A negative number can never
     // come back (rebuildIndex refuses it), and a block past MAX_BLOCK_LEN writes a length the scan
     // treats as a corrupt tail — silently dropping that record AND every record appended after it.
@@ -106,7 +116,12 @@ public final class VolatileDb implements AutoCloseable {
       long dataOffset = appendOffset + RECORD_HEADER;
       writeFullyAt(ByteBuffer.wrap(block), dataOffset);
       appendOffset = dataOffset + block.length;
-      channel.force(false);
+      try {
+        channel.force(false);
+      } catch (IOException | RuntimeException e) {
+        fsyncFailed = true;
+        throw e;
+      }
       index.put(blockNo, new long[] {dataOffset, block.length});
       return true;
     } catch (IOException e) {

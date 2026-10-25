@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
@@ -594,5 +595,24 @@ final class EbTxStoreTest {
     }
 
     assertTrue(store.get(1L, new byte[] {1}).isPresent(), "and a subsequent read still succeeds");
+  }
+
+  @Test
+  void putRejectsRecordsTheScanWouldTruncateWithoutModifyingTheStore(@TempDir Path dir) {
+    try (EbTxStore w = new EbTxStore(dir.resolve("eb-txs"))) {
+      assertThrows(
+          StorageException.class,
+          () -> w.put(1L, EB_A, Collections.nCopies((1 << 20) + 1, new byte[0])),
+          "a tx count past MAX_TX_COUNT is rejected at the door");
+      assertThrows(
+          StorageException.class,
+          () -> w.put(1L, EB_A, List.of(new byte[(32 << 20) + 1])),
+          "a tx past MAX_TX_LEN is rejected at the door");
+      assertThrows(
+          NullPointerException.class,
+          () -> w.put(1L, EB_A, Collections.singletonList(null)),
+          "a null tx is rejected at the door");
+      assertEquals(0, w.size(), "rejected puts leave the store untouched");
+    }
   }
 }

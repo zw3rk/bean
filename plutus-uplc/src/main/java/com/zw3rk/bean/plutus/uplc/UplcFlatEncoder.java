@@ -92,7 +92,7 @@ public final class UplcFlatEncoder {
 
     private void writeNaturalRaw(BigInteger n) {
       if (n.signum() < 0) {
-        return; // unreachable via writeZigzag/natural callers; the old loop also emitted nothing
+        throw new IllegalArgumentException("flat: cannot encode a negative natural: " + n);
       }
       if (n.bitLength() <= 62) {
         writeNatural(n.longValue());

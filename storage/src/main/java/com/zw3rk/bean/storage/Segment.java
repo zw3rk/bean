@@ -825,6 +825,7 @@ final class Segment implements AutoCloseable {
   public void close() {
     FileChannel c;
     synchronized (this) {
+      retired = true;
       c = channel;
       channel = null;
     }
