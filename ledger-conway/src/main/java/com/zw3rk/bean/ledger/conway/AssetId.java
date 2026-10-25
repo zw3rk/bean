@@ -41,6 +41,22 @@ public record AssetId(byte[] policyId, byte[] assetName) {
     return assetName.clone();
   }
 
+  /**
+   * The policy id <b>without</b> the defensive copy — for read-only compare/hash/format call sites
+   * that never retain the array. The record stays immutable: treat the result as read-only.
+   */
+  public byte[] policyIdReadOnly() {
+    return policyId;
+  }
+
+  /**
+   * The asset name <b>without</b> the defensive copy — for read-only compare/hash/format call sites
+   * that never retain the array. The record stays immutable: treat the result as read-only.
+   */
+  public byte[] assetNameReadOnly() {
+    return assetName;
+  }
+
   @Override
   public boolean equals(Object o) {
     return o instanceof AssetId a

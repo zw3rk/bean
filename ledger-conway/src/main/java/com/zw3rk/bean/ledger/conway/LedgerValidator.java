@@ -3166,6 +3166,24 @@ public final class LedgerValidator implements AdmissionRules {
         exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
       }
     }
+    // Fast path: with no redeemers and no reference scripts both script fee terms are exactly
+    // zero (txScriptFeeExact short-circuits on zero ex-units; the tier term is floor(0 * price)),
+    // so the minimum is A*size+B. The multiplication is overflow-guarded; anything outside the
+    // guard — or below the long minimum — falls through to the exact BigInteger path, which alone
+    // can throw. The cost-per-byte null check keeps the fast path consistent with the exact path,
+    // whose tier term would throw on a null price instead of pricing at zero.
+    if ((redeemers == null || redeemers.isEmpty())
+        && refScriptsBytes == 0
+        && size >= 0
+        && pparams.minFeeRefScriptCostPerByte() != null) {
+      long feeA = pparams.minFeeA();
+      long feeB = pparams.minFeeB();
+      if (feeA == 0 || size <= (Long.MAX_VALUE - feeB) / feeA) {
+        if (tx.fee() >= size * feeA + feeB) {
+          return;
+        }
+      }
+    }
     // L-EXU: the comparison is made in the unbounded domain upstream's `Coin` (an `Integer`) uses.
     // Every term of the minimum is attacker-influenced and none is bounded by a rule that runs
     // earlier, so the `long` sum could both throw an uncaught ArithmeticException (the single-peer
@@ -3953,13 +3971,13 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
-      int net = Addresses.networkId(output.address());
+      int net = Addresses.networkId(output.addressReadOnly());
       if (net >= 0 && net != networkId) {
         // ConwayUtxoPredFailure.WrongNetwork (UTXO Sum 7): [expectedNetwork, NonEmptySet Addr] —
         // the offending output's raw address; the network field is the expected one (#102).
         throw new ValidationException(
             "output on wrong network (" + net + " != " + networkId + ") in tx " + id(tx),
-            new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
+            new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.addressReadOnly())));
       }
     }
     List<byte[]> wrongWithdrawals = new ArrayList<>();
@@ -4069,7 +4087,7 @@ public final class LedgerValidator implements AdmissionRules {
       noteJudged(MonitoredRule.OUTPUT_ADDRESS);
     }
     for (Transaction.Output output : tx.outputs()) {
-      requireOutputAddress(tx, output.address(), "output address", blockPath);
+      requireOutputAddress(tx, output.addressReadOnly(), "output address", blockPath);
     }
     if (tx.collateral().returnOutput() != null) {
       requireOutputAddress(
@@ -4099,7 +4117,8 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireBootstrapAttributeSizes(Transaction tx) {
     List<ConwayApplyTxErr.OutputTooBig.Output> tooBig = new ArrayList<>();
     for (Transaction.Output output : tx.outputs()) {
-      if (Addresses.bootstrapAttributesSize(output.address()) > MAX_BOOTSTRAP_ATTRIBUTES_SIZE) {
+      if (Addresses.bootstrapAttributesSize(output.addressReadOnly())
+          > MAX_BOOTSTRAP_ATTRIBUTES_SIZE) {
         tooBig.add(structuredOutput(output));
       }
     }
@@ -8060,7 +8079,7 @@ public final class LedgerValidator implements AdmissionRules {
     // resolves must contribute to that transaction's min-fee surcharge — dropping the size here
     // (the former coin/credential/value-only entry) under-charged a tx referencing a script
     // produced after the snapshot.
-    byte[] address = output.address();
+    byte[] address = output.addressReadOnly();
     return new UtxoEntry(
         output.value().coin(),
         Addresses.paymentCredentialOf(address),
@@ -8087,7 +8106,7 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private static ConwayApplyTxErr.OutputTooBig.Output structuredOutput(Transaction.Output output) {
     return new ConwayApplyTxErr.OutputTooBig.Output(
-        output.address(), output.value().coin(), output.value().multiAsset());
+        output.addressReadOnly(), output.value().coin(), output.value().multiAsset());
   }
 
   /**
