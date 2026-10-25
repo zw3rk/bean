@@ -19,7 +19,6 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
-import java.nio.ByteBuffer;
 
 /**
  * Praos slot-leadership: turn a slot's VRF output into a leader value and decide whether a pool
@@ -70,8 +69,12 @@ public final class LeaderElection {
 
   /** The VRF input for {@code slot}: {@code Blake2b256(word64BE(slot) ‖ epochNonce)}. */
   public static byte[] vrfInput(long slot, byte[] epochNonce) {
-    return Blake2b.hash256(
-        ByteBuffer.allocate(Long.BYTES + epochNonce.length).putLong(slot).put(epochNonce).array());
+    byte[] input = new byte[Long.BYTES + epochNonce.length];
+    for (int i = 0; i < Long.BYTES; i++) {
+      input[i] = (byte) (slot >>> ((Long.BYTES - 1 - i) * 8));
+    }
+    System.arraycopy(epochNonce, 0, input, Long.BYTES, epochNonce.length);
+    return Blake2b.hash256(input);
   }
 
   /** The leader value: {@code bytesToNatural(Blake2b256("L" ‖ vrfOutput))}. */

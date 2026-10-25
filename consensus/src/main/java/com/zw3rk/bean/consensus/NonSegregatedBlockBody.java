@@ -172,7 +172,11 @@ public record NonSegregatedBlockBody(
             "Dijkstra block_body transactions field must be an array");
       }
       long txCount = r.readArrayHeader();
-      List<byte[]> txs = new ArrayList<>();
+      List<byte[]> txs =
+          txCount >= 0
+              ? new ArrayList<>(
+                  Math.min((int) Math.min(txCount, Integer.MAX_VALUE), blockBody.length))
+              : new ArrayList<>();
       if (txCount < 0) {
         // Indefinite-length transactions array (CBOR `9f … ff`, upstream's `decodeListLenOrIndef`
         // returning Nothing): the network emits these (prototype-2026w36). Read elements until the

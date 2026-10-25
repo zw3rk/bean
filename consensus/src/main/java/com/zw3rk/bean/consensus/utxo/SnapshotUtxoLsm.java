@@ -63,6 +63,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -2113,36 +2114,58 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
 
     static AddressSet copyOf(List<byte[]> addrs) {
-      List<byte[]> distinct = new ArrayList<>(addrs.size());
-      outer:
-      for (byte[] a : addrs) {
-        for (byte[] d : distinct) {
-          if (Arrays.equals(d, a)) {
-            continue outer;
-          }
-        }
-        distinct.add(a);
-      }
-      if (distinct.isEmpty()) {
+      if (addrs.isEmpty()) {
         return new AddressSet(null, null, 0, 0);
       }
-      if (distinct.size() == 1) {
-        return new AddressSet(distinct.get(0), null, 0, 1);
-      }
       int cap = 16;
-      while (cap < distinct.size() * 2) {
-        cap <<= 1;
-      }
-      byte[][] table = new byte[cap][];
       int mask = cap - 1;
-      for (byte[] a : distinct) {
-        int s = Arrays.hashCode(a) & mask;
-        while (table[s] != null) {
+      byte[][] table = new byte[cap][];
+      byte[] first = null;
+      int size = 0;
+      for (byte[] a : addrs) {
+        Objects.requireNonNull(a, "address");
+        if ((size + 1) * 2 > cap) {
+          cap <<= 1;
+          mask = cap - 1;
+          table = resize(table, cap);
+        }
+        int s = hash(a) & mask;
+        while (table[s] != null && !Arrays.equals(table[s], a)) {
           s = (s + 1) & mask;
         }
-        table[s] = a;
+        if (table[s] == null) {
+          byte[] copy = a.clone();
+          table[s] = copy;
+          if (size == 0) {
+            first = copy;
+          }
+          size++;
+        }
       }
-      return new AddressSet(null, table, mask, distinct.size());
+      if (size == 1) {
+        return new AddressSet(first, null, 0, 1);
+      }
+      return new AddressSet(null, table, mask, size);
+    }
+
+    private static byte[][] resize(byte[][] old, int newCap) {
+      int mask = newCap - 1;
+      byte[][] next = new byte[newCap][];
+      for (byte[] entry : old) {
+        if (entry != null) {
+          int s = hash(entry) & mask;
+          while (next[s] != null) {
+            s = (s + 1) & mask;
+          }
+          next[s] = entry;
+        }
+      }
+      return next;
+    }
+
+    /** Must agree with {@link #contains}: the same hash both places, or lookups miss. */
+    private static int hash(byte[] a) {
+      return Arrays.hashCode(a);
     }
 
     boolean isEmpty() {
