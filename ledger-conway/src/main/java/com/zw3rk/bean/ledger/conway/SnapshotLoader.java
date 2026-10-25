@@ -238,6 +238,66 @@ public final class SnapshotLoader {
   private static final long MAX_WORD16 = 0xFFFFL;
 
   /**
+   * The Leios governed parameters (update keys 40-48) as the served array holds them, in the
+   * array's own units. {@code quorum} is the {@code UnitInterval}; the execution units are the two
+   * fields of {@code maxEndorserBlockExecutionUnits}.
+   */
+  public record LeiosArrayParams(
+      long announcementPeriodMs,
+      long votePeriodMs,
+      long diffusionPeriodMs,
+      long committeeSize,
+      Ratio quorumThreshold,
+      long maxEndorserBlockReferencesSize,
+      long maxEndorserBlockTxsSize,
+      long maxEndorserBlockExecutionUnitsMemory,
+      long maxEndorserBlockExecutionUnitsSteps,
+      long maxRefScriptSizePerEndorserBlock) {}
+
+  /** The first array index of the Leios keys: update key 40 sits at index 37 (key - 3). */
+  private static final int LEIOS_FIRST_INDEX = 37;
+
+  /** The Leios keys end at index 45 (update key 48), so a carrying array has 46 entries or more. */
+  private static final int LEIOS_ARRAY_LENGTH = 46;
+
+  /**
+   * PARAM-RESTORE: the Leios parameters of a served {@code PParams} array: update keys 40-48 at
+   * indices 37-45 (an update key {@code k >= 34} is at index {@code k - 3}; {@code
+   * Enact.arrayIndexForUpdateKey}). Empty when the array is too short to carry them (a
+   * Conway-length array of 31 entries, or a Dijkstra array that stops before key 48): the
+   * parameters were not governed in that state, and the caller keeps the genesis file's values.
+   *
+   * @throws RuntimeException when the array is long enough but an entry is not the type its key
+   *     has (a corrupt array must not become a silent genesis fallback)
+   */
+  public static Optional<LeiosArrayParams> leiosParamsOf(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    long fieldCount = r.readArrayHeader();
+    if (fieldCount >= 0 && fieldCount < LEIOS_ARRAY_LENGTH) {
+      return Optional.empty();
+    }
+    for (int i = 0; i < LEIOS_FIRST_INDEX; i++) {
+      r.skipValue();
+    }
+    long announce = r.readUInt(); // 37 key 40 leiosAnnouncementPeriod
+    long vote = r.readUInt(); // 38 key 41 leiosVotePeriod
+    long diffusion = r.readUInt(); // 39 key 42 leiosDiffusionPeriod
+    long committee = r.readUInt(); // 40 key 43 leiosCommitteeSize
+    Ratio quorum = readBoundedRatio(r); // 41 key 44 leiosQuorumStakeThreshold
+    long refs = r.readUInt(); // 42 key 45 maxEndorserBlockReferencesSize
+    long txs = r.readUInt(); // 43 key 46 maxEndorserBlockTxsSize
+    if (r.readArrayHeader() != 2) { // 44 key 47 maxEndorserBlockExecutionUnits = [mem, steps]
+      throw new IllegalStateException("maxEndorserBlockExecutionUnits must be [mem, steps]");
+    }
+    long mem = r.readUInt();
+    long steps = r.readUInt();
+    long refScripts = r.readUInt(); // 45 key 48 maxRefScriptSizePerEndorserBlock
+    return Optional.of(
+        new LeiosArrayParams(
+            announce, vote, diffusion, committee, quorum, refs, txs, mem, steps, refScripts));
+  }
+
+  /**
    * The {@code govActionLifetime} protocol parameter (Conway PParams positional array index 26) —
    * the number of epochs a tabled governance action stays active before it expires (and its deposit
    * is returned). #158: {@code LedgerState} uses it to schedule the deposit return of a proposal

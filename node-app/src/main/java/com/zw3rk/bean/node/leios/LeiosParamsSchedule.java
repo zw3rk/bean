@@ -71,6 +71,15 @@ public final class LeiosParamsSchedule {
   /** Entering epoch → the raw parameters in force from that epoch (derived from the above). */
   private TreeMap<Long, LeiosGenesisParams> inForce = new TreeMap<>();
 
+  /**
+   * The parameters every enactment folds onto: the genesis, until {@link #seedBase} installs the
+   * array a snapshot carried. Answers for every epoch before the first entry of {@link #inForce}.
+   */
+  private LeiosGenesisParams base;
+
+  /** The epoch {@link #base} is in force for ({@code -1}: the genesis, no snapshot base). */
+  private long baseEpoch = -1;
+
   /** The unarmed schedule: no generation cap on the wire limit. */
   public LeiosParamsSchedule(LeiosGenesisParams genesis, long slotLengthMs, long sizeRb) {
     this(genesis, slotLengthMs, sizeRb, LeiosPrototype.NONE);
@@ -86,6 +95,7 @@ public final class LeiosParamsSchedule {
   public LeiosParamsSchedule(
       LeiosGenesisParams genesis, long slotLengthMs, long sizeRb, LeiosPrototype generation) {
     this.genesis = genesis;
+    this.base = genesis;
     this.slotLengthMs = slotLengthMs;
     this.sizeRb = sizeRb;
     this.generation = java.util.Objects.requireNonNull(generation, "generation");
@@ -94,8 +104,7 @@ public final class LeiosParamsSchedule {
 
   /** The Leios parameters in force during {@code epoch}. */
   public synchronized LeiosParams paramsFor(long epoch) {
-    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
-    return derive(e == null ? genesis : e.getValue());
+    return derive(raw(epoch));
   }
 
   /**
@@ -106,6 +115,9 @@ public final class LeiosParamsSchedule {
    */
   public synchronized String describe() {
     StringBuilder out = new StringBuilder("{genesis: ").append(derive(genesis));
+    if (baseEpoch >= 0) {
+      out.append(", snapshot@").append(baseEpoch).append(": ").append(derive(base));
+    }
     for (Map.Entry<Long, LeiosGenesisParams> e : inForce.entrySet()) {
       out.append(", ").append(e.getKey()).append(": ").append(derive(e.getValue()));
     }
@@ -123,8 +135,7 @@ public final class LeiosParamsSchedule {
    * reads it here.
    */
   public synchronized long maxRefScriptSizePerEbFor(long epoch) {
-    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
-    return (e == null ? genesis : e.getValue()).maxRefScriptSizePerEndorserBlock();
+    return raw(epoch).maxRefScriptSizePerEndorserBlock();
   }
 
   /**
@@ -134,8 +145,7 @@ public final class LeiosParamsSchedule {
    * before.
    */
   public synchronized long maxEbExUnitsMemFor(long epoch) {
-    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
-    long mem = (e == null ? genesis : e.getValue()).maxEndorserBlockExecutionUnitsMemory();
+    long mem = raw(epoch).maxEndorserBlockExecutionUnitsMemory();
     return mem <= 0 ? Long.MAX_VALUE : mem;
   }
 
@@ -145,8 +155,7 @@ public final class LeiosParamsSchedule {
    * ungoverned.
    */
   public synchronized long maxEbExUnitsStepsFor(long epoch) {
-    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
-    long steps = (e == null ? genesis : e.getValue()).maxEndorserBlockExecutionUnitsSteps();
+    long steps = raw(epoch).maxEndorserBlockExecutionUnitsSteps();
     return steps <= 0 ? Long.MAX_VALUE : steps;
   }
 
@@ -166,9 +175,40 @@ public final class LeiosParamsSchedule {
     } else {
       candidate.put(epoch, List.copyOf(protocolParamUpdates));
     }
+    install(candidate, base, baseEpoch);
+    LeiosParams after = paramsFor(epoch);
+    if (!after.equals(before)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🌿 [leios] enacted parameter change in force from epoch %d: %s (was %s); the"
+                  + " dijkstra-genesis file says %s",
+              epoch, after, before, derive(genesis)));
+    }
+  }
+
+  /** The raw parameters in force during {@code epoch}. Caller holds the lock. */
+  private LeiosGenesisParams raw(long epoch) {
+    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
+    return e == null ? base : e.getValue();
+  }
+
+  /**
+   * Fold {@code candidate} over {@code newBase} and, only if the result converts, make all three
+   * the schedule's state. Entries at or below {@code newBaseEpoch} are already in the base (a
+   * snapshot's array is the parameters in force during its epoch) and are not applied again. Any
+   * failure (an update that does not decode, a value the conversion or the W42 wire guard
+   * refuses) leaves the schedule exactly as it was.
+   */
+  private void install(
+      TreeMap<Long, List<byte[]>> candidate, LeiosGenesisParams newBase, long newBaseEpoch) {
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
-    LeiosGenesisParams p = genesis;
+    LeiosGenesisParams p = newBase;
+    derive(p);
     for (Map.Entry<Long, List<byte[]>> e : candidate.entrySet()) {
+      if (e.getKey() <= newBaseEpoch) {
+        continue;
+      }
       LeiosGenesisParams q = p;
       for (byte[] update : e.getValue()) {
         q = applyUpdate(q, update);
@@ -182,14 +222,60 @@ public final class LeiosParamsSchedule {
     enacted.clear();
     enacted.putAll(candidate);
     inForce = next;
-    LeiosParams after = paramsFor(epoch);
-    if (!after.equals(before)) {
+    base = newBase;
+    baseEpoch = newBaseEpoch;
+  }
+
+  /**
+   * PARAM-RESTORE: start from the parameters a snapshot's array carried for {@code epoch} (the
+   * snapshot's epoch) instead of the genesis file. They answer for {@code epoch} and every epoch
+   * before it; enactments after {@code epoch} fold onto them. A value the conversion refuses
+   * (above the W42 wire limit) throws and leaves the schedule as it was.
+   */
+  public synchronized void seedBase(long epoch, LeiosGenesisParams snapshotParams) {
+    install(new TreeMap<>(enacted), snapshotParams, epoch);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 [leios] governed parameters seeded from the snapshot array for epoch %d: %s",
+            epoch, derive(snapshotParams)));
+  }
+
+  /**
+   * PARAM-RESTORE: replace the enacted history with {@code history} (a checkpoint's), folded onto
+   * the current base. Atomic: a history that does not decode or convert leaves the schedule as it
+   * was and throws.
+   */
+  public synchronized void restore(EnactedParamHistory history) {
+    install(new TreeMap<>(history.entries()), base, baseEpoch);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 [leios] governed parameters restored from the checkpoint: %d enacted epoch(s)",
+            history.size()));
+  }
+
+  /** The enacted history at or below {@code epoch}: what a checkpoint settled at it may keep. */
+  public synchronized EnactedParamHistory snapshotHistory(long epoch) {
+    return EnactedParamHistory.of(enacted).upTo(epoch);
+  }
+
+  /**
+   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it. Drops
+   * the entries above {@code epoch}; the re-crossing, if the new fork has one, enacts again
+   * (replacing). If the remaining history does not convert, nothing changes and a WARNING says so.
+   */
+  public synchronized void discardAfter(long epoch) {
+    if (enacted.isEmpty() || enacted.lastKey() <= epoch) {
+      return;
+    }
+    TreeMap<Long, List<byte[]>> candidate = new TreeMap<>(enacted.headMap(epoch, true));
+    try {
+      install(candidate, base, baseEpoch);
+    } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
-          String.format(
-              "🌿 [leios] enacted parameter change in force from epoch %d: %s (was %s); the"
-                  + " dijkstra-genesis file says %s",
-              epoch, after, before, derive(genesis)));
+          "🌿 [leios] rollback to epoch " + epoch + " could not drop the later enactments: " + e);
     }
   }
 

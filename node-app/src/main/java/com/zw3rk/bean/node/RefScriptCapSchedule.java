@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis;
+import com.zw3rk.bean.node.leios.EnactedParamHistory;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.Map;
@@ -46,9 +47,16 @@ import java.util.function.BiConsumer;
  */
 public final class RefScriptCapSchedule {
 
-  private record Caps(long perBlock, long perTx) {}
+  /** The two caps; {@code -1} is unset. Both are {@code Word32} on the wire. */
+  public record Caps(long perBlock, long perTx) {}
 
   private final Caps genesis;
+
+  /** What every enactment folds onto: the genesis caps, until {@link #seedBase}. */
+  private Caps base;
+
+  /** The epoch {@link #base} is in force for ({@code -1}: the genesis, no snapshot base). */
+  private long baseEpoch = -1;
 
   /** Entering epoch → the enacted {@code protocol_param_update} maps, in enactment order. */
   private final TreeMap<Long, List<byte[]>> enacted = new TreeMap<>();
@@ -62,6 +70,7 @@ public final class RefScriptCapSchedule {
    */
   public RefScriptCapSchedule(long perBlock, long perTx) {
     this.genesis = new Caps(perBlock, perTx);
+    this.base = genesis;
   }
 
   /** The schedule a {@code dijkstra-genesis.json} starts. */
@@ -78,7 +87,7 @@ public final class RefScriptCapSchedule {
   /** {@code base} with the caps in force during {@code epoch}. */
   public synchronized ProtocolParams applyTo(ProtocolParams base, long epoch) {
     Map.Entry<Long, Caps> e = inForce.floorEntry(epoch);
-    Caps c = e == null ? genesis : e.getValue();
+    Caps c = e == null ? this.base : e.getValue();
     return base.withRefScriptCaps(c.perTx(), c.perBlock());
   }
 
@@ -88,6 +97,9 @@ public final class RefScriptCapSchedule {
    */
   public synchronized String describe() {
     StringBuilder out = new StringBuilder("{genesis: ").append(show(genesis));
+    if (baseEpoch >= 0) {
+      out.append(", snapshot@").append(baseEpoch).append(": ").append(show(base));
+    }
     for (Map.Entry<Long, Caps> e : inForce.entrySet()) {
       out.append(", ").append(e.getKey()).append(": ").append(show(e.getValue()));
     }
@@ -108,14 +120,28 @@ public final class RefScriptCapSchedule {
    * and 35 are ignored here. An empty list clears the epoch (a re-crossing that enacts nothing).
    */
   public synchronized void enact(long epoch, List<byte[]> protocolParamUpdates) {
+    // Fold into a candidate first (as LeiosParamsSchedule.enact): an update that does not decode
+    // leaves the stored lists and the caps in force as they were.
+    TreeMap<Long, List<byte[]>> candidate = new TreeMap<>(enacted);
     if (protocolParamUpdates.isEmpty()) {
-      enacted.remove(epoch);
+      candidate.remove(epoch);
     } else {
-      enacted.put(epoch, List.copyOf(protocolParamUpdates));
+      candidate.put(epoch, List.copyOf(protocolParamUpdates));
     }
+    install(candidate, base, baseEpoch);
+  }
+
+  /**
+   * Fold {@code candidate} over {@code newBase} (entries at or below {@code newBaseEpoch} are
+   * already in it) and, only if every update decodes, make all of it the schedule's state.
+   */
+  private void install(TreeMap<Long, List<byte[]>> candidate, Caps newBase, long newBaseEpoch) {
     TreeMap<Long, Caps> next = new TreeMap<>();
-    Caps p = genesis;
-    for (Map.Entry<Long, List<byte[]>> e : enacted.entrySet()) {
+    Caps p = newBase;
+    for (Map.Entry<Long, List<byte[]>> e : candidate.entrySet()) {
+      if (e.getKey() <= newBaseEpoch) {
+        continue;
+      }
       Caps q = p;
       for (byte[] update : e.getValue()) {
         q = applyUpdate(q, update);
@@ -125,7 +151,46 @@ public final class RefScriptCapSchedule {
         p = q;
       }
     }
+    enacted.clear();
+    enacted.putAll(candidate);
     inForce = next;
+    base = newBase;
+    baseEpoch = newBaseEpoch;
+  }
+
+  /**
+   * PARAM-RESTORE: start from the caps a snapshot's array carried for {@code epoch} instead of the
+   * genesis file; enactments after {@code epoch} fold onto them. A cap outside {@code -1} (unset)
+   * or {@code Word32} is refused and the schedule is left as it was.
+   */
+  public synchronized void seedBase(long epoch, Caps snapshotCaps) {
+    for (long cap : new long[] {snapshotCaps.perBlock(), snapshotCaps.perTx()}) {
+      if (cap < -1 || cap > 0xFFFF_FFFFL) {
+        throw new IllegalArgumentException("a reference-script cap outside -1 / Word32: " + cap);
+      }
+    }
+    install(new TreeMap<>(enacted), snapshotCaps, epoch);
+  }
+
+  /** PARAM-RESTORE: replace the enacted history with a checkpoint's. Atomic, as {@link #enact}. */
+  public synchronized void restore(EnactedParamHistory history) {
+    install(new TreeMap<>(history.entries()), base, baseEpoch);
+  }
+
+  /** The enacted history at or below {@code epoch}: what a checkpoint settled at it may keep. */
+  public synchronized EnactedParamHistory snapshotHistory(long epoch) {
+    return EnactedParamHistory.of(enacted).upTo(epoch);
+  }
+
+  /**
+   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it; drops
+   * the entries above {@code epoch}. The re-crossing, if any, enacts again (replacing).
+   */
+  public synchronized void discardAfter(long epoch) {
+    if (enacted.isEmpty() || enacted.lastKey() <= epoch) {
+      return;
+    }
+    install(new TreeMap<>(enacted.headMap(epoch, true)), base, baseEpoch);
   }
 
   /**
