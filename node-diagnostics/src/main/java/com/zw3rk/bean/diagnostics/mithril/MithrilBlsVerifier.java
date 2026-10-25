@@ -77,17 +77,36 @@ public final class MithrilBlsVerifier {
   public static byte[] evaluateDenseMapping(byte[] signature, byte[] message, long index) {
     // R5-S3-12: assemble the "map" || message || index_le64 || signature preimage directly into
     // one byte array — no ByteArrayOutputStream, no intermediate index/signature copies.
-    byte[] preimage = new byte[3 + message.length + 8 + signature.length];
-    preimage[0] = 'm';
-    preimage[1] = 'a';
-    preimage[2] = 'p';
-    System.arraycopy(message, 0, preimage, 3, message.length);
-    int off = 3 + message.length;
+    byte[] preimage = prepareDenseMappingPreimage(signature, message);
+    return evaluatePreparedDenseMapping(preimage, 3 + message.length, index);
+  }
+
+  /**
+   * The dense-mapping preimage with the 8 index bytes left zeroed: {@code "map" || message || 0^8
+   * || signature}. One per (signature, message); the per-index evaluation only patches the index
+   * slot instead of re-copying the message and the signature.
+   */
+  static byte[] prepareDenseMappingPreimage(byte[] signature, byte[] message) {
+    byte[] payload = new byte[3 + message.length + 8 + signature.length];
+    payload[0] = 'm';
+    payload[1] = 'a';
+    payload[2] = 'p';
+    System.arraycopy(message, 0, payload, 3, message.length);
+    System.arraycopy(signature, 0, payload, 3 + message.length + 8, signature.length);
+    return payload;
+  }
+
+  /**
+   * Evaluate the dense mapping over a {@link #prepareDenseMappingPreimage prepared} payload,
+   * patching the 8 little-endian index bytes at {@code indexOffset} in place. The payload is
+   * caller-owned scratch (single-threaded reuse across a signer's indexes); all 8 slot bytes are
+   * rewritten on every call.
+   */
+  static byte[] evaluatePreparedDenseMapping(byte[] payload, int indexOffset, long index) {
     for (int i = 0; i < 8; i++) {
-      preimage[off + i] = (byte) (index >>> (8 * i));
+      payload[indexOffset + i] = (byte) (index >>> (8 * i));
     }
-    System.arraycopy(signature, 0, preimage, off + 8, signature.length);
-    return Blake2b.hash512(preimage);
+    return Blake2b.hash512(payload);
   }
 
   /** Verify Mithril's rogue-key-safe aggregate of min-sig BLS signatures. */
