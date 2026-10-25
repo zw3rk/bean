@@ -1050,7 +1050,7 @@ public final class ImmutableDb implements AutoCloseable {
     for (long b = seg.firstBlock(); b <= seg.lastBlock(); b++) {
       Entry e = byNumber.remove(b);
       if (e != null) {
-        byHash.remove(new HashKey(e.hash()));
+        byHash.remove(new HashKey(e.hash()), e);
         count++;
       }
     }

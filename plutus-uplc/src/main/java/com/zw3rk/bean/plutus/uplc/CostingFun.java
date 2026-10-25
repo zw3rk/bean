@@ -934,7 +934,7 @@ interface CostingFun {
           Sat.add(
               Sat.add(c00, Sat.mul(Sat.mul(c11, ee), mm)),
               Sat.mul(Sat.mul(Sat.mul(c12, ee), mm), mm));
-      return aa <= mm ? cost0 : Sat.add(cost0, cost0 / 2);
+      return aa <= mm ? cost0 : Sat.add(cost0, Math.floorDiv(cost0, 2));
     }
 
     @Override

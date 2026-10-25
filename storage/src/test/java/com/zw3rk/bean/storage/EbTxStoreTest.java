@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -613,6 +614,145 @@ final class EbTxStoreTest {
           () -> w.put(1L, EB_A, Collections.singletonList(null)),
           "a null tx is rejected at the door");
       assertEquals(0, w.size(), "rejected puts leave the store untouched");
+    }
+  }
+
+  @Test
+  void failedForceInAppendTruncatesWrittenBytesBackToWriteOffset(@TempDir Path dir)
+      throws Exception {
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(1L, EB_A, List.of(new byte[] {1, 2, 3}));
+      long goodLen = w.dataFileLength();
+
+      Field snapField = EbTxStore.class.getDeclaredField("snapshot");
+      snapField.setAccessible(true);
+      Object snap = snapField.get(w);
+      Method chGetter = snap.getClass().getDeclaredMethod("channel");
+      chGetter.setAccessible(true);
+      Method idxGetter = snap.getClass().getDeclaredMethod("index");
+      idxGetter.setAccessible(true);
+      FileChannel real = (FileChannel) chGetter.invoke(snap);
+      Object idx = idxGetter.invoke(snap);
+      java.lang.reflect.Constructor<?> snapCtor =
+          snap.getClass()
+              .getDeclaredConstructor(
+                  FileChannel.class, java.util.concurrent.ConcurrentHashMap.class);
+      snapCtor.setAccessible(true);
+      snapField.set(
+          w,
+          snapCtor.newInstance(
+              new FileChannel() {
+                private boolean failNextForce = true;
+
+                @Override
+                public int read(ByteBuffer dst) throws IOException {
+                  return real.read(dst);
+                }
+
+                @Override
+                public long read(ByteBuffer[] dsts, int offset, int length) throws IOException {
+                  return real.read(dsts, offset, length);
+                }
+
+                @Override
+                public int write(ByteBuffer src) throws IOException {
+                  return real.write(src);
+                }
+
+                @Override
+                public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+                  return real.write(srcs, offset, length);
+                }
+
+                @Override
+                public long position() throws IOException {
+                  return real.position();
+                }
+
+                @Override
+                public FileChannel position(long newPosition) throws IOException {
+                  return real.position(newPosition);
+                }
+
+                @Override
+                public long size() throws IOException {
+                  return real.size();
+                }
+
+                @Override
+                public FileChannel truncate(long size) throws IOException {
+                  return real.truncate(size);
+                }
+
+                @Override
+                public void force(boolean metaData) throws IOException {
+                  if (failNextForce) {
+                    failNextForce = false;
+                    throw new IOException("simulated fsync failure");
+                  }
+                  real.force(metaData);
+                }
+
+                @Override
+                public long transferTo(
+                    long position, long count, java.nio.channels.WritableByteChannel target)
+                    throws IOException {
+                  return real.transferTo(position, count, target);
+                }
+
+                @Override
+                public long transferFrom(
+                    java.nio.channels.ReadableByteChannel src, long position, long count)
+                    throws IOException {
+                  return real.transferFrom(src, position, count);
+                }
+
+                @Override
+                public int read(ByteBuffer dst, long position) throws IOException {
+                  return real.read(dst, position);
+                }
+
+                @Override
+                public int write(ByteBuffer src, long position) throws IOException {
+                  return real.write(src, position);
+                }
+
+                @Override
+                public java.nio.MappedByteBuffer map(MapMode mode, long position, long size)
+                    throws IOException {
+                  return real.map(mode, position, size);
+                }
+
+                @Override
+                public java.nio.channels.FileLock lock(long position, long size, boolean shared)
+                    throws IOException {
+                  return real.lock(position, size, shared);
+                }
+
+                @Override
+                public java.nio.channels.FileLock tryLock(long position, long size, boolean shared)
+                    throws IOException {
+                  return real.tryLock(position, size, shared);
+                }
+
+                @Override
+                protected void implCloseChannel() throws IOException {
+                  real.close();
+                }
+              },
+              idx));
+
+      assertThrows(StorageException.class, () -> w.put(2L, EB_B, List.of(new byte[] {4, 5, 6})));
+      assertEquals(
+          goodLen,
+          w.dataFileLength(),
+          "a failed force truncates the written bytes back to writeOffset");
+    }
+    try (EbTxStore reopened = new EbTxStore(store)) {
+      assertEquals(1, reopened.size());
+      assertTrue(
+          reopened.get(2L, EB_B).isEmpty(), "the un-forced record does not resurrect on reopen");
     }
   }
 }

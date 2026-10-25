@@ -137,4 +137,14 @@ final class Regression_plt7_1_costing_fun_associativity {
                 "c02", 6L));
     assertEquals(200L, m.fn().cost(new long[] {9L, 2L, 3L}));
   }
+
+  /** (-) exp_mod_cost penalty uses floor division (Haskell SatInt div) for negative odd cost0. */
+  @Test
+  void expModCostPenaltyUsesFloorDivisionOnNegativeOddCost0() {
+    CostingFun.Model m =
+        parse(
+            "exp_mod_cost", Map.of("coefficient00", -3L, "coefficient11", 0L, "coefficient12", 0L));
+    // aa > mm (2 > 1), cost0 = -3: cost0 + floorDiv(-3, 2) = -3 + (-2) = -5 (truncating / gave -4).
+    assertEquals(-5L, m.fn().cost(new long[] {2L, 1L, 1L}));
+  }
 }

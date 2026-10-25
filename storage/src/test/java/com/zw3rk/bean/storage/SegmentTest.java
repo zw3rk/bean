@@ -258,4 +258,28 @@ final class SegmentTest {
         "a closed segment is retired: the read returns null instead of lazily reopening the"
             + " channel");
   }
+
+  @Test
+  void appendRejectsInvalidHashHeaderOrBodyLengthsAtTheDoor(@TempDir Path dir) {
+    try (Segment seg = new Segment(0, dir.resolve("seg-00000.dat"))) {
+      seg.scan();
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> seg.append(0, 100, new byte[0], header(0), body(0)),
+          "empty hash rejected");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> seg.append(0, 100, new byte[129], header(0), body(0)),
+          "hash past MAX_HASH_LEN rejected");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> seg.append(0, 100, hash(0), null, body(0)),
+          "null header rejected");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> seg.append(0, 100, hash(0), header(0), null),
+          "null body rejected");
+      assertEquals(0, seg.count(), "rejected appends leave the segment empty");
+    }
+  }
 }

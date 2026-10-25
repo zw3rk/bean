@@ -317,25 +317,40 @@ public final class EbTxStore implements AutoCloseable {
     Snapshot current = snapshot;
     boolean wasInterrupted = Thread.interrupted(); // clears the flag; restored in the finally
     try {
-      long offset = writeOffset;
+      long startOffset = writeOffset;
+      long offset = startOffset;
       ByteBuffer buf = ByteBuffer.wrap(record);
       int zeroProgress = 0;
-      while (buf.hasRemaining()) {
-        int n = current.channel().write(buf, offset);
-        if (n < 0) {
-          throw new IOException("unexpected end of file at " + offset);
-        }
-        if (n == 0) {
-          if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
-            throw new IOException("channel made no write progress at " + offset);
+      try {
+        while (buf.hasRemaining()) {
+          int n = current.channel().write(buf, offset);
+          if (n < 0) {
+            throw new IOException("unexpected end of file at " + offset);
           }
-          Thread.onSpinWait();
-        } else {
-          zeroProgress = 0;
+          if (n == 0) {
+            if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+              throw new IOException("channel made no write progress at " + offset);
+            }
+            Thread.onSpinWait();
+          } else {
+            zeroProgress = 0;
+          }
+          offset += n;
         }
-        offset += n;
+        current.channel().force(true); // durability is the point — the record must survive a crash
+      } catch (ClosedChannelException closedChannel) {
+        throw closedChannel;
+      } catch (IOException | RuntimeException writeOrForceFailed) {
+        if (offset > startOffset && current.channel().isOpen()) {
+          try {
+            current.channel().truncate(startOffset);
+            current.channel().force(true);
+          } catch (IOException | RuntimeException healFailed) {
+            writeOrForceFailed.addSuppressed(healFailed);
+          }
+        }
+        throw writeOrForceFailed;
       }
-      current.channel().force(true); // durability is the point — the record must survive a crash
       writeOffset = offset;
       // put() already cloned hash, so reference it directly instead of cloning it a second time.
       current

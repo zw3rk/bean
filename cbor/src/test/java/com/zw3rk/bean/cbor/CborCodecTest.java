@@ -287,4 +287,13 @@ final class CborCodecTest {
     assertThrows(CborException.class, () -> r.copyBytes(2, 1));
     assertThrows(CborException.class, () -> r.copyBytes(0, 4));
   }
+
+  @Test
+  void writeHexBytesRejectsNonAsciiDecimalDigits() {
+    assertArrayEquals(hex("4312abab"), new CborWriter().writeHexBytes("12abAB").toByteArray());
+    CborWriter w = new CborWriter();
+    assertThrows(IllegalArgumentException.class, () -> w.writeHexBytes("\uFF11\uFF12"));
+    assertThrows(IllegalArgumentException.class, () -> w.writeHexBytes("\u0661\u0662"));
+    assertEquals(0, w.toByteArray().length, "rejected hex leaves no partial header in buffer");
+  }
 }

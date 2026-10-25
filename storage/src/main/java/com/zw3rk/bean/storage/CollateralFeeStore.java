@@ -111,6 +111,7 @@ public final class CollateralFeeStore implements AutoCloseable {
   private long writeOffset; // guarded by this
   private volatile boolean complete;
   private volatile boolean closed;
+  private volatile boolean fsyncFailed;
   // STO13-1: whether the last scan truncated a torn tail. Read in open() before any append.
   private boolean truncatedLastScan;
 
@@ -156,8 +157,17 @@ public final class CollateralFeeStore implements AutoCloseable {
     if (closed) {
       throw new StorageException("CollateralFeeStore is closed");
     }
+    if (fsyncFailed) {
+      throw new StorageException(
+          "CollateralFeeStore at " + dir + " has an unrecoverable write/fsync failure");
+    }
     if (blockHash == null || blockHash.length != HASH_LEN) {
       throw new IllegalArgumentException("block hash must be 32 bytes");
+    }
+    java.util.Objects.requireNonNull(fees, "fees");
+    if (fees.size() > MAX_COUNT) {
+      throw new IllegalArgumentException(
+          "collateral fee count " + fees.size() + " exceeds maximum " + MAX_COUNT);
     }
     if (fees.isEmpty()) {
       return;
@@ -195,15 +205,30 @@ public final class CollateralFeeStore implements AutoCloseable {
           // channel died are otherwise lost from memory while durable on disk.
           writeOffset = scan();
           append(bytes);
-        } catch (IOException stillBroken) {
+        } catch (IOException | RuntimeException stillBroken) {
+          fsyncFailed = true;
+          healFailedAppend(stillBroken);
           stillBroken.addSuppressed(channelDied);
           throw new StorageException("appending a collateral-fee record to " + dir, stillBroken);
         }
-      } catch (IOException e) {
+      } catch (IOException | RuntimeException e) {
+        fsyncFailed = true;
+        healFailedAppend(e);
         throw new StorageException("appending a collateral-fee record to " + dir, e);
       }
     }
     byBlock.put(key, Map.copyOf(entry));
+  }
+
+  private void healFailedAppend(Throwable cause) {
+    if (channel != null && channel.isOpen()) {
+      try {
+        channel.truncate(writeOffset);
+        channel.force(true);
+      } catch (IOException | RuntimeException healFailed) {
+        cause.addSuppressed(healFailed);
+      }
+    }
   }
 
   /** The fee transaction {@code txId} of block {@code blockHash} forfeited, if recorded. */
@@ -232,6 +257,13 @@ public final class CollateralFeeStore implements AutoCloseable {
    * tip.
    */
   public synchronized void markCompleteFromGenesis() {
+    if (closed) {
+      throw new StorageException("CollateralFeeStore is closed");
+    }
+    if (fsyncFailed) {
+      throw new StorageException(
+          "CollateralFeeStore at " + dir + " has an unrecoverable write/fsync failure");
+    }
     if (complete) {
       return;
     }
