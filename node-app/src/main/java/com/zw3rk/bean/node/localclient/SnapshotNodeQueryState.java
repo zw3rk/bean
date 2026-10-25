@@ -610,17 +610,14 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
     // Union of all pools that appear in any of the three snapshots (intersected with the filter).
     Set<String> pools = new LinkedHashSet<>();
-    if (protocolMajor < 11 && filter != null) {
-      // Pre-11: the explicit filter is the output domain, including requested pools absent from
-      // mark/set/go (answered with [0, 0, 0] below).
+    if (filter != null) {
+      // The explicit filter is the output domain, including requested pools absent from
+      // mark/set/go (answered with [0, 0, 0] below, subject to the PV-11 positive-stake skip).
       pools.addAll(filter);
     } else {
       pools.addAll(mark.keySet());
       pools.addAll(set.keySet());
       pools.addAll(go.keySet());
-      if (filter != null) {
-        pools.retainAll(filter);
-      }
     }
     Map<byte[], long[]> perPool = new LinkedHashMap<>();
     for (String hex : pools) {
@@ -675,12 +672,15 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // (GetFilteredDelegationsAndRewardAccounts), whose empty set yields the empty map. The reply
     // only
     // contains credentials with a delegation, in credential Ord order (the encoder sorts).
-    Map<Credential, DRep> delegatees = new LinkedHashMap<>();
+    // An empty query set returns the full map: hand the encoder the live view instead of copying
+    // all ~280k entries into a new map (the encoder only reads).
+    final Map<Credential, DRep> delegatees;
     if (queried.isEmpty()) {
-      delegatees.putAll(vds.delegations()); // empty filter → the full map
+      delegatees = vds.delegations();
     } else {
-      for (Credential c : queried) {
-        vds.delegationOf(c).ifPresent(drep -> delegatees.put(c, drep));
+      delegatees = new LinkedHashMap<>();
+      for (Credential cred : queried) {
+        vds.delegationOf(cred).ifPresent(drep -> delegatees.put(cred, drep));
       }
     }
     return StakingQueryCodec.encodeVoteDelegatees(delegatees);
@@ -907,15 +907,29 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return total;
   }
 
+  private record PParamsDecode(byte[] raw, ProtocolParams params) {}
+
+  private volatile PParamsDecode pparamsDecode;
+
+  /** The currently-served protocol parameters, decoded once and re-decoded only when replaced. */
+  private ProtocolParams protocolParams() {
+    byte[] raw = rawPParams;
+    PParamsDecode cached = pparamsDecode;
+    if (cached != null && java.util.Arrays.equals(cached.raw(), raw)) {
+      return cached.params();
+    }
+    ProtocolParams decoded = SnapshotLoader.protocolParamsFromArray(raw);
+    pparamsDecode = new PParamsDecode(raw.clone(), decoded);
+    return decoded;
+  }
+
   /** The keyDeposit pparam from the currently-served protocol parameters. */
   private long keyDeposit() {
-    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(rawPParams);
-    return pp.keyDeposit();
+    return protocolParams().keyDeposit();
   }
 
   /** The poolDeposit pparam from the currently-served protocol parameters. */
   private long poolDeposit() {
-    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(rawPParams);
-    return pp.poolDeposit();
+    return protocolParams().poolDeposit();
   }
 }

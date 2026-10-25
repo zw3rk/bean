@@ -17,15 +17,18 @@
 package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 
 /**
  * The {@code prototype-2026w32} Leios voting committee: an ordered vector of {@link Seat}s, each a
@@ -264,15 +267,18 @@ public final class LeiosSeatCommittee {
    */
   private static List<LeiosBlsStake> orderedByStake(List<LeiosBlsStake> distribution) {
     List<LeiosBlsStake> ordered = new ArrayList<>(distribution);
-    ordered.sort((a, b) -> Arrays.compareUnsigned(a.poolId(), b.poolId()));
-    for (int i = 1; i < ordered.size(); i++) {
-      if (Arrays.equals(ordered.get(i - 1).poolId(), ordered.get(i).poolId())) {
+    Set<BytesKey> seen = HashSet.newHashSet(ordered.size());
+    for (LeiosBlsStake p : ordered) {
+      if (!seen.add(BytesKey.of(p.poolId()))) {
         throw new IllegalArgumentException(
-            "duplicate pool id in the Leios stake distribution: "
-                + java.util.HexFormat.of().formatHex(ordered.get(i).poolId()));
+            "duplicate poolId in stake distribution: " + HexFormat.of().formatHex(p.poolId()));
       }
     }
-    ordered.sort(Comparator.comparing(LeiosSeatCommittee::sigmaKey).reversed());
+    ordered.sort(
+        (a, b) -> {
+          int byStake = sigmaKey(b).compareTo(sigmaKey(a));
+          return byStake != 0 ? byStake : Arrays.compareUnsigned(a.poolId(), b.poolId());
+        });
     return ordered;
   }
 

@@ -1818,7 +1818,13 @@ public final class LeiosProducerService {
     List<LocalPool> locals = new ArrayList<>();
     for (byte[] poolId : localPoolIds) {
       String hex = HexFormat.of().formatHex(poolId);
-      OptionalInt seat = seatCommittee.keyedSeatIdForPool(poolId);
+      // O(1) seat lookup on the committee table plus one indexed keyed check — the linear
+      // keyedSeatIdForPool scan and the second scan for the keyless warning below, in one probe.
+      int seated = committee.voterIdOrMinusOne(poolId);
+      OptionalInt seat =
+          seated >= 0 && seatCommittee.seats().get(seated).keyed()
+              ? OptionalInt.of(seated)
+              : OptionalInt.empty();
       if (seat.isEmpty()) {
         // "Not seated" and "seated but KEYLESS" are the same to the vote path — neither can vote —
         // but they are very different to an operator, and collapsing them is what let the 2026-08
@@ -1828,25 +1834,19 @@ public final class LeiosProducerService {
         // while holding a local signing key for that very pool is an OPERATOR ERROR, and the only
         // downstream symptom is a slowly-climbing orphan rate, because unverifiable votes look
         // exactly like votes to this node.
-        if (operatorSecretsByPoolIdHex.containsKey(hex)) {
-          for (int i = 0; i < seatCommittee.size(); i++) {
-            LeiosSeatCommittee.Seat occupied = seatCommittee.seats().get(i);
-            if (Arrays.equals(occupied.poolId(), poolId) && !occupied.keyed()) {
-              LOG.log(
-                  System.Logger.Level.WARNING,
-                  String.format(
-                      "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — the"
-                          + " snapshot seating this epoch holds no usable leios_key for it, so it"
-                          + " CANNOT cast a verifiable vote even though this node holds its BLS"
-                          + " signing key. If the pool was registered WITH its leios_key in the"
-                          + " last two epochs, wait: the network seats a key two epoch boundaries"
-                          + " after its registration, and registering again does not speed that up."
-                          + " Otherwise re-register the pool WITH its leios_key (a registration"
-                          + " replaces every pool parameter; omitting the field removes it).",
-                      hex, i));
-              break;
-            }
-          }
+        if (seated >= 0 && operatorSecretsByPoolIdHex.containsKey(hex)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — the"
+                      + " snapshot seating this epoch holds no usable leios_key for it, so it"
+                      + " CANNOT cast a verifiable vote even though this node holds its BLS"
+                      + " signing key. If the pool was registered WITH its leios_key in the"
+                      + " last two epochs, wait: the network seats a key two epoch boundaries"
+                      + " after its registration, and registering again does not speed that up."
+                      + " Otherwise re-register the pool WITH its leios_key (a registration"
+                      + " replaces every pool parameter; omitting the field removes it).",
+                  hex, seated));
         }
         continue; // not seated, or seated keyless — either way it cannot vote
       }
