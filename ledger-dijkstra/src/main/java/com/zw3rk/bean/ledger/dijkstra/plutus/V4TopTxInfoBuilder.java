@@ -308,11 +308,33 @@ public final class V4TopTxInfoBuilder {
    */
   public static List<PlutusV4Data.TxInfo> subTxInfos(
       List<LevelInfo> subTransactions, Map<Transaction.Input, UtxoEntry> utxo, SlotTime slotTime) {
+    // Fresh caches, as before: each sub level sorts and decodes its views once for this call.
+    List<V4TxInfoBuilder.LevelCache> caches = new ArrayList<>(subTransactions.size());
+    for (LevelInfo sub : subTransactions) {
+      caches.add(V4TxInfoBuilder.LevelCache.of(sub.level().body()));
+    }
+    return subTxInfos(subTransactions, caches, utxo, slotTime);
+  }
+
+  /**
+   * As {@link #subTxInfos(List, Map, SlotTime)}, over caller-built {@link
+   * V4TxInfoBuilder.LevelCache}s — one per sub-transaction, in order — so a level translated here
+   * and again for its own scripts (see {@code DijkstraPhase2.SubContext}) sorts and decodes its
+   * views once.
+   */
+  public static List<PlutusV4Data.TxInfo> subTxInfos(
+      List<LevelInfo> subTransactions,
+      List<V4TxInfoBuilder.LevelCache> caches,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
     // topTxInfoSubTransactions (TxInfo.hs:844-856): in order, the first failure is the result.
     List<PlutusV4Data.TxInfo> subInfos = new ArrayList<>(subTransactions.size());
-    for (LevelInfo sub : subTransactions) {
+    for (int i = 0; i < subTransactions.size(); i++) {
+      LevelInfo sub = subTransactions.get(i);
       try {
-        subInfos.add(V4TxInfoBuilder.txInfo(sub.level(), utxo, slotTime, sub.scriptHashesUsed()));
+        subInfos.add(
+            V4TxInfoBuilder.txInfo(
+                sub.level(), caches.get(i), utxo, slotTime, sub.scriptHashesUsed()));
       } catch (ContextError err) {
         throw new ContextError(sub.level().body().txId(), err);
       }

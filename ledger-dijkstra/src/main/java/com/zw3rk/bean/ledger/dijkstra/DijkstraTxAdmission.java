@@ -76,7 +76,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       WitnessSet witnessSet,
       LeiosPrototype generation,
       boolean claimed,
-      DijkstraTx.DecodedTransaction decoded) {}
+      DijkstraTx.DecodedTransaction decoded,
+      DijkstraPhase2.WitnessCache witnessCache) {}
 
   private static final ThreadLocal<CachedDecode> CACHED_DECODE = new ThreadLocal<>();
 
@@ -129,7 +130,16 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       return;
     }
     CACHED_DECODE.set(
-        new CachedDecode(null, null, null, tx.transaction(), tx.witnessSet(), gen, false, null));
+        new CachedDecode(
+            null,
+            null,
+            null,
+            tx.transaction(),
+            tx.witnessSet(),
+            gen,
+            false,
+            null,
+            new DijkstraPhase2.WitnessCache()));
   }
 
   @Override
@@ -154,6 +164,13 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     boolean claimed =
         DijkstraTxLevels.of(gen).judgesRawParts(rawBody, rawWitnessSet)
             || hasScriptGuard(rawBody, gen);
+    // The decoded transaction — and its lazily-decoded witness sets — survive exactly when
+    // the raw parts are identical, so a level always resolves against its own transaction.
+    boolean keepDecoded =
+        cached != null
+            && cached.generation() == gen
+            && cached.rawBody() == rawBody
+            && cached.rawWitnessSet() == rawWitnessSet;
     CACHED_DECODE.set(
         new CachedDecode(
             rawBody,
@@ -163,12 +180,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             tx.witnessSet(),
             gen,
             claimed,
-            cached != null
-                    && cached.generation() == gen
-                    && cached.rawBody() == rawBody
-                    && cached.rawWitnessSet() == rawWitnessSet
-                ? cached.decoded()
-                : null));
+            keepDecoded ? cached.decoded() : null,
+            keepDecoded && cached.witnessCache() != null
+                ? cached.witnessCache()
+                : new DijkstraPhase2.WitnessCache()));
     return claimed;
   }
 
@@ -189,7 +204,16 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         DijkstraTxLevels.of(gen).judgesRawParts(rawBody, rawWitnessSet)
             || hasScriptGuard(rawBody, gen);
     CACHED_DECODE.set(
-        new CachedDecode(rawBody, rawWitnessSet, null, null, null, gen, claimed, null));
+        new CachedDecode(
+            rawBody,
+            rawWitnessSet,
+            null,
+            null,
+            null,
+            gen,
+            claimed,
+            null,
+            new DijkstraPhase2.WitnessCache()));
     return claimed;
   }
 
@@ -209,10 +233,13 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         TxEnvelope.dijkstra(parts.body(), parts.witnessSet(), parts.auxiliaryData());
     DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(dijkstraEnvelope, gen);
     DijkstraTxLevels.of(gen).requireEraDecodes(decoded);
+    // Freshly decoded: a fresh witness cache, shared by the withdrawal rule below and every
+    // later pass over this decoded transaction.
+    DijkstraPhase2.WitnessCache witnessCache = new DijkstraPhase2.WitnessCache();
     WitnessSet witnessSet =
         decoded
             .witnessSet()
-            .orElseGet(() -> DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), gen).typed());
+            .orElseGet(() -> witnessCache.top(decoded.rawWitnessSet(), gen).typed());
     Transaction topTx = DijkstraLedgerValidator.conwayProjection(decoded);
     CACHED_DECODE.set(
         new CachedDecode(
@@ -223,10 +250,11 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             witnessSet,
             gen,
             true,
-            decoded));
+            decoded,
+            witnessCache));
     List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
     LedgerValidator.WithdrawalRule rule =
-        hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen);
+        hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen, witnessCache);
     return Optional.of(
         new Mempool.Tx(
             topTx,
@@ -255,7 +283,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         tx.witnessSet(),
         tx.levels(),
         working != null ? working : Map.of(),
-        gen);
+        gen,
+        CACHED_DECODE.get().witnessCache());
   }
 
   @Override
@@ -264,7 +293,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       return false;
     }
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, generation());
-    return DijkstraPhase2.hasPlutus(decoded, working);
+    return DijkstraPhase2.hasPlutus(decoded, working, CACHED_DECODE.get().witnessCache());
   }
 
   @Override
@@ -282,7 +311,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             working,
             pparams,
             slotTime != null ? slotTime : SlotTime.forNetwork("leios"),
-            Math.max(protocolMajor, TxEnvelope.DIJKSTRA_DECODER_VERSION));
+            Math.max(protocolMajor, TxEnvelope.DIJKSTRA_DECODER_VERSION),
+            CACHED_DECODE.get().witnessCache());
     if (r.valid()) {
       return Phase2Outcome.ok();
     }
@@ -409,7 +439,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       WitnessSet witnessSet,
       List<TxLevelProjection.TxLevel> levels,
       Map<Transaction.Input, UtxoEntry> working,
-      LeiosPrototype gen) {
+      LeiosPrototype gen,
+      DijkstraPhase2.WitnessCache witnessCache) {
     if (!gen.atLeast(LeiosPrototype.W42)) {
       return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
     }
@@ -430,9 +461,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     List<LedgerValidator.ProvidedScripts> subProvided = new ArrayList<>(subs.size());
     for (int i = 0; i < subs.size(); i++) {
       SubTransaction sub = subs.get(i);
+      int subIndex = i;
       WitnessSet subWits =
           sub.witnessSet()
-              .orElseGet(() -> DijkstraPhase2.Witnesses.of(sub.rawWitnessSet(), gen).typed());
+              .orElseGet(() -> witnessCache.sub(subIndex, sub.rawWitnessSet(), gen).typed());
       Transaction subConway = i < levels.size() ? levels.get(i).conway() : sub.body().conway();
       subProvided.add(
           new LedgerValidator.ProvidedScripts(
@@ -476,6 +508,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     byte[] rawAuxiliaryData = tx.rawAuxiliaryData();
     byte[] envelope = TxEnvelope.dijkstra(rawBody, rawWitnessSet, rawAuxiliaryData);
     DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(envelope, generation);
+    // Freshly decoded levels: a fresh witness cache. (The early return above reuses the cached
+    // record — decoded and cache together.)
     CACHED_DECODE.set(
         new CachedDecode(
             rawBody,
@@ -485,7 +519,8 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             tx.witnessSet(),
             generation,
             true,
-            decoded));
+            decoded,
+            new DijkstraPhase2.WitnessCache()));
     return decoded;
   }
 

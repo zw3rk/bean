@@ -63,7 +63,17 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
 
   @Override
   public boolean containsKey(Object key) {
-    return get(key) != null;
+    // Index-only base probe: unlike get(), this never materialises the base value (which may be
+    // a decode-on-demand off-heap view). Equivalent to `get(key) != null` — values are never
+    // null, so presence and non-null lookup coincide.
+    if (tombstones.contains(key)) {
+      return false;
+    }
+    if (overlay.containsKey(key)) {
+      return true;
+    }
+    AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
+    return base.containsKey(key);
   }
 
   @Override
@@ -103,11 +113,11 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
    * {@code delta} bookkeeping stays exact against the current base, mirroring put/remove.
    */
   void erase(Transaction.Input key) {
-    boolean wasVisible = get(key) != null;
+    boolean wasVisible = containsKey(key);
     overlay.remove(key);
     tombstones.remove(key);
     AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
-    boolean nowVisible = base.get(key) != null;
+    boolean nowVisible = base.containsKey(key);
     if (wasVisible != nowVisible) {
       delta += nowVisible ? 1 : -1;
     }

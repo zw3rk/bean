@@ -736,7 +736,11 @@ public final class ScriptPurposePlan {
         }
         if (entry.referenceScript() != null) {
           WitnessSet.PlutusScript script = entry.referenceScript();
-          byte[] hash = script.scriptHash();
+          // Prefer the entry's precomputed hash over re-running Blake2b-224 (identical bytes).
+          byte[] hash =
+              entry.referenceScriptHash() != null
+                  ? entry.referenceScriptHash()
+                  : script.scriptHash();
           supplied.putIfAbsent(
               HEX.formatHex(hash), new Provider(ProviderSource.REFERENCE, script, null, hash));
         }

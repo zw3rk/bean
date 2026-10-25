@@ -415,6 +415,25 @@ public final class DijkstraWitnessSet {
   }
 
   /**
+   * The Plutus V4 scripts of an already-captured witness-set key-8 value: the same read as {@link
+   * #plutusV4Scripts} performs at the key, without re-scanning the witness map. {@code key8Value}
+   * is the raw key-8 item slice ({@link CborReader#readRawItem}); {@code null} (no key 8) reads as
+   * empty. The same refusals apply.
+   *
+   * @throws CborException or {@link IllegalStateException} when key 8 is malformed
+   */
+  static List<WitnessSet.PlutusScript> plutusV4ScriptsOfValue(
+      MemorySegment key8Value, LeiosPrototype prototype) {
+    if (!hasPlutusV4WitnessKey(prototype)) {
+      return List.of();
+    }
+    if (key8Value == null) {
+      return List.of();
+    }
+    return requirePlutusV4Scripts(new CborReader(key8Value));
+  }
+
+  /**
    * Every element of a witness set's {@code native_scripts} as {@code decodeRecordSum
    * "DijkstraNativeScriptRaw"} reads it ({@code Dijkstra/Scripts.hs:291-315} at {@code d93c6546};
    * tags 0 to 5 are {@code Allegra/Scripts.hs:235-245} at {@code a8202cd7f3}): a known tag, a
