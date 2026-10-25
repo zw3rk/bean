@@ -18,10 +18,12 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.net.InetAddress;
@@ -138,9 +140,22 @@ public final class RelayHealthCheck {
     int port = Integer.parseInt(endpoint.get()[1]);
     String label = host + ":" + port;
     long start = System.nanoTime();
+    long budgetNanos = Math.max(1L, timeout.toNanos());
+    long deadlineNanos = start + budgetNanos;
     try (Mux mux = Mux.connectTcp(host, port, (int) timeout.toMillis())) {
+      long hsRemaining = deadlineNanos - System.nanoTime();
+      if (hsRemaining <= 0) {
+        throw new MuxException("relay probe timeout exceeded");
+      }
       HandshakeResult hs =
-          HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeClient.negotiate(
+              mux.channel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              Handshake.MIN_VERSION,
+              HandshakeClient.MAX_VERSION,
+              true,
+              0,
+              hsRemaining);
       if (!(hs instanceof HandshakeResult.Accepted accepted)) {
         return new Result(
             pool,
@@ -157,8 +172,12 @@ public final class RelayHealthCheck {
       }
       // One ChainSync intersect on our tip: IntersectFound at our point ⇒ the relay carries our
       // chain (when probing our own registered address, the loop reached this node).
+      long csRemaining = deadlineNanos - System.nanoTime();
+      if (csRemaining <= 0) {
+        throw new MuxException("relay probe timeout exceeded");
+      }
       ChainSyncMessage reply =
-          new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC))
+          new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC), csRemaining)
               .findIntersect(List.of(ourTip));
       boolean carries =
           reply instanceof ChainSyncMessage.IntersectFound found && found.point().equals(ourTip);

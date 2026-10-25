@@ -142,8 +142,10 @@ public final class MultiPeerSelection {
     }
     // Then the abandon: at EXACTLY equal height a DIFFERENT (competing network) branch is preferred
     // over our own un-diffusable forge — keeping ours is a guaranteed orphan. A strictly shorter
-    // candidate is never abandoned to (our newest block may yet be adopted), nor a peer serving OUR
-    // OWN block back (same view ⇒ not a competing branch — our block is diffusing).
+    // candidate is never abandoned to (our newest block may yet be adopted). A peer serving OUR OWN
+    // block back participates in the fold but can never win it: when the mirror is the race winner
+    // our block is diffusing, so keep ours; a strictly better competing branch still outranks the
+    // mirror and wins.
     //
     // #175 (leios follow fork-convergence): gate the abandon on the ChainOrder VRF-comparability
     // WINDOW. An equal-height sibling more than the flavor's window away in slot is "incomparable"
@@ -155,12 +157,25 @@ public final class MultiPeerSelection {
     // (matching {@link ChainOrder#preferCandidate}) and let clause-1 longest-chain converge us by
     // length when the network's branch actually outgrows ours. Reuses the comparator's own window —
     // no re-invented distance rule.
-    if (bestView.blockNo() == ourTip.blockNo()
-        && !sameBlock(ourTip, bestView)
-        && order.withinVrfWindow(ourTip, bestView)) {
-      return Optional.of(bestCand);
+    // The abandon is a race over every same-height candidate the window now admits, ranked by
+    // the unrestricted order — not only the globally highest peer: when bestCand is blocked (our
+    // own block, out-of-window, or same-height but incomparable) a lesser in-window sibling can
+    // still be the evidence-based convergence target.
+    String abandonPeer = null;
+    SelectView abandonView = null;
+    for (Map.Entry<String, SelectView> e : candidateTips.entrySet()) {
+      SelectView v = e.getValue();
+      if (v == null || v.blockNo() != ourTip.blockNo() || !order.withinVrfWindow(ourTip, v)) {
+        continue;
+      }
+      if (abandonView == null || UNRESTRICTED_ORDER.preferCandidate(abandonView, v)) {
+        abandonPeer = e.getKey();
+        abandonView = v;
+      }
     }
-    return Optional.empty();
+    return abandonView != null && !sameBlock(ourTip, abandonView)
+        ? Optional.of(abandonPeer)
+        : Optional.empty();
   }
 
   // ============================================================ Fix 1: stale-own-fork adopt-side
