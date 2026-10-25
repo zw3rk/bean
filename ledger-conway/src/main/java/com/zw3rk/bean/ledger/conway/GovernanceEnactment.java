@@ -166,8 +166,9 @@ public final class GovernanceEnactment {
     // list inside every action's tally. (A lone action keeps the direct walk — no electorate to
     // amortise.)
     boolean useElectorates = govState.tabledProposals().size() > 1;
+    boolean useDRepElectorate = useElectorates && inputs.dRepYesProof() == DRepYesProof.ALWAYS;
     VoteTally.DRepElectorate dRepElectorate =
-        useElectorates
+        useDRepElectorate
             ? VoteTally.DRepElectorate.of(inputs.dRepDistribution(), inputs.dRepExpired())
             : null;
     VoteTally.SpoElectorate spoElectorate =
@@ -183,7 +184,7 @@ public final class GovernanceEnactment {
       boolean hardFork = action instanceof GovAction.HardForkInitiation;
 
       Ratio dRepRatio =
-          useElectorates
+          dRepElectorate != null
               ? dRepElectorate.tally(votes.dRepVotes(), noConfidence).ratio()
               : VoteTally.dRepAcceptedRatio(
                   inputs.dRepDistribution(),
@@ -379,8 +380,9 @@ public final class GovernanceEnactment {
     // Mirror the enforcing path's branch: with more than one proposal the tallies run over the
     // once-per-epoch electorates; a lone proposal keeps the direct walk.
     boolean useElectorates = govState.tabledProposals().size() > 1;
+    boolean useDRepElectorate = useElectorates && inputs.dRepYesProof() == DRepYesProof.ALWAYS;
     VoteTally.DRepElectorate dRepElectorate =
-        useElectorates
+        useDRepElectorate
             ? VoteTally.DRepElectorate.of(inputs.dRepDistribution(), inputs.dRepExpired())
             : null;
     VoteTally.SpoElectorate spoElectorate =
@@ -395,7 +397,7 @@ public final class GovernanceEnactment {
       boolean noConfidence = action instanceof GovAction.NoConfidence;
       boolean hardFork = action instanceof GovAction.HardForkInitiation;
       Ratio dRepRatio =
-          useElectorates
+          dRepElectorate != null
               ? dRepElectorate.tally(votes.dRepVotes(), noConfidence).ratio()
               : VoteTally.dRepAcceptedRatio(
                   inputs.dRepDistribution(),

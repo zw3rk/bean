@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
@@ -28,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.ChainIdentity;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.Configuration;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.Frontier;
 import com.zw3rk.bean.ledger.conway.api.LedgerAccountingProvider.Point;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -192,6 +194,127 @@ final class LedgerAccountingProviderCheckpointCodec {
       writeCredential(w, value.credential());
       w.writeUInt(value.coin());
     }
+  }
+
+  static final Comparator<Addresses.StakePointer> POINTER_ORDER =
+      Comparator.comparingLong(Addresses.StakePointer::slot)
+          .thenComparingInt(Addresses.StakePointer::txIx)
+          .thenComparingInt(Addresses.StakePointer::certIx);
+
+  /** The live-stake index with the incremental pointer-address stake (T6). */
+  record DecodedLiveIndex(
+      Map<Transaction.Input, IncrementalStake.StakeRef> index,
+      Map<Addresses.StakePointer, Long> byPointer,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex) {}
+
+  static void writeLiveIndex(
+      CborWriter w,
+      Map<Transaction.Input, IncrementalStake.StakeRef> values,
+      Map<Addresses.StakePointer, Long> byPointer,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex) {
+    if (byPointer.isEmpty() && pointerIndex.isEmpty()) {
+      writeLiveIndex(w, values);
+      return;
+    }
+    w.writeArrayHeader(3);
+    writeLiveIndex(w, values);
+    writePointerLongMap(w, byPointer);
+    writePointerIndex(w, pointerIndex);
+  }
+
+  static void writePointerLongMap(CborWriter w, Map<Addresses.StakePointer, Long> values) {
+    List<Addresses.StakePointer> keys = values.keySet().stream().sorted(POINTER_ORDER).toList();
+    w.writeMapHeader(keys.size());
+    for (Addresses.StakePointer key : keys) {
+      w.writeArrayHeader(3).writeUInt(key.slot()).writeUInt(key.txIx()).writeUInt(key.certIx());
+      w.writeUInt(values.get(key));
+    }
+  }
+
+  static Map<Addresses.StakePointer, Long> readPointerLongMap(CborReader r) {
+    long count = r.readMapHeader();
+    Map<Addresses.StakePointer, Long> out = new LinkedHashMap<>(capacity(count));
+    Addresses.StakePointer previous = null;
+    for (long i = 0; i < count; i++) {
+      LedgerAccountingProvider.requireArray(r, 3, "live-stake pointer");
+      long slot = r.readUInt();
+      long txIx = r.readUInt();
+      long certIx = r.readUInt();
+      if ((txIx & ~0xffff_ffffL) != 0 || (certIx & ~0xffff_ffffL) != 0) {
+        throw new IllegalStateException(
+            "live-stake pointer index out of uint32 range: txIx " + txIx + ", certIx " + certIx);
+      }
+      Addresses.StakePointer pointer = new Addresses.StakePointer(slot, (int) txIx, (int) certIx);
+      if (previous != null && POINTER_ORDER.compare(previous, pointer) >= 0) {
+        throw new IllegalStateException("live-stake pointers are not in strict order");
+      }
+      if (out.put(pointer, r.readUInt()) != null) {
+        throw new IllegalStateException("duplicate live-stake pointer");
+      }
+      previous = pointer;
+    }
+    return out;
+  }
+
+  static void writePointerIndex(
+      CborWriter w, Map<Transaction.Input, IncrementalStake.PointerStakeRef> values) {
+    List<Transaction.Input> keys =
+        values.keySet().stream().sorted(LedgerAccountingProvider.INPUT_ORDER).toList();
+    w.writeMapHeader(keys.size());
+    for (Transaction.Input input : keys) {
+      w.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
+      w.writeArrayHeader(2);
+      IncrementalStake.PointerStakeRef value = values.get(input);
+      Addresses.StakePointer pointer = value.pointer();
+      w.writeArrayHeader(3)
+          .writeUInt(pointer.slot())
+          .writeUInt(pointer.txIx())
+          .writeUInt(pointer.certIx());
+      w.writeUInt(value.coin());
+    }
+  }
+
+  static Map<Transaction.Input, IncrementalStake.PointerStakeRef> readPointerIndex(CborReader r) {
+    long count = r.readMapHeader();
+    Map<Transaction.Input, IncrementalStake.PointerStakeRef> out =
+        new LinkedHashMap<>(capacity(count));
+    Transaction.Input previous = null;
+    for (long i = 0; i < count; i++) {
+      LedgerAccountingProvider.requireArray(r, 2, "live-stake pointer-stake input");
+      Transaction.Input input =
+          new Transaction.Input(CborSegments.bytes(r.readByteString()), r.readUInt());
+      if (previous != null && LedgerAccountingProvider.INPUT_ORDER.compare(previous, input) >= 0) {
+        throw new IllegalStateException("live-stake pointer-stake inputs are not in strict order");
+      }
+      LedgerAccountingProvider.requireArray(r, 2, "live-stake pointer-stake value");
+      LedgerAccountingProvider.requireArray(r, 3, "live-stake pointer-stake pointer");
+      long slot = r.readUInt();
+      long txIx = r.readUInt();
+      long certIx = r.readUInt();
+      if ((txIx & ~0xffff_ffffL) != 0 || (certIx & ~0xffff_ffffL) != 0) {
+        throw new IllegalStateException(
+            "live-stake pointer-stake index out of uint32 range: txIx "
+                + txIx
+                + ", certIx "
+                + certIx);
+      }
+      IncrementalStake.PointerStakeRef value =
+          new IncrementalStake.PointerStakeRef(
+              new Addresses.StakePointer(slot, (int) txIx, (int) certIx), r.readUInt());
+      if (out.put(input, value) != null) {
+        throw new IllegalStateException("duplicate live-stake pointer-stake input");
+      }
+      previous = input;
+    }
+    return out;
+  }
+
+  static DecodedLiveIndex readLiveIndexAndPointerStake(CborReader r) {
+    if (r.peekMajorType() == 4) {
+      LedgerAccountingProvider.requireArray(r, 3, "live-stake index and pointer stake");
+      return new DecodedLiveIndex(readLiveIndex(r), readPointerLongMap(r), readPointerIndex(r));
+    }
+    return new DecodedLiveIndex(readLiveIndex(r), Map.of(), Map.of());
   }
 
   static Map<Transaction.Input, IncrementalStake.StakeRef> readLiveIndex(CborReader r) {

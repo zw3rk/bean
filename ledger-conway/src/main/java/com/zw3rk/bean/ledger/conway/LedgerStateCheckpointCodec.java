@@ -1036,7 +1036,7 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {
-    long n = r.readMapHeader();
+    long n = requireMap(r, "leios key state");
     Map<String, LedgerState.LeiosKeyState> out = new HashMap<>();
     for (long i = 0; i < n; i++) {
       String poolIdHex = r.readTextString();

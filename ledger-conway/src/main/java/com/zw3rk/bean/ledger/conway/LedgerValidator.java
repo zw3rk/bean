@@ -8112,9 +8112,14 @@ public final class LedgerValidator implements AdmissionRules {
     // (the former coin/credential/value-only entry) under-charged a tx referencing a script
     // produced after the snapshot.
     byte[] address = output.addressReadOnly();
+    Addresses.PaymentAddress paymentAddr = Addresses.decodePaymentAddress(address);
     return new UtxoEntry(
         output.value().coin(),
-        Addresses.paymentCredentialOf(address),
+        switch (paymentAddr) {
+          case Addresses.PaymentAddress.Shelley sh -> sh.credential();
+          case Addresses.PaymentAddress.Bootstrap ignored -> null;
+          default -> Addresses.paymentCredentialOf(address);
+        },
         Addresses.stakeCredentialOf(address),
         output.value().multiAsset(),
         output.referenceScript(),
@@ -8122,7 +8127,7 @@ public final class LedgerValidator implements AdmissionRules {
         output.referenceScriptHash(),
         output.datum(),
         output.refScriptSize(),
-        Addresses.decodePaymentAddress(address));
+        paymentAddr);
   }
 
   /** Package-private: {@link WitnessValidator} renders reject messages through the same helper. */

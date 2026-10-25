@@ -27,7 +27,6 @@ import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
-import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
@@ -454,8 +453,8 @@ public final class LedgerAccountingProvider {
     byte[] ledgerCheckpoint = CborSegments.bytes(r.readByteString());
     Map<Credential, Long> liveStake =
         LedgerAccountingProviderCheckpointCodec.readCredentialLongMap(r);
-    Map<Transaction.Input, IncrementalStake.StakeRef> liveIndex =
-        LedgerAccountingProviderCheckpointCodec.readLiveIndex(r);
+    LedgerAccountingProviderCheckpointCodec.DecodedLiveIndex liveIndex =
+        LedgerAccountingProviderCheckpointCodec.readLiveIndexAndPointerStake(r);
     Map<Transaction.Input, Long> liveOutputCoins =
         LedgerAccountingProviderCheckpointCodec.readInputLongMap(r, "live-output coins");
     long pendingTreasuryDonation = r.readUInt();
@@ -487,11 +486,17 @@ public final class LedgerAccountingProvider {
               + " serialized");
     }
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
-    LedgerAccountingCheckpointCodec.validateLiveStake(liveStake, liveIndex, liveOutputCoins);
+    LedgerAccountingCheckpointCodec.validateLiveStake(
+        liveStake,
+        liveIndex.index(),
+        liveIndex.byPointer(),
+        liveIndex.pointerIndex(),
+        liveOutputCoins);
 
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
-    ledger.restoreIncrementalStake(liveStake, liveIndex);
+    ledger.restoreIncrementalStake(
+        liveStake, liveIndex.index(), liveIndex.byPointer(), liveIndex.pointerIndex());
     LedgerAccountingGovernanceState restoredGovernance;
     if (decodedCheckpoint.version() == 2) {
       GovStateCheckpointCodec.GovStateCheckpoint boundaryState =
@@ -1026,7 +1031,11 @@ public final class LedgerAccountingProvider {
     payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
     LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(
         payload, ledger.incrementalStakeByCredential());
-    LedgerAccountingProviderCheckpointCodec.writeLiveIndex(payload, ledger.incrementalStakeIndex());
+    LedgerAccountingProviderCheckpointCodec.writeLiveIndex(
+        payload,
+        ledger.incrementalStakeIndex(),
+        ledger.incrementalStakeByPointer(),
+        ledger.incrementalStakePointerIndex());
     LedgerAccountingProviderCheckpointCodec.writeInputLongMap(payload, liveOutputCoins);
     payload.writeUInt(pendingTreasuryDonation);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, lastBlockFingerprint);
@@ -1050,7 +1059,11 @@ public final class LedgerAccountingProvider {
       throw new IllegalStateException("provider rollback floor is after its frontier");
     }
     LedgerAccountingCheckpointCodec.validateLiveStake(
-        ledger.incrementalStakeByCredential(), ledger.incrementalStakeIndex(), liveOutputCoins);
+        ledger.incrementalStakeByCredential(),
+        ledger.incrementalStakeIndex(),
+        ledger.incrementalStakeByPointer(),
+        ledger.incrementalStakePointerIndex(),
+        liveOutputCoins);
     return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
   }
 
@@ -1672,6 +1685,14 @@ public final class LedgerAccountingProvider {
             .ledger
             .incrementalStakeIndex()
             .equals(supplemental.ledger.incrementalStakeIndex())
+        || !legacy
+            .ledger
+            .incrementalStakeByPointer()
+            .equals(supplemental.ledger.incrementalStakeByPointer())
+        || !legacy
+            .ledger
+            .incrementalStakePointerIndex()
+            .equals(supplemental.ledger.incrementalStakePointerIndex())
         || !MessageDigest.isEqual(
             LedgerStateCheckpointCodec.encode(legacy.ledger.snapshot()),
             LedgerStateCheckpointCodec.encode(supplemental.ledger.snapshot()))) {
