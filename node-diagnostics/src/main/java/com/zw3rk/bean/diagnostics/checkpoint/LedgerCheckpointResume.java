@@ -131,6 +131,24 @@ public final class LedgerCheckpointResume {
       ChainDb chainDb,
       LedgerPoint overlayFlushedPoint,
       Optional<PraosNonceCheckpoint> nonceCk) {
+    return validate(loaded, chainDb, overlayFlushedPoint, nonceCk, null);
+  }
+
+  /**
+   * As above, with the fifth predicate of PARAM-RESTORE: when {@code paramHistoryDir} is not null
+   * (the node governs parameters that this checkpoint does not carry: the Leios limits), the
+   * parameter-history sidecar in it must be present for the checkpoint's settled point ({@link
+   * ParamHistorySidecarStore#probe}: not missing, not another point, version or hash). A checkpoint
+   * without it was written before the history was persisted, or lost it; resuming would run the
+   * enacted limits at their genesis values, so it is refused here, before the overlay is kept, and
+   * the node folds afresh. The reason is logged.
+   */
+  public static Optional<Validated> validate(
+      Optional<LedgerCheckpoint> loaded,
+      ChainDb chainDb,
+      LedgerPoint overlayFlushedPoint,
+      Optional<PraosNonceCheckpoint> nonceCk,
+      java.nio.file.Path paramHistoryDir) {
     if (loaded == null || loaded.isEmpty()) {
       return Optional.empty();
     }
@@ -212,6 +230,15 @@ public final class LedgerCheckpointResume {
             cp,
             "gov checkpoint tracks no DRep expiry; refusing resume so the node refolds from its"
                 + " snapshot");
+      }
+
+      // (5) PARAM-RESTORE: the governed-parameter history of this checkpoint, where one is needed.
+      if (paramHistoryDir != null) {
+        ParamHistorySidecarStore.Probe history =
+            ParamHistorySidecarStore.probe(paramHistoryDir, sp);
+        if (!history.present()) {
+          return miss(cp, "parameter history: " + history.reason());
+        }
       }
 
       return Optional.of(new Validated(cp, new LedgerPoint(sp.slotNo(), sp.hash())));

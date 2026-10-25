@@ -35,6 +35,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Mode;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Validated;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
@@ -76,6 +77,84 @@ final class LedgerCheckpointResumeTest {
       assertArrayEquals(
           SETTLED_HASH, v.get().settledPoint().hash(), "the settled hash is carried through");
     }
+  }
+
+  // ── PARAM-RESTORE (phase 2): the fifth predicate, the parameter-history sidecar
+  // ───────────────────
+
+  /** A Leios node needs ledger-checkpoint.params for the settled point; none of these resumes. */
+  @Test
+  void aCheckpointWithoutAMatchingParamHistoryIsRefusedWhenOneIsNeeded(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = settledChain(dir.resolve("chain"))) {
+      Path dbDir = Files.createDirectories(dir.resolve("dbdir"));
+      Point settled = Point.at(SETTLED_SLOT, SETTLED_HASH);
+      LedgerCheckpoint cp = sampleCheckpoint();
+
+      // absent
+      assertRefused(db, cp, dbDir);
+      // another point
+      ParamHistorySidecarStore.write(dbDir, Point.at(SETTLED_SLOT - 1, hashFor(2)), new byte[] {1});
+      assertRefused(db, cp, dbDir);
+      // bad hash
+      ParamHistorySidecarStore.write(dbDir, settled, new byte[] {1});
+      Path file = ParamHistorySidecarStore.defaultPath(dbDir);
+      byte[] good = Files.readAllBytes(file);
+      byte[] damaged = good.clone();
+      damaged[damaged.length / 2] ^= 0x01;
+      Files.write(file, damaged);
+      assertRefused(db, cp, dbDir);
+      // other version (a valid hash over a version-2 body)
+      ParamHistorySidecarStore.writeWithVersion(dbDir, 2, settled, new byte[] {1});
+      assertRefused(db, cp, dbDir);
+
+      // the same inputs with the right sidecar: honoured
+      Files.write(file, good);
+      Optional<Validated> v =
+          LedgerCheckpointResume.validate(
+              Optional.of(cp),
+              db,
+              overlayPoint(SETTLED_SLOT, SETTLED_HASH),
+              nonceCk(SETTLED_SLOT, SETTLED_HASH),
+              dbDir);
+      assertTrue(v.isPresent(), "with the matching sidecar the checkpoint is honoured");
+    }
+  }
+
+  /** Where no history is needed (no Leios schedule) the four predicates decide, as before. */
+  @Test
+  void aCheckpointIsHonouredWithoutAParamHistoryWhenNoneIsNeeded(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = settledChain(dir)) {
+      assertTrue(
+          LedgerCheckpointResume.validate(
+                  Optional.of(sampleCheckpoint()),
+                  db,
+                  overlayPoint(SETTLED_SLOT, SETTLED_HASH),
+                  nonceCk(SETTLED_SLOT, SETTLED_HASH),
+                  null)
+              .isPresent());
+    }
+  }
+
+  private static void assertRefused(ChainDb db, LedgerCheckpoint cp, Path dbDir) {
+    java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream saved = System.err;
+    Optional<Validated> v;
+    try {
+      System.setErr(new java.io.PrintStream(err, true));
+      v =
+          LedgerCheckpointResume.validate(
+              Optional.of(cp),
+              db,
+              overlayPoint(SETTLED_SLOT, SETTLED_HASH),
+              nonceCk(SETTLED_SLOT, SETTLED_HASH),
+              dbDir);
+    } finally {
+      System.setErr(saved);
+    }
+    assertTrue(v.isEmpty(), "no matching parameter history: the resume is refused");
+    assertTrue(err.toString().contains("parameter history:"), err.toString());
   }
 
   // ── the fail-safe matrix: every miss ⇒ empty, never a throw, never a wrong resume

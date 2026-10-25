@@ -125,6 +125,50 @@ final class SettledLedgerCheckpointerTest {
     }
   }
 
+  /**
+   * PARAM-RESTORE (phase 2): the parameter history is written next to the checkpoint, keyed to the
+   * same settled point, and a node that sets no source writes none (so a resume that needs it is
+   * refused, which {@code LedgerCheckpointResumeTest} pins).
+   */
+  @Test
+  void writesTheParamHistorySidecarForTheSettledPointOnlyWhenASourceIsSet(@TempDir Path dir)
+      throws Exception {
+    byte[] poolId = fill(28, 0xAA);
+    try (ChainDb db = chain(dir.resolve("chain"), poolId)) {
+      long settledSlot = db.settledTip().orElseThrow().slotNo();
+      byte[] settledHash = db.settledTip().orElseThrow().hash();
+      writeEtaCheckpoint(dir, settledSlot, settledHash);
+      com.zw3rk.bean.network.protocols.Point settled =
+          com.zw3rk.bean.network.protocols.Point.at(settledSlot, settledHash);
+
+      SettledLedgerCheckpointer without =
+          new SettledLedgerCheckpointer(
+              seededTracker(), trackedGov(), dir, new LedgerPoint(100, hashFor(0)));
+      assertTrue(without.advance(db).isPresent());
+      assertTrue(
+          ParamHistorySidecarStore.probe(dir, settled).payload().isEmpty(),
+          "no source set: no sidecar");
+
+      java.util.List<com.zw3rk.bean.network.protocols.Point> asked =
+          new java.util.ArrayList<>();
+      SettledLedgerCheckpointer with =
+          new SettledLedgerCheckpointer(
+              seededTracker(), trackedGov(), dir, new LedgerPoint(100, hashFor(0)));
+      with.setParamHistorySidecar(
+          point -> {
+            asked.add(point);
+            return Optional.of(new byte[] {7, 7});
+          });
+      assertTrue(with.advance(db).isPresent());
+      assertEquals(1, asked.size());
+      assertEquals(settledSlot, asked.get(0).slotNo(), "asked for the settled point");
+      assertArrayEquals(
+          new byte[] {7, 7},
+          ParamHistorySidecarStore.load(dir, settled).orElseThrow(),
+          "the sidecar holds the source's payload for the settled point");
+    }
+  }
+
   @Test
   void withoutAnAlignedEtaCheckpointItWritesNothing(@TempDir Path dir) throws Exception {
     byte[] poolId = fill(28, 0xAA);

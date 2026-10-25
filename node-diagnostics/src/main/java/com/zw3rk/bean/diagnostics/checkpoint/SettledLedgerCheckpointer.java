@@ -143,6 +143,20 @@ public final class SettledLedgerCheckpointer {
     this.pulserSidecar = source == null ? point -> Optional.empty() : source;
   }
 
+  /**
+   * Payload of the parameter-history sidecar ({@link ParamHistorySidecarStore}) for a settled
+   * point, or empty when this node governs no parameters. Only entries at or below the settled
+   * point's epoch belong in it: those boundaries are in the immutable chain and cannot roll back.
+   * A checkpoint without it is not resumed where the node needs it ({@code
+   * LedgerCheckpointResume.validate}). {@code volatile}, like {@link #pulserSidecar}.
+   */
+  private volatile java.util.function.Function<Point, Optional<byte[]>> paramHistorySidecar =
+      point -> Optional.empty();
+
+  public void setParamHistorySidecar(java.util.function.Function<Point, Optional<byte[]>> source) {
+    this.paramHistorySidecar = source == null ? point -> Optional.empty() : source;
+  }
+
   /** Best-effort write outcome plus the immutable input consumed by this pass. */
   public record AdvanceResult(
       Optional<Long> writtenSlot, long blocksScanned, long immutableBytesScanned) {
@@ -397,6 +411,18 @@ public final class SettledLedgerCheckpointer {
         LOG.log(
             System.Logger.Level.WARNING,
             "[ledger-checkpoint] pulser sidecar not written (TRUST stays on the fresh fold): "
+                + sidecarFailed);
+      }
+      try {
+        Optional<byte[]> params = paramHistorySidecar.apply(settledPoint);
+        if (params.isPresent()) {
+          ParamHistorySidecarStore.write(dbDir, settledPoint, params.get());
+        }
+      } catch (RuntimeException | java.io.IOException sidecarFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[ledger-checkpoint] parameter-history sidecar not written (a TRUST resume of this"
+                + " checkpoint is refused and folds afresh): "
                 + sidecarFailed);
       }
       lastWrittenSlot = cursorSlot;
