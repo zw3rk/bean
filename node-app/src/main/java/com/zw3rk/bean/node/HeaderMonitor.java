@@ -892,7 +892,8 @@ public final class HeaderMonitor {
     // an enforce refusal has nothing to unwind. Monitor mode logs, flags and folds a real refusal
     // (the block is adopted anyway); the verdict is false either way, so a candidate branch
     // carrying such a header is refused (validateCandidate).
-    String issuerForCrossEpoch = HexFormat.of().formatHex(header.issuerVkeyHash());
+    String issuerHex =
+        HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
     HeaderValidator.LeiosHeaderVerdict leios =
         HeaderValidator.leiosBlockPathChecks(
             header,
@@ -907,7 +908,7 @@ public final class HeaderMonitor {
                       "[hdrmon] LEIOS_CERT_CROSS_EPOCH: header at slot %d issuer %s — %s"
                           + " (D2, count only; -Dcardano.bean.leiosCertCrossEpoch.blockEnforce=true"
                           + " refuses)",
-                      slot, issuerForCrossEpoch, detail));
+                      slot, issuerHex, detail));
             });
     if (leios.refused()) {
       if (leios.failure() == HeaderValidator.LeiosHeaderFailure.PARAMETERS_UNKNOWN) {
@@ -994,8 +995,6 @@ public final class HeaderMonitor {
       currentEpoch = epoch;
     }
     byte[] epochNonce = nonces.epoch().value();
-    String issuerHex =
-        HexFormat.of().formatHex(header.issuerVkeyHash()); // poolId = hash(cold vkey)
     // CON19-2: the issuer's pre-check opcert counter (null when the issuer is newly seen) — the
     // CONS-5 advance below runs ahead of every post-tick enforce refusal.
     Long preCheckOcertCounter = ocertCounters.get(issuerHex);

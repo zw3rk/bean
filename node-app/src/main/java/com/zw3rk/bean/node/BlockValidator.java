@@ -1852,9 +1852,13 @@ public final class BlockValidator {
     TxLevelProjection levels = TxLevelProjection.active();
     LeiosPrototype generation = judgedGeneration();
     boolean hierarchies = BlockHierarchyJudge.anyHierarchy(bodies, levels);
-    List<Transaction> transactions = new ArrayList<>();
-    List<Transaction> certJudgedTransactions = new ArrayList<>();
-    List<List<Transaction>> judgedPerBt = new ArrayList<>();
+    int transactionCount = 0;
+    for (ConwayBlockBody body : bodies) {
+      transactionCount += body.transactions().size();
+    }
+    List<Transaction> transactions = new ArrayList<>(transactionCount);
+    List<Transaction> certJudgedTransactions = new ArrayList<>(transactionCount);
+    List<List<Transaction>> judgedPerBt = new ArrayList<>(transactionCount);
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
         List<Transaction> btTxs = BlockHierarchyJudge.judgedTransactions(bt, levels, generation);
@@ -2484,11 +2488,15 @@ public final class BlockValidator {
   }
 
   private int epochLegLength(List<BranchBlock> branch) {
-    long[] slots = new long[branch.size()];
-    for (int i = 0; i < slots.length; i++) {
-      slots[i] = branch.get(i).slot();
+    if (epochOfSlot == null || branch.size() < 2) {
+      return branch.size();
     }
-    return epochLegLength(slots);
+    long epoch = epochOfSlot.applyAsLong(branch.get(0).slot());
+    int n = 1;
+    while (n < branch.size() && epochOfSlot.applyAsLong(branch.get(n).slot()) == epoch) {
+      n++;
+    }
+    return n;
   }
 
   /**
@@ -2981,7 +2989,7 @@ public final class BlockValidator {
     // pass, the per-tx UTXOW path skips the redundant serial re-verify (~4× faster on a busy block;
     // WitnessVerifyBench). When any fails, this stays false and the per-tx loop below runs the
     // verify itself, recording exactly which transaction diverged — so behaviour is unchanged.
-    List<Witnessing.TxWitnesses> witnessBatch = new ArrayList<>();
+    List<Witnessing.TxWitnesses> witnessBatch = new ArrayList<>(body.transactions().size());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.decoded()) {
         // No decoded transaction to witness-check. A hierarchy's levels are witness-checked by its
@@ -3745,9 +3753,14 @@ public final class BlockValidator {
     // PERF-ALLOC-R3-10: rejectionContext formats + rules-lookup only on the throwing paths below.
     blocksChecked++;
     int decoded = 0;
+    int proposals = 0;
+    int votes = 0;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (bt.decoded()) {
         decoded++;
+        Governance.TxGovernance gov = bt.tx().governance();
+        proposals += gov.proposals().size();
+        votes += gov.votes().size();
       }
     }
     transactionsChecked += decoded;
@@ -3786,16 +3799,7 @@ public final class BlockValidator {
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.
-    int proposals = 0;
-    int votes = 0;
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (!bt.decoded()) {
-        continue; // see #undecodableSkipped
-      }
-      Governance.TxGovernance gov = bt.tx().governance();
-      proposals += gov.proposals().size();
-      votes += gov.votes().size();
-    }
+    // (Counted in the single pass above — see #undecodableSkipped.)
     if (proposals > 0 || votes > 0) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -3967,6 +3971,9 @@ public final class BlockValidator {
    */
   synchronized void recordMonitored(
       MonitoredRule rule, long judged, long divergences, List<String> details) {
+    if (judged == 0 && divergences == 0 && details.isEmpty()) {
+      return;
+    }
     monitoredJudged.merge(rule, judged, Long::sum);
     monitoredDivergences.merge(rule, divergences, Long::sum);
     if (!details.isEmpty()) {
