@@ -116,8 +116,10 @@ public final class CostModel {
    * mirrors the reference CEK's {@code TallyingSt} so a per-category diff against the canonical
    * evaluator localises a budget drift to a specific builtin or step kind. Zero overhead when off.
    */
+  private static final boolean TALLY = Boolean.getBoolean("cardano.bean.cek.tally");
+
   private final java.util.Map<String, ExBudget> tally =
-      Boolean.getBoolean("cardano.bean.cek.tally") ? new java.util.LinkedHashMap<>() : null;
+      TALLY ? new java.util.LinkedHashMap<>() : null;
 
   /**
    * How a {@code Text} argument of {@code appendString}/{@code equalsString}/{@code encodeUtf8} is

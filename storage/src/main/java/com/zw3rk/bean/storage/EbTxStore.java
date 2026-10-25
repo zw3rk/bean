@@ -978,6 +978,7 @@ public final class EbTxStore implements AutoCloseable {
     }
     if (offset < fileSize) {
       channel.truncate(offset); // drop the torn tail so appends resume cleanly
+      channel.force(true);
     }
     return offset;
   }

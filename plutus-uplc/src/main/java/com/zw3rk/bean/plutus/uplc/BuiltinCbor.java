@@ -905,12 +905,11 @@ final class BuiltinCbor {
     }
 
     // Decode the list of arguments
-    List<UplcAst.Const> args = decodeCborArrayElements(cbor, argsStart);
+    int[] end = {argsStart};
+    List<UplcAst.Const> args = decodeCborArrayElements(cbor, end);
 
     if (wrapperIndefinite) {
       // decodeConstrExtended: an indefinite [i, args] wrapper must close right after the args.
-      int[] end = {argsStart};
-      skipCborValue(cbor, end);
       closeConstrPair(cbor, end, true);
     }
 
@@ -1116,6 +1115,11 @@ final class BuiltinCbor {
   }
 
   private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
+    return decodeCborArrayElements(cbor, new int[] {pos});
+  }
+
+  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int[] posRef) {
+    int pos = posRef[0];
     // AR2-24: no array header at all is a decode failure, not an empty field list. `d8 79` (tag
     // 121) with nothing after it decoded as `Constr 0 []` — a Constr a script could destructure,
     // conjured out of two bytes. Upstream's decodeConstr runs `decodeListOf decodeData`
@@ -1137,7 +1141,6 @@ final class BuiltinCbor {
     } else if (additional == 31) {
       // Indefinite array
       List<UplcAst.Const> elems = new ArrayList<>();
-      int[] posRef = new int[1];
       while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
         posRef[0] = pos;
@@ -1151,6 +1154,8 @@ final class BuiltinCbor {
         throw new IllegalArgumentException(
             "indefinite-length CBOR array is not terminated by a break");
       }
+      pos++; // consume the array's closing break, matching skipCborValue
+      posRef[0] = pos;
       return elems;
     } else if (additional == 24 && pos < cbor.length) {
       numElements = cbor[pos++] & 0xFF;
@@ -1197,7 +1202,7 @@ final class BuiltinCbor {
 
     List<UplcAst.Const> elems =
         new ArrayList<>((int) Math.min(numElements, Math.max(0, cbor.length - pos)));
-    int[] posRef = new int[] {pos};
+    posRef[0] = pos;
     for (long i = 0; i < numElements; i++) {
       if (posRef[0] >= cbor.length) {
         // BEAN-AR-20260818-42: this loop used to carry `&& posRef[0] < cbor.length` as a condition,
@@ -1328,6 +1333,14 @@ final class BuiltinCbor {
     int initial = data[pos++] & 0xFF;
     int majorType = initial >> 5;
     int additional = initial & 0x1F;
+    if (additional >= 28 && additional <= 30) {
+      throw new IllegalArgumentException(
+          "skipCborValue: reserved CBOR additional info " + additional);
+    }
+    if (additional == 31 && (majorType == 0 || majorType == 1 || majorType == 6)) {
+      throw new IllegalArgumentException(
+          "skipCborValue: indefinite length not allowed for major type " + majorType);
+    }
 
     long len = readCborLength(data, pos, additional);
     // The readCborLength implicitly advances pos internally;
@@ -1483,15 +1496,31 @@ final class BuiltinCbor {
 
   private static long readCborLength(byte[] data, int pos, int additional) {
     if (additional < 24) return additional;
-    if (additional == 24 && pos < data.length) return data[pos] & 0xFF;
-    if (additional == 25 && pos + 1 < data.length)
+    if (additional == 24) {
+      if (pos >= data.length) {
+        throw new IllegalArgumentException("skipCborValue: truncated 1-byte length header");
+      }
+      return data[pos] & 0xFF;
+    }
+    if (additional == 25) {
+      if (pos + 1 >= data.length) {
+        throw new IllegalArgumentException("skipCborValue: truncated 2-byte length header");
+      }
       return ((data[pos] & 0xFF) << 8) | (data[pos + 1] & 0xFF);
-    if (additional == 26 && pos + 3 < data.length)
+    }
+    if (additional == 26) {
+      if (pos + 3 >= data.length) {
+        throw new IllegalArgumentException("skipCborValue: truncated 4-byte length header");
+      }
       return ((long) (data[pos] & 0xFF) << 24)
           | ((long) (data[pos + 1] & 0xFF) << 16)
           | ((long) (data[pos + 2] & 0xFF) << 8)
           | (data[pos + 3] & 0xFF);
-    if (additional == 27 && pos + 7 < data.length)
+    }
+    if (additional == 27) {
+      if (pos + 7 >= data.length) {
+        throw new IllegalArgumentException("skipCborValue: truncated 8-byte length header");
+      }
       return ((long) (data[pos] & 0xFF) << 56)
           | ((long) (data[pos + 1] & 0xFF) << 48)
           | ((long) (data[pos + 2] & 0xFF) << 40)
@@ -1500,7 +1529,8 @@ final class BuiltinCbor {
           | ((long) (data[pos + 5] & 0xFF) << 16)
           | ((long) (data[pos + 6] & 0xFF) << 8)
           | (data[pos + 7] & 0xFF);
-    return additional; // 31 (indefinite) or other
+    }
+    return additional; // 31 (indefinite for majors 2..5, break for major 7)
   }
 
   private static int posHeaderEnd(int pos, int additional) {
