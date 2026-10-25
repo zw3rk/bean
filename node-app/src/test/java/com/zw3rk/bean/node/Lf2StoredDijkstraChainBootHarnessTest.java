@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
@@ -38,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -64,8 +66,19 @@ final class Lf2StoredDijkstraChainBootHarnessTest {
 
   @TempDir Path dir;
 
+  /**
+   * The fixture block is a 10-field header, the w36 shape. A {@code --leios} boot of a w41 genesis
+   * (this class's own first test, or an earlier class in the same JVM) arms the header codec for
+   * the whole process, which would refuse it, so every test starts and ends on the w36 rules.
+   */
+  @BeforeEach
+  void startOnTheW36HeaderRules() {
+    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
+  }
+
   @AfterEach
   void restore() {
+    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
     Era.enableDijkstra(true);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
