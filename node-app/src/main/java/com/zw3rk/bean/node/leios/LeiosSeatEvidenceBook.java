@@ -78,17 +78,32 @@ public final class LeiosSeatEvidenceBook {
     entries.put(
         HexFormat.of().formatHex(parentHash),
         new Entry(epoch, fingerprint.clone(), certifyingSlot, List.copyOf(signers)));
-    hasCache = false;
     if (epoch > newestEpoch) {
       newestEpoch = epoch;
       entries.values().removeIf(e -> e.epoch() < newestEpoch - KEEP_EPOCHS);
+    }
+    if (hasCache
+        && cachedEpoch == epoch
+        && epoch >= newestEpoch - KEEP_EPOCHS
+        && certifyingSlot <= cachedImmutableSlot
+        && Arrays.equals(cachedFingerprint, fingerprint)) {
+      // The new certificate joins the cached answer (same committee, immutable by the cached
+      // bound, surviving the epoch prune above): extend it instead of rescanning. with() is a
+      // set union, so re-recording is idempotent, exactly as a rescan would be.
+      cachedEvidence = cachedEvidence.with(signers);
+    } else {
+      hasCache = false;
     }
   }
 
   /** The chain rolled back to {@code slot}: forget every certificate in a block after it. */
   public synchronized void rollbackTo(long slot) {
     entries.values().removeIf(e -> e.certifyingSlot() > slot);
-    hasCache = false;
+    // Selective invalidation: every certificate the cached answer cites sits at or below the
+    // cached immutable bound, so a rollback at or above it removes nothing cited.
+    if (slot < cachedImmutableSlot) {
+      hasCache = false;
+    }
   }
 
   /**
