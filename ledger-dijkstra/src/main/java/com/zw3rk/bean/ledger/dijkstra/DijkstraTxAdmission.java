@@ -229,10 +229,12 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     if (!claims(parts.body(), parts.witnessSet())) {
       return Optional.empty();
     }
-    byte[] dijkstraEnvelope =
-        TxEnvelope.dijkstra(parts.body(), parts.witnessSet(), parts.auxiliaryData());
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(dijkstraEnvelope, gen);
-    DijkstraTxLevels.of(gen).requireEraDecodes(decoded);
+    // Type the split parts directly: no re-wrap into a dijkstra envelope (which the old path
+    // allocated only to split again) and no flag check — the re-wrap was flagless, so the decode
+    // always read valid; the standalone's own flag travels separately into the Mempool.Tx below.
+    DijkstraTx.DecodedTransaction decoded =
+        DijkstraTx.decodeRawParts(parts.body(), parts.witnessSet(), parts.auxiliaryData(), gen);
+    List<SubTransaction> subs = DijkstraTxLevels.of(gen).requireEraDecodesAndSubs(decoded);
     // Freshly decoded: a fresh witness cache, shared by the withdrawal rule below and every
     // later pass over this decoded transaction.
     DijkstraPhase2.WitnessCache witnessCache = new DijkstraPhase2.WitnessCache();
@@ -252,9 +254,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
             true,
             decoded,
             witnessCache));
-    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
+    List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded, subs);
     LedgerValidator.WithdrawalRule rule =
-        hierarchyWithdrawalRule(decoded, topTx, witnessSet, levels, Map.of(), gen, witnessCache);
+        hierarchyWithdrawalRule(
+            decoded, subs, topTx, witnessSet, levels, Map.of(), gen, witnessCache);
     return Optional.of(
         new Mempool.Tx(
             topTx,
@@ -279,6 +282,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, gen);
     return hierarchyWithdrawalRule(
         decoded,
+        decoded.body().subTransactionsDecoded().orElse(List.of()),
         tx.transaction(),
         tx.witnessSet(),
         tx.levels(),
@@ -435,6 +439,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
   private static LedgerValidator.WithdrawalRule hierarchyWithdrawalRule(
       DijkstraTx.DecodedTransaction decoded,
+      List<SubTransaction> subs,
       Transaction topTx,
       WitnessSet witnessSet,
       List<TxLevelProjection.TxLevel> levels,
@@ -457,7 +462,6 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     if (topTx.withdrawalEntries().isEmpty()) {
       return LedgerValidator.WithdrawalRule.UP_TO_BALANCE;
     }
-    List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElse(List.of());
     List<LedgerValidator.ProvidedScripts> subProvided = new ArrayList<>(subs.size());
     for (int i = 0; i < subs.size(); i++) {
       SubTransaction sub = subs.get(i);
@@ -506,8 +510,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     byte[] rawBody = tx.rawBody();
     byte[] rawWitnessSet = tx.rawWitnessSet();
     byte[] rawAuxiliaryData = tx.rawAuxiliaryData();
-    byte[] envelope = TxEnvelope.dijkstra(rawBody, rawWitnessSet, rawAuxiliaryData);
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(envelope, generation);
+    // Type the split parts directly — the re-wrap the old path allocated was flagless, so the
+    // decode always read is_valid true, exactly what decodeRawParts normalizes to.
+    DijkstraTx.DecodedTransaction decoded =
+        DijkstraTx.decodeRawParts(rawBody, rawWitnessSet, rawAuxiliaryData, generation);
     // Freshly decoded levels: a fresh witness cache. (The early return above reuses the cached
     // record — decoded and cache together.)
     CACHED_DECODE.set(

@@ -901,7 +901,20 @@ public final class DijkstraLedgerValidator {
    */
   public static List<TxLevelProjection.TxLevel> conwayLevels(
       DijkstraTx.DecodedTransaction decoded) {
-    return conwayLevels(decoded.rawBody(), decoded.body());
+    return conwayLevels(
+        decoded.rawBody(),
+        decoded.body(),
+        decoded.body().subTransactionsDecoded().orElse(List.of()));
+  }
+
+  /**
+   * {@link #conwayLevels(DijkstraTx.DecodedTransaction)} over an already-decoded sub-transaction
+   * list: admission hands the list {@link DijkstraTxLevels} decoded back instead of re-reading (and
+   * re-decoding) it off the body.
+   */
+  public static List<TxLevelProjection.TxLevel> conwayLevels(
+      DijkstraTx.DecodedTransaction decoded, List<SubTransaction> subs) {
+    return conwayLevels(decoded.rawBody(), decoded.body(), subs);
   }
 
   /**
@@ -913,7 +926,15 @@ public final class DijkstraLedgerValidator {
    */
   static List<TxLevelProjection.TxLevel> conwayLevels(
       byte[] rawParentBody, DijkstraTransaction parent) {
-    List<SubTransaction> subs = parent.subTransactionsDecoded().orElse(List.of());
+    return conwayLevels(rawParentBody, parent, parent.subTransactionsDecoded().orElse(List.of()));
+  }
+
+  /**
+   * {@link #conwayLevels(byte[], DijkstraTransaction)} over an already-decoded sub-transaction
+   * list.
+   */
+  static List<TxLevelProjection.TxLevel> conwayLevels(
+      byte[] rawParentBody, DijkstraTransaction parent, List<SubTransaction> subs) {
     List<TxLevelProjection.TxLevel> levels = new ArrayList<>(subs.size() + 1);
     for (SubTransaction sub : subs) {
       Transaction subConway = withGuards(sub.body());
@@ -999,7 +1020,10 @@ public final class DijkstraLedgerValidator {
    */
   public void validate(DijkstraTx.DecodedTransaction decoded, long slot, boolean phase2Valid) {
     DijkstraTransaction body = decoded.body();
-    validateDirectDepositsAndIntervals(body, phase2Valid);
+    // One memo per body for the pass: every Dijkstra-only decode below shares it instead of
+    // re-decoding its raw CBOR per rule.
+    DecodedLevelFields fields = new DecodedLevelFields(body);
+    validateDirectDepositsAndIntervals(fields, phase2Valid);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
     // D-AUX: UTXOW's auxiliary_data_hash binding. Dijkstra's own UTXOW reaches Shelley's rule
     // verbatim — `runTestOnSignal $ Shelley.validateMetadata pp stAnnTx`
@@ -1025,7 +1049,7 @@ public final class DijkstraLedgerValidator {
     // obligations, then reuse Conway's UTXOW unchanged. The Conway txId on the embedded transaction
     // is over a Dijkstra-stripped re-projection of the body and is NOT the real id (DijkstraTx), so
     // we also restore the authoritative Dijkstra txId here — the vkey witnesses sign over THAT id.
-    Transaction conway = withGuards(body);
+    Transaction conway = fields.guarded().conway();
 
     // No sub-transactions: the aggregate is just this single transaction, so reuse the full Conway
     // single-level path unchanged (conservation + min-UTxO + network + governance + apply). This
@@ -1033,7 +1057,7 @@ public final class DijkstraLedgerValidator {
     // exact.
     if (body.subTransactions().isEmpty()) {
       // P7: the top transaction's own key 24 (prototype-2026w36) names guards it must carry too.
-      requireRequiredTopLevelGuardsAreGuards(body, List.of());
+      requireRequiredTopLevelGuardsAreGuards(fields, List.of());
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       // The V4 scripts of the one witness set, parsed once and reused by every rule below.
       List<WitnessSet.PlutusScript> v4Scripts =
@@ -1053,7 +1077,7 @@ public final class DijkstraLedgerValidator {
           conway, decoded.rawBody(), decoded.rawWitnessSet(), resolved, providedPlutusScripts);
       // PLT5-8: the single-level hierarchy provides exactly its own scripts.
       validateRequiredTopLevelGuardDatums(
-          body,
+          fields,
           true,
           LedgerValidator.providedNativeScripts(conway, witnessSet, resolved).keySet(),
           providedPlutusScripts.keySet());
@@ -1065,8 +1089,8 @@ public final class DijkstraLedgerValidator {
         // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
         List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
-            orderedGuardCredentials(body);
-        conwayValidator.setGuards(Set.copyOf(orderedGuards)); // T14
+            fields.guarded().orderedGuards();
+        conwayValidator.setGuards(fields.guarded().guardSet()); // T14
         conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
         // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
         conwayValidator.setOrderedGuards(orderedGuards);
@@ -1110,8 +1134,8 @@ public final class DijkstraLedgerValidator {
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
       List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
-          orderedGuardCredentials(body);
-      conwayValidator.setGuards(Set.copyOf(orderedGuards)); // T14
+          fields.guarded().orderedGuards();
+      conwayValidator.setGuards(fields.guarded().guardSet()); // T14
       // J4: the PlutusV4 witness scripts of key 8 (rc-2026w41; none before), for TX-10.
       conwayValidator.setPlutusV4WitnessScripts(v4Scripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
@@ -1146,7 +1170,7 @@ public final class DijkstraLedgerValidator {
       requireNoPointerInCollateralReturn(conway);
       requireDirectDepositAccounts(conway, List.of());
       // PLT5-9: the single level's own key 26/27 against its pre-effect accounts.
-      requireAccountBalanceIntervals(decoded.body(), List.of(), conway, List.of());
+      requireAccountBalanceIntervals(fields, List.of(), conway, List.of());
       conwayValidator.applyTransaction(conway, witnessSet);
       return;
     }
@@ -1321,6 +1345,13 @@ public final class DijkstraLedgerValidator {
       boolean phase2Valid) {
     DijkstraTransaction parent = decoded.body();
     List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
+    // One memo per level for the pass: every Dijkstra-only decode below shares it instead of
+    // re-decoding its raw CBOR per rule.
+    DecodedLevelFields parentFields = new DecodedLevelFields(parent);
+    List<DecodedLevelFields> subFields = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      subFields.add(new DecodedLevelFields(sub.body()));
+    }
 
     // #204: this hierarchical path runs requireInputsAndWitnesses PER LEVEL and aggregates
     // conservation itself — it never reaches Conway's applyTransaction, and so never reaches the
@@ -1392,8 +1423,8 @@ public final class DijkstraLedgerValidator {
     // leave, sub levels in wire order and then the parent (levelStates). The last entry is the
     // parent's: SUBLEDGERS runs first (cardano-ledger d93c6546 Rules/Ledger.hs:401-467).
     List<Transaction> subLevels = new ArrayList<>(subs.size());
-    for (SubTransaction sub : subs) {
-      subLevels.add(withGuards(sub.body()));
+    for (DecodedLevelFields sub : subFields) {
+      subLevels.add(sub.guarded().conway());
     }
     // A19: the scripts the whole hierarchy provides, which every level's native scripts are
     // evaluated from, and the inputs of every level, which the one missing/extraneous-script test
@@ -1433,8 +1464,8 @@ public final class DijkstraLedgerValidator {
         parentDrainValidator.requireWithdrawals(
             parentConway,
             parentDrainValidator.withdrawalRuleFor(parentConway, parentWits, subProvided));
-        for (SubTransaction sub : subs) {
-          requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
+        for (int j = 0; j < subFields.size(); j++) {
+          requireNoUncheckedWithdrawals(subFields.get(j).guarded().conway(), "sub-transaction");
         }
       }
     }
@@ -1470,12 +1501,12 @@ public final class DijkstraLedgerValidator {
         providedPlutusScripts);
     // PLT5-8: the parent's own key 24 against the hierarchy-wide provided sets.
     validateRequiredTopLevelGuardDatums(
-        parent, true, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
+        parentFields, true, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
     LedgerValidator parentValidator =
         conwayValidator(parentResolved, parent.prototype(), parentState);
     List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
-        orderedGuardCredentials(parent);
-    parentValidator.setGuards(Set.copyOf(orderedGuards)); // T14
+        parentFields.guarded().orderedGuards();
+    parentValidator.setGuards(parentFields.guarded().guardSet()); // T14
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
     parentValidator.setOrderedGuards(orderedGuards);
@@ -1563,11 +1594,11 @@ public final class DijkstraLedgerValidator {
       SubTransaction sub = subs.get(i);
       // a sub-tx body's 25/26 are validated per level (network check + structural interval),
       // exactly like the top-level body (cardano-ledger applies these rules to every level)
-      validateDirectDepositsAndIntervals(sub.body(), phase2Valid);
+      validateDirectDepositsAndIntervals(subFields.get(i), phase2Valid);
       // a sub-tx body's 24 (required_top_level_guards) gets the SubMalformedGuardDatums subset:
       // key-hash credentials need no state, script credentials the hierarchy-wide provided sets.
       validateRequiredTopLevelGuardDatums(
-          sub.body(), false, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
+          subFields.get(i), false, hierarchyScripts.keySet(), providedPlutusScripts.keySet());
       WitnessSet subWits = subWitnessSets.get(i);
       Transaction subConway = subLevels.get(i);
       LevelState subState = levelStates.get(i);
@@ -1579,8 +1610,8 @@ public final class DijkstraLedgerValidator {
           subConway, sub.rawBody(), sub.rawWitnessSet(), subResolved, providedPlutusScripts);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype(), subState);
       List<com.zw3rk.bean.ledger.conway.Credential> subOrderedGuards =
-          orderedGuardCredentials(sub.body());
-      subValidator.setGuards(Set.copyOf(subOrderedGuards)); // T14: the level's own guards
+          subFields.get(i).guarded().orderedGuards();
+      subValidator.setGuards(subFields.get(i).guarded().guardSet()); // T14: the level's own guards
       // J4/PLT6-1: the sub level's own key-8 PlutusV4 witness scripts, like the top level's.
       subValidator.setPlutusV4WitnessScripts(subV4.get(i));
       subValidator.setHierarchyScripts(hierarchyScripts);
@@ -1641,7 +1672,7 @@ public final class DijkstraLedgerValidator {
 
     // P7: MissingRequiredGuards, judged once on the top transaction's UTXOW over the parent's and
     // every sub-transaction's key 24. After the sub loop, as UTXOW runs after SUBLEDGERS.
-    requireRequiredTopLevelGuardsAreGuards(parent, subs);
+    requireRequiredTopLevelGuardsAreGuards(parentFields, subFields);
 
     // RUL-81 — Dijkstra/Rules/Ledger.hs validateAllRefScriptSize (:315-330, run at :397): the whole
     // batch against the governed maxRefScriptSizePerTx (pparam 35), not one level against Conway's
@@ -1695,7 +1726,7 @@ public final class DijkstraLedgerValidator {
       // PLT5-9: key-26 intervals per level against the accounts as the earlier levels leave them
       // (the top level against the current pre-effect accounts), key-27 against the original
       // pre-sub-transaction accounts.
-      requireAccountBalanceIntervals(parent, subs, parentConway, subConways);
+      requireAccountBalanceIntervals(parentFields, subFields, parentConway, subConways);
     }
     // X42: the refusal conwayLevels makes of a w35 sub level's certificates or governance, made
     // here too, after every rule and before the fold below, so validate and the level projection
@@ -1906,29 +1937,26 @@ public final class DijkstraLedgerValidator {
    * and whenever neither account source is wired.
    */
   private void requireAccountBalanceIntervals(
-      DijkstraTransaction parent,
-      List<SubTransaction> subs,
+      DecodedLevelFields parent,
+      List<DecodedLevelFields> subFields,
       Transaction parentConway,
       List<Transaction> subConways) {
-    if (!parent.prototype().atLeast(LeiosPrototype.W42)) {
+    if (!parent.body().prototype().atLeast(LeiosPrototype.W42)) {
       return;
     }
     if (pinnedAccounts == null && rewardAccounts == null) {
       return;
     }
     Set<com.zw3rk.bean.ledger.conway.Credential> union = new java.util.LinkedHashSet<>();
-    List<Optional<AccountBalanceIntervals>> subBounds = new ArrayList<>(subs.size());
-    for (SubTransaction sub : subs) {
-      Optional<AccountBalanceIntervals> bounds = sub.body().accountBalanceIntervalsDecoded();
+    List<Optional<AccountBalanceIntervals>> subBounds = new ArrayList<>(subFields.size());
+    for (DecodedLevelFields sub : subFields) {
+      Optional<AccountBalanceIntervals> bounds = sub.accountBalanceIntervals();
       subBounds.add(bounds);
       bounds.ifPresent(b -> collectIntervalCredentials(b, union));
-      sub.body()
-          .startingAccountBalanceIntervalsDecoded()
-          .ifPresent(b -> collectIntervalCredentials(b, union));
+      sub.startingAccountBalanceIntervals().ifPresent(b -> collectIntervalCredentials(b, union));
     }
-    Optional<AccountBalanceIntervals> parentBounds = parent.accountBalanceIntervalsDecoded();
-    Optional<AccountBalanceIntervals> parentStarting =
-        parent.startingAccountBalanceIntervalsDecoded();
+    Optional<AccountBalanceIntervals> parentBounds = parent.accountBalanceIntervals();
+    Optional<AccountBalanceIntervals> parentStarting = parent.startingAccountBalanceIntervals();
     parentBounds.ifPresent(b -> collectIntervalCredentials(b, union));
     parentStarting.ifPresent(b -> collectIntervalCredentials(b, union));
     if (union.isEmpty()) {
@@ -1941,7 +1969,7 @@ public final class DijkstraLedgerValidator {
     }
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(base);
     current.setWithdrawalPrototype(LeiosPrototype.W42);
-    for (int i = 0; i < subs.size(); i++) {
+    for (int i = 0; i < subFields.size(); i++) {
       checkIntervalBalances(subBounds.get(i), current, parentConway, "sub-tx");
       current.applyValidated(subConways.get(i));
     }
@@ -3072,26 +3100,15 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * T14: the guards (body key 14) of one level, which its native scripts' {@code
-   * script_require_guard} arms read: {@code validateDijkstraNativeScript} evaluates with {@code tx
-   * ^. bodyTxL . guardsTxBodyL} of the transaction being judged (cardano-ledger {@code a8202cd7f3},
-   * {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:343-352}).
+   * T14 / PLT-3: the level body's guards in credential order (key-hash guards counted) and as a set
+   * — the script-purpose plan keeps enforcing the phase-1 redeemer checks on guarded transactions
+   * instead of being disabled for them, and native scripts' {@code script_require_guard} arms read
+   * {@code tx ^. bodyTxL . guardsTxBodyL} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:343-352}). The GUARD need index is the
+   * credential's position — the same index {@code dijkstraRedeemerPointerInverse} assigns GUARD
+   * redeemers. Served from {@link GuardedLevel} (see {@link DecodedLevelFields}): decoded once per
+   * level per pass.
    */
-  private static Set<com.zw3rk.bean.ledger.conway.Credential> guardCredentials(
-      DijkstraTransaction body) {
-    return body.guardsDecoded().map(guards -> Set.copyOf(guards.credentials())).orElse(Set.of());
-  }
-
-  /**
-   * PLT-3: the level body's guards in credential order (key-hash guards counted), so the
-   * script-purpose plan keeps enforcing the phase-1 redeemer checks on guarded transactions instead
-   * of being disabled for them. The GUARD need index is the credential's position — the same index
-   * {@code dijkstraRedeemerPointerInverse} assigns GUARD redeemers.
-   */
-  private static List<com.zw3rk.bean.ledger.conway.Credential> orderedGuardCredentials(
-      DijkstraTransaction body) {
-    return body.guardsDecoded().map(g -> List.copyOf(g.credentials())).orElse(List.of());
-  }
 
   /**
    * Type a sub-transaction's witness set through the reused Conway decoder. A Dijkstra witness-set
@@ -3143,11 +3160,101 @@ public final class DijkstraLedgerValidator {
    * DijkstraTransaction#txId()}), so we rebuild the transaction with that id; otherwise the reused
    * Ed25519 witness check would verify against the wrong message and a valid tx would be rejected.
    */
+  /**
+   * One level's guard bundle: the Conway projection with guards folded in, the guards in credential
+   * order (the GUARD need index), and the same credentials as a set (the T14 witness set). Built
+   * once per level per validate pass (see {@link DecodedLevelFields}).
+   */
+  private record GuardedLevel(
+      Transaction conway,
+      List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards,
+      Set<com.zw3rk.bean.ledger.conway.Credential> guardSet) {}
+
+  /**
+   * A level body's Dijkstra-only decodes, memoized for a single {@link #validate} / {@link
+   * #validateWithSubTransactions} pass. Every {@code *Decoded()} accessor on {@link
+   * DijkstraTransaction} re-decodes its raw CBOR on each call, and a pass touches the guards (for
+   * the projection, the T14 set and the ordered needs), the required top-level guards, the direct
+   * deposits and both account-balance interval keys several times over — so each body is decoded
+   * once here and shared by every rule of the pass.
+   */
+  private static final class DecodedLevelFields {
+    private final DijkstraTransaction body;
+    private Optional<DijkstraGuards> guards;
+    private GuardedLevel guarded;
+    private Optional<RequiredTopLevelGuards> requiredTopLevelGuards;
+    private Optional<DirectDeposits> directDeposits;
+    private Optional<AccountBalanceIntervals> accountBalanceIntervals;
+    private Optional<AccountBalanceIntervals> startingAccountBalanceIntervals;
+
+    DecodedLevelFields(DijkstraTransaction body) {
+      this.body = body;
+    }
+
+    DijkstraTransaction body() {
+      return body;
+    }
+
+    Optional<DijkstraGuards> guards() {
+      if (guards == null) {
+        guards = body.guardsDecoded();
+      }
+      return guards;
+    }
+
+    GuardedLevel guarded() {
+      if (guarded == null) {
+        List<com.zw3rk.bean.ledger.conway.Credential> ordered =
+            guards().map(g -> List.copyOf(g.credentials())).orElse(List.of());
+        guarded = new GuardedLevel(withGuards(this), ordered, Set.copyOf(ordered));
+      }
+      return guarded;
+    }
+
+    Optional<RequiredTopLevelGuards> requiredTopLevelGuards() {
+      if (requiredTopLevelGuards == null) {
+        requiredTopLevelGuards = body.requiredTopLevelGuardsDecoded();
+      }
+      return requiredTopLevelGuards;
+    }
+
+    Optional<DirectDeposits> directDeposits() {
+      if (directDeposits == null) {
+        directDeposits = body.directDepositsDecoded();
+      }
+      return directDeposits;
+    }
+
+    Optional<AccountBalanceIntervals> accountBalanceIntervals() {
+      if (accountBalanceIntervals == null) {
+        accountBalanceIntervals = body.accountBalanceIntervalsDecoded();
+      }
+      return accountBalanceIntervals;
+    }
+
+    Optional<AccountBalanceIntervals> startingAccountBalanceIntervals() {
+      if (startingAccountBalanceIntervals == null) {
+        startingAccountBalanceIntervals = body.startingAccountBalanceIntervalsDecoded();
+      }
+      return startingAccountBalanceIntervals;
+    }
+  }
+
   private static Transaction withGuards(DijkstraTransaction body) {
+    return withGuards(new DecodedLevelFields(body));
+  }
+
+  /**
+   * {@link #withGuards(DijkstraTransaction)} over already-memoized level fields, so a validate pass
+   * that holds the fields decodes the guards once instead of once here and once per rule.
+   */
+  private static Transaction withGuards(DecodedLevelFields fields) {
+    DijkstraTransaction body = fields.body();
     Transaction conway = body.conway();
     List<byte[]> requiredSigners = new ArrayList<>(conway.requiredSigners());
     List<byte[]> requiredScriptWitnesses = new ArrayList<>(conway.requiredScriptWitnesses());
-    body.guardsDecoded()
+    fields
+        .guards()
         .ifPresent(
             guards -> {
               requiredSigners.addAll(guards.keyHashes()); // key-hash guard → required vkey witness
@@ -3177,7 +3284,7 @@ public final class DijkstraLedgerValidator {
         conway.hasGovernanceActions(),
         conway.governance(),
         conway.currentTreasuryValuePresent(),
-        appliedDirectDeposits(body));
+        appliedDirectDeposits(fields));
   }
 
   /**
@@ -3198,10 +3305,15 @@ public final class DijkstraLedgerValidator {
    * 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
    */
   private static List<Transaction.DirectDeposit> appliedDirectDeposits(DijkstraTransaction body) {
-    if (!body.prototype().atLeast(LeiosPrototype.W42)) {
+    return appliedDirectDeposits(new DecodedLevelFields(body));
+  }
+
+  private static List<Transaction.DirectDeposit> appliedDirectDeposits(DecodedLevelFields fields) {
+    if (!fields.body().prototype().atLeast(LeiosPrototype.W42)) {
       return List.of();
     }
-    return body.directDepositsDecoded()
+    return fields
+        .directDeposits()
         .map(
             deposits ->
                 deposits.entries().stream()
@@ -3268,8 +3380,10 @@ public final class DijkstraLedgerValidator {
    * validateStartingAccountBalanceIntervals}, {@code Rules/Entities.hs:445-458}) is deferred with
    * key 26's.
    */
-  private void validateDirectDepositsAndIntervals(DijkstraTransaction body, boolean phase2Valid) {
-    body.directDepositsDecoded()
+  private void validateDirectDepositsAndIntervals(DecodedLevelFields fields, boolean phase2Valid) {
+    DijkstraTransaction body = fields.body();
+    fields
+        .directDeposits()
         .ifPresent(
             deposits -> {
               if (!phase2Valid) {
@@ -3292,7 +3406,8 @@ public final class DijkstraLedgerValidator {
     // Javadoc). We decode here so a malformed interval is rejected as part of phase-1.
     // Q21: the network half is not state-dependent, and is judged here when ENTITIES/SUBENTITIES
     // runs (phase2Valid).
-    body.accountBalanceIntervalsDecoded()
+    fields
+        .accountBalanceIntervals()
         .ifPresent(
             intervals -> {
               if (phase2Valid) {
@@ -3301,7 +3416,8 @@ public final class DijkstraLedgerValidator {
             });
     // C13: key 27 is the same type and is kept by decodeBody as one raw item, so it is decoded
     // here for the same reason (TxBody.hs:454-461 at a8202cd7f3). A sub level never carries it.
-    body.startingAccountBalanceIntervalsDecoded()
+    fields
+        .startingAccountBalanceIntervals()
         .ifPresent(
             intervals -> {
               if (phase2Valid) {
@@ -3372,11 +3488,13 @@ public final class DijkstraLedgerValidator {
    * undecidable without the providing witness and stays deferred.
    */
   private void validateRequiredTopLevelGuardDatums(
-      DijkstraTransaction body,
+      DecodedLevelFields fields,
       boolean topLevel,
       Set<String> nativeScriptHashes,
       Set<String> plutusScriptHashes) {
-    body.requiredTopLevelGuardsDecoded()
+    DijkstraTransaction body = fields.body();
+    fields
+        .requiredTopLevelGuards()
         .ifPresent(
             guards -> {
               List<com.zw3rk.bean.ledger.conway.Credential> bad =
@@ -3423,16 +3541,16 @@ public final class DijkstraLedgerValidator {
    * owner's ruling of 2026-10-14 is to follow {@code d93c6546} for the Dijkstra era.
    */
   private static void requireRequiredTopLevelGuardsAreGuards(
-      DijkstraTransaction top, List<SubTransaction> subs) {
+      DecodedLevelFields top, List<DecodedLevelFields> subFields) {
     Set<com.zw3rk.bean.ledger.conway.Credential> missing = new java.util.LinkedHashSet<>();
-    top.requiredTopLevelGuardsDecoded().ifPresent(g -> addCredentials(g, missing));
-    for (SubTransaction sub : subs) {
-      sub.body().requiredTopLevelGuardsDecoded().ifPresent(g -> addCredentials(g, missing));
+    top.requiredTopLevelGuards().ifPresent(g -> addCredentials(g, missing));
+    for (DecodedLevelFields sub : subFields) {
+      sub.requiredTopLevelGuards().ifPresent(g -> addCredentials(g, missing));
     }
     if (missing.isEmpty()) {
       return;
     }
-    top.guardsDecoded().ifPresent(guards -> guards.credentials().forEach(missing::remove));
+    top.guards().ifPresent(guards -> guards.credentials().forEach(missing::remove));
     if (!missing.isEmpty()) {
       throw new ValidationException(
           "required_top_level_guards name "
@@ -3440,7 +3558,7 @@ public final class DijkstraLedgerValidator {
               + " credential(s) the transaction's guards do not list (MissingRequiredGuards): "
               + missing
               + " in tx "
-              + idHex(top));
+              + idHex(top.body()));
     }
   }
 

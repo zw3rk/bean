@@ -867,9 +867,10 @@ public final class DijkstraPhase2 {
       Map<ByteBuffer, WitnessSet.PlutusScript> provided) {
     List<Used> out = new ArrayList<>();
     for (ScriptPurposePlan.ScriptNeed need : ScriptPurposePlan.scriptsNeeded(body.conway(), utxo)) {
-      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(need.hash()));
+      byte[] hash = need.hash();
+      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(hash));
       if (script != null) {
-        out.add(new Used(need.tag(), need.index(), need.hash(), script));
+        out.add(new Used(need.tag(), need.index(), hash, script));
       }
     }
     List<Credential> guards =
@@ -879,9 +880,10 @@ public final class DijkstraPhase2 {
       if (!guard.isScript()) {
         continue; // a key-hash guard is a required signer, not a script need
       }
-      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(guard.hash()));
+      byte[] hash = guard.hash();
+      WitnessSet.PlutusScript script = provided.get(ByteBuffer.wrap(hash));
       if (script != null) {
-        out.add(new Used(WitnessSet.Redeemer.Tag.GUARD, ix, guard.hash(), script));
+        out.add(new Used(WitnessSet.Redeemer.Tag.GUARD, ix, hash, script));
       }
     }
     return out;
@@ -1057,7 +1059,7 @@ public final class DijkstraPhase2 {
     private byte[] v4Context(Used used, WitnessSet.Redeemer redeemer) {
       DijkstraTransaction top = transaction.body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
-      V4TxInfoBuilder.scriptPurpose(pointer, topCache(), topHashesUsed);
+      V4TxInfoBuilder.requireScriptPurpose(pointer, topCache(), topHashesUsed);
       Optional<byte[]> datum =
           Optional.ofNullable(
               Phase2Validator.spendingDatum(
@@ -1254,7 +1256,7 @@ public final class DijkstraPhase2 {
       ensureLevel();
       DijkstraTransaction body = sub.sub().body();
       V4TxInfoBuilder.Pointer pointer = pointer(used.tag(), used.index());
-      V4TxInfoBuilder.scriptPurpose(pointer, cache, hashes);
+      V4TxInfoBuilder.requireScriptPurpose(pointer, cache, hashes);
       Optional<byte[]> datum =
           Optional.ofNullable(
               Phase2Validator.spendingDatum(

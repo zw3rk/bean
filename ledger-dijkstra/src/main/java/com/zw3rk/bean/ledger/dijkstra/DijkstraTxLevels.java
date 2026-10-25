@@ -318,13 +318,23 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    * novelty-or-malformed verdict (a genuinely malformed set throws here, exactly as above).
    */
   void requireEraDecodes(DijkstraTx.DecodedTransaction decoded) {
+    requireEraDecodesAndSubs(decoded);
+  }
+
+  /**
+   * As {@link #requireEraDecodes(DijkstraTx.DecodedTransaction)}, returning the decoded
+   * sub-transactions: admission hands them to the validator directly instead of re-reading them off
+   * the body.
+   */
+  List<SubTransaction> requireEraDecodesAndSubs(DijkstraTx.DecodedTransaction decoded) {
     DijkstraTransaction body = decoded.body();
     decodeRawFields(body);
-    body.subTransactionsDecoded()
-        .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
+    List<SubTransaction> subs = body.subTransactionsDecoded().orElse(List.of());
+    subs.forEach(sub -> decodeRawFields(sub.body()));
     if (decoded.witnessSet().isEmpty()) {
       DijkstraTx.typeWitnessSet(decoded.rawWitnessSet(), generation());
     }
+    return subs;
   }
 
   /**

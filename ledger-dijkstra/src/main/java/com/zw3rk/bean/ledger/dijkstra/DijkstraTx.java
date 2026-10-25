@@ -169,12 +169,25 @@ public final class DijkstraTx {
               + " transaction is not admissible (invalid transactions are carried only at block"
               + " level, never in transaction_mempool)");
     }
+    return decodeRawParts(
+        envelope.body(), envelope.witnessSet(), envelope.auxiliaryData(), prototype);
+  }
+
+  /**
+   * Type already-split envelope parts: the body through {@link #decodeBody} and the witness set
+   * through {@link #typeWitnessSet(byte[], LeiosPrototype)}, carrying the raw parts through. The
+   * {@code is_valid} flag is normalized to {@code true} (Dijkstra strips it at block inclusion) —
+   * callers with a block-level flag they must preserve (a {@code false} closure entry is the
+   * collateral-only arm) construct the {@link DecodedTransaction} themselves instead.
+   */
+  static DecodedTransaction decodeRawParts(
+      byte[] rawBody, byte[] rawWitnessSet, byte[] rawAuxiliaryData, LeiosPrototype prototype) {
     return new DecodedTransaction(
-        decodeBody(envelope.body(), prototype),
-        typeWitnessSet(envelope.witnessSet(), prototype),
-        envelope.body(),
-        envelope.witnessSet(),
-        envelope.auxiliaryData(),
+        decodeBody(rawBody, prototype),
+        typeWitnessSet(rawWitnessSet, prototype),
+        rawBody,
+        rawWitnessSet,
+        rawAuxiliaryData,
         true); // is_valid normalized to true (Dijkstra strips it at block inclusion)
   }
 
@@ -195,15 +208,16 @@ public final class DijkstraTx {
    */
   public static DecodedTransaction decodeClosureEntry(byte[] txCbor, LeiosPrototype prototype) {
     if (prototype.atLeast(LeiosPrototype.W42)) {
-      ConwayBlockBody.BlockTransaction block =
-          ConwayBlockBody.decodeBlockTransaction(txCbor, DijkstraTxLevels.of(prototype));
+      // Open the parts without the Conway body/witness decode, which this entry discards (the
+      // levels decode themselves): only the raw parts and the preserved is_valid flag are kept.
+      TxEnvelope.Parts parts = ConwayBlockBody.openBlockTransaction(txCbor);
       return new DecodedTransaction(
-          decodeBody(block.bodyBytes(), prototype),
-          typeWitnessSet(block.witnessBytes(), prototype),
-          block.bodyBytes(),
-          block.witnessBytes(),
-          block.auxBytes(),
-          block.valid());
+          decodeBody(parts.body(), prototype),
+          typeWitnessSet(parts.witnessSet(), prototype),
+          parts.body(),
+          parts.witnessSet(),
+          parts.auxiliaryData(),
+          parts.valid());
     }
     return decodeTransaction(txCbor, prototype);
   }
@@ -575,8 +589,10 @@ public final class DijkstraTx {
       }
     }
     // Pre-sized: the pairs plus the map header (at most 9 bytes), so this never resizes either.
+    // The pairs are spliced into the body writer directly — no intermediate byte[] copy.
     CborWriter conwayBody = new CborWriter(sharedPairs.size() + 9);
-    conwayBody.writeMapHeader(sharedCount).writeEncoded(sharedPairs.toByteArray());
+    conwayBody.writeMapHeader(sharedCount);
+    sharedPairs.writeTo(conwayBody);
 
     // Reuse the Conway body decode for every shared field (inputs/outputs/fee/certs/…). Its own
     // txid
