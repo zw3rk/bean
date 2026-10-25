@@ -323,7 +323,8 @@ public final class ConwayTx {
    * Alonzo/TxAuxData.hs:277-321}).
    */
   private static void requireValidAuxMap(CborReader r, int protocolMajor) {
-    Set<Long> seenKeys = protocolMajor >= 12 ? new HashSet<>() : null;
+    // Keys are 0..5 (checked below), so one int bitmask replaces the HashSet: bit k is key k.
+    int seenKeys = 0;
     long n = r.readMapHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
@@ -345,8 +346,12 @@ public final class ConwayTx {
           && protocolMajor < AuxiliaryDataRules.minMajorForAuxScriptKey(key)) {
         throw new CborException(AuxiliaryDataRules.auxScriptKeyMessage(key));
       }
-      if (seenKeys != null && !seenKeys.add(key)) {
-        throw new CborException("duplicate auxiliary_data map key " + key);
+      if (protocolMajor >= 12) {
+        int bit = 1 << (int) key;
+        if ((seenKeys & bit) != 0) {
+          throw new CborException("duplicate auxiliary_data map key " + key);
+        }
+        seenKeys |= bit;
       }
       if (key == 0) {
         walkMetadata(r); // the metadata map — size-bounded
@@ -2753,12 +2758,12 @@ public final class ConwayTx {
       List<WitnessSet.Redeemer> out,
       boolean requireNonEmpty,
       boolean guardingRedeemers) {
-    // R5-S1-016: the (tag, index) -> out-position fold without boxing: a primitive long[] of
-    // (tag.ordinal() << 32) | index keys parallel to the entries this call appends (from base),
-    // last-wins by overwriting in place, first-seen order otherwise — exactly the node's
+    // R5-S1-016: the (tag, index) -> out-position fold without boxing: an open-addressed
+    // primitive table of (tag.ordinal() << 32) | index keys to the entries this call appends (from
+    // base), last-wins by overwriting in place, first-seen order otherwise — exactly the node's
     // Map.fromList RdmrPtr fold the LinkedHashMap expressed.
     int base = out.size();
-    long[] ptrs = new long[4];
+    RedeemerPointerTable ptrs = new RedeemerPointerTable();
     int ptrLen = 0;
     // R7-S1-09: StrictCborReader is a stateless facade over `r`, so one instance serves every
     // redeemer below; the ex-units pair likewise reuses one two-slot array instead of
@@ -2796,20 +2801,11 @@ public final class ConwayTx {
         long steps = units[1];
         WitnessSet.Redeemer red = redeemer(tag, index, data, mem, steps, guardingRedeemers);
         long ptr = ((long) red.tag().ordinal() << 32) | (index & 0xFFFF_FFFFL);
-        int at = -1;
-        for (int j = 0; j < ptrLen; j++) {
-          if (ptrs[j] == ptr) {
-            at = j;
-            break;
-          }
-        }
+        int at = ptrs.putIfAbsent(ptr, ptrLen);
         if (at >= 0) {
           out.set(base + at, red);
         } else {
-          if (ptrLen == ptrs.length) {
-            ptrs = Arrays.copyOf(ptrs, ptrs.length * 2);
-          }
-          ptrs[ptrLen++] = ptr;
+          ptrLen++;
           out.add(red);
         }
       }
@@ -2835,23 +2831,72 @@ public final class ConwayTx {
         long steps = units[1];
         WitnessSet.Redeemer red = redeemer(tag, index, data, mem, steps, guardingRedeemers);
         long ptr = ((long) red.tag().ordinal() << 32) | (index & 0xFFFF_FFFFL);
-        int at = -1;
-        for (int j = 0; j < ptrLen; j++) {
-          if (ptrs[j] == ptr) {
-            at = j;
-            break;
-          }
-        }
+        int at = ptrs.putIfAbsent(ptr, ptrLen);
         if (at >= 0) {
           out.set(base + at, red);
         } else {
-          if (ptrLen == ptrs.length) {
-            ptrs = Arrays.copyOf(ptrs, ptrs.length * 2);
-          }
-          ptrs[ptrLen++] = ptr;
+          ptrLen++;
           out.add(red);
         }
       }
+    }
+  }
+
+  /**
+   * The (tag, index) pointer set of one {@code decodeRedeemers} call: keys are {@code
+   * (tag.ordinal() << 32) | index}, values the entry's position. Linear probing, first-seen order
+   * preserved by the caller (positions only grow) and last-wins by overwriting in place.
+   */
+  private static final class RedeemerPointerTable {
+    private long[] keys = new long[16];
+    private int[] values = new int[16];
+    private boolean[] used = new boolean[16];
+    private int size;
+
+    int putIfAbsent(long key, int value) {
+      if ((size + 1) * 2 > keys.length) {
+        rehash();
+      }
+      int mask = keys.length - 1;
+      int slot = mix(key) & mask;
+      while (used[slot]) {
+        if (keys[slot] == key) {
+          return values[slot];
+        }
+        slot = (slot + 1) & mask;
+      }
+      used[slot] = true;
+      keys[slot] = key;
+      values[slot] = value;
+      size++;
+      return -1;
+    }
+
+    private void rehash() {
+      long[] oldKeys = keys;
+      int[] oldValues = values;
+      boolean[] oldUsed = used;
+      int newCap = oldKeys.length << 1;
+      keys = new long[newCap];
+      values = new int[newCap];
+      used = new boolean[newCap];
+      int mask = newCap - 1;
+      for (int i = 0; i < oldKeys.length; i++) {
+        if (oldUsed[i]) {
+          int slot = mix(oldKeys[i]) & mask;
+          while (used[slot]) {
+            slot = (slot + 1) & mask;
+          }
+          used[slot] = true;
+          keys[slot] = oldKeys[i];
+          values[slot] = oldValues[i];
+        }
+      }
+    }
+
+    private static int mix(long k) {
+      int h = Long.hashCode(k) * 0x9E3779B9;
+      return h ^ (h >>> 16);
     }
   }
 

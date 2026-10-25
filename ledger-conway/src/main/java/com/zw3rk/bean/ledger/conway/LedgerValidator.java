@@ -2082,11 +2082,12 @@ public final class LedgerValidator implements AdmissionRules {
     // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
     // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
     // R5-S1-005: the reference-script total is measured once for the block transaction.
+    long refScriptsBytes = referenceScriptsSize(tx);
     requireMinFee(
         tx,
         blockTx.size(),
         blockTx.witnessSet() == null ? List.of() : blockTx.witnessSet().redeemers(),
-        referenceScriptsSize(tx));
+        refScriptsBytes);
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     //
     // As on the admission path, the AdmissionRules members are spelled out here rather than
@@ -2154,7 +2155,7 @@ public final class LedgerValidator implements AdmissionRules {
     // same arm. Monitor-only here until real data shows it never disagrees (MonitoredRule).
     if (blockTx.valid()) {
       blockMonitored(MonitoredRule.TREASURY_VALUE, () -> requireTreasuryValue(tx, slot));
-      requireRefScriptSizeCap(tx);
+      requireRefScriptSizeCap(tx, refScriptsBytes);
     }
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
     // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
@@ -3986,9 +3987,10 @@ public final class LedgerValidator implements AdmissionRules {
       }
     }
     List<byte[]> wrongWithdrawals = new ArrayList<>();
-    for (byte[] account : tx.withdrawalRewardAccounts()) {
+    for (Transaction.Withdrawal withdrawal : tx.withdrawalEntries()) {
+      byte[] account = withdrawal.rewardAccountReadOnly();
       if (account.length > 0 && (account[0] & 0x0F) != networkId) {
-        wrongWithdrawals.add(account);
+        wrongWithdrawals.add(withdrawal.rewardAccount());
       }
     }
     if (!wrongWithdrawals.isEmpty()) {
@@ -4337,6 +4339,7 @@ public final class LedgerValidator implements AdmissionRules {
         // GOV_TREASURY_ACCOUNTS (the gate.judge call above) instead.
         if (returnAccountsJudged
             && gate == armedGate
+            && !registrationRules
             && !GovStateChecks.unregisteredTreasuryWithdrawalAccounts(
                     List.of(proposal), afterCertificates)
                 .isEmpty()) {

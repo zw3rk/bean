@@ -291,11 +291,14 @@ public final class DijkstraTx {
     // PV12 list refusal stays outside the novelty catch, so a list container is not deferred as a
     // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583). A malformed witness set throws;
     // CborException is not swallowed. Non-empty is ConwayTx.decodeRedeemers, which this calls next.
-    refuseListRedeemers(rawWitnessSet);
     try {
       return Optional.of(
           ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
     } catch (IllegalStateException | CborException malformedOrNovel) {
+      // The happy path (a map container) never scans for a list container: the refusal scan runs
+      // only once the decode above has already failed, preserving the refusal's precedence over
+      // the novelty deferral below.
+      refuseListRedeemers(rawWitnessSet);
       if (malformedOrNovel instanceof TxFieldRefused
           || DijkstraWitnessSet.recognise(rawWitnessSet, prototype)
               == DijkstraWitnessSet.Novelty.NONE) {

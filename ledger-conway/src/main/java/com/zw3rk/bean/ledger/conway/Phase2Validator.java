@@ -782,6 +782,26 @@ public final class Phase2Validator {
    * @throws ScriptContextBuilder.ContextError for a translation the ledger refuses
    * @throws IllegalArgumentException for PlutusV4, whose context the Dijkstra builders make
    */
+  /**
+   * The redeemer-independent script-context state of one legacy (V1/V2/V3) transaction: sorted
+   * inputs, datums, mint policies, withdrawal/voter orderings and the per-language {@code TxInfo}.
+   * Wraps the package-private {@link ScriptContextBuilder.TxContextCache} so Dijkstra callers can
+   * share one cache across a level's V1/V2/V3 redeemers instead of rebuilding it per redeemer.
+   */
+  public static final class LegacyContextCache {
+    final ScriptContextBuilder.TxContextCache contexts;
+
+    public LegacyContextCache(
+        Transaction tx,
+        WitnessSet witnessSet,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        SlotTime slotTime,
+        int protocolMajor) {
+      this.contexts =
+          new ScriptContextBuilder.TxContextCache(tx, witnessSet, utxo, slotTime, protocolMajor);
+    }
+  }
+
   public static List<byte[]> legacyArguments(
       WitnessSet.PlutusScript.Language language,
       WitnessSet.Redeemer redeemer,
@@ -790,17 +810,35 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor) {
+    return legacyArguments(language, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, null);
+  }
+
+  /**
+   * As {@link #legacyArguments(WitnessSet.PlutusScript.Language, WitnessSet.Redeemer, Transaction,
+   * WitnessSet, Map, SlotTime, int)} sharing one {@link LegacyContextCache} across the redeemers of
+   * a transaction ({@code null} builds everything fresh per redeemer, as before).
+   */
+  public static List<byte[]> legacyArguments(
+      WitnessSet.PlutusScript.Language language,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      LegacyContextCache cache) {
     if (language == WitnessSet.PlutusScript.Language.V4) {
       throw new IllegalArgumentException(
           "a PlutusV4 script's ScriptContext is the Dijkstra one (ledger-dijkstra"
               + " V4TxInfoBuilder)");
     }
+    ScriptContextBuilder.TxContextCache txContexts = cache == null ? null : cache.contexts;
     byte[] redeemerData = orUnit(redeemer.redeemerCbor());
     byte[] spendingDatum =
-        ScriptContextBuilder.resolveSpendingDatum(redeemer, tx, utxo, witnessSet);
+        ScriptContextBuilder.resolveSpendingDatum(redeemer, tx, utxo, witnessSet, txContexts);
     byte[] context =
         ScriptContextBuilder.buildContext(
-            language, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor);
+            language, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, txContexts);
     if (language == WitnessSet.PlutusScript.Language.V3) {
       return List.of(context);
     }
