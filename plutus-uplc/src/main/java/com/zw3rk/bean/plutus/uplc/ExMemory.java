@@ -46,7 +46,12 @@ final class ExMemory {
     if (i.signum() == 0) {
       return 1;
     }
-    int log2 = i.abs().bitLength() - 1; // floor(log2(|i|))
+    int bitLen = i.bitLength();
+    if (bitLen <= 62) {
+      long abs = Math.abs(i.longValue());
+      return ((63 - Long.numberOfLeadingZeros(abs)) / 64) + 1;
+    }
+    int log2 = (i.signum() < 0 && i.getLowestSetBit() == bitLen) ? bitLen : (bitLen - 1);
     return (log2 / 64) + 1;
   }
 
@@ -64,19 +69,16 @@ final class ExMemory {
    * count. Saturates for inputs that overflow {@code long}.
    */
   static long numBytesAsWords(BigInteger n) {
-    BigInteger abs = n.abs();
-    // ((|n| - 1) `div` 8) + 1 with floor division. For |n| == 0 this is
-    // ((-1) `div` 8) + 1 = -1 + 1 = 0 (Haskell `div` floors; BigInteger's
-    // truncating `divide` would wrongly give 0 + 1 = 1). For |n| >= 1 the
-    // numerator is non-negative, where truncation and floor coincide.
-    if (abs.signum() == 0) {
+    if (n.signum() == 0) {
       return 0;
     }
-    if (abs.bitLength() <= 63) {
-      // Fits a long: plain arithmetic, no BigInteger divide.
-      long value = abs.longValue();
-      return ((value - 1) / 8) + 1;
+    // The input is already a byte count: ((n - 1) / 8) + 1 counts 8-byte words. For |n| < 2^62
+    // the absolute value fits a long exactly, so plain arithmetic replaces BigInteger.abs().
+    if (n.bitLength() <= 62) {
+      long value = Math.abs(n.longValue());
+      return ((value - 1) >>> 3) + 1;
     }
+    BigInteger abs = n.abs();
     BigInteger words = abs.subtract(BigInteger.ONE).shiftRight(3).add(BigInteger.ONE);
     return clampToLong(words);
   }
@@ -98,7 +100,14 @@ final class ExMemory {
 
   /** {@code IntegerCostedLiterally}: {@code |n|} (the literal magnitude), saturating. */
   static long integerLiterally(BigInteger n) {
-    return clampToLong(n.abs());
+    if (n.bitLength() <= 62) {
+      return Math.abs(n.longValue());
+    }
+    BigInteger abs = n.abs();
+    if (abs.bitLength() > 63) {
+      return Long.MAX_VALUE;
+    }
+    return abs.longValue();
   }
 
   private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
@@ -208,6 +217,9 @@ final class ExMemory {
 
   /** {@code ValueTotalSize}: total number of (policy, token) entries. */
   static long valueTotalSize(SortedMap<String, SortedMap<String, BigInteger>> v) {
+    if (v instanceof UplcAst.Const.ValueValue.FrozenAssets fa) {
+      return fa.totalSize;
+    }
     long total = 0;
     for (var inner : v.values()) {
       total += inner.size();
@@ -222,9 +234,14 @@ final class ExMemory {
    */
   static long valueMaxDepth(SortedMap<String, SortedMap<String, BigInteger>> v) {
     long outer = v.size();
-    long maxInner = 0;
-    for (var inner : v.values()) {
-      maxInner = Math.max(maxInner, inner.size());
+    long maxInner;
+    if (v instanceof UplcAst.Const.ValueValue.FrozenAssets fa) {
+      maxInner = fa.maxInner;
+    } else {
+      maxInner = 0;
+      for (var inner : v.values()) {
+        maxInner = Math.max(maxInner, inner.size());
+      }
     }
     return ceilLog2Plus1(outer) + ceilLog2Plus1(maxInner);
   }

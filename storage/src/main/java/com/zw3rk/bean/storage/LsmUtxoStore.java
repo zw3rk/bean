@@ -429,13 +429,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     if (!(m instanceof UtxoLookup.Absent)) {
       return m; // Present or Tombstone from the volatile window wins
     }
-    if (runs.get().isEmpty()) {
+    List<RunRef> rs = runs.get();
+    if (rs.isEmpty()) {
       return UtxoLookup.ABSENT;
     }
     for (int attempt = 0; ; attempt++) {
       try {
-        for (RunRef rr : runs.get()) { // newest-first
-          UtxoLookup l = rr.run().get(txId, ix);
+        for (int i = 0, n = rs.size(); i < n; i++) { // newest-first
+          UtxoLookup l = rs.get(i).run().get(txId, ix);
           if (!(l instanceof UtxoLookup.Absent)) {
             return l;
           }
@@ -448,6 +449,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         if (attempt >= 16) {
           throw reclaimed;
         }
+        rs = runs.get();
       }
     }
   }
@@ -458,13 +460,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     if (m != 0) {
       return m > 0; // Present or Tombstone from the volatile window wins
     }
-    if (runs.get().isEmpty()) {
+    List<RunRef> crs = runs.get();
+    if (crs.isEmpty()) {
       return false;
     }
     for (int attempt = 0; ; attempt++) {
       try {
-        for (RunRef rr : runs.get()) { // newest-first
-          int r = rr.run().probePresence(txId, ix);
+        for (int i = 0, n = crs.size(); i < n; i++) { // newest-first
+          int r = crs.get(i).run().probePresence(txId, ix);
           if (r != 0) {
             return r > 0;
           }
@@ -476,6 +479,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         if (attempt >= 16) {
           throw reclaimed;
         }
+        crs = runs.get();
       }
     }
   }
@@ -537,8 +541,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       while (!pq.isEmpty()) {
         final byte[] key;
         final byte[] emit;
+        final boolean fromRun;
         try {
           ScanCursor first = pq.poll();
+          fromRun = first instanceof RunScanCursor;
           byte[] k = first.key();
           UtxoLookup winner = first.value();
           first.step();
@@ -570,7 +576,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         }
         System.arraycopy(key, 0, lastEmittedKey, 0, 40);
         hasEmitted = true;
-        visitor.accept(key, emit);
+        visitor.accept(fromRun ? key.clone() : key, emit);
       }
       if (!reclaimed) {
         return;
@@ -643,11 +649,21 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     private long pos;
     private byte[] currentKey;
 
+    private final byte[] bufA = new byte[UtxoRun.KEY_BYTES];
+    private final byte[] bufB = new byte[UtxoRun.KEY_BYTES];
+    private boolean useA = true;
+
+    private byte[] nextKeyBuf() {
+      byte[] dst = useA ? bufA : bufB;
+      useA = !useA;
+      return dst;
+    }
+
     RunScanCursor(UtxoRun run, int rank) {
       this.run = run;
       this.rank = rank;
       this.size = run.size();
-      this.currentKey = pos < size ? run.keyAt(pos) : null;
+      this.currentKey = pos < size ? run.keyAt(pos, nextKeyBuf()) : null;
     }
 
     public boolean has() {
@@ -664,7 +680,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
     public void step() {
       pos++;
-      currentKey = pos < size ? run.keyAt(pos) : null;
+      currentKey = pos < size ? run.keyAt(pos, nextKeyBuf()) : null;
     }
 
     public int rank() {

@@ -189,10 +189,11 @@ final class TxAuxDataGrammar {
    */
   private static void metadata(CborReader r, byte[] src, int version) {
     long n = r.readMapHeader();
-    Set<Long> labels = new HashSet<>();
+    Set<Long> labels =
+        (version >= TxEnvelope.CONWAY_DECODER_VERSION && n != 0) ? new HashSet<>() : null;
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       long label = word(r, "metadata label");
-      if (!labels.add(label) && version >= TxEnvelope.CONWAY_DECODER_VERSION) {
+      if (labels != null && !labels.add(label)) {
         throw new CborException("duplicate metadata label " + Long.toUnsignedString(label));
       }
       metadatum(r, src);
@@ -205,7 +206,7 @@ final class TxAuxDataGrammar {
    * break may only stand where a key would ({@code decodeMapIndefLen}).
    */
   private static void metadatum(CborReader r, byte[] src) {
-    Deque<long[]> frames = new ArrayDeque<>();
+    Deque<long[]> frames = null;
     while (true) {
       switch (r.peekMajorType()) {
         case 0, 1 -> r.skipValue(); // any width, discarded; tags 2/3 (bignums) are major 6
@@ -218,15 +219,26 @@ final class TxAuxDataGrammar {
           }
         }
         case 3 -> text(r, src);
-        case 4 -> frames.push(new long[] {r.readArrayHeader(), 0, 0});
+        case 4 -> {
+          if (frames == null) {
+            frames = new ArrayDeque<>();
+          }
+          frames.push(new long[] {r.readArrayHeader(), 0, 0});
+        }
         case 5 -> {
           long pairs = r.readMapHeader();
           if (pairs > Long.MAX_VALUE / 2) {
             throw new CborException("metadatum map count exceeds the supported range");
           }
+          if (frames == null) {
+            frames = new ArrayDeque<>();
+          }
           frames.push(new long[] {pairs < 0 ? -1 : pairs * 2, 1, 0});
         }
         default -> throw new CborException("unsupported token in a metadatum");
+      }
+      if (frames == null) {
+        return;
       }
       // Close every finished container; stop where the next item is due.
       while (true) {

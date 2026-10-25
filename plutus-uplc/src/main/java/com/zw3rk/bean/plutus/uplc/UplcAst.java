@@ -251,19 +251,120 @@ public final class UplcAst {
         java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> assets)
         implements Const {
       public ValueValue {
-        if (assets instanceof PreFrozen pre) {
+        if (assets instanceof FrozenAssets frozen) {
+          // Already frozen with cached metrics — keep directly.
+          assets = frozen;
+        } else if (assets instanceof PreFrozen pre) {
           // wrapOwned's handover: a fully-owned outer map whose inner maps are already frozen —
           // freeze the outer shell without cloning any entry again.
-          assets = java.util.Collections.unmodifiableSortedMap(pre);
+          assets = new FrozenAssets(pre, pre.totalSize, pre.maxInner);
         } else {
           var copy =
               new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
+          long totalSize = 0;
+          long maxInner = 0;
           for (var e : assets.entrySet()) {
-            copy.put(
-                e.getKey(),
-                java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue())));
+            var frozen =
+                java.util.Collections.unmodifiableSortedMap(new java.util.TreeMap<>(e.getValue()));
+            copy.put(e.getKey(), frozen);
+            totalSize += frozen.size();
+            maxInner = Math.max(maxInner, frozen.size());
           }
-          assets = java.util.Collections.unmodifiableSortedMap(copy);
+          assets = new FrozenAssets(copy, totalSize, maxInner);
+        }
+      }
+
+      /**
+       * An immutable outer map with cached {@code ValueTotalSize}/{@code ValueMaxDepth} inputs: the
+       * total number of (policy, token) entries and the largest inner-map size. Every {@link
+       * ValueValue} instance wraps one, so the cost measures read the cached fields with zero
+       * iteration.
+       */
+      static final class FrozenAssets
+          extends java.util.AbstractMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+          implements java.util.SortedMap<
+              String, java.util.SortedMap<String, java.math.BigInteger>> {
+        private final java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+            delegate;
+        final long totalSize;
+        final long maxInner;
+
+        FrozenAssets(
+            java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> raw,
+            long totalSize,
+            long maxInner) {
+          this.delegate = java.util.Collections.unmodifiableSortedMap(raw);
+          this.totalSize = totalSize;
+          this.maxInner = maxInner;
+        }
+
+        @Override
+        public int size() {
+          return delegate.size();
+        }
+
+        @Override
+        public boolean isEmpty() {
+          return delegate.isEmpty();
+        }
+
+        @Override
+        public boolean containsKey(Object k) {
+          return delegate.containsKey(k);
+        }
+
+        @Override
+        public java.util.SortedMap<String, java.math.BigInteger> get(Object k) {
+          return delegate.get(k);
+        }
+
+        @Override
+        public java.util.Comparator<? super String> comparator() {
+          return delegate.comparator();
+        }
+
+        @Override
+        public String firstKey() {
+          return delegate.firstKey();
+        }
+
+        @Override
+        public String lastKey() {
+          return delegate.lastKey();
+        }
+
+        @Override
+        public java.util.Set<String> keySet() {
+          return delegate.keySet();
+        }
+
+        @Override
+        public java.util.Collection<java.util.SortedMap<String, java.math.BigInteger>> values() {
+          return delegate.values();
+        }
+
+        @Override
+        public java.util.Set<Entry<String, java.util.SortedMap<String, java.math.BigInteger>>>
+            entrySet() {
+          return delegate.entrySet();
+        }
+
+        @Override
+        public java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+            subMap(String from, String to) {
+          return delegate.subMap(from, to);
+        }
+
+        @Override
+        public java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+            headMap(String to) {
+          return delegate.headMap(to);
+        }
+
+        @Override
+        public java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>>
+            tailMap(String from) {
+          return delegate.tailMap(from);
         }
       }
 
@@ -277,13 +378,26 @@ public final class UplcAst {
        */
       private static final class PreFrozen
           extends java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> {
+        final long totalSize;
+        final long maxInner;
+
         PreFrozen() {
           super();
+          totalSize = 0;
+          maxInner = 0;
         }
 
         PreFrozen(
             java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> owned) {
           super(owned);
+          long total = 0;
+          long max = 0;
+          for (var inner : super.values()) {
+            total += inner.size();
+            max = Math.max(max, inner.size());
+          }
+          totalSize = total;
+          maxInner = max;
         }
       }
 
@@ -316,15 +430,20 @@ public final class UplcAst {
        */
       static ValueValue wrapOwned(
           java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> ownedOuter) {
+        long totalSize = 0;
+        long maxInner = 0;
         for (var e : ownedOuter.entrySet()) {
           // Freeze only still-mutable inner maps: an already-frozen (shared) inner passes
           // through untouched instead of gaining a second unmodifiable wrapper.
           if (e.getValue() instanceof java.util.TreeMap<String, java.math.BigInteger> tm) {
             e.setValue(java.util.Collections.unmodifiableSortedMap(tm));
           }
+          int size = e.getValue().size();
+          totalSize += size;
+          maxInner = Math.max(maxInner, size);
         }
         PreFrozen pre = ownedOuter instanceof PreFrozen p ? p : new PreFrozen(ownedOuter);
-        return new ValueValue(pre);
+        return new ValueValue(new FrozenAssets(pre, totalSize, maxInner));
       }
     }
   }
