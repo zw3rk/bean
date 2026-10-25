@@ -325,6 +325,20 @@ public final class DijkstraPhase2 {
           DijkstraWitnessSet.plutusV4ScriptsOfValue(split.key8Value(), generation));
     }
 
+    /**
+     * {@link #of(byte[], LeiosPrototype)} over an already-typed witness set: a present decode is
+     * reused as-is (it carries no key-8 novelty, so there are no witness V4 scripts to add), while
+     * an absent one falls back to decoding the raw bytes.
+     */
+    static Witnesses of(
+        Optional<WitnessSet> decoded, byte[] rawWitnessSet, LeiosPrototype generation) {
+      if (decoded.isPresent()) {
+        requireW41(generation);
+        return new Witnesses(decoded.get(), List.of());
+      }
+      return of(rawWitnessSet, generation);
+    }
+
     /** Every Plutus script of the witness set, V1 to V4. */
     public List<WitnessSet.PlutusScript> plutusScripts() {
       List<WitnessSet.PlutusScript> all = new ArrayList<>();
@@ -414,6 +428,13 @@ public final class DijkstraPhase2 {
       return top;
     }
 
+    Witnesses top(Optional<WitnessSet> decoded, byte[] rawWitnessSet, LeiosPrototype generation) {
+      if (top == null) {
+        top = Witnesses.of(decoded, rawWitnessSet, generation);
+      }
+      return top;
+    }
+
     Witnesses sub(int index, byte[] rawWitnessSet, LeiosPrototype generation) {
       while (subs.size() <= index) {
         subs.add(null);
@@ -421,6 +442,19 @@ public final class DijkstraPhase2 {
       Witnesses witnesses = subs.get(index);
       if (witnesses == null) {
         witnesses = Witnesses.of(rawWitnessSet, generation);
+        subs.set(index, witnesses);
+      }
+      return witnesses;
+    }
+
+    Witnesses sub(
+        int index, Optional<WitnessSet> decoded, byte[] rawWitnessSet, LeiosPrototype generation) {
+      while (subs.size() <= index) {
+        subs.add(null);
+      }
+      Witnesses witnesses = subs.get(index);
+      if (witnesses == null) {
+        witnesses = Witnesses.of(decoded, rawWitnessSet, generation);
         subs.set(index, witnesses);
       }
       return witnesses;
@@ -447,14 +481,16 @@ public final class DijkstraPhase2 {
       WitnessCache cache) {
     DijkstraTransaction top = transaction.body();
     requireW41(top.prototype());
-    Witnesses topWitnesses = cache.top(transaction.rawWitnessSet(), top.prototype());
+    Witnesses topWitnesses =
+        cache.top(transaction.witnessSet(), transaction.rawWitnessSet(), top.prototype());
     if (!topWitnesses.plutusScripts().isEmpty()) {
       return true;
     }
     List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
     List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
     for (int i = 0; i < subs.size(); i++) {
-      Witnesses witnesses = cache.sub(i, subs.get(i).rawWitnessSet(), top.prototype());
+      Witnesses witnesses =
+          cache.sub(i, subs.get(i).witnessSet(), subs.get(i).rawWitnessSet(), top.prototype());
       if (!witnesses.plutusScripts().isEmpty()) {
         return true;
       }
@@ -794,11 +830,13 @@ public final class DijkstraPhase2 {
         WitnessCache cache) {
       DijkstraTransaction top = transaction.body();
       LeiosPrototype generation = top.prototype();
-      Witnesses topWitnesses = cache.top(transaction.rawWitnessSet(), generation);
+      Witnesses topWitnesses =
+          cache.top(transaction.witnessSet(), transaction.rawWitnessSet(), generation);
       List<SubTransaction> subs = top.subTransactionsDecoded().orElse(List.of());
       List<Witnesses> subWitnesses = new ArrayList<>(subs.size());
       for (int i = 0; i < subs.size(); i++) {
-        subWitnesses.add(cache.sub(i, subs.get(i).rawWitnessSet(), generation));
+        subWitnesses.add(
+            cache.sub(i, subs.get(i).witnessSet(), subs.get(i).rawWitnessSet(), generation));
       }
       return of(transaction, topWitnesses, subs, subWitnesses, utxo);
     }
@@ -940,6 +978,7 @@ public final class DijkstraPhase2 {
     private byte[] v4TxInfoData;
     private V4TxInfoBuilder.ContextError v4TxInfoError;
     private Transaction legacyTransaction;
+    private Phase2Validator.LegacyContextCache legacyContexts;
     private Optional<LegacyRefusal> cachedLegacyRefusal;
     private V4TxInfoBuilder.Level cachedTopLevel;
     private V4TxInfoBuilder.LevelCache topCache;
@@ -989,6 +1028,17 @@ public final class DijkstraPhase2 {
       if (cachedLegacyRefusal.isPresent()) {
         throw new LegacyRefused(cachedLegacyRefusal.get());
       }
+      // One context cache per top level: the sorted inputs, datums and TxInfos are shared by all
+      // its V1/V2/V3 redeemers instead of being rebuilt per redeemer.
+      if (legacyContexts == null) {
+        legacyContexts =
+            new Phase2Validator.LegacyContextCache(
+                legacyTransaction,
+                batch.topWitnesses().typed(),
+                utxo,
+                slotTime,
+                Math.max(protocolMajor, 12));
+      }
       // A top-level PlutusV3 script always translates at PV 12 or later, so
       // checkReferenceInputsNotDisjointFromInputs fires unconditionally in Dijkstra
       // (Dijkstra/TxInfo.hs:447-449), even when the surrounding block reports an older major.
@@ -999,7 +1049,8 @@ public final class DijkstraPhase2 {
           batch.topWitnesses().typed(),
           utxo,
           slotTime,
-          Math.max(protocolMajor, 12));
+          Math.max(protocolMajor, 12),
+          legacyContexts);
     }
 
     /**

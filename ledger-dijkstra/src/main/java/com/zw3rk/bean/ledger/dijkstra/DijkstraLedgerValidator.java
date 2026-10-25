@@ -1062,25 +1062,35 @@ public final class DijkstraLedgerValidator {
       // The V4 scripts of the one witness set, parsed once and reused by every rule below.
       List<WitnessSet.PlutusScript> v4Scripts =
           DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), body.prototype());
+      // Both script maps below are only read when a rule needs them: the integrity rule needs the
+      // Plutus map only when it runs (enforced with parameters), and the guard-datum rule needs
+      // either map only when key 24 is present. Otherwise both walks are skipped.
+      boolean hasTopLevelGuards =
+          fields.requiredTopLevelGuards().map(g -> !g.entries().isEmpty()).orElse(false);
+      boolean needScriptMaps = (scriptIntegrityEnforce && pparams != null) || hasTopLevelGuards;
       Map<String, WitnessSet.PlutusScript.Language> providedPlutusScripts =
-          dijkstraProvidedPlutusScripts(
-              body.prototype(),
-              conway,
-              witnessSet,
-              v4Scripts,
-              resolved,
-              List.of(),
-              List.of(),
-              List.of(),
-              resolved);
+          needScriptMaps
+              ? dijkstraProvidedPlutusScripts(
+                  body.prototype(),
+                  conway,
+                  witnessSet,
+                  v4Scripts,
+                  resolved,
+                  List.of(),
+                  List.of(),
+                  List.of(),
+                  resolved)
+              : Map.of();
       requireLevelScriptIntegrity(
           conway, decoded.rawBody(), decoded.rawWitnessSet(), resolved, providedPlutusScripts);
       // PLT5-8: the single-level hierarchy provides exactly its own scripts.
-      validateRequiredTopLevelGuardDatums(
-          fields,
-          true,
-          LedgerValidator.providedNativeScripts(conway, witnessSet, resolved).keySet(),
-          providedPlutusScripts.keySet());
+      if (hasTopLevelGuards) {
+        validateRequiredTopLevelGuardDatums(
+            fields,
+            true,
+            LedgerValidator.providedNativeScripts(conway, witnessSet, resolved).keySet(),
+            providedPlutusScripts.keySet());
+      }
       if (!phase2Valid) {
         // Z-DJINVALID: in cardano-ledger (Dijkstra/Rules/Ledger.hs:400-467), ENTITIES (withdrawals,
         // CERTS, direct deposits), GOV, and account/cert/gov state folds are gated on `tx ^.
@@ -1095,7 +1105,10 @@ public final class DijkstraLedgerValidator {
         // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
         conwayValidator.setOrderedGuards(orderedGuards);
         conwayValidator.requireValidityInterval(conway, slot);
-        conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
+        // One reference-script walk for this arm, reused by the fee rule and the cap judgment.
+        long refScriptsBytes = conwayValidator.referenceScriptsSize(conway);
+        conwayValidator.requireFeeAndSize(
+            conway, witnessSet, canonicalStandaloneSize(decoded), refScriptsBytes);
         conwayValidator.requireInputsAndWitnesses(
             withoutCertificateDepositChecks(conway), witnessSet);
         requireLevelAdmissionRules(
@@ -1120,9 +1133,7 @@ public final class DijkstraLedgerValidator {
           // W42 still judges the real inputs (txNonDistinctRefScriptsSize). A single level has
           // no batch sum; the hierarchy path adds that check once, over every level.
           judgeInvalidArm(
-              () ->
-                  conwayValidator.requireRefScriptsWithinCap(
-                      conwayValidator.referenceScriptsSize(conway), conway));
+              () -> conwayValidator.requireRefScriptsWithinCap(refScriptsBytes, conway));
         }
         if (!body.prototype().atLeast(LeiosPrototype.W42)) {
           requireAggregateConservation(conway, List.of(), Set.of(), false, resolved);
@@ -1145,8 +1156,10 @@ public final class DijkstraLedgerValidator {
       // arm only, which is this arm) precedes every UTXO rule, so an over-cap transaction is
       // reported as RefScriptsSizeTooBig and not as the fee shortfall it also causes.
       // applyTransaction below repeats it (one walk over the reference inputs). The Phase2Invalid
-      // arm above is deliberately left alone: upstream runs no cap there.
-      conwayValidator.requireRefScriptSizeCap(conway);
+      // arm above is deliberately left alone: upstream runs no cap there. Measured once here and
+      // reused by the cap, fee and apply rules below (one walk over the reference inputs).
+      long refScriptsBytes = conwayValidator.referenceScriptsSize(conway);
+      conwayValidator.requireRefScriptSizeCap(conway, refScriptsBytes);
       // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
       // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
@@ -1154,7 +1167,8 @@ public final class DijkstraLedgerValidator {
       conwayValidator.requireValidityInterval(conway, slot);
       // L-FEE-DJ: the three-argument form, so declared execution units are priced (txscriptfee).
       // Upstream prices totExUnits of this transaction's own redeemers (getConwayMinFeeTx).
-      conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
+      conwayValidator.requireFeeAndSize(
+          conway, witnessSet, canonicalStandaloneSize(decoded), refScriptsBytes);
       conwayValidator.requirePoolRetirementEpoch(conway, slot);
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
       // it
@@ -1171,7 +1185,7 @@ public final class DijkstraLedgerValidator {
       requireDirectDepositAccounts(conway, List.of());
       // PLT5-9: the single level's own key 26/27 against its pre-effect accounts.
       requireAccountBalanceIntervals(fields, List.of(), conway, List.of());
-      conwayValidator.applyTransaction(conway, witnessSet);
+      conwayValidator.applyTransaction(conway, witnessSet, refScriptsBytes);
       return;
     }
 
@@ -1574,10 +1588,21 @@ public final class DijkstraLedgerValidator {
     // top transaction for collateral when it or any of its sub-transactions has redeemers
     // (Utxo.hs:297-315 at a8202cd7f3, :270-278 at d93c6546). The top transaction's own redeemers
     // are judged inside the call above.
-    if (parentWits.redeemers().isEmpty() && anySubTransactionHasRedeemers(subs)) {
-      parentValidator.requireCollateralRules(parentConway);
+    // One scan over the already-decoded sub witness sets (not two re-typing passes over the
+    // subs): any redeemer on any level means collateral rules, none anywhere means the
+    // collateral-input resolve fallback.
+    boolean anyRedeemers = !parentWits.redeemers().isEmpty();
+    if (!anyRedeemers) {
+      for (WitnessSet subWits : subWitnessSets) {
+        if (!subWits.redeemers().isEmpty()) {
+          anyRedeemers = true;
+          break;
+        }
+      }
     }
-    if (parentWits.redeemers().isEmpty() && !anySubTransactionHasRedeemers(subs)) {
+    if (anyRedeemers) {
+      parentValidator.requireCollateralRules(parentConway);
+    } else {
       // PLT3-6: no level carries redeemers, so requireCollateralRules runs nowhere; upstream
       // still scans the top transaction's collateral against the UTxO (Utxo.hs:354-360).
       parentValidator.requireCollateralInputsResolve(parentConway);
@@ -2156,21 +2181,6 @@ public final class DijkstraLedgerValidator {
     if (pinnedAccounts != null) {
       pinnedAccounts.applyValidated(tx);
     }
-  }
-
-  /**
-   * Whether a sub-transaction carries redeemers ({@code hasAnyRedeemers}, {@code
-   * Dijkstra/Rules/Utxo.hs:312-314}), a rc-2026w41 guarding redeemer included ({@link
-   * #judgedWitnessSet}). A sub-transaction whose witness set cannot be typed counts as none: {@code
-   * requireTypedSubWitnessSet} defers the whole transaction a few rules below.
-   */
-  private static boolean anySubTransactionHasRedeemers(List<SubTransaction> subs) {
-    for (SubTransaction sub : subs) {
-      if (judgedWitnessSet(sub).map(wits -> !wits.redeemers().isEmpty()).orElse(false)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**
@@ -3251,16 +3261,22 @@ public final class DijkstraLedgerValidator {
   private static Transaction withGuards(DecodedLevelFields fields) {
     DijkstraTransaction body = fields.body();
     Transaction conway = body.conway();
-    List<byte[]> requiredSigners = new ArrayList<>(conway.requiredSigners());
-    List<byte[]> requiredScriptWitnesses = new ArrayList<>(conway.requiredScriptWitnesses());
-    fields
-        .guards()
-        .ifPresent(
-            guards -> {
-              requiredSigners.addAll(guards.keyHashes()); // key-hash guard → required vkey witness
-              requiredScriptWitnesses.addAll(
-                  guards.scriptHashes()); // script-hash → guarding script
-            });
+    // No allocation on the common guard-free path: the Conway lists are reused verbatim, and a
+    // copy is made only when guards actually add witness obligations.
+    List<byte[]> requiredSigners = conway.requiredSigners();
+    List<byte[]> requiredScriptWitnesses = conway.requiredScriptWitnesses();
+    Optional<DijkstraGuards> guards = fields.guards();
+    if (guards.isPresent()) {
+      if (!guards.get().keyHashes().isEmpty()) {
+        requiredSigners = new ArrayList<>(requiredSigners);
+        requiredSigners.addAll(guards.get().keyHashes()); // key-hash guard → required vkey witness
+      }
+      if (!guards.get().scriptHashes().isEmpty()) {
+        requiredScriptWitnesses = new ArrayList<>(requiredScriptWitnesses);
+        requiredScriptWitnesses.addAll(
+            guards.get().scriptHashes()); // script-hash → guarding script
+      }
+    }
     // Rebuild via the canonical constructor: copy every Conway field verbatim, swap in the
     // real Dijkstra id and the guard-augmented witness obligations. (No mutation of the original.)
     return new Transaction(
@@ -3668,19 +3684,6 @@ public final class DijkstraLedgerValidator {
               + idHex(level));
     }
     return Optional.of(witnesses.typed());
-  }
-
-  /**
-   * {@link #w41Witnesses} for a reader that only asks what a sub-transaction's witness set holds:
-   * empty when it is deferred or malformed, which {@link #requireTypedSubWitnessSet} then refuses.
-   */
-  private static Optional<WitnessSet> judgedWitnessSet(SubTransaction sub) {
-    try {
-      return w41Witnesses(
-          sub.witnessSet(), sub.rawWitnessSet(), sub.body().prototype(), sub.body());
-    } catch (ValidationException malformed) {
-      return Optional.empty();
-    }
   }
 
   /**
