@@ -4172,7 +4172,7 @@ public final class MultiPeerFollower {
             anchorParent,
             validator,
             securityParamK,
-            hash -> chainDb.get(hash).isPresent(),
+            chainDb::contains,
             chainDb.enforcesExactChainExtensions());
     if (!registry.register(peer, fragment)) {
       return null;

@@ -330,6 +330,20 @@ public final class BlockHierarchyJudge {
    * @return null when accepted, else why it is refused; a refused hierarchy changes nothing
    */
   String judge(ConwayBlockBody.BlockTransaction bt, long slot, LedgerValidator conway) {
+    return judge(bt, slot, conway, null);
+  }
+
+  /**
+   * {@link #judge(ConwayBlockBody.BlockTransaction, long, LedgerValidator)} over an already-decoded
+   * hierarchy: {@code preDecoded} carries the {@link #decode(ConwayBlockBody.BlockTransaction,
+   * LeiosPrototype)} outcome the phase-2 pass computed, so the hierarchy is not decoded twice. A
+   * {@code null} {@code preDecoded} decodes here, exactly once.
+   */
+  String judge(
+      ConwayBlockBody.BlockTransaction bt,
+      long slot,
+      LedgerValidator conway,
+      BlockValidator.PreDecodedHierarchy preDecoded) {
     // The levels the folds will apply, first, so that a hierarchy they will not fold records
     // nothing in the pass overlay while it is judged.
     List<TxLevelProjection.TxLevel> hierarchy;
@@ -357,7 +371,8 @@ public final class BlockHierarchyJudge {
     }
     if (!foldedOnly || enforceFoldedOnly) {
       try {
-        DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
+        DijkstraTx.DecodedTransaction decoded =
+            preDecoded != null ? preDecoded.decodedOrThrow() : decode(bt, generation);
         if (foldedOnly && decoded.witnessSet().isEmpty()) {
           WitnessSet typedWitnesses =
               DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42).typed();
@@ -392,7 +407,8 @@ public final class BlockHierarchyJudge {
       }
     } else {
       try {
-        DijkstraTx.DecodedTransaction decoded = decode(bt, generation);
+        DijkstraTx.DecodedTransaction decoded =
+            preDecoded != null ? preDecoded.decodedOrThrow() : decode(bt, generation);
         if (decoded.witnessSet().isEmpty()) {
           WitnessSet typedWitnesses =
               DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42).typed();

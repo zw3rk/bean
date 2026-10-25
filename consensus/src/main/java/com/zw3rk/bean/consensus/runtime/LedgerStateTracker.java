@@ -789,7 +789,7 @@ public final class LedgerStateTracker
           // sink consumes the collateral inputs + produces the collateral-return output). The
           // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
           // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
-          applyInvalidCollateral(point, bt.bodyBytes(), authority);
+          applyInvalidCollateral(point, bt.bodyBytes(), bt.decoded() ? bt.tx() : null, authority);
         }
       }
       ledgerState.commitBlock();
@@ -866,7 +866,7 @@ public final class LedgerStateTracker
     if (bt.valid()) {
       applyTxBody(bt.bodyBytes(), bt.decoded() ? bt.tx() : null, "EB tx", authority);
     } else {
-      applyInvalidCollateral(point, bt.bodyBytes(), authority);
+      applyInvalidCollateral(point, bt.bodyBytes(), bt.decoded() ? bt.tx() : null, authority);
     }
   }
 
@@ -1163,7 +1163,7 @@ public final class LedgerStateTracker
    * UtxoBlockDiff.applyLevels}'s invalid arm.
    */
   private synchronized void applyInvalidCollateral(
-      LedgerPoint point, byte[] bodyBytes, FoldAuthority authority) {
+      LedgerPoint point, byte[] bodyBytes, Transaction preDecoded, FoldAuthority authority) {
     final int mark = ledgerState.undoMark();
     boolean mutated = false;
     try {
@@ -1174,6 +1174,11 @@ public final class LedgerStateTracker
         TxLevelProjection.TxLevel parent = levels.get(levels.size() - 1); // last in fold order
         tx = parent.tx();
         txId = parent.txId();
+      } else if (preDecoded != null) {
+        tx = preDecoded;
+        // The record accessor hands out the decoded id array itself (no copy, no second hash
+        // pass): the pre-decoded transaction was built from these same bytes.
+        txId = tx.txId();
       } else {
         tx = ConwayTx.decodeBody(bodyBytes);
         // The decoded transaction carries its own id (Blake2b-256 of these same bytes): no
