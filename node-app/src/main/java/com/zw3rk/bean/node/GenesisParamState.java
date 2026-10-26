@@ -1,0 +1,346 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GenesisPParams;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * B1: the one from-genesis parameter state. The 54 genesis entries ({@link GenesisPParams}) plus
+ * what the RATIFY monitor enacted since, kept as the raw {@code protocol_param_update} maps per
+ * ENTERING epoch, as {@link com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link
+ * RefScriptCapSchedule} keep theirs. Nothing is mutated in place: the arrays are folds of the base
+ * and the history, so a rollback ({@link #discardAfter}) is exact and a re-crossing replaces its
+ * epoch's entry (idempotent).
+ *
+ * <p>Two views:
+ *
+ * <ul>
+ *   <li>{@link #servedArrayFor}: the base with the FOLLOWED keys enacted ({@link #FOLLOWED_KEYS})
+ *       and the protocol version. Every other key is deferred (owner decision WS76 F2, 2026-10-01:
+ *       keys 0-39 stay at their genesis values behind {@code -Dcardano.bean.ratify.enact}) and
+ *       stays at the genesis value.
+ *   <li>{@link #enactedArrayFor}: the base with EVERY enacted key, which is what RATIFY's own chain
+ *       holds.
+ * </ul>
+ *
+ * <p>An enactment that touches a deferred key leaves a stale record (epoch, key), logged once.
+ *
+ * <p>B1 is shadow only: nothing reads these arrays to decide anything. Thread-safe (the follow
+ * thread writes, the shadow and metrics read).
+ */
+public final class GenesisParamState {
+
+  private static final System.Logger LOG = System.getLogger(GenesisParamState.class.getName());
+
+  /**
+   * Update keys served as enacted: the two reference-script caps (34, 35) and the Leios keys (40 to
+   * 48). The protocol version is followed too ({@link #enactVersion}). One constant, so the owner's
+   * final list (queue Q1) is a one-line change.
+   */
+  public static final Set<Integer> FOLLOWED_KEYS =
+      Set.of(34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48);
+
+  private static final String[] NAMES = {
+    "txFeePerByte",
+    "txFeeFixed",
+    "maxBBSize",
+    "maxTxSize",
+    "maxBHSize",
+    "keyDeposit",
+    "poolDeposit",
+    "eMax",
+    "nOpt",
+    "a0",
+    "rho",
+    "tau",
+    "d",
+    "extraEntropy",
+    "protocolVersion",
+    "minUTxOValue",
+    "minPoolCost",
+    "coinsPerUTxOByte",
+    "costModels",
+    "prices",
+    "maxTxExUnits",
+    "maxBlockExUnits",
+    "maxValSize",
+    "collateralPercentage",
+    "maxCollateralInputs",
+    "poolVotingThresholds",
+    "dRepVotingThresholds",
+    "committeeMinSize",
+    "committeeMaxTermLength",
+    "govActionLifetime",
+    "govActionDeposit",
+    "dRepDeposit",
+    "dRepActivity",
+    "minFeeRefScriptCostPerByte",
+    "maxRefScriptSizePerBlock",
+    "maxRefScriptSizePerTx",
+    "refScriptCostStride",
+    "refScriptCostMultiplier",
+    "maxPledgeLeverage",
+    "minPoolMargin",
+    "leiosAnnouncementPeriodLength",
+    "leiosVotePeriodLength",
+    "leiosDiffusionPeriodLength",
+    "leiosCommitteeSize",
+    "leiosQuorumStakeThreshold",
+    "maxEndorserBlockReferencesSize",
+    "maxEndorserBlockTxsSize",
+    "maxEndorserBlockExecutionUnits",
+    "maxRefScriptSizePerEndorserBlock",
+    "perasMinCandidateBlockAge",
+    "perasHealingFactor",
+    "perasCertBoost",
+    "perasTargetCommitteeSize",
+    "perasBootstrapRound",
+    "perasQuorumThresholdSafetyMargin",
+    "refInputsCostPerMultiAssetPolicy",
+    "refInputsCostPerDatumByte"
+  };
+
+  /** Backstop on remembered (epoch, key) pairs; the oldest is forgotten first. */
+  private static final int SEEN_CAP = 4096;
+
+  private final List<byte[]> base;
+
+  /** Entering epoch to the enacted update maps, in enactment order. */
+  private final TreeMap<Long, List<byte[]>> enacted = new TreeMap<>();
+
+  /** Entering epoch to the protocol version [major, minor] the monitor enacted. */
+  private final TreeMap<Long, byte[]> versions = new TreeMap<>();
+
+  /** Every (epoch, key) reported stale this process, for the one-log and distinct-count rule. */
+  private final Set<Long> seenStale = new LinkedHashSet<>();
+
+  private long staleDistinct;
+  private long foldFailures;
+
+  /**
+   * @param baseEntries the 54 genesis entries
+   */
+  public GenesisParamState(List<byte[]> baseEntries) {
+    if (baseEntries.size() != GenesisPParams.WIDTH) {
+      throw new IllegalArgumentException("expected 54 entries, got " + baseEntries.size());
+    }
+    List<byte[]> copy = new ArrayList<>(baseEntries.size());
+    for (byte[] e : baseEntries) {
+      copy.add(e.clone());
+    }
+    this.base = List.copyOf(copy);
+  }
+
+  /** The parameter name of update key {@code key}, or {@code "key N"}. */
+  public static String nameOfKey(long key) {
+    boolean gap = key >= 12 && key <= 15;
+    return key >= 0 && key < NAMES.length && !gap ? NAMES[(int) key] : "key " + key;
+  }
+
+  /** The genesis entries (copies). */
+  public synchronized List<byte[]> baseEntries() {
+    List<byte[]> out = new ArrayList<>(base.size());
+    for (byte[] e : base) {
+      out.add(e.clone());
+    }
+    return out;
+  }
+
+  /**
+   * Record the {@code ParameterChange} updates enacted entering {@code epoch}. An empty list clears
+   * the epoch (a re-crossing that enacts nothing). Reports each deferred key the updates touch.
+   */
+  public synchronized void enact(long epoch, List<byte[]> protocolParamUpdates) {
+    if (protocolParamUpdates.isEmpty()) {
+      enacted.remove(epoch);
+      return;
+    }
+    List<byte[]> copy = new ArrayList<>(protocolParamUpdates.size());
+    for (byte[] u : protocolParamUpdates) {
+      copy.add(u.clone());
+    }
+    enacted.put(epoch, List.copyOf(copy));
+    for (byte[] update : copy) {
+      try {
+        for (long key : keysOf(update)) {
+          if (GenesisPParams.indexOfUpdateKey(key) >= 0 && !FOLLOWED_KEYS.contains((int) key)) {
+            reportStale(epoch, (int) key);
+          }
+        }
+      } catch (RuntimeException unreadable) {
+        foldFailures++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[genesis-params] an update enacted entering epoch "
+                + epoch
+                + " does not decode; its keys are not checked for staleness: "
+                + unreadable);
+      }
+    }
+  }
+
+  /** Record the protocol version the monitor enacted, in force from {@code epoch}. */
+  public synchronized void enactVersion(long epoch, long major, long minor) {
+    versions.put(
+        epoch,
+        new CborWriter().writeArrayHeader(2).writeUInt(major).writeUInt(minor).toByteArray());
+  }
+
+  /**
+   * A rollback to a point in {@code epoch} undoes every boundary after it: drop the entries above
+   * it. The re-crossing, if the new fork has one, enacts again (replacing).
+   */
+  public synchronized void discardAfter(long epoch) {
+    enacted.tailMap(epoch, false).clear();
+    versions.tailMap(epoch, false).clear();
+  }
+
+  /**
+   * The base with the followed keys and the protocol version enacted at or before {@code epoch}.
+   */
+  public synchronized byte[] servedArrayFor(long epoch) {
+    return GenesisPParams.toArray(fold(epoch, true));
+  }
+
+  /** The base with every enacted key and the protocol version at or before {@code epoch}. */
+  public synchronized byte[] enactedArrayFor(long epoch) {
+    return GenesisPParams.toArray(fold(epoch, false));
+  }
+
+  /** The keys stale in {@code epoch}: key to the first epoch at or below it that made it stale. */
+  public synchronized Map<Integer, Long> staleSince(long epoch) {
+    Map<Integer, Long> out = new TreeMap<>();
+    for (Map.Entry<Long, List<byte[]>> e : enacted.headMap(epoch, true).entrySet()) {
+      for (byte[] update : e.getValue()) {
+        try {
+          for (long key : keysOf(update)) {
+            if (GenesisPParams.indexOfUpdateKey(key) >= 0 && !FOLLOWED_KEYS.contains((int) key)) {
+              out.putIfAbsent((int) key, e.getKey());
+            }
+          }
+        } catch (RuntimeException unreadable) {
+          // counted when it was enacted
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Distinct (epoch, key) pairs reported stale this process. */
+  public synchronized long staleDistinctTotal() {
+    return staleDistinct;
+  }
+
+  /** Updates that did not decode. */
+  public synchronized long foldFailureTotal() {
+    return foldFailures;
+  }
+
+  /** The epochs with an entry (for logs). */
+  public synchronized List<Long> changeEpochs() {
+    java.util.TreeSet<Long> all = new java.util.TreeSet<>(enacted.keySet());
+    all.addAll(versions.keySet());
+    return List.copyOf(all);
+  }
+
+  // ---------------------------------------------------------------------------------- internals
+
+  private void reportStale(long epoch, int key) {
+    long id = (epoch << 8) | key;
+    if (!seenStale.add(id)) {
+      return;
+    }
+    staleDistinct++;
+    if (seenStale.size() > SEEN_CAP) {
+      var it = seenStale.iterator();
+      it.next();
+      it.remove();
+    }
+    Set<String> who = Enact.followersOf(key);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[genesis-params] key %d (%s) enacted entering epoch %d but deferred (WS76 F2): the"
+                + " B1 served value stays the genesis one; stale from epoch %d; followed elsewhere"
+                + " by: %s",
+            key,
+            nameOfKey(key),
+            epoch,
+            epoch,
+            who.isEmpty() ? "nothing registered" : String.join(", ", who)));
+  }
+
+  private List<byte[]> fold(long epoch, boolean followedOnly) {
+    List<byte[]> out = new ArrayList<>(base);
+    for (Map.Entry<Long, List<byte[]>> e : enacted.headMap(epoch, true).entrySet()) {
+      for (byte[] update : e.getValue()) {
+        try {
+          overlay(out, update, followedOnly);
+        } catch (RuntimeException unreadable) {
+          // reported when enacted; the fold keeps the entries it has
+        }
+      }
+    }
+    Map.Entry<Long, byte[]> v = versions.floorEntry(epoch);
+    if (v != null) {
+      out.set(GenesisPParams.PROTOCOL_VERSION_INDEX, v.getValue());
+    }
+    return out;
+  }
+
+  private static void overlay(List<byte[]> entries, byte[] update, boolean followedOnly) {
+    CborReader r = new CborReader(MemorySegment.ofArray(update));
+    long n = r.readMapHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      long start = r.position();
+      r.skipValue();
+      byte[] value = r.copyBytes(start, r.position());
+      int idx = GenesisPParams.indexOfUpdateKey(key);
+      if (idx < 0 || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
+        continue;
+      }
+      entries.set(
+          idx,
+          key == Enact.COST_MODELS_UPDATE_KEY
+              ? CostModels.updateEncoded(entries.get(idx), value)
+              : value);
+    }
+  }
+
+  private static List<Long> keysOf(byte[] update) {
+    CborReader r = new CborReader(MemorySegment.ofArray(update));
+    long n = r.readMapHeader();
+    List<Long> keys = new ArrayList<>();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      keys.add(r.readUInt());
+      r.skipValue();
+    }
+    return keys;
+  }
+}

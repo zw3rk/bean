@@ -1,0 +1,169 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.GenesisPParams;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * B1 T5: following enactments. Update maps are the shape RATIFY enacts; the epoch-24 live enactment
+ * was keys 45 and 46 (308000 / 2000000).
+ */
+final class GenesisParamStateTest {
+
+  private static List<byte[]> base() {
+    List<byte[]> e = new ArrayList<>();
+    for (int i = 0; i < GenesisPParams.WIDTH; i++) {
+      e.add(new CborWriter().writeUInt(1000 + i).toByteArray());
+    }
+    e.set(12, new CborWriter().writeArrayHeader(2).writeUInt(12).writeUInt(0).toByteArray());
+    e.set(15, new CostModels(Map.of(0, new long[] {1, 2}, 2, new long[] {3})).encodeCbor());
+    return e;
+  }
+
+  private static byte[] update(long... keyValue) {
+    CborWriter w = new CborWriter().writeMapHeader(keyValue.length / 2);
+    for (int i = 0; i < keyValue.length; i += 2) {
+      w.writeUInt(keyValue[i]).writeUInt(keyValue[i + 1]);
+    }
+    return w.toByteArray();
+  }
+
+  private static byte[] entry(byte[] array, int index) {
+    return GenesisPParams.slots(array).get(index);
+  }
+
+  private static byte[] uint(long v) {
+    return new CborWriter().writeUInt(v).toByteArray();
+  }
+
+  @Test
+  void beforeAnyEnactmentBothViewsAreTheBase() {
+    GenesisParamState s = new GenesisParamState(base());
+    byte[] want = GenesisPParams.toArray(base());
+    assertArrayEquals(want, s.servedArrayFor(0));
+    assertArrayEquals(want, s.enactedArrayFor(99));
+  }
+
+  @Test
+  void followedKeysAreServedFromTheEnteringEpoch() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(update(45, 308_000, 46, 2_000_000)));
+    assertArrayEquals(uint(1042), entry(s.servedArrayFor(23), 42));
+    assertArrayEquals(uint(308_000), entry(s.servedArrayFor(24), 42));
+    assertArrayEquals(uint(2_000_000), entry(s.servedArrayFor(30), 43));
+    assertEquals(0, s.staleDistinctTotal());
+    assertTrue(s.staleSince(30).isEmpty());
+  }
+
+  @Test
+  void aDeferredKeyStaysAtItsGenesisValueAndLeavesAStaleRecord() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(31, List.of(update(17, 4_000, 8, 200, 34, 77)));
+    assertArrayEquals(uint(1014), entry(s.servedArrayFor(40), 14), "coinsPerUTxOByte deferred");
+    assertArrayEquals(uint(1008), entry(s.servedArrayFor(40), 8), "nOpt deferred");
+    assertArrayEquals(uint(77), entry(s.servedArrayFor(40), 31), "key 34 followed");
+    assertArrayEquals(uint(4_000), entry(s.enactedArrayFor(40), 14), "RATIFY's view has it");
+    assertArrayEquals(uint(200), entry(s.enactedArrayFor(40), 8));
+    assertEquals(Map.of(17, 31L, 8, 31L), s.staleSince(40));
+    assertTrue(s.staleSince(30).isEmpty());
+    assertEquals(2, s.staleDistinctTotal());
+  }
+
+  @Test
+  void theProtocolVersionIsFollowed() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enactVersion(25, 13, 0);
+    assertArrayEquals(entry(GenesisPParams.toArray(base()), 12), entry(s.servedArrayFor(24), 12));
+    assertArrayEquals(
+        new CborWriter().writeArrayHeader(2).writeUInt(13).writeUInt(0).toByteArray(),
+        entry(s.servedArrayFor(25), 12));
+    assertArrayEquals(entry(s.servedArrayFor(30), 12), entry(s.enactedArrayFor(30), 12));
+  }
+
+  @Test
+  void rollbackIsExactAndARecrossingIsIdempotent() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(update(45, 5, 17, 6)));
+    s.enactVersion(24, 13, 0);
+    byte[] servedAfter = s.servedArrayFor(30);
+    byte[] enactedAfter = s.enactedArrayFor(30);
+    s.discardAfter(23);
+    assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(30));
+    assertArrayEquals(GenesisPParams.toArray(base()), s.enactedArrayFor(30));
+    assertTrue(s.staleSince(30).isEmpty());
+    s.enact(24, List.of(update(45, 5, 17, 6)));
+    s.enactVersion(24, 13, 0);
+    s.enact(24, List.of(update(45, 5, 17, 6)));
+    assertArrayEquals(servedAfter, s.servedArrayFor(30));
+    assertArrayEquals(enactedAfter, s.enactedArrayFor(30));
+    assertEquals(1, s.staleDistinctTotal(), "the same (epoch, key) is counted once");
+  }
+
+  @Test
+  void anEmptyRecrossingClearsTheEpochAndLaterUpdatesWin() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(update(45, 1), update(45, 2)));
+    assertArrayEquals(uint(2), entry(s.servedArrayFor(24), 42));
+    s.enact(24, List.of());
+    assertArrayEquals(uint(1042), entry(s.servedArrayFor(24), 42));
+  }
+
+  @Test
+  void aCostModelUpdateReplacesOneLanguageInTheEnactedView() {
+    GenesisParamState s = new GenesisParamState(base());
+    byte[] models = new CostModels(Map.of(0, new long[] {9, 9, 9})).encodeCbor();
+    byte[] update =
+        new CborWriter().writeMapHeader(1).writeUInt(18).writeEncoded(models).toByteArray();
+    s.enact(5, List.of(update));
+    CostModels enacted =
+        CostModels.decode(
+            new com.zw3rk.bean.cbor.CborReader(
+                java.lang.foreign.MemorySegment.ofArray(entry(s.enactedArrayFor(5), 15))));
+    assertEquals(3, enacted.forLanguage(0).orElseThrow().length);
+    assertEquals(1, enacted.forLanguage(2).orElseThrow().length, "other languages are kept");
+    assertArrayEquals(entry(GenesisPParams.toArray(base()), 15), entry(s.servedArrayFor(5), 15));
+    assertEquals(Map.of(18, 5L), s.staleSince(5));
+  }
+
+  @Test
+  void anUndecodableUpdateIsCountedAndDoesNotThrow() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(7, List.of(new byte[] {(byte) 0xff}));
+    assertEquals(1, s.foldFailureTotal());
+    assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(7));
+    assertFalse(s.changeEpochs().isEmpty());
+  }
+
+  @Test
+  void keysOutsideTheArrayAreIgnored() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(3, List.of(update(14, 1, 57, 2)));
+    assertArrayEquals(GenesisPParams.toArray(base()), s.enactedArrayFor(3));
+    assertEquals(0, s.staleDistinctTotal());
+  }
+}
