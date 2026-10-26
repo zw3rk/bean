@@ -349,11 +349,16 @@ counts. Nothing reads its result.
   chain logs `GENESIS-PARAMS not built: <reason>`.
 - Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=14
   ...` at boot; `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
-  consumer=<v>` once per (consumer, key, epoch) (during the boot re-fold a repeat of the same two values
-  is folded into one summary line when the re-fold ends); `[genesis-params] key <k> (<name>) enacted
+  consumer=<v>` when a (consumer, key) first differs or its two values change (a repeat of the same two values is not logged again: during the boot re-fold it is folded into one
+  `re-fold:` summary line per consumer and key when the re-fold ends; a difference that goes away is
+  logged once as `now agrees`); `[genesis-params] key <k> (<name>) enacted
   entering epoch <e> but deferred` when an enacted change touches a key that stays at its genesis value
   (keys 0 to 33 and 36 to 39; followed: 34, 35, 40 to 48 and the protocol version).
 - Metrics: `bean_genesis_params_built`, `bean_genesis_params_width`,
+  `bean_genesis_params_compared{consumer}` (1 when that consumer was compared with B1, 0 when it was
+  skipped for want of a source, for example no from-genesis mempool or no RATIFY seed; a skipped
+  consumer has no `disagreeing_keys` sample and shows as `<consumer>=skipped(<reason>)` in the
+  `GENESIS-PARAMS:` line, so it never reads as zero disagreements),
   `bean_genesis_params_disagreements_total{consumer}`, `bean_genesis_params_disagreeing_keys{consumer}`,
   `bean_genesis_params_stale_keys_total`, `bean_genesis_params_stale_keys`,
   `bean_genesis_params_fold_failed_total`, `bean_genesis_params_shadow_nanos_total`.

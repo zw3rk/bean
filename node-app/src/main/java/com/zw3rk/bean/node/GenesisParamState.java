@@ -158,6 +158,9 @@ public final class GenesisParamState {
 
   /** The parameter name of update key {@code key}, or {@code "key N"}. */
   public static String nameOfKey(long key) {
+    if (key == 14) {
+      return "protocolVersion";
+    }
     boolean gap = key >= 12 && key <= 15;
     return key >= 0 && key < NAMES.length && !gap ? NAMES[(int) key] : "key " + key;
   }

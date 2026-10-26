@@ -232,4 +232,76 @@ final class GenesisParamShadowTest {
         .writeUInt(d)
         .toByteArray();
   }
+
+  /**
+   * A consumer without a source was not compared: it says so, and has no zero to be read as one.
+   */
+  @Test
+  void aSkippedConsumerIsNeverReportedAsAgreeing() throws Exception {
+    Rig r = rig(null);
+    String m = r.shadow().prometheus();
+    assertTrue(has(r, "bean_genesis_params_compared{consumer=\"ratify\"} 0"), m);
+    assertTrue(has(r, "bean_genesis_params_compared{consumer=\"leios\"} 1"), m);
+    assertFalse(m.contains("bean_genesis_params_disagreeing_keys{consumer=\"ratify\"}"), m);
+    assertTrue(has(r, "bean_genesis_params_disagreeing_keys{consumer=\"leios\"} 0"), m);
+    var lines = new java.util.ArrayList<String>();
+    r.shadow().tapForTesting(lines::add);
+    try {
+      r.shadow()
+          .report(
+              new ParamScheduleAuthority.Decision(
+                  ParamScheduleAuthority.Source.COLD_START, true, ""));
+    } finally {
+      r.shadow().tapForTesting(null);
+    }
+    String line =
+        lines.stream().filter(l -> l.contains("GENESIS-PARAMS:")).findFirst().orElseThrow();
+    assertTrue(line.contains("ratify=skipped(no RATIFY seed"), line);
+    assertFalse(line.contains("ratify=0"), line);
+    assertTrue(line.contains("leios=0"), line);
+  }
+
+  /**
+   * Three epochs, one standing disagreement (RATIFY lacks the Leios keys): one DISAGREE line, a
+   * single "re-fold:" summary for the two repeats, nothing after the re-fold, "now agrees" once
+   * when it clears; the counter still counts every (consumer, key, epoch).
+   */
+  @Test
+  void aStandingDisagreementIsLoggedOnceSummarisedOnceAndClearedOnce() throws Exception {
+    byte[][] holder = {ConwayProtocolParams.pparams()};
+    Rig r = rig(() -> holder[0]);
+    var lines = new java.util.ArrayList<String>();
+    r.shadow().tapForTesting(lines::add);
+    try {
+      r.shadow().onEnacted(1, List.of());
+      r.shadow().onEnacted(2, List.of());
+      r.shadow().onEnacted(3, List.of());
+      r.shadow().endRefold();
+      r.shadow().onEnacted(4, List.of()); // live: a repeat is not logged
+      assertTrue(
+          lines.stream()
+              .anyMatch(
+                  l ->
+                      l.contains("re-fold: ratify key 8 (nOpt) differed at 3 further epoch(s)")
+                          && l.contains("(first 1, last 3)")),
+          lines.toString());
+      assertEquals(
+          1, lines.stream().filter(l -> l.contains("re-fold: ratify key 8 ")).count(), "one line");
+      assertEquals(
+          0, lines.stream().filter(l -> l.contains("DISAGREE consumer=ratify key=8 ")).count());
+      assertTrue(
+          has(r, "bean_genesis_params_disagreements_total{consumer=\"ratify\"} 160"),
+          r.shadow().prometheus());
+      holder[0] =
+          com.zw3rk.bean.ledger.conway.Enact.applyParameterChange(holder[0], update(8, 150));
+      r.shadow().onEnacted(5, List.of());
+      r.shadow().onEnacted(6, List.of());
+      assertEquals(
+          1,
+          lines.stream().filter(l -> l.contains("key 8 (nOpt) epoch=5: now agrees")).count(),
+          lines.toString());
+    } finally {
+      r.shadow().tapForTesting(null);
+    }
+  }
 }

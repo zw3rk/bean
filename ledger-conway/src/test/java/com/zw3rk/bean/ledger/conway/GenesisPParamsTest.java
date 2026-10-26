@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -159,6 +160,11 @@ final class GenesisPParamsTest {
   void theProtocolVersionIsCarriedThroughEveryEra() {
     List<byte[]> e = GenesisPParams.build(inputs(34_482, Map.of()));
     assertArrayEquals(new byte[] {(byte) 0x82, 0x0c, 0x00}, e.get(12));
+  }
+
+  @AfterEach
+  void restorePrototype() {
+    LeiosPrototype.resetForTesting();
   }
 
   @Test

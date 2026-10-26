@@ -118,6 +118,11 @@ final class GenesisParamShadow {
   private final Set<Long> seen = new LinkedHashSet<>();
   private final EnumMap<Who, Long> disagreements = new EnumMap<>(Who.class);
   private final EnumMap<Who, Integer> disagreeingNow = new EnumMap<>(Who.class);
+
+  /** The consumers actually compared; a skipped one has a reason in {@link #skipped} instead. */
+  private final Set<Who> compared = java.util.EnumSet.noneOf(Who.class);
+
+  private final EnumMap<Who, String> skipped = new EnumMap<>(Who.class);
   private final int[] bootWrong = new int[Who.values().length];
   private final int[] bootAbsent = new int[Who.values().length];
   private final Map<String, String> lastValues = new HashMap<>();
@@ -249,7 +254,7 @@ final class GenesisParamShadow {
     live = true;
     for (Map.Entry<String, long[]> e : folded.entrySet()) {
       long[] f = e.getValue();
-      LOG.log(
+      log(
           System.Logger.Level.WARNING,
           String.format(
               Locale.ROOT,
@@ -264,11 +269,27 @@ final class GenesisParamShadow {
     folded.clear();
   }
 
+  /** Every line an instance logs also goes to {@link #tap}, which a test installs. */
+  private void log(System.Logger.Level level, String message) {
+    LOG.log(level, message);
+    java.util.function.Consumer<String> t = tap;
+    if (t != null) {
+      t.accept(message);
+    }
+  }
+
+  private volatile java.util.function.Consumer<String> tap;
+
+  /** Test seam: see the lines this instance logs from now on. */
+  void tapForTesting(java.util.function.Consumer<String> sink) {
+    this.tap = sink;
+  }
+
   private void failed(String what, RuntimeException e) {
     failures++;
     if (!failureLogged) {
       failureLogged = true;
-      LOG.log(
+      log(
           System.Logger.Level.WARNING,
           "[genesis-params] shadow failed at " + what + " (counted, not repeated): " + e);
     }
@@ -292,15 +313,21 @@ final class GenesisParamShadow {
     byte[] holder = src.ratifyHolder() == null ? null : src.ratifyHolder().get();
     if (holder != null) {
       observe(Who.RATIFY, epoch, compareArrays(state.enactedArrayFor(ratifyEpoch), holder), boot);
+    } else {
+      skip(Who.RATIFY, src.ratifyHolder() == null ? "no RATIFY seed" : "RATIFY holder empty");
     }
     if (boot && src.n2c() != null) {
       observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(0), src.n2c()), true);
+    } else if (src.n2c() == null) {
+      skip(Who.N2C, "no served array");
     }
     ProtocolParams b1 = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));
     if (src.mempoolBase() != null) {
       ProtocolParams mp =
           src.caps() != null ? src.caps().applyTo(src.mempoolBase(), epoch) : src.mempoolBase();
       observe(Who.MEMPOOL, epoch, compareMempool(b1, mp), boot);
+    } else {
+      skip(Who.MEMPOOL, "from-genesis mempool not armed");
     }
     if (src.caps() != null) {
       observe(
@@ -308,9 +335,13 @@ final class GenesisParamShadow {
           epoch,
           compareCaps(b1, src.caps().applyTo(new ProtocolParams(0, 0), epoch)),
           boot);
+    } else {
+      skip(Who.CAPS, "no reference-script cap schedule");
     }
     if (src.leios() != null) {
       observe(Who.LEIOS, epoch, compareLeios(epoch), boot);
+    } else {
+      skip(Who.LEIOS, "no Leios schedule");
     }
     if (src.mempoolMajor() != null) {
       long mine = majorOf(state.servedArrayFor(epoch));
@@ -322,6 +353,15 @@ final class GenesisParamShadow {
               ? List.of()
               : List.of(new Diff(14, Long.toString(mine), Long.toString(theirs))),
           boot);
+    } else {
+      skip(Who.MAJOR, "no mempool");
+    }
+  }
+
+  /** A consumer that was not compared must not read as one that agrees. */
+  private void skip(Who who, String reason) {
+    if (!compared.contains(who)) {
+      skipped.put(who, reason);
     }
   }
 
@@ -450,6 +490,8 @@ final class GenesisParamShadow {
   // ------------------------------------------------------------------------------- reporting
 
   private void observe(Who who, long epoch, List<Diff> diffs, boolean boot) {
+    compared.add(who);
+    skipped.remove(who);
     disagreeingNow.put(who, diffs.size());
     if (boot) {
       for (Diff d : diffs) {
@@ -460,7 +502,11 @@ final class GenesisParamShadow {
         }
       }
     }
+    java.util.Set<String> now = new java.util.HashSet<>();
     for (Diff d : diffs) {
+      String standing =
+          who.label + "|key " + d.key() + " (" + GenesisParamState.nameOfKey(d.key()) + ")";
+      now.add(standing);
       long id = (epoch << 16) | ((long) who.ordinal() << 8) | d.key();
       if (!seen.add(id)) {
         continue;
@@ -471,27 +517,45 @@ final class GenesisParamShadow {
         it.remove();
       }
       disagreements.merge(who, 1L, Long::sum);
-      String name = GenesisParamState.nameOfKey(d.key() == 14 ? 14 : d.key());
       String pair = d.b1() + "|" + d.consumer();
-      String standing = who.label + "|key " + d.key() + " (" + name + ")";
-      if (!live && !boot && pair.equals(lastValues.get(standing))) {
-        long[] f = folded.computeIfAbsent(standing, k -> new long[] {0, epoch, epoch});
-        f[0]++;
-        f[2] = epoch;
+      if (pair.equals(lastValues.get(standing))) {
+        // The same two values as at the previous comparison: not a new fact. During the re-fold
+        // it is counted for the one summary line; afterwards it is only counted in the metric.
+        if (!live) {
+          long[] f = folded.computeIfAbsent(standing, k -> new long[] {0, epoch, epoch});
+          f[0]++;
+          f[2] = epoch;
+        }
         continue;
       }
       lastValues.put(standing, pair);
-      LOG.log(
+      log(
           System.Logger.Level.WARNING,
           String.format(
               Locale.ROOT,
               "[genesis-params] DISAGREE consumer=%s key=%d (%s) epoch=%d: b1=%s consumer=%s",
               who.label,
               d.key(),
-              name,
+              GenesisParamState.nameOfKey(d.key()),
               epoch,
               d.b1(),
               d.consumer()));
+    }
+    // A difference that was there and is gone: logged once.
+    var it = lastValues.keySet().iterator();
+    while (it.hasNext()) {
+      String standing = it.next();
+      if (standing.startsWith(who.label + "|") && !now.contains(standing)) {
+        it.remove();
+        log(
+            System.Logger.Level.WARNING,
+            String.format(
+                Locale.ROOT,
+                "[genesis-params] consumer=%s %s epoch=%d: now agrees with B1",
+                who.label,
+                standing.substring(standing.indexOf('|') + 1),
+                epoch));
+      }
     }
   }
 
@@ -505,12 +569,19 @@ final class GenesisParamShadow {
       if (t.length() > 0) {
         t.append(' ');
       }
+      if (!compared.contains(w)) {
+        t.append(w.label)
+            .append("=skipped(")
+            .append(skipped.getOrDefault(w, "not compared"))
+            .append(')');
+        continue;
+      }
       t.append(w.label).append('=').append(bootWrong[w.ordinal()]);
       if (bootAbsent[w.ordinal()] > 0) {
         t.append('+').append(bootAbsent[w.ordinal()]).append("absent");
       }
     }
-    LOG.log(
+    log(
         System.Logger.Level.INFO,
         String.format(
             Locale.ROOT,
@@ -523,11 +594,13 @@ final class GenesisParamShadow {
             state.staleSince(Long.MAX_VALUE)));
   }
 
-  private synchronized void register() {
-    if (registration != null) {
-      registration.close();
+  private void register() {
+    synchronized (GenesisParamShadow.class) {
+      if (registration != null) {
+        registration.close();
+      }
+      registration = MetricsSections.shared().register("genesis-params", this::prometheus);
     }
-    registration = MetricsSections.shared().register("genesis-params", this::prometheus);
   }
 
   synchronized String prometheus() {
@@ -558,16 +631,30 @@ final class GenesisParamShadow {
                 .append("\"} ")
                 .append(n)
                 .append('\n'));
-    out.append("# HELP bean_genesis_params_disagreeing_keys Keys at which the consumer differs")
-        .append(" from B1 at the newest comparison.\n")
+    out.append(
+            "# HELP bean_genesis_params_compared 1 when the consumer was compared with B1, 0 when")
+        .append(" it was skipped (no source: a skipped consumer has no disagreeing_keys sample")
+        .append(" and says nothing about agreement).\n")
+        .append("# TYPE bean_genesis_params_compared gauge\n");
+    for (Who w : Who.values()) {
+      out.append("bean_genesis_params_compared{consumer=\"")
+          .append(w.label)
+          .append("\"} ")
+          .append(compared.contains(w) ? 1 : 0)
+          .append('\n');
+    }
+    out.append("# HELP bean_genesis_params_disagreeing_keys Keys at which a compared consumer")
+        .append(" differs from B1 at the newest comparison (none for a skipped consumer).\n")
         .append("# TYPE bean_genesis_params_disagreeing_keys gauge\n");
-    disagreeingNow.forEach(
-        (w, n) ->
-            out.append("bean_genesis_params_disagreeing_keys{consumer=\"")
-                .append(w.label)
-                .append("\"} ")
-                .append(n)
-                .append('\n'));
+    for (Who w : Who.values()) {
+      if (compared.contains(w)) {
+        out.append("bean_genesis_params_disagreeing_keys{consumer=\"")
+            .append(w.label)
+            .append("\"} ")
+            .append(disagreeingNow.get(w))
+            .append('\n');
+      }
+    }
     out.append("# HELP bean_genesis_params_stale_keys_total Distinct (epoch, key) pairs where an")
         .append(
             " enacted ParameterChange touched a deferred key, so B1 serves the genesis value.\n")

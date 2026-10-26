@@ -164,6 +164,8 @@ final class GenesisParamsBootHarnessTest {
     return text.lines()
         .filter(l -> !l.contains("GENESIS-PARAMS") && !l.contains("genesis-params"))
         .filter(l -> !l.contains("mem: rss="))
+        // the 30 s status loop prints these when a boot happens to live long enough
+        .filter(l -> !l.contains("committee pending="))
         .map(l -> l.replace(boot.toString(), "<D>"))
         .collect(Collectors.toList());
   }

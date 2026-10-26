@@ -261,17 +261,36 @@ final class Ws56GenesisChainFixtures {
       RawUtxoStore genesis,
       Path scratch,
       LedgerPoint basePoint) {
+    return boot(stored, fees, genesis, scratch, basePoint, null, null);
+  }
+
+  /**
+   * As above; {@code extraSink} is fed the enacted updates after the recording sink and {@code
+   * onArmed} sees the monitor before the refold (B1's shadow rides on both).
+   */
+  static Node boot(
+      ChainDb stored,
+      CollateralFeeStore fees,
+      RawUtxoStore genesis,
+      Path scratch,
+      LedgerPoint basePoint,
+      BiConsumer<Long, List<byte[]>> extraSink,
+      java.util.function.Consumer<RatifyMonitor> onArmed) {
     LedgerStateTracker sigma = sigma();
     sigma.setCollateralFeeSource(CollateralFeeSource.of(fees));
     FullNodeMain.GovernanceWiring wiring = governance(sigma, basePoint);
     GovernanceTracker gov = wiring.governanceTracker();
     List<String> updates = new ArrayList<>();
     BiConsumer<Long, List<byte[]>> updatesSink =
-        (epoch, list) ->
-            updates.add(
-                epoch
-                    + ":"
-                    + String.join("|", list.stream().map(HexFormat.of()::formatHex).toList()));
+        (epoch, list) -> {
+          updates.add(
+              epoch
+                  + ":"
+                  + String.join("|", list.stream().map(HexFormat.of()::formatHex).toList()));
+          if (extraSink != null) {
+            extraSink.accept(epoch, list);
+          }
+        };
     FullNodeMain.seedFromGenesisDRepMajor(gov, sigma, Optional.of(shelleyGenesis()));
     RatifyMonitor monitor =
         LedgerStage.rebuildFromGenesis(
@@ -288,7 +307,10 @@ final class Ws56GenesisChainFixtures {
             fees,
             genesis,
             0,
-            scratch);
+            scratch,
+            null,
+            null,
+            onArmed);
     assertNotNull(monitor, "fixture: the conway-genesis seed arms the monitor");
     BlockSink sink =
         NodeBootstrap.composeFollowSink(
