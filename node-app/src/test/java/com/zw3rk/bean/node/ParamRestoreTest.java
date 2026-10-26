@@ -289,6 +289,83 @@ final class ParamRestoreTest {
     assertEquals(480_000, l.paramsFor(28).sizeEb());
   }
 
+  /**
+   * The history starts where the writer's fold started. A node booted from a Haskell snapshot at
+   * epoch 27 (already on 308,000 / 2,000,000, no history) enacts F4 live at 32 and keeps those
+   * limits. Its sidecar holds {32: F4} AND the origin (27, 308,000 / 2,000,000); a resume folds
+   * from that origin, not from the genesis file, so the limits are the same after the restart.
+   */
+  @Test
+  void aSnapshotBootedWritersHistoryResumesOnTheLimitsItRanBefore(@TempDir Path dir)
+      throws Exception {
+    LeiosParamsSchedule writer =
+        new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    ParamRestore.apply(
+        writer, null, stateAround(dijkstraArray(308_000, 2_000_000)), 27, dir.resolve("w"), null);
+    writer.enact(32, List.of(ebLimits(769_231, 5_000_000)));
+    assertEquals(308_000, writer.paramsFor(33).sizeEb(), "kept before the restart");
+    assertEquals(27, writer.origin().epoch());
+
+    Point settled = Point.at(2_000, new byte[32]);
+    ParamHistorySidecarStore.write(dir, settled, ParamRestore.encodePayload(writer, null, 40));
+
+    LeiosParamsSchedule resumed =
+        new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    // validate's payload check accepts it (and it names no genesis fold)
+    assertEquals(
+        null,
+        ParamRestore.payloadCheck(resumed, null)
+            .problem(ParamRestore.encodePayload(writer, null, 40)));
+    ParamRestore.apply(
+        resumed,
+        null,
+        stateAround(dijkstraArray(769_231, 5_000_000)),
+        40,
+        dir,
+        new LedgerPoint(2_000, new byte[32]));
+    for (long epoch = 27; epoch <= 47; epoch++) {
+      assertEquals(
+          writer.paramsFor(epoch).sizeEb(), resumed.paramsFor(epoch).sizeEb(), "S_EB " + epoch);
+      assertEquals(
+          writer.paramsFor(epoch).sizeEbTx(),
+          resumed.paramsFor(epoch).sizeEbTx(),
+          "S_EB-tx " + epoch);
+    }
+    for (long epoch = 40; epoch <= 47; epoch++) { // the enacted view below the base is the base's
+      assertEquals(
+          writer.paramsFor(epoch).enactedSizeEb(),
+          resumed.paramsFor(epoch).enactedSizeEb(),
+          "enacted " + epoch);
+    }
+    assertEquals(308_000, resumed.paramsFor(40).sizeEb());
+    assertEquals(2_000_000, resumed.paramsFor(40).sizeEbTx());
+    assertEquals(27, resumed.origin().epoch(), "the chained resume keeps the writer's origin");
+    // and a second generation of the same chain resumes the same way
+    byte[] again = ParamRestore.encodePayload(resumed, null, 41);
+    assertEquals(
+        null,
+        ParamRestore.payloadCheck(
+                new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42), null)
+            .problem(again));
+  }
+
+  /** A v1 payload has no origin: it is refused by the payload check that validate runs. */
+  @Test
+  void aV1PayloadIsRefusedByThePayloadCheck() {
+    LeiosParamsSchedule l = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    byte[] v1 =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(EnactedParamHistory.EMPTY.encode())
+            .writeNull()
+            .toByteArray();
+    String problem = ParamRestore.payloadCheck(l, null).problem(v1);
+    assertTrue(problem != null && problem.contains("cannot be applied"), problem);
+    assertTrue(problem.contains("v1") && problem.contains("origin"), problem);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> ParamRestore.restore(l, null, v1));
+  }
+
   @Test
   void aTrustResumeRestoresTheHistoryOntoTheSnapshotBase(@TempDir Path dir) throws Exception {
     LeiosParamsSchedule before = leios();
@@ -360,21 +437,40 @@ final class ParamRestoreTest {
         EnactedParamHistory.EMPTY.plus(
             26,
             List.of(new CborWriter().writeMapHeader(1).writeUInt(40).writeUInt(0).toByteArray()));
-    byte[] badUpdate =
-        new CborWriter().writeArrayHeader(2).writeBytes(zero.encode()).writeNull().toByteArray();
+    byte[] badUpdate = v2Payload(zero);
     assertTrue(check.problem(badUpdate).contains("cannot be applied"));
 
     // and a history past the W42 limit, for a W42 schedule: since the owner's Q4 decision
     // (2026-10-26) it is usable, and restores the keep-old outcome (LeiosParamsKeepOldTest)
     LeiosParamsSchedule w42 = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
-    byte[] tooBig =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeBytes(EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))).encode())
-            .writeNull()
-            .toByteArray();
+    byte[] tooBig = v2Payload(EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))));
     assertEquals(null, ParamRestore.payloadCheck(w42, null).problem(tooBig));
     assertEquals(null, ParamRestore.payloadCheck(w42, null).problem(good));
+  }
+
+  /** A v2 payload of {@code history}, folded from the genesis file ({@link #GENESIS}). */
+  private static byte[] v2Payload(EnactedParamHistory history) {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(2)
+        .writeArrayHeader(15)
+        .writeBytes(history.encode())
+        .writeUInt(0) // origin epoch + 1: the genesis file
+        .writeUInt(GENESIS.announcementPeriodMs())
+        .writeUInt(GENESIS.votePeriodMs())
+        .writeUInt(GENESIS.diffusionPeriodMs())
+        .writeUInt(GENESIS.committeeSize())
+        .writeUInt(GENESIS.quorumThreshold().numerator().longValueExact())
+        .writeUInt(GENESIS.quorumThreshold().denominator().longValueExact())
+        .writeUInt(GENESIS.maxEndorserBlockReferencesSize())
+        .writeUInt(GENESIS.maxEndorserBlockTxsSize())
+        .writeUInt(GENESIS.maxEndorserBlockExecutionUnitsMemory())
+        .writeUInt(GENESIS.maxEndorserBlockExecutionUnitsSteps())
+        .writeUInt(GENESIS.maxRefScriptSizePerEndorserBlock())
+        .writeUInt(GENESIS.maxEndorserBlockReferencesSize())
+        .writeUInt(GENESIS.maxEndorserBlockTxsSize())
+        .writeNull()
+        .toByteArray();
   }
 
   @Test

@@ -93,6 +93,28 @@ public final class LeiosParamsSchedule {
    */
   private LeiosGenesisParams base;
 
+  /**
+   * The state the enacted history is folded from: where the writer's own fold started. Genesis
+   * ({@code epoch -1}) on a from-genesis boot, the snapshot base on a snapshot boot. A history
+   * entry at or below {@link Origin#epoch()} is already in it. It travels with the history in the
+   * checkpoint sidecar (payload v2), because the last valid EB limits at a later epoch are a
+   * function of the history AND of where it started: the same history folded from the genesis file
+   * gives other kept limits than folded from a snapshot that was already running on 308,000.
+   */
+  private Origin origin;
+
+  /**
+   * Where a history starts: the epoch whose parameters {@code net} are, the network's raw values at
+   * it, and the EB limits (keys 45 and 46) bean was running on at it, which differ from {@code
+   * net}'s only while a refused enactment is held.
+   *
+   * @param epoch the epoch of {@code net} ({@code -1}: the genesis file)
+   * @param net the network's raw parameters at {@code epoch}
+   * @param effRefs the {@code maxEndorserBlockReferencesSize} in force there
+   * @param effTxs the {@code maxEndorserBlockTxsSize} in force there
+   */
+  public record Origin(long epoch, LeiosGenesisParams net, long effRefs, long effTxs) {}
+
   /** The network's raw value of {@link #base}: {@code base} with the keep-old limits applied. */
   private LeiosGenesisParams baseNet;
 
@@ -142,6 +164,12 @@ public final class LeiosParamsSchedule {
     this.genesis = genesis;
     this.base = genesis;
     this.baseNet = genesis;
+    this.origin =
+        new Origin(
+            -1,
+            genesis,
+            genesis.maxEndorserBlockReferencesSize(),
+            genesis.maxEndorserBlockTxsSize());
     this.slotLengthMs = slotLengthMs;
     this.sizeRb = sizeRb;
     this.generation = java.util.Objects.requireNonNull(generation, "generation");
@@ -299,6 +327,20 @@ public final class LeiosParamsSchedule {
     return previousNet != null && epoch < baseEpoch ? previousNet : baseNet;
   }
 
+  private static LeiosGenesisParams withEbLimits(LeiosGenesisParams p, long refs, long txs) {
+    return new LeiosGenesisParams(
+        p.announcementPeriodMs(),
+        p.votePeriodMs(),
+        p.diffusionPeriodMs(),
+        p.committeeSize(),
+        p.quorumThreshold(),
+        refs,
+        txs,
+        p.maxEndorserBlockExecutionUnitsMemory(),
+        p.maxEndorserBlockExecutionUnitsSteps(),
+        p.maxRefScriptSizePerEndorserBlock());
+  }
+
   private boolean exceedsCeiling(LeiosGenesisParams p) {
     return generation.atLeast(LeiosPrototype.W42)
         && p.maxEndorserBlockReferencesSize() > LeiosResourceLimits.W41_MAX_EB_BYTES;
@@ -335,7 +377,7 @@ public final class LeiosParamsSchedule {
    */
   private void install(
       TreeMap<Long, List<byte[]>> candidate, LeiosGenesisParams newBase, long newBaseEpoch) {
-    install(candidate, newBase, newBaseEpoch, previousNet, true);
+    install(candidate, newBase, newBaseEpoch, previousNet, true, origin);
   }
 
   private void install(
@@ -343,16 +385,28 @@ public final class LeiosParamsSchedule {
       LeiosGenesisParams newBaseNet,
       long newBaseEpoch,
       LeiosGenesisParams newPreviousNet,
-      boolean commit) {
+      boolean commit,
+      Origin originIn) {
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
     TreeMap<Long, LeiosGenesisParams> nextNet = new TreeMap<>();
     TreeMap<Long, Rejection> nextRejections = new TreeMap<>();
     // A base above the ceiling falls back to the limits that were last valid at its epoch: the
-    // genesis file folded with the history up to it, else the previous array. Neither: refuse.
+    // history's origin folded with the history up to it, else the previous array. Neither:
+    // refuse. A null origin is a fresh seed with no history: the base is its own origin.
     LeiosGenesisParams effBase =
         exceedsCeiling(newBaseNet)
-            ? limited(newBaseNet, lastValidFor(candidate, newBaseNet, newBaseEpoch, newPreviousNet))
+            ? limited(
+                newBaseNet,
+                lastValidFor(candidate, newBaseNet, newBaseEpoch, newPreviousNet, originIn))
             : newBaseNet;
+    Origin newOrigin =
+        originIn != null
+            ? originIn
+            : new Origin(
+                newBaseEpoch,
+                newBaseNet,
+                effBase.maxEndorserBlockReferencesSize(),
+                effBase.maxEndorserBlockTxsSize());
     LeiosGenesisParams p = effBase;
     LeiosGenesisParams net = newBaseNet;
     derive(p);
@@ -391,7 +445,8 @@ public final class LeiosParamsSchedule {
             ? null
             : exceedsCeiling(newPreviousNet)
                 ? limited(
-                    newPreviousNet, lastValidFor(candidate, newPreviousNet, newBaseEpoch - 1, null))
+                    newPreviousNet,
+                    lastValidFor(candidate, newPreviousNet, newBaseEpoch - 1, null, originIn))
                 : newPreviousNet;
     if (newPrevious != null) {
       derive(newPrevious);
@@ -409,40 +464,45 @@ public final class LeiosParamsSchedule {
     baseEpoch = newBaseEpoch;
     previous = newPrevious;
     previousNet = newPreviousNet;
+    origin = newOrigin;
     reportRejections();
   }
 
   /**
    * The EB limits that were last valid at {@code epoch}, for a snapshot array {@code wanted} that
-   * the wire ceiling refuses. First the genesis file folded with the enacted history up to {@code
-   * epoch}, provided that fold explains the array (its network values for keys 45 and 46 equal the
-   * array's): on a TRUST resume the sidecar carries it. Else the previous array, if it is under the
+   * the wire ceiling refuses. First the history's {@code origin} folded with the enacted history
+   * from the origin's epoch to {@code epoch}, provided that fold explains the array (its network
+   * values for keys 45 and 46 equal the array's). The origin carries the limits bean was running on
+   * where the history started, so a history written by a snapshot-booted node folds onto the
+   * snapshot's limits, not onto the genesis file's. Else the previous array, if it is under the
    * ceiling. Else nothing is known and the seed is refused: guessing the limits would weaken the
    * header and EB checks, and the node would disagree with itself across a restart.
    *
+   * @param origin where the history starts; {@code null}: no history, only the previous array
    * @throws IllegalStateException when the last valid limits cannot be established
    */
   private LeiosGenesisParams lastValidFor(
       TreeMap<Long, List<byte[]>> candidate,
       LeiosGenesisParams wanted,
       long epoch,
-      LeiosGenesisParams previousArray) {
-    LeiosGenesisParams net = genesis;
-    LeiosGenesisParams eff = genesis;
-    boolean any = false;
-    for (Map.Entry<Long, List<byte[]>> e : candidate.headMap(epoch, true).entrySet()) {
-      LeiosGenesisParams q = net;
-      for (byte[] update : e.getValue()) {
-        q = applyUpdate(q, update);
+      LeiosGenesisParams previousArray,
+      Origin origin) {
+    if (origin != null && epoch >= origin.epoch()) {
+      LeiosGenesisParams net = origin.net();
+      LeiosGenesisParams eff = withEbLimits(net, origin.effRefs(), origin.effTxs());
+      for (Map.Entry<Long, List<byte[]>> e :
+          candidate.subMap(origin.epoch(), false, epoch, true).entrySet()) {
+        LeiosGenesisParams q = net;
+        for (byte[] update : e.getValue()) {
+          q = applyUpdate(q, update);
+        }
+        net = q;
+        eff = limited(q, eff);
       }
-      any = true;
-      net = q;
-      eff = limited(q, eff);
-    }
-    if (any
-        && net.maxEndorserBlockReferencesSize() == wanted.maxEndorserBlockReferencesSize()
-        && net.maxEndorserBlockTxsSize() == wanted.maxEndorserBlockTxsSize()) {
-      return eff;
+      if (net.maxEndorserBlockReferencesSize() == wanted.maxEndorserBlockReferencesSize()
+          && net.maxEndorserBlockTxsSize() == wanted.maxEndorserBlockTxsSize()) {
+        return eff;
+      }
     }
     if (previousArray != null && !exceedsCeiling(previousArray)) {
       return previousArray;
@@ -496,7 +556,27 @@ public final class LeiosParamsSchedule {
    * @throws RuntimeException the one {@link #restore} would throw
    */
   public synchronized void checkRestore(EnactedParamHistory history) {
-    install(new TreeMap<>(history.entries()), baseNet, baseEpoch, previousNet, false);
+    install(new TreeMap<>(history.entries()), baseNet, baseEpoch, previousNet, false, origin);
+  }
+
+  /**
+   * As above for a sidecar's history and the {@code historyOrigin} it was folded from: the dry run
+   * starts at that origin, so it is the same fold the seed and the restore make, and a history that
+   * cannot be folded from its own origin is refused here, before the overlay is kept.
+   */
+  public synchronized void checkRestore(EnactedParamHistory history, Origin historyOrigin) {
+    install(
+        new TreeMap<>(history.entries()),
+        historyOrigin.net(),
+        historyOrigin.epoch(),
+        null,
+        false,
+        historyOrigin);
+  }
+
+  /** The state the enacted history is folded from; written with it into the checkpoint sidecar. */
+  public synchronized Origin origin() {
+    return origin;
   }
 
   /**
@@ -530,12 +610,27 @@ public final class LeiosParamsSchedule {
       LeiosGenesisParams snapshotParams,
       LeiosGenesisParams previousParams,
       EnactedParamHistory history) {
+    seedBase(epoch, snapshotParams, previousParams, history, null);
+  }
+
+  /**
+   * As above, with the {@code historyOrigin} the history was folded from (a sidecar's). {@code
+   * null} with a history: the schedule's own origin. {@code null} without one: the snapshot base is
+   * the origin from here on.
+   */
+  public synchronized void seedBase(
+      long epoch,
+      LeiosGenesisParams snapshotParams,
+      LeiosGenesisParams previousParams,
+      EnactedParamHistory history,
+      Origin historyOrigin) {
     install(
         history == null ? new TreeMap<>(enacted) : new TreeMap<>(history.entries()),
         snapshotParams,
         epoch,
         previousParams,
-        true);
+        true,
+        history == null ? null : historyOrigin != null ? historyOrigin : origin);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -555,7 +650,12 @@ public final class LeiosParamsSchedule {
    * error.
    */
   public synchronized void restore(EnactedParamHistory history) {
-    install(new TreeMap<>(history.entries()), baseNet, baseEpoch);
+    restore(history, origin);
+  }
+
+  /** As above, folding from the {@code historyOrigin} the sidecar carried. */
+  public synchronized void restore(EnactedParamHistory history, Origin historyOrigin) {
+    install(new TreeMap<>(history.entries()), baseNet, baseEpoch, previousNet, true, historyOrigin);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(

@@ -92,15 +92,19 @@ final class ParamRestore {
     // the restore below, which names the file.
     ParamHistorySidecarStore.Probe sidecar = null;
     EnactedParamHistory leiosHistory = null;
+    LeiosParamsSchedule.Origin leiosOrigin = null;
     if (settledPoint != null && dbDir != null) {
       sidecar =
           ParamHistorySidecarStore.probe(
               dbDir, new Point(settledPoint.slot(), settledPoint.hash()));
       if (sidecar.present() && leios != null) {
         try {
-          leiosHistory = decodePayload(sidecar.payload().get())[0];
+          Decoded d = decodePayload(sidecar.payload().get());
+          leiosHistory = d.leios();
+          leiosOrigin = d.leiosOrigin();
         } catch (RuntimeException unreadable) {
           leiosHistory = null;
+          leiosOrigin = null;
         }
       }
     }
@@ -122,7 +126,8 @@ final class ParamRestore {
             previousLeiosParams(snapshotStateBytes)
                 .map(ParamRestore::toGenesisParams)
                 .orElse(null),
-            leiosHistory);
+            leiosHistory,
+            leiosOrigin);
         leiosKeys = true;
       } else {
         LOG.log(
@@ -204,12 +209,15 @@ final class ParamRestore {
   }
 
   private static void check(LeiosParamsSchedule leios, RefScriptCapSchedule caps, byte[] payload) {
-    EnactedParamHistory[] decoded = decodePayload(payload);
-    if (leios != null && decoded[0] != null) {
-      leios.checkRestore(decoded[0]);
+    Decoded decoded = decodePayload(payload);
+    if (leios != null && decoded.leios() != null) {
+      // The same fold the seed and the restore make, from the origin the sidecar carries: a history
+      // that cannot be folded from its own origin is refused here, by validate, with this message,
+      // and not at seed time.
+      leios.checkRestore(decoded.leios(), decoded.leiosOrigin());
     }
-    if (caps != null && decoded[1] != null) {
-      caps.checkRestore(decoded[1]);
+    if (caps != null && decoded.caps() != null) {
+      caps.checkRestore(decoded.caps());
     }
   }
 
@@ -232,16 +240,43 @@ final class ParamRestore {
         a.maxRefScriptSizePerEndorserBlock());
   }
 
+  /** Payload format version; v1 (no origin) is refused. */
+  static final long PAYLOAD_VERSION = 2;
+
   /**
-   * The sidecar payload for a checkpoint settled in {@code epoch}: {@code [leios|null, caps|null]},
-   * each an {@link EnactedParamHistory} cut at {@code epoch}.
+   * The sidecar payload for a checkpoint settled in {@code epoch} (format v2): {@code [2,
+   * leios|null, caps|null]}.
+   *
+   * <p>{@code leios} is {@code [history, epoch+1, announce, vote, diffuse, committee, tauNum,
+   * tauDen, refs, txs, mem, steps, refScripts, effRefs, effTxs]}: the {@link EnactedParamHistory}
+   * cut at {@code epoch} as a byte string, then the {@link LeiosParamsSchedule.Origin} it was
+   * folded from. {@code epoch+1} is the origin's epoch plus one ({@code 0}: the genesis file);
+   * {@code refs..refScripts} are the network's raw values there, {@code effRefs} and {@code effTxs}
+   * the EB limits bean ran on there. {@code caps} is the cap schedule's history as a byte string.
    */
   static byte[] encodePayload(LeiosParamsSchedule leios, RefScriptCapSchedule caps, long epoch) {
-    CborWriter w = new CborWriter().writeArrayHeader(2);
+    CborWriter w = new CborWriter().writeArrayHeader(3).writeUInt(PAYLOAD_VERSION);
     if (leios == null) {
       w.writeNull();
     } else {
-      w.writeBytes(leios.snapshotHistory(epoch).encode());
+      LeiosParamsSchedule.Origin o = leios.origin();
+      LeiosGenesisParams n = o.net();
+      w.writeArrayHeader(15)
+          .writeBytes(leios.snapshotHistory(epoch).encode())
+          .writeUInt(o.epoch() + 1)
+          .writeUInt(n.announcementPeriodMs())
+          .writeUInt(n.votePeriodMs())
+          .writeUInt(n.diffusionPeriodMs())
+          .writeUInt(n.committeeSize())
+          .writeUInt(n.quorumThreshold().numerator().longValueExact())
+          .writeUInt(n.quorumThreshold().denominator().longValueExact())
+          .writeUInt(n.maxEndorserBlockReferencesSize())
+          .writeUInt(n.maxEndorserBlockTxsSize())
+          .writeUInt(n.maxEndorserBlockExecutionUnitsMemory())
+          .writeUInt(n.maxEndorserBlockExecutionUnitsSteps())
+          .writeUInt(n.maxRefScriptSizePerEndorserBlock())
+          .writeUInt(o.effRefs())
+          .writeUInt(o.effTxs());
     }
     if (caps == null) {
       w.writeNull();
@@ -257,38 +292,91 @@ final class ParamRestore {
    * @throws IllegalArgumentException when the payload is not what {@link #encodePayload} writes
    */
   static void restore(LeiosParamsSchedule leios, RefScriptCapSchedule caps, byte[] payload) {
-    EnactedParamHistory[] decoded = decodePayload(payload);
-    EnactedParamHistory leiosHistory = decoded[0];
-    EnactedParamHistory capsHistory = decoded[1];
+    Decoded decoded = decodePayload(payload);
     // Both decode before either is restored; each restore is itself atomic.
-    if (leios != null && leiosHistory != null) {
-      leios.restore(leiosHistory);
+    if (leios != null && decoded.leios() != null) {
+      leios.restore(decoded.leios(), decoded.leiosOrigin());
     }
-    if (caps != null && capsHistory != null) {
-      caps.restore(capsHistory);
+    if (caps != null && decoded.caps() != null) {
+      caps.restore(decoded.caps());
     }
   }
 
-  /** {@code [leios|null, caps|null]} of the payload; each null when the writer had no schedule. */
-  private static EnactedParamHistory[] decodePayload(byte[] payload) {
-    EnactedParamHistory leiosHistory;
-    EnactedParamHistory capsHistory;
+  /** A decoded payload; a history is null when the writer had no such schedule. */
+  private record Decoded(
+      EnactedParamHistory leios,
+      LeiosParamsSchedule.Origin leiosOrigin,
+      EnactedParamHistory caps) {}
+
+  /** The payload decoded; a v1 payload (no origin) or anything else is refused. */
+  private static Decoded decodePayload(byte[] payload) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(payload));
-      if (r.readArrayHeader() != 2) {
-        throw new IllegalArgumentException("parameter-history payload must have two entries");
+      long fields = r.readArrayHeader();
+      if (fields == 2) {
+        throw new IllegalArgumentException(
+            "parameter-history payload v1 carries no origin (the base its history was folded"
+                + " from), so the last valid EB limits cannot be reproduced: write a v"
+                + PAYLOAD_VERSION
+                + " checkpoint");
       }
-      leiosHistory = readHistory(r);
-      capsHistory = readHistory(r);
+      if (fields != 3) {
+        throw new IllegalArgumentException("parameter-history payload must have three entries");
+      }
+      long version = r.readUInt();
+      if (version != PAYLOAD_VERSION) {
+        throw new IllegalArgumentException("unsupported parameter-history payload v" + version);
+      }
+      EnactedParamHistory leiosHistory = null;
+      LeiosParamsSchedule.Origin origin = null;
+      if (r.peekMajorType() == 7) {
+        r.readNull();
+      } else {
+        if (r.readArrayHeader() != 15) {
+          throw new IllegalArgumentException("the Leios entry must have fifteen fields");
+        }
+        leiosHistory = EnactedParamHistory.decode(CborSegments.bytes(r.readByteString()));
+        long epoch = r.readUInt() - 1;
+        long announce = r.readUInt();
+        long vote = r.readUInt();
+        long diffuse = r.readUInt();
+        long committee = r.readUInt();
+        long tauNum = r.readUInt();
+        long tauDen = r.readUInt();
+        long refs = r.readUInt();
+        long txs = r.readUInt();
+        long mem = r.readUInt();
+        long steps = r.readUInt();
+        long refScripts = r.readUInt();
+        long effRefs = r.readUInt();
+        long effTxs = r.readUInt();
+        origin =
+            new LeiosParamsSchedule.Origin(
+                epoch,
+                new LeiosGenesisParams(
+                    announce,
+                    vote,
+                    diffuse,
+                    committee,
+                    com.zw3rk.bean.ledger.conway.Ratio.of(tauNum, tauDen),
+                    refs,
+                    txs,
+                    mem,
+                    steps,
+                    refScripts),
+                effRefs,
+                effTxs);
+      }
+      EnactedParamHistory capsHistory = readHistory(r);
       if (r.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after the parameter-history payload");
       }
+      return new Decoded(leiosHistory, origin, capsHistory);
     } catch (IllegalArgumentException e) {
       throw e;
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("not a parameter-history payload: " + e, e);
     }
-    return new EnactedParamHistory[] {leiosHistory, capsHistory};
   }
 
   private static EnactedParamHistory readHistory(CborReader r) {

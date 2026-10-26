@@ -262,8 +262,9 @@ final class ParamScheduleAuthority {
             .append(leios.rejectedEnactmentsTotal())
             .append('\n')
             .append(
-                "# HELP bean_leios_header_over_kept_limit_total Headers accepted that announce an"
-                    + " endorser block above the kept EB limit but within the enacted"
+                "# HELP bean_leios_header_over_kept_limit_total Header judgements (one per peer"
+                    + " that sent the header, not per distinct header) accepted although they"
+                    + " announce an endorser block above the kept EB limit, within the enacted"
                     + " maxEndorserBlockReferencesSize (upstream's LeiosEbTooBig reads the enacted"
                     + " value).\n"
                     + "# TYPE bean_leios_header_over_kept_limit_total counter\n"

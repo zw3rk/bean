@@ -794,7 +794,7 @@ public final class HeaderValidator {
     }
     if (announces && h.announcedSize() > params.sizeEb()) {
       LeiosKeptLimitWatch.record(
-          epochOfSlot == null ? h.slot() : epochOfSlot.applyAsLong(h.slot()),
+          epochOfSlot == null ? -1 : epochOfSlot.applyAsLong(h.slot()),
           h.announcedSize(),
           params.sizeEb(),
           params.enactedSizeEb());

@@ -28,6 +28,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * accepts); it cannot fetch that EB over the wire. The count and a WARNING once per epoch make the
  * gap visible.
  *
+ * <p>The count is per judgement, not per distinct header: every peer's validator judges the same
+ * header, so one header can be counted once per peer that sent it.
+ *
  * <p>Static on purpose: {@code HeaderValidator.leiosHeaderChecks} is a static pure function with no
  * instance to hold a counter, and the process has one header path. The counter is monotonic; {@link
  * #resetForTesting} is for tests.
@@ -42,12 +45,15 @@ public final class LeiosKeptLimitWatch {
   private LeiosKeptLimitWatch() {}
 
   /**
-   * A header at {@code epochKey} (its epoch, or its slot when the epoch is unknown) announced
-   * {@code announced} bytes, above the kept limit {@code kept} and within the enacted {@code
-   * enacted}.
+   * A header in {@code epoch} ({@code -1}: unknown, then it is only counted) announced {@code
+   * announced} bytes, above the kept limit {@code kept} and within the enacted {@code enacted}.
    */
-  public static void record(long epochKey, long announced, long kept, long enacted) {
+  public static void record(long epoch, long announced, long kept, long enacted) {
     COUNT.incrementAndGet();
+    if (epoch < 0) {
+      return; // no slot-to-epoch map: counted, but there is no epoch to warn once for
+    }
+    long epochKey = epoch;
     long seen = WARNED_EPOCH.get();
     if (epochKey > seen && WARNED_EPOCH.compareAndSet(seen, epochKey)) {
       LOG.log(

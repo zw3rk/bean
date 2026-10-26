@@ -83,6 +83,7 @@ final class Regression_lf4_w41_leios_header_checks {
   @AfterEach
   void restoreTheProcessRules() {
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
+    com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.resetForTesting();
   }
 
   private static void useW41() {
