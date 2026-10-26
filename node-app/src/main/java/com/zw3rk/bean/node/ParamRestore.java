@@ -98,7 +98,12 @@ final class ParamRestore {
             corrupt);
       }
       if (fromArray.isPresent()) {
-        leios.seedBase(baseEpoch, toGenesisParams(fromArray.get()));
+        leios.seedBase(
+            baseEpoch,
+            toGenesisParams(fromArray.get()),
+            previousLeiosParams(snapshotStateBytes)
+                .map(ParamRestore::toGenesisParams)
+                .orElse(null));
         leiosKeys = true;
       } else {
         LOG.log(
@@ -121,12 +126,73 @@ final class ParamRestore {
       Point sp = new Point(settledPoint.slot(), settledPoint.hash());
       ParamHistorySidecarStore.Probe probe = ParamHistorySidecarStore.probe(dbDir, sp);
       if (probe.present()) {
-        restore(leios, caps, probe.payload().get());
+        try {
+          restore(leios, caps, probe.payload().get());
+        } catch (RuntimeException unusable) {
+          // validate checked the payload before the overlay was kept, so this is a bug or a race
+          // with the file. Say which file, and how to get the node going.
+          throw new IllegalStateException(
+              "PARAM-RESTORE: "
+                  + ParamHistorySidecarStore.defaultPath(dbDir)
+                  + " passed its sha256 but cannot be applied ("
+                  + unusable
+                  + "). Delete that file (and ledger-checkpoint beside it); the node then refuses"
+                  + " the resume, folds afresh and writes a new one.",
+              unusable);
+        }
         restored = true;
       }
       // Absent only if validate was told not to need it (no Leios schedule): nothing to restore.
     }
     return new Seeded(leiosKeys, restored);
+  }
+
+  /**
+   * The Leios keys of the snapshot's previous-epoch array, or empty when the state has none or it
+   * is too short or malformed (the current array then answers below the snapshot's epoch, and the
+   * PARAM-RESTORE line says so).
+   */
+  static Optional<SnapshotLoader.LeiosArrayParams> previousLeiosParams(byte[] snapshotStateBytes) {
+    try {
+      return SnapshotLoader.rawPreviousProtocolParams(snapshotStateBytes)
+          .flatMap(SnapshotLoader::leiosParamsOf);
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PARAM-RESTORE: the snapshot's previous parameter array cannot be read for its Leios keys"
+              + " ("
+              + unreadable
+              + "); the current array answers for the epochs below the snapshot's");
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * The payload check {@code LedgerCheckpointResume.validate} runs on the sidecar before the
+   * overlay is kept: the payload decodes and each history folds on a dry run of the schedule (the
+   * genesis-file base, as the snapshot has not seeded it yet). Null when it is usable, else why
+   * not.
+   */
+  static ParamHistorySidecarStore.PayloadCheck payloadCheck(
+      LeiosParamsSchedule leios, RefScriptCapSchedule caps) {
+    return payload -> {
+      try {
+        check(leios, caps, payload);
+        return null;
+      } catch (RuntimeException unusable) {
+        return "the payload cannot be applied: " + unusable;
+      }
+    };
+  }
+
+  private static void check(LeiosParamsSchedule leios, RefScriptCapSchedule caps, byte[] payload) {
+    EnactedParamHistory[] decoded = decodePayload(payload);
+    if (leios != null && decoded[0] != null) {
+      leios.checkRestore(decoded[0]);
+    }
+    if (caps != null && decoded[1] != null) {
+      caps.checkRestore(decoded[1]);
+    }
   }
 
   /** Whether a TRUST resume of this boot needs the parameter history ({@code validate}). */
@@ -173,6 +239,20 @@ final class ParamRestore {
    * @throws IllegalArgumentException when the payload is not what {@link #encodePayload} writes
    */
   static void restore(LeiosParamsSchedule leios, RefScriptCapSchedule caps, byte[] payload) {
+    EnactedParamHistory[] decoded = decodePayload(payload);
+    EnactedParamHistory leiosHistory = decoded[0];
+    EnactedParamHistory capsHistory = decoded[1];
+    // Both decode before either is restored; each restore is itself atomic.
+    if (leios != null && leiosHistory != null) {
+      leios.restore(leiosHistory);
+    }
+    if (caps != null && capsHistory != null) {
+      caps.restore(capsHistory);
+    }
+  }
+
+  /** {@code [leios|null, caps|null]} of the payload; each null when the writer had no schedule. */
+  private static EnactedParamHistory[] decodePayload(byte[] payload) {
     EnactedParamHistory leiosHistory;
     EnactedParamHistory capsHistory;
     try {
@@ -190,13 +270,7 @@ final class ParamRestore {
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("not a parameter-history payload: " + e, e);
     }
-    // Both decode before either is restored; each restore is itself atomic.
-    if (leios != null && leiosHistory != null) {
-      leios.restore(leiosHistory);
-    }
-    if (caps != null && capsHistory != null) {
-      caps.restore(capsHistory);
-    }
+    return new EnactedParamHistory[] {leiosHistory, capsHistory};
   }
 
   private static EnactedParamHistory readHistory(CborReader r) {

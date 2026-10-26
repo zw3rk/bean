@@ -121,6 +121,72 @@ final class LedgerCheckpointResumeTest {
     }
   }
 
+  /** A sha-valid payload the node cannot use is refused before the overlay is kept. */
+  @Test
+  void anUnusablePayloadIsRefusedByThePayloadCheckBeforeTheOverlayIsKept(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = settledChain(dir.resolve("chain"))) {
+      Path dbDir = Files.createDirectories(dir.resolve("dbdir"));
+      Point settled = Point.at(SETTLED_SLOT, SETTLED_HASH);
+      ParamHistorySidecarStore.write(dbDir, settled, new byte[] {9, 9});
+      LedgerCheckpoint cp = sampleCheckpoint();
+      java.util.List<byte[]> seen = new java.util.ArrayList<>();
+
+      assertCheckRefused(
+          db, cp, dbDir, p -> "the payload cannot be applied: bad", "cannot be applied");
+      assertCheckRefused(
+          db,
+          cp,
+          dbDir,
+          p -> {
+            throw new IllegalStateException("checker blew up");
+          },
+          "the payload check failed");
+
+      Optional<Validated> v =
+          LedgerCheckpointResume.validate(
+              Optional.of(cp),
+              db,
+              overlayPoint(SETTLED_SLOT, SETTLED_HASH),
+              nonceCk(SETTLED_SLOT, SETTLED_HASH),
+              dbDir,
+              p -> {
+                seen.add(p);
+                return null;
+              });
+      assertTrue(v.isPresent(), "a payload the node accepts is honoured");
+      assertEquals(1, seen.size());
+      org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {9, 9}, seen.get(0));
+    }
+  }
+
+  private static void assertCheckRefused(
+      ChainDb db,
+      LedgerCheckpoint cp,
+      Path dbDir,
+      ParamHistorySidecarStore.PayloadCheck check,
+      String expectedInLog) {
+    java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream saved = System.err;
+    Optional<Validated> v;
+    try {
+      System.setErr(new java.io.PrintStream(err, true));
+      v =
+          LedgerCheckpointResume.validate(
+              Optional.of(cp),
+              db,
+              overlayPoint(SETTLED_SLOT, SETTLED_HASH),
+              nonceCk(SETTLED_SLOT, SETTLED_HASH),
+              dbDir,
+              check);
+    } finally {
+      System.setErr(saved);
+    }
+    assertTrue(v.isEmpty(), "an unusable payload: the resume is refused");
+    assertTrue(err.toString().contains("parameter history:"), err.toString());
+    assertTrue(err.toString().contains(expectedInLog), err.toString());
+  }
+
   /** Where no history is needed (no Leios schedule) the four predicates decide, as before. */
   @Test
   void aCheckpointIsHonouredWithoutAParamHistoryWhenNoneIsNeeded(@TempDir Path dir)

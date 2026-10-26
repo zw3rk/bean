@@ -119,10 +119,7 @@ final class ValidationStage {
       var caps = bootConfig.refScriptCapSchedule();
       if (checkpointer != null && epochs != null && (leiosParamsSchedule != null || caps != null)) {
         checkpointer.setParamHistorySidecar(
-            point ->
-                java.util.Optional.of(
-                    ParamRestore.encodePayload(
-                        leiosParamsSchedule, caps, epochs.epochOf(point.slotNo()))));
+            paramHistorySource(leiosParamsSchedule, caps, epochs, ratifyMonitor));
       }
     }
     if (ratifyMonitor != null) {
@@ -182,6 +179,40 @@ final class ValidationStage {
     }
     reportParamSchedules(bootConfig, bootStorage, ledgerContext, ratifyMonitor);
     return new ArmedValidation(ratifyMonitor);
+  }
+
+  /**
+   * PARAM-RESTORE (phase 2): the source of the checkpoint's parameter-history sidecar. Once the
+   * RATIFY candidate has failed at any boundary the schedules lack that boundary's enactment, and
+   * a history written now would be restored later as if complete (and reported authoritative). So
+   * from then on no sidecar is written: {@code validate} refuses the resume and the node folds
+   * afresh, which counts the failure again. Logged once.
+   */
+  static java.util.function.Function<
+          com.zw3rk.bean.network.protocols.Point, java.util.Optional<byte[]>>
+      paramHistorySource(
+          com.zw3rk.bean.node.leios.LeiosParamsSchedule leios,
+          RefScriptCapSchedule caps,
+          com.zw3rk.bean.consensus.runtime.EpochSchedule epochs,
+          RatifyMonitor monitor) {
+    var said = new java.util.concurrent.atomic.AtomicBoolean();
+    return point -> {
+      long failures = monitor == null ? 0L : monitor.enactCandidateFailures();
+      if (failures > 0) {
+        if (said.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "PARAM-RESTORE: the RATIFY candidate failed at "
+                  + failures
+                  + " boundary(ies) in this run, so the governed-parameter history is incomplete;"
+                  + " ledger-checkpoint.params is NOT written from now on and a TRUST resume of"
+                  + " these checkpoints is refused (the node folds afresh)");
+        }
+        return java.util.Optional.empty();
+      }
+      return java.util.Optional.of(
+          ParamRestore.encodePayload(leios, caps, epochs.epochOf(point.slotNo())));
+    };
   }
 
   /**

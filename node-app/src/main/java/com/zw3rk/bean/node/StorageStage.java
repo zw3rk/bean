@@ -396,7 +396,9 @@ final class StorageStage {
               PraosNonceCheckpoint.readForResume(PraosNonceCheckpoint.defaultPath(dbDir)),
               // PARAM-RESTORE: a Leios node needs the enacted-limits history of the checkpoint
               // (ledger-checkpoint.params) or the resume is refused and the node folds afresh.
-              ParamRestore.historyRequired(bootConfig.leiosParamsSchedule()) ? dbDir : null);
+              ParamRestore.historyRequired(bootConfig.leiosParamsSchedule()) ? dbDir : null,
+              ParamRestore.payloadCheck(
+                  bootConfig.leiosParamsSchedule(), bootConfig.refScriptCapSchedule()));
     }
     final boolean trustResume =
         ledgerCheckpointMode == LedgerCheckpointResume.Mode.TRUST && ledgerResume.isPresent();

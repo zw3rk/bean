@@ -516,16 +516,32 @@ final class LedgerStage {
     // PARAM-RESTORE (phase 2): on a snapshot boot the governed-parameter schedules start from the
     // snapshot's array (not the genesis file), and a TRUST resume adds the enacted history stored
     // with the checkpoint. Before the RATIFY monitor's sink is installed and the follow starts.
+    final boolean noEpochsForSeed =
+        snapshotStateBytes != null
+            && govWiring.govEpochs() == null
+            && (bootConfig.leiosParamsSchedule() != null
+                || bootConfig.refScriptCapSchedule() != null);
+    if (noEpochsForSeed) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "PARAM-RESTORE: this snapshot boot has no epoch schedule, so the snapshot's epoch is"
+              + " unknown and the governed schedules are NOT seeded from its array; they keep the"
+              + " genesis values");
+    }
     final ParamRestore.Seeded paramSeed =
-        ParamRestore.apply(
-            bootConfig.leiosParamsSchedule(),
-            bootConfig.refScriptCapSchedule(),
-            snapshotStateBytes,
-            snapshotStateBytes == null || govWiring.govEpochs() == null
-                ? 0L
-                : govWiring.govEpochs().epochOf(basePoint.slot()),
-            dbDir,
-            sigmaResume && ledgerResume.isPresent() ? ledgerResume.get().settledPoint() : null);
+        noEpochsForSeed
+            ? ParamRestore.Seeded.NONE
+            : ParamRestore.apply(
+                bootConfig.leiosParamsSchedule(),
+                bootConfig.refScriptCapSchedule(),
+                snapshotStateBytes,
+                snapshotStateBytes == null || govWiring.govEpochs() == null
+                    ? 0L
+                    : govWiring.govEpochs().epochOf(basePoint.slot()),
+                dbDir,
+                sigmaResume && ledgerResume.isPresent()
+                    ? ledgerResume.get().settledPoint()
+                    : null);
     GovernanceTracker governanceTracker = govWiring.governanceTracker();
     if (committeeMarkersLost && governanceTracker != null) {
       governanceTracker.markCommitteeMarkersUnknown();

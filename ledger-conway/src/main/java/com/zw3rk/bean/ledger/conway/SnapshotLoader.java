@@ -254,6 +254,35 @@ public final class SnapshotLoader {
       long maxEndorserBlockExecutionUnitsSteps,
       long maxRefScriptSizePerEndorserBlock) {}
 
+  /**
+   * PARAM-RESTORE: the raw {@code PParams} array of the previous epoch ({@code cgsPrevPParams},
+   * {@code ConwayGovState} field 4), or empty when the state has none (a short {@code
+   * ConwayGovState}, or a null there). Its Leios keys answer for the epochs before the snapshot's.
+   */
+  public static Optional<byte[]> rawPreviousProtocolParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    enterAndSkipTo(r, 1); // EpochState     -> LedgerState
+    enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
+    enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
+    long govFields = r.readArrayHeader();
+    if (govFields >= 0 && govFields <= 4) {
+      return Optional.empty();
+    }
+    for (int i = 0; i < 3; i++) {
+      if (govFields < 0 && r.tryReadBreak()) {
+        return Optional.empty();
+      }
+      r.skipValue(); // proposals, committee, constitution
+    }
+    r.skipValue(); // cgsCurPParams (field 3)
+    if ((govFields < 0 && r.tryReadBreak()) || r.peekMajorType() == 7) {
+      return Optional.empty();
+    }
+    return Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+  }
+
   /** The first array index of the Leios keys: update key 40 sits at index 37 (key - 3). */
   private static final int LEIOS_FIRST_INDEX = 37;
 

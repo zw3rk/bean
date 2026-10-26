@@ -127,6 +127,47 @@ final class ParamScheduleRestoreTest {
     assertEquals(600_000, s.paramsFor(24).sizeEb());
   }
 
+  // ----- the previous array answers below the base epoch -----------------------------------
+
+  private static LeiosGenesisParams withCommittee(long committee) {
+    return new LeiosGenesisParams(
+        1_000, 4_000, 40_000, committee, TAU, 308_000, 2_000_000, 1, 1, 4_000_000);
+  }
+
+  @Test
+  void aPreviousBaseAnswersBelowTheSnapshotEpochSoItsCommitteeIsSeatedFromThePreviousSize() {
+    LeiosParamsSchedule s = leios();
+    s.seedBase(24, withCommittee(500), withCommittee(900));
+    assertEquals(500, s.paramsFor(24).committeeSize());
+    assertEquals(900, s.paramsFor(23).committeeSize());
+    assertEquals(900, s.paramsFor(3).committeeSize());
+    assertEquals(
+        900,
+        com.zw3rk.bean.node.leios.LeiosProducerService.seatingParamsFor(s::paramsFor, 24)
+            .committeeSize());
+    s.enact(26, List.of(ebLimits(500_000, 3_000_000)));
+    assertEquals(900, s.paramsFor(23).committeeSize(), "an enactment does not move the past");
+    assertEquals(500, s.paramsFor(25).committeeSize());
+    assertFalse(s.describe().contains("no previous array"), s.describe());
+  }
+
+  @Test
+  void withoutAPreviousBaseTheCurrentOneAnswersBelow() {
+    LeiosParamsSchedule s = leios();
+    s.seedBase(24, withCommittee(500));
+    assertEquals(500, s.paramsFor(23).committeeSize());
+    assertTrue(s.describe().contains("no previous array"), s.describe());
+  }
+
+  @Test
+  void aPreviousBaseAboveTheW42LimitRefusesTheSeedAndKeepsTheSchedule() {
+    LeiosParamsSchedule s = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    LeiosGenesisParams tooBig =
+        new LeiosGenesisParams(1_000, 4_000, 40_000, 900, TAU, 600_001, 1, 1, 1, 1);
+    assertThrows(RuntimeException.class, () -> s.seedBase(24, withCommittee(500), tooBig));
+    assertEquals(900, s.paramsFor(23).committeeSize(), "the genesis schedule is untouched");
+  }
+
   // ----- row 4: restore from a checkpoint's history ---------------------------------------
 
   @Test

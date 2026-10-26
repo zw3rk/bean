@@ -149,6 +149,21 @@ public final class LedgerCheckpointResume {
       LedgerPoint overlayFlushedPoint,
       Optional<PraosNonceCheckpoint> nonceCk,
       java.nio.file.Path paramHistoryDir) {
+    return validate(loaded, chainDb, overlayFlushedPoint, nonceCk, paramHistoryDir, null);
+  }
+
+  /**
+   * As above, with a {@code payloadCheck} run on the sidecar's payload: a payload the node says it
+   * cannot use is refused here, with the reason logged, like a missing sidecar. Without it a sha-
+   * valid but unusable payload would only fail later, after the overlay was kept.
+   */
+  public static Optional<Validated> validate(
+      Optional<LedgerCheckpoint> loaded,
+      ChainDb chainDb,
+      LedgerPoint overlayFlushedPoint,
+      Optional<PraosNonceCheckpoint> nonceCk,
+      java.nio.file.Path paramHistoryDir,
+      ParamHistorySidecarStore.PayloadCheck payloadCheck) {
     if (loaded == null || loaded.isEmpty()) {
       return Optional.empty();
     }
@@ -238,6 +253,17 @@ public final class LedgerCheckpointResume {
             ParamHistorySidecarStore.probe(paramHistoryDir, sp);
         if (!history.present()) {
           return miss(cp, "parameter history: " + history.reason());
+        }
+        if (payloadCheck != null) {
+          String problem;
+          try {
+            problem = payloadCheck.problem(history.payload().get());
+          } catch (RuntimeException e) {
+            problem = "the payload check failed: " + e;
+          }
+          if (problem != null) {
+            return miss(cp, "parameter history: " + problem);
+          }
         }
       }
 

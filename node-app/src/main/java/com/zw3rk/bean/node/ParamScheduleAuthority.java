@@ -226,7 +226,14 @@ final class ParamScheduleAuthority {
           .append(" was rebuilt from the chain (re-fold, no candidate failure), 0 when")
           .append(" it holds genesis values only or lacks an enactment.\n")
           .append("# TYPE bean_param_schedule_authoritative gauge\n");
-      String value = decision.authoritative() ? "1" : "0";
+      // The decision is the boot-time record. A candidate failure after it (the boot replay of a
+      // snapshot boot runs later; so does every live boundary) leaves the schedule without that
+      // enactment, so the gauge turns 0 the moment the live count departs from the decision's.
+      boolean still =
+          decision.authoritative()
+              && (monitor == null
+                  || monitor.enactCandidateFailures() == decision.candidateFailures());
+      String value = still ? "1" : "0";
       if (leios != null) {
         out.append(gauge("leios", decision, value));
       }

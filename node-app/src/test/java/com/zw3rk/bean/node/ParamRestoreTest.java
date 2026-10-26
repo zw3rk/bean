@@ -41,6 +41,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.ParamScheduleAuthority.Decision;
 import com.zw3rk.bean.node.ParamScheduleAuthority.Source;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis.LeiosGenesisParams;
+import com.zw3rk.bean.node.leios.EnactedParamHistory;
 import com.zw3rk.bean.node.leios.LeiosParamsSchedule;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -113,12 +114,16 @@ final class ParamRestoreTest {
 
   /** A 46-entry Dijkstra array: ref-script caps at 31-32, Leios keys 40-48 at 37-45. */
   private static byte[] dijkstraArray(long refs, long txs) {
+    return dijkstraArray(refs, txs, 900);
+  }
+
+  private static byte[] dijkstraArray(long refs, long txs, long committee) {
     CborWriter w = conwayEntries(new CborWriter(), 46);
     w.writeUInt(2_000_000).writeUInt(300_000); // 31 perBlock, 32 perTx
     w.writeUInt(25_600); // 33 stride
     ratio(w, 12, 10); // 34 multiplier
     w.writeUInt(0).writeUInt(0); // 35, 36
-    w.writeUInt(1_000).writeUInt(4_000).writeUInt(40_000).writeUInt(900); // 37..40
+    w.writeUInt(1_000).writeUInt(4_000).writeUInt(40_000).writeUInt(committee); // 37..40
     ratio(w, 3, 4); // 41
     w.writeUInt(refs).writeUInt(txs); // 42, 43
     w.writeArrayHeader(2).writeUInt(1).writeUInt(1); // 44
@@ -132,7 +137,13 @@ final class ParamRestoreTest {
 
   /** The state nesting {@code SnapshotLoader.rawProtocolParams} walks, around {@code pparams}. */
   private static byte[] stateAround(byte[] pparams) {
-    return new CborWriter()
+    return stateAround(pparams, null);
+  }
+
+  /** As above, with {@code prev} as cgsPrevPParams (field 4) when it is not null. */
+  private static byte[] stateAround(byte[] pparams, byte[] prev) {
+    CborWriter w =
+        new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(1)
         .writeArrayHeader(1)
@@ -158,12 +169,15 @@ final class ParamRestoreTest {
         .writeMapHeader(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeArrayHeader(4)
+        .writeArrayHeader(prev == null ? 4 : 5)
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeEncoded(pparams)
-        .toByteArray();
+        .writeEncoded(pparams);
+    if (prev != null) {
+      w.writeEncoded(prev);
+    }
+    return w.toByteArray();
   }
 
   private static String captureOut(Runnable body) {
@@ -266,16 +280,182 @@ final class ParamRestoreTest {
       throws Exception {
     Point settled = Point.at(1_000, new byte[32]);
     ParamHistorySidecarStore.write(dir, settled, new byte[] {1, 2, 3});
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            ParamRestore.apply(
-                leios(),
-                null,
-                stateAround(dijkstraArray(308_000, 2_000_000)),
-                24,
-                dir,
-                new LedgerPoint(1_000, new byte[32])));
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                ParamRestore.apply(
+                    leios(),
+                    null,
+                    stateAround(dijkstraArray(308_000, 2_000_000)),
+                    24,
+                    dir,
+                    new LedgerPoint(1_000, new byte[32])));
+    // The message names the file and the remedy (finding 3).
+    assertTrue(e.getMessage().contains("ledger-checkpoint.params"), e.getMessage());
+    assertTrue(e.getMessage().contains("Delete that file"), e.getMessage());
+  }
+
+  // ----- the payload check validate runs before the overlay is kept -------------------------
+
+  @Test
+  void thePayloadCheckAcceptsOurPayloadAndNamesWhyItRefusesOthers() {
+    LeiosParamsSchedule live = leios();
+    live.enact(24, List.of(ebLimits(308_000, 2_000_000)));
+    byte[] good = ParamRestore.encodePayload(live, caps(), 30);
+    var check = ParamRestore.payloadCheck(leios(), caps());
+
+    assertEquals(null, check.problem(good), "our own payload is usable");
+    assertTrue(check.problem(new byte[] {1, 2, 3}).contains("cannot be applied"));
+    assertTrue(check.problem(new byte[0]).contains("cannot be applied"));
+
+    // a well-formed payload whose update does not convert (a 0 ms announcement period)
+    EnactedParamHistory zero =
+        EnactedParamHistory.EMPTY.plus(
+            26,
+            List.of(new CborWriter().writeMapHeader(1).writeUInt(40).writeUInt(0).toByteArray()));
+    byte[] badUpdate =
+        new CborWriter().writeArrayHeader(2).writeBytes(zero.encode()).writeNull().toByteArray();
+    assertTrue(check.problem(badUpdate).contains("cannot be applied"));
+
+    // and a history past the W42 limit, for a W42 schedule
+    LeiosParamsSchedule w42 = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    byte[] tooBig =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(
+                EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))).encode())
+            .writeNull()
+            .toByteArray();
+    assertTrue(ParamRestore.payloadCheck(w42, null).problem(tooBig).contains("cannot be applied"));
+    assertEquals(null, ParamRestore.payloadCheck(w42, null).problem(good));
+  }
+
+  @Test
+  void thePayloadCheckChangesNothing() {
+    LeiosParamsSchedule l = leios();
+    RefScriptCapSchedule c = caps();
+    LeiosParamsSchedule live = leios();
+    live.enact(24, List.of(ebLimits(308_000, 2_000_000)));
+    assertEquals(
+        null, ParamRestore.payloadCheck(l, c).problem(ParamRestore.encodePayload(live, c, 30)));
+    assertEquals(40_000, l.paramsFor(30).sizeEb(), "a dry run: nothing was restored");
+    assertTrue(l.changeEpochs().isEmpty());
+  }
+
+  // ----- finding 2: the previous array answers below the snapshot's epoch --------------------
+
+  @Test
+  void aCommitteeSizeChangeIntoTheSnapshotEpochSeatsItWithThePreviousSize(@TempDir Path dir) {
+    LeiosParamsSchedule l = leios();
+    byte[] state =
+        stateAround(
+            dijkstraArray(308_000, 2_000_000, 500), dijkstraArray(308_000, 2_000_000, 900));
+    ParamRestore.apply(l, null, state, 24, dir, null);
+
+    assertEquals(500, l.paramsFor(24).committeeSize(), "the current array is epoch 24's");
+    assertEquals(900, l.paramsFor(23).committeeSize(), "the previous array answers below it");
+    assertEquals(
+        900,
+        com.zw3rk.bean.node.leios.LeiosProducerService.seatingParamsFor(l::paramsFor, 24)
+            .committeeSize(),
+        "epoch 24 is seated from the size in force in epoch 23");
+    assertFalse(l.describe().contains("no previous array"), l.describe());
+  }
+
+  @Test
+  void withoutAPreviousArrayTheCurrentOneAnswersBelowAndTheLineSaysSo(@TempDir Path dir) {
+    LeiosParamsSchedule l = leios();
+    ParamRestore.apply(
+        l, null, stateAround(dijkstraArray(308_000, 2_000_000, 500)), 24, dir, null);
+    assertEquals(500, l.paramsFor(23).committeeSize(), "today's behaviour");
+    assertTrue(l.describe().contains("no previous array"), l.describe());
+
+    // a previous array too short to carry the keys is the same
+    LeiosParamsSchedule short1 = leios();
+    ParamRestore.apply(
+        short1,
+        null,
+        stateAround(dijkstraArray(308_000, 2_000_000, 500), conwayArray()),
+        24,
+        dir,
+        null);
+    assertEquals(500, short1.paramsFor(23).committeeSize());
+    assertTrue(short1.describe().contains("no previous array"), short1.describe());
+  }
+
+  // ----- finding 1: no sidecar once the candidate has failed ---------------------------------
+
+  private static RatifyMonitor throwingMonitor() {
+    return new RatifyMonitor(
+        EpochSchedule.forNetwork("preview"),
+        1000,
+        GovRelation.ROOT,
+        () -> {
+          throw new IllegalStateException("boom");
+        },
+        () -> VoteDelegationState.EMPTY,
+        (Credential c) -> 0L,
+        Map::of,
+        () -> new byte[0],
+        epoch -> null);
+  }
+
+  @Test
+  void theSidecarIsWithheldOnceTheCandidateHasFailedAndTheReasonIsLoggedOnce() {
+    LeiosParamsSchedule l = leios();
+    l.enact(24, List.of(ebLimits(308_000, 2_000_000)));
+    RatifyMonitor m = throwingMonitor();
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    var source = ValidationStage.paramHistorySource(l, null, epochs, m);
+    Point p = Point.at(epochs.firstSlotOf(1030) + 5, new byte[32]);
+
+    assertTrue(source.apply(p).isPresent(), "no failure so far: the history is written");
+
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    try {
+      System.setErr(new PrintStream(err, true));
+      m.enactedIdsForEpoch(1001); // the candidate fails: that boundary is missing from l
+      assertTrue(source.apply(p).isEmpty(), "history known to be incomplete is not persisted");
+      assertTrue(source.apply(p).isEmpty());
+    } finally {
+      System.setErr(saved);
+    }
+    String log = err.toString();
+    assertEquals(1, log.split("ledger-checkpoint.params is NOT written", -1).length - 1, log);
+  }
+
+  @Test
+  void withNoMonitorTheSourceAlwaysWrites() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    var source = ValidationStage.paramHistorySource(leios(), null, epochs, null);
+    assertTrue(source.apply(Point.at(epochs.firstSlotOf(1030), new byte[32])).isPresent());
+  }
+
+  // ----- finding 4: the gauge follows the live failure count -------------------------------
+
+  @Test
+  void theGaugeTurnsZeroWhenACandidateFailsAfterTheBootDecision() {
+    RatifyMonitor m = throwingMonitor();
+    Decision boot =
+        ParamScheduleAuthority.decide(
+            true, true, false, 0, 0, new ParamRestore.Seeded(true, false));
+    assertTrue(boot.authoritative());
+    String before = ParamScheduleAuthority.prometheus(leios(), null, boot, m);
+    assertTrue(before.contains("source=\"snapshot-array\"} 1"), before);
+
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    try {
+      System.setErr(new PrintStream(err, true));
+      m.enactedIdsForEpoch(1001); // the boot replay (or a live boundary) fails
+    } finally {
+      System.setErr(saved);
+    }
+    String after = ParamScheduleAuthority.prometheus(leios(), null, boot, m);
+    assertTrue(after.contains("source=\"snapshot-array\"} 0"), after);
+    assertTrue(after.contains("bean_ratify_enact_candidate_failed_total 1"), after);
   }
 
   @Test

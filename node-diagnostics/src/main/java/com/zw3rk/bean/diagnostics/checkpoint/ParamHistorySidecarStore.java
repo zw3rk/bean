@@ -66,6 +66,16 @@ public final class ParamHistorySidecarStore {
     return dbDir.resolve(FILE_NAME);
   }
 
+  /**
+   * What the node says about a payload this store cannot read: {@code null} when it can use it,
+   * else the reason it cannot. Run by {@link LedgerCheckpointResume#validate} on a sha-valid
+   * payload so an unusable one is refused before the overlay is kept.
+   */
+  @FunctionalInterface
+  public interface PayloadCheck {
+    String problem(byte[] payload);
+  }
+
   /** The result of reading the sidecar for a point: the payload, or why there is none. */
   public record Probe(Optional<byte[]> payload, String reason) {
     public boolean present() {

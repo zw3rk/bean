@@ -172,6 +172,21 @@ public final class RefScriptCapSchedule {
     install(new TreeMap<>(enacted), snapshotCaps, epoch);
   }
 
+  /** Whether {@link #restore} of {@code history} would succeed; changes nothing. */
+  public synchronized void checkRestore(EnactedParamHistory history) {
+    TreeMap<Long, Caps> scratch = new TreeMap<>();
+    Caps p = base;
+    for (Map.Entry<Long, List<byte[]>> e : history.entries().entrySet()) {
+      if (e.getKey() <= baseEpoch) {
+        continue;
+      }
+      for (byte[] update : e.getValue()) {
+        p = applyUpdate(p, update);
+      }
+      scratch.put(e.getKey(), p);
+    }
+  }
+
   /** PARAM-RESTORE: replace the enacted history with a checkpoint's. Atomic, as {@link #enact}. */
   public synchronized void restore(EnactedParamHistory history) {
     install(new TreeMap<>(history.entries()), base, baseEpoch);

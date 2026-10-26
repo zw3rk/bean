@@ -80,6 +80,13 @@ public final class LeiosParamsSchedule {
   /** The epoch {@link #base} is in force for ({@code -1}: the genesis, no snapshot base). */
   private long baseEpoch = -1;
 
+  /**
+   * The parameters of the epoch before {@link #baseEpoch}, from the snapshot's previous array, or
+   * {@code null}: then {@link #base} answers below its epoch too. The committee of epoch {@code e}
+   * is seated from the size in force in {@code e - 1}, so the snapshot's own epoch needs this.
+   */
+  private LeiosGenesisParams previous;
+
   /** The unarmed schedule: no generation cap on the wire limit. */
   public LeiosParamsSchedule(LeiosGenesisParams genesis, long slotLengthMs, long sizeRb) {
     this(genesis, slotLengthMs, sizeRb, LeiosPrototype.NONE);
@@ -117,6 +124,8 @@ public final class LeiosParamsSchedule {
     StringBuilder out = new StringBuilder("{genesis: ").append(derive(genesis));
     if (baseEpoch >= 0) {
       out.append(", snapshot@").append(baseEpoch).append(": ").append(derive(base));
+      out.append(", below it: ")
+          .append(previous == null ? "current array (no previous array)" : derive(previous));
     }
     for (Map.Entry<Long, LeiosGenesisParams> e : inForce.entrySet()) {
       out.append(", ").append(e.getKey()).append(": ").append(derive(e.getValue()));
@@ -190,7 +199,10 @@ public final class LeiosParamsSchedule {
   /** The raw parameters in force during {@code epoch}. Caller holds the lock. */
   private LeiosGenesisParams raw(long epoch) {
     Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
-    return e == null ? base : e.getValue();
+    if (e != null) {
+      return e.getValue();
+    }
+    return previous != null && epoch < baseEpoch ? previous : base;
   }
 
   /**
@@ -202,6 +214,15 @@ public final class LeiosParamsSchedule {
    */
   private void install(
       TreeMap<Long, List<byte[]>> candidate, LeiosGenesisParams newBase, long newBaseEpoch) {
+    install(candidate, newBase, newBaseEpoch, previous, true);
+  }
+
+  private void install(
+      TreeMap<Long, List<byte[]>> candidate,
+      LeiosGenesisParams newBase,
+      long newBaseEpoch,
+      LeiosGenesisParams newPrevious,
+      boolean commit) {
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
     LeiosGenesisParams p = newBase;
     derive(p);
@@ -219,11 +240,29 @@ public final class LeiosParamsSchedule {
       }
     }
     derive(p); // an enacted set bean cannot convert must fail here, not at a vote
+    if (newPrevious != null) {
+      derive(newPrevious);
+    }
+    if (!commit) {
+      return;
+    }
     enacted.clear();
     enacted.putAll(candidate);
     inForce = next;
     base = newBase;
     baseEpoch = newBaseEpoch;
+    previous = newPrevious;
+  }
+
+  /**
+   * PARAM-RESTORE: whether {@link #restore} of {@code history} would succeed, without changing
+   * anything (the check a checkpoint resume makes before it keeps the overlay). It folds onto the
+   * base the schedule has NOW, which on a snapshot boot is the genesis until the snapshot seeds it.
+   *
+   * @throws RuntimeException the one {@link #restore} would throw
+   */
+  public synchronized void checkRestore(EnactedParamHistory history) {
+    install(new TreeMap<>(history.entries()), base, baseEpoch, previous, false);
   }
 
   /**
@@ -233,12 +272,27 @@ public final class LeiosParamsSchedule {
    * (above the W42 wire limit) throws and leaves the schedule as it was.
    */
   public synchronized void seedBase(long epoch, LeiosGenesisParams snapshotParams) {
-    install(new TreeMap<>(enacted), snapshotParams, epoch);
+    seedBase(epoch, snapshotParams, null);
+  }
+
+  /**
+   * As above, with the parameters of the epoch before {@code epoch} (the snapshot's previous
+   * array). They answer for every epoch below {@code epoch}, which is what seats the committee of
+   * {@code epoch} itself. {@code null}: the current array answers below too.
+   */
+  public synchronized void seedBase(
+      long epoch, LeiosGenesisParams snapshotParams, LeiosGenesisParams previousParams) {
+    install(new TreeMap<>(enacted), snapshotParams, epoch, previousParams, true);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🌿 [leios] governed parameters seeded from the snapshot array for epoch %d: %s",
-            epoch, derive(snapshotParams)));
+            "🌿 [leios] governed parameters seeded from the snapshot array for epoch %d: %s"
+                + " (below it: %s)",
+            epoch,
+            derive(snapshotParams),
+            previousParams == null
+                ? "no previous array, the current one answers"
+                : derive(previousParams).toString()));
   }
 
   /**

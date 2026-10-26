@@ -88,6 +88,67 @@ final class SnapshotLoaderLeiosParamsTest {
     assertEquals(Optional.empty(), SnapshotLoader.leiosParamsOf(array(0, false)));
   }
 
+  /** The state nesting {@code SnapshotLoader} walks, around cur (field 3) and optional prev. */
+  private static byte[] state(byte[] cur, byte[] prev, boolean prevNull, boolean noField4) {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeArrayHeader(3)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(noField4 ? 4 : 5)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeEncoded(cur);
+    if (!noField4) {
+      if (prevNull) {
+        w.writeNull();
+      } else {
+        w.writeEncoded(prev);
+      }
+    }
+    return w.toByteArray();
+  }
+
+  @Test
+  void thePreviousArrayIsReadFromGovStateFieldFourWhenThereIsOne() {
+    byte[] cur = array(46, false);
+    byte[] prev = array(54, false);
+    assertEquals(
+        java.util.Arrays.toString(prev),
+        java.util.Arrays.toString(
+            SnapshotLoader.rawPreviousProtocolParams(state(cur, prev, false, false))
+                .orElseThrow()));
+    assertEquals(
+        Optional.empty(), SnapshotLoader.rawPreviousProtocolParams(state(cur, null, true, false)));
+    assertEquals(
+        Optional.empty(), SnapshotLoader.rawPreviousProtocolParams(state(cur, null, false, true)));
+    byte[] rawCur = SnapshotLoader.rawProtocolParams(state(cur, prev, false, false));
+    assertTrue(SnapshotLoader.leiosParamsOf(rawCur).isPresent());
+  }
+
   @Test
   void aLongEnoughArrayWithAWronglyTypedEntryIsRefusedNotIgnored() {
     assertThrows(RuntimeException.class, () -> SnapshotLoader.leiosParamsOf(array(46, true)));
