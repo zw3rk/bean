@@ -59,9 +59,19 @@ public sealed interface TxSubmission2Message
 
   /**
    * {@code [2, *txid]} — the consumer requests the full txs for these outstanding txids (indefinite
-   * list).
+   * list). {@code eras} holds the HardFork era arm of each requested txid when present; when empty
+   * (or shorter than {@code txIds}), the encoder supplies its era argument.
    */
-  record RequestTxs(List<byte[]> txIds) implements TxSubmission2Message {}
+  record RequestTxs(List<byte[]> txIds, List<Integer> eras) implements TxSubmission2Message {
+
+    public RequestTxs(List<byte[]> txIds) {
+      this(txIds, List.of());
+    }
+
+    public int eraOf(int index) {
+      return index < eras.size() ? eras.get(index) : -1;
+    }
+  }
 
   /**
    * {@code [3, *tx]} — the provider supplies the requested transactions (indefinite list). {@code
@@ -87,6 +97,15 @@ public sealed interface TxSubmission2Message
    */
   record Done() implements TxSubmission2Message {}
 
-  /** A 32-byte txid (Blake2b-256 of the tx body) paired with the transaction's wire size. */
-  record TxIdAndSize(byte[] txId, long size) {}
+  /**
+   * A 32-byte txid (Blake2b-256 of the tx body) paired with the transaction's wire size and, when
+   * decoded off the wire, the HardFork era arm it was announced under ({@code -1} when unspecified,
+   * in which case the encoder supplies its era argument).
+   */
+  record TxIdAndSize(byte[] txId, long size, int era) {
+
+    public TxIdAndSize(byte[] txId, long size) {
+      this(txId, size, -1);
+    }
+  }
 }

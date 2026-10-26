@@ -1108,8 +1108,8 @@ public record ProtocolParams(
   public BigInteger minFeeExact(
       long txSizeBytes, long refScriptsSize, BigInteger exUnitsMem, BigInteger exUnitsSteps) {
     return BigInteger.valueOf(txSizeBytes)
-        .multiply(BigInteger.valueOf(minFeeA))
-        .add(BigInteger.valueOf(minFeeB))
+        .multiply(uint64(minFeeA))
+        .add(uint64(minFeeB))
         // LED40-1: the tiered reference-script surcharge prices by this parameter set's
         // effective stride and multiplier (governed Dijkstra values, Conway constants
         // otherwise), not the hardcoded constants.
@@ -1120,6 +1120,10 @@ public record ProtocolParams(
                 effectiveRefScriptCostStride(),
                 effectiveRefScriptCostMultiplier()))
         .add(txScriptFeeExact(exUnitsMem, exUnitsSteps));
+  }
+
+  private static BigInteger uint64(long v) {
+    return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
   }
 
   /**

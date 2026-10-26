@@ -253,8 +253,13 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
                         new TxSubmission2Message.TxIdAndSize(
                             bodyHash(tx), TxSubmission2.txWireSize(tx.length)))),
                 TxSubmission2.DIJKSTRA_ERA));
-        assertInstanceOf(
-            TxSubmission2Message.RequestTxs.class, prov.receive(TxSubmission2::decode));
+        TxSubmission2Message.RequestTxs req =
+            assertInstanceOf(
+                TxSubmission2Message.RequestTxs.class, prov.receive(TxSubmission2::decode));
+        assertEquals(
+            TxSubmission2.DIJKSTRA_ERA,
+            req.eraOf(0),
+            "RequestTxs must preserve the announced Dijkstra era arm");
         prov.send(
             TxSubmission2.encode(
                 new TxSubmission2Message.ReplyTxs(List.of(tx)), TxSubmission2.DIJKSTRA_ERA));
@@ -307,8 +312,13 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
                     List.of(
                         new TxSubmission2Message.TxIdAndSize(
                             lyingTxId, TxSubmission2.txWireSize(realTx.length))))));
-        assertInstanceOf(
-            TxSubmission2Message.RequestTxs.class, prov.receive(TxSubmission2::decode));
+        TxSubmission2Message.RequestTxs req =
+            assertInstanceOf(
+                TxSubmission2Message.RequestTxs.class, prov.receive(TxSubmission2::decode));
+        assertEquals(
+            TxSubmission2.CONWAY_ERA,
+            req.eraOf(0),
+            "RequestTxs must preserve the announced Conway era arm");
         // The body hashes to a different id than advertised: a genuine tx-submission2 violation.
         prov.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(realTx))));
 

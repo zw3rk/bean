@@ -96,7 +96,7 @@ public final class TxSubmission2 {
                 .beginIndefiniteArray();
         for (TxSubmission2Message.TxIdAndSize e : r.txIds()) {
           w.writeArrayHeader(2); // [txId, size]
-          writeTxId(w, e.txId(), eraIndex);
+          writeTxId(w, e.txId(), e.era() >= 0 ? e.era() : eraIndex);
           w.writeUInt(e.size());
         }
         yield w.writeBreak().toByteArray();
@@ -108,8 +108,9 @@ public final class TxSubmission2 {
                 .writeArrayHeader(2)
                 .writeUInt(2)
                 .beginIndefiniteArray();
-        for (byte[] txId : r.txIds()) {
-          writeTxId(w, txId, eraIndex);
+        for (int i = 0; i < r.txIds().size(); i++) {
+          int itemEra = r.eraOf(i);
+          writeTxId(w, r.txIds().get(i), itemEra >= 0 ? itemEra : eraIndex);
         }
         yield w.writeBreak().toByteArray();
       }
@@ -263,14 +264,25 @@ public final class TxSubmission2 {
                     throw new ProtocolException(
                         "ReplyTxIds entry: expected arity 2, got " + innerArity);
                   }
-                  byte[] txId = readTxId(rr);
-                  return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt());
+                  int[] eraOut = new int[1];
+                  byte[] txId = readTxId(rr, eraOut);
+                  return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt(), eraOut[0]);
                 }));
       }
       case 2 -> {
         if (arity != 2) throw new ProtocolException("RequestTxs: expected arity 2, got " + arity);
-        yield new TxSubmission2Message.RequestTxs(
-            readList(r, MAX_TX_ID_LIST_ITEMS, TxSubmission2::readTxId));
+        List<Integer> eras = new ArrayList<>();
+        List<byte[]> txIds =
+            readList(
+                r,
+                MAX_TX_ID_LIST_ITEMS,
+                rr -> {
+                  int[] eraOut = new int[1];
+                  byte[] txId = readTxId(rr, eraOut);
+                  eras.add(eraOut[0]);
+                  return txId;
+                });
+        yield new TxSubmission2Message.RequestTxs(txIds, List.copyOf(eras));
       }
       case 3 -> {
         if (arity != 2) throw new ProtocolException("ReplyTxs: expected arity 2, got " + arity);
@@ -300,8 +312,8 @@ public final class TxSubmission2 {
     };
   }
 
-  /** Read the 32-byte txid out of its {@code [eraIndex, bstr32]} era arm. */
-  private static byte[] readTxId(CborReader r) {
+  /** Read the 32-byte txid and its era arm out of {@code [eraIndex, bstr32]}. */
+  private static byte[] readTxId(CborReader r, int[] eraOut) {
     long innerArity = r.readArrayHeader();
     if (innerArity != 2) {
       throw new ProtocolException("txid arm: expected arity 2, got " + innerArity);
@@ -314,6 +326,7 @@ public final class TxSubmission2 {
           "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);
     }
     admitTxIdEra(era, txId);
+    eraOut[0] = (int) era;
     return txId;
   }
 

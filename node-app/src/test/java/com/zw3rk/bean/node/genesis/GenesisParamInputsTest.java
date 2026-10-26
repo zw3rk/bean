@@ -281,4 +281,50 @@ final class GenesisParamInputsTest {
     assertEquals(251, m.forLanguage(3).orElseThrow().length);
     assertArrayEquals(pair(11, 0), built.get(12));
   }
+
+  @Test
+  void namedAlonzoPlutusV1CostModelProducesIdenticalInitialMap() throws Exception {
+    String alonzoArrayJson = LiveGenesisFiles.text("alonzo-genesis.json");
+    var fromArray = GenesisParamInputs.alonzoParams(alonzoArrayJson);
+    long[] expectedV1 =
+        CostModels.decode(new CborReader(MemorySegment.ofArray(fromArray.costModelsCbor())))
+            .forLanguage(CostModels.PLUTUS_V1)
+            .orElseThrow();
+    assertEquals(166, expectedV1.length);
+
+    List<String> v1Names =
+        com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
+                com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1)
+            .subList(0, 166);
+    StringBuilder obj = new StringBuilder("{");
+    for (int i = 0; i < 166; i++) {
+      if (i > 0) {
+        obj.append(", ");
+      }
+      String key =
+          switch (v1Names.get(i)) {
+            case "blake2b_256-cpu-arguments-intercept" -> "blake2b-cpu-arguments-intercept";
+            case "blake2b_256-cpu-arguments-slope" -> "blake2b-cpu-arguments-slope";
+            case "blake2b_256-memory-arguments" -> "blake2b-memory-arguments";
+            case "verifyEd25519Signature-cpu-arguments-intercept" ->
+                "verifySignature-cpu-arguments-intercept";
+            case "verifyEd25519Signature-cpu-arguments-slope" ->
+                "verifySignature-cpu-arguments-slope";
+            case "verifyEd25519Signature-memory-arguments" -> "verifySignature-memory-arguments";
+            default -> v1Names.get(i);
+          };
+      obj.append('"').append(key).append("\": ").append(expectedV1[i]);
+    }
+    obj.append('}');
+
+    int costModelsAt = alonzoArrayJson.indexOf("\"costModels\"");
+    int v1At = alonzoArrayJson.indexOf("\"PlutusV1\"", costModelsAt);
+    int arrStart = alonzoArrayJson.indexOf('[', v1At);
+    int arrEnd = alonzoArrayJson.indexOf(']', arrStart);
+    String alonzoObjectJson =
+        alonzoArrayJson.substring(0, arrStart) + obj + alonzoArrayJson.substring(arrEnd + 1);
+
+    var fromObject = GenesisParamInputs.alonzoParams(alonzoObjectJson);
+    assertArrayEquals(fromArray.costModelsCbor(), fromObject.costModelsCbor());
+  }
 }

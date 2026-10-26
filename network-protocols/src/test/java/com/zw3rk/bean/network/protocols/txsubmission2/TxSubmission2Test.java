@@ -129,6 +129,29 @@ final class TxSubmission2Test {
     assertTrue(hex(e).startsWith("82029f"), "RequestTxs starts [2, 9f …");
     assertTrue(hex(e).endsWith("ff"), "… ends with break");
     assertRoundTrips(new TxSubmission2Message.RequestTxs(List.of(a, b)));
+
+    // R49-NET1: Dijkstra and mixed-era txid announcements and requests preserve their era arms.
+    byte[] dijkstraAnnounce =
+        TxSubmission2.encode(
+            new TxSubmission2Message.ReplyTxIds(
+                List.of(new TxSubmission2Message.TxIdAndSize(a, 1234))),
+            TxSubmission2.DIJKSTRA_ERA);
+    TxSubmission2Message.ReplyTxIds decodedAnnounce =
+        assertInstanceOf(
+            TxSubmission2Message.ReplyTxIds.class, TxSubmission2.decode(reader(dijkstraAnnounce)));
+    assertEquals(TxSubmission2.DIJKSTRA_ERA, decodedAnnounce.txIds().getFirst().era());
+    assertArrayEquals(dijkstraAnnounce, TxSubmission2.encode(decodedAnnounce));
+
+    TxSubmission2Message.RequestTxs mixedReq =
+        new TxSubmission2Message.RequestTxs(
+            List.of(a, b), List.of(TxSubmission2.CONWAY_ERA, TxSubmission2.DIJKSTRA_ERA));
+    byte[] encodedMixed = TxSubmission2.encode(mixedReq);
+    TxSubmission2Message.RequestTxs decodedMixed =
+        assertInstanceOf(
+            TxSubmission2Message.RequestTxs.class, TxSubmission2.decode(reader(encodedMixed)));
+    assertEquals(TxSubmission2.CONWAY_ERA, decodedMixed.eraOf(0));
+    assertEquals(TxSubmission2.DIJKSTRA_ERA, decodedMixed.eraOf(1));
+    assertArrayEquals(encodedMixed, TxSubmission2.encode(decodedMixed));
   }
 
   @Test
