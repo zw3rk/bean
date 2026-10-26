@@ -540,7 +540,7 @@ public record DijkstraGenesis(
     LeiosGenesisParams p = leios.get();
     LeiosParams params = leiosParams(slotLengthMs, sizeRb);
     return String.format(
-        (w41.isPresent() ? "rc-2026w42" : "prototype-2026w36")
+        (w41.isPresent() ? "rc-2026w42 line (w42, w43)" : "prototype-2026w36")
             + " · L_hdr=%d L_vote=%d L_diff=%d slots (%d/%d/%d ms @ %d ms/slot),"
             + " N_c=%d, τ=%s/%s, S_EB=%d B, S_EB-tx=%d B, cert gap=%d slots",
         params.lHdr(),

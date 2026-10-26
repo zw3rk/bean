@@ -169,7 +169,8 @@ public enum LeiosPrototype {
 
   /**
    * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w42} (any case,
-   * surrounding blanks ignored) ⇒ that generation; anything else, including the retired {@code
+   * surrounding blanks ignored) ⇒ that generation, where {@code w43}, {@code 2026w43} and {@code
+   * rc-2026w43} are aliases for the same W42 line; anything else, including the retired {@code
    * w35}, {@code w36} and {@code w41} names, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
@@ -177,10 +178,12 @@ public enum LeiosPrototype {
       return Optional.empty();
     }
     return switch (value.trim().toLowerCase(Locale.ROOT)) {
-      case "w42", "2026w42", "rc-2026w42" -> Optional.of(W42);
+      // rc-2026w43 is byte- and rule-identical to the W42 line (owner decision 2026-10-26): the
+      // names w43, 2026w43 and rc-2026w43 assert the same 24-key genesis and arm the same W42.
+      case "w42", "2026w42", "rc-2026w42", "w43", "2026w43", "rc-2026w43" -> Optional.of(W42);
       default ->
           throw new IllegalArgumentException(
-              "-D" + PROPERTY + " may only assert \"w42\", but was \"" + value + "\"");
+              "-D" + PROPERTY + " may only assert \"w42\" (or its alias \"w43\"), but was \"" + value + "\"");
     };
   }
 }

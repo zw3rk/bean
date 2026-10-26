@@ -316,7 +316,10 @@ Mempool capacity, in bytes:
 Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 - `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
-  `dijkstra-genesis.json` is the 24-key W42 document. `w36`, `2026w36` and `prototype-2026w36`
+  `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43` and `rc-2026w43` are aliases
+  for the same assertion: rc-2026w43 is byte- and rule-identical to the W42 line, so there is no
+  separate W43 generation. `w43` against a genesis of any other shape refuses boot, like a
+  contradicting `w42`; an unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
   assert the 16-key W36 document. The property does not select a generation: unset, the key count
   decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
   of this build. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored. W42 arms from a 24-key
@@ -333,7 +336,7 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
-  (rc-2026w42 · …)`.
+  (rc-2026w42 line (w42, w43) · …)`.
 
 ## From-genesis parameter shadow (B1)
 
