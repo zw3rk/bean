@@ -2022,7 +2022,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException("expected set tag 258, got " + tag);
+      }
     }
     long n = r.readArrayHeader();
     boolean indef = n < 0;
@@ -2036,6 +2039,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
       ins.add(new Transaction.Input(txid, ix));
     }
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes in UTxO query set: " + r.remaining());
+    }
     return ins;
   }
 
@@ -2045,12 +2051,18 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (cbor != null) {
       CborReader r = new CborReader(MemorySegment.ofArray(cbor));
       if (r.peekMajorType() == 6) {
-        r.readTag(); // 258 (set)
+        long tag = r.readTag();
+        if (tag != 258) {
+          throw new CborException("expected set tag 258, got " + tag);
+        }
       }
       long n = r.readArrayHeader();
       boolean indef = n < 0;
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         addrs.add(CborSegments.bytes(r.readByteString()));
+      }
+      if (r.hasRemaining()) {
+        throw new CborException("trailing bytes in UTxO query set: " + r.remaining());
       }
     }
     return AddressSet.copyOf(addrs);

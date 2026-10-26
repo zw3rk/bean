@@ -110,12 +110,13 @@ public final class ChainOrder {
   private boolean vrfArmed(SelectView a, SelectView b) {
     return switch (flavor) {
       case VrfTiebreakerFlavor.Unrestricted u -> true;
-      case VrfTiebreakerFlavor.Restricted r -> slotDistance(a.slot(), b.slot()) <= r.maxDistSlots();
+      case VrfTiebreakerFlavor.Restricted r ->
+          Long.compareUnsigned(slotDistance(a.slot(), b.slot()), r.maxDistSlots()) <= 0;
     };
   }
 
   /** Unsigned-safe absolute slot distance (slots are unsigned in the protocol). */
   private static long slotDistance(long s, long t) {
-    return s >= t ? s - t : t - s;
+    return Long.compareUnsigned(s, t) >= 0 ? s - t : t - s;
   }
 }

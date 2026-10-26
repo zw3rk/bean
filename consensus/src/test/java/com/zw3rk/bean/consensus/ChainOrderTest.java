@@ -162,4 +162,21 @@ final class ChainOrderTest {
     assertTrue(
         unrestricted.preferCandidate(ours, farLowerVrf), "no slot-distance gate when unrestricted");
   }
+
+  // ---- T108: the slot distance is unsigned-safe ----
+
+  @Test
+  void unsignedSlotsStraddlingTwoTo63AreNotWithinVrfWindow() {
+    // 10 and 2^63 + 5 are adjacent as SIGNED longs but half the uint64 range apart as slots, so
+    // under Restricted(5) they are incomparable — a signed distance would wrongly arm the tiebreak.
+    SelectView low = view(100, 10L, ISSUER_A, 0, 0x10);
+    SelectView high = view(100, 0x8000_0000_0000_0005L, ISSUER_B, 0, 0x00);
+    assertFalse(
+        order.withinVrfWindow(low, high),
+        "unsigned slot distance 2^63 - 5 >> 5: out of the VRF window");
+    assertFalse(order.withinVrfWindow(high, low), "the window check is symmetric in its arguments");
+    assertTrue(
+        order.withinVrfWindow(low, view(100, 14L, ISSUER_B, 0, 0x00)),
+        "genuinely close slots stay inside the window");
+  }
 }
