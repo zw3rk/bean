@@ -155,6 +155,16 @@ public final class EbTxStore implements AutoCloseable {
   static final int MAX_CONSECUTIVE_ZERO_PROGRESS = 1024;
 
   /**
+   * Test-only post-rename fault hook for the {@link #retainAll} publish path (T102, S3-R7-C3): when
+   * non-null it is thrown right after the staging rename publishes and before the directory force,
+   * so a test can simulate a post-rename directory-force or reopen failure without filesystem
+   * privileges. An {@link UncheckedIOException} or {@link java.io.IOException} thrown here takes
+   * the same self-heal path as a real failure. Null in production; tests must clear it in a {@code
+   * finally}.
+   */
+  static volatile RuntimeException postRenameFailureForTest;
+
+  /**
    * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
    * Equality matches the old hex-key equality exactly; hex is formatted lazily only for error
    * messages.
@@ -688,16 +698,22 @@ public final class EbTxStore implements AutoCloseable {
       }
       Files.move(
           staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      forceDirectory(dir);
       final FileChannel reopened;
       try {
+        // The rename's durability is unproven until the directory force lands; like the reopen
+        // below, a failure here must take the self-heal path, not leave the snapshot pointing at
+        // the unlinked pre-prune inode.
+        if (postRenameFailureForTest != null) {
+          throw postRenameFailureForTest;
+        }
+        forceDirectory(dir);
         reopened =
             FileChannel.open(
                 dataFile,
                 StandardOpenOption.READ,
                 StandardOpenOption.WRITE,
                 LinkOption.NOFOLLOW_LINKS);
-      } catch (IOException reopenFailed) {
+      } catch (UncheckedIOException | IOException publishFailed) {
         // The rename above already published the compacted file, so the old channel now dangles
         // on the unlinked inode: any later put through it would vanish silently. Close it — but
         // keep the survivors' (recomputed, post-compaction) index, so contains/size/get still see
@@ -705,7 +721,7 @@ public final class EbTxStore implements AutoCloseable {
         // ClosedChannelException) self-heals by reopening the live file (reopenAfterClose).
         closeQuietly(current.channel());
         snapshot = new Snapshot(current.channel(), kept(survivors));
-        throw new StorageException("pruning EB tx bodies " + what + " in " + dir, reopenFailed);
+        throw new StorageException("pruning EB tx bodies " + what + " in " + dir, publishFailed);
       }
       // The survivors were written sequentially from offset 0 in file order, so the running
       // `at` already is the new write offset and kept(survivors) is the post-compaction index —

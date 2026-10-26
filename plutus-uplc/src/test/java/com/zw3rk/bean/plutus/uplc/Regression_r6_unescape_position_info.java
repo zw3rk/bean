@@ -17,6 +17,8 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,6 +64,23 @@ final class Regression_r6_unescape_position_info {
     assertDoesNotThrow(
         () -> UplcParser.parse("(program 1.0.0 (con string \"\\65\\x41\\o101\"))"),
         "decimal, hex and octal escapes for 'A' stay accepted");
+  }
+
+  /**
+   * T96 (S2-R7-C1) — only ASCII hex digits belong in a {@code \x} escape: fullwidth Unicode decimal
+   * digits (U+FF11 U+FF12, which {@code Character.digit(..., 16)} scores as {@code 12}) must stay
+   * literal text instead of decoding to U+0012.
+   */
+  @Test
+  void fullwidthDigitsAreNotHexDigits() {
+    UplcAst.Program parsed = UplcParser.parse("(program 1.0.0 (con string \"\\x\uFF11\uFF12\"))");
+    UplcAst.Const.StringValue text =
+        assertInstanceOf(
+            UplcAst.Const.StringValue.class,
+            ((UplcAst.Term.Constant) parsed.term()).value(),
+            "a string constant");
+    assertEquals(
+        "x\uFF11\uFF12", text.value(), "the escape letter and the fullwidth digits stay literal");
   }
 
   private static void assertPositioned(IllegalArgumentException e, String what) {

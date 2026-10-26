@@ -128,6 +128,15 @@ public final class ImmutableDb implements AutoCloseable {
   @FunctionalInterface
   public interface SettledContentVerifier {
     boolean verify(StoredBlock block);
+
+    /**
+     * Bind a settled <em>header</em> to the identity its index entry names it by (T100). The
+     * default passes, preserving the pre-fix posture for verifiers that only check bodies; the
+     * production opener overrides it. A default method keeps this a {@link FunctionalInterface}.
+     */
+    default boolean verifyHeader(StoredHeader header) {
+      return true;
+    }
   }
 
   /**
@@ -150,6 +159,9 @@ public final class ImmutableDb implements AutoCloseable {
 
     /** False until this record's bytes have been bound to {@link #hash} once. Monotone. */
     private volatile boolean verified;
+
+    /** False until this record's header has been bound to {@link #hash} once. Monotone. */
+    private volatile boolean headerVerified;
 
     Entry(
         long blockNo,
@@ -906,7 +918,37 @@ public final class ImmutableDb implements AutoCloseable {
     if (header == null) {
       return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent
     }
-    return Optional.of(new StoredHeader(e.blockNo(), e.slotNo(), e.hash().clone(), header));
+    // CLONE the hash (as in read): e.hash() is the index entry's long-lived array.
+    StoredHeader stored = new StoredHeader(e.blockNo(), e.slotNo(), e.hash().clone(), header);
+    verifyHeaderContent(e, stored);
+    return Optional.of(stored);
+  }
+
+  /**
+   * Bind a freshly materialised header to the identity its index entry names it by, once — the
+   * header-door sibling of {@link #verifyContent}. Only success latches: a refusal is re-derived
+   * (and re-thrown) on every subsequent header read of that entry.
+   */
+  private void verifyHeaderContent(Entry e, StoredHeader header) {
+    SettledContentVerifier verifier = contentVerifier;
+    if (verifier == null || e.verified || e.headerVerified) {
+      return;
+    }
+    synchronized (e) {
+      if (e.verified || e.headerVerified) {
+        return;
+      }
+      boolean ok;
+      try {
+        ok = verifier.verifyHeader(header);
+      } catch (RuntimeException corrupt) {
+        throw refusal(header.blockNo(), header.slotNo(), header.hash(), corrupt);
+      }
+      if (!ok) {
+        throw refusal(header.blockNo(), header.slotNo(), header.hash(), null);
+      }
+      e.headerVerified = true;
+    }
   }
 
   /**
@@ -945,13 +987,17 @@ public final class ImmutableDb implements AutoCloseable {
    * block, and the remedy is the same.
    */
   private StorageException refusal(StoredBlock block, RuntimeException cause) {
+    return refusal(block.blockNo(), block.slotNo(), block.hash(), cause);
+  }
+
+  private StorageException refusal(long blockNo, long slotNo, byte[] hash, RuntimeException cause) {
     String message =
         "settled content verification failed for block "
-            + block.blockNo()
+            + blockNo
             + " (hash "
-            + HexFormat.of().formatHex(block.hash())
+            + HexFormat.of().formatHex(hash)
             + ") at slot "
-            + block.slotNo()
+            + slotNo
             + " in "
             + dir
             + ": "

@@ -209,16 +209,27 @@ final class BuiltinBls {
         Bls12381.finalVerify(mlResultBytes(args, 0), mlResultBytes(args, 1)));
   }
 
+  // The blst-compressed point at infinity carries the 0xC0 compression+infinity flags; an
+  // all-zero array is not a valid encoding and fails uncompress.
+  private static final byte[] G1_IDENTITY = identity(48);
+  private static final byte[] G2_IDENTITY = identity(96);
+
+  private static byte[] identity(int size) {
+    byte[] infinity = new byte[size];
+    infinity[0] = (byte) 0xC0;
+    return infinity;
+  }
+
   static UplcAst.Const blsG1AddAggregate(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_G1_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G1_Element(
-        Bls12381.g1AddAggregate(g1Elem(args, 0), new byte[48]));
+        Bls12381.g1AddAggregate(g1Elem(args, 0), G1_IDENTITY.clone()));
   }
 
   static UplcAst.Const blsG2AddAggregate(List<UplcAst.Const> args) {
     Builtins.checkArgCount("bls12_381_G2_addAggregate", args, 1);
     return new UplcAst.Const.Bls12_381_G2_Element(
-        Bls12381.g2AddAggregate(g2Elem(args, 0), new byte[96]));
+        Bls12381.g2AddAggregate(g2Elem(args, 0), G2_IDENTITY.clone()));
   }
 
   static UplcAst.Const blsG1VerifyAggregate(List<UplcAst.Const> args) {

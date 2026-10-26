@@ -17,6 +17,7 @@
 package com.zw3rk.bean.cbor;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -122,6 +123,26 @@ final class TxEnvelopeTest {
         cat("83", B, W, "f6"), TxEnvelope.dijkstra(HEX.parseHex(B), HEX.parseHex(W), null));
     assertArrayEquals(
         cat("83", B, W, "a0"), TxEnvelope.dijkstra(HEX.parseHex(B), HEX.parseHex(W), aux));
+  }
+
+  /**
+   * T94 (S1-R7-C1) — {@code readBody(byte[])} validates exactly as {@code read(byte[])} does: on a
+   * Dijkstra envelope whose body is framed header-first ({@code 9f ff f1 …}), which decoder version
+   * 9 accepts but version 12 refuses (WS75 D-ENV-RECD-QUIRK), both refuse alike.
+   */
+  @Test
+  void readBodyValidatesLikeReadOnHeaderFirstFraming() {
+    // An indefinite-length tx hash only decodes under DIJKSTRA (12): read(9) must fail while
+    // read(12) and readBody (default 12) must agree on success; readBody returns the body bytes.
+    byte[] bodyIndefHash =
+        HEX.parseHex(
+            "a300d9010281825f581011111111111111111111111111111111"
+                + "581011111111111111111111111111111111ff0001818244010203041a000f4240021a00030d40");
+    byte[] tx = TxEnvelope.dijkstra(bodyIndefHash, HEX.parseHex(W), null);
+    assertThrows(CborException.class, () -> TxEnvelope.read(tx, 9), "read9/indef-hash");
+    TxEnvelope.Parts parts12 =
+        assertDoesNotThrow(() -> TxEnvelope.read(tx, 12), "read12/indef-hash");
+    assertArrayEquals(parts12.body(), TxEnvelope.readBody(tx), "readBody agrees with read(12)");
   }
 
   @Test

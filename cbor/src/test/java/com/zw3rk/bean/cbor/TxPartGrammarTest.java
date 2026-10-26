@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -313,5 +314,41 @@ final class TxPartGrammarTest {
     byte[] map = cat("a2", "00", ADDR, "01", VALUE.ordinary());
     assertArrayEquals(
         cat("a2", "00", ADDR, "01", VALUE.normalized()), TxPartGrammar.normalizeOutput(map));
+  }
+
+  /**
+   * T95 (S1-R7-C2) — a {@code 0x9f} byte inside a byte-string payload is data, not an indefinite
+   * record header: {@code normalize} walks once, finds nothing to rewrite, and returns the same
+   * array on every repeated call (the per-thread memo), while genuine indefinite headers still
+   * rewrite to a new array.
+   */
+  @Test
+  void a9fByteInsideAByteStringIsNotRewalked() {
+    // A definite body whose input tx hash carries a 0x9f byte: the walk succeeds with no edits.
+    String hash9f = "9f" + rep("11", 31);
+    byte[] part =
+        cat("a3" + "00" + "d9010281825820" + hash9f + "00" + "0181" + "82" + ADDR + COIN + FEE);
+    assertSame(part, TxPartGrammar.normalize(part, Part.BODY));
+    assertSame(part, TxPartGrammar.normalize(part, Part.BODY));
+    assertSame(part, TxPartGrammar.normalize(part, Part.BODY));
+
+    // Genuine indefinite headers still rewrite.
+    byte[] ordinary = cat(outputBody(VALUE.ordinary()));
+    byte[] rewritten = TxPartGrammar.normalize(ordinary, Part.BODY);
+    assertNotSame(ordinary, rewritten);
+    assertArrayEquals(cat(outputBody(VALUE.normalized())), rewritten);
+  }
+
+  @Test
+  void a9fByteInsideAnOutputByteStringIsNotRewalked() {
+    // A definite output whose asset policy id carries a 0x9f byte.
+    String value9f = "82" + COIN + "a1581c" + "9f" + rep("00", 27) + "a1416101";
+    byte[] output = cat("82", ADDR, value9f);
+    assertSame(output, TxPartGrammar.normalizeOutput(output));
+    assertSame(output, TxPartGrammar.normalizeOutput(output));
+
+    byte[] ordinaryOut = cat("82", ADDR, VALUE.ordinary());
+    assertArrayEquals(
+        cat("82", ADDR, VALUE.normalized()), TxPartGrammar.normalizeOutput(ordinaryOut));
   }
 }

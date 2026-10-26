@@ -171,6 +171,17 @@ public final class TxPartGrammar {
   /** Walk mode for {@link #normalize}: either indefinite form is accepted, nothing is refused. */
   private static final int ANY_VERSION = -1;
 
+  /**
+   * Per-thread memo of the last part per slot whose walk found nothing to rewrite (T95): the raw
+   * {@code indexOf(0x9f)} trigger fires on any {@code 0x9f} byte — including ones inside hashes,
+   * addresses, and signatures — and each such part would otherwise pay a full structural walk on
+   * every pass. Slots are {@link Part#ordinal()} plus one trailing slot for {@link
+   * #normalizeOutput}; only a part returned unchanged (never a rewrite) is memoized, so a rewritten
+   * array is never shared across callers.
+   */
+  private static final ThreadLocal<byte[][]> LAST_UNCHANGED =
+      ThreadLocal.withInitial(() -> new byte[Part.values().length + 1][]);
+
   /** A definite array header with a one-byte length argument: {@code 0x98 k}. */
   private static final byte ARRAY_UINT8_LENGTH = (byte) 0x98;
 
@@ -418,6 +429,11 @@ public final class TxPartGrammar {
     if (part == null || indexOf(part, (byte) 0x9f) < 0) {
       return part; // no indefinite array at all — the common case, no walk
     }
+    byte[][] lastUnchanged = LAST_UNCHANGED.get();
+    int slot = kind.ordinal();
+    if (lastUnchanged[slot] == part) {
+      return part; // walked before with nothing to rewrite
+    }
     Edits edits = new Edits();
     try {
       CborReader r = reader(part);
@@ -425,7 +441,11 @@ public final class TxPartGrammar {
     } catch (RuntimeException notAPart) {
       return part;
     }
-    return edits.isEmpty() ? part : edits.apply(part);
+    if (edits.isEmpty()) {
+      lastUnchanged[slot] = part;
+      return part;
+    }
+    return edits.apply(part);
   }
 
   /**
@@ -436,13 +456,22 @@ public final class TxPartGrammar {
     if (output == null || indexOf(output, (byte) 0x9f) < 0) {
       return output;
     }
+    byte[][] lastUnchanged = LAST_UNCHANGED.get();
+    int slot = Part.values().length;
+    if (lastUnchanged[slot] == output) {
+      return output; // walked before with nothing to rewrite
+    }
     Edits edits = new Edits();
     try {
       new Walk(reader(output), ANY_VERSION, edits).txOut();
     } catch (RuntimeException notAnOutput) {
       return output;
     }
-    return edits.isEmpty() ? output : edits.apply(output);
+    if (edits.isEmpty()) {
+      lastUnchanged[slot] = output;
+      return output;
+    }
+    return edits.apply(output);
   }
 
   private static CborReader reader(byte[] bytes) {

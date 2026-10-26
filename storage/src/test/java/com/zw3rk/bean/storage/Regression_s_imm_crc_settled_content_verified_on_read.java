@@ -37,10 +37,10 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Regression — <b>S-IMM-CRC</b>, the storage-side half: {@link ImmutableDb} served a settled
  * record's bytes back without ever checking them against the identity the index names them by.
- * {@link Segment}'s framing is length prefixes only — no CRC, no digest — and {@link
- * Segment#read} hands the raw bytes straight through, so a media-decay / torn-write bit flip in a
- * settled body was invisible to the store: it opened cleanly (identity prefix and every length
- * field untouched), indexed cleanly, and was served verbatim on every read.
+ * {@link Segment}'s framing is length prefixes only — no CRC, no digest — and {@link Segment#read}
+ * hands the raw bytes straight through, so a media-decay / torn-write bit flip in a settled body
+ * was invisible to the store: it opened cleanly (identity prefix and every length field untouched),
+ * indexed cleanly, and was served verbatim on every read.
  *
  * <p>Every sibling store in this module already verifies content on the way out — {@code
  * VolatileFragmentStore}'s BVF2 SHA-256, {@code EbTxStore}'s per-record CRC-32, the snapshot base
@@ -117,6 +117,38 @@ final class Regression_s_imm_crc_settled_content_verified_on_read {
   }
 
   /**
+   * T100 (S3-R7-C1) — the header doors must bind the served header bytes to the indexed identity
+   * too: a flipped header byte is REFUSED on {@code atNumberHeader}, {@code getHeader}, {@code
+   * nextHeader}, and {@code tipHeader}, while the intact neighbour's header is still served.
+   */
+  @Test
+  void aFlippedByteInAStoredHeaderIsRefusedOnEveryHeaderDoor(@TempDir Path dir) throws Exception {
+    Fixture fixture = settleTwoBlocks(dir);
+    flipOneHeaderByte(dir, fixture.header(1));
+
+    try (ImmutableDb db = new ImmutableDb(dir, fixture.verifier())) {
+      StorageException refused =
+          assertThrows(
+              StorageException.class,
+              () -> db.atNumberHeader(1),
+              "a settled header whose bytes no longer match the identity they are indexed under"
+                  + " must be REFUSED, never returned (T100)");
+      assertTrue(
+          refused.getMessage().contains("content verification"),
+          "the refusal must name content verification: " + refused.getMessage());
+      assertTrue(refused.getMessage().contains("block 1"), "…and the block it refused");
+
+      assertThrows(StorageException.class, () -> db.getHeader(hashFor(1)));
+      assertThrows(StorageException.class, () -> db.nextHeader(hashFor(0)));
+      assertThrows(StorageException.class, db::tipHeader);
+
+      assertTrue(db.atNumberHeader(0).isPresent(), "the intact neighbour is still served");
+      assertArrayEquals(
+          fixture.header(0), db.atNumberHeader(0).orElseThrow().header(), "…byte-identically");
+    }
+  }
+
+  /**
    * The unverified open — bounded diagnostics, offline tooling, and every test that does not wire a
    * verifier — is unchanged: it still serves the bytes it finds. This is the characterisation of
    * the defect S-IMM-CRC records, and the reason the production open must supply a verifier.
@@ -145,15 +177,29 @@ final class Regression_s_imm_crc_settled_content_verified_on_read {
    * appended. Same contract, no ledger or crypto dependency.
    */
   private record Fixture(
-      Map<Long, byte[]> digests, Map<Long, byte[]> bytes, AtomicLong verifications) {
+      Map<Long, byte[]> digests,
+      Map<Long, byte[]> headerDigests,
+      Map<Long, byte[]> bytes,
+      AtomicLong verifications) {
 
     ImmutableDb.SettledContentVerifier verifier() {
-      return block -> {
-        verifications.incrementAndGet();
-        byte[] expected = digests.get(block.blockNo());
-        return expected != null
-            && MessageDigest.isEqual(
-                expected, digest(block.hash(), block.header(), block.body()));
+      return new ImmutableDb.SettledContentVerifier() {
+        @Override
+        public boolean verify(ImmutableDb.StoredBlock block) {
+          verifications.incrementAndGet();
+          byte[] expected = digests.get(block.blockNo());
+          return expected != null
+              && MessageDigest.isEqual(
+                  expected, digest(block.hash(), block.header(), block.body()));
+        }
+
+        @Override
+        public boolean verifyHeader(ImmutableDb.StoredHeader header) {
+          verifications.incrementAndGet();
+          byte[] expected = headerDigests.get(header.blockNo());
+          return expected != null
+              && MessageDigest.isEqual(expected, headerDigest(header.hash(), header.header()));
+        }
       };
     }
 
@@ -180,6 +226,7 @@ final class Regression_s_imm_crc_settled_content_verified_on_read {
 
   private static Fixture settleTwoBlocks(Path dir) {
     Map<Long, byte[]> digests = new HashMap<>();
+    Map<Long, byte[]> headerDigests = new HashMap<>();
     Map<Long, byte[]> bytes = new HashMap<>();
     try (ImmutableDb db = new ImmutableDb(dir)) {
       for (int n = 0; n < 2; n++) {
@@ -188,10 +235,24 @@ final class Regression_s_imm_crc_settled_content_verified_on_read {
         bytes.put(headerKey(n), header);
         bytes.put(bodyKey(n), body);
         digests.put((long) n, digest(hashFor(n), header, body));
+        headerDigests.put((long) n, headerDigest(hashFor(n), header));
         db.append(n, 100L + n, hashFor(n), header, body);
       }
     }
-    return new Fixture(Map.copyOf(digests), Map.copyOf(bytes), new AtomicLong());
+    return new Fixture(
+        Map.copyOf(digests), Map.copyOf(headerDigests), Map.copyOf(bytes), new AtomicLong());
+  }
+
+  /** Flip one byte of a record's header in the segment file, leaving every length field intact. */
+  private static void flipOneHeaderByte(Path dir, byte[] header) throws IOException {
+    Path segment = dir.resolve("seg-00000000.dat");
+    byte[] raw = Files.readAllBytes(segment);
+    int at = indexOf(raw, header);
+    if (at < 0) {
+      throw new IllegalStateException("the header is not present verbatim in the segment");
+    }
+    raw[at + header.length / 2] ^= 0x01;
+    Files.write(segment, raw);
   }
 
   /** Flip one byte of a record's body in the segment file, leaving every length field intact. */
@@ -225,6 +286,17 @@ final class Regression_s_imm_crc_settled_content_verified_on_read {
       sha256.update(hash);
       sha256.update(header);
       sha256.update(body);
+      return sha256.digest();
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new AssertionError("SHA-256 is required by the Java platform", impossible);
+    }
+  }
+
+  private static byte[] headerDigest(byte[] hash, byte[] header) {
+    try {
+      MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+      sha256.update(hash);
+      sha256.update(header);
       return sha256.digest();
     } catch (NoSuchAlgorithmException impossible) {
       throw new AssertionError("SHA-256 is required by the Java platform", impossible);

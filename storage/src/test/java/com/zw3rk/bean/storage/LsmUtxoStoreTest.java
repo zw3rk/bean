@@ -318,4 +318,46 @@ class LsmUtxoStoreTest {
       }
     }
   }
+
+  /**
+   * T101 (S3-R7-C2) — a manifest whose {@code entryCount} disagrees with the run file's own header
+   * count fails closed on open: the tampered manifest is rewritten with a valid checksum (so the
+   * manifest decoder accepts it) and {@link LsmUtxoStore#open} must refuse it with a {@link
+   * StorageException} naming the disagreement, never serve the mismatched run.
+   */
+  @Test
+  void openRejectsAManifestEntryCountThatDisagreesWithTheRunHeader(@TempDir Path dir)
+      throws Exception {
+    try (var store = LsmUtxoStore.create(dir, BPK)) {
+      store.put(txId(1), 0, coinValue(1_000_001L), 1);
+      store.put(txId(2), 0, coinValue(1_000_002L), 2);
+      store.put(txId(3), 0, coinValue(1_000_003L), 3);
+      store.flush(3);
+    }
+
+    Manifest manifest = Manifest.read(dir);
+    assertEquals(1, manifest.runs().size(), "one flushed run");
+    Manifest.Entry entry = manifest.runs().get(0);
+    Manifest tampered =
+        new Manifest(
+            manifest.nextRunSeq(),
+            manifest.highestFlushedSlot(),
+            java.util.List.of(
+                new Manifest.Entry(
+                    entry.name(),
+                    entry.level(),
+                    entry.minSlot(),
+                    entry.maxSlot(),
+                    entry.entryCount() + 1)));
+    tampered.write(dir);
+
+    StorageException refused =
+        assertThrows(
+            StorageException.class,
+            () -> LsmUtxoStore.open(dir, BPK),
+            "a manifest entryCount that disagrees with the run header count must fail closed");
+    assertTrue(
+        refused.getMessage().contains("disagrees"),
+        "the refusal must name the disagreement: " + refused.getMessage());
+  }
 }

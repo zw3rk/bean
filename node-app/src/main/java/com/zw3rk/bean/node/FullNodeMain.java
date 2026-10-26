@@ -937,6 +937,27 @@ public final class FullNodeMain {
    * pre-Shelley block unreadable. Those records keep the pre-fix posture (served as found); the
    * check covers Conway and Dijkstra, i.e. everything the store has written since Shelley.
    */
+  /**
+   * Content integrity for one settled header read back from the {@link ImmutableDb} (T100,
+   * S3-R7-C1).
+   *
+   * <p>The header doors ({@code getHeader}, {@code nextHeader}, {@code atNumberHeader}, {@code
+   * tipHeader}) used to serve the stored header bytes without binding them to the identity the
+   * index names them under. This is the header-only sibling of {@link #verifySettledBlockContent}:
+   * it re-derives the header's identity (block number, slot, header hash) from the decoded header.
+   * Unparsed eras pass, as for bodies — Byron history carries no recomputable identity here.
+   */
+  static boolean verifySettledHeaderContent(ImmutableDb.StoredHeader block) {
+    // A refusal by the decoder propagates: the store wraps it (WS77).
+    BlockHeader header = BlockHeader.decode(block.header());
+    if (!header.isParsed()) {
+      return true; // Byron and other non-Praos eras carry no recomputable identity here
+    }
+    return header.blockNo() == block.blockNo()
+        && header.slot() == block.slotNo()
+        && Arrays.equals(header.headerHash(), block.hash());
+  }
+
   static boolean verifySettledBlockContent(ImmutableDb.StoredBlock block) {
     // A refusal by a decoder propagates: the store wraps it, so the operator reads the decoder's
     // reason, not only "refused" (WS77). An earlier build may have stored a block this build's
@@ -986,7 +1007,17 @@ public final class FullNodeMain {
         new ImmutableDb(
             dbDir.resolve("immutable"),
             HistoryRetention.sealPolicy(immutableChunk, target),
-            FullNodeMain::verifySettledBlockContent),
+            new ImmutableDb.SettledContentVerifier() {
+              @Override
+              public boolean verify(ImmutableDb.StoredBlock block) {
+                return FullNodeMain.verifySettledBlockContent(block);
+              }
+
+              @Override
+              public boolean verifyHeader(ImmutableDb.StoredHeader header) {
+                return FullNodeMain.verifySettledHeaderContent(header);
+              }
+            }),
         securityParamK,
         dbDir.resolve("volatile-fragment"),
         FullNodeMain::validateRecoveredVolatileBlock,

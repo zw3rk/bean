@@ -440,7 +440,7 @@ public final class UplcParser {
           }
           case 'x' -> {
             int start = i + 1, j = start;
-            while (j < s.length() && Character.digit(s.charAt(j), 16) >= 0) j++;
+            while (j < s.length() && isHexDigit(s.charAt(j))) j++;
             if (j > start) {
               try {
                 sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 16));
@@ -545,11 +545,26 @@ public final class UplcParser {
       return new UplcAst.Program(version, term);
     }
 
-    private static UplcAst.Version parseVersion(String text) {
+    private UplcAst.Version parseVersion(String text) {
       String[] parts = text.split("\\.");
-      if (parts.length != 3) throw new IllegalArgumentException("invalid version: " + text);
-      return new UplcAst.Version(
-          Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+      if (parts.length != 3) {
+        throw error("invalid version: " + text);
+      }
+      int[] numbers = new int[3];
+      for (int i = 0; i < 3; i++) {
+        if (parts[i].isEmpty() || parts[i].charAt(0) == '-') {
+          throw error("invalid version: " + text);
+        }
+        try {
+          numbers[i] = Integer.parseInt(parts[i]);
+        } catch (NumberFormatException e) {
+          throw error("invalid version: " + text + " (" + e.getMessage() + ")");
+        }
+        if (numbers[i] < 0) {
+          throw error("invalid version: " + text);
+        }
+      }
+      return new UplcAst.Version(numbers[0], numbers[1], numbers[2]);
     }
 
     UplcAst.Term parseTerm() {
@@ -728,22 +743,25 @@ public final class UplcParser {
      */
     private UplcAst.Term parseTypedValue(String compoundType) {
       UplcAst.Const value;
+      // The annotation builder concatenates names without whitespace around parens, so a nested
+      // annotation reads "list(pair bool unit)", not "list (pair bool unit)": match on the head
+      // constructor, not on a trailing space, or nested element types skip validation entirely.
+      String head = compoundType == null ? "" : headToken(compoundType);
+      String rest = compoundType == null ? "" : compoundType.substring(head.length()).trim();
       if (current.is(TokenType.LBRACKET)) {
         value = parseListLiteral();
         // Validate (and, for BLS element types, convert) array/list elements
-        if (compoundType != null && compoundType.startsWith("array ")) {
-          String elemType = compoundType.substring(6).trim(); // "bool" from "array bool"
-          value = checkListElements(value, elemType);
+        if ("array".equals(head) && !rest.isEmpty()) {
+          value = checkListElements(value, rest);
           // Array (CIP-138) is a distinct constant type from list.
           value = new UplcAst.Const.ProtoArray(((UplcAst.Const.ProtoList) value).elements());
-        } else if (compoundType != null && compoundType.startsWith("list ")) {
-          String elemType = compoundType.substring(5).trim();
-          value = checkListElements(value, elemType);
+        } else if ("list".equals(head) && !rest.isEmpty()) {
+          value = checkListElements(value, rest);
         }
       } else if (current.is(TokenType.LPAREN)) {
         value = parseCompoundLiteral();
         // Validate pair element types
-        if (compoundType != null && compoundType.startsWith("pair ")) {
+        if ("pair".equals(head) && !rest.isEmpty()) {
           checkPairElements(value, compoundType);
         }
       } else if (current.is(TokenType.INTEGER_LITERAL)) {
@@ -924,39 +942,192 @@ public final class UplcParser {
           converted.add(elem);
           continue;
         }
-        boolean ok =
-            switch (expectedType) {
-              case "bool" -> elem instanceof UplcAst.Const.BoolValue;
-              case "integer" -> elem instanceof UplcAst.Const.IntegerValue;
-              case "bytestring" -> elem instanceof UplcAst.Const.ByteStringValue;
-              case "string" -> elem instanceof UplcAst.Const.StringValue;
-              case "unit" -> elem instanceof UplcAst.Const.UnitValue;
-              case "data" -> elem instanceof UplcAst.Const.DataValue;
-              default -> true; // assume ok for unknown types
-            };
-        if (!ok)
-          throw error(
-              "expected element of type "
-                  + expectedType
-                  + " but got "
-                  + elem.getClass().getSimpleName().replace("$", ""));
+        checkElementAgainstType(elem, expectedType);
       }
       return converted == null ? value : new UplcAst.Const.ProtoList(converted);
+    }
+
+    /**
+     * Check one constant against the type its annotation names: every ground type the constant
+     * grammar knows (including the BLS element types, both {@code mlresult} spellings, and {@code
+     * value}) plus the compound {@code pair}/{@code list}/{@code array} types, after stripping
+     * balanced outer parentheses. A {@code pair} requires a {@link UplcAst.Const.ProtoPair} and
+     * recurses via {@link #checkPairElements}; a {@code list} requires a {@link
+     * UplcAst.Const.ProtoList} and recurses via {@link #checkListElements}; an {@code array}
+     * accepts a {@link UplcAst.Const.ProtoList} or {@link UplcAst.Const.ProtoArray} and checks its
+     * elements against the inner type. Anything else is rejected as an unknown type instead of
+     * being silently assumed well-typed.
+     */
+    private void checkElementAgainstType(UplcAst.Const elem, String expectedType) {
+      String type = stripOuterParens(expectedType == null ? "" : expectedType);
+      switch (type) {
+        case "bool" ->
+            requireElementType(elem instanceof UplcAst.Const.BoolValue, elem, expectedType);
+        case "integer" ->
+            requireElementType(elem instanceof UplcAst.Const.IntegerValue, elem, expectedType);
+        case "bytestring" ->
+            requireElementType(elem instanceof UplcAst.Const.ByteStringValue, elem, expectedType);
+        case "string" ->
+            requireElementType(elem instanceof UplcAst.Const.StringValue, elem, expectedType);
+        case "unit" ->
+            requireElementType(elem instanceof UplcAst.Const.UnitValue, elem, expectedType);
+        case "data" ->
+            requireElementType(elem instanceof UplcAst.Const.DataValue, elem, expectedType);
+        case "bls12_381_G1_element" ->
+            requireElementType(
+                elem instanceof UplcAst.Const.ByteStringValue
+                    || elem instanceof UplcAst.Const.Bls12_381_G1_Element,
+                elem,
+                expectedType);
+        case "bls12_381_G2_element" ->
+            requireElementType(
+                elem instanceof UplcAst.Const.ByteStringValue
+                    || elem instanceof UplcAst.Const.Bls12_381_G2_Element,
+                elem,
+                expectedType);
+        case "bls12_381_mlresult", "bls12_381_MlResult" ->
+            requireElementType(
+                elem instanceof UplcAst.Const.Bls12_381_MlResult, elem, expectedType);
+        case "value" ->
+            requireElementType(elem instanceof UplcAst.Const.ValueValue, elem, expectedType);
+        default -> {
+          // The annotation builder concatenates without whitespace around parens, so a nested
+          // head reads "pair(..."/"list(..."/"array(..." with no separating space: match on the
+          // head constructor, not on a trailing space.
+          String innerHead = headToken(type);
+          String innerRest = type.substring(innerHead.length()).trim();
+          if (("pair".equals(innerHead) || "list".equals(innerHead) || "array".equals(innerHead))
+              && innerRest.isEmpty()) {
+            return; // degenerate head without a body: the old fall-through accepted it, keep that
+          }
+          if ("pair".equals(innerHead)) {
+            requireElementType(elem instanceof UplcAst.Const.ProtoPair, elem, expectedType);
+            checkPairElements(elem, type);
+            return;
+          }
+          if ("list".equals(innerHead)) {
+            requireElementType(elem instanceof UplcAst.Const.ProtoList, elem, expectedType);
+            checkListElements(elem, innerRest);
+            return;
+          }
+          if ("array".equals(innerHead)) {
+            List<UplcAst.Const> nested;
+            if (elem instanceof UplcAst.Const.ProtoList list) {
+              nested = list.elements();
+            } else if (elem instanceof UplcAst.Const.ProtoArray array) {
+              nested = array.elements();
+            } else {
+              throw elementMismatch(elem, expectedType);
+            }
+            for (var nestedElem : nested) {
+              checkElementAgainstType(nestedElem, innerRest);
+            }
+            return;
+          }
+          throw error("unknown type: " + expectedType);
+        }
+      }
+    }
+
+    private void requireElementType(boolean ok, UplcAst.Const elem, String expectedType) {
+      if (!ok) {
+        throw elementMismatch(elem, expectedType);
+      }
+    }
+
+    private IllegalArgumentException elementMismatch(UplcAst.Const elem, String expectedType) {
+      return error(
+          "expected element of type "
+              + expectedType
+              + " but got "
+              + elem.getClass().getSimpleName().replace("$", ""));
+    }
+
+    /**
+     * The head constructor of a compound annotation: {@code list} of {@code list(pair bool unit)}.
+     * Runs to the first space or parenthesis.
+     */
+    private static String headToken(String compoundType) {
+      int i = 0;
+      while (i < compoundType.length()) {
+        char c = compoundType.charAt(i);
+        if (c == ' ' || c == '(' || c == ')') {
+          break;
+        }
+        i++;
+      }
+      return compoundType.substring(0, i);
+    }
+
+    /**
+     * Strip balanced outer parentheses, e.g. {@code (pair bool unit)} to {@code pair bool unit}.
+     */
+    private static String stripOuterParens(String type) {
+      String t = type.trim();
+      while (t.startsWith("(") && t.endsWith(")")) {
+        int depth = 0;
+        boolean balanced = false;
+        for (int i = 0; i < t.length(); i++) {
+          char c = t.charAt(i);
+          if (c == '(') {
+            depth++;
+          } else if (c == ')') {
+            depth--;
+            if (depth == 0) {
+              balanced = i == t.length() - 1;
+              break;
+            }
+          }
+        }
+        if (!balanced) {
+          break;
+        }
+        t = t.substring(1, t.length() - 1).trim();
+      }
+      return t;
     }
 
     /** Check that pair elements match the expected pair type. */
     private void checkPairElements(UplcAst.Const value, String compoundType) {
       if (!(value instanceof UplcAst.Const.ProtoPair pair)) return;
-      String inner =
-          compoundType.startsWith("(")
-              ? compoundType.substring(1, compoundType.length() - 1)
-              : compoundType.substring(5).trim();
-      inner = inner.startsWith("pair ") ? inner.substring(5).trim() : inner.trim();
-      // Parse first type and remainder
-      int parenIdx = inner.indexOf('(');
+      // The annotation builder concatenates without whitespace around parens, so this arrives as
+      // "pair ...", "pair(...)", or "(pair ...)": drop one layer of parens and one "pair" head.
+      String inner = stripOuterParens(compoundType);
+      if ("pair".equals(headToken(inner))) {
+        inner = inner.substring("pair".length()).trim();
+      } else {
+        inner = inner.trim();
+      }
+      if (inner.isEmpty()) {
+        return; // degenerate head without components: the old fall-through accepted it, keep that
+      }
+      // Parse first type and remainder; the first type may itself be parenthesized.
       String firstType;
       String rest;
-      if (parenIdx >= 0) {
+      if (inner.startsWith("(")) {
+        int depth = 0;
+        int end = -1;
+        for (int i = 0; i < inner.length(); i++) {
+          char c = inner.charAt(i);
+          if (c == '(') {
+            depth++;
+          } else if (c == ')') {
+            depth--;
+            if (depth == 0) {
+              end = i;
+              break;
+            }
+          }
+        }
+        if (end < 0) {
+          firstType = inner;
+          rest = "";
+        } else {
+          firstType = inner.substring(0, end + 1).trim();
+          rest = inner.substring(end + 1).trim();
+        }
+      } else if (inner.indexOf('(') >= 0) {
+        int parenIdx = inner.indexOf('(');
         firstType = inner.substring(0, parenIdx).trim();
         rest = inner.substring(parenIdx);
       } else {
@@ -981,22 +1152,7 @@ public final class UplcParser {
     }
 
     private void checkElementType(UplcAst.Const elem, String expectedType) {
-      boolean ok =
-          switch (expectedType) {
-            case "bool" -> elem instanceof UplcAst.Const.BoolValue;
-            case "integer" -> elem instanceof UplcAst.Const.IntegerValue;
-            case "bytestring" -> elem instanceof UplcAst.Const.ByteStringValue;
-            case "string" -> elem instanceof UplcAst.Const.StringValue;
-            case "unit" -> elem instanceof UplcAst.Const.UnitValue;
-            case "data" -> elem instanceof UplcAst.Const.DataValue;
-            default -> true;
-          };
-      if (!ok)
-        throw error(
-            "expected element of type "
-                + expectedType
-                + " but got "
-                + elem.getClass().getSimpleName().replace("$", ""));
+      checkElementAgainstType(elem, expectedType);
     }
 
     /**

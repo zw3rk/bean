@@ -182,7 +182,7 @@ public final class TxEnvelope {
    * {@code body} (hashing, forwarding), this skips two of the three part copies.
    */
   public static byte[] readBody(byte[] tx) {
-    return readBody(tx, CONWAY_DECODER_VERSION);
+    return readBody(tx, DIJKSTRA_DECODER_VERSION);
   }
 
   /**
