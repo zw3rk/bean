@@ -363,6 +363,55 @@ counts. Nothing reads its result.
   `bean_genesis_params_stale_keys_total`, `bean_genesis_params_stale_keys`,
   `bean_genesis_params_fold_failed_total`, `bean_genesis_params_shadow_nanos_total`.
 
+## Mempool parameter shadow (B4, count only)
+
+On a from-genesis boot (the same boot that builds B1) the mempool admits transactions under the
+shelley-genesis scalars, which leave 14 parameters at 0 or empty (min-UTxO, prices, the reference-script
+fee, ExUnits caps, collateral, value size, governance deposits, cost models). The shadow counts what
+the mempool ADMITS that it would reject if it ran on B1's parameters. Admission does not change: the
+mempool offers each first-time admission verdict to a bounded queue, and a daemon thread
+(`mempool-param-shadow`) judges it. Nothing reads the result. The flip of the mempool onto B1 is a
+separate owner decision taken on these counts.
+
+- `-Dcardano.bean.mempool.paramshadow=false` switches it off (default on). Boot line:
+  `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=off
+  origin-split=on`, or `MEMPOOL-PARAM-SHADOW not armed: <reason>` (switched off, a boot that did not
+  arm the mempool from genesis, no B1).
+- `-Dcardano.bean.mempool.paramshadow.sample=N` judges one tx in N (default 1). A sampled run cannot
+  gate the flip.
+- It is armed after the boot re-fold, so B1 already holds every update the chain enacted. It judges
+  under B1's ENACTED parameters of the epoch of the slot the mempool judged at.
+- Rules (metric label `rule`): `min_utxo`, `value_size`, `min_fee_script`, `min_fee_refscript`,
+  `ex_units_tx`, `collateral_percent`, `collateral_inputs`, `script_integrity`,
+  `gov_proposal_deposit`, `drep_deposit`, `deposit_conservation`; controls that must stay 0:
+  `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged (B5). A tx the
+  Dijkstra seam judges (hierarchy, guard, PlutusV4) is skipped (`skipped{reason="seam"}`).
+- Log: the first 5 examples per rule and origin, `[mempool-param-shadow] WOULD-REJECT rule=<r> tx=<id>
+  epoch=<e> origin=<local|relayed> real=ADMITTED g=pass b1=<reason>` (and `WOULD-ADMIT`), and one
+  `MEMPOOL-PARAM-SHADOW epoch=<e> judged=... would_reject_txs=... dropped=... clean_epochs=...` line
+  per epoch.
+- Metrics (`bean_mempool_param_shadow_`): `enabled`, `judged_total{origin}`,
+  `would_reject_total{rule,origin}`, `would_reject_txs_total{origin}`, `would_admit_total{rule,origin}`,
+  `dropped_total`, `skipped_total{reason}`, `errors_total`, `enqueue_nanos_total` (admission thread),
+  `eval_nanos_total` (worker), `queue_depth`, `clean_epochs`, `last_would_reject_epoch`,
+  `view_differs_epochs_total`. Counters are cumulative: read marginal rates between scrapes. Read
+  `origin="relayed"` first: a relayed tx already passed a stock node's mempool, so a would-reject there
+  is a B1 error.
+- Flip signal: `clean_epochs >= 3` with `sample=1`, `dropped_total` unchanged, every
+  `would_reject_*` and `would_admit_*` at 0, and traffic in those epochs (`judged_total` rising).
+- Cost, measured locally (laptop, load 12 to 30, so noisy; see
+  `bean-agent-work/claude/leios-w42/B4-local-AB-2026-10-26.txt` and the design note): the admission thread
+  spends about 0.2 us per tx in the shadow (admit itself about 145 us); the worker about 0.7 us (no-op)
+  and 1.2 us (full rules) per tx. The default-on decision rests on that local A/B only.
+- **Pending: the flood measurement.** The same A/B at the flood rate (~180 tx/s aggregate,
+  `bean-wallet flood --roll-forward --chains 1`) on the Leios node has NOT been run. It needs a
+  reload of darwin-2 with a bundle that contains this change, which the owner has deferred. Until it
+  is run, the claim "does not slow admission at the flood rate" rests on the local numbers; read
+  `bean_mempool_param_shadow_enqueue_nanos_total`, `..._dropped_total` and `..._queue_depth` from the
+  first scrapes after that reload.
+- Local A/B: `B4_BENCH=1 nix develop -c gradle :node-app:test --tests '*B4AdmissionBenchTest*'`
+  (about 8 minutes, prints and writes the table to `B4_BENCH_OUT`); it self-skips without `B4_BENCH`.
+
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 
 Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before
