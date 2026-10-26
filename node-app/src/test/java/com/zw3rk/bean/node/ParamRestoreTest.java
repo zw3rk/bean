@@ -34,8 +34,8 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
-import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.ParamScheduleAuthority.Decision;
@@ -144,36 +144,36 @@ final class ParamRestoreTest {
   private static byte[] stateAround(byte[] pparams, byte[] prev) {
     CborWriter w =
         new CborWriter()
-        .writeArrayHeader(2)
-        .writeUInt(1)
-        .writeArrayHeader(1)
-        .writeArrayHeader(1)
-        .writeArrayHeader(2)
-        .writeArrayHeader(3)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeArrayHeader(2)
-        .writeUInt(2)
-        .writeArrayHeader(2)
-        .writeUInt(0)
-        .writeArrayHeader(4)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeArrayHeader(2)
-        .writeUInt(0)
-        .writeArrayHeader(2)
-        .writeUInt(0)
-        .writeArrayHeader(4)
-        .writeMapHeader(0)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeArrayHeader(prev == null ? 4 : 5)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeUInt(0)
-        .writeEncoded(pparams);
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeArrayHeader(3)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(4)
+            .writeMapHeader(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(prev == null ? 4 : 5)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeEncoded(pparams);
     if (prev != null) {
       w.writeEncoded(prev);
     }
@@ -216,8 +216,7 @@ final class ParamRestoreTest {
     out[0] =
         captureOut(
             () ->
-                seeded[0] =
-                    ParamRestore.apply(l, null, stateAround(conwayArray()), 24, dir, null));
+                seeded[0] = ParamRestore.apply(l, null, stateAround(conwayArray()), 24, dir, null));
     assertFalse(seeded[0].arrayCarriedLeiosKeys());
     assertEquals(40_000, l.paramsFor(24).sizeEb(), "genesis values");
     assertTrue(out[0].contains("no Leios keys"), out[0]);
@@ -323,8 +322,7 @@ final class ParamRestoreTest {
     byte[] tooBig =
         new CborWriter()
             .writeArrayHeader(2)
-            .writeBytes(
-                EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))).encode())
+            .writeBytes(EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))).encode())
             .writeNull()
             .toByteArray();
     assertTrue(ParamRestore.payloadCheck(w42, null).problem(tooBig).contains("cannot be applied"));
@@ -349,8 +347,7 @@ final class ParamRestoreTest {
   void aCommitteeSizeChangeIntoTheSnapshotEpochSeatsItWithThePreviousSize(@TempDir Path dir) {
     LeiosParamsSchedule l = leios();
     byte[] state =
-        stateAround(
-            dijkstraArray(308_000, 2_000_000, 500), dijkstraArray(308_000, 2_000_000, 900));
+        stateAround(dijkstraArray(308_000, 2_000_000, 500), dijkstraArray(308_000, 2_000_000, 900));
     ParamRestore.apply(l, null, state, 24, dir, null);
 
     assertEquals(500, l.paramsFor(24).committeeSize(), "the current array is epoch 24's");
@@ -366,8 +363,7 @@ final class ParamRestoreTest {
   @Test
   void withoutAPreviousArrayTheCurrentOneAnswersBelowAndTheLineSaysSo(@TempDir Path dir) {
     LeiosParamsSchedule l = leios();
-    ParamRestore.apply(
-        l, null, stateAround(dijkstraArray(308_000, 2_000_000, 500)), 24, dir, null);
+    ParamRestore.apply(l, null, stateAround(dijkstraArray(308_000, 2_000_000, 500)), 24, dir, null);
     assertEquals(500, l.paramsFor(23).committeeSize(), "today's behaviour");
     assertTrue(l.describe().contains("no previous array"), l.describe());
 
@@ -459,6 +455,63 @@ final class ParamRestoreTest {
   }
 
   @Test
+  void aSinkFailureAlsoTurnsTheGaugeZeroAndWithholdsTheSidecar() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m = monitor(epochs);
+    LeiosParamsSchedule l = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    RefScriptCapSchedule c = caps();
+    m.setEnactedParameterUpdatesSink(ValidationStage.enactedUpdatesSink(l, c, null, null));
+    Decision boot =
+        ParamScheduleAuthority.decide(
+            true, true, false, 0, 0, new ParamRestore.Seeded(true, false));
+    var source = ValidationStage.paramHistorySource(l, c, epochs, m);
+    Point p = Point.at(epochs.firstSlotOf(1030) + 5, new byte[32]);
+    assertTrue(source.apply(p).isPresent());
+
+    // Force the sink itself to fail (e.g. an update rejected by LeiosParamsSchedule under W42)
+    // while still delivering to the reference-script cap schedule.
+    byte[] badLeiosAndValidCap =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(35)
+            .writeUInt(300_000)
+            .writeUInt(45)
+            .writeUInt(600_001)
+            .toByteArray();
+    var combinedSink =
+        ValidationStage.enactedUpdatesSink(
+            l,
+            c,
+            new com.zw3rk.bean.ledger.conway.Mempool(
+                new java.util.HashMap<>(),
+                new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0),
+                -1,
+                1 << 20),
+            new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0));
+    assertThrows(
+        RuntimeException.class, () -> combinedSink.accept(1001L, List.of(badLeiosAndValidCap)));
+    assertEquals(
+        List.of(1001L),
+        c.changeEpochs(),
+        "a LeiosParamsSchedule failure must not skip RefScriptCapSchedule delivery");
+
+    m.setEnactedParameterUpdatesSink(
+        (epoch, updates) -> l.enact(epoch, List.of(badLeiosAndValidCap)));
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    try {
+      System.setErr(new PrintStream(err, true));
+      m.enactedIdsForEpoch(1001);
+      assertTrue(source.apply(p).isEmpty(), "sidecar withheld after sink failure");
+    } finally {
+      System.setErr(saved);
+    }
+    String after = ParamScheduleAuthority.prometheus(l, c, boot, m);
+    assertTrue(after.contains("source=\"snapshot-array\"} 0"), after);
+    assertTrue(after.contains("bean_ratify_enact_candidate_failed_total 1"), after);
+  }
+
+  @Test
   void thePayloadRoundTripsForEitherScheduleAbsent() {
     LeiosParamsSchedule l = leios();
     l.enact(24, List.of(ebLimits(308_000, 2_000_000)));
@@ -500,8 +553,7 @@ final class ParamRestoreTest {
   @Test
   void aCandidateFailureAfterASnapshotSeedMakesItNonAuthoritativeAndIsCarried() {
     Decision d =
-        ParamScheduleAuthority.decide(
-            true, true, false, 0, 3, new ParamRestore.Seeded(true, true));
+        ParamScheduleAuthority.decide(true, true, false, 0, 3, new ParamRestore.Seeded(true, true));
     assertFalse(d.authoritative());
     assertEquals(Source.CHECKPOINT_SIDECAR, d.source());
     assertEquals(3L, d.candidateFailures());
@@ -575,8 +627,7 @@ final class ParamRestoreTest {
     l.enact(24, List.of(ebLimits(308_000, 2_000_000)));
     c.enact(
         24,
-        List.of(
-            new CborWriter().writeMapHeader(1).writeUInt(35).writeUInt(300_000).toByteArray()));
+        List.of(new CborWriter().writeMapHeader(1).writeUInt(35).writeUInt(300_000).toByteArray()));
     ValidationStage.rolledBackSink(l, c).accept(23L);
     assertTrue(l.changeEpochs().isEmpty());
     assertTrue(c.changeEpochs().isEmpty());

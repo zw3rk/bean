@@ -153,6 +153,34 @@ final class Regression_dijkstra_pp31_from_genesis {
     assertEquals(204_800, forgePParams(mempool).maxRefScriptSizePerTx());
   }
 
+  /** (−) A rollback across a cap-changing boundary restores the mempool's caps immediately. */
+  @Test
+  void aRollbackRestoresTheMempoolCapsAndAllowsReEnactment() throws Exception {
+    RefScriptCapSchedule caps = new RefScriptCapSchedule(1_048_576, 204_800);
+    Mempool mempool = armedFromGenesis(caps);
+    BiConsumer<Long, List<byte[]>> sink =
+        ValidationStage.enactedUpdatesSink(null, caps, mempool, shelley().protocolParams());
+
+    sink.accept(5L, List.of(update(34, 2_097_152, 35, 409_600)));
+    assertEquals(2_097_152, forgePParams(mempool).maxRefScriptSizePerBlock());
+    assertEquals(409_600, forgePParams(mempool).refScriptSizeCapPerTx());
+
+    ValidationStage.rolledBackSink(null, caps).accept(4L);
+    assertEquals(
+        1_048_576,
+        forgePParams(mempool).maxRefScriptSizePerBlock(),
+        "rollback to epoch 4 restores epoch 4's per-block cap in the mempool");
+    assertEquals(
+        204_800,
+        forgePParams(mempool).refScriptSizeCapPerTx(),
+        "rollback to epoch 4 restores epoch 4's per-tx cap in the mempool");
+
+    // Re-crossing epoch 5 with the same update re-publishes epoch 5's caps to the mempool.
+    sink.accept(5L, List.of(update(34, 2_097_152, 35, 409_600)));
+    assertEquals(2_097_152, forgePParams(mempool).maxRefScriptSizePerBlock());
+    assertEquals(409_600, forgePParams(mempool).refScriptSizeCapPerTx());
+  }
+
   /** (+) The Leios schedule (EB caps, key 48) is still fed beside the reference-script caps. */
   @Test
   void theLeiosScheduleIsStillFed() throws Exception {

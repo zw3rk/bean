@@ -39,10 +39,10 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 /**
- * PARAM-RESTORE phase 1: when the RATIFY candidate for a boundary cannot be computed,
- * {@link RatifyMonitor#enactedIdsForEpoch} still answers empty (unchanged), but the failure is now
- * counted and logged, and the governed-parameter sink is not called, so the schedule keeps the
- * entry it had. Before this, the boundary was skipped without a trace.
+ * PARAM-RESTORE phase 1: when the RATIFY candidate for a boundary cannot be computed, {@link
+ * RatifyMonitor#enactedIdsForEpoch} still answers empty (unchanged), but the failure is now counted
+ * and logged, and the governed-parameter sink is not called, so the schedule keeps the entry it
+ * had. Before this, the boundary was skipped without a trace.
  */
 final class RatifyMonitorEnactCandidateFailureTest {
 
@@ -121,5 +121,34 @@ final class RatifyMonitorEnactCandidateFailureTest {
     assertEquals(0L, m.enactCandidateFailures());
     assertEquals(List.of(1001L), delivered, "an empty enactment is still delivered (clears)");
     assertTrue(!err.toString().contains("failed"), err.toString());
+  }
+
+  @Test
+  void aThrowingParameterUpdatesSinkIsCountedLoggedAndStillReturnsIds() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m = monitor(epochs, () -> GovState.EMPTY);
+    m.setEnactedParameterUpdatesSink(
+        (epoch, updates) -> {
+          throw new IllegalArgumentException("schedule rejected update");
+        });
+
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    List<?> ids;
+    try {
+      System.setErr(new PrintStream(err, true));
+      ids = m.enactedIdsForEpoch(1001);
+    } finally {
+      System.setErr(saved);
+    }
+
+    assertTrue(ids.isEmpty(), "deposit-return enacted ids are still answered");
+    assertEquals(
+        1L,
+        m.enactCandidateFailures(),
+        "a failed sink delivery leaves the schedule incomplete and must be counted");
+    String log = err.toString();
+    assertTrue(log.contains("enacted parameter updates for epoch 1001 not delivered"), log);
+    assertTrue(log.contains("schedule rejected update"), log);
   }
 }

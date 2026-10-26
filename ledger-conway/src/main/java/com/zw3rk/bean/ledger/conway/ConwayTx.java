@@ -2499,7 +2499,21 @@ public final class ConwayTx {
               requireNonEmptyField(protocolMajor, plutusV1.isEmpty(), "Plutus V1 scripts");
             }
             case 4 -> { // plutus_data (set / list)
-              forEachSetItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
+              // From PV 12 the key-4 reader is noDuplicatesDatsDecoder
+              // (noDuplicateNonEmptySetAsMapDecoderAnn keyed by hashData, Alonzo/TxWits.hs:334-362
+              // at 505fa722). Below PV 12 Map.fromElems hashData collapses duplicates without
+              // failing.
+              Set<BytesKey> seenDatumHashes = protocolMajor >= 12 ? new HashSet<>() : null;
+              forEachSetItem(
+                  r,
+                  () -> {
+                    byte[] rawDatum = bytes(r.readRawItem());
+                    if (seenDatumHashes != null
+                        && !seenDatumHashes.add(BytesKey.of(Blake2b.hash256(rawDatum)))) {
+                      throw new CborException("duplicate plutus_data hash in witness_set key 4");
+                    }
+                    plutusDatums.add(rawDatum);
+                  });
               requireNonEmptyField(protocolMajor, plutusDatums.isEmpty(), "Plutus data");
             }
             case 5 -> { // redeemers. PV12 refuses a non-map here; the list form stays legal below.

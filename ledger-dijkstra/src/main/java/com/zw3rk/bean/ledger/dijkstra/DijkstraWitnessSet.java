@@ -22,6 +22,8 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -104,6 +106,7 @@ public final class DijkstraWitnessSet {
   // was misclassified as the guard arm / guarding redeemer — a malformed witness set reported as a
   // recognised novelty, which would let it borrow that novelty's deferral wording.
   private static final long KEY_NATIVE_SCRIPTS = 1;
+  private static final long KEY_PLUTUS_DATA = 4;
   private static final long KEY_REDEEMERS = 5;
   private static final long KEY_PLUTUS_V4_SCRIPTS = 8;
   private static final long NATIVE_SCRIPT_REQUIRE_GUARD_TAG = 6;
@@ -321,6 +324,8 @@ public final class DijkstraWitnessSet {
         byte[] scripts = CborSegments.bytes(r.readRawItem());
         scanNativeScripts(new CborReader(MemorySegment.ofArray(scripts)), true);
         requireNativeScriptRecords(scripts);
+      } else if (key == KEY_PLUTUS_DATA) {
+        requirePlutusData(r);
       } else if (key == KEY_PLUTUS_V4_SCRIPTS && plutusV4Key) {
         requirePlutusV4Scripts(r);
       } else {
@@ -329,6 +334,28 @@ public final class DijkstraWitnessSet {
     }
     if (r.hasRemaining()) {
       throw new CborException("trailing bytes after transaction_witness_set");
+    }
+  }
+
+  private static void requirePlutusData(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException(
+            "plutus_data set tag must be 258, was " + Long.toUnsignedString(tag));
+      }
+    }
+    long count = r.readArrayHeader();
+    Set<BytesKey> seen = new HashSet<>();
+    for (long i = 0; count < 0 ? !r.tryReadBreak() : i < count; i++) {
+      byte[] rawDatum = CborSegments.bytes(r.readRawItem());
+      if (!seen.add(BytesKey.of(Blake2b.hash256(rawDatum)))) {
+        throw new CborException("duplicate plutus_data hash in witness_set key 4");
+      }
+    }
+    if (seen.isEmpty()) {
+      throw new IllegalStateException(
+          "the Plutus data field is present and empty (not allowed from PV 9)");
     }
   }
 

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
+import java.util.function.LongConsumer;
 
 /**
  * DIJKSTRA-PP31-FROMGENESIS — Dijkstra's two governed reference-script caps <b>per epoch</b>: the
@@ -36,8 +37,8 @@ import java.util.function.BiConsumer;
  *
  * <p>A snapshot boot decodes both from the served Dijkstra array ({@code SnapshotLoader}). A
  * from-genesis boot has no such array: its mempool runs on the shelley-genesis scalars, so the
- * forge's per-block budget and the per-transaction admission cap fell back to Conway's constants
- * (1 MiB and 200 KiB) whatever the network declared or later enacted. This schedule is that boot's
+ * forge's per-block budget and the per-transaction admission cap fell back to Conway's constants (1
+ * MiB and 200 KiB) whatever the network declared or later enacted. This schedule is that boot's
  * source, fed like {@link com.zw3rk.bean.node.leios.LeiosParamsSchedule} (the EB caps, keys
  * 40–48) from the RATIFY monitor's enacted updates, keyed by the entering epoch; the same boundary
  * rule applies (enactment happens only at an epoch boundary, so a value is in force from the first
@@ -63,6 +64,9 @@ public final class RefScriptCapSchedule {
 
   /** Entering epoch → the caps in force from that epoch (derived from the above). */
   private TreeMap<Long, Caps> inForce = new TreeMap<>();
+
+  /** Bound by {@link #mempoolSink} so {@link #discardAfter} restores the mempool's caps. */
+  private LongConsumer mempoolRollback;
 
   /**
    * @param perBlock the genesis {@code maxRefScriptSizePerBlock}, or {@code -1} when unset
@@ -198,14 +202,21 @@ public final class RefScriptCapSchedule {
   }
 
   /**
-   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it; drops
-   * the entries above {@code epoch}. The re-crossing, if any, enacts again (replacing).
+   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it; drops the
+   * entries above {@code epoch}. The re-crossing, if any, enacts again (replacing).
    */
-  public synchronized void discardAfter(long epoch) {
-    if (enacted.isEmpty() || enacted.lastKey() <= epoch) {
-      return;
+  public void discardAfter(long epoch) {
+    LongConsumer hook;
+    synchronized (this) {
+      if (enacted.isEmpty() || enacted.lastKey() <= epoch) {
+        return;
+      }
+      install(new TreeMap<>(enacted.headMap(epoch, true)), base, baseEpoch);
+      hook = this.mempoolRollback;
     }
-    install(new TreeMap<>(enacted.headMap(epoch, true)), base, baseEpoch);
+    if (hook != null) {
+      hook.accept(epoch);
+    }
   }
 
   /**
@@ -216,6 +227,16 @@ public final class RefScriptCapSchedule {
    */
   public BiConsumer<Long, List<byte[]>> mempoolSink(Mempool mempool, ProtocolParams base) {
     ProtocolParams[] last = {applyGenesis(base)};
+    synchronized (this) {
+      this.mempoolRollback =
+          epoch -> {
+            ProtocolParams now = applyTo(base, epoch);
+            if (!now.equals(last[0])) {
+              mempool.setProtocolParams(now);
+              last[0] = now;
+            }
+          };
+    }
     return (epoch, updates) -> {
       enact(epoch, updates);
       ProtocolParams now = applyTo(base, epoch);

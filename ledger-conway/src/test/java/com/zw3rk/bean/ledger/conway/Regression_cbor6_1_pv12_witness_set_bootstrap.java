@@ -139,4 +139,20 @@ final class Regression_cbor6_1_pv12_witness_set_bootstrap {
           1, ConwayTx.decodeWitnessSet(ws, major).bootstrapWitnesses().size(), "PV " + major);
     }
   }
+
+  /** (-) Duplicate plutus_data items (key 4) with the same datum hash are refused from PV 12. */
+  @Test
+  void duplicatePlutusDataRefusedAtPv12() {
+    byte[] datumA = hex("182a"); // int 42
+    byte[] datumB = hex("182b"); // int 43
+    byte[] dupWs = wits(4, cat(hex("82"), datumA, datumA));
+    CborException refused =
+        assertThrows(CborException.class, () -> ConwayTx.decodeWitnessSet(dupWs, 12));
+    assertTrue(refused.getMessage().contains("duplicate plutus_data hash"), refused.getMessage());
+    for (int major : new int[] {9, 10, 11}) {
+      assertEquals(2, ConwayTx.decodeWitnessSet(dupWs, major).plutusDatums().size(), "PV " + major);
+    }
+    byte[] distinctWs = wits(4, cat(hex("82"), datumA, datumB));
+    assertEquals(2, ConwayTx.decodeWitnessSet(distinctWs, 12).plutusDatums().size());
+  }
 }

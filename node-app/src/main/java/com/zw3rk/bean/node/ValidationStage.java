@@ -183,8 +183,8 @@ final class ValidationStage {
 
   /**
    * PARAM-RESTORE (phase 2): the source of the checkpoint's parameter-history sidecar. Once the
-   * RATIFY candidate has failed at any boundary the schedules lack that boundary's enactment, and
-   * a history written now would be restored later as if complete (and reported authoritative). So
+   * RATIFY candidate has failed at any boundary the schedules lack that boundary's enactment, and a
+   * history written now would be restored later as if complete (and reported authoritative). So
    * from then on no sidecar is written: {@code validate} refuses the resume and the node folds
    * afresh, which counts the failure again. Logged once.
    */
@@ -317,8 +317,24 @@ final class ValidationStage {
       return leiosParamsSchedule::enact;
     }
     return (epoch, updates) -> {
-      leiosParamsSchedule.enact(epoch, updates);
-      caps.accept(epoch, updates);
+      RuntimeException failure = null;
+      try {
+        leiosParamsSchedule.enact(epoch, updates);
+      } catch (RuntimeException e) {
+        failure = e;
+      }
+      try {
+        caps.accept(epoch, updates);
+      } catch (RuntimeException e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+      if (failure != null) {
+        throw failure;
+      }
     };
   }
 }
