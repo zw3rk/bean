@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -38,6 +39,9 @@ import com.zw3rk.bean.ledger.conway.Governance.UnitInterval;
 import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.lang.foreign.MemorySegment;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -407,5 +411,65 @@ final class GovStateCheckpointCodecTest {
         IllegalStateException.class,
         () -> GovStateCheckpointCodec.decode(w.toByteArray()),
         "an unsupported format version must be rejected");
+  }
+
+  /**
+   * T105 — a {@code 2^32} gov-action discriminant must not alias to discriminant 0 on the {@code
+   * (int)} narrowing: it fails closed with {@code IllegalStateException}.
+   */
+  @Test
+  void govActionDiscriminantAt2Pow32IsRejected() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(1).writeUInt(0x1_0000_0000L);
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> readGovAction(w.toByteArray()),
+            "a 2^32 gov-action discriminant must fail closed, never decode as 0");
+    assertTrue(
+        refused.getMessage().contains("unknown gov_action discriminant"),
+        "the refusal names the discriminant: " + refused.getMessage());
+  }
+
+  /**
+   * T105 — a {@code 2^32} DRep discriminant must not alias to discriminant 0 on the {@code (int)}
+   * narrowing: it fails closed with {@code IllegalStateException}.
+   */
+  @Test
+  void drepDiscriminantAt2Pow32IsRejected() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(1).writeUInt(0x1_0000_0000L);
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> readDRep(w.toByteArray()),
+            "a 2^32 DRep discriminant must fail closed, never decode as 0");
+    assertTrue(
+        refused.getMessage().contains("unknown drep discriminant"),
+        "the refusal names the discriminant: " + refused.getMessage());
+  }
+
+  private static void readGovAction(byte[] cbor) {
+    invokeReader("readGovAction", cbor);
+  }
+
+  private static void readDRep(byte[] cbor) {
+    invokeReader("readDRep", cbor);
+  }
+
+  /** Invoke a private {@code (CborReader) -> ...} reader, unwrapping its failure. */
+  private static void invokeReader(String method, byte[] cbor) {
+    try {
+      Method m = GovStateCheckpointCodec.class.getDeclaredMethod(method, CborReader.class);
+      m.setAccessible(true);
+      m.invoke(null, new CborReader(MemorySegment.ofArray(cbor)));
+    } catch (InvocationTargetException e) {
+      if (e.getCause() instanceof RuntimeException re) {
+        throw re;
+      }
+      throw new AssertionError(e.getCause());
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
   }
 }

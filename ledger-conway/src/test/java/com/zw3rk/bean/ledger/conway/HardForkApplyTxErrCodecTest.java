@@ -284,4 +284,151 @@ final class HardForkApplyTxErrCodecTest {
     assertTrue(
         majorType == 4, "reject reason must start as a CBOR array (major 4), never text (3)");
   }
+
+  /**
+   * T103 — a Conway {@code InvalidPrevGovActionId} whose {@code govAction} array is indefinite
+   * decodes the anchor exactly like the definite twin (mirroring the Dijkstra arm).
+   */
+  @Test
+  void invalidPrevGovActionIdWithIndefiniteGovActionDecodesTheAnchor() {
+    byte[] anchorHash = filled(32, 0xCD);
+    String url = "https://example.com/a";
+    byte[] cbor =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InvalidPrevGovActionId(6, url, anchorHash));
+    // govAction [6] followed by the anchor array: 81 06 82 — patched to indefinite 9f 06 ff 82.
+    byte[] indef =
+        spliceOnce(
+            cbor,
+            new byte[] {(byte) 0x81, (byte) 0x06, (byte) 0x82},
+            new byte[] {(byte) 0x9f, (byte) 0x06, (byte) 0xff, (byte) 0x82});
+    ConwayApplyTxErr.InvalidPrevGovActionId back =
+        assertInstanceOf(
+            ConwayApplyTxErr.InvalidPrevGovActionId.class,
+            HardForkApplyTxErrCodec.decodeFirst(indef).orElseThrow());
+    assertEquals(6, back.govActionType());
+    assertEquals(url, back.anchorUrl());
+    assertArrayEquals(anchorHash, back.anchorHash());
+  }
+
+  /**
+   * T104 — a {@code 2^32 + k} govAction type must not alias to the small {@code int} {@code k}:
+   * {@code decodeFirst} fails closed (its {@code catch (RuntimeException) -> empty} contract)
+   * instead of returning the type-6 failure.
+   */
+  @Test
+  void widenedGovActionTypeDoesNotAliasToASmallInt() {
+    byte[] cbor =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.InvalidPrevGovActionId(
+                6, "https://example.com/a", filled(32, 0xCD)));
+    assertEquals(
+        6,
+        assertInstanceOf(
+                ConwayApplyTxErr.InvalidPrevGovActionId.class,
+                HardForkApplyTxErrCodec.decodeFirst(cbor).orElseThrow())
+            .govActionType(),
+        "the narrow twin decodes as type 6");
+    // Widen only the govAction type uint to 2^32 + 6, keeping the array definite.
+    byte[] patched =
+        spliceOnce(
+            cbor,
+            new byte[] {(byte) 0x81, (byte) 0x06, (byte) 0x82},
+            new byte[] {
+              (byte) 0x81,
+              (byte) 0x1b,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x01,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x06,
+              (byte) 0x82
+            });
+    assertTrue(
+        HardForkApplyTxErrCodec.decodeFirst(patched).isEmpty(),
+        "a 2^32 + 6 govAction type must fail closed, never decode as type 6");
+  }
+
+  /**
+   * T104 — a {@code 2^32 + k} Voter tag must not alias to the small {@code int} {@code k}: {@code
+   * decodeFirst} fails closed (its {@code catch (RuntimeException) -> empty} contract) instead of
+   * returning the tag-2 voter.
+   */
+  @Test
+  void widenedVoterTagDoesNotAliasToASmallInt() {
+    byte[] cbor =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.VotersDoNotExist(
+                List.of(new ConwayApplyTxErr.Voter(2, filled(32, 0xAB)))));
+    assertEquals(
+        2,
+        assertInstanceOf(
+                ConwayApplyTxErr.VotersDoNotExist.class,
+                HardForkApplyTxErrCodec.decodeFirst(cbor).orElseThrow())
+            .voters()
+            .get(0)
+            .tag(),
+        "the narrow twin decodes with tag 2");
+    // Voter [2, h32] opens with 82 02 5820 ab — widen only the tag uint to 2^32 + 2.
+    byte[] patched =
+        spliceOnce(
+            cbor,
+            new byte[] {(byte) 0x82, (byte) 0x02, (byte) 0x58, (byte) 0x20, (byte) 0xAB},
+            new byte[] {
+              (byte) 0x82,
+              (byte) 0x1b,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x01,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x00,
+              (byte) 0x02,
+              (byte) 0x58,
+              (byte) 0x20,
+              (byte) 0xAB
+            });
+    assertTrue(
+        HardForkApplyTxErrCodec.decodeFirst(patched).isEmpty(),
+        "a 2^32 + 2 Voter tag must fail closed, never decode as tag 2");
+  }
+
+  /**
+   * Replace the single occurrence of {@code needle} in {@code cbor} with {@code replacement}; the
+   * occurrence must be unique so the patch cannot silently hit the wrong site if the encoder
+   * changes shape.
+   */
+  private static byte[] spliceOnce(byte[] cbor, byte[] needle, byte[] replacement) {
+    int first = indexOf(cbor, needle, 0);
+    assertTrue(first >= 0, "the patch site must exist in the encoded failure");
+    assertEquals(
+        -1, indexOf(cbor, needle, first + 1), "the patch site must be unique in the encoding");
+    byte[] out = new byte[cbor.length - needle.length + replacement.length];
+    System.arraycopy(cbor, 0, out, 0, first);
+    System.arraycopy(replacement, 0, out, first, replacement.length);
+    System.arraycopy(
+        cbor,
+        first + needle.length,
+        out,
+        first + replacement.length,
+        cbor.length - first - needle.length);
+    return out;
+  }
+
+  private static int indexOf(byte[] haystack, byte[] needle, int from) {
+    outer:
+    for (int i = from; i + needle.length <= haystack.length; i++) {
+      for (int j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          continue outer;
+        }
+      }
+      return i;
+    }
+    return -1;
+  }
 }

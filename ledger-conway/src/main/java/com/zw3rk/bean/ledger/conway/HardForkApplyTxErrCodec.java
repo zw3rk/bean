@@ -75,6 +75,28 @@ public final class HardForkApplyTxErrCodec {
   /** Ledger {@code lengthThreshold}: collections with &gt; 23 elements use indefinite length. */
   private static final int LENGTH_THRESHOLD = 23;
 
+  /**
+   * T104 — bound a raw wire {@code uint64} to an {@code int} domain before narrowing. A value above
+   * {@code maxInclusive} (including anything in {@code [2^32, 2^64)} that a bare {@code (int)} cast
+   * would alias to a small {@code int}) fails closed with {@link CborException} instead of decoding
+   * as the wrong tag, type, purpose, or network id.
+   */
+  private static int readBoundedInt(CborReader r, int maxInclusive) {
+    long v = r.readUInt();
+    if (v < 0 || v > maxInclusive) {
+      throw new CborException("uint out of range: " + v);
+    }
+    return (int) v;
+  }
+
+  /** T104 — bound an already-read wire {@code uint64} (e.g. a {@link #readMismatch} element). */
+  private static int boundedInt(long v) {
+    if (v < 0 || v > Integer.MAX_VALUE) {
+      throw new CborException("uint out of range: " + v);
+    }
+    return (int) v;
+  }
+
   private static final Comparator<Transaction.Input> TXIN_ORDER = Comparator.naturalOrder();
 
   private HardForkApplyTxErrCodec() {}
@@ -225,9 +247,18 @@ public final class HardForkApplyTxErrCodec {
           r.skipValue(); // deposit
           r.skipValue(); // returnAddr
           long gaLen = r.readArrayHeader(); // govAction [tag, …body]
-          int type = (int) r.readUInt();
-          for (long i = 1; i < gaLen; i++) {
-            r.skipValue(); // skip the action body
+          int type = readBoundedInt(r, 6); // govAction type tag 0..6
+          if (gaLen < 0) { // indefinite-length govAction: consume to the break (Dijkstra shape)
+            while (!r.atBreak()) {
+              r.skipValue(); // skip the action body
+            }
+            if (!r.tryReadBreak()) {
+              throw new CborException("missing break after indefinite-length collection");
+            }
+          } else {
+            for (long i = 1; i < gaLen; i++) {
+              r.skipValue(); // skip the action body
+            }
           }
           r.readArrayHeader(); // anchor [url, dataHash]
           String url = r.readTextString();
@@ -275,7 +306,7 @@ public final class HardForkApplyTxErrCodec {
               r,
               () -> {
                 r.readArrayHeader(); // Voter [tag, hash]
-                int tag = (int) r.readUInt();
+                int tag = readBoundedInt(r, 5); // Voter tag
                 byte[] h = CborSegments.bytes(r.readByteString());
                 voters.add(new ConwayApplyTxErr.Voter(tag, h));
               });
@@ -462,7 +493,9 @@ public final class HardForkApplyTxErrCodec {
             r,
             () -> {
               r.readArrayHeader(); // [tag, index]
-              pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+              pointers.add(
+                  new ConwayApplyTxErr.RedeemerPointer(
+                      readBoundedInt(r, Integer.MAX_VALUE), r.readUInt()));
             });
         return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
       }
@@ -517,7 +550,7 @@ public final class HardForkApplyTxErrCodec {
           r.readArrayHeader(); // CollectError [tag, arg]
           long collectTag = r.readUInt();
           if (collectTag == 2) { // NoCostModel → Language
-            langs.add((int) r.readUInt());
+            langs.add(readBoundedInt(r, Integer.MAX_VALUE));
           } else if (collectTag == 3) { // BadTranslation → the era's ContextError
             badTranslation = CborSegments.bytes(r.readRawItem());
           } else {
@@ -606,21 +639,20 @@ public final class HardForkApplyTxErrCodec {
             new ConwayApplyTxErr.ExecutionUnitsTooLarge(provided[0], provided[1], max[0], max[1]));
       }
       if (predTag == 7 && predLen == 3) { // WrongNetwork [7, Network, NonEmptySet Addr]
-        long network = r.readUInt();
+        int network = readBoundedInt(r, Integer.MAX_VALUE);
         List<byte[]> addrs = readHashSet(r); // tag-258 + array of raw addresses
-        return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
+        return Optional.of(new ConwayApplyTxErr.WrongNetwork(network, addrs));
       }
       // NDC-5 ---------------------------------------------------------------------------
       if (predTag == 8 && predLen == 3) { // WrongNetworkWithdrawal [8, Network, NonEmptySet Acct]
-        long network = r.readUInt();
+        int network = readBoundedInt(r, Integer.MAX_VALUE);
         List<byte[]> accounts = readHashSet(r); // tag-258 + array of raw account addresses
-        return Optional.of(new ConwayApplyTxErr.WrongNetworkWithdrawal((int) network, accounts));
+        return Optional.of(new ConwayApplyTxErr.WrongNetworkWithdrawal(network, accounts));
       }
       if (predTag == 16 && predLen == 3) { // WrongNetworkInTxBody [16, expected, supplied]
-        long expected = r.readUInt();
-        long supplied = r.readUInt();
-        return Optional.of(
-            new ConwayApplyTxErr.WrongNetworkInTxBody((int) expected, (int) supplied));
+        int expected = readBoundedInt(r, Integer.MAX_VALUE);
+        int supplied = readBoundedInt(r, Integer.MAX_VALUE);
+        return Optional.of(new ConwayApplyTxErr.WrongNetworkInTxBody(expected, supplied));
       }
       // END NDC-5 -----------------------------------------------------------------------
       if (predTag == 13 && predLen == 2) { // ScriptsNotPaidUTxO [13, UTxO map {TxIn: TxOut}]
@@ -1629,7 +1661,7 @@ public final class HardForkApplyTxErrCodec {
         () -> {
           r.readArrayHeader(); // (Voter, GovActionId) tuple
           r.readArrayHeader(); // Voter [tag, hash]
-          int tag = (int) r.readUInt();
+          int tag = readBoundedInt(r, 5); // Voter tag
           byte[] vh = CborSegments.bytes(r.readByteString());
           r.readArrayHeader(); // GovActionId [txId, index]
           byte[] txId = CborSegments.bytes(r.readByteString());
@@ -1680,7 +1712,7 @@ public final class HardForkApplyTxErrCodec {
   /** Read a single {@code Credential} {@code [kind, hash]} (kind 0=KeyHashObj, 1=ScriptHashObj). */
   private static ConwayApplyTxErr.Cred readCredential(CborReader r) {
     r.readArrayHeader(); // [kind, hash]
-    int kind = (int) r.readUInt();
+    int kind = readBoundedInt(r, Integer.MAX_VALUE);
     byte[] hash = CborSegments.bytes(r.readByteString());
     return new ConwayApplyTxErr.Cred(kind, hash);
   }
@@ -2076,7 +2108,7 @@ public final class HardForkApplyTxErrCodec {
         r.skipValue();
         r.skipValue();
         long gaLen = r.readArrayHeader();
-        int type = (int) r.readUInt();
+        int type = readBoundedInt(r, 6); // govAction type tag 0..6
         if (gaLen < 0) {
           while (!r.atBreak()) {
             r.skipValue();
@@ -2135,7 +2167,7 @@ public final class HardForkApplyTxErrCodec {
             r,
             () -> {
               r.readArrayHeader();
-              int tag = (int) r.readUInt();
+              int tag = readBoundedInt(r, 5); // Voter tag
               byte[] h = CborSegments.bytes(r.readByteString());
               voters.add(new ConwayApplyTxErr.Voter(tag, h));
             });
@@ -2337,7 +2369,9 @@ public final class HardForkApplyTxErrCodec {
           r,
           () -> {
             r.readArrayHeader();
-            pointers.add(new ConwayApplyTxErr.RedeemerPointer((int) r.readUInt(), r.readUInt()));
+            pointers.add(
+                new ConwayApplyTxErr.RedeemerPointer(
+                    readBoundedInt(r, Integer.MAX_VALUE), r.readUInt()));
           });
       return Optional.of(new ConwayApplyTxErr.ExtraneousRedeemers(pointers));
     }
@@ -2391,7 +2425,7 @@ public final class HardForkApplyTxErrCodec {
         r.readArrayHeader();
         long collectTag = r.readUInt();
         if (collectTag == 2) {
-          langs.add((int) r.readUInt());
+          langs.add(readBoundedInt(r, Integer.MAX_VALUE));
         } else if (collectTag == 3) {
           badTranslation = CborSegments.bytes(r.readRawItem());
         } else {
@@ -2452,14 +2486,15 @@ public final class HardForkApplyTxErrCodec {
               consumed.coin(), consumed.assets(), produced.coin(), produced.assets()));
     }
     if (predTag == 7 && predLen == 3) { // WrongNetwork
-      long network = r.readUInt();
+      int network = readBoundedInt(r, Integer.MAX_VALUE);
       List<byte[]> addrs = readHashSet(r);
-      return Optional.of(new ConwayApplyTxErr.WrongNetwork((int) network, addrs));
+      return Optional.of(new ConwayApplyTxErr.WrongNetwork(network, addrs));
     }
     // NDC-5 ---------------------------------------------------------------------------------
     if (predTag == 15 && predLen == 2) { // WrongNetworkInTxBody [15, [supplied, expected]]
       long[] mm = readMismatch(r);
-      return Optional.of(new ConwayApplyTxErr.WrongNetworkInTxBody((int) mm[1], (int) mm[0]));
+      return Optional.of(
+          new ConwayApplyTxErr.WrongNetworkInTxBody(boundedInt(mm[1]), boundedInt(mm[0])));
     }
     // END NDC-5 -----------------------------------------------------------------------------
     if (predTag == 9 && predLen == 2) { // OutputBootAddrAttrsTooBig [9, NonEmpty TxOut]

@@ -779,6 +779,9 @@ public final class GovStateCheckpointCodec {
   private static GovAction readGovAction(CborReader r) {
     long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "gov action");
     long tag = r.readUInt();
+    if (tag < 0 || tag > 6) {
+      throw new IllegalStateException("unknown gov_action discriminant: " + tag);
+    }
     return switch ((int) tag) {
       case 0 -> {
         requireLen(n, 4, "ParameterChange");
@@ -831,6 +834,9 @@ public final class GovStateCheckpointCodec {
   private static DRep readDRep(CborReader r) {
     long n = LedgerStateCheckpointCodec.requireArrayNonNeg(r, "drep");
     long tag = r.readUInt();
+    if (tag < 0 || tag > 2) {
+      throw new IllegalStateException("unknown drep discriminant: " + tag);
+    }
     return switch ((int) tag) {
       case 0 -> {
         requireLen(n, 2, "DRep.Credentialed");

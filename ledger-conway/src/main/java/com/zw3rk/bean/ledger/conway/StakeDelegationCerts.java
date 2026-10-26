@@ -937,7 +937,7 @@ public final class StakeDelegationCerts {
   /** {@code pool_owners = set<addr_keyhash>} (optional set tag 258) → key credentials. */
   private static List<Credential> readOwners(CborReader r) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      ConwayCbor.requireSetTag258(r); // a present set tag must be 258 (T107)
     }
     List<Credential> owners = new ArrayList<>();
     long n = r.readArrayHeader();
@@ -958,7 +958,7 @@ public final class StakeDelegationCerts {
   /** Iterate a CBOR array (definite or indefinite), tolerating an optional set tag (258). */
   private static void forEachItem(CborReader r, Runnable item) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      ConwayCbor.requireSetTag258(r); // a present set tag must be 258 (T107)
     }
     long n = r.readArrayHeader();
     if (n < 0) {

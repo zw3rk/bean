@@ -415,11 +415,12 @@ public final class Governance {
           Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
           Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors = Map.of();
         };
-    forEachMapEntry(
+    // T106: the int key comes from ConwayCbor's range-checked reader, so 2^32 + 19 can never
+    // alias to key 19 (nor 2^32 + 20 to key 20).
+    ConwayCbor.forEachMapEntry(
         r,
-        () -> {
-          long key = r.readUInt();
-          switch ((int) key) {
+        key -> {
+          switch (key) {
             case 19 -> {
               VotingProcedures vp = decodeVotingProceduresWithAnchors(r, rules);
               acc.votes = vp.votes();
@@ -556,11 +557,12 @@ public final class Governance {
           Map<Voter, Map<GovActionId, Vote>> votes = Map.of();
           Map<Voter, Map<GovActionId, Cert.Anchor>> voteAnchors = Map.of();
         };
-    forEachMapEntry(
+    // T106: the int key comes from ConwayCbor's range-checked reader, so 2^32 + 19 can never
+    // alias to key 19 (nor 2^32 + 20 to key 20).
+    ConwayCbor.forEachMapEntry(
         r,
-        () -> {
-          long key = r.readUInt();
-          switch ((int) key) {
+        key -> {
+          switch (key) {
             case 19 -> {
               VotingProcedures vp = decodeVotingProceduresWithAnchors(r, rules);
               acc.votes = vp.votes();
