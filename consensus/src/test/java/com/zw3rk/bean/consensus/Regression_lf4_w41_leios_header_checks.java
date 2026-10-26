@@ -326,4 +326,49 @@ final class Regression_lf4_w41_leios_header_checks {
     }
     assertTrue(asked.isEmpty(), "w36 reads no Leios parameter for a header");
   }
+
+  // ───────── W43 correction: keep-old leaves the header check on the ENACTED size ─────────
+
+  /**
+   * Under keep-old (a schedule keeps an enacted key 45 above the wire ceiling out) {@code sizeEb}
+   * is the kept value and {@code enactedSizeEb} the network's. Upstream's {@code LeiosEbTooBig}
+   * reads the enacted pparam, so a header between the two is accepted and counted, and one above
+   * the enacted value is refused.
+   */
+  @Test
+  void underKeepOldTheHeaderCheckReadsTheEnactedSizeAndCountsTheGap() {
+    useW41();
+    com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.resetForTesting();
+    LeiosParams kept = PARAMS.withEnactedSizeEb(MAX_EB_REFERENCES_SIZE + 500);
+    assertEquals(MAX_EB_REFERENCES_SIZE, kept.sizeEb());
+    LongFunction<LeiosParams> keptOld = slot -> kept;
+
+    // at or under the kept limit: accepted, not counted
+    assertNull(
+        HeaderValidator.leiosHeaderChecks(
+                dijkstra(100, false, MAX_EB_REFERENCES_SIZE),
+                LeiosPredecessor.after(99, false),
+                keptOld)
+            .failure());
+    assertEquals(0, com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.count());
+
+    // between the kept and the enacted value: accepted, as upstream accepts it, and counted
+    LeiosHeaderVerdict between =
+        HeaderValidator.leiosHeaderChecks(
+            dijkstra(101, false, MAX_EB_REFERENCES_SIZE + 400),
+            LeiosPredecessor.after(100, false),
+            keptOld);
+    assertNull(between.failure(), between.detail());
+    assertEquals(1, com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.count());
+
+    // above the enacted value: refused
+    LeiosHeaderVerdict above =
+        HeaderValidator.leiosHeaderChecks(
+            dijkstra(102, false, MAX_EB_REFERENCES_SIZE + 501),
+            LeiosPredecessor.after(101, false),
+            keptOld);
+    assertEquals(LeiosHeaderFailure.EB_TOO_BIG, above.failure(), above.detail());
+    assertEquals(1, com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.count());
+    com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.resetForTesting();
+  }
 }

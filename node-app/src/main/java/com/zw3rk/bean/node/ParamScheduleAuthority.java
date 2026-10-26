@@ -21,8 +21,9 @@ import com.zw3rk.bean.node.perf.MetricsSections;
 import java.util.Locale;
 
 /**
- * PARAM-RESTORE (phase 1): whether the governed-parameter schedules ({@link LeiosParamsSchedule},
- * {@link RefScriptCapSchedule}) were rebuilt from the local chain, or hold only the genesis values.
+ * PARAM-RESTORE (phase 1): whether the governed-parameter schedules ({@link
+ * LeiosParamsSchedule}, {@link RefScriptCapSchedule}) were rebuilt from the local chain, or hold
+ * only the genesis values.
  *
  * <p>Both schedules live in memory. On a from-genesis boot the re-fold of the local chain through
  * the RATIFY monitor rebuilds them (the sink is wired before the replay, {@code LedgerStage}); that
@@ -108,7 +109,8 @@ final class ParamScheduleAuthority {
    * @param candidateFailures the RATIFY candidate failures the decision was taken with; the log
    *     line prints this value, so the line and the decision cannot disagree
    */
-  record Decision(Source source, boolean authoritative, String reason, long candidateFailures) {
+  record Decision(
+      Source source, boolean authoritative, String reason, long candidateFailures) {
     Decision(Source source, boolean authoritative, String reason) {
       this(source, authoritative, reason, 0L);
     }
@@ -159,8 +161,8 @@ final class ParamScheduleAuthority {
 
   /**
    * As above, with what the snapshot / checkpoint seeding did ({@link ParamRestore#apply}). A
-   * snapshot boot is authoritative only when the array carried the Leios keys that became the base;
-   * a Conway-length array leaves {@link Source#SNAPSHOT_GENESIS_BASE}.
+   * snapshot boot is authoritative only when the array carried the Leios keys that became the
+   * base; a Conway-length array leaves {@link Source#SNAPSHOT_GENESIS_BASE}.
    */
   static Decision decide(
       boolean snapshotBoot,
@@ -258,6 +260,15 @@ final class ParamScheduleAuthority {
                     + "# TYPE bean_leios_param_rejected_enactments_total counter\n"
                     + "bean_leios_param_rejected_enactments_total ")
             .append(leios.rejectedEnactmentsTotal())
+            .append('\n')
+            .append(
+                "# HELP bean_leios_header_over_kept_limit_total Headers accepted that announce an"
+                    + " endorser block above the kept EB limit but within the enacted"
+                    + " maxEndorserBlockReferencesSize (upstream's LeiosEbTooBig reads the enacted"
+                    + " value).\n"
+                    + "# TYPE bean_leios_header_over_kept_limit_total counter\n"
+                    + "bean_leios_header_over_kept_limit_total ")
+            .append(com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.count())
             .append('\n');
       }
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
@@ -319,14 +330,23 @@ final class ParamScheduleAuthority {
     }
     registration =
         MetricsSections.shared()
-            .register("param-schedule", () -> prometheus(leios, caps, decision, monitor));
+            .register(
+                "param-schedule", () -> prometheus(leios, caps, decision, monitor));
     String tip = tipEpoch < 0 ? "unknown" : Long.toString(tipEpoch);
     if (leios != null) {
-      line("leios", leios.describe(), decision, tip, refoldedBlocks, true, refuse);
+      line(
+          "leios", leios.describe(), decision, tip, refoldedBlocks, true, refuse);
     }
     if (caps != null && !decision.source().fromSnapshot()) {
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
-      line("ref-script-caps", caps.describe(), decision, tip, refoldedBlocks, false, refuse);
+      line(
+          "ref-script-caps",
+          caps.describe(),
+          decision,
+          tip,
+          refoldedBlocks,
+          false,
+          refuse);
     }
     if (leios != null && !decision.authoritative() && producerMode && refuse) {
       throw new Refused(

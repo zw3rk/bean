@@ -223,15 +223,17 @@ public final class LeiosClosureLatency {
   }
 
   /** Export on {@code /metrics}, replacing a previous one. Off: nothing is registered. */
-  public synchronized void register() {
-    if (registration != null) {
-      registration.close();
-      registration = null;
+  public void register() {
+    synchronized (LeiosClosureLatency.class) { // the registration is static: the class lock
+      if (registration != null) {
+        registration.close();
+        registration = null;
+      }
+      if (!enabled) {
+        return;
+      }
+      registration = MetricsSections.shared().register("leios-closure-latency", this::prometheus);
     }
-    if (!enabled) {
-      return;
-    }
-    registration = MetricsSections.shared().register("leios-closure-latency", this::prometheus);
     LOG.log(
         System.Logger.Level.INFO,
         "🌿 [leios] closure-latency timers ON (-D"

@@ -140,8 +140,14 @@ final class LeiosParamsKeepOldTest {
             });
     assertEquals(1, occurrences(log, "REJECTED ENACTMENT entering epoch 30"), log);
     assertEquals(1, s.rejectedEnactmentsTotal());
+    // an update that leaves key 45 alone is not a rejection, though the raw state still exceeds
     String second = capture(() -> s.enact(31, List.of(W43Updates.update(41L, 2_500L))));
-    assertEquals(1, occurrences(second, "REJECTED ENACTMENT entering epoch 31"), second);
+    assertEquals(0, occurrences(second, "REJECTED ENACTMENT"), second);
+    assertEquals(1, s.rejectedEnactmentsTotal());
+    assertTrue(s.rejectedEnactmentInForce(), "the standing signal is the gauge");
+    // one that sets key 45 above the ceiling again is
+    String third = capture(() -> s.enact(32, List.of(W43Updates.update(45L, 800_000L))));
+    assertEquals(1, occurrences(third, "REJECTED ENACTMENT entering epoch 32"), third);
     assertEquals(2, s.rejectedEnactmentsTotal());
   }
 
@@ -249,6 +255,82 @@ final class LeiosParamsKeepOldTest {
     LeiosParamsSchedule s = new LeiosParamsSchedule(GENESIS, 1_000, 90_112);
     s.enact(30, List.of(f4()));
     assertEquals(769_231, s.paramsFor(30).sizeEb());
+    assertFalse(s.rejectedEnactmentInForce());
+  }
+
+  // ------------------------------------------------- snapshot / TRUST base above the ceiling
+
+  /** F2 at 24, F4 at 26 (refused), an unrelated change at 28: a live schedule's history. */
+  private static LeiosParamsSchedule liveWithF4() {
+    LeiosParamsSchedule live = schedule();
+    live.enact(24, List.of(W43Updates.update(45L, 308_000L, 46L, 2_000_000L)));
+    live.enact(26, List.of(f4()));
+    live.enact(28, List.of(W43Updates.update(41L, 2_500L)));
+    return live;
+  }
+
+  @Test
+  void aSnapshotBaseAboveTheCeilingTakesTheLastValidLimitsFromTheHistory() {
+    LeiosParamsSchedule live = liveWithF4();
+    EnactedParamHistory history = live.snapshotHistory(30);
+
+    // the snapshot of epoch 27 carries the network's raw array: 769,231 / 5,000,000
+    LeiosParamsSchedule resumed = schedule();
+    resumed.seedBase(27, live.netParamsFor(27), null, history);
+    for (long epoch = 27; epoch <= 36; epoch++) {
+      assertEquals(live.paramsFor(epoch), resumed.paramsFor(epoch), "seed, epoch " + epoch);
+      assertEquals(
+          live.rejectedEnactmentInForce(epoch),
+          resumed.rejectedEnactmentInForce(epoch),
+          "flag, epoch " + epoch);
+    }
+    assertEquals(
+        308_000, resumed.paramsFor(27).sizeEb(), "the last valid limit, not the genesis one");
+    assertEquals(2_000_000, resumed.paramsFor(27).sizeEbTx());
+    assertEquals(769_231, resumed.paramsFor(27).enactedSizeEb(), "the header check's value");
+
+    // and the restore that follows the seed, as a TRUST resume does it, changes nothing
+    resumed.restore(history);
+    for (long epoch = 27; epoch <= 36; epoch++) {
+      assertEquals(live.paramsFor(epoch), resumed.paramsFor(epoch), "restore, epoch " + epoch);
+    }
+
+    // a later enactment lands the same way on both
+    live.enact(31, List.of(W43Updates.update(45L, 480_000L)));
+    resumed.enact(31, List.of(W43Updates.update(45L, 480_000L)));
+    assertEquals(live.paramsFor(31), resumed.paramsFor(31));
+    assertEquals(5_000_000, resumed.paramsFor(31).sizeEbTx());
+  }
+
+  @Test
+  void aSnapshotBaseAboveTheCeilingWithoutHistoryUsesAPreviousArrayUnderIt() {
+    LeiosParamsSchedule live = liveWithF4();
+    LeiosParamsSchedule s = schedule();
+    // epoch 26 is the refused one; the previous array (epoch 25) is F2 and under the ceiling
+    s.seedBase(26, live.netParamsFor(26), live.netParamsFor(25));
+    assertEquals(308_000, s.paramsFor(26).sizeEb());
+    assertEquals(2_000_000, s.paramsFor(26).sizeEbTx());
+    assertTrue(s.rejectedEnactmentInForce());
+  }
+
+  @Test
+  void whenNeitherHistoryNorPreviousArrayExplainsTheBaseTheSeedIsRefused() {
+    LeiosParamsSchedule live = liveWithF4();
+    LeiosParamsSchedule s = schedule();
+    String before = s.describe();
+    // no history, no previous array
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> s.seedBase(27, live.netParamsFor(27)));
+    // a previous array that is itself over the ceiling
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> s.seedBase(27, live.netParamsFor(27), live.netParamsFor(27)));
+    // a history that does not explain the array (it never set keys 45/46)
+    EnactedParamHistory unrelated =
+        EnactedParamHistory.EMPTY.plus(24, List.of(W43Updates.update(41L, 2_500L)));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> s.seedBase(27, live.netParamsFor(27), null, unrelated));
+    assertEquals(before, s.describe(), "the schedule is as it was");
     assertFalse(s.rejectedEnactmentInForce());
   }
 }

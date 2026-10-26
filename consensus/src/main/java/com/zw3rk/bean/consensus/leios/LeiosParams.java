@@ -60,7 +60,8 @@ public record LeiosParams(
     long tauDen,
     long committeeSize,
     long minCertificationGap,
-    long slotLengthMs) {
+    long slotLengthMs,
+    long enactedSizeEb) {
 
   public LeiosParams {
     requirePositive(lHdr, "lHdr");
@@ -76,6 +77,68 @@ public record LeiosParams(
     }
     requirePositive(minCertificationGap, "minCertificationGap");
     requirePositive(slotLengthMs, "slotLengthMs");
+    requirePositive(enactedSizeEb, "enactedSizeEb");
+  }
+
+  /**
+   * As the canonical constructor, with {@code enactedSizeEb} equal to {@code sizeEb}: the header
+   * size check and the forge/fetch/vote limit are the same number unless a schedule keeps an
+   * enacted value above the wire ceiling out ({@link #withEnactedSizeEb}).
+   */
+  public LeiosParams(
+      long lHdr,
+      long lVote,
+      long lDiff,
+      long sizeRb,
+      long sizeEb,
+      long sizeEbTx,
+      long sigmaCNum,
+      long sigmaCDen,
+      long tauNum,
+      long tauDen,
+      long committeeSize,
+      long minCertificationGap,
+      long slotLengthMs) {
+    this(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        slotLengthMs,
+        sizeEb);
+  }
+
+  /**
+   * The same parameters with the header-path size limit {@code enactedSizeEb}: the network's
+   * enacted {@code maxEndorserBlockReferencesSize}. Upstream's {@code LeiosEbTooBig} compares an
+   * announced size against the enacted pparam, while the 600,000 B wire ceiling bounds only what
+   * can be fetched, so when a schedule keeps an enacted value above the ceiling out ({@link
+   * #sizeEb()} stays at the last valid value) the header check must still read the enacted one.
+   */
+  public LeiosParams withEnactedSizeEb(long enactedSizeEb) {
+    return new LeiosParams(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        slotLengthMs,
+        enactedSizeEb);
   }
 
   /** The slot length the Leios nets run at (1 s) when a caller does not state one. */
@@ -349,13 +412,18 @@ public record LeiosParams(
   /**
    * The slots from the announcement to the opening of the vote window the network actually uses:
    * upstream's 3 s over this net's slot length, rounded up. Equals {@link #equivocationWindow()}
-   * while the governed L_hdr is the 1 s the stub assumes.
+   * while the governed L_hdr is the 1 s the stub assumes. On a net whose slot length does not
+   * divide 3 s the rounding is bean's approximation: upstream compares wall-clock instants, bean
+   * compares slots, so the window is up to one slot longer than upstream's there.
    */
   public long fixedVoteWaitSlots() {
     return ceilDiv(UPSTREAM_L_HDR_WAIT_MS, slotLengthMs);
   }
 
-  /** Upstream's 4 s vote window in slots; equals {@link #lVote()} while key 41 is 4000 ms. */
+  /**
+   * Upstream's 4 s vote window in slots, rounded up like {@link #fixedVoteWaitSlots()}; equals
+   * {@link #lVote()} while key 41 is 4000 ms.
+   */
   public long fixedVoteWindowSlots() {
     return ceilDiv(UPSTREAM_L_VOTE_WINDOW_MS, slotLengthMs);
   }

@@ -1627,7 +1627,8 @@ public final class LeiosProducerService {
         inForce.tauDen(),
         capturedSize,
         inForce.minCertificationGap(),
-        inForce.slotLengthMs());
+        inForce.slotLengthMs(),
+        inForce.enactedSizeEb());
   }
 
   /**

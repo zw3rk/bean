@@ -223,16 +223,17 @@ final class ParamRestoreTest {
   }
 
   @Test
-  void anArrayAboveTheW42LimitKeepsTheGenesisLimitsAndRaisesTheAlarm(@TempDir Path dir) {
-    // Owner decision 2026-10-26 (Q4): this refused the boot. The boot now proceeds on the last
-    // valid limits (the genesis file's), with the rejection in force.
+  void anArrayAboveTheW42LimitRefusesTheBoot(@TempDir Path dir) {
+    // With no history and no previous array under the ceiling the last valid limits cannot be
+    // established, so the boot is refused (the history-backed cases are in
+    // LeiosParamsKeepOldTest).
     LeiosParamsSchedule l = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
-    ParamRestore.Seeded seeded =
-        ParamRestore.apply(l, null, stateAround(dijkstraArray(600_001, 2_000_000)), 24, dir, null);
-    assertTrue(seeded.arrayCarriedLeiosKeys());
-    assertEquals(40_000, l.paramsFor(24).sizeEb(), "the genesis limit is kept");
-    assertEquals(600_001, l.netParamsFor(24).maxEndorserBlockReferencesSize());
-    assertTrue(l.rejectedEnactmentInForce());
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            ParamRestore.apply(
+                l, null, stateAround(dijkstraArray(600_001, 2_000_000)), 24, dir, null));
+    assertEquals(40_000, l.paramsFor(24).sizeEb(), "the schedule is as it was");
   }
 
   @Test
@@ -243,6 +244,50 @@ final class ParamRestoreTest {
   }
 
   // ----- row 4 at the apply level: the TRUST resume ----------------------------------------
+
+  /**
+   * A TRUST resume after an F4-style enactment: the snapshot array carries the refused 769,231, and
+   * the sidecar carries the history that explains it. The restarted node must run the limits it ran
+   * before the restart (308,000 / 2,000,000), not the genesis ones.
+   */
+  @Test
+  void aTrustResumeAboveTheCeilingRunsTheSameLimitsAsBeforeTheRestart(@TempDir Path dir)
+      throws Exception {
+    LeiosParamsSchedule before =
+        new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    before.enact(24, List.of(ebLimits(308_000, 2_000_000)));
+    before.enact(26, List.of(ebLimits(769_231, 5_000_000)));
+    before.enact(28, List.of(ebLimits(480_000, 5_000_000)));
+    byte[] payload = ParamRestore.encodePayload(before, null, 30);
+    Point settled = Point.at(1_000, new byte[32]);
+    ParamHistorySidecarStore.write(dir, settled, payload);
+
+    LeiosParamsSchedule l = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    ParamRestore.Seeded seeded =
+        ParamRestore.apply(
+            l,
+            null,
+            stateAround(dijkstraArray(769_231, 5_000_000)),
+            27,
+            dir,
+            new LedgerPoint(1_000, new byte[32]));
+    assertTrue(seeded.arrayCarriedLeiosKeys());
+    assertTrue(seeded.historyRestored());
+    for (long epoch = 27; epoch <= 35; epoch++) {
+      assertEquals(
+          before.paramsFor(epoch).sizeEb(), l.paramsFor(epoch).sizeEb(), "S_EB, epoch " + epoch);
+      assertEquals(
+          before.paramsFor(epoch).sizeEbTx(),
+          l.paramsFor(epoch).sizeEbTx(),
+          "S_EB-tx, epoch " + epoch);
+      assertEquals(
+          before.paramsFor(epoch).enactedSizeEb(),
+          l.paramsFor(epoch).enactedSizeEb(),
+          "enacted, epoch " + epoch);
+    }
+    assertEquals(308_000, l.paramsFor(27).sizeEb());
+    assertEquals(480_000, l.paramsFor(28).sizeEb());
+  }
 
   @Test
   void aTrustResumeRestoresTheHistoryOntoTheSnapshotBase(@TempDir Path dir) throws Exception {

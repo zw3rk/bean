@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
@@ -778,14 +779,25 @@ public final class HeaderValidator {
           next);
     }
     // 1. LeiosEbTooBig: `when (announced > maxEbBodySize)`.
-    if (announces && h.announcedSize() > params.sizeEb()) {
+    // Upstream compares against the ENACTED pparam; the wire ceiling is a transport limit. When a
+    // schedule keeps an enacted value above the ceiling out, sizeEb() is the kept (smaller) value
+    // and enactedSizeEb() the network's, so the verdict reads the latter (owner rule: accept what
+    // upstream accepts). Equal in every other case.
+    if (announces && h.announcedSize() > params.enactedSizeEb()) {
       return new LeiosHeaderVerdict(
           LeiosHeaderFailure.EB_TOO_BIG,
           "announced size "
               + h.announcedSize()
               + " > maxEndorserBlockReferencesSize "
-              + params.sizeEb(),
+              + params.enactedSizeEb(),
           next);
+    }
+    if (announces && h.announcedSize() > params.sizeEb()) {
+      LeiosKeptLimitWatch.record(
+          epochOfSlot == null ? h.slot() : epochOfSlot.applyAsLong(h.slot()),
+          h.announcedSize(),
+          params.sizeEb(),
+          params.enactedSizeEb());
     }
     if (!h.leiosCertified() || !predecessor.known()) {
       return new LeiosHeaderVerdict(null, "", next);

@@ -101,10 +101,12 @@ public final class LeiosVoteWindowWatch {
   }
 
   /** Export this watch on {@code /metrics}, replacing a previous one. */
-  public synchronized void register() {
-    if (registration != null) {
-      registration.close();
+  public void register() {
+    synchronized (LeiosVoteWindowWatch.class) { // the registration is static: the class lock
+      if (registration != null) {
+        registration.close();
+      }
+      registration = MetricsSections.shared().register("leios-vote-window", this::prometheus);
     }
-    registration = MetricsSections.shared().register("leios-vote-window", this::prometheus);
   }
 }

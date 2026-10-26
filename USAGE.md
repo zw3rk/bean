@@ -358,7 +358,13 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   candidate failure. The same holds on the boot replay, at a live boundary, after a rollback and on
   a TRUST resume. A later enactment at or under the ceiling restores normal following. B1 keeps the
   network's raw value, so `bean_genesis_params_disagreements_total{consumer="leios"}` counts the
-  difference; that is intended.
+  difference; that is intended. The error and `..._rejected_enactments_total` count an update that
+  sets key 45 above the ceiling, not a later update that leaves it alone (the gauge stays 1). A
+  snapshot or TRUST base above the ceiling takes its last valid limits from the enacted history up
+  to its epoch (the sidecar) or from a previous array under the ceiling; with neither the boot is
+  refused. The header check (`LeiosEbTooBig`) reads the enacted key 45, as upstream does; a header
+  above the kept limit but within the enacted value is accepted and counted in
+  `bean_leios_header_over_kept_limit_total` (bean cannot fetch that EB over the wire).
 - **Closure latency (default off).** `-Dcardano.bean.leios.closureLatency=true` exports histograms
   per voted EB: `bean_leios_closure_complete_millis` (announcement seen to closure held),
   `bean_leios_closure_validation_micros` (the vote-time closure check),

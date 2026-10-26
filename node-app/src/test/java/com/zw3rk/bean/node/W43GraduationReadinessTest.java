@@ -314,8 +314,10 @@ final class W43GraduationReadinessTest {
     // F5: key 46 = 10000000, key 45 still 769231
     String f5Log = quietly(() -> r.enact(F5, f5()));
     assertAgree(r, F5, true, f2Params);
-    assertTrue(f5Log.contains("REJECTED ENACTMENT entering epoch " + F5), f5Log);
-    assertEquals(2, r.leios.rejectedEnactmentsTotal());
+    // F5 sets only key 46: key 45 stays refused (the gauge) but this update is not a new rejection
+    assertFalse(f5Log.contains("REJECTED ENACTMENT"), f5Log);
+    assertEquals(1, r.leios.rejectedEnactmentsTotal());
+    assertTrue(r.leios.rejectedEnactmentInForce());
 
     // F6: key 42 = 6800, key 41 = 3800
     quietly(() -> r.enact(F6, f6()));

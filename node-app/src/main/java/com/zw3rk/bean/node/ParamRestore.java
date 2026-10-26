@@ -86,6 +86,24 @@ final class ParamRestore {
     }
     boolean leiosKeys = false;
     byte[] array = SnapshotLoader.rawProtocolParams(snapshotStateBytes);
+    // The checkpoint's enacted history is read BEFORE the base is seeded: a base above the W42 wire
+    // ceiling takes its last valid EB limits from the entries at or below its epoch, and those
+    // entries are in the sidecar (LeiosParamsSchedule#seedBase). An unreadable sidecar is left to
+    // the restore below, which names the file.
+    ParamHistorySidecarStore.Probe sidecar = null;
+    EnactedParamHistory leiosHistory = null;
+    if (settledPoint != null && dbDir != null) {
+      sidecar =
+          ParamHistorySidecarStore.probe(
+              dbDir, new Point(settledPoint.slot(), settledPoint.hash()));
+      if (sidecar.present() && leios != null) {
+        try {
+          leiosHistory = decodePayload(sidecar.payload().get())[0];
+        } catch (RuntimeException unreadable) {
+          leiosHistory = null;
+        }
+      }
+    }
     if (leios != null) {
       Optional<SnapshotLoader.LeiosArrayParams> fromArray = Optional.empty();
       try {
@@ -103,7 +121,8 @@ final class ParamRestore {
             toGenesisParams(fromArray.get()),
             previousLeiosParams(snapshotStateBytes)
                 .map(ParamRestore::toGenesisParams)
-                .orElse(null));
+                .orElse(null),
+            leiosHistory);
         leiosKeys = true;
       } else {
         LOG.log(
@@ -123,8 +142,7 @@ final class ParamRestore {
     }
     boolean restored = false;
     if (settledPoint != null && dbDir != null) {
-      Point sp = new Point(settledPoint.slot(), settledPoint.hash());
-      ParamHistorySidecarStore.Probe probe = ParamHistorySidecarStore.probe(dbDir, sp);
+      ParamHistorySidecarStore.Probe probe = sidecar;
       if (probe.present()) {
         try {
           restore(leios, caps, probe.payload().get());
