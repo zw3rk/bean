@@ -296,8 +296,8 @@ public final class SnapshotLoader {
    * Conway-length array of 31 entries, or a Dijkstra array that stops before key 48): the
    * parameters were not governed in that state, and the caller keeps the genesis file's values.
    *
-   * @throws RuntimeException when the array is long enough but an entry is not the type its key
-   *     has (a corrupt array must not become a silent genesis fallback)
+   * @throws RuntimeException when the array is long enough but an entry is not the type its key has
+   *     (a corrupt array must not become a silent genesis fallback)
    */
   public static Optional<LeiosArrayParams> leiosParamsOf(byte[] pparamsArray) {
     CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
@@ -490,6 +490,11 @@ public final class SnapshotLoader {
         // maxValSize (idx 19), even when governed to 0; short 15-field test arrays stay false
         // when 0.
         fieldCount > 30,
+        fieldCount > 30,
+        // S4-R6-C1: a full 31+ served array carries all four deposits (key/pool idx 5/6,
+        // govAction/drep idx 27/28) — including governed 0s, which then price as 0 instead of
+        // leaving value conservation unjudged. Shorter arrays stay value-derived (any positive
+        // deposit marks the set present; an all-zero set stays unpriced, as before).
         fieldCount > 30);
   }
 

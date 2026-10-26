@@ -70,7 +70,8 @@ public record ProtocolParams(
     long refScriptCostStride,
     Ratio refScriptCostMultiplier,
     boolean maxTxSizePresent,
-    boolean maxValSizePresent) {
+    boolean maxValSizePresent,
+    boolean depositsPresent) {
 
   /**
    * LED36-1: whether the {@code maxTxExUnits} caps are governed (set) as opposed to defaulted.
@@ -87,6 +88,17 @@ public record ProtocolParams(
     maxTxExUnitsPresent = maxTxExUnitsPresent || (maxTxExUnitsMem > 0 && maxTxExUnitsSteps > 0);
     maxTxSizePresent = maxTxSizePresent || maxTxSize > 0;
     maxValSizePresent = maxValSizePresent || maxValSize > 0;
+    // S4-R6-C1: the four deposits are governed (set) as opposed to defaulted. Any positive
+    // deposit proves a real parameter set (no tool/test default carries one); an all-zero set
+    // stays unpriced unless the caller — a served-array decode, an update enactment, or a test
+    // building a governed-zero — marks it present explicitly (withDepositsPresent), so a
+    // governed 0 prices as 0 instead of leaving value conservation unjudged.
+    depositsPresent =
+        depositsPresent
+            || keyDeposit > 0
+            || poolDeposit > 0
+            || drepDeposit > 0
+            || govActionDeposit > 0;
     // LED40-1: Dijkstra-governed reference-script fee tiers default to the Conway constants when
     // the parameter set does not carry them (or carries a non-positive).
     refScriptCostStride = refScriptCostStride <= 0 ? REF_SCRIPT_COST_STRIDE : refScriptCostStride;
@@ -161,7 +173,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSize > 0,
-        maxValSize > 0);
+        maxValSize > 0,
+        false);
   }
 
   /**
@@ -434,7 +447,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSizePresent,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -473,7 +487,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSizePresent,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -512,7 +527,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSizePresent,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -551,7 +567,8 @@ public record ProtocolParams(
         stride,
         multiplier,
         maxTxSizePresent,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -611,7 +628,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSizePresent,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -651,7 +669,8 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         true,
-        maxValSizePresent);
+        maxValSizePresent,
+        depositsPresent);
   }
 
   /**
@@ -691,6 +710,48 @@ public record ProtocolParams(
         refScriptCostStride,
         refScriptCostMultiplier,
         maxTxSizePresent,
+        true,
+        depositsPresent);
+  }
+
+  /**
+   * S4-R6-C1: this parameter set with the deposits presence flag replaced. {@link SnapshotLoader}
+   * sets it when the served array carries the deposits — including governed {@code 0}s, which then
+   * price as {@code 0} instead of leaving value conservation unjudged. Tests use it to build a
+   * governed-zero (or defaulted-zero) parameter set without CBOR.
+   */
+  public ProtocolParams withDepositsPresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent,
         true);
   }
 

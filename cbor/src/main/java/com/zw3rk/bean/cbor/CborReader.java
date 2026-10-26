@@ -127,6 +127,11 @@ public final class CborReader {
     return pos < limit;
   }
 
+  /** Number of unread bytes. */
+  public long remaining() {
+    return limit - pos;
+  }
+
   /** Major type (0..7) of the next item, without consuming it. */
   public int peekMajorType() {
     if (pos >= limit) {
