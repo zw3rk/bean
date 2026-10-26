@@ -20,7 +20,10 @@ import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -42,8 +45,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The {@code UTxO} map a {@code query utxo} reply carries ({@code GetUTxOByTxIn} /
- * {@code GetUTxOByAddress}) must be <b>byte-exact</b> against the stock node, and the stock encoder
+ * The {@code UTxO} map a {@code query utxo} reply carries ({@code GetUTxOByTxIn} / {@code
+ * GetUTxOByAddress}) must be <b>byte-exact</b> against the stock node, and the stock encoder
  * switches container form at 23 entries: definite ({@code 0xa0|n}) up to and including 23,
  * indefinite ({@code 0xbf … 0xff}) above — the rule {@code StakingQueryCodec.writeMapHeader}
  * already implements for the staking replies. A definite {@code map(n)} header for a 24-entry reply
@@ -135,8 +138,7 @@ class SnapshotUtxoLsmUtxoMapCborTest {
       long ix = r.readUInt();
       m.put(new Transaction.Input(txid, ix), HEX.formatHex(r.readRawItem().toArray(JAVA_BYTE)));
     }
-    assertFalse(
-        r.hasRemaining(), "the reply decodes exactly — no trailing bytes, no stray break");
+    assertFalse(r.hasRemaining(), "the reply decodes exactly — no trailing bytes, no stray break");
     return m;
   }
 
@@ -184,12 +186,12 @@ class SnapshotUtxoLsmUtxoMapCborTest {
 
   /**
    * Key ORDER is as load-bearing as the container form. cardano-ledger's {@code UTxO} is a {@code
-   * Data.Map}, so {@code encodeMap} emits entries in {@code Ord TxIn} order — txId bytes first, then
-   * the index. Emitting hash or scan order instead diverges for any reply with more than one entry,
-   * even when every key and value is individually correct, so a differential byte comparison fails
-   * while every value-level assertion passes. {@code decodeTxInSet} returns a {@code HashSet} and
-   * both query paths accumulate into a {@code LinkedHashMap}, so the encoder must impose the order
-   * itself rather than trusting its input.
+   * Data.Map}, so {@code encodeMap} emits entries in {@code Ord TxIn} order — txId bytes first,
+   * then the index. Emitting hash or scan order instead diverges for any reply with more than one
+   * entry, even when every key and value is individually correct, so a differential byte comparison
+   * fails while every value-level assertion passes. {@code decodeTxInSet} returns a {@code HashSet}
+   * and both query paths accumulate into a {@code LinkedHashMap}, so the encoder must impose the
+   * order itself rather than trusting its input.
    */
   @Test
   void entriesAreEmittedInOrdTxInOrderNotScanOrder(@TempDir Path dir) throws Exception {
@@ -224,5 +226,90 @@ class SnapshotUtxoLsmUtxoMapCborTest {
         sorted.stream().map(i -> HEX.formatHex(i.txId())).toList(),
         emitted.stream().map(i -> HEX.formatHex(i.txId())).toList(),
         "a definite-header UTxO map is ordered too");
+  }
+
+  /**
+   * T109 — {@code GetUTxOByTxIn} / {@code GetUTxOByAddress} query sets accept the optional set tag
+   * only when it is exactly 258, and reject trailing bytes after the set: a foreign tag or a
+   * non-empty tail fails closed with {@link CborException} instead of decoding a shifted set.
+   */
+  @Test
+  void non258SetTagsAndTrailingBytesAreRejected(@TempDir Path dir) throws Exception {
+    byte[] addr = enterpriseAddr(0xAA);
+    byte[] txInBody =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(txId(1))
+            .writeUInt(0)
+            .toByteArray(); // one-element TxIn set, untagged
+    byte[] addrBody =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeBytes(addr)
+            .toByteArray(); // one-element address set, untagged
+    byte[] emptyMap = new byte[] {(byte) 0xA0};
+    try (RawUtxoStore raw =
+            RawUtxoStore.build(dir.resolve("base"), List.<RawUtxoStore.Entry>of().iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, raw, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
+
+      // Untagged and tag-258 sets still decode (empty base ⇒ the one-byte empty map).
+      assertArrayEquals(emptyMap, utxo.byTxIn(new CborWriter().writeArrayHeader(0).toByteArray()));
+      assertArrayEquals(emptyMap, utxo.byTxIn(txInBody));
+      assertArrayEquals(
+          emptyMap, utxo.byAddress(new CborWriter().writeArrayHeader(0).toByteArray()));
+      assertArrayEquals(emptyMap, utxo.byAddress(addrBody));
+
+      // A foreign set tag is refused on both doors.
+      CborException txInTag =
+          assertThrows(
+              CborException.class,
+              () -> utxo.byTxIn(withTag(300L, txInBody)),
+              "a TxIn set wrapped in tag 300 must be refused");
+      assertTrue(
+          txInTag.getMessage().contains("expected set tag 258, got 300"),
+          "the refusal names the offending tag: " + txInTag.getMessage());
+      CborException addrTag =
+          assertThrows(
+              CborException.class,
+              () -> utxo.byAddress(withTag(300L, addrBody)),
+              "an address set wrapped in tag 300 must be refused");
+      assertTrue(
+          addrTag.getMessage().contains("expected set tag 258, got 300"),
+          "the refusal names the offending tag: " + addrTag.getMessage());
+
+      // Trailing bytes after the set are refused on both doors.
+      CborException txInTrailing =
+          assertThrows(
+              CborException.class,
+              () -> utxo.byTxIn(concat(txInBody, new byte[] {0x00})),
+              "trailing bytes after a TxIn set must be refused");
+      assertTrue(
+          txInTrailing.getMessage().contains("trailing bytes in UTxO query set"),
+          "the refusal names the trailing tail: " + txInTrailing.getMessage());
+      CborException addrTrailing =
+          assertThrows(
+              CborException.class,
+              () -> utxo.byAddress(concat(addrBody, new byte[] {0x00})),
+              "trailing bytes after an address set must be refused");
+      assertTrue(
+          addrTrailing.getMessage().contains("trailing bytes in UTxO query set"),
+          "the refusal names the trailing tail: " + addrTrailing.getMessage());
+    }
+  }
+
+  /** {@code tag(arrayBody)} — one CBOR tag wrapped around an already-encoded array. */
+  private static byte[] withTag(long tag, byte[] taggedArrayBody) {
+    byte[] prefix = new CborWriter().writeTag(tag).toByteArray();
+    return concat(prefix, taggedArrayBody);
+  }
+
+  private static byte[] concat(byte[] first, byte[] second) {
+    byte[] out = new byte[first.length + second.length];
+    System.arraycopy(first, 0, out, 0, first.length);
+    System.arraycopy(second, 0, out, first.length, second.length);
+    return out;
   }
 }
