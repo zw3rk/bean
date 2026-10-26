@@ -248,13 +248,24 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       opened = new ArrayList<>(manifest.runs().size());
       Set<String> live = new HashSet<>();
       for (Manifest.Entry entry : manifest.runs()) {
+        // T101 (S3-R7-C2): the manifest's entryCount must agree with the run file's own header
+        // count — a manifest that claims a different size than the run it names is corrupt or
+        // tampered with, and opening it would serve a silently truncated or over-read index.
+        UtxoRun run = UtxoRun.open(directory, entry.name());
+        if (entry.entryCount() != run.size()) {
+          StorageException countMismatch =
+              new StorageException(
+                  "manifest entryCount "
+                      + entry.entryCount()
+                      + " for run "
+                      + entry.name()
+                      + " disagrees with run header count "
+                      + run.size());
+          closeQuietly(run);
+          throw countMismatch;
+        }
         opened.add(
-            new RunRef(
-                UtxoRun.open(directory, entry.name()),
-                entry.level(),
-                entry.minSlot(),
-                entry.maxSlot(),
-                entry.entryCount()));
+            new RunRef(run, entry.level(), entry.minSlot(), entry.maxSlot(), entry.entryCount()));
         live.add(entry.name());
       }
       deleteRunFilesNotIn(directory, live);

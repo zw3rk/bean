@@ -282,6 +282,48 @@ final class EbTxStoreTest {
     }
   }
 
+  /**
+   * T102 (S3-R7-C3) — a post-rename directory-force / reopen failure must leave the store
+   * self-healing, not silently writing to the unlinked pre-prune inode: the prune throws {@link
+   * StorageException}, the in-memory index already matches the published compacted file, and the
+   * closed channel triggers {@code reopenAfterClose} on the next {@code put}, which lands on the
+   * live {@code eb-txs.dat} and survives a store reopen.
+   */
+  @Test
+  void aPostRenamePublishFailureStillHealsOntoTheLiveFile(@TempDir Path dir) {
+    Path store = dir.resolve("eb-txs");
+    byte[] keep = filled(48, 0x44);
+    EbTxStore.postRenameFailureForTest =
+        new java.io.UncheckedIOException(new IOException("injected post-rename failure"));
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(10L, EB_A, List.of(filled(8, 0x01)));
+      w.put(20L, EB_A, List.of(filled(8, 0x02)));
+      w.put(30L, EB_B, List.of(keep));
+      try {
+        assertThrows(
+            StorageException.class,
+            () -> w.pruneBelow(30L),
+            "a post-rename publish failure must fail the prune loudly");
+      } finally {
+        EbTxStore.postRenameFailureForTest = null;
+      }
+      // The published compacted file holds the survivor at its post-compaction offset, and the
+      // closed channel forces the next put through reopenAfterClose onto the live file.
+      assertArrayEquals(keep, w.get(30L, EB_B).orElseThrow().get(0), "survivor still readable");
+      w.put(40L, EB_A, List.of(filled(8, 0x05)));
+      assertArrayEquals(
+          filled(8, 0x05), w.get(40L, EB_A).orElseThrow().get(0), "post-failure append readable");
+    }
+    try (EbTxStore r = new EbTxStore(store)) {
+      assertEquals(2L, r.size(), "the live file holds the survivor plus the healed append");
+      assertTrue(r.get(10L, EB_A).isEmpty());
+      assertTrue(r.get(20L, EB_A).isEmpty());
+      assertArrayEquals(keep, r.get(30L, EB_B).orElseThrow().get(0), "survivor byte-identical");
+      assertArrayEquals(
+          filled(8, 0x05), r.get(40L, EB_A).orElseThrow().get(0), "healed append byte-identical");
+    }
+  }
+
   @Test
   void aPruneWithNothingBelowTheHorizonIsANoOp(@TempDir Path dir) {
     Path store = dir.resolve("eb-txs");
