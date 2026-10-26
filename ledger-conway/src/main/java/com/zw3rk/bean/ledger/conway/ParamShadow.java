@@ -54,7 +54,8 @@ public interface ParamShadow {
    * @param refScriptsBytes the reference-script total {@code validate} measured, or -1 when it did
    *     not measure one (a transaction the Dijkstra seam judges)
    * @param resolved the UTxO entries of the spend, reference and collateral inputs, captured BEFORE
-   *     the verdict, only for a transaction that carries redeemers; empty otherwise
+   *     the verdict, only for a transaction that carries redeemers, certificates or governance
+   *     proposals; empty otherwise
    * @param captureNanos nanoseconds the mempool spent capturing this sample
    */
   record Sample(

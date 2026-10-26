@@ -210,6 +210,19 @@ final class B4Rig {
       long steps,
       com.zw3rk.bean.ledger.conway.CostModels sdhModels,
       int major) {
+    return plutusSpend(
+        spent, spentCoin, new Transaction.Input[] {collateral}, fee, mem, steps, sdhModels, major);
+  }
+
+  static byte[] plutusSpend(
+      Transaction.Input spent,
+      long spentCoin,
+      Transaction.Input[] collateral,
+      long fee,
+      long mem,
+      long steps,
+      com.zw3rk.bean.ledger.conway.CostModels sdhModels,
+      int major) {
     WitnessSet.PlutusScript script = alwaysSucceedsV3();
     byte[] redeemers =
         new CborWriter()
@@ -263,6 +276,70 @@ final class B4Rig {
         new UtxoEntry(
             coin, Credential.scriptHash(alwaysSucceedsV3().scriptHash()), MultiAsset.EMPTY));
     return in;
+  }
+
+  /** A testnet stake reward account (header 0xE0) for {@link #KEY_HASH}. */
+  static byte[] rewardAccount() {
+    byte[] a = new byte[29];
+    a[0] = (byte) 0xE0;
+    System.arraycopy(KEY_HASH, 0, a, 1, 28);
+    return a;
+  }
+
+  /**
+   * A payment that also carries one Info governance proposal with the declared {@code deposit}. The
+   * input pays outputs + fee + deposit.
+   */
+  static byte[] payWithProposal(Transaction.Input in, long fee, long deposit, long... coins) {
+    Map<Integer, byte[]> body = new HashMap<>();
+    body.put(0, inputs(in));
+    body.put(1, outputs(coins));
+    body.put(2, uint(fee));
+    body.put(
+        20,
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(deposit)
+            .writeBytes(rewardAccount())
+            .writeArrayHeader(1)
+            .writeUInt(6)
+            .writeArrayHeader(2)
+            .writeText("https://example.invalid/b4")
+            .writeBytes(filled(32, 0x5A))
+            .toByteArray());
+    return signed(body, Map.of());
+  }
+
+  /**
+   * A payment that also registers a DRep with the declared {@code deposit} (certificate tag 16).
+   */
+  static byte[] payWithDRepRegistration(
+      Transaction.Input in, long fee, long deposit, long... coins) {
+    Map<Integer, byte[]> body = new HashMap<>();
+    body.put(0, inputs(in));
+    body.put(1, outputs(coins));
+    body.put(2, uint(fee));
+    body.put(
+        4,
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(KEY_HASH)
+            .writeUInt(deposit)
+            .writeNull()
+            .toByteArray());
+    return signed(body, Map.of());
+  }
+
+  /** The size the minimum fee is computed over: the 3-element (body, witnesses, aux) form. */
+  static long minFeeSize(byte[] standaloneTx) {
+    Mempool.Tx tx = Mempool.Tx.decode(standaloneTx, 12);
+    byte[] aux = tx.rawAuxiliaryData();
+    return 1L + tx.rawBody().length + tx.rawWitnessSet().length + (aux != null ? aux.length : 1L);
   }
 
   static String describe(Mempool.Result r) {

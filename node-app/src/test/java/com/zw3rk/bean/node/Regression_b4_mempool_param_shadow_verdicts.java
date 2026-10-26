@@ -147,6 +147,24 @@ final class Regression_b4_mempool_param_shadow_verdicts {
     assertEquals(reachedValidate, counts.get("offered"), counts.toString());
   }
 
+  @Test
+  void theFullProbeShadowChangesNoVerdictAndNoStateAndCountsTheDifferences() throws Exception {
+    Corpus c = corpus();
+    Outcome off = run(c, null, null, true);
+    com.zw3rk.bean.ledger.conway.ParamRuleProbe probe =
+        new com.zw3rk.bean.ledger.conway.ParamRuleProbe(0);
+    MempoolParamShadow full = shadow(probe::evaluate, "full", 4096);
+    Outcome on = run(c, full, null, true);
+    assertEquals(off, on, "verdicts and state with the full probe");
+    Map<String, Long> counts = full.countsForTesting();
+    assertEquals(0L, counts.get("dropped"), counts.toString());
+    assertEquals(0L, counts.get("errors"), counts.toString());
+    // The below-min-ada transaction is admitted today and fails min-UTxO under B1; nothing else
+    // in the corpus is a difference (the valid ones pass, the invalid ones are rejected by rules
+    // that fail under G and B1 alike).
+    assertEquals(1L, counts.get("would_reject_min_utxo"), counts.toString());
+  }
+
   /**
    * The offered Plutus transaction yields ONE sample although admission decides it in two passes.
    */

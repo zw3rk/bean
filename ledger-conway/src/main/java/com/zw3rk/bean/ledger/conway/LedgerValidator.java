@@ -3133,7 +3133,7 @@ public final class LedgerValidator implements AdmissionRules {
    * reference-script total, so a caller that already walked the reference inputs does not walk them
    * again.
    */
-  private void requireMinFee(
+  void requireMinFee(
       Transaction tx, long size, List<WitnessSet.Redeemer> redeemers, long refScriptsBytes) {
     if (pparams == null) {
       return;
@@ -3748,7 +3748,7 @@ public final class LedgerValidator implements AdmissionRules {
    * {@code ConwayOutputCodec.decodeSizedOutput} — is exactly what the node charges. Re-encoding
    * here would <em>introduce</em> the reject-valid window, not close one.
    */
-  private void requireMinUtxo(Transaction tx) {
+  void requireMinUtxo(Transaction tx) {
     if (pparams == null || pparams.coinsPerUtxoByte() == 0) {
       return;
     }
@@ -3817,7 +3817,7 @@ public final class LedgerValidator implements AdmissionRules {
    * {@code Babbage/TxBody.hs:241-249}; the test, {@code Alonzo/Rules/Utxo.hs:425-444}), whether or
    * not the transaction has redeemers and on both sides of the is_valid split.
    */
-  private void requireValueSize(Transaction tx) {
+  void requireValueSize(Transaction tx) {
     if (pparams == null || (!pparams.maxValSizePresent() && pparams.maxValSize() <= 0)) {
       return;
     }
@@ -3857,7 +3857,7 @@ public final class LedgerValidator implements AdmissionRules {
    * (cardano-ledger {@code TooManyCollateralInputs}). A no-op without the parameter or when the tx
    * pledges no collateral.
    */
-  private void requireCollateralInputs(Transaction tx) {
+  void requireCollateralInputs(Transaction tx) {
     if (pparams == null || pparams.maxCollateralInputs() <= 0) {
       return;
     }
@@ -4802,7 +4802,7 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
-  private void requireMaxTxSize(long size) {
+  void requireMaxTxSize(long size) {
     if (pparams == null || (!pparams.maxTxSizePresent() && pparams.maxTxSize() <= 0)) {
       return;
     }
@@ -6028,7 +6028,7 @@ public final class LedgerValidator implements AdmissionRules {
    * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
    * evidence that the declared coin is wrong.
    */
-  private void requireCertificateDeposits(Transaction tx) {
+  void requireCertificateDeposits(Transaction tx) {
     // LED34-1: a governed keyDeposit of 0 is a real parameter, not an unset one. RegStaking,
     // RegDeleg and UnRegStaking are judged whenever keyDeposit > 0, or keyDeposit == 0 with a
     // CertState wired (so c == 0 / the recorded refund is enforced); only the synthetic
@@ -7758,7 +7758,7 @@ public final class LedgerValidator implements AdmissionRules {
    * {@link CertState} wired ({@link #setCertState}, HE-B4) the first-vs-re-registration is known
    * and the deposit accounted; without it a pool-registration tx is excluded (the carve-out).
    */
-  private void requireValueConservation(Transaction tx) {
+  void requireValueConservation(Transaction tx) {
     // Native assets are independent of ADA deposits. The mismatch is found first and reported
     // first, as before; it is only carried (with the coin sides) to name the Value upstream does.
     AssetMismatch assets = assetMismatch(tx);

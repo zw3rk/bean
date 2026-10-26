@@ -60,6 +60,8 @@ final class GenesisParamsBootHarnessTest {
   @AfterEach
   void restore() {
     System.clearProperty(GenesisParamShadow.PROPERTY);
+    System.clearProperty(MempoolParamShadow.PROPERTY);
+    MempoolParamShadow.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
     Era.enableDijkstra(true);
     LeiosPrototype.resetForTesting();
@@ -123,6 +125,32 @@ final class GenesisParamsBootHarnessTest {
         withoutShadow(off.metrics()), withoutShadow(on.metrics()), "every other metric line");
   }
 
+  /**
+   * B4: the real from-genesis boot arms the mempool's parameter shadow once the refold has fed B1,
+   * and says so; the mempool's own parameters are the same with and without it.
+   */
+  @Test
+  void t9TheMempoolParamShadowArmsOnAFromGenesisBoot() throws Exception {
+    Booted on = boot(live(dir.resolve("m-on")), dir.resolve("m-on"));
+    String line = lineWith(on.all(), "MEMPOOL-PARAM-SHADOW armed:");
+    assertTrue(line.contains("view=enacted") && line.contains("sample=1"), line);
+    assertTrue(on.metrics().contains("bean_mempool_param_shadow_enabled 1"), on.metrics());
+    assertTrue(
+        on.metrics().contains("# HELP bean_mempool_param_shadow_would_reject_total Distinct txs"));
+    assertTrue(paramShadow(on.mempool()) != null, "attached to the mempool");
+
+    System.setProperty(MempoolParamShadow.PROPERTY, "false");
+    MempoolParamShadow.resetForTesting();
+    Booted off = boot(live(dir.resolve("m-off")), dir.resolve("m-off"));
+    assertTrue(off.all().contains("MEMPOOL-PARAM-SHADOW not armed: switched off"), off.all());
+    assertFalse(off.metrics().contains("bean_mempool_param_shadow"), "no metric when off");
+    assertTrue(off.all().contains("GENESIS-PARAMS: built=1"), "B1 itself is unaffected");
+    assertEquals(null, paramShadow(off.mempool()), "nothing attached when off");
+    assertEquals(mempoolParams(off.mempool()), mempoolParams(on.mempool()), "mempool pparams");
+    assertEquals(
+        visible(off.all(), dir.resolve("m-off")), visible(on.all(), dir.resolve("m-on")), "log");
+  }
+
   /** T7: a genesis file B1 cannot read builds no B1, and the boot goes on. */
   @Test
   void t7AnUnreadableFileBuildsNothingAndStopsNothing() throws Exception {
@@ -163,6 +191,7 @@ final class GenesisParamsBootHarnessTest {
   private static List<String> visible(String text, Path boot) {
     return text.lines()
         .filter(l -> !l.contains("GENESIS-PARAMS") && !l.contains("genesis-params"))
+        .filter(l -> !l.contains("MEMPOOL-PARAM-SHADOW") && !l.contains("mempool-param-shadow"))
         .filter(l -> !l.contains("mem: rss="))
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))
@@ -174,7 +203,14 @@ final class GenesisParamsBootHarnessTest {
     return metrics
         .lines()
         .filter(l -> !l.contains("bean_genesis_params"))
+        .filter(l -> !l.contains("bean_mempool_param_shadow"))
         .collect(Collectors.joining("\n"));
+  }
+
+  private static Object paramShadow(Mempool m) throws Exception {
+    java.lang.reflect.Field f = Mempool.class.getDeclaredField("paramShadow");
+    f.setAccessible(true);
+    return f.get(m);
   }
 
   private static Object mempoolParams(Mempool m) throws Exception {

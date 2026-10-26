@@ -159,6 +159,51 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     }
   }
 
+  /**
+   * Arm the shadow on the from-genesis mempool, after the boot refold has fed B1 every enacted
+   * update, or log why not. Returns the shadow, or {@code null} when not armed. Never throws.
+   *
+   * @param b1 the B1 shadow (null or unbuilt: nothing to compare with)
+   * @param mempool the node's mempool
+   * @param mempoolBase the parameters the from-genesis arm gave the mempool; null on every other
+   *     boot, which has no G to compare B1 with
+   * @param networkId the network id the mempool validates against
+   * @param epochLength slots per epoch of the from-genesis chain (all eras cross at epoch 0)
+   */
+  static MempoolParamShadow attach(
+      GenesisParamShadow b1,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      ProtocolParams mempoolBase,
+      int networkId,
+      long epochLength) {
+    try {
+      String why = null;
+      if (!enabled()) {
+        why = "switched off (-D" + PROPERTY + "=false)";
+      } else if (mempool == null || mempoolBase == null) {
+        why = "the mempool was not armed from genesis";
+      } else if (b1 == null || !b1.built()) {
+        why = "no B1 parameter state";
+      } else if (epochLength <= 0) {
+        why = "no epoch length";
+      }
+      if (why != null) {
+        LOG.log(System.Logger.Level.INFO, "MEMPOOL-PARAM-SHADOW not armed: " + why);
+        return null;
+      }
+      var epochs = com.zw3rk.bean.consensus.runtime.EpochSchedule.fromGenesis(epochLength);
+      var probe = new com.zw3rk.bean.ledger.conway.ParamRuleProbe(networkId);
+      MempoolParamShadow shadow =
+          new MempoolParamShadow(
+              b1.state(), epochs::epochOf, probe::evaluate, "probe", configuredSample(), QUEUE_CAP);
+      mempool.setParamShadow(shadow);
+      return shadow;
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "MEMPOOL-PARAM-SHADOW not armed: " + e);
+      return null;
+    }
+  }
+
   MempoolParamShadow(
       GenesisParamState state,
       LongUnaryOperator epochOf,
@@ -565,6 +610,14 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     }
     m.put("clean_epochs", cleanEpochs.get());
     return m;
+  }
+
+  long enqueueNanosForTesting() {
+    return enqueueNanos.get();
+  }
+
+  long evalNanosForTesting() {
+    return evalNanos.get();
   }
 
   String evaluatorName() {

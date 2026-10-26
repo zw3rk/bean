@@ -3716,8 +3716,11 @@ public final class Mempool {
     Map<Transaction.Input, UtxoEntry> resolved = Map.of();
     try {
       // Taken BEFORE the verdict: on success the transaction's inputs are spent in `working`.
-      // Only a transaction with redeemers needs them (collateral, script integrity).
-      if (!tx.witnessSet().redeemers().isEmpty()) {
+      // Only a transaction with redeemers, certificates or proposals needs them (collateral,
+      // script integrity, deposit conservation).
+      if (!tx.witnessSet().redeemers().isEmpty()
+          || !tx.transaction().certificates().certs().isEmpty()
+          || !tx.transaction().governanceProposals().isEmpty()) {
         Map<Transaction.Input, UtxoEntry> found = new HashMap<>();
         for (Transaction.Input in : tx.transaction().readInputs()) {
           UtxoEntry e = working.get(in);

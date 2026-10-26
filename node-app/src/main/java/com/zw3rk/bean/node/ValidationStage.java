@@ -281,6 +281,14 @@ final class ValidationStage {
         Boolean.getBoolean(ParamScheduleAuthority.REFUSE_PROPERTY));
     if (ledgerContext.genesisParams() != null) {
       ledgerContext.genesisParams().report(decision); // B1: the boot table line, shadow only
+      // B4 (count only): from here, with B1 holding every update the refold enacted, the mempool's
+      // admission verdicts are also counted against B1's parameters. Shadow only.
+      MempoolParamShadow.attach(
+          ledgerContext.genesisParams(),
+          bootStorage.mempool(),
+          bootStorage.fromGenesisMempoolBase(),
+          bootStorage.networkId(),
+          bootConfig.shelleyGenesis().map(g -> g.epochLength()).orElse(0L));
     }
   }
 
