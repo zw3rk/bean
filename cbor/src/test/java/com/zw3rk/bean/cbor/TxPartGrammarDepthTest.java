@@ -246,6 +246,24 @@ final class TxPartGrammarDepthTest {
         Arguments.of("aux list metadata", Part.AUXILIARY_DATA, "82" + deep + "80"));
   }
 
+  @Test
+  void wireUint64ArmsDoNotAliasShelleyFamilyVersions() {
+    // A uint64 arm narrows to int before the switch; arms >= 2^32 whose low 32 bits land in
+    // 2..7 (or a negative long, i.e. >= 2^63) must decode as Dijkstra (12), not Shelley-family.
+    assertEquals(
+        12,
+        TxPartGrammar.decoderVersionOfBlockArm((1L << 32) + 2L),
+        "arm 2^32+2 must not alias Shelley version 2");
+    assertEquals(
+        12,
+        TxPartGrammar.decoderVersionOfBlockArm((1L << 32) + 7L),
+        "arm 2^32+7 must not alias Conway version 9");
+    assertEquals(
+        12, TxPartGrammar.decoderVersionOfBlockArm(-1L), "arm 2^64-1 must not alias version 2");
+    assertEquals(2, TxPartGrammar.decoderVersionOfBlockArm(2L), "Shelley stays at version 2");
+    assertEquals(9, TxPartGrammar.decoderVersionOfBlockArm(7L), "Conway stays at version 9");
+  }
+
   @ParameterizedTest(name = "{0}")
   @MethodSource("deepUnderARecord")
   void deepNestingUnderARecordIsSkippedIteratively(String where, Part part, String hexPart) {

@@ -125,6 +125,14 @@ public final class VolatileDb implements AutoCloseable {
       index.put(blockNo, new long[] {dataOffset, block.length});
       return true;
     } catch (IOException e) {
+      // Best-effort torn-tail heal: a failure between the header write and the force leaves a
+      // partial record past appendOffset that the next scan would treat as a corrupt tail.
+      try {
+        channel.truncate(appendOffset);
+        channel.force(true);
+      } catch (Throwable healFailure) {
+        e.addSuppressed(healFailure);
+      }
       throw new StorageException("appending block " + blockNo + " failed", e);
     }
   }

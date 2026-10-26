@@ -59,6 +59,40 @@ final class SettledBlockWriterTest {
     assertThrows(IllegalArgumentException.class, () -> SettledBlockWriter.create(root));
   }
 
+  @Test
+  void appendRejectsDecreasingAndDoublyRepeatedSlots(@TempDir Path parent) {
+    Path root = parent.resolve("settled");
+    // Reused only by the rejected appends, which are refused before touching the store.
+    byte[] hash = filled(32, 0x11);
+    byte[] header = {0x21, 0x22};
+    byte[] body = {0x31, 0x32, 0x33};
+
+    try (SettledBlockWriter writer = SettledBlockWriter.create(root)) {
+      // Distinct hashes: ImmutableDb rejects a duplicate block hash on open.
+      writer.append(1, 10, filled(32, 0x11), header, body);
+      writer.append(2, 11, filled(32, 0x12), header, body);
+      writer.append(3, 11, filled(32, 0x13), header, body);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> writer.append(4, 11, hash, header, body),
+          "a slot repeating twice in a row is rejected");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> writer.append(4, 10, hash, header, body),
+          "a decreasing slot is rejected");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> writer.append(4, -1, hash, header, body),
+          "a negative slot is rejected");
+      // The rejected appends left no trace: the next legal slot still lands.
+      writer.append(4, 12, filled(32, 0x14), header, body);
+    }
+
+    try (SettledBlockReader reader = SettledBlockReader.open(root)) {
+      assertEquals(4, reader.tip().orElseThrow().blockNumber());
+    }
+  }
+
   private static byte[] filled(int length, int value) {
     byte[] bytes = new byte[length];
     java.util.Arrays.fill(bytes, (byte) value);

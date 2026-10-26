@@ -209,4 +209,31 @@ final class VolatileDbTest {
       assertArrayEquals(block(10, 0xAA), db.get(1).orElseThrow());
     }
   }
+
+  @Test
+  void failedPutHealsTheTornTailAndReportsTheHealFailure(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("volatile.dat");
+    // No try-with-resources: the channel is closed out from under the db below, so close()
+    // itself could not force; the dead channel is already released.
+    VolatileDb db = new VolatileDb(file);
+    assertTrue(db.put(1, block(10, 0xAA)));
+    // Close the channel out from under the db: the next put's header write fails with a
+    // ClosedChannelException, and the torn-tail heal (truncate + force on the dead channel)
+    // fails too — both surface on the failure, the heal suppressed on the write cause
+    // (the Segment/EbTxStore posture).
+    java.lang.reflect.Field channelField = VolatileDb.class.getDeclaredField("channel");
+    channelField.setAccessible(true);
+    ((java.nio.channels.FileChannel) channelField.get(db)).close();
+    StorageException failure =
+        assertThrows(
+            StorageException.class,
+            () -> db.put(2, block(10, 0xBB)),
+            "a write failure must not report durability");
+    assertTrue(
+        failure.getMessage().contains("appending block 2"),
+        "the failure names the block, was: " + failure.getMessage());
+    assertEquals(
+        1, failure.getCause().getSuppressed().length, "the failed heal is attached, not swallowed");
+    assertEquals(1, db.size(), "the failed put leaves the index untouched");
+  }
 }

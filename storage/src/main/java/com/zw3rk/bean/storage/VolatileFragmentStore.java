@@ -142,8 +142,20 @@ final class VolatileFragmentStore {
       try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
         ByteBuffer checksum = ByteBuffer.wrap(digest.digest());
         long position = Integer.BYTES * 2L;
+        int zeroWrites = 0;
         while (checksum.hasRemaining()) {
-          position += channel.write(checksum, position);
+          int n = channel.write(checksum, position);
+          if (n < 0) {
+            throw new EOFException("channel closed while writing fragment checksum");
+          }
+          if (n == 0) {
+            if (++zeroWrites > 1024) {
+              throw new IOException("channel made no write progress at " + position);
+            }
+          } else {
+            zeroWrites = 0;
+          }
+          position += n;
         }
         channel.force(true);
       }

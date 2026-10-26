@@ -382,6 +382,9 @@ public final class EbTxStore implements AutoCloseable {
    */
   private synchronized void reopenAfterClose(
       Snapshot observed, ClosedChannelException cause, long slot) {
+    if (closed) {
+      throw new StorageException("EbTxStore at " + dir + " is closed", cause);
+    }
     if (snapshot != observed) {
       return;
     }
