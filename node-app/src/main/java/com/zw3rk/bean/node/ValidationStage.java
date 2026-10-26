@@ -178,6 +178,16 @@ final class ValidationStage {
               + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
     }
     reportParamSchedules(bootConfig, bootStorage, ledgerContext, ratifyMonitor);
+    // B4 (count only): with B1 holding every update the refold enacted, the mempool's admission
+    // verdicts are also counted against B1's parameters. Shadow only. Independent of the
+    // parameter-schedule report above, which returns early on a boot without either schedule: the
+    // attach logs "not armed: <reason>" on every path where it does not arm.
+    MempoolParamShadow.attach(
+        ledgerContext.genesisParams(),
+        bootStorage.mempool(),
+        bootStorage.fromGenesisMempoolBase(),
+        bootStorage.networkId(),
+        bootConfig.shelleyGenesis().map(g -> g.epochLength()).orElse(0L));
     return new ArmedValidation(ratifyMonitor);
   }
 
@@ -281,14 +291,6 @@ final class ValidationStage {
         Boolean.getBoolean(ParamScheduleAuthority.REFUSE_PROPERTY));
     if (ledgerContext.genesisParams() != null) {
       ledgerContext.genesisParams().report(decision); // B1: the boot table line, shadow only
-      // B4 (count only): from here, with B1 holding every update the refold enacted, the mempool's
-      // admission verdicts are also counted against B1's parameters. Shadow only.
-      MempoolParamShadow.attach(
-          ledgerContext.genesisParams(),
-          bootStorage.mempool(),
-          bootStorage.fromGenesisMempoolBase(),
-          bootStorage.networkId(),
-          bootConfig.shelleyGenesis().map(g -> g.epochLength()).orElse(0L));
     }
   }
 

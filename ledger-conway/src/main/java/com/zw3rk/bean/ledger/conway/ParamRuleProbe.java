@@ -65,8 +65,9 @@ public final class ParamRuleProbe {
     }
     if (s.refScriptsBytes() < 0) {
       // The mempool measured no reference-script total: a transaction the Dijkstra seam judges (its
-      // own validator prices it), or one refused before the measurement.
-      return ParamRuleOutcome.skipped("seam");
+      // own validator prices it), or one refused before the measurement (for example too many
+      // witnesses, checked first in Mempool.validate).
+      return ParamRuleOutcome.skipped("unmeasured");
     }
     scratch.clear();
     scratch.putAll(s.resolved());

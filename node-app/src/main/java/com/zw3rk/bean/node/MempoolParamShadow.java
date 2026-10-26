@@ -84,7 +84,8 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   /** Reasons a sample is not judged. */
   enum Skip {
     NO_B1_EPOCH("no_b1_epoch"),
-    SEAM("seam"),
+    UNMEASURED("unmeasured"),
+    PROBE_DISAGREES("probe_disagrees"),
     STATE("state"),
     ERROR("error"),
     SAMPLED_OUT("sampled_out"),
@@ -112,6 +113,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   private final AtomicLong enqueueNanos = new AtomicLong();
   private final AtomicLong evalNanos = new AtomicLong();
   private final AtomicLong errors = new AtomicLong();
+  private final AtomicLongArray probeDisagrees = new AtomicLongArray(RULES.length);
   private final AtomicLong enqueued = new AtomicLong();
   private final AtomicLong handled = new AtomicLong();
   private final AtomicLongArray skipped = new AtomicLongArray(Skip.values().length);
@@ -126,6 +128,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   // Worker-only state.
   private final Set<String> seen = new LinkedHashSet<>();
   private final int[] examples = new int[RULES.length * 2];
+  private final Set<Long> differingEpochs = new java.util.HashSet<>();
   private long cachedEpoch = Long.MIN_VALUE;
   private long cachedGeneration = Long.MIN_VALUE;
   private ProtocolParams cachedB1;
@@ -139,8 +142,15 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   private static MetricsSections.Registration registration;
   private MetricsSections.Registration mine;
 
+  /** The shadow {@link #attach} last armed; closed by the next attach and by resetForTesting. */
+  private static MempoolParamShadow current;
+
   /** Drop the metric section of an earlier boot in this JVM. For tests. */
   static synchronized void resetForTesting() {
+    if (current != null) {
+      current.close();
+      current = null;
+    }
     if (registration != null) {
       registration.close();
       registration = null;
@@ -170,12 +180,16 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
    * @param networkId the network id the mempool validates against
    * @param epochLength slots per epoch of the from-genesis chain (all eras cross at epoch 0)
    */
-  static MempoolParamShadow attach(
+  static synchronized MempoolParamShadow attach(
       GenesisParamShadow b1,
       com.zw3rk.bean.ledger.conway.Mempool mempool,
       ProtocolParams mempoolBase,
       int networkId,
       long epochLength) {
+    if (current != null) {
+      current.close(); // a re-attach stops the previous worker; none is left running
+      current = null;
+    }
     try {
       String why = null;
       if (!enabled()) {
@@ -197,6 +211,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
           new MempoolParamShadow(
               b1.state(), epochs::epochOf, probe::evaluate, "probe", configuredSample(), QUEUE_CAP);
       mempool.setParamShadow(shadow);
+      current = shadow;
       return shadow;
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "MEMPOOL-PARAM-SHADOW not armed: " + e);
@@ -259,8 +274,8 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
         droppedThisEpoch.incrementAndGet();
         return;
       }
+      enqueued.incrementAndGet(); // before the offer: the drain compares it with `handled`
       queue.offer(s);
-      enqueued.incrementAndGet();
     } finally {
       enqueueNanos.addAndGet(System.nanoTime() - t0 + s.captureNanos());
     }
@@ -302,7 +317,10 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     long t0 = System.nanoTime();
     try {
       String id = HEX.formatHex(s.tx().transaction().txId());
-      if (!seen.add(id)) {
+      // Keyed by verdict too: a child rejected before its parent landed and admitted after it is
+      // two
+      // verdicts, and only the admitted one can be a would-reject.
+      if (!seen.add(id + (s.admitted() ? '+' : '-'))) {
         skipped.incrementAndGet(Skip.DUPLICATE.ordinal());
         return;
       }
@@ -328,10 +346,31 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
       epochJudged++;
       boolean any = false;
       if (s.admitted()) {
+        boolean artefact = false;
         for (ParamRule r : out.b1Fail()) {
+          if (out.gFail().contains(r)) {
+            // Fails under G as well, yet the mempool admitted it: the probe lacks the state the
+            // mempool judged with (cert state, accounts). An artefact of the probe, not a
+            // difference of parameters: kept out of the would-reject number.
+            artefact = true;
+            probeDisagrees.incrementAndGet(r.ordinal());
+            example(
+                "PROBE-DISAGREES",
+                r,
+                o,
+                id,
+                epoch,
+                "ADMITTED",
+                out.gDetail().get(r),
+                out.b1Detail().get(r));
+            continue;
+          }
           any = true;
           wouldReject.incrementAndGet(r.ordinal() * 2 + o);
           example("WOULD-REJECT", r, o, id, epoch, "ADMITTED", "pass", out.b1Detail().get(r));
+        }
+        if (artefact) {
+          skipped.incrementAndGet(Skip.PROBE_DISAGREES.ordinal());
         }
         if (any) {
           wouldRejectTxs.incrementAndGet(o);
@@ -410,7 +449,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     }
     ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(state.enactedArrayFor(epoch));
     ProtocolParams served = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));
-    if (!java.util.Objects.equals(enacted, served)) {
+    if (!java.util.Objects.equals(enacted, served) && differingEpochs.add(epoch)) {
       viewDiffersEpochs.incrementAndGet();
     }
     cachedEpoch = epoch;
@@ -495,14 +534,34 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
         "Distinct txs the mempool REJECTED that fail this rule under the mempool's parameters (G)"
             + " and pass it under B1. The tx may still be invalid for another reason.",
         wouldAdmit);
+    out.append("# HELP bean_mempool_param_shadow_probe_disagrees_total Admitted txs where a rule")
+        .append(
+            " fails under B1 AND under the mempool's own parameters (G), so it is an artefact of")
+        .append(" the probe (no cert state or accounts), not a parameter difference. Not in")
+        .append(
+            " would_reject; the tx is also counted once in skipped_total{reason=probe_disagrees}.")
+        .append("\n# TYPE bean_mempool_param_shadow_probe_disagrees_total counter\n");
+    for (ParamRule r : RULES) {
+      out.append("bean_mempool_param_shadow_probe_disagrees_total{rule=\"")
+          .append(r.label())
+          .append("\"} ")
+          .append(probeDisagrees.get(r.ordinal()))
+          .append('\n');
+    }
     counter(
         out,
         "bean_mempool_param_shadow_dropped_total",
         "Samples dropped because the queue was full. Those txs are NOT judged.",
         dropped.get());
-    out.append("# HELP bean_mempool_param_shadow_skipped_total Samples not judged, by reason")
-        .append(" (duplicate txid, seam-claimed or stateful tx, no B1 for the epoch, sampled out,")
-        .append(" error).\n")
+    out.append("# HELP bean_mempool_param_shadow_skipped_total Samples not judged, by reason:")
+        .append(
+            " duplicate (same txid and verdict seen recently), unmeasured (the mempool measured")
+        .append(
+            " no reference-script total: a Dijkstra-seam tx, or one refused before that), state,")
+        .append(
+            " no_b1_epoch, sampled_out, error. probe_disagrees is NOT a skip: it counts admitted")
+        .append(" txs that were judged and had a rule fail under both G and B1 (see")
+        .append(" probe_disagrees_total).\n")
         .append("# TYPE bean_mempool_param_shadow_skipped_total counter\n");
     for (Skip k : Skip.values()) {
       out.append("bean_mempool_param_shadow_skipped_total{reason=\"")
@@ -601,6 +660,9 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
       if (wa != 0) {
         m.put("would_admit_" + r.label(), wa);
       }
+      if (probeDisagrees.get(r.ordinal()) != 0) {
+        m.put("probe_disagrees_" + r.label(), probeDisagrees.get(r.ordinal()));
+      }
     }
     for (Skip k : Skip.values()) {
       long v = skipped.get(k.ordinal());
@@ -610,6 +672,12 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     }
     m.put("clean_epochs", cleanEpochs.get());
     return m;
+  }
+
+  /** Test seam: true while the worker thread is alive (waits up to 2 s for it to stop). */
+  boolean workerAliveForTesting() throws InterruptedException {
+    worker.join(2_000);
+    return worker.isAlive();
   }
 
   long enqueueNanosForTesting() {

@@ -91,7 +91,47 @@ final class Regression_b4_mempool_param_shadow_verdicts {
   }
 
   /** Verdicts and the state they leave. */
-  private record Outcome(List<String> verdicts, List<String> heldIds, long bytes, int size) {}
+  private record Outcome(
+      List<String> verdicts,
+      List<String> heldIds,
+      long bytes,
+      int size,
+      List<String> workingView,
+      List<String> forgeIds) {}
+
+  /**
+   * The resolved {@code working} entry of every corpus input and of every output index 0..3 of
+   * every corpus transaction: a seam that spent or put anything in the working overlay shows here.
+   */
+  @SuppressWarnings("unchecked")
+  private static List<String> workingView(Mempool mempool, Corpus c) throws Exception {
+    java.lang.reflect.Field f = Mempool.class.getDeclaredField("working");
+    f.setAccessible(true);
+    Map<Transaction.Input, UtxoEntry> working = (Map<Transaction.Input, UtxoEntry>) f.get(mempool);
+    List<Transaction.Input> keys = new ArrayList<>(c.utxo().keySet());
+    for (byte[] cbor : c.txs()) {
+      try {
+        Transaction t = Mempool.Tx.decode(cbor, 12).transaction();
+        for (int i = 0; i < 4; i++) {
+          keys.add(new Transaction.Input(t.txId(), i));
+        }
+      } catch (RuntimeException malformed) {
+        // the malformed corpus entry has no id
+      }
+    }
+    List<String> view = new ArrayList<>();
+    for (Transaction.Input in : keys) {
+      UtxoEntry e = working.get(in);
+      view.add(
+          HexFormat.of().formatHex(in.txId())
+              + "#"
+              + in.index()
+              + "="
+              + (e == null ? "absent" : e.coin() + "/" + e.paymentCredential()));
+    }
+    java.util.Collections.sort(view);
+    return view;
+  }
 
   private Outcome run(Corpus c, MempoolParamShadow shadow, ParamShadow raw, boolean local)
       throws Exception {
@@ -112,7 +152,12 @@ final class Regression_b4_mempool_param_shadow_verdicts {
     for (byte[] id : mempool.txIds()) {
       held.add(HexFormat.of().formatHex(id));
     }
-    return new Outcome(verdicts, held, mempool.byteSize(), mempool.size());
+    List<String> forge = new ArrayList<>();
+    for (Mempool.Tx t : mempool.forgeSnapshot()) {
+      forge.add(HexFormat.of().formatHex(t.transaction().txId()));
+    }
+    return new Outcome(
+        verdicts, held, mempool.byteSize(), mempool.size(), workingView(mempool, c), forge);
   }
 
   private MempoolParamShadow shadow(MempoolParamShadow.Evaluator ev, String name, int cap)
@@ -135,6 +180,10 @@ final class Regression_b4_mempool_param_shadow_verdicts {
     assertTrue(off.verdicts().get(4).startsWith("REJECTED"), off.verdicts().get(4));
     assertTrue(off.verdicts().get(5).startsWith("REJECTED"), off.verdicts().get(5));
 
+    assertTrue(
+        off.workingView().stream().anyMatch(l -> l.contains("=4800000/")),
+        "the working view holds the admitted tx's output: " + off.workingView());
+    assertTrue(off.workingView().stream().anyMatch(l -> l.endsWith("=absent")), "and spent inputs");
     MempoolParamShadow noop = shadow(MempoolParamShadow.Evaluator.NOOP, "noop", 4096);
     Outcome on = run(c, noop, null, true);
     assertEquals(off, on, "verdicts and state with the no-op shadow");

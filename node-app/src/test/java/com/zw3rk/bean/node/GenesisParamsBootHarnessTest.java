@@ -150,6 +150,17 @@ final class GenesisParamsBootHarnessTest {
         visible(off.all(), dir.resolve("m-off")), visible(on.all(), dir.resolve("m-on")));
   }
 
+  /**
+   * B4: a from-genesis boot WITHOUT a Leios schedule (so no B1 and an early return in the
+   * parameter-schedule report) still says that the mempool shadow is not armed, and why.
+   */
+  @Test
+  void t10ABootWithoutSchedulesSaysTheMempoolShadowIsNotArmed() throws Exception {
+    Booted b = boot(live(dir.resolve("n")), dir.resolve("n"), false);
+    assertTrue(b.all().contains("MEMPOOL-PARAM-SHADOW not armed:"), b.all());
+    assertFalse(b.metrics().contains("bean_mempool_param_shadow"), "no metric when not armed");
+  }
+
   /** T7: a genesis file B1 cannot read builds no B1, and the boot goes on. */
   @Test
   void t7AnUnreadableFileBuildsNothingAndStopsNothing() throws Exception {
@@ -245,6 +256,30 @@ final class GenesisParamsBootHarnessTest {
   }
 
   private Booted boot(Path shelley, Path root) {
+    return boot(shelley, root, true);
+  }
+
+  private static String[] args(Path shelley, Path root, boolean leios) {
+    List<String> a =
+        new ArrayList<>(
+            List.of(
+                "--network",
+                "leios",
+                "--db-dir",
+                root.resolve("db").toString(),
+                "--socket",
+                root.resolve("node.socket").toString(),
+                "--shelley-genesis",
+                shelley.toString(),
+                "--peers",
+                "127.0.0.1:3001"));
+    if (leios) {
+      a.add("--leios");
+    }
+    return a.toArray(new String[0]);
+  }
+
+  private Booted boot(Path shelley, Path root, boolean leios) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     PrintStream savedOut = System.out;
@@ -260,19 +295,7 @@ final class GenesisParamsBootHarnessTest {
               Throwable.class,
               () ->
                   FullNodeMain.run(
-                      new String[] {
-                        "--network",
-                        "leios",
-                        "--db-dir",
-                        root.resolve("db").toString(),
-                        "--socket",
-                        root.resolve("node.socket").toString(),
-                        "--shelley-genesis",
-                        shelley.toString(),
-                        "--peers",
-                        "127.0.0.1:3001",
-                        "--leios"
-                      },
+                      args(shelley, root, leios),
                       new BootHooks() {
                         @Override
                         public void onStage(String stage) {
