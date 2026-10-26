@@ -16,13 +16,17 @@
  */
 package com.zw3rk.bean.consensus;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -254,6 +258,88 @@ final class BlockPackerTest {
 
   private static RawTx tx(byte[] body, byte[] witnessSet) {
     return new RawTx(body, witnessSet, null, true);
+  }
+
+  /**
+   * S6-R5-C1 — a redeemer pointer is a (tag, index) pair with tag in 0..6 and index a Word32.
+   * Narrowing the wire uints to {@code int} unchecked lets tag 7 alias into the map and lets an
+   * index >= 2^32 truncate onto a live pointer, so both Dijkstra forms must refuse out-of-domain
+   * pointers before narrowing.
+   */
+  @Test
+  void outOfDomainRedeemerPointersAreRejectedInBothDijkstraForms() throws Exception {
+    InvocationTargetException arrayRejected =
+        assertThrows(
+            InvocationTargetException.class,
+            () -> decodeDijkstra(arrayRedeemerWitness(7L, 0L)),
+            "tag 7 is outside the 0..6 purpose domain");
+    assertOutOfDomain(arrayRejected);
+
+    InvocationTargetException mapRejected =
+        assertThrows(
+            InvocationTargetException.class,
+            () -> decodeDijkstra(mapRedeemerWitness(0L, 0x1_0000_0000L)),
+            "index 2^32 does not fit the Word32 pointer domain");
+    assertOutOfDomain(mapRejected);
+
+    // The boundary pointers still decode: the guard must refuse, not over-refuse.
+    assertArrayEquals(new long[] {3L, 5L}, decodedMemSteps(arrayRedeemerWitness(6L, 0xFFFF_FFFFL)));
+    assertArrayEquals(new long[] {3L, 5L}, decodedMemSteps(mapRedeemerWitness(6L, 0xFFFF_FFFFL)));
+  }
+
+  private static void assertOutOfDomain(InvocationTargetException thrown) {
+    assertTrue(
+        thrown.getCause() instanceof IllegalStateException
+            && thrown.getCause().getMessage().contains("redeemer pointer out of domain"),
+        "the pointer is refused as out of domain, was: " + thrown.getCause());
+  }
+
+  private static long[] decodedMemSteps(byte[] witnessSet) throws Exception {
+    Object exUnits = decodeDijkstra(witnessSet);
+    Method mem = exUnits.getClass().getMethod("mem");
+    Method steps = exUnits.getClass().getMethod("steps");
+    mem.setAccessible(true);
+    steps.setAccessible(true);
+    return new long[] {(long) mem.invoke(exUnits), (long) steps.invoke(exUnits)};
+  }
+
+  private static Object decodeDijkstra(byte[] witnessSet) throws Exception {
+    Method decode = BlockPacker.class.getDeclaredMethod("decodeDijkstraExUnits", byte[].class);
+    decode.setAccessible(true);
+    return decode.invoke(null, (Object) witnessSet);
+  }
+
+  /** Array-form Dijkstra redeemers: key 5 maps to a list of [tag, index, data, ex_units]. */
+  private static byte[] arrayRedeemerWitness(long tag, long index) {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(5)
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeUInt(tag)
+        .writeUInt(index)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(3)
+        .writeUInt(5)
+        .toByteArray();
+  }
+
+  /** Map-form Dijkstra redeemers: key 5 maps [tag, index] to [data, ex_units]. */
+  private static byte[] mapRedeemerWitness(long tag, long index) {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(tag)
+        .writeUInt(index)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(3)
+        .writeUInt(5)
+        .toByteArray();
   }
 
   private static byte[] uintItem(long value) {
