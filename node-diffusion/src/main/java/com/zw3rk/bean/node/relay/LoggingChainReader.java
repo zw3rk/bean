@@ -198,9 +198,12 @@ public final class LoggingChainReader implements ChainReader {
   }
 
   private void observeRangePulls(List<byte[]> blocks) {
+    if (diffusion == DiffusionObserver.NOOP) {
+      return;
+    }
     for (byte[] block : blocks) {
       try {
-        BlockView view = BlockView.decode(block);
+        BlockView view = BlockView.decodeHeaderOnly(block);
         if (view.isParsed()) {
           diffusion.onPull(view.headerHash(), view.header().slot(), peer, path);
         }

@@ -372,8 +372,9 @@ public final class GovernanceEnactment {
   public static List<ProposalDiagnostic> explain(
       GovState govState, byte[] pparams, GovRelation enacted, Inputs inputs) {
     boolean bootstrap = isBootstrap(pparams);
-    RatifyThresholds.DRepVotingThresholds dvt = RatifyThresholds.decode(pparams).dRep();
-    RatifyThresholds.PoolVotingThresholds pvt = RatifyThresholds.decode(pparams).pool();
+    RatifyThresholds.VotingThresholdsView thresholds = RatifyThresholds.decode(pparams);
+    RatifyThresholds.DRepVotingThresholds dvt = thresholds.dRep();
+    RatifyThresholds.PoolVotingThresholds pvt = thresholds.pool();
     boolean elected = inputs.committee().elected();
     boolean healthy = inputs.committee().healthy();
     Ratio quorum = inputs.committee().quorum();

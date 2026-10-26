@@ -84,13 +84,17 @@ public final class LedgerSnapshot {
       assets.sort(LedgerSnapshot::compareAssets);
       w.writeArrayHeader(assets.size());
       for (Map.Entry<AssetId, BigInteger> a : assets) {
+        BigInteger qty = a.getValue();
+        if (qty.signum() < 0 || qty.bitLength() > 64) {
+          throw new IllegalArgumentException("asset quantity out of uint64 range: " + qty);
+        }
         w.writeArrayHeader(3);
         w.writeBytes(a.getKey().policyId());
         w.writeBytes(a.getKey().assetName());
-        w.writeUInt(a.getValue().longValue()); // unsigned bits; UTxO asset quantities are uint64
+        w.writeUInt(qty.longValue()); // unsigned bits; UTxO asset quantities are uint64
       }
       writeRefScript(w, entry); // v2: the reference script (HE-C1) — so it survives a save/resume
-      writePaymentAddress(w, entry.paymentAddress());
+      writePaymentAddress(w, entry.paymentAddress(), entry.stakingCredential());
     }
     return w.toByteArray();
   }
@@ -128,13 +132,31 @@ public final class LedgerSnapshot {
   }
 
   /** Persist the exact discriminated authorization fields needed by ADR-04 after a save/resume. */
-  private static void writePaymentAddress(CborWriter w, Addresses.PaymentAddress address) {
+  private static void writePaymentAddress(
+      CborWriter w, Addresses.PaymentAddress address, Credential stakingCredential) {
     w.writeArrayHeader(5); // [tag, root-or-raw, attributes, addressType, networkId]
     switch (address) {
       case Addresses.PaymentAddress.Unknown ignored ->
           w.writeUInt(0).writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(0).writeUInt(0);
-      case Addresses.PaymentAddress.Shelley ignored ->
-          w.writeUInt(1).writeBytes(new byte[0]).writeBytes(new byte[0]).writeUInt(0).writeUInt(0);
+      case Addresses.PaymentAddress.Shelley shelley -> {
+        byte[] stakeCredBytes = stakingCredential == null ? new byte[0] : stakingCredential.hash();
+        int stakeCredTag = stakingCredential == null ? 0 : (stakingCredential.isScript() ? 2 : 1);
+        Addresses.StakePointer ptr = shelley.stakePointer();
+        byte[] ptrBytes =
+            ptr == null
+                ? new byte[0]
+                : new CborWriter()
+                    .writeArrayHeader(3)
+                    .writeUInt(ptr.slot())
+                    .writeUInt(ptr.txIx())
+                    .writeUInt(ptr.certIx())
+                    .toByteArray();
+        w.writeUInt(1)
+            .writeBytes(stakeCredBytes)
+            .writeBytes(ptrBytes)
+            .writeUInt(stakeCredTag)
+            .writeUInt(0);
+      }
       case Addresses.PaymentAddress.Bootstrap bootstrap ->
           w.writeUInt(2)
               .writeBytes(bootstrap.root())
@@ -181,7 +203,9 @@ public final class LedgerSnapshot {
       Map<AssetId, BigInteger> assets = new HashMap<>();
       for (long j = 0; j < assetCount; j++) {
         r.readArrayHeader(); // [policy, name, quantity]
-        AssetId asset = new AssetId(CborSegments.bytes(r.readByteString()), CborSegments.bytes(r.readByteString()));
+        AssetId asset =
+            new AssetId(
+                CborSegments.bytes(r.readByteString()), CborSegments.bytes(r.readByteString()));
         assets.put(
             asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
       }
@@ -252,7 +276,10 @@ public final class LedgerSnapshot {
     };
   }
 
-  private static Addresses.PaymentAddress readPaymentAddress(CborReader r, Credential credential) {
+  private record DecodedAddress(
+      Addresses.PaymentAddress paymentAddress, Credential stakingCredential) {}
+
+  private static DecodedAddress readPaymentAddress(CborReader r, Credential credential) {
     if (r.readArrayHeader() != 5) {
       throw new IllegalStateException("invalid payment-address snapshot tuple");
     }
@@ -263,31 +290,61 @@ public final class LedgerSnapshot {
     int addressType = sr.readSmallTag(2); // Byron address type: 0 or 2 (Addresses)
     int networkId = sr.readSmallTag(1); // Shelley network id derived from the attributes
     return switch (tag) {
-      case 0 -> Addresses.UNKNOWN_PAYMENT_ADDRESS;
-      case 1 ->
-          credential == null
-              ? Addresses.UNKNOWN_PAYMENT_ADDRESS
-              : new Addresses.PaymentAddress.Shelley(credential);
+      case 0 -> new DecodedAddress(Addresses.UNKNOWN_PAYMENT_ADDRESS, null);
+      case 1 -> {
+        Addresses.StakePointer ptr = null;
+        if (attributes.length > 0) {
+          CborReader ptrReader = new CborReader(MemorySegment.ofArray(attributes));
+          if (ptrReader.readArrayHeader() != 3) {
+            throw new IllegalStateException("invalid stake-pointer snapshot tuple");
+          }
+          StrictCborReader ptrSr = new StrictCborReader(ptrReader);
+          ptr =
+              new Addresses.StakePointer(
+                  ptrReader.readUInt(),
+                  ptrSr.readSmallTag(Integer.MAX_VALUE),
+                  ptrSr.readSmallTag(Integer.MAX_VALUE));
+        }
+        Credential stakingCred =
+            switch (addressType) {
+              case 0 -> null;
+              case 1 -> Credential.keyHash(rootOrRaw);
+              case 2 -> Credential.scriptHash(rootOrRaw);
+              default ->
+                  throw new IllegalStateException("unknown staking-credential tag " + addressType);
+            };
+        Addresses.PaymentAddress addr =
+            credential == null
+                ? Addresses.UNKNOWN_PAYMENT_ADDRESS
+                : new Addresses.PaymentAddress.Shelley(credential, ptr);
+        yield new DecodedAddress(addr, stakingCred);
+      }
       case 2 ->
-          new Addresses.PaymentAddress.Bootstrap(rootOrRaw, attributes, addressType, networkId);
-      case 3 -> new Addresses.PaymentAddress.Malformed(rootOrRaw, "persisted malformed address");
+          new DecodedAddress(
+              new Addresses.PaymentAddress.Bootstrap(rootOrRaw, attributes, addressType, networkId),
+              null);
+      case 3 ->
+          new DecodedAddress(
+              new Addresses.PaymentAddress.Malformed(rootOrRaw, "persisted malformed address"),
+              null);
       default -> throw new IllegalStateException("unknown payment-address snapshot tag " + tag);
     };
   }
 
-  private static UtxoEntry withPaymentAddress(
-      UtxoEntry entry, Addresses.PaymentAddress paymentAddress) {
+  private static UtxoEntry withPaymentAddress(UtxoEntry entry, DecodedAddress decoded) {
     return new UtxoEntry(
         entry.coin(),
         entry.paymentCredential(),
-        entry.stakingCredential(),
+        decoded.stakingCredential() != null
+            ? decoded.stakingCredential()
+            : entry.stakingCredential(),
         entry.assets(),
         entry.referenceScript(),
         entry.referenceNativeScript(),
         entry.referenceScriptHash(),
         entry.datum(),
         entry.refScriptSize(),
-        paymentAddress);
+        decoded.paymentAddress());
   }
 
   private static int compareInputs(

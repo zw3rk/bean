@@ -771,4 +771,41 @@ class SnapshotUtxoLsmTest {
       assertEquals(1, mapSize(answer), "the overlapping key is served once");
     }
   }
+
+  @Test
+  void persistWhileRunsAheadAfterRealignToDoesNotInvalidateCheckpoint(@TempDir Path dir)
+      throws Exception {
+    byte[] txidA = txId(0xAA);
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    try (RawUtxoStore base =
+        RawUtxoStore.build(
+            dir.resolve("base"),
+            List.of(new RawUtxoStore.Entry(txidA, 0, conwayTxOut(enterpriseAddr(0xAA), 5_000_000)))
+                .iterator())) {
+      LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
+      SnapshotUtxoLsm impl =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, pointFile);
+      applyOrphanedSpendScenario(impl, txidA);
+      impl.persist();
+      assertEquals(105, impl.resumePoint().slot(), "persisted at 105");
+      assertEquals(105, overlay.highestFlushedSlot(), "runs flushed up to 105");
+
+      // Realign back to basePoint (100 < highestFlushedSlot=105) and call persist() before
+      // catch-up reaches 105: checkpoint must not overwrite pointFile with slot 100.
+      impl.realignTo(basePoint);
+      impl.persist();
+      overlay.close();
+
+      LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 3, 1, pointFile);
+      assertEquals(
+          new LedgerPoint(105, hashFor(105)),
+          resumed.resumePoint(),
+          "consistent frontier checkpoint at 105 is preserved across realignTo + persist");
+      reopened.close();
+    }
+  }
 }

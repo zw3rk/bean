@@ -1703,6 +1703,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (point.slot() < 0 || point.hash() == null || point.hash().length != POINT_HASH_BYTES) {
       throw new IllegalArgumentException("invalid UTxO checkpoint point identity");
     }
+    if (point.slot() < overlay.highestFlushedSlot()) {
+      return; // runs are ahead of point (post-realignTo catch-up); keep the consistent frontier
+      // checkpoint
+    }
     CborWriter w =
         new CborWriter()
             .writeArrayHeader(CHECKPOINT_ARITY)

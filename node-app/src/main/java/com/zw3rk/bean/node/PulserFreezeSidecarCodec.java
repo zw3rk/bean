@@ -249,8 +249,16 @@ final class PulserFreezeSidecarCodec {
     }
   }
 
-  private static Map<DRep, Long> readDReps(CborReader r) {
+  private static long requireDefiniteArray(CborReader r, String field) {
     long n = r.readArrayHeader();
+    if (n < 0) {
+      throw new IllegalStateException(field);
+    }
+    return n;
+  }
+
+  private static Map<DRep, Long> readDReps(CborReader r) {
+    long n = requireDefiniteArray(r, "dreps");
     Map<DRep, Long> out = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
       long fields = r.readArrayHeader();
@@ -295,7 +303,7 @@ final class PulserFreezeSidecarCodec {
   }
 
   private static Set<Credential> readExpired(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "expired");
     Set<Credential> out = new HashSet<>();
     for (long i = 0; i < n; i++) {
       out.add(readCred(r));
@@ -314,7 +322,7 @@ final class PulserFreezeSidecarCodec {
   }
 
   private static List<SpoStake> readSpos(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "spos");
     List<SpoStake> out = new ArrayList<>();
     DefaultVote[] votes = DefaultVote.values();
     for (long i = 0; i < n; i++) {
@@ -323,11 +331,11 @@ final class PulserFreezeSidecarCodec {
       }
       Credential pool = readCred(r);
       long stake = r.readUInt();
-      int ordinal = (int) r.readUInt();
+      long ordinal = r.readUInt();
       if (ordinal < 0 || ordinal >= votes.length) {
         throw new IllegalStateException("default vote");
       }
-      out.add(new SpoStake(pool, stake, votes[ordinal]));
+      out.add(new SpoStake(pool, stake, votes[(int) ordinal]));
     }
     return out;
   }
@@ -362,7 +370,7 @@ final class PulserFreezeSidecarCodec {
     if (r.readArrayHeader() != 5) {
       throw new IllegalStateException("committee");
     }
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "committee members");
     List<CommitteeMember> members = new ArrayList<>();
     for (long i = 0; i < n; i++) {
       long fields = r.readArrayHeader();
@@ -401,7 +409,7 @@ final class PulserFreezeSidecarCodec {
   }
 
   private static Map<GovActionId, Boolean> readYes(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "yes");
     Map<GovActionId, Boolean> out = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
       if (r.readArrayHeader() != 3) {
@@ -427,7 +435,7 @@ final class PulserFreezeSidecarCodec {
   }
 
   private static Map<GovActionId, Long> readExpiry(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "expiry");
     Map<GovActionId, Long> out = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
       if (r.readArrayHeader() != 3) {
@@ -460,7 +468,7 @@ final class PulserFreezeSidecarCodec {
     if (r.readArrayHeader() != 4) {
       throw new IllegalStateException("committee membership");
     }
-    long n = r.readArrayHeader();
+    long n = requireDefiniteArray(r, "committee membership members");
     Map<Credential, Long> members = new LinkedHashMap<>();
     for (long i = 0; i < n; i++) {
       if (r.readArrayHeader() != 3) {

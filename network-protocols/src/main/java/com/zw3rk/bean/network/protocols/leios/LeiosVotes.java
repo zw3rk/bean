@@ -65,7 +65,11 @@ public sealed interface LeiosVotes {
 
   static LeiosVotes decode(CborReader r) {
     long n = r.readArrayHeader();
-    int tag = (int) r.readUInt();
+    long tagRaw = r.readUInt();
+    if (Long.compareUnsigned(tagRaw, 2L) > 0) {
+      throw new ProtocolException("unexpected LeiosVotes tag " + Long.toUnsignedString(tagRaw));
+    }
+    int tag = (int) tagRaw;
     return switch (tag) {
       case 0 ->
           LeiosCbor.requireArity(

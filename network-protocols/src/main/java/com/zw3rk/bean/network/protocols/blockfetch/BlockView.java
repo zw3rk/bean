@@ -301,6 +301,19 @@ public record BlockView(
    * name ({@link DijkstraIntake.Refused}, LF2).
    */
   public static BlockView decode(byte[] blockBytes) {
+    return decode(blockBytes, true);
+  }
+
+  /**
+   * Decode and validate the block header and body framing exactly as {@link #decode(byte[])} does,
+   * without allocating copies of each body segment. Used by telemetry-only paths that inspect only
+   * the block's header and point.
+   */
+  public static BlockView decodeHeaderOnly(byte[] blockBytes) {
+    return decode(blockBytes, false);
+  }
+
+  private static BlockView decode(byte[] blockBytes, boolean copyBodySegments) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBytes));
     if (r.peekMajorType() == 6) { // optional tag-24 wrapper (Serialised form)
       r = new CborReader(r.readCborInCbor());
@@ -378,7 +391,7 @@ public record BlockView(
       segmentCount = (int) elements - 1;
       segregated = true;
     }
-    List<byte[]> segments = new DecodedSegments(segmentCount);
+    List<byte[]> segments = copyBodySegments ? new DecodedSegments(segmentCount) : List.of();
     for (int i = 0; i < segmentCount; i++) {
       long start = r.position();
       if (segregated) {
@@ -386,7 +399,9 @@ public record BlockView(
       } else {
         r.skipValue();
       }
-      segments.add(r.copyBytes(start, r.position()));
+      if (copyBodySegments) {
+        segments.add(r.copyBytes(start, r.position()));
+      }
     }
     if (indefinite && !r.tryReadBreak()) {
       throw new CborException("block: excess terms in indefinite-length array");
