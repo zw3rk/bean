@@ -117,8 +117,7 @@ final class GenesisParamsBootHarnessTest {
     assertTrue(on.all().contains("GENESIS-PARAMS: built=1"));
     assertFalse(off.all().contains("GENESIS-PARAMS"), "switched off: no shadow line at all");
     assertFalse(off.metrics().contains("bean_genesis_params"), "switched off: no shadow metric");
-    assertEquals(
-        visible(off.all(), dir.resolve("off")), visible(on.all(), dir.resolve("on")), "log");
+    assertSameLines(visible(off.all(), dir.resolve("off")), visible(on.all(), dir.resolve("on")));
     assertEquals(off.mempool().protocolMajor(), on.mempool().protocolMajor());
     assertEquals(mempoolParams(off.mempool()), mempoolParams(on.mempool()), "mempool pparams");
     assertEquals(
@@ -147,8 +146,8 @@ final class GenesisParamsBootHarnessTest {
     assertTrue(off.all().contains("GENESIS-PARAMS: built=1"), "B1 itself is unaffected");
     assertEquals(null, paramShadow(off.mempool()), "nothing attached when off");
     assertEquals(mempoolParams(off.mempool()), mempoolParams(on.mempool()), "mempool pparams");
-    assertEquals(
-        visible(off.all(), dir.resolve("m-off")), visible(on.all(), dir.resolve("m-on")), "log");
+    assertSameLines(
+        visible(off.all(), dir.resolve("m-off")), visible(on.all(), dir.resolve("m-on")));
   }
 
   /** T7: a genesis file B1 cannot read builds no B1, and the boot goes on. */
@@ -185,6 +184,18 @@ final class GenesisParamsBootHarnessTest {
         .filter(l -> l.contains(needle))
         .findFirst()
         .orElseThrow(() -> new AssertionError("no line with '" + needle + "' in:\n" + text));
+  }
+
+  /**
+   * The two logs hold the same lines, the same number of times. Not their order: a timer thread
+   * (for example the {@code HistoryRetention} "eb-txs: uncertified-EB collection waits" line) lands
+   * wherever the scheduler puts it, and the property is "the shadow adds and removes no line".
+   */
+  private static void assertSameLines(List<String> off, List<String> on) {
+    assertEquals(
+        off.stream().sorted().collect(Collectors.toList()),
+        on.stream().sorted().collect(Collectors.toList()),
+        "log lines (as a multiset)");
   }
 
   /** The log without what legitimately differs between two boots or belongs to the shadow. */
