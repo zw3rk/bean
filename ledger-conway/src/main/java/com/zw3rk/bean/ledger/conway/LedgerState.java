@@ -1980,11 +1980,11 @@ public final class LedgerState implements RewardAccountView {
         continue;
       }
       long declared = w.coin();
-      long applied = Math.min(declared, prior);
+      long applied = Long.compareUnsigned(declared, prior) > 0 ? prior : declared;
       if (applied != 0L) {
         mergeReward(c, -applied);
       }
-      if (declared > prior) {
+      if (Long.compareUnsigned(declared, prior) > 0) {
         withdrawalOverdrawals++;
         if (!overdrawLogged) {
           overdrawLogged = true;

@@ -285,7 +285,9 @@ public interface RewardAccountView {
           // the pass builds a block the network invalidates. Clamped at 0 for the same reason the
           // σ fold clamps — upstream's subtractCompactCoin is an unguarded Word64 that wraps, and
           // is safe only behind the rule that just ran.
-          balances.put(c, subtract ? Math.max(0L, balanceOf(c) - w.coin()) : 0L);
+          long bal = balanceOf(c);
+          long next = Long.compareUnsigned(w.coin(), bal) >= 0 ? 0L : bal - w.coin();
+          balances.put(c, subtract ? next : 0L);
         }
       }
     }

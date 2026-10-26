@@ -642,6 +642,28 @@ final class LedgerStateCheckpointCodecTest {
   }
 
   @Test
+  void aHugeWireMapCountFailsAtEofInsteadOfExhaustingMemory() {
+    byte[] good = LedgerStateCheckpointCodec.encode(buildRich().snapshot());
+    // The second top-level slot is the reward-balances credential->long map: keep the
+    // magic/version/snapshots prefix, then declare a ~3.2e9-entry map with no entries behind it.
+    com.zw3rk.bean.cbor.CborReader probe =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(good));
+    probe.readArrayHeader();
+    probe.readTextString();
+    probe.readUInt();
+    probe.skipValue(); // snapshots
+    int cut = Math.toIntExact(probe.position());
+    // 0xBB + 8-byte 0x00000000BFFFFFFF: pre-fix (int)(n * 2) == 0x7FFFFFFE (~2.1e9 slots).
+    byte[] header = {(byte) 0xBB, 0, 0, 0, 0, (byte) 0xBF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF};
+    byte[] evil = Arrays.copyOf(good, cut + header.length);
+    System.arraycopy(header, 0, evil, cut, header.length);
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> LedgerStateCheckpointCodec.decode(evil),
+        "an unvalidated wire count must fail at EOF, not allocate gigabytes up front");
+  }
+
+  @Test
   void wrongMagicIsRejected() {
     // A well-formed top-level CBOR array (magic + version + 17 payload slots) whose first element
     // is

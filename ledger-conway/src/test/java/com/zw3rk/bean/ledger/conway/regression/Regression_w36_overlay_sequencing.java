@@ -116,6 +116,18 @@ final class Regression_w36_overlay_sequencing {
   }
 
   @Test
+  void anUnsignedHugeWithdrawalCoinClampsToZeroInsteadOfCrediting() {
+    RewardAccountView.Overlay pass = w36Pass();
+
+    pass.applyValidated(withdrawing(0xA3, -100L));
+    assertEquals(
+        0L,
+        pass.balanceOf(ACCOUNT),
+        "a coin in [2^63, 2^64) is an unsigned huge declare, not a -100 credit: the overlay"
+            + " must clamp to 0 instead of manufacturing +100 lovelace");
+  }
+
+  @Test
   void aW35PassStillZeroesTheAccount() {
     RewardAccountView.Overlay pass = pass(LeiosPrototype.NONE);
 
