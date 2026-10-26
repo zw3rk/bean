@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -146,6 +147,19 @@ final class LeiosMiniProtocolCodecTest {
   void fetchRejectsBadTag() {
     byte[] bad = new CborWriter().writeArrayHeader(1).writeUInt(42).toByteArray();
     assertThrows(RuntimeException.class, () -> LeiosFetch.decode(bad));
+  }
+
+  @Test
+  void allMiniProtocolCodecsRejectWideTagsWithoutLow32BitAliasing() {
+    byte[] wideDoneAlias =
+        new CborWriter().writeArrayHeader(1).writeUInt((1L << 32) + 2L).toByteArray();
+    assertThrows(ProtocolException.class, () -> LeiosVotes.decode(wideDoneAlias));
+    assertThrows(ProtocolException.class, () -> LeiosAnnounce.decode(wideDoneAlias));
+    assertThrows(ProtocolException.class, () -> LeiosFetch.decode(wideDoneAlias));
+
+    byte[] wideNotifyDoneAlias =
+        new CborWriter().writeArrayHeader(1).writeUInt((1L << 32) + 3L).toByteArray();
+    assertThrows(ProtocolException.class, () -> LeiosBlockNotify.decode(wideNotifyDoneAlias));
   }
 
   // ---- LeiosRbFields (header recognition) -----------------------------------

@@ -261,4 +261,75 @@ final class LedgerSnapshotTest {
     assertTrue(reloaded.contains(in(0x0B)));
     assertEquals(2000, reloaded.get(in(0x0B)).coin());
   }
+
+  @Test
+  void roundTripsShelleyStakingPointerAndStakingCredential() {
+    Credential payCred = Credential.keyHash(fill(28, 0x21));
+    Credential stakeCred = Credential.scriptHash(fill(28, 0x22));
+    Addresses.StakePointer ptr = new Addresses.StakePointer(42_000L, 7, 3);
+
+    UtxoEntry ptrEntry =
+        new UtxoEntry(
+            1_500_000,
+            payCred,
+            null,
+            MultiAsset.EMPTY,
+            null,
+            null,
+            null,
+            null,
+            0,
+            new Addresses.PaymentAddress.Shelley(payCred, ptr));
+    UtxoEntry baseEntry =
+        new UtxoEntry(
+            2_500_000,
+            payCred,
+            stakeCred,
+            MultiAsset.EMPTY,
+            null,
+            null,
+            null,
+            null,
+            0,
+            new Addresses.PaymentAddress.Shelley(payCred));
+
+    LedgerPoint tip = new LedgerPoint(400, fill(32, 0xCC));
+    Map<Transaction.Input, UtxoEntry> utxo = Map.of(in(0x31), ptrEntry, in(0x32), baseEntry);
+    byte[] encoded = LedgerSnapshot.encode(tip, utxo);
+    LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(encoded);
+
+    UtxoEntry reloadedPtr = loaded.utxo().get(in(0x31));
+    assertEquals(ptr, reloadedPtr.stakingPointer());
+    assertEquals(ptrEntry, reloadedPtr);
+
+    UtxoEntry reloadedBase = loaded.utxo().get(in(0x32));
+    assertEquals(stakeCred, reloadedBase.stakingCredential());
+    assertEquals(baseEntry, reloadedBase);
+
+    assertArrayEquals(encoded, LedgerSnapshot.encode(loaded.tip(), loaded.utxo()));
+  }
+
+  @Test
+  void encodeRejectsOutOfUint64AssetQuantity() {
+    AssetId asset = new AssetId(fill(28, 0x44), new byte[] {0x5A});
+    LedgerPoint tip = new LedgerPoint(200, fill(32, 0xCD));
+
+    UtxoEntry tooLarge =
+        new UtxoEntry(
+            7000,
+            Credential.keyHash(fill(28, 0x55)),
+            new MultiAsset(Map.of(asset, BigInteger.ONE.shiftLeft(64))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LedgerSnapshot.encode(tip, Map.of(in(0x0D), tooLarge)));
+
+    UtxoEntry negative =
+        new UtxoEntry(
+            7000,
+            Credential.keyHash(fill(28, 0x55)),
+            new MultiAsset(Map.of(asset, BigInteger.valueOf(-1))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LedgerSnapshot.encode(tip, Map.of(in(0x0D), negative)));
+  }
 }

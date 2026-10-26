@@ -200,6 +200,52 @@ final class Regression_nod30_1_pulser_freeze_sidecar_rejects_malformed {
         "a cold member with 3 fields must not decode");
   }
 
+  @Test
+  @DisplayName("wide SPO defaultVote ordinal and indefinite arrays refuse the decode")
+  void wideSpoDefaultVoteOrdinalAndIndefiniteArraysAreRefused() {
+    // Wide defaultVote ordinal (1L << 32) must not alias DefaultVote.NONE (ordinal 0).
+    CborWriter wideSpo = new CborWriter().writeArrayHeader(12);
+    wideSpo.writeUInt(EPOCH);
+    wideSpo.writeBytes(GovStateCheckpointCodec.encode(voted(), VoteDelegationState.EMPTY));
+    wideSpo.writeBytes(new byte[] {1, 2});
+    relationEmpty(wideSpo);
+    drepsAbstain(wideSpo);
+    wideSpo
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeBool(false)
+        .writeBytes(pool().hash())
+        .writeUInt(50)
+        .writeUInt(1L << 32);
+    wideSpo.writeUInt(50);
+    committeeCold(wideSpo);
+    wideSpo.writeInt(7);
+    wideSpo.writeArrayHeader(0);
+    yesIndex(wideSpo, 0);
+    expiryIndex(wideSpo, 0);
+    assertNull(
+        PulserFreezeSidecarCodec.decode(wideSpo.toByteArray()),
+        "a wide SPO defaultVote ordinal of 2^32 must not alias 0");
+
+    // Indefinite array header (0x9f) on spos must not be treated as 0 elements.
+    CborWriter indefSpos = new CborWriter().writeArrayHeader(12);
+    indefSpos.writeUInt(EPOCH);
+    indefSpos.writeBytes(GovStateCheckpointCodec.encode(voted(), VoteDelegationState.EMPTY));
+    indefSpos.writeBytes(new byte[] {1, 2});
+    relationEmpty(indefSpos);
+    drepsAbstain(indefSpos);
+    indefSpos.writeEncoded(new byte[] {(byte) 0x9f}); // 0x9f without break
+    indefSpos.writeUInt(50);
+    committeeCold(indefSpos);
+    indefSpos.writeInt(7);
+    indefSpos.writeArrayHeader(0);
+    yesIndex(indefSpos, 0);
+    expiryIndex(indefSpos, 0);
+    assertNull(
+        PulserFreezeSidecarCodec.decode(indefSpos.toByteArray()),
+        "an indefinite array header on spos must not be accepted as 0 elements");
+  }
+
   // ---- hand-written sidecar --------------------------------------------------
 
   /**

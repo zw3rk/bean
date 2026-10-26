@@ -161,7 +161,11 @@ public sealed interface LeiosFetch {
 
   static LeiosFetch decode(CborReader r) {
     long n = r.readArrayHeader();
-    int tag = (int) r.readUInt();
+    long tagRaw = r.readUInt();
+    if (Long.compareUnsigned(tagRaw, 5L) > 0) {
+      throw new ProtocolException("unexpected LeiosFetch tag " + Long.toUnsignedString(tagRaw));
+    }
+    int tag = (int) tagRaw;
     return switch (tag) {
       case 0 -> LeiosCbor.requireArity(n, 2, "LeiosFetch", new MultiBlockRequest(readByteList(r)));
       case 1 ->
