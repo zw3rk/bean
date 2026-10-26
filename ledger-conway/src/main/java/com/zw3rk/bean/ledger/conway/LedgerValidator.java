@@ -7610,7 +7610,10 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private boolean pricedCoinSides(
       Transaction tx, CoinAccumulator consumed, CoinAccumulator produced) {
-    if (pparams == null) {
+    // S4-R6-C1: deposits are priced whenever they are present — including a governed 0, which
+    // prices as 0. Only a defaulted (tool/test, all-zero, or parameter-less) set leaves value
+    // conservation unjudged, as before.
+    if (pparams == null || !pparams.depositsPresent()) {
       return false;
     }
     long keyDeposit = pparams.keyDeposit();
@@ -7624,16 +7627,10 @@ public final class LedgerValidator implements AdmissionRules {
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegStaking r -> {
-          if (keyDeposit <= 0) {
-            return false;
-          }
           produced.add(keyDeposit);
           registeredHere.add(r.stake());
         }
         case Cert.RegDeleg r -> {
-          if (keyDeposit <= 0) {
-            return false;
-          }
           produced.add(keyDeposit);
           registeredHere.add(r.stake());
         }
@@ -7650,14 +7647,11 @@ public final class LedgerValidator implements AdmissionRules {
             // while the parameter has not changed since. Returning unjudged here left the whole
             // comparison out, so the transaction's coins did not have to balance.
             OptionalLong recorded = certState.stakeDeposit(u.stake());
-            if (recorded.isEmpty() && keyDeposit <= 0) {
-              return false; // neither a record nor a parameter to price it with
-            }
             consumed.add(recorded.isPresent() ? recorded.getAsLong() : keyDeposit);
           }
         }
         case Cert.PoolRegister p -> {
-          if (certState == null || poolDeposit <= 0) {
+          if (certState == null) {
             return false;
           }
           String poolId = HEX.formatHex(p.poolId());
@@ -7666,9 +7660,6 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.RegDRep r -> {
-          if (drepDeposit <= 0) {
-            return false;
-          }
           produced.add(drepDeposit);
         }
         case Cert.UnRegDRep u -> consumed.add(u.refund());
@@ -7677,9 +7668,6 @@ public final class LedgerValidator implements AdmissionRules {
     }
     int proposals = tx.governanceProposals().size();
     if (proposals > 0) {
-      if (pparams.govActionDeposit() <= 0) {
-        return false;
-      }
       produced.addScaled(pparams.govActionDeposit(), proposals);
     }
     for (Transaction.Input input : tx.inputs()) {

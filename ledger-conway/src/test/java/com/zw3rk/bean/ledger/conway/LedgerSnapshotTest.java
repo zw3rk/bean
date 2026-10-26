@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -103,6 +106,75 @@ final class LedgerSnapshotTest {
       assertTrue(decoded.signum() > 0, "a Word64 quantity is never reloaded as negative");
       assertArrayEquals(bytes1, LedgerSnapshot.encode(loaded.tip(), loaded.utxo()));
     }
+  }
+
+  /**
+   * T89 (S5-R6-C1) — an indefinite-length entries array is refused up front: the loop bound must be
+   * definite, so a {@code 0x9f} count fails the load instead of decoding to an empty snapshot (or
+   * looping on the break).
+   */
+  @Test
+  void anIndefiniteEntriesArrayIsRefused() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(4).writeUInt(1).writeUInt(100).writeBytes(fill(32, 0xAB));
+    byte[] prefix = w.toByteArray();
+    byte[] evil = new byte[prefix.length + 2];
+    System.arraycopy(prefix, 0, evil, 0, prefix.length);
+    evil[prefix.length] = (byte) 0x9F;
+    evil[prefix.length + 1] = (byte) 0xFF;
+
+    IllegalStateException refused =
+        assertThrows(IllegalStateException.class, () -> LedgerSnapshot.decode(evil));
+    assertTrue(
+        refused.getMessage().contains("definite-length"),
+        "the refusal names the bound, was: " + refused.getMessage());
+  }
+
+  /**
+   * T89 (S5-R6-C1) — a huge definite count preallocates at most 64k slots, then fails at EOF: the
+   * capacity hint is clamped, so a {@code 2^30}-entry claim with one entry behind it throws a clean
+   * end-of-input error instead of sizing a gigabyte table for the first put.
+   */
+  @Test
+  void aHugeEntryCountFailsAtEofInsteadOfPreallocating() {
+    Map<Transaction.Input, UtxoEntry> one = new HashMap<>();
+    one.put(in(0x0A), new UtxoEntry(1000, Credential.keyHash(fill(28, 0x11)), MultiAsset.EMPTY));
+    byte[] good = LedgerSnapshot.encode(new LedgerPoint(100, fill(32, 0xAB)), one);
+    // Splice: keep [version, slot, hash], then declare 2^30 entries over the single encoded one.
+    CborReader probe = new CborReader(MemorySegment.ofArray(good));
+    probe.readArrayHeader();
+    probe.readUInt();
+    probe.readUInt();
+    probe.readByteString();
+    int cut = Math.toIntExact(probe.position());
+    byte[] evil = new byte[cut + 9 + (good.length - cut - 1)];
+    System.arraycopy(good, 0, evil, 0, cut);
+    // 0x9B + 8-byte big-endian 2^30.
+    byte[] huge = {(byte) 0x9B, 0, 0, 0, 0, 0x40, 0, 0, 0};
+    System.arraycopy(huge, 0, evil, cut, huge.length);
+    System.arraycopy(good, cut + 1, evil, cut + huge.length, good.length - cut - 1);
+
+    assertThrows(
+        CborException.class,
+        () -> LedgerSnapshot.decode(evil),
+        "the clamped hint must run out of bytes, not memory");
+  }
+
+  /**
+   * T90 (S5-R6-C2) — bytes past the last entry are refused: a snapshot is exactly its four
+   * top-level items, so a trailing byte fails the load instead of hiding a second payload.
+   */
+  @Test
+  void trailingBytesAreRefused() {
+    byte[] good = LedgerSnapshot.encode(new LedgerPoint(100, fill(32, 0xAB)), sampleUtxo());
+    byte[] evil = Arrays.copyOf(good, good.length + 1);
+    evil[good.length] = 0x00;
+
+    IllegalStateException refused =
+        assertThrows(IllegalStateException.class, () -> LedgerSnapshot.decode(evil));
+    assertTrue(
+        refused.getMessage().contains("trailing bytes"),
+        "the refusal names the cause, was: " + refused.getMessage());
   }
 
   @Test

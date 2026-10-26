@@ -197,7 +197,13 @@ public final class LedgerSnapshot {
     }
     LedgerPoint tip = new LedgerPoint(r.readUInt(), CborSegments.bytes(r.readByteString()));
     long count = r.readArrayHeader();
-    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>((int) (count / 0.75f) + 1);
+    if (count < 0) {
+      throw new IllegalStateException("snapshot UTxO entries must be definite-length");
+    }
+    // An unvalidated wire count must fail at EOF, not preallocate gigabytes: clamp the hint and
+    // let the entries loop run out of bytes (S5-R5-C1 idiom).
+    Map<Transaction.Input, UtxoEntry> utxo =
+        new HashMap<>((int) Math.min(Math.max(16L, count * 2L), 65_536L));
     for (long i = 0; i < count; i++) {
       r.readArrayHeader(); // [txId, index, coin, credTag, credHash, assets]
       byte[] txId = CborSegments.bytes(r.readByteString());
@@ -234,6 +240,9 @@ public final class LedgerSnapshot {
         entry = withDatum(entry, readDatum(r));
       }
       utxo.put(new Transaction.Input(txId, index), entry);
+    }
+    if (r.remaining() != 0) {
+      throw new IllegalStateException("trailing bytes in LedgerSnapshot: " + r.remaining());
     }
     return new Loaded(tip, utxo);
   }
