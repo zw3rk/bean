@@ -159,11 +159,17 @@ public final class LeiosProducerStore
     }
   }
 
-  /** Publish a committee vote for diffusion over LeiosVotes. */
+  /**
+   * Publish a committee vote for diffusion over LeiosVotes. The queue is bounded like {@link
+   * #offerQueue}: a stalled LeiosVotes server must not pin an unbounded tail of superseded votes.
+   */
   public void publishVote(LeiosVote vote) {
     lock.lock();
     try {
       voteQueue.addLast(vote);
+      while (voteQueue.size() > MAX_RETAINED_EBS) {
+        voteQueue.removeFirst();
+      }
       voteReady.signalAll(); // wake a server blocked in votesSource().awaitNext()
     } finally {
       lock.unlock();
