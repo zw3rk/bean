@@ -439,7 +439,8 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     epochWouldReject = 0;
   }
 
-  private ProtocolParams b1For(long epoch) {
+  /** B4's view of B1 for {@code epoch}: the enacted array as {@link ProtocolParams}. */
+  ProtocolParams b1For(long epoch) {
     if (state == null || epoch < 0) {
       return null;
     }
