@@ -703,40 +703,42 @@ final class BuiltinCbor {
     if (additional == 31) {
       // Indefinite-length byte string: a run of definite-length chunks terminated
       // by a break (0xFF). Plutus serialises Data bytestrings > 64 bytes this way.
-      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      // Two passes: first walk the chunks validating headers and bounds while measuring the
+      // total, then allocate exactly once and copy — no growable buffer plus copy.
+      long total = 0;
       boolean sawBreak = false;
-      while (pos < cbor.length) {
-        if ((cbor[pos] & 0xFF) == 0xFF) {
+      int p = pos;
+      while (p < cbor.length) {
+        if ((cbor[p] & 0xFF) == 0xFF) {
           sawBreak = true;
-          pos++; // consume the break
+          p++; // consume the break
           break;
         }
         // PLT-8: chunks must be definite-length (RFC 8949): a nested indefinite
         // header (0x5F) is malformed, not a deeper level to recurse into.
-        if ((cbor[pos] & 0x1F) == 31) {
+        if ((cbor[p] & 0x1F) == 31) {
           throw new IllegalArgumentException(
-              "nested indefinite-length byte-string chunk at offset " + pos);
+              "nested indefinite-length byte-string chunk at offset " + p);
         }
         // Each chunk is definite: decode its header inline (the same header, length and bounds
-        // checks the recursive call performed — same messages, same order) and append the slice
-        // directly, without a per-chunk temporary array.
+        // checks the recursive call performed — same messages, same order).
         if (depth + 1 > MAX_DATA_DEPTH) {
           throw new IllegalArgumentException("CBOR bytestring nesting exceeds " + MAX_DATA_DEPTH);
         }
-        int chunkInitial = cbor[pos] & 0xFF;
+        int chunkInitial = cbor[p] & 0xFF;
         int chunkMajor = chunkInitial >> 5;
         int chunkAdditional = chunkInitial & 0x1F;
         if (chunkMajor != 2) {
           throw new IllegalArgumentException(
               "expected CBOR bytestring (major type 2), got " + chunkMajor);
         }
-        long chunkLen = decodeCborLengthAt(cbor, pos + 1, chunkAdditional);
-        int chunkPos = pos + 1 + sizeOfAdditional(chunkAdditional);
+        long chunkLen = decodeCborLengthAt(cbor, p + 1, chunkAdditional);
+        int chunkPos = p + 1 + sizeOfAdditional(chunkAdditional);
         if (chunkLen < 0 || Long.compareUnsigned(chunkLen, cbor.length - chunkPos) > 0) {
           throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + chunkLen);
         }
-        out.write(cbor, chunkPos, (int) chunkLen);
-        pos = chunkPos + (int) chunkLen;
+        total += chunkLen;
+        p = chunkPos + (int) chunkLen;
       }
       // PLT-8: running out of bytes without the break is truncated CBOR, not a
       // complete string: fail closed instead of returning the partial bytes.
@@ -744,8 +746,22 @@ final class BuiltinCbor {
         throw new IllegalArgumentException(
             "indefinite-length byte string is not terminated by a break");
       }
+      byte[] out = total == 0 ? new byte[0] : new byte[(int) total];
+      int dest = 0;
+      while (pos < cbor.length) {
+        if ((cbor[pos] & 0xFF) == 0xFF) {
+          pos++; // consume the break
+          break;
+        }
+        int chunkAdditional = (cbor[pos] & 0xFF) & 0x1F;
+        long chunkLen = decodeCborLengthAt(cbor, pos + 1, chunkAdditional);
+        int chunkPos = pos + 1 + sizeOfAdditional(chunkAdditional);
+        System.arraycopy(cbor, chunkPos, out, dest, (int) chunkLen);
+        dest += (int) chunkLen;
+        pos = chunkPos + (int) chunkLen;
+      }
       posRef[0] = pos;
-      return out.toByteArray();
+      return out;
     }
 
     posRef[0] = pos;

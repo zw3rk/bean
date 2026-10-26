@@ -19,13 +19,16 @@ package com.zw3rk.bean.storage;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +36,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -754,5 +758,30 @@ final class EbTxStoreTest {
       assertTrue(
           reopened.get(2L, EB_B).isEmpty(), "the un-forced record does not resurrect on reopen");
     }
+  }
+
+  @Test
+  void reopenAfterCloseOnAClosedStoreThrowsInsteadOfReopening(@TempDir Path dir) throws Exception {
+    Method reopen = null;
+    for (Method m : EbTxStore.class.getDeclaredMethods()) {
+      if (m.getName().equals("reopenAfterClose")) {
+        reopen = m;
+      }
+    }
+    Objects.requireNonNull(reopen, "reopenAfterClose");
+    reopen.setAccessible(true);
+    Method finalReopen = reopen;
+    // No try-with-resources: the store is closed below, and close() is not idempotent
+    // (a second force on the dead channel throws).
+    EbTxStore store = new EbTxStore(dir);
+    store.close();
+    ClosedChannelException cause = new ClosedChannelException();
+    InvocationTargetException thrown =
+        assertThrows(
+            InvocationTargetException.class, () -> finalReopen.invoke(store, null, cause, 1L));
+    assertInstanceOf(StorageException.class, thrown.getCause());
+    assertTrue(
+        thrown.getCause().getMessage().contains("is closed"),
+        "the closed store refuses the reopen, was: " + thrown.getCause().getMessage());
   }
 }

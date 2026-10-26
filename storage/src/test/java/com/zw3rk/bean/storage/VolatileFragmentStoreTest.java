@@ -183,6 +183,29 @@ final class VolatileFragmentStoreTest {
     assertTrue(VolatileFragmentStore.read(file).isEmpty());
   }
 
+  @Test
+  void checksumPatchLandsAtOffsetEightAndIsVerifiedOnRead(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2)));
+
+    // The checksum patch loop is the only writer of bytes [8, 40): recompute the digest over
+    // the body (everything past the 8-byte magic/version plus the 32-byte tag slot) and pin it
+    // to exactly that region, so a stalled or partial patch write cannot silently shift or
+    // truncate the integrity tag.
+    byte[] raw = Files.readAllBytes(file);
+    java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+    digest.update(raw, 40, raw.length - 40);
+    byte[] expected = digest.digest();
+    byte[] patched = java.util.Arrays.copyOfRange(raw, 8, 40);
+    assertArrayEquals(expected, patched, "the digest patch lands at offset 8, 32 bytes");
+
+    // ... and a single flipped bit in the patched region invalidates the whole fragment.
+    byte[] corrupt = raw.clone();
+    corrupt[20] ^= 0x01;
+    Files.write(file, corrupt);
+    assertTrue(VolatileFragmentStore.read(file).isEmpty(), "a damaged checksum tag is not trusted");
+  }
+
   private static void writeLegacyBvf1(Path file, byte[] anchorHash, List<StoredBlock> blocks)
       throws Exception {
     try (DataOutputStream out =

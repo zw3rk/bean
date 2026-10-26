@@ -31,6 +31,8 @@ import java.util.Objects;
 public final class SettledBlockWriter implements AutoCloseable {
 
   private ImmutableDb store;
+  private long previousSlot = -1L;
+  private boolean previousSlotWasRepeat = false;
 
   private SettledBlockWriter(ImmutableDb store) {
     this.store = Objects.requireNonNull(store, "store");
@@ -45,9 +47,23 @@ public final class SettledBlockWriter implements AutoCloseable {
     return new SettledBlockWriter(new ImmutableDb(root));
   }
 
-  /** Append one consecutive block, copying every caller-owned byte array at the boundary. */
+  /**
+   * Append one consecutive block, copying every caller-owned byte array at the boundary. Slots must
+   * be non-decreasing with at most one consecutive repeat (a repeated slot is the epoch boundary
+   * re-announce shape); anything else is rejected before touching the store.
+   */
   public synchronized void append(
       long blockNumber, long slot, byte[] hash, byte[] headerCbor, byte[] bodyCbor) {
+    if (slot < 0) {
+      throw new IllegalArgumentException("settled block slot is negative: " + slot);
+    }
+    if (slot < previousSlot) {
+      throw new IllegalArgumentException(
+          "settled block slots must not decrease: " + slot + " after " + previousSlot);
+    }
+    if (slot == previousSlot && previousSlotWasRepeat) {
+      throw new IllegalArgumentException("settled block slot repeats twice in a row: " + slot);
+    }
     requireOpen()
         .append(
             blockNumber,
@@ -55,6 +71,8 @@ public final class SettledBlockWriter implements AutoCloseable {
             SettledBlockReader.fixedBytes(hash, 32, "hash"),
             SettledBlockReader.copyBytes(headerCbor, "headerCbor"),
             SettledBlockReader.copyBytes(bodyCbor, "bodyCbor"));
+    previousSlotWasRepeat = slot == previousSlot;
+    previousSlot = slot;
   }
 
   /** Force a previously appended batch to durable storage. */

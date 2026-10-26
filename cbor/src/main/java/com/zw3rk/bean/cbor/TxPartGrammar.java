@@ -345,6 +345,12 @@ public final class TxPartGrammar {
    * Shelley, 3 Allegra, 4 Mary, 5 Alonzo, 7 Babbage, 9 Conway), Dijkstra (arm 8) and later at 12.
    */
   public static int decoderVersionOfBlockArm(long blockArm) {
+    // Narrowing a wire uint64 arm to int aliases arms >= 2^32 with low 32 bits in 2..7 to
+    // Shelley-family versions (and negative longs to small positive ones); arms >= 8 are
+    // Dijkstra-family, decoded at version 12.
+    if (Long.compareUnsigned(blockArm, 8L) >= 0) {
+      return TxEnvelope.DIJKSTRA_DECODER_VERSION;
+    }
     return switch ((int) blockArm) {
       case 2 -> 2; // Shelley
       case 3 -> 3; // Allegra
@@ -352,7 +358,7 @@ public final class TxPartGrammar {
       case 5 -> 5; // Alonzo
       case 6 -> 7; // Babbage
       case 7 -> TxEnvelope.CONWAY_DECODER_VERSION; // Conway (9)
-      default -> blockArm >= 8 ? TxEnvelope.DIJKSTRA_DECODER_VERSION : 2;
+      default -> 2;
     };
   }
 
