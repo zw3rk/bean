@@ -620,6 +620,18 @@ public record Transaction(
       public byte[] inline() {
         return inline == null ? null : inline.clone();
       }
+
+      @Override
+      public boolean equals(Object o) {
+        return o instanceof OutputDatum d
+            && Arrays.equals(hash, d.hash)
+            && Arrays.equals(inline, d.inline);
+      }
+
+      @Override
+      public int hashCode() {
+        return 31 * Arrays.hashCode(hash) + Arrays.hashCode(inline);
+      }
     }
   }
 

@@ -114,6 +114,55 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   }
 
   /**
+   * Decode a Byron address from its CBOR bytes, validating the embedded CRC32 and full payload
+   * structure exactly as {@link #decode(byte[])} does, and copy its 28-byte root into {@code
+   * dst[dstOffset .. dstOffset + 28)} without allocating the {@link ByronAddress} record or cloning
+   * the raw/attributes arrays.
+   *
+   * @throws IllegalArgumentException if the bytes are not a CRC-valid Byron address
+   */
+  public static void decodeRootInto(byte[] cbor, byte[] dst, int dstOffset) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+      if (r.readArrayHeader() != 2) {
+        throw new IllegalArgumentException("Byron address must be a 2-element array");
+      }
+      MemorySegment payload = r.readCborInCbor();
+      long crc = r.readUInt();
+      if (r.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after a Byron address");
+      }
+      long recomputed = crc32(payload);
+      if (recomputed != crc) {
+        throw new IllegalArgumentException(
+            "Byron address CRC32 mismatch: encoded "
+                + crc
+                + " but payload hashes to "
+                + recomputed);
+      }
+      CborReader p = new CborReader(payload);
+      if (p.readArrayHeader() != 3) {
+        throw new IllegalArgumentException("Byron address payload must be a 3-element array");
+      }
+      MemorySegment root = p.readByteString();
+      if (root.byteSize() != 28) {
+        throw new IllegalArgumentException(
+            "Byron address root must be 28 bytes, got " + root.byteSize());
+      }
+      p.readRawItem();
+      Math.toIntExact(p.readUInt());
+      if (p.hasRemaining()) {
+        throw new IllegalArgumentException("trailing bytes after a Byron address payload");
+      }
+      MemorySegment.copy(root, ValueLayout.JAVA_BYTE, 0, dst, dstOffset, 28);
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Byron address CBOR", e);
+    }
+  }
+
+  /**
    * Recompute the CRC32 over the payload and compare to the encoded value (an invariant of decode).
    */
   public boolean crcValid() {

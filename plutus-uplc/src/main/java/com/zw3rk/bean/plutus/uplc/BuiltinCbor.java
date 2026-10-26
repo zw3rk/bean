@@ -1333,6 +1333,10 @@ final class BuiltinCbor {
     int initial = data[pos++] & 0xFF;
     int majorType = initial >> 5;
     int additional = initial & 0x1F;
+    if (majorType == 3 || majorType == 7) {
+      throw new IllegalArgumentException(
+          "skipCborValue: CBOR major type " + majorType + " is not a Plutus Data shape");
+    }
     if (additional >= 28 && additional <= 30) {
       throw new IllegalArgumentException(
           "skipCborValue: reserved CBOR additional info " + additional);

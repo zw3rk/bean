@@ -78,7 +78,7 @@ final class Segment implements AutoCloseable {
 
   private final int id;
   private final Path file;
-  private FileChannel channel;
+  private volatile FileChannel channel;
   private final boolean readOnly;
   private final AtomicInteger inflight = new AtomicInteger();
 
@@ -156,7 +156,15 @@ final class Segment implements AutoCloseable {
    * own tests. The open path, which is single-threaded by construction, does hand its descriptors
    * back — see {@link #releaseChannel()} (AR2-08).
    */
-  private synchronized FileChannel channel() {
+  private FileChannel channel() {
+    FileChannel c = channel;
+    if (c != null) {
+      return c;
+    }
+    return openChannelSynchronized();
+  }
+
+  private synchronized FileChannel openChannelSynchronized() {
     FileChannel c = channel;
     if (c != null) {
       return c;
@@ -648,6 +656,9 @@ final class Segment implements AutoCloseable {
               + (body == null ? "null" : body.length));
     }
     healTornTail(); // never write a record in front of a recorded torn tail (S-IMM-ENOSPC)
+    if (fsync) {
+      requireDurable();
+    }
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
@@ -672,14 +683,25 @@ final class Segment implements AutoCloseable {
       prefix.limit(Integer.BYTES);
       prefix.putInt(body.length).flip();
       p = writeFullyAt(prefix, p);
-      appendOffset = writeFullyAt(ByteBuffer.wrap(body), p);
+      long endOffset = writeFullyAt(ByteBuffer.wrap(body), p);
       if (fsync) {
-        forceForDurability(); // fsync the settled block so a crash cannot lose it (C-2)
+        try {
+          forceForDurability(); // fsync the settled block so a crash cannot lose it (C-2)
+        } catch (RuntimeException e) {
+          try {
+            channel().truncate(appendOffset);
+            channel().force(true);
+          } catch (IOException | RuntimeException healFailed) {
+            e.addSuppressed(healFailed);
+          }
+          throw e;
+        }
         dirty = false;
         recordForce();
       } else {
         dirty = true;
       }
+      appendOffset = endOffset;
       observe(blockNo, slotNo);
       // Clone the hash into the Located (→ the long-lived heap index Entry). This IS a true trust
       // boundary (PERF-4/5): `hash` is the caller's transient array, but the Entry it seeds lives
@@ -688,17 +710,10 @@ final class Segment implements AutoCloseable {
       return new Located(
           blockNo, slotNo, hash.clone(), headerOffset, header.length, bodyOffset, body.length);
     } catch (IOException e) {
-      // S-IMM-ENOSPC: the write failed with the record part-written and THIS PROCESS STILL RUNNING,
-      // so the append cleans up after itself. `appendOffset` is only advanced by the final write
-      // above, so it still names the end of the last complete record; shortening the file to it
-      // undoes the partial record entirely. Without this, the next (shorter) record does not cover
-      // the leftover bytes and a suffix of the failed body survives past the new end — which the
-      // lenient tail scan can later emit as a record whenever its length fields happen to fit,
-      // making the store unopenable on `discontinuous immutable block numbers`.
-      //
-      // force(true) because the length is metadata: the shortened file must be durable before
-      // anything is appended past it. A failure to heal is added as a suppressed cause rather than
-      // replacing the original — the write error is the diagnosis, the failed heal is a detail.
+      // S-IMM-ENOSPC: the write or force failed with THIS PROCESS STILL RUNNING, so the append
+      // cleans up after itself. `appendOffset` is only advanced after both the write and any
+      // durability force succeed above, so shortening the file to `appendOffset` undoes the
+      // partial or unforced record entirely.
       StorageException failure =
           new StorageException("appending block " + blockNo + " to " + file + " failed", e);
       try {

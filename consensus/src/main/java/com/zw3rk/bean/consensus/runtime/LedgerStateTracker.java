@@ -630,7 +630,11 @@ public final class LedgerStateTracker
       return;
     }
     applyDecodedBlock(
-        pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies(), FoldAuthority.LOCAL);
+        pre.point(),
+        pre.view(),
+        txLevels != null ? null : pre.body(),
+        pre.endorserBlockTxBodies(),
+        FoldAuthority.LOCAL);
   }
 
   /**
@@ -745,7 +749,7 @@ public final class LedgerStateTracker
       // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
       // The issuer comes from the typed header the block was decoded with, so the fold agrees with
       // the ChainSync and BlockFetch paths on every header form they admit.
-      ledgerState.recordBlock(HexFormat.of().formatHex(block.header().issuerVkeyHash()));
+      ledgerState.recordBlock(block.header().issuerVkeyHash());
       // Conway, a legacy segregated Dijkstra ranking block, or a CIP-176 non-segregated Dijkstra
       // body (a single block_body element) — ConwayShapedBody dispatches on the shape. A raw
       // bodySegments() decode indexed segment [1] on the one-element non-segregated body and threw

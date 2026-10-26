@@ -175,21 +175,21 @@ public record ConsensusHeaderProjection(
             .map(
                 value ->
                     new PraosCrypto(
-                        value.vrfVkey(),
-                        value.vrfProof(),
+                        value.vrfVkeyReadOnly(),
+                        value.vrfProofReadOnly(),
                         value.leaderNatural(),
                         value.nonceNatural(),
-                        value.ocertHotVkey(),
+                        value.ocertHotVkeyReadOnly(),
                         value.ocertKesPeriod(),
-                        value.ocertSigma()));
+                        value.ocertSigmaReadOnly()));
     return new ConsensusHeaderProjection(
         Era.valueOf(facts.era().name()),
         facts.blockNo(),
         facts.slot(),
-        facts.previousHash(),
-        facts.headerHash(),
-        facts.blockBodyHash(),
-        facts.issuerPoolId(),
+        facts.previousHashReadOnly(),
+        facts.headerHashReadOnly(),
+        facts.blockBodyHashReadOnly(),
+        facts.issuerPoolIdReadOnly(),
         facts.protocolMajor(),
         facts.protocolMinor(),
         crypto);

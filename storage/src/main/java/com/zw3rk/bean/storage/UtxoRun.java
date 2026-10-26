@@ -159,7 +159,8 @@ public final class UtxoRun implements AutoCloseable {
       MemorySegment index,
       MemorySegment data,
       long count,
-      boolean checksummed) {
+      boolean checksummed,
+      boolean verifyOnOpen) {
     this.name = name;
     this.arena = arena;
     this.index = index;
@@ -172,10 +173,10 @@ public final class UtxoRun implements AutoCloseable {
     // see, while the ordering scan catches a builder that produced a self-consistent but mis-sorted
     // index. The CRC is much the cheaper of the two (a chunked digest against two 40-byte array
     // allocations per record), so it runs first.
-    if (!SKIP_SORT_CHECK && checksummed) {
+    if (verifyOnOpen && !SKIP_SORT_CHECK && checksummed) {
       verifyIndexChecksum(name, index, count);
     }
-    if (!SKIP_SORT_CHECK && count > 1) {
+    if (verifyOnOpen && !SKIP_SORT_CHECK && count > 1) {
       for (long i = 1; i < count; i++) {
         if (compareAdjacentRecordKeys(i - 1, i) >= 0) {
           throw new StorageException(
@@ -534,7 +535,7 @@ public final class UtxoRun implements AutoCloseable {
       fsync(datPath);
       fsync(idxPath);
       fsync(bloomPath);
-      return open(dir, name);
+      return open(dir, name, false);
     } catch (IOException | RuntimeException | Error failure) {
       deleteBuildFile(datPath);
       deleteBuildFile(idxPath);
@@ -714,7 +715,7 @@ public final class UtxoRun implements AutoCloseable {
           RollbackUtxoStoreSupport.FaultPoint.BEFORE_RUN_DIRECTORY_FSYNC);
       directory.forceDirectory();
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_DIRECTORY_FSYNC);
-      return open(directory, name);
+      return open(directory, name, false);
     } catch (IOException | RuntimeException | Error failure) {
       deleteProviderBuildFiles(
           directory,
@@ -806,6 +807,10 @@ public final class UtxoRun implements AutoCloseable {
    * <name>.bloom}.
    */
   public static UtxoRun open(Path dir, String name) throws IOException {
+    return open(dir, name, true);
+  }
+
+  private static UtxoRun open(Path dir, String name, boolean verifyOnOpen) throws IOException {
     Path idxPath = dir.resolve(name + ".idx");
     Path datPath = dir.resolve(name + ".dat");
     Path bloomPath = dir.resolve(name + ".bloom");
@@ -854,7 +859,7 @@ public final class UtxoRun implements AutoCloseable {
       long dataSize = regularFileSize(datPath);
       MemorySegment dat = dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
       BloomFilter.open(mapReadOnly(arena, bloomPath));
-      return new UtxoRun(name, arena, idx, dat, count, checksummed);
+      return new UtxoRun(name, arena, idx, dat, count, checksummed, verifyOnOpen);
     } catch (IOException | RuntimeException e) {
       arena.close();
       throw e;
@@ -862,6 +867,12 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   static UtxoRun open(RollbackUtxoStoreSupport.SecureDirectory directory, String name)
+      throws IOException {
+    return open(directory, name, true);
+  }
+
+  private static UtxoRun open(
+      RollbackUtxoStoreSupport.SecureDirectory directory, String name, boolean verifyOnOpen)
       throws IOException {
     String idxName = name + ".idx";
     String datName = name + ".dat";
@@ -910,7 +921,7 @@ public final class UtxoRun implements AutoCloseable {
       directory.requireRegular(idxName);
       directory.requireRegular(datName);
       directory.requireRegular(bloomName);
-      return new UtxoRun(name, arena, idx, dat, count, checksummed);
+      return new UtxoRun(name, arena, idx, dat, count, checksummed, verifyOnOpen);
     } catch (IOException | RuntimeException failure) {
       arena.close();
       throw failure;

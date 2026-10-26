@@ -121,17 +121,17 @@ final class W42LedgerQueries {
               new StakePoolState(
                   vrf.get(),
                   bls,
-                  BigInteger.valueOf(p.pledge()),
-                  BigInteger.valueOf(p.cost()),
+                  unsigned(p.pledge()),
+                  unsigned(p.cost()),
                   p.margin(),
                   p.rewardAccount(),
                   ownerHashes(p),
                   relays,
                   metadata(p),
-                  BigInteger.valueOf(ledger.poolDepositOf(hex)),
+                  unsigned(ledger.poolDepositOf(hex)),
                   BigInteger.valueOf(memberCount),
                   includeDelegators ? members : null,
-                  retiring.get(hex) == null ? null : BigInteger.valueOf(retiring.get(hex)),
+                  retiring.get(hex) == null ? null : unsigned(retiring.get(hex)),
                   futureParams)));
     }
     return rows;
@@ -346,13 +346,17 @@ final class W42LedgerQueries {
         future.vrfKeyHash(),
         leios == null ? null : leios.publicKey(),
         leios == null ? null : leios.possessionProof(),
-        BigInteger.valueOf(params.pledge()),
-        BigInteger.valueOf(params.cost()),
+        unsigned(params.pledge()),
+        unsigned(params.cost()),
         params.margin(),
         StakingQueryCodec.rewardAccountBytes(params.rewardAccount(), networkId),
         ownerHashes(params),
         relays,
         metadata(params));
+  }
+
+  private static BigInteger unsigned(long v) {
+    return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
   }
 
   private static List<byte[]> ownerHashes(PoolParameters params) {

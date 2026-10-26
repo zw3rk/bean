@@ -40,9 +40,9 @@ import org.junit.jupiter.api.Test;
  * the Low-severity residue of the 2026-08-17 pre-publication catalogue:
  *
  * <ul>
- *   <li><b>(a)</b> the witness-set typing must distinguish a genuine Dijkstra <em>novelty</em> from a
- *       genuinely <em>malformed</em> witness set, instead of reporting every Conway decode failure as
- *       "a Dijkstra novelty" with an empty typed witness set; and {@link
+ *   <li><b>(a)</b> the witness-set typing must distinguish a genuine Dijkstra <em>novelty</em> from
+ *       a genuinely <em>malformed</em> witness set, instead of reporting every Conway decode
+ *       failure as "a Dijkstra novelty" with an empty typed witness set; and {@link
  *       DijkstraWitnessSet#recognise} must not truncate a huge key/tag into a Dijkstra tag;
  *   <li><b>(b)</b> {@code nonempty_oset<sub_transaction>} is an <em>ordered set</em> — a repeated
  *       element is rejected upstream, as is a repeated {@code reward_account} map key in {@code
@@ -64,8 +64,9 @@ final class DijkstraStrictDecodeTest {
     // witness_set key` is a decode failure). Reporting it as "a Dijkstra novelty" with an empty
     // typed witness set produced a misleading "unsupported witness-set construct" deferral reason
     // and hid a real decode error behind a feature-deferral message.
-    byte[] rawBody = DijkstraTestWire.conwayShapedBody(
-        DijkstraTestWire.filled(32, 0xAB), 0, ADDRESS, 1_000_000, 170_000);
+    byte[] rawBody =
+        DijkstraTestWire.conwayShapedBody(
+            DijkstraTestWire.filled(32, 0xAB), 0, ADDRESS, 1_000_000, 170_000);
     byte[] rawWits =
         new CborWriter().writeMapHeader(1).writeUInt(99).writeArrayHeader(0).toByteArray();
     byte[] tx = DijkstraTestWire.tx3(rawBody, rawWits);
@@ -81,8 +82,9 @@ final class DijkstraStrictDecodeTest {
   void aGuardArmNowDecodesToATypedWitnessSet() {
     // (+) T14: a script_require_guard native arm (tag 6) is typed at decoder version 12, with the
     // verbatim bytes preserved and the raw scan still recognising the arm.
-    byte[] rawBody = DijkstraTestWire.conwayShapedBody(
-        DijkstraTestWire.filled(32, 0xAB), 0, ADDRESS, 1_000_000, 170_000);
+    byte[] rawBody =
+        DijkstraTestWire.conwayShapedBody(
+            DijkstraTestWire.filled(32, 0xAB), 0, ADDRESS, 1_000_000, 170_000);
     byte[] rawWits =
         new CborWriter()
             .writeMapHeader(1)
@@ -167,8 +169,8 @@ final class DijkstraStrictDecodeTest {
 
   @Test
   void duplicateSubTransactionElementIsRejected() {
-    byte[] subBody = DijkstraTestWire.subTransactionBody(
-        DijkstraTestWire.filled(32, 0xB2), 0, ADDRESS, 500_000);
+    byte[] subBody =
+        DijkstraTestWire.subTransactionBody(DijkstraTestWire.filled(32, 0xB2), 0, ADDRESS, 500_000);
     byte[] sub = DijkstraTestWire.tx3(subBody, vkeyWitnessSet(subBody));
     byte[] oset =
         new CborWriter()
@@ -178,8 +180,10 @@ final class DijkstraStrictDecodeTest {
             .writeEncoded(sub) // the SAME sub_transaction twice
             .toByteArray();
 
-    IllegalStateException e =
-        assertThrows(IllegalStateException.class, () -> SubTransaction.decodeOrderedSet(oset));
+    com.zw3rk.bean.cbor.CborException e =
+        assertThrows(
+            com.zw3rk.bean.cbor.CborException.class,
+            () -> SubTransaction.decodeOrderedSet(oset));
     assertTrue(
         e.getMessage().contains("duplicate"),
         "an oset must reject a repeated element, was: " + e.getMessage());
@@ -187,10 +191,10 @@ final class DijkstraStrictDecodeTest {
 
   @Test
   void distinctSubTransactionElementsAreAccepted() {
-    byte[] firstBody = DijkstraTestWire.subTransactionBody(
-        DijkstraTestWire.filled(32, 0xB2), 0, ADDRESS, 500_000);
-    byte[] secondBody = DijkstraTestWire.subTransactionBody(
-        DijkstraTestWire.filled(32, 0xC3), 0, ADDRESS, 500_000);
+    byte[] firstBody =
+        DijkstraTestWire.subTransactionBody(DijkstraTestWire.filled(32, 0xB2), 0, ADDRESS, 500_000);
+    byte[] secondBody =
+        DijkstraTestWire.subTransactionBody(DijkstraTestWire.filled(32, 0xC3), 0, ADDRESS, 500_000);
     byte[] oset =
         new CborWriter()
             .writeTag(258)
@@ -218,8 +222,7 @@ final class DijkstraStrictDecodeTest {
     IllegalStateException e =
         assertThrows(IllegalStateException.class, () -> DirectDeposits.decode(deposits));
     assertTrue(
-        e.getMessage().contains("duplicate"),
-        "a map key must not repeat, was: " + e.getMessage());
+        e.getMessage().contains("duplicate"), "a map key must not repeat, was: " + e.getMessage());
   }
 
   @Test
@@ -243,9 +246,12 @@ final class DijkstraStrictDecodeTest {
   @Test
   void bothMempoolArityFormsAreChargedTheSameSizeBase() {
     // The ledger charges min-fee and maxTxSize against toCBORForSizeComputation (Alonzo Tx.hs) —
-    // `encodeListLen 3 <> body <> wits <> encodeNullStrictMaybe aux` — which EXCLUDES the deprecated
-    // is_valid flag (see ConwayBlockBody.BlockTransaction#size()). So the 4-element mempool form of a
-    // transaction must be charged exactly the 3-element size, one byte less than its own wire length.
+    // `encodeListLen 3 <> body <> wits <> encodeNullStrictMaybe aux` — which EXCLUDES the
+    // deprecated
+    // is_valid flag (see ConwayBlockBody.BlockTransaction#size()). So the 4-element mempool form of
+    // a
+    // transaction must be charged exactly the 3-element size, one byte less than its own wire
+    // length.
     byte[] inputTxId = DijkstraTestWire.filled(32, 0xAB);
     byte[] rawBody = DijkstraTestWire.conwayShapedBody(inputTxId, 0, ADDRESS, 1_000_000, 0);
     byte[] rawWits = vkeyWitnessSet(rawBody);

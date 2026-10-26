@@ -1367,8 +1367,8 @@ public final class Mux implements AutoCloseable {
     // T19: nanos parked in egress.begin(LOW) behind our own HIGH writers — both completed waits
     // (gateWaitNanos) and an in-progress park (gateParkStartNanos). Time parked on the local
     // priority gate is scheduling contention, NOT peer stall, so the watchdog credits both.
-    AtomicLong gateWaitNanos = new AtomicLong();
-    AtomicLong gateParkStartNanos = new AtomicLong();
+    record GateParkCredit(long waitNanos, long parkStartNanos) {}
+    AtomicReference<GateParkCredit> gateCredit = new AtomicReference<>(new GateParkCredit(0L, 0L));
     AtomicReference<ScheduledFuture<?>> watchRef = new AtomicReference<>();
     if (writeTimeoutMillis > 0 && chunks > 1) {
       long budget =
@@ -1379,11 +1379,14 @@ public final class Mux implements AutoCloseable {
             @Override
             public void run() {
               long now = System.nanoTime();
-              long creditNanos = gateWaitNanos.getAndSet(0L);
-              long parkStart = gateParkStartNanos.get();
-              if (parkStart > 0 && gateParkStartNanos.compareAndSet(parkStart, now)) {
-                creditNanos += Math.max(1L, now - parkStart);
-              }
+              GateParkCredit prev =
+                  gateCredit.getAndUpdate(
+                      cur -> new GateParkCredit(0L, cur.parkStartNanos() > 0 ? now : 0L));
+              long creditNanos =
+                  prev.waitNanos()
+                      + (prev.parkStartNanos() > 0
+                          ? Math.max(1L, now - prev.parkStartNanos())
+                          : 0L);
               if (creditNanos > 0 && !messageSettled.get()) {
                 ScheduledFuture<?> next =
                     WRITE_WATCHDOG.schedule(
@@ -1409,15 +1412,15 @@ public final class Mux implements AutoCloseable {
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
-        gateParkStartNanos.set(System.nanoTime());
+        gateCredit.updateAndGet(cur -> new GateParkCredit(cur.waitNanos(), System.nanoTime()));
         egress.begin(EgressPriority.LOW);
-        long endPark = gateParkStartNanos.getAndSet(0L);
-        if (endPark > 0) {
-          long waited = System.nanoTime() - endPark;
-          if (waited > 0) {
-            gateWaitNanos.addAndGet(waited);
-          }
-        }
+        long unparkAt = System.nanoTime();
+        gateCredit.updateAndGet(
+            cur -> {
+              long waited =
+                  cur.parkStartNanos() > 0 ? Math.max(0L, unparkAt - cur.parkStartNanos()) : 0L;
+              return new GateParkCredit(cur.waitNanos() + waited, 0L);
+            });
         try {
           writeFramedChunk(protocolId, responder, payload, pos, chunk);
         } finally {

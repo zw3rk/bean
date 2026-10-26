@@ -181,6 +181,27 @@ final class Regression_sec_plt7_skip_cbor_value_bounds {
     assertEquals(4, skipped("43010203"), "a complete bytes(3) skips its header plus bytes");
     assertEquals(4, skipped("5f 4100 ff"), "an indefinite string skips through its break");
     assertEquals(5, skipped("a2 01020304"), "a complete map(1) skips both pairs");
-    assertEquals(9, skipped("fb 3ff0000000000000"), "a complete float skips its tail");
+  }
+
+  @Test
+  void nonPlutusDataMajorTypesAreRejected() {
+    // Major type 3 (text string) and major type 7 (simple/bool/null/float/break) are not
+    // Plutus Data constructors and must be rejected by skipCborValue just like PlutusDataValidator.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("6161"),
+        "major type 3 (text string) must fail closed in skipCborValue");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("f5"),
+        "major type 7 (true) must fail closed in skipCborValue");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("fb 3ff0000000000000"),
+        "major type 7 (float) must fail closed in skipCborValue");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> skipped("ff"),
+        "major type 7 (stray break) must fail closed in skipCborValue");
   }
 }

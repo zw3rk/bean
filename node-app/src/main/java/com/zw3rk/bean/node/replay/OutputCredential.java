@@ -72,10 +72,9 @@ final class OutputCredential {
     } else if (address.length >= 1 && (address[0] & 0xF0) == 0x80) {
       // Type 8, the first byte of the CBOR array a Byron address is.
       try {
-        hash = ByronAddress.decode(address).root();
-        if (hash.length == HASH_BYTES) {
-          kind = BOOTSTRAP;
-        }
+        ByronAddress.decodeRootInto(address, out, offset + 1);
+        out[offset] = BOOTSTRAP;
+        return;
       } catch (RuntimeException notAByronAddress) {
         kind = NONE;
       }

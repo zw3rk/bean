@@ -332,4 +332,36 @@ final class LedgerSnapshotTest {
         IllegalArgumentException.class,
         () -> LedgerSnapshot.encode(tip, Map.of(in(0x0D), negative)));
   }
+
+  @Test
+  void roundTripsOutputDatumHashAndInlineDatum() {
+    Credential cred = Credential.scriptHash(fill(28, 0x71));
+    WitnessSet.PlutusScript refScript =
+        new WitnessSet.PlutusScript(
+            WitnessSet.PlutusScript.Language.V3,
+            new byte[] {0x01, 0x01, 0x00, 0x24, (byte) 0x80, 0x01});
+    Transaction.Output.OutputDatum datumHash =
+        new Transaction.Output.OutputDatum(fill(32, 0x81), null);
+    Transaction.Output.OutputDatum inlineDatum =
+        new Transaction.Output.OutputDatum(null, new byte[] {(byte) 0xd8, 0x79, (byte) 0x80});
+
+    UtxoEntry withHash = new UtxoEntry(2_000_000, cred, null, MultiAsset.EMPTY, null, datumHash);
+    UtxoEntry withInlineAndRef =
+        new UtxoEntry(3_000_000, cred, null, MultiAsset.EMPTY, refScript, inlineDatum);
+
+    LedgerPoint tip = new LedgerPoint(500, fill(32, 0xDD));
+    Map<Transaction.Input, UtxoEntry> utxo = Map.of(in(0x41), withHash, in(0x42), withInlineAndRef);
+    byte[] encoded = LedgerSnapshot.encode(tip, utxo);
+    LedgerSnapshot.Loaded loaded = LedgerSnapshot.decode(encoded);
+
+    assertEquals(withHash, loaded.utxo().get(in(0x41)));
+    assertArrayEquals(fill(32, 0x81), loaded.utxo().get(in(0x41)).datum().hash());
+    UtxoEntry loadedInline = loaded.utxo().get(in(0x42));
+    assertEquals(inlineDatum, loadedInline.datum());
+    assertArrayEquals(new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}, loadedInline.datum().inline());
+    assertEquals(refScript.language(), loadedInline.referenceScript().language());
+    assertArrayEquals(refScript.cbor(), loadedInline.referenceScript().cbor());
+    assertArrayEquals(refScript.scriptHash(), loadedInline.referenceScriptHash());
+    assertArrayEquals(encoded, LedgerSnapshot.encode(loaded.tip(), loaded.utxo()));
+  }
 }

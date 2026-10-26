@@ -257,7 +257,14 @@ public final class UplcAst {
         } else if (assets instanceof PreFrozen pre) {
           // wrapOwned's handover: a fully-owned outer map whose inner maps are already frozen —
           // freeze the outer shell without cloning any entry again.
-          assets = new FrozenAssets(pre, pre.totalSize, pre.maxInner);
+          long totalSize = 0;
+          long maxInner = 0;
+          for (var inner : pre.values()) {
+            int size = inner.size();
+            totalSize += size;
+            maxInner = Math.max(maxInner, size);
+          }
+          assets = new FrozenAssets(pre, totalSize, maxInner);
         } else {
           var copy =
               new java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>>();
@@ -378,26 +385,13 @@ public final class UplcAst {
        */
       private static final class PreFrozen
           extends java.util.TreeMap<String, java.util.SortedMap<String, java.math.BigInteger>> {
-        final long totalSize;
-        final long maxInner;
-
         PreFrozen() {
           super();
-          totalSize = 0;
-          maxInner = 0;
         }
 
         PreFrozen(
             java.util.SortedMap<String, java.util.SortedMap<String, java.math.BigInteger>> owned) {
           super(owned);
-          long total = 0;
-          long max = 0;
-          for (var inner : super.values()) {
-            total += inner.size();
-            max = Math.max(max, inner.size());
-          }
-          totalSize = total;
-          maxInner = max;
         }
       }
 

@@ -250,8 +250,8 @@ public record DijkstraBlock(
     }
     if (view.isNonSegregatedDijkstra()) {
       try {
-        NonSegregatedBlockBody body = NonSegregatedBlockBody.decode(view.bodySegments().get(0));
-        return body.leiosCertificate().flatMap(DijkstraBlock::strictMaybe);
+        return NonSegregatedBlockBody.leiosCertificate(view.bodySegments().get(0))
+            .flatMap(DijkstraBlock::strictMaybe);
       } catch (RuntimeException e) {
         return Optional.empty();
       }

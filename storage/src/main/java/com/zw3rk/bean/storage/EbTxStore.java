@@ -909,6 +909,8 @@ public final class EbTxStore implements AutoCloseable {
     return Collections.unmodifiableList(txs);
   }
 
+  private static final int SCAN_WINDOW_BYTES = 256 * 1024;
+
   /**
    * Scan the data file from the start, rebuilding the in-memory index and returning the offset of
    * the end of the last complete record. Stops at the first torn / short / CRC-mismatched record (a
@@ -920,21 +922,29 @@ public final class EbTxStore implements AutoCloseable {
     ConcurrentHashMap<EbKey, long[]> index = target.index();
     long fileSize = channel.size();
     long offset = 0;
+    ByteBuffer window = ByteBuffer.allocate(0);
+    long windowStart = 0;
     while (offset + V1_HEADER_LEN + CRC_LEN <= fileSize) {
-      ByteBuffer magicSlot = readAt(channel, offset, 4 + 8);
-      if (magicSlot == null) {
-        break;
+      if (offset < windowStart || offset + 4 + 8 > windowStart + window.limit()) {
+        int readLen = (int) Math.min((long) SCAN_WINDOW_BYTES, fileSize - offset);
+        ByteBuffer refilled = readAt(channel, offset, readLen);
+        if (refilled == null) {
+          break;
+        }
+        window = refilled;
+        windowStart = offset;
       }
-      int magic = magicSlot.getInt();
+      int rel = (int) (offset - windowStart);
+      int magic = window.getInt(rel);
       if (magic != MAGIC && magic != MAGIC_V1) {
         break; // torn / not a record boundary — stop at the last good offset
       }
-      long slot = magicSlot.getLong();
+      long slot = window.getLong(rel + 4);
       // v2 records carry the EB hash between the slot and the tx count; v1 records do not.
       byte[] ebHash = new byte[0];
       long cursor = offset + 4 + 8;
       if (magic == MAGIC) {
-        ByteBuffer hashLenBuf = readAt(channel, cursor, 4);
+        ByteBuffer hashLenBuf = sliceWindow(channel, fileSize, window, windowStart, cursor, 4);
         if (hashLenBuf == null) {
           break;
         }
@@ -942,7 +952,8 @@ public final class EbTxStore implements AutoCloseable {
         if (hashLen < 0 || hashLen > MAX_EB_HASH_LEN || cursor + 4 + hashLen > fileSize) {
           break; // implausible hash length ⇒ a half-written record
         }
-        ByteBuffer hashBuf = readAt(channel, cursor + 4, hashLen);
+        ByteBuffer hashBuf =
+            sliceWindow(channel, fileSize, window, windowStart, cursor + 4, hashLen);
         if (hashBuf == null) {
           break;
         }
@@ -953,7 +964,7 @@ public final class EbTxStore implements AutoCloseable {
       if (cursor + 4 + CRC_LEN > fileSize) {
         break;
       }
-      ByteBuffer countBuf = readAt(channel, cursor, 4);
+      ByteBuffer countBuf = sliceWindow(channel, fileSize, window, windowStart, cursor, 4);
       if (countBuf == null) {
         break;
       }
@@ -968,12 +979,17 @@ public final class EbTxStore implements AutoCloseable {
           torn = true;
           break;
         }
-        ByteBuffer lenBuf = readAt(channel, pos, 4);
-        if (lenBuf == null) {
-          torn = true;
-          break;
+        if (pos < windowStart || pos + 4 > windowStart + window.limit()) {
+          int readLen = (int) Math.min((long) SCAN_WINDOW_BYTES, fileSize - pos);
+          ByteBuffer refilled = readAt(channel, pos, readLen);
+          if (refilled == null) {
+            torn = true;
+            break;
+          }
+          window = refilled;
+          windowStart = pos;
         }
-        int len = lenBuf.getInt();
+        int len = window.getInt((int) (pos - windowStart));
         if (len < 0 || len > MAX_TX_LEN || pos + 4 + len > fileSize) {
           torn = true;
           break;
@@ -985,14 +1001,16 @@ public final class EbTxStore implements AutoCloseable {
       }
       // Verify the CRC over slot..last-tx-byte before trusting the record.
       int bodyLen = (int) (pos - (offset + 4));
-      ByteBuffer body = readAt(channel, offset + 4, bodyLen);
-      ByteBuffer crcBuf = readAt(channel, pos, CRC_LEN);
-      if (body == null || crcBuf == null) {
+      ByteBuffer bodyAndCrc =
+          sliceWindow(channel, fileSize, window, windowStart, offset + 4, bodyLen + CRC_LEN);
+      if (bodyAndCrc == null) {
         break;
       }
+      int expectedCrc = bodyAndCrc.getInt(bodyAndCrc.position() + bodyLen);
+      bodyAndCrc.limit(bodyAndCrc.position() + bodyLen);
       CRC32 crc = new CRC32();
-      crc.update(body);
-      if ((int) crc.getValue() != crcBuf.getInt()) {
+      crc.update(bodyAndCrc);
+      if ((int) crc.getValue() != expectedCrc) {
         break; // torn write — the record body does not match its checksum
       }
       long recordLen = pos + CRC_LEN - offset;
@@ -1006,6 +1024,18 @@ public final class EbTxStore implements AutoCloseable {
       channel.force(true);
     }
     return offset;
+  }
+
+  private static ByteBuffer sliceWindow(
+      FileChannel channel, long fileSize, ByteBuffer window, long windowStart, long pos, int len)
+      throws IOException {
+    if (pos + len > fileSize) {
+      return null;
+    }
+    if (pos >= windowStart && pos + len <= windowStart + window.limit()) {
+      return window.slice((int) (pos - windowStart), len);
+    }
+    return readAt(channel, pos, len);
   }
 
   /** Read exactly {@code len} bytes at {@code pos} into a flipped buffer, or null on short read. */

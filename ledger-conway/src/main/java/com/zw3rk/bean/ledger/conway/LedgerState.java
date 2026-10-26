@@ -490,6 +490,12 @@ public final class LedgerState implements RewardAccountView {
   /** blocks each pool made in the current epoch ({@code nesBcur}); pool id (hex) → count. */
   private final Map<String, Long> blocksThisEpoch = new HashMap<>();
 
+  /**
+   * Bounded cache of 28-byte pool-id hashes to their lowercase hex string for {@link
+   * #recordBlock(byte[])}.
+   */
+  private final Map<BytesKey, String> poolIdHexCache = new HashMap<>();
+
   /** blocks each pool made in the previous epoch ({@code nesBprev}) — the reward calc input. */
   private final Map<String, Long> blocksPrevEpoch = new HashMap<>();
 
@@ -3451,6 +3457,19 @@ public final class LedgerState implements RewardAccountView {
     if (pots != null && fees != 0) {
       setPots(new Pots(pots.treasury(), pots.reserves(), pots.fees() + fees));
     }
+  }
+
+  /** Count one block made by pool {@code poolId} in the current epoch ({@code nesBcur}). */
+  public void recordBlock(byte[] poolId) {
+    BytesKey key = BytesKey.of(poolId);
+    String poolIdHex = poolIdHexCache.get(key);
+    if (poolIdHex == null) {
+      poolIdHex = HexFormat.of().formatHex(poolId);
+      if (poolIdHexCache.size() < 8_192) {
+        poolIdHexCache.put(key, poolIdHex);
+      }
+    }
+    recordBlock(poolIdHex);
   }
 
   /** Count one block made by pool {@code poolIdHex} in the current epoch ({@code nesBcur}). */

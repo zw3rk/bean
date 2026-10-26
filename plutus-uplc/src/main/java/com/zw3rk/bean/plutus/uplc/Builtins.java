@@ -1366,9 +1366,10 @@ public final class Builtins {
     // Keep the element type in every branch, as tailList does: the result is a list of the same
     // type as the argument (upstream rewraps it with the argument's type tag), so a later mkCons
     // still unlifts its head as that type.
-    if (n.compareTo(BigInteger.valueOf(list.elements().size())) >= 0)
+    int size = list.elements().size();
+    if (n.bitLength() > 31 || n.intValue() >= size)
       return new UplcAst.Const.ProtoList(list.elementType(), List.of());
-    int dropCount = n.intValueExact();
+    int dropCount = n.intValue();
     return new UplcAst.Const.ProtoList(
         list.elementType(), list.elements().subList(dropCount, list.elements().size()));
   }
@@ -1398,10 +1399,9 @@ public final class Builtins {
     checkArgCount(builtinName("indexArray"), args, 2);
     var elems = getArrayElements(args, 0, "indexArray");
     BigInteger idx = getInteger(args, 1, "indexArray");
-    int i = idx.intValue();
-    if (idx.signum() < 0 || idx.compareTo(BigInteger.valueOf(elems.size())) >= 0)
+    if (idx.signum() < 0 || idx.bitLength() > 31 || idx.intValue() >= elems.size())
       throw new CekMachine.CekException("indexArray: index out of bounds");
-    return elems.get(i);
+    return elems.get(idx.intValue());
   }
 
   /**

@@ -102,14 +102,36 @@ public record Nonce(byte[] value) {
   /** Decode a {@code Nonce} from its CBOR ({@code [0]} neutral / {@code [1, bstr32]} a value). */
   public static Nonce decode(CborReader r) {
     long arity = r.readArrayHeader();
-    if (arity != 1 && arity != 2) {
+    boolean indefinite = arity < 0;
+    if (!indefinite && arity != 1 && arity != 2) {
       throw new IllegalArgumentException("expected array of length 1 or 2 for Nonce, got " + arity);
     }
     long tag = r.readUInt();
     if (tag == 0) {
+      if (!indefinite && arity != 1) {
+        throw new IllegalArgumentException(
+            "expected array of length 1 for neutral Nonce, got " + arity);
+      }
+      if (indefinite && !r.tryReadBreak()) {
+        throw new IllegalArgumentException("expected break after neutral Nonce tag");
+      }
       return NEUTRAL;
     }
-    return new Nonce(CborSegments.bytes(r.readByteString()));
+    if (tag == 1) {
+      if (!indefinite && arity != 2) {
+        throw new IllegalArgumentException(
+            "expected array of length 2 for value Nonce, got " + arity);
+      }
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      if (hash.length != 32) {
+        throw new IllegalArgumentException("expected 32-byte Nonce hash, got " + hash.length);
+      }
+      if (indefinite && !r.tryReadBreak()) {
+        throw new IllegalArgumentException("expected break after value Nonce hash");
+      }
+      return new Nonce(hash);
+    }
+    throw new IllegalArgumentException("unknown Nonce constructor tag: " + tag);
   }
 
   @Override

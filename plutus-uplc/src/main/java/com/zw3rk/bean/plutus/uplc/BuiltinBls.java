@@ -68,7 +68,7 @@ final class BuiltinBls {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G1_equal"), args, 2);
     byte[] a = getBlsG1Element(args, 0, "bls12_381_G1_equal");
     byte[] b = getBlsG1Element(args, 1, "bls12_381_G1_equal");
-    return UplcAst.Const.BoolValue.of(Bls12381.g1Equal(a, b));
+    return UplcAst.Const.BoolValue.of(java.util.Arrays.equals(a, b) || Bls12381.g1Equal(a, b));
   }
 
   static UplcAst.Const blsG1HashToGroup(List<UplcAst.Const> args) {
@@ -116,7 +116,9 @@ final class BuiltinBls {
 
   static UplcAst.Const blsG2Equal(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bls12_381_G2_equal"), args, 2);
-    return UplcAst.Const.BoolValue.of(Bls12381.g2Equal(g2Elem(args, 0), g2Elem(args, 1)));
+    byte[] a = g2Elem(args, 0);
+    byte[] b = g2Elem(args, 1);
+    return UplcAst.Const.BoolValue.of(java.util.Arrays.equals(a, b) || Bls12381.g2Equal(a, b));
   }
 
   static UplcAst.Const blsG2HashToGroup(List<UplcAst.Const> args) {

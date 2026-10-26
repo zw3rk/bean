@@ -146,6 +146,22 @@ public record HeaderFacts(
     public byte[] ocertSigma() {
       return ocertSigma.clone();
     }
+
+    byte[] vrfVkeyReadOnly() {
+      return vrfVkey;
+    }
+
+    byte[] vrfProofReadOnly() {
+      return vrfProof;
+    }
+
+    byte[] ocertHotVkeyReadOnly() {
+      return ocertHotVkey;
+    }
+
+    byte[] ocertSigmaReadOnly() {
+      return ocertSigma;
+    }
   }
 
   public HeaderFacts {
@@ -298,6 +314,22 @@ public record HeaderFacts(
   @Override
   public byte[] issuerPoolId() {
     return issuerPoolId.clone();
+  }
+
+  Optional<byte[]> previousHashReadOnly() {
+    return previousHash;
+  }
+
+  byte[] headerHashReadOnly() {
+    return headerHash;
+  }
+
+  byte[] blockBodyHashReadOnly() {
+    return blockBodyHash;
+  }
+
+  byte[] issuerPoolIdReadOnly() {
+    return issuerPoolId;
   }
 
   private static Optional<byte[]> copyOptionalExact(
