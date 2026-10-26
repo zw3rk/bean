@@ -21,12 +21,16 @@ import com.zw3rk.bean.cbor.PParamUpdateGrammar;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis.LeiosGenesisParams;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * L-GOVPARAM — the governed Leios parameters <b>per epoch</b>: the {@code dijkstra-genesis.json}
@@ -50,6 +54,18 @@ import java.util.TreeMap;
  * <p>Why a separate overlay rather than the served pparams array: bean serves a Conway-length
  * array, so {@code Enact.applyParameterChange} skips keys 40–48 (logged, counted). Widening the
  * served array changes the N2C wire; this reads the same enacted updates without touching it.
+ *
+ * <p><b>Keep-old on a key 45 above the wire ceiling</b> (owner decision 2026-10-26, Q4). Under
+ * {@link LeiosPrototype#W42} an enacted {@code maxEndorserBlockReferencesSize} above {@value
+ * LeiosResourceLimits#W41_MAX_EB_BYTES} cannot be used by any peer: upstream's {@code
+ * guardLeiosWireLimit} calls {@code error}. Bean does not stop. The EB limits (keys 45 and 46,
+ * which the graduation plan raises in step) stay at the last valid values from that epoch on, the
+ * other keys follow the enactment, an ERROR is logged once per epoch, and {@link
+ * #rejectedEnactmentInForce()} and {@link #rejectedEnactmentsTotal()} say so. The network's raw
+ * values are kept apart ({@link #netParamsFor}), so a later enactment back under the ceiling
+ * restores normal following, including the value of key 46 the rejected enactment carried. The
+ * genesis file itself must still be valid (the constructor throws). Boot replay, live boundary,
+ * rollback and a checkpoint restore all go through the one fold, so they give the same answer.
  *
  * <p>Idempotent under re-crossing: a rollback that re-crosses a boundary re-enacts that epoch,
  * which REPLACES its entry. Thread-safe (the follow thread writes, producer threads read).
@@ -77,6 +93,23 @@ public final class LeiosParamsSchedule {
    */
   private LeiosGenesisParams base;
 
+  /** The network's raw value of {@link #base}: {@code base} with the keep-old limits applied. */
+  private LeiosGenesisParams baseNet;
+
+  /** The network's raw parameters per change epoch, before keep-old (see the class doc). */
+  private TreeMap<Long, LeiosGenesisParams> netInForce = new TreeMap<>();
+
+  /** The raw value of {@link #previous}, or {@code null}. */
+  private LeiosGenesisParams previousNet;
+
+  /** Entering epoch → the enactment the wire ceiling kept out (rebuilt by every install). */
+  private TreeMap<Long, Rejection> rejections = new TreeMap<>();
+
+  /** Epochs whose rejection was already logged and counted, across rollbacks and replays. */
+  private final Set<Long> reportedRejections = ConcurrentHashMap.newKeySet();
+
+  private final AtomicLong rejectedTotal = new AtomicLong();
+
   /** The epoch {@link #base} is in force for ({@code -1}: the genesis, no snapshot base). */
   private long baseEpoch = -1;
 
@@ -103,6 +136,7 @@ public final class LeiosParamsSchedule {
       LeiosGenesisParams genesis, long slotLengthMs, long sizeRb, LeiosPrototype generation) {
     this.genesis = genesis;
     this.base = genesis;
+    this.baseNet = genesis;
     this.slotLengthMs = slotLengthMs;
     this.sizeRb = sizeRb;
     this.generation = java.util.Objects.requireNonNull(generation, "generation");
@@ -112,6 +146,42 @@ public final class LeiosParamsSchedule {
   /** The Leios parameters in force during {@code epoch}. */
   public synchronized LeiosParams paramsFor(long epoch) {
     return derive(raw(epoch));
+  }
+
+  /**
+   * The enactment the W42 wire ceiling kept out: the entering epoch, the key, the network's value
+   * and the ceiling.
+   */
+  public record Rejection(long epoch, int key, long value, long ceiling) {}
+
+  /** The network's raw parameters in force during {@code epoch}, before keep-old limits. */
+  public synchronized LeiosGenesisParams netParamsFor(long epoch) {
+    return netRaw(epoch);
+  }
+
+  /**
+   * Whether the network's latest known parameters carry a {@code maxEndorserBlockReferencesSize}
+   * the wire ceiling refuses, so the EB limits are the last valid ones. The gauge the authority
+   * metric reads: this schedule is then not what the network enacted.
+   */
+  public synchronized boolean rejectedEnactmentInForce() {
+    LeiosGenesisParams latest = netInForce.isEmpty() ? baseNet : netInForce.lastEntry().getValue();
+    return exceedsCeiling(latest);
+  }
+
+  /** Whether the network's parameters during {@code epoch} carry a refused key 45. */
+  public synchronized boolean rejectedEnactmentInForce(long epoch) {
+    return exceedsCeiling(netRaw(epoch));
+  }
+
+  /** The rejections currently in the schedule's history, by entering epoch. */
+  public synchronized List<Rejection> rejections() {
+    return List.copyOf(rejections.values());
+  }
+
+  /** Rejections logged and counted since boot; a replay or a re-crossing counts an epoch once. */
+  public long rejectedEnactmentsTotal() {
+    return rejectedTotal.get();
   }
 
   /**
@@ -129,6 +199,12 @@ public final class LeiosParamsSchedule {
     }
     for (Map.Entry<Long, LeiosGenesisParams> e : inForce.entrySet()) {
       out.append(", ").append(e.getKey()).append(": ").append(derive(e.getValue()));
+    }
+    if (!rejections.isEmpty()) {
+      out.append(", rejected(keep-old): ");
+      for (Rejection r : rejections.values()) {
+        out.append(String.format("%d: key %d=%d>%d ", r.epoch(), r.key(), r.value(), r.ceiling()));
+      }
     }
     return out.append('}').toString();
   }
@@ -184,7 +260,7 @@ public final class LeiosParamsSchedule {
     } else {
       candidate.put(epoch, List.copyOf(protocolParamUpdates));
     }
-    install(candidate, base, baseEpoch);
+    install(candidate, baseNet, baseEpoch);
     LeiosParams after = paramsFor(epoch);
     if (!after.equals(before)) {
       LOG.log(
@@ -205,41 +281,95 @@ public final class LeiosParamsSchedule {
     return previous != null && epoch < baseEpoch ? previous : base;
   }
 
+  /** The network's raw parameters in force during {@code epoch}. Caller holds the lock. */
+  private LeiosGenesisParams netRaw(long epoch) {
+    Map.Entry<Long, LeiosGenesisParams> e = netInForce.floorEntry(epoch);
+    if (e != null) {
+      return e.getValue();
+    }
+    return previousNet != null && epoch < baseEpoch ? previousNet : baseNet;
+  }
+
+  private boolean exceedsCeiling(LeiosGenesisParams p) {
+    return generation.atLeast(LeiosPrototype.W42)
+        && p.maxEndorserBlockReferencesSize() > LeiosResourceLimits.W41_MAX_EB_BYTES;
+  }
+
+  /**
+   * {@code net} as this node runs it: unchanged, or, when its key 45 is above the wire ceiling,
+   * with the EB limits (keys 45 and 46, which graduate together) of {@code lastValid}.
+   */
+  private LeiosGenesisParams limited(LeiosGenesisParams net, LeiosGenesisParams lastValid) {
+    if (!exceedsCeiling(net)) {
+      return net;
+    }
+    return new LeiosGenesisParams(
+        net.announcementPeriodMs(),
+        net.votePeriodMs(),
+        net.diffusionPeriodMs(),
+        net.committeeSize(),
+        net.quorumThreshold(),
+        lastValid.maxEndorserBlockReferencesSize(),
+        lastValid.maxEndorserBlockTxsSize(),
+        net.maxEndorserBlockExecutionUnitsMemory(),
+        net.maxEndorserBlockExecutionUnitsSteps(),
+        net.maxRefScriptSizePerEndorserBlock());
+  }
+
   /**
    * Fold {@code candidate} over {@code newBase} and, only if the result converts, make all three
    * the schedule's state. Entries at or below {@code newBaseEpoch} are already in the base (a
    * snapshot's array is the parameters in force during its epoch) and are not applied again. Any
-   * failure (an update that does not decode, a value the conversion or the W42 wire guard
-   * refuses) leaves the schedule exactly as it was.
+   * failure (an update that does not decode, a value the conversion or the W42 wire guard refuses)
+   * leaves the schedule exactly as it was.
    */
   private void install(
       TreeMap<Long, List<byte[]>> candidate, LeiosGenesisParams newBase, long newBaseEpoch) {
-    install(candidate, newBase, newBaseEpoch, previous, true);
+    install(candidate, newBase, newBaseEpoch, previousNet, true);
   }
 
   private void install(
       TreeMap<Long, List<byte[]>> candidate,
-      LeiosGenesisParams newBase,
+      LeiosGenesisParams newBaseNet,
       long newBaseEpoch,
-      LeiosGenesisParams newPrevious,
+      LeiosGenesisParams newPreviousNet,
       boolean commit) {
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
-    LeiosGenesisParams p = newBase;
+    TreeMap<Long, LeiosGenesisParams> nextNet = new TreeMap<>();
+    TreeMap<Long, Rejection> nextRejections = new TreeMap<>();
+    // The genesis file is valid (the constructor derived it): it is the last valid EB limits a
+    // snapshot base above the ceiling falls back to.
+    LeiosGenesisParams p = limited(newBaseNet, genesis);
+    LeiosGenesisParams net = newBaseNet;
     derive(p);
+    if (newBaseEpoch >= 0 && exceedsCeiling(newBaseNet)) {
+      nextRejections.put(newBaseEpoch, rejectionOf(newBaseEpoch, newBaseNet));
+    }
     for (Map.Entry<Long, List<byte[]>> e : candidate.entrySet()) {
       if (e.getKey() <= newBaseEpoch) {
         continue;
       }
-      LeiosGenesisParams q = p;
+      LeiosGenesisParams qNet = net;
       for (byte[] update : e.getValue()) {
-        q = applyUpdate(q, update);
+        qNet = applyUpdate(qNet, update);
       }
+      if (qNet.equals(net)) {
+        continue;
+      }
+      net = qNet;
+      nextNet.put(e.getKey(), qNet);
+      if (exceedsCeiling(qNet)) {
+        nextRejections.put(e.getKey(), rejectionOf(e.getKey(), qNet));
+      }
+      LeiosGenesisParams q = limited(qNet, p);
       if (!q.equals(p)) {
         next.put(e.getKey(), q);
         p = q;
       }
     }
     derive(p); // an enacted set bean cannot convert must fail here, not at a vote
+    LeiosGenesisParams newPrevious =
+        newPreviousNet == null ? null : limited(newPreviousNet, genesis);
     if (newPrevious != null) {
       derive(newPrevious);
     }
@@ -249,9 +379,43 @@ public final class LeiosParamsSchedule {
     enacted.clear();
     enacted.putAll(candidate);
     inForce = next;
-    base = newBase;
+    netInForce = nextNet;
+    rejections = nextRejections;
+    base = limited(newBaseNet, genesis);
+    baseNet = newBaseNet;
     baseEpoch = newBaseEpoch;
     previous = newPrevious;
+    previousNet = newPreviousNet;
+    reportRejections();
+  }
+
+  private Rejection rejectionOf(long epoch, LeiosGenesisParams net) {
+    return new Rejection(
+        epoch, 45, net.maxEndorserBlockReferencesSize(), LeiosResourceLimits.W41_MAX_EB_BYTES);
+  }
+
+  /**
+   * ERROR once per epoch for each enactment the ceiling kept out, and the counter. An epoch already
+   * reported (a replay, a rollback that re-crosses it) is neither logged nor counted again.
+   */
+  private void reportRejections() {
+    for (Rejection r : rejections.values()) {
+      if (!reportedRejections.add(r.epoch())) {
+        continue;
+      }
+      rejectedTotal.incrementAndGet();
+      LeiosParams kept = paramsFor(r.epoch());
+      LOG.log(
+          System.Logger.Level.ERROR,
+          String.format(
+              "🌿 [leios] REJECTED ENACTMENT entering epoch %d: update key %d"
+                  + " (maxEndorserBlockReferencesSize) = %d exceeds the LeiosFetch wire ceiling %d"
+                  + " (maxLeiosEbBytesSize); upstream's guardLeiosWireLimit would stop the node."
+                  + " Bean keeps running on the last valid EB limits (S_EB=%d B, S_EB-tx=%d B)"
+                  + " from this epoch on; the other enacted keys are followed. A later enactment"
+                  + " at or under the ceiling restores normal following.",
+              r.epoch(), r.key(), r.value(), r.ceiling(), kept.sizeEb(), kept.sizeEbTx()));
+    }
   }
 
   /**
@@ -262,14 +426,14 @@ public final class LeiosParamsSchedule {
    * @throws RuntimeException the one {@link #restore} would throw
    */
   public synchronized void checkRestore(EnactedParamHistory history) {
-    install(new TreeMap<>(history.entries()), base, baseEpoch, previous, false);
+    install(new TreeMap<>(history.entries()), baseNet, baseEpoch, previousNet, false);
   }
 
   /**
    * PARAM-RESTORE: start from the parameters a snapshot's array carried for {@code epoch} (the
    * snapshot's epoch) instead of the genesis file. They answer for {@code epoch} and every epoch
-   * before it; enactments after {@code epoch} fold onto them. A value the conversion refuses
-   * (above the W42 wire limit) throws and leaves the schedule as it was.
+   * before it; enactments after {@code epoch} fold onto them. A value the conversion refuses (above
+   * the W42 wire limit) throws and leaves the schedule as it was.
    */
   public synchronized void seedBase(long epoch, LeiosGenesisParams snapshotParams) {
     seedBase(epoch, snapshotParams, null);
@@ -289,10 +453,10 @@ public final class LeiosParamsSchedule {
             "🌿 [leios] governed parameters seeded from the snapshot array for epoch %d: %s"
                 + " (below it: %s)",
             epoch,
-            derive(snapshotParams),
-            previousParams == null
+            derive(base),
+            previous == null
                 ? "no previous array, the current one answers"
-                : derive(previousParams).toString()));
+                : derive(previous).toString()));
   }
 
   /**
@@ -301,7 +465,7 @@ public final class LeiosParamsSchedule {
    * was and throws.
    */
   public synchronized void restore(EnactedParamHistory history) {
-    install(new TreeMap<>(history.entries()), base, baseEpoch);
+    install(new TreeMap<>(history.entries()), baseNet, baseEpoch);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -315,8 +479,8 @@ public final class LeiosParamsSchedule {
   }
 
   /**
-   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it. Drops
-   * the entries above {@code epoch}; the re-crossing, if the new fork has one, enacts again
+   * PARAM-RESTORE: a rollback to a point in {@code epoch} undoes every boundary after it. Drops the
+   * entries above {@code epoch}; the re-crossing, if the new fork has one, enacts again
    * (replacing). If the remaining history does not convert, nothing changes and a WARNING says so.
    */
   public synchronized void discardAfter(long epoch) {
@@ -325,7 +489,7 @@ public final class LeiosParamsSchedule {
     }
     TreeMap<Long, List<byte[]>> candidate = new TreeMap<>(enacted.headMap(epoch, true));
     try {
-      install(candidate, base, baseEpoch);
+      install(candidate, baseNet, baseEpoch);
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,

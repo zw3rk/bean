@@ -116,12 +116,19 @@ final class ParamScheduleRestoreTest {
   }
 
   @Test
-  void aBaseAboveTheW42WireLimitIsRefusedAndTheScheduleKeepsWhatItHad() {
+  void aBaseAboveTheW42WireLimitKeepsTheGenesisLimitsAndRaisesTheAlarm() {
+    // Owner decision 2026-10-26 (Q4): a snapshot array the wire ceiling refuses no longer stops
+    // the boot. The EB limits fall back to the genesis file's (the last valid), the network's raw
+    // value is kept apart, and the rejection is in force.
     LeiosParamsSchedule s = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
     LeiosParams before = s.paramsFor(3);
-    assertThrows(RuntimeException.class, () -> s.seedBase(24, snapshotArray(600_001, 260_000)));
-    assertEquals(before, s.paramsFor(3));
-    assertFalse(s.describe().contains("snapshot@"), s.describe());
+    s.seedBase(24, snapshotArray(600_001, 260_000));
+    assertEquals(before.sizeEb(), s.paramsFor(24).sizeEb(), "the genesis limit is kept");
+    assertEquals(600_001, s.netParamsFor(24).maxEndorserBlockReferencesSize());
+    assertTrue(s.rejectedEnactmentInForce());
+    s.seedBase(24, snapshotArray(500_000, 260_000)); // back under the ceiling: followed again
+    assertFalse(s.rejectedEnactmentInForce());
+    assertEquals(500_000, s.paramsFor(24).sizeEb());
     // at the limit it is accepted: the refusal is the value, nothing else
     s.seedBase(24, snapshotArray(600_000, 260_000));
     assertEquals(600_000, s.paramsFor(24).sizeEb());
@@ -160,12 +167,17 @@ final class ParamScheduleRestoreTest {
   }
 
   @Test
-  void aPreviousBaseAboveTheW42LimitRefusesTheSeedAndKeepsTheSchedule() {
+  void aPreviousBaseAboveTheW42LimitKeepsTheGenesisLimitsBelowTheBase() {
+    // Owner decision 2026-10-26 (Q4): the previous array is clamped like the base, not refused.
     LeiosParamsSchedule s = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
     LeiosGenesisParams tooBig =
-        new LeiosGenesisParams(1_000, 4_000, 40_000, 900, TAU, 600_001, 1, 1, 1, 1);
-    assertThrows(RuntimeException.class, () -> s.seedBase(24, withCommittee(500), tooBig));
-    assertEquals(900, s.paramsFor(23).committeeSize(), "the genesis schedule is untouched");
+        new LeiosGenesisParams(1_000, 4_000, 40_000, 777, TAU, 600_001, 1, 1, 1, 1);
+    s.seedBase(24, withCommittee(500), tooBig);
+    assertEquals(777, s.paramsFor(23).committeeSize(), "the other keys of the array are followed");
+    assertEquals(
+        GENESIS.maxEndorserBlockReferencesSize(),
+        s.paramsFor(23).sizeEb(),
+        "the genesis EB limit is the last valid one");
   }
 
   // ----- row 4: restore from a checkpoint's history ---------------------------------------

@@ -348,6 +348,17 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   differ (a governed change of key 40 or 41, for example graduation step F6/F7), bean logs one
   WARNING per epoch and sets the gauge `bean_leios_vote_window_param_differs` to 1 (counter
   `bean_leios_vote_window_param_differs_epochs_total`). It still votes by the fixed window.
+- **Key 45 above 600,000 B.** An enacted `maxEndorserBlockReferencesSize` above the wire ceiling
+  (graduation steps F4/F5) does not stop the node, unlike the stock node. The EB limits (keys 45
+  and 46) stay at the last valid values from that epoch on, the other keys follow, and bean logs an
+  ERROR once per epoch (`REJECTED ENACTMENT entering epoch N`) naming the key, the value and the
+  ceiling. `bean_leios_param_rejected_enactment_in_force` (gauge) and
+  `bean_leios_param_rejected_enactments_total` (counter) say so, and
+  `bean_param_schedule_authoritative{schedule="leios"}` is 0 while it holds. It is not a RATIFY
+  candidate failure. The same holds on the boot replay, at a live boundary, after a rollback and on
+  a TRUST resume. A later enactment at or under the ceiling restores normal following. B1 keeps the
+  network's raw value, so `bean_genesis_params_disagreements_total{consumer="leios"}` counts the
+  difference; that is intended.
 
 ## From-genesis parameter shadow (B1)
 

@@ -21,9 +21,8 @@ import com.zw3rk.bean.node.perf.MetricsSections;
 import java.util.Locale;
 
 /**
- * PARAM-RESTORE (phase 1): whether the governed-parameter schedules ({@link
- * LeiosParamsSchedule}, {@link RefScriptCapSchedule}) were rebuilt from the local chain, or hold
- * only the genesis values.
+ * PARAM-RESTORE (phase 1): whether the governed-parameter schedules ({@link LeiosParamsSchedule},
+ * {@link RefScriptCapSchedule}) were rebuilt from the local chain, or hold only the genesis values.
  *
  * <p>Both schedules live in memory. On a from-genesis boot the re-fold of the local chain through
  * the RATIFY monitor rebuilds them (the sink is wired before the replay, {@code LedgerStage}); that
@@ -43,6 +42,11 @@ import java.util.Locale;
  * the table); it is a <b>genesis fallback</b> when there is no monitor, when the re-fold was
  * refused because the store does not hold block 0 (STO25-1), or on a snapshot boot whose array has
  * no Leios keys (the schedule starts from the dijkstra genesis file).
+ *
+ * <p>A schedule that holds a refused enactment (key 45 above the W42 wire ceiling, {@link
+ * LeiosParamsSchedule#rejectedEnactmentInForce()}) is not authoritative either: the gauge turns 0
+ * while it holds, the {@code bean_leios_param_rejected_*} metrics say why, and it is not counted as
+ * a candidate failure.
  *
  * <p>Phase 2 adds two authoritative sources: {@link Source#SNAPSHOT_ARRAY} (a snapshot boot seeded
  * from the Leios keys of the snapshot's array, the follow then re-crossing every later boundary)
@@ -104,8 +108,7 @@ final class ParamScheduleAuthority {
    * @param candidateFailures the RATIFY candidate failures the decision was taken with; the log
    *     line prints this value, so the line and the decision cannot disagree
    */
-  record Decision(
-      Source source, boolean authoritative, String reason, long candidateFailures) {
+  record Decision(Source source, boolean authoritative, String reason, long candidateFailures) {
     Decision(Source source, boolean authoritative, String reason) {
       this(source, authoritative, reason, 0L);
     }
@@ -156,8 +159,8 @@ final class ParamScheduleAuthority {
 
   /**
    * As above, with what the snapshot / checkpoint seeding did ({@link ParamRestore#apply}). A
-   * snapshot boot is authoritative only when the array carried the Leios keys that became the
-   * base; a Conway-length array leaves {@link Source#SNAPSHOT_GENESIS_BASE}.
+   * snapshot boot is authoritative only when the array carried the Leios keys that became the base;
+   * a Conway-length array leaves {@link Source#SNAPSHOT_GENESIS_BASE}.
    */
   static Decision decide(
       boolean snapshotBoot,
@@ -229,13 +232,33 @@ final class ParamScheduleAuthority {
       // The decision is the boot-time record. A candidate failure after it (the boot replay of a
       // snapshot boot runs later; so does every live boundary) leaves the schedule without that
       // enactment, so the gauge turns 0 the moment the live count departs from the decision's.
+      // A key 45 above the wire ceiling (Q4, 2026-10-26) is kept out of the schedule on purpose:
+      // the schedule then runs on the last valid EB limits, which is not what the network enacted.
+      // That is a reason of its own and not a RATIFY candidate failure.
+      boolean rejected = leios != null && leios.rejectedEnactmentInForce();
       boolean still =
           decision.authoritative()
               && (monitor == null
                   || monitor.enactCandidateFailures() == decision.candidateFailures());
       String value = still ? "1" : "0";
+      String leiosValue = still && !rejected ? "1" : "0"; // only the Leios schedule can reject
       if (leios != null) {
-        out.append(gauge("leios", decision, value));
+        out.append(gauge("leios", decision, leiosValue));
+        out.append(
+                "# HELP bean_leios_param_rejected_enactment_in_force 1 while the network's"
+                    + " maxEndorserBlockReferencesSize (key 45) is above the LeiosFetch wire"
+                    + " ceiling and the schedule keeps the last valid EB limits.\n"
+                    + "# TYPE bean_leios_param_rejected_enactment_in_force gauge\n"
+                    + "bean_leios_param_rejected_enactment_in_force ")
+            .append(rejected ? "1" : "0")
+            .append('\n')
+            .append(
+                "# HELP bean_leios_param_rejected_enactments_total Enactments (epochs) the wire"
+                    + " ceiling kept out of the Leios schedule, counted once per epoch.\n"
+                    + "# TYPE bean_leios_param_rejected_enactments_total counter\n"
+                    + "bean_leios_param_rejected_enactments_total ")
+            .append(leios.rejectedEnactmentsTotal())
+            .append('\n');
       }
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
       if (caps != null && !decision.source().fromSnapshot()) {
@@ -296,23 +319,14 @@ final class ParamScheduleAuthority {
     }
     registration =
         MetricsSections.shared()
-            .register(
-                "param-schedule", () -> prometheus(leios, caps, decision, monitor));
+            .register("param-schedule", () -> prometheus(leios, caps, decision, monitor));
     String tip = tipEpoch < 0 ? "unknown" : Long.toString(tipEpoch);
     if (leios != null) {
-      line(
-          "leios", leios.describe(), decision, tip, refoldedBlocks, true, refuse);
+      line("leios", leios.describe(), decision, tip, refoldedBlocks, true, refuse);
     }
     if (caps != null && !decision.source().fromSnapshot()) {
       // A snapshot boot's mempool takes its caps from the served array, not from this schedule.
-      line(
-          "ref-script-caps",
-          caps.describe(),
-          decision,
-          tip,
-          refoldedBlocks,
-          false,
-          refuse);
+      line("ref-script-caps", caps.describe(), decision, tip, refoldedBlocks, false, refuse);
     }
     if (leios != null && !decision.authoritative() && producerMode && refuse) {
       throw new Refused(

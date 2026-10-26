@@ -459,9 +459,12 @@ final class GenesisParamShadow {
   private List<Diff> compareLeios(long epoch) {
     List<byte[]> e = GenesisPParams.slots(state.servedArrayFor(epoch));
     Ratio q = ParamCbor.ratio(e.get(41));
+    // B1 keeps the network's raw values, so this conversion must not apply the W42 wire-ceiling
+    // guard (the generation overload throws on a key 45 above 600,000). A refused enactment is
+    // kept out of the schedule on purpose (Q4, 2026-10-26); the disagreement it makes with B1 is
+    // the intended report, not a comparison failure.
     LeiosParams mine =
         LeiosParams.fromDijkstraGenesis(
-            src.generation(),
             ParamCbor.uint(e.get(37)),
             ParamCbor.uint(e.get(38)),
             ParamCbor.uint(e.get(39)),

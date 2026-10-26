@@ -83,11 +83,14 @@ final class LeiosW41EbReferencesWireLimitTest {
   }
 
   @Test
-  @DisplayName("(-) W41: an enacted maxEndorserBlockReferencesSize of 600,001 is refused")
+  @DisplayName("(-) W41: an enacted maxEndorserBlockReferencesSize of 600,001 is kept out")
   void w41RefusesAnEnactedValueAboveTheWireCeiling() {
+    // Owner decision 2026-10-26 (Q4): the enactment no longer throws. The schedule keeps running on
+    // the last valid limits, raises an alarm and counts it (LeiosParamsScheduleKeepOldTest).
     LeiosParamsSchedule s = new LeiosParamsSchedule(FILE, 1_000, 90_112, LeiosPrototype.W42);
-    assertThrows(IllegalArgumentException.class, () -> s.enact(5, List.of(REFS_600_001)));
+    s.enact(5, List.of(REFS_600_001));
     assertEquals(100_000, s.paramsFor(5).sizeEb(), "the parameters in force are kept");
+    assertTrue(s.rejectedEnactmentInForce());
   }
 
   @Test

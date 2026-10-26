@@ -223,14 +223,16 @@ final class ParamRestoreTest {
   }
 
   @Test
-  void anArrayAboveTheW42LimitRefusesTheBoot(@TempDir Path dir) {
+  void anArrayAboveTheW42LimitKeepsTheGenesisLimitsAndRaisesTheAlarm(@TempDir Path dir) {
+    // Owner decision 2026-10-26 (Q4): this refused the boot. The boot now proceeds on the last
+    // valid limits (the genesis file's), with the rejection in force.
     LeiosParamsSchedule l = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
-    assertThrows(
-        RuntimeException.class,
-        () ->
-            ParamRestore.apply(
-                l, null, stateAround(dijkstraArray(600_001, 2_000_000)), 24, dir, null));
-    assertEquals(40_000, l.paramsFor(24).sizeEb(), "the schedule is as it was");
+    ParamRestore.Seeded seeded =
+        ParamRestore.apply(l, null, stateAround(dijkstraArray(600_001, 2_000_000)), 24, dir, null);
+    assertTrue(seeded.arrayCarriedLeiosKeys());
+    assertEquals(40_000, l.paramsFor(24).sizeEb(), "the genesis limit is kept");
+    assertEquals(600_001, l.netParamsFor(24).maxEndorserBlockReferencesSize());
+    assertTrue(l.rejectedEnactmentInForce());
   }
 
   @Test
@@ -317,7 +319,8 @@ final class ParamRestoreTest {
         new CborWriter().writeArrayHeader(2).writeBytes(zero.encode()).writeNull().toByteArray();
     assertTrue(check.problem(badUpdate).contains("cannot be applied"));
 
-    // and a history past the W42 limit, for a W42 schedule
+    // and a history past the W42 limit, for a W42 schedule: since the owner's Q4 decision
+    // (2026-10-26) it is usable, and restores the keep-old outcome (LeiosParamsKeepOldTest)
     LeiosParamsSchedule w42 = new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
     byte[] tooBig =
         new CborWriter()
@@ -325,7 +328,7 @@ final class ParamRestoreTest {
             .writeBytes(EnactedParamHistory.EMPTY.plus(26, List.of(ebLimits(600_001, 1))).encode())
             .writeNull()
             .toByteArray();
-    assertTrue(ParamRestore.payloadCheck(w42, null).problem(tooBig).contains("cannot be applied"));
+    assertEquals(null, ParamRestore.payloadCheck(w42, null).problem(tooBig));
     assertEquals(null, ParamRestore.payloadCheck(w42, null).problem(good));
   }
 
@@ -468,15 +471,17 @@ final class ParamRestoreTest {
     Point p = Point.at(epochs.firstSlotOf(1030) + 5, new byte[32]);
     assertTrue(source.apply(p).isPresent());
 
-    // Force the sink itself to fail (e.g. an update rejected by LeiosParamsSchedule under W42)
-    // while still delivering to the reference-script cap schedule.
+    // Force the sink itself to fail (an update LeiosParamsSchedule cannot convert: a 0 ms
+    // announcement period) while still delivering to the reference-script cap schedule. This was a
+    // key 45 of 600,001 until the owner's Q4 decision (2026-10-26): that one is now kept out of the
+    // schedule without a failure (LeiosParamsKeepOldTest).
     byte[] badLeiosAndValidCap =
         new CborWriter()
             .writeMapHeader(2)
             .writeUInt(35)
             .writeUInt(300_000)
-            .writeUInt(45)
-            .writeUInt(600_001)
+            .writeUInt(40)
+            .writeUInt(0)
             .toByteArray();
     var combinedSink =
         ValidationStage.enactedUpdatesSink(
