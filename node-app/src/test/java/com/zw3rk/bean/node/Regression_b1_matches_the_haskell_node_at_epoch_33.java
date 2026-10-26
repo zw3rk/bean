@@ -33,21 +33,21 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
- * B1 against a real Haskell node: the 54-entry {@code GetCurrentPParams} result of a magic-164
- * node at epoch 33, compared with what B1 serves for epoch 33 from the live genesis files plus the
- * one ParameterChange the chain enacted.
+ * B1 against a real Haskell node: the 54-entry {@code GetCurrentPParams} result of a magic-164 node
+ * at epoch 33, compared with what B1 serves for epoch 33 from the live genesis files plus the one
+ * ParameterChange the chain enacted.
  *
  * <p>Provenance of {@code haskell-pparams-epoch33.cbor} (public network data): cardano-node
- * 2d6a2a66415cc1d58c18ed3ee83ce719713fc97d (prototype-2026w42; ledger 9df9f98c, consensus 840e789b),
- * synced to the magic-164 tip at epoch 33, slot 720244, block 32258, on 2026-10-26; the raw result
- * of the N2C LocalStateQuery {@code GetCurrentPParams} in era Dijkstra (HFC wrapper stripped). The
- * chain was born in Dijkstra at protocol version 12.0 (2026-10-18); up to epoch 33 exactly one
- * ParameterChange was enacted, entering epoch 24: keys 45 (maxEndorserBlockReferencesSize) =
- * 308000 and 46 (maxEndorserBlockTxsSize) = 2000000; no other change and no hard fork.
+ * 2d6a2a66415cc1d58c18ed3ee83ce719713fc97d (prototype-2026w42; ledger 9df9f98c, consensus
+ * 840e789b), synced to the magic-164 tip at epoch 33, slot 720244, block 32258, on 2026-10-26; the
+ * raw result of the N2C LocalStateQuery {@code GetCurrentPParams} in era Dijkstra (HFC wrapper
+ * stripped). The chain was born in Dijkstra at protocol version 12.0 (2026-10-18); up to epoch 33
+ * exactly one ParameterChange was enacted, entering epoch 24: keys 45
+ * (maxEndorserBlockReferencesSize) = 308000 and 46 (maxEndorserBlockTxsSize) = 2000000; no other
+ * change and no hard fork.
  *
  * <p>Two assertions, deliberately separate: the byte check (exact encoding) and the value check
  * (same value under one decoder, so an encoding-only difference is told apart).
@@ -184,17 +184,6 @@ final class Regression_b1_matches_the_haskell_node_at_epoch_33 {
     return decode(new CborReader(MemorySegment.ofArray(entry)));
   }
 
-  /**
-   * Disabled, not weakened: index 15 (key 18, costModels) differs only in the list form. The Haskell
-   * node writes each of the four cost-model vectors as an indefinite-length array ({@code 9f ... ff},
-   * 3441 bytes in all); B1 writes them definite-length ({@code 99 014c ...}, 3444 bytes). Every
-   * other index (0-14, 16-53) is byte-identical. The value test below passes. Whether B1's encoder
-   * changes is the supervisor's decision.
-   */
-  @Disabled(
-      "B1 encoding differs from the Haskell node at index 15 (costModels, key 18): Haskell writes"
-          + " indefinite-length cost-model lists, B1 definite-length; values equal, see"
-          + " everyEntryHasTheHaskellNodesValue")
   @Test
   void everyEntryIsByteIdenticalToTheHaskellNode() throws Exception {
     List<byte[]> hs = GenesisPParams.slots(haskell());

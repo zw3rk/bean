@@ -206,10 +206,68 @@ public final class GenesisPParams {
           CostModels.updateEncoded(
               out.get(COST_MODELS_INDEX), new CostModels(in.extraCostModels()).encodeCbor()));
     }
+    // B1's own array only: the shared CostModels encoder is left alone.
+    out.set(COST_MODELS_INDEX, upstreamCostModels(out.get(COST_MODELS_INDEX)));
     if (out.size() != WIDTH) {
       throw new IllegalStateException("expected " + WIDTH + " entries, built " + out.size());
     }
     return List.copyOf(out);
+  }
+
+  /** Upstream's {@code lengthThreshold}: containers above it are indefinite-length. */
+  private static final int UPSTREAM_LENGTH_THRESHOLD = 23;
+
+  /**
+   * Re-encode an encoded {@code cost_models} map the way the Haskell node writes it, for B1's
+   * served array only. cardano-ledger {@code 9df9f98cce86c5f2195142b2c02dd9b39dd9dc7c} (the w42
+   * pin): {@code Plutus/CostModels.hs:470-471} ({@code encCBOR = encCBOR . flattenCostModels}, with
+   * {@code flattenCostModels :: CostModels -> Map Word8 [Int64]} at {@code :446}, unknown languages
+   * included) through {@code EncCBOR (Map k v)} = {@code encodeMap} ({@code
+   * Encoding/Encoder.hs:397-407}) and {@code EncCBOR [a]} = {@code encodeList} ({@code
+   * Encoder.hs:499-508}), threshold {@code lengthThreshold = 23} ({@code Encoder.hs:443}). So the
+   * map has keys ascending and is definite with at most 23 entries, indefinite above; each vector
+   * is definite with at most 23 elements ({@code 80} when empty), indefinite {@code 9f ... ff}
+   * above. Assumes encoding version at least 2 (true for Dijkstra); the pre-version-2 branch
+   * (always indefinite) is not modelled.
+   *
+   * <p>Not {@code CostModels.encodeCbor} / {@code updateEncoded} (shared) and not the
+   * script-integrity language view ({@code CostModels.hs:489}, always definite), which are
+   * unchanged. Oracle: the Haskell node's reply, {@code haskell-pparams-epoch33.cbor}.
+   */
+  public static byte[] upstreamCostModels(byte[] encoded) {
+    CostModels m = CostModels.decode(new CborReader(MemorySegment.ofArray(encoded)));
+    return upstreamCostModels(m.byLanguage());
+  }
+
+  /** As {@link #upstreamCostModels(byte[])}, from the decoded map. */
+  public static byte[] upstreamCostModels(Map<Integer, long[]> byLanguage) {
+    java.util.TreeMap<Integer, long[]> sorted = new java.util.TreeMap<>(byLanguage);
+    CborWriter w = new CborWriter(4096);
+    if (sorted.size() > UPSTREAM_LENGTH_THRESHOLD) {
+      w.beginIndefiniteMap();
+    } else {
+      w.writeMapHeader(sorted.size());
+    }
+    sorted.forEach(
+        (language, costs) -> {
+          w.writeUInt(language);
+          boolean indefinite = costs.length > UPSTREAM_LENGTH_THRESHOLD;
+          if (indefinite) {
+            w.beginIndefiniteArray();
+          } else {
+            w.writeArrayHeader(costs.length);
+          }
+          for (long c : costs) {
+            w.writeInt(c);
+          }
+          if (indefinite) {
+            w.writeBreak();
+          }
+        });
+    if (sorted.size() > UPSTREAM_LENGTH_THRESHOLD) {
+      w.writeBreak();
+    }
+    return w.toByteArray();
   }
 
   /** The entries as one CBOR array. */

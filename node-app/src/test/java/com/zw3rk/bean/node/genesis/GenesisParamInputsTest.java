@@ -118,10 +118,24 @@ final class GenesisParamInputsTest {
     return w.toByteArray();
   }
 
+  /**
+   * A cost-model vector in upstream's form: definite up to 23 elements, indefinite {@code 9f ...
+   * ff} above (cardano-ledger 9df9f98c {@code Encoder.hs:499-508}, threshold {@code :443}). The
+   * oracle is the Haskell node's epoch-33 reply, {@code haskell-pparams-epoch33.cbor}.
+   */
   private static byte[] vector(List<?> values) {
-    CborWriter w = new CborWriter().writeArrayHeader(values.size());
+    boolean indefinite = values.size() > 23;
+    CborWriter w = new CborWriter();
+    if (indefinite) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(values.size());
+    }
     for (Object v : values) {
       w.writeInt((Long) v);
+    }
+    if (indefinite) {
+      w.writeBreak();
     }
     return w.toByteArray();
   }
