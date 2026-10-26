@@ -632,8 +632,10 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
       uncommitted = true;
       return;
     }
+    faults.at("data.write");
     writeFully(data, dataEndOffset, encoded);
     long forceStart = System.nanoTime();
+    faults.at("data.force");
     data.force(true); // the record's bytes are durable before anything observes the new state
     durabilityNanos += System.nanoTime() - forceStart;
 
@@ -651,7 +653,10 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     long newSettledEnd = start + BLOCK_RANGE_LENGTH;
     long ckptStart = System.nanoTime();
     atomicWriteCheckpoint(
-        checkpointPath, new Checkpoint(newRecordCount, newSettledEnd, toStorePeaks(newPeaks)));
+        checkpointPath,
+        new Checkpoint(newRecordCount, newSettledEnd, toStorePeaks(newPeaks)),
+        faults);
+    faults.at("commit.done");
     durabilityNanos += System.nanoTime() - ckptStart;
     peaks = newPeaks;
     recordCount = newRecordCount;
@@ -689,7 +694,8 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     }
     long ckptStart = System.nanoTime();
     atomicWriteCheckpoint(
-        checkpointPath, new Checkpoint(recordCount, newSettledEnd, toStorePeaks(peaks)));
+        checkpointPath, new Checkpoint(recordCount, newSettledEnd, toStorePeaks(peaks)), faults);
+    faults.at("commit.done");
     durabilityNanos += System.nanoTime() - ckptStart;
     settledEnd = newSettledEnd;
   }
@@ -895,7 +901,13 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
     ByteBuffer buf = ByteBuffer.wrap(bytes);
     long pos = offset;
     while (buf.hasRemaining()) {
-      pos += ch.write(buf, pos);
+      // A zero or negative return is not progress (a closed or non-blocking channel): spinning
+      // here would burn a core while the offset never advances, so fail loudly instead.
+      int n = ch.write(buf, pos);
+      if (n <= 0) {
+        throw new IOException("short write to ctx-ranges.bin");
+      }
+      pos += n;
     }
   }
 
