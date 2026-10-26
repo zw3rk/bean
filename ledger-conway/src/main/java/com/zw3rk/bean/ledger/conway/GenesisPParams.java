@@ -1,0 +1,283 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * B1: the initial rc-2026w41 (W42) protocol parameters of a chain born in the Dijkstra era, built
+ * as upstream's era translations build them, from the genesis files only. Pure: plain records in,
+ * the 54 positional entries out.
+ *
+ * <p>The rules, with their lines in cardano-ledger {@code 505fa72260632fca6df33e18e18719730bf9a460}
+ * ({@code UP:}); the design note {@code DESIGN-genesis-params.md} section 2 has the full list.
+ *
+ * <ol>
+ *   <li>Shelley: {@code sgProtocolParams} ({@code Shelley/Transition.hs:342}).
+ *   <li>Allegra, Mary: identity ({@code Allegra/Translation.hs:81}, {@code
+ *       Mary/Translation.hs:70}).
+ *   <li>Alonzo: {@code upgradeAlonzoPParams} ({@code Alonzo/PParams.hs:589-622}); the cost models
+ *       are PlutusV1 only (:615).
+ *   <li>Babbage: {@code upgradeBabbagePParams True} ({@code Babbage/PParams.hs:317-354}): drops
+ *       {@code d} and {@code extraEntropy}; {@code coinsPerUTxOByte = coinsPerUTxOWord div 8},
+ *       rounded down (:390-392). No cost model is added, so PlutusV2 does not exist yet.
+ *   <li>Conway: {@code upgradeConwayPParams} ({@code Conway/PParams.hs:1098-1148}): the PlutusV3
+ *       model is merged in (:1121-1131) and {@code minFeeRefScriptCostPerByte} is a Conway genesis
+ *       field (:1147).
+ *   <li>Dijkstra: {@code upgradeDijkstraPParams} ({@code Dijkstra/PParams.hs:593-665}): the
+ *       PlutusV4 model is merged in (:616-626) and 23 fields come from dijkstra-genesis.
+ *   <li>Cost models last: the alonzo-genesis {@code extraConfig.costModels} replace, per language,
+ *       the models held on the Dijkstra state ({@code Dijkstra/Transition.hs:53-54}, {@code
+ *       Conway/Transition.hs:161-169}, {@code Alonzo/Transition.hs:63-82}, {@code
+ *       Plutus/CostModels.hs:400-415}).
+ * </ol>
+ *
+ * <p>The array order is {@code eraPParams} ({@code Conway/PParams.hs:863-895}, {@code
+ * Dijkstra/PParams.hs:741-796}): Conway entries 0-30, then update keys 34-48 at indices 31-45 and
+ * keys 49-56 at indices 46-53 (index = key - 3).
+ *
+ * <p>The Shelley to Babbage walk reuses {@link HardForkPParams}, which mirrors those translations
+ * on positional arrays. Whether the extra-config models are accepted as valid depends on the Plutus
+ * library of the build; this class overlays every language they carry.
+ */
+public final class GenesisPParams {
+
+  private GenesisPParams() {}
+
+  /** Entries of the W42 Dijkstra parameter array. */
+  public static final int WIDTH = 54;
+
+  /** Index of {@code protocolVersion} (no update key). */
+  public static final int PROTOCOL_VERSION_INDEX = 12;
+
+  /** Index of {@code costModels} (update key 18). */
+  public static final int COST_MODELS_INDEX = 15;
+
+  /** The Shelley fields B1 needs (shelley-genesis {@code protocolParams}). */
+  public record Shelley(
+      long minFeeA,
+      long minFeeB,
+      long maxBlockBodySize,
+      long maxTxSize,
+      long maxBlockHeaderSize,
+      long keyDeposit,
+      long poolDeposit,
+      long eMax,
+      long nOpt,
+      Ratio a0,
+      Ratio rho,
+      Ratio tau,
+      Ratio d,
+      long protocolMajor,
+      long protocolMinor,
+      long minUTxOValue,
+      long minPoolCost) {}
+
+  /**
+   * The Conway genesis fields B1 needs beyond {@link HardForkPParams.ConwayGenesisParams}.
+   *
+   * @param plutusV3CostModel the {@code plutusV3CostModel} vector
+   */
+  public record ConwayExtras(Ratio minFeeRefScriptCostPerByte, long[] plutusV3CostModel) {}
+
+  /** The nine Leios keys of dijkstra-genesis, in genesis units (the periods are milliseconds). */
+  public record Leios(
+      long announcementPeriodMs,
+      long votePeriodMs,
+      long diffusionPeriodMs,
+      long committeeSize,
+      Ratio quorumThreshold,
+      long maxEndorserBlockReferencesSize,
+      long maxEndorserBlockTxsSize,
+      long maxEndorserBlockExUnitsMem,
+      long maxEndorserBlockExUnitsSteps,
+      long maxRefScriptSizePerEndorserBlock) {}
+
+  /**
+   * The Dijkstra fields (update keys 34-56).
+   *
+   * @param maxPledgeLeverage empty for {@code null} / an absent key (CIP-50 unset)
+   * @param plutusV4CostModel the {@code plutusV4CostModel} vector
+   * @param w41 keys 49-56
+   */
+  public record Dijkstra(
+      long maxRefScriptSizePerBlock,
+      long maxRefScriptSizePerTx,
+      long refScriptCostStride,
+      Ratio refScriptCostMultiplier,
+      Optional<Ratio> maxPledgeLeverage,
+      Ratio minPoolMargin,
+      Leios leios,
+      long[] plutusV4CostModel,
+      DijkstraW41Parameters.Values w41) {}
+
+  /**
+   * Everything the build reads.
+   *
+   * @param alonzo the alonzo-genesis fields; {@code costModelsCbor} is the PlutusV1 map the Alonzo
+   *     translation seeds
+   * @param extraCostModels alonzo-genesis {@code extraConfig.costModels}: language to vector, empty
+   *     when the file has none
+   */
+  public record Inputs(
+      Shelley shelley,
+      HardForkPParams.AlonzoGenesisParams alonzo,
+      Map<Integer, long[]> extraCostModels,
+      HardForkPParams.ConwayGenesisParams conway,
+      ConwayExtras conwayExtras,
+      Dijkstra dijkstra) {}
+
+  /** The 54 entries, each the exact CBOR item as it sits in the served array. */
+  public static List<byte[]> build(Inputs in) {
+    Shelley s = in.shelley();
+    // Shelley / Allegra / Mary: the 18-slot shape (HardForkPParams class note).
+    byte[] shelley = shelleyArray(s);
+    byte[] mary = HardForkPParams.allegraToMary(HardForkPParams.shelleyToAllegra(shelley));
+    byte[] babbage =
+        HardForkPParams.alonzoToBabbage(HardForkPParams.maryToAlonzo(mary, in.alonzo()));
+    // Conway: HardForkPParams gives slots 0-29; the pin adds slot 30 and the V3 model here.
+    List<byte[]> conway =
+        new ArrayList<>(slots(HardForkPParams.babbageToConway(babbage, in.conway())));
+    conway.set(
+        COST_MODELS_INDEX,
+        CostModels.updateEncoded(
+            conway.get(COST_MODELS_INDEX),
+            new CostModels(Map.of(CostModels.PLUTUS_V3, in.conwayExtras().plutusV3CostModel()))
+                .encodeCbor()));
+    conway.add(ratio(in.conwayExtras().minFeeRefScriptCostPerByte())); // 30
+    // Dijkstra.
+    Dijkstra d = in.dijkstra();
+    List<byte[]> out = new ArrayList<>(conway);
+    out.set(
+        COST_MODELS_INDEX,
+        CostModels.updateEncoded(
+            out.get(COST_MODELS_INDEX),
+            new CostModels(Map.of(CostModels.PLUTUS_V4, d.plutusV4CostModel())).encodeCbor()));
+    out.add(uint(d.maxRefScriptSizePerBlock())); // 31 key 34
+    out.add(uint(d.maxRefScriptSizePerTx())); // 32 key 35
+    out.add(uint(d.refScriptCostStride())); // 33 key 36
+    out.add(ratio(d.refScriptCostMultiplier())); // 34 key 37
+    out.add(
+        d.maxPledgeLeverage()
+            .map(GenesisPParams::ratio)
+            .orElseGet(() -> new CborWriter().writeNull().toByteArray())); // 35 key 38
+    out.add(ratio(d.minPoolMargin())); // 36 key 39
+    Leios l = d.leios();
+    out.add(uint(l.announcementPeriodMs())); // 37 key 40
+    out.add(uint(l.votePeriodMs())); // 38 key 41
+    out.add(uint(l.diffusionPeriodMs())); // 39 key 42
+    out.add(uint(l.committeeSize())); // 40 key 43
+    out.add(ratio(l.quorumThreshold())); // 41 key 44
+    out.add(uint(l.maxEndorserBlockReferencesSize())); // 42 key 45
+    out.add(uint(l.maxEndorserBlockTxsSize())); // 43 key 46
+    out.add(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(l.maxEndorserBlockExUnitsMem())
+            .writeUInt(l.maxEndorserBlockExUnitsSteps())
+            .toByteArray()); // 44 key 47
+    out.add(uint(l.maxRefScriptSizePerEndorserBlock())); // 45 key 48
+    out.addAll(DijkstraW41Parameters.arrayEntries(d.w41())); // 46-53 keys 49-56
+    // Cost models last (R7): the alonzo extraConfig replaces per language.
+    if (!in.extraCostModels().isEmpty()) {
+      out.set(
+          COST_MODELS_INDEX,
+          CostModels.updateEncoded(
+              out.get(COST_MODELS_INDEX), new CostModels(in.extraCostModels()).encodeCbor()));
+    }
+    if (out.size() != WIDTH) {
+      throw new IllegalStateException("expected " + WIDTH + " entries, built " + out.size());
+    }
+    return List.copyOf(out);
+  }
+
+  /** The entries as one CBOR array. */
+  public static byte[] toArray(List<byte[]> entries) {
+    CborWriter w = new CborWriter(1024).writeArrayHeader(entries.size());
+    for (byte[] e : entries) {
+      w.writeEncoded(e);
+    }
+    return w.toByteArray();
+  }
+
+  /** The entries of a positional CBOR array, each as its exact bytes. */
+  public static List<byte[]> slots(byte[] array) {
+    CborReader r = new CborReader(MemorySegment.ofArray(array));
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      throw new IllegalArgumentException("indefinite-length parameter array");
+    }
+    List<byte[]> out = new ArrayList<>((int) n);
+    for (long i = 0; i < n; i++) {
+      long start = r.position();
+      r.skipValue();
+      out.add(r.copyBytes(start, r.position()));
+    }
+    return out;
+  }
+
+  /** The update key an array index holds, or {@code -1} for the protocol version. */
+  public static int updateKeyOfIndex(int index) {
+    if (index == PROTOCOL_VERSION_INDEX) {
+      return -1;
+    }
+    return index <= 11 ? index : index + 3;
+  }
+
+  /** The array index of update key {@code key}, or {@code -1} (keys 12-15, above 56). */
+  public static int indexOfUpdateKey(long key) {
+    if (key >= 0 && key <= 11) {
+      return (int) key;
+    }
+    return key >= 16 && key <= DijkstraW41Parameters.LAST_UPDATE_KEY ? (int) key - 3 : -1;
+  }
+
+  private static byte[] shelleyArray(Shelley s) {
+    CborWriter w = new CborWriter(256).writeArrayHeader(18);
+    w.writeUInt(s.minFeeA()).writeUInt(s.minFeeB());
+    w.writeUInt(s.maxBlockBodySize()).writeUInt(s.maxTxSize()).writeUInt(s.maxBlockHeaderSize());
+    w.writeUInt(s.keyDeposit()).writeUInt(s.poolDeposit()).writeUInt(s.eMax()).writeUInt(s.nOpt());
+    w.writeEncoded(ratio(s.a0())).writeEncoded(ratio(s.rho())).writeEncoded(ratio(s.tau()));
+    w.writeEncoded(ratio(s.d()));
+    w.writeArrayHeader(1).writeUInt(0); // extraEntropy: NeutralNonce (dropped at Babbage)
+    w.writeUInt(s.protocolMajor()).writeUInt(s.protocolMinor());
+    w.writeUInt(s.minUTxOValue()).writeUInt(s.minPoolCost());
+    return w.toByteArray();
+  }
+
+  private static byte[] uint(long v) {
+    return new CborWriter(16).writeUInt(v).toByteArray();
+  }
+
+  /** A rational as tag 30 {@code [numerator, denominator]}, reduced ({@link Ratio} reduces). */
+  public static byte[] ratio(Ratio r) {
+    BigInteger num = r.numerator();
+    return new CborWriter(32)
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeInteger(num)
+        .writeInteger(r.denominator())
+        .toByteArray();
+  }
+}

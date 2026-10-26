@@ -1,0 +1,288 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.genesis;
+
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.GenesisPParams;
+import com.zw3rk.bean.ledger.conway.HardForkPParams;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+/**
+ * B1: reads the four genesis files of a chain born in the Dijkstra era into {@link
+ * GenesisPParams.Inputs}. Lenient and separate from the strict boot parses ({@link ShelleyGenesis},
+ * {@link ConwayGenesis}, {@link DijkstraGenesis}), which it reuses where they already model a
+ * field: a file this reader cannot read builds no B1 and stops nothing else.
+ *
+ * <p>The alonzo-genesis reader accepts both spellings the ledger accepts ({@code priceMemory} or
+ * {@code prMem}, {@code memory} or {@code exUnitsMem}; cardano-ledger {@code 505fa722} {@code
+ * Plutus/ExUnits.hs:122-124, :192-193}) and a rational as a decimal or {@code {numerator,
+ * denominator}}.
+ */
+public final class GenesisParamInputs {
+
+  private GenesisParamInputs() {}
+
+  /** The alonzo genesis file, a sibling of the shelley genesis. */
+  public static final String ALONZO_FILE = "alonzo-genesis.json";
+
+  /**
+   * Read the siblings of {@code shelleyGenesisFile} and combine them with the loaded shelley
+   * genesis.
+   *
+   * @throws IOException when a file is missing or unreadable
+   * @throws IllegalArgumentException when a file does not hold what a W42 chain needs
+   */
+  public static GenesisPParams.Inputs readSiblings(Path shelleyGenesisFile, ShelleyGenesis shelley)
+      throws IOException {
+    return parse(
+        shelley,
+        read(shelleyGenesisFile, ALONZO_FILE),
+        read(shelleyGenesisFile, ConwayGenesis.FILE_NAME),
+        read(shelleyGenesisFile, DijkstraGenesis.FILE_NAME));
+  }
+
+  private static String read(Path shelleyGenesisFile, String name) throws IOException {
+    Path file = shelleyGenesisFile.resolveSibling(name);
+    if (!Files.isReadable(file)) {
+      throw new IOException(name + " is missing beside the shelley genesis");
+    }
+    return Files.readString(file);
+  }
+
+  /** As {@link #readSiblings}, from the text of the files. */
+  public static GenesisPParams.Inputs parse(
+      ShelleyGenesis shelley, String alonzoJson, String conwayJson, String dijkstraJson) {
+    return new GenesisPParams.Inputs(
+        shelleyFields(shelley),
+        alonzoParams(alonzoJson),
+        extraCostModels(alonzoJson),
+        conwayParams(conwayJson),
+        conwayExtras(conwayJson),
+        dijkstra(dijkstraJson));
+  }
+
+  // ---------------------------------------------------------------------------------- shelley
+
+  static GenesisPParams.Shelley shelleyFields(ShelleyGenesis g) {
+    Map<String, Long> s = g.pparamScalars();
+    return new GenesisPParams.Shelley(
+        scalar(s, "txFeePerByte"),
+        scalar(s, "txFeeFixed"),
+        scalar(s, "maxBlockBodySize"),
+        scalar(s, "maxTxSize"),
+        scalar(s, "maxBlockHeaderSize"),
+        scalar(s, "stakeAddressDeposit"),
+        scalar(s, "stakePoolDeposit"),
+        scalar(s, "eMax"),
+        g.nOpt(),
+        g.a0(),
+        g.rho(),
+        g.tau(),
+        g.decentralisationRatio(),
+        g.protocolMajor(),
+        g.protocolMinor(),
+        s.getOrDefault("minUTxOValue", 0L),
+        scalar(s, "minPoolCost"));
+  }
+
+  private static long scalar(Map<String, Long> s, String key) {
+    Long v = s.get(key);
+    if (v == null) {
+      throw new IllegalArgumentException("shelley-genesis: missing protocolParams " + key);
+    }
+    return v;
+  }
+
+  // ----------------------------------------------------------------------------------- alonzo
+
+  static HardForkPParams.AlonzoGenesisParams alonzoParams(String json) {
+    Map<?, ?> g = object(DiagnosticsJson.parse(json), "alonzo-genesis");
+    Map<?, ?> prices = object(require(g, "executionPrices"), "executionPrices");
+    Map<?, ?> tx = object(require(g, "maxTxExUnits"), "maxTxExUnits");
+    Map<?, ?> block = object(require(g, "maxBlockExUnits"), "maxBlockExUnits");
+    Map<?, ?> models = object(require(g, "costModels"), "costModels");
+    long[] v1 = vector(require(models, "PlutusV1"), "costModels.PlutusV1");
+    byte[] v1Map = new CostModels(Map.of(CostModels.PLUTUS_V1, v1)).encodeCbor();
+    return new HardForkPParams.AlonzoGenesisParams(
+        uint(require(g, "lovelacePerUTxOWord"), "lovelacePerUTxOWord"),
+        v1Map,
+        ratio(either(prices, "priceMemory", "prMem")),
+        ratio(either(prices, "priceSteps", "prSteps")),
+        uint(either(tx, "memory", "exUnitsMem"), "maxTxExUnits.memory"),
+        uint(either(tx, "steps", "exUnitsSteps"), "maxTxExUnits.steps"),
+        uint(either(block, "memory", "exUnitsMem"), "maxBlockExUnits.memory"),
+        uint(either(block, "steps", "exUnitsSteps"), "maxBlockExUnits.steps"),
+        uint(require(g, "maxValueSize"), "maxValueSize"),
+        uint(require(g, "collateralPercentage"), "collateralPercentage"),
+        uint(require(g, "maxCollateralInputs"), "maxCollateralInputs"));
+  }
+
+  /** {@code extraConfig.costModels}: language to vector; empty when the file has none. */
+  static Map<Integer, long[]> extraCostModels(String json) {
+    Map<?, ?> g = object(DiagnosticsJson.parse(json), "alonzo-genesis");
+    Map<Integer, long[]> out = new TreeMap<>();
+    if (g.get("extraConfig") instanceof Map<?, ?> extra
+        && extra.get("costModels") instanceof Map<?, ?> models) {
+      for (Map.Entry<?, ?> e : models.entrySet()) {
+        int language =
+            switch (String.valueOf(e.getKey())) {
+              case "PlutusV1" -> CostModels.PLUTUS_V1;
+              case "PlutusV2" -> CostModels.PLUTUS_V2;
+              case "PlutusV3" -> CostModels.PLUTUS_V3;
+              case "PlutusV4" -> CostModels.PLUTUS_V4;
+              default ->
+                  throw new IllegalArgumentException(
+                      "alonzo-genesis extraConfig.costModels: unknown language " + e.getKey());
+            };
+        out.put(language, vector(e.getValue(), "extraConfig.costModels." + e.getKey()));
+      }
+    }
+    return out;
+  }
+
+  // ----------------------------------------------------------------------------------- conway
+
+  static HardForkPParams.ConwayGenesisParams conwayParams(String json) {
+    ConwayGenesis c = ConwayGenesis.parse(json);
+    if (!c.ratifyCapable() || c.govActionLifetime() < 0) {
+      throw new IllegalArgumentException("conway-genesis lacks the voting thresholds or lifetime");
+    }
+    return new HardForkPParams.ConwayGenesisParams(
+        c.poolVotingThresholds(),
+        c.dRepVotingThresholds(),
+        c.committeeMinSize(),
+        c.committeeMaxTermLength(),
+        c.govActionLifetime(),
+        c.govActionDeposit(),
+        c.dRepDeposit(),
+        c.dRepActivity());
+  }
+
+  static GenesisPParams.ConwayExtras conwayExtras(String json) {
+    Map<?, ?> g = object(DiagnosticsJson.parse(json), "conway-genesis");
+    return new GenesisPParams.ConwayExtras(
+        ratio(require(g, "minFeeRefScriptCostPerByte")),
+        vector(require(g, "plutusV3CostModel"), "plutusV3CostModel"));
+  }
+
+  // ---------------------------------------------------------------------------------- dijkstra
+
+  static GenesisPParams.Dijkstra dijkstra(String json) {
+    DijkstraGenesis d = DijkstraGenesis.parse(json);
+    if (d.prototype() != LeiosPrototype.W42 || d.leios().isEmpty() || d.w41().isEmpty()) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis is not a 24-key W42 document (" + d.topLevelKeys() + " keys)");
+    }
+    Map<?, ?> m = object(DiagnosticsJson.parse(json), "dijkstra-genesis");
+    DijkstraGenesis.LeiosGenesisParams l = d.leios().get();
+    DijkstraGenesis.W41GenesisParams w = d.w41().get();
+    Object leverage = m.get("maxPledgeLeverage");
+    return new GenesisPParams.Dijkstra(
+        d.maxRefScriptSizePerBlock(),
+        d.maxRefScriptSizePerTx(),
+        uint(require(m, "refScriptCostStride"), "refScriptCostStride"),
+        ratio(require(m, "refScriptCostMultiplier")),
+        leverage == null ? Optional.empty() : Optional.of(ratio(leverage)),
+        ratio(require(m, "minPoolMargin")),
+        new GenesisPParams.Leios(
+            l.announcementPeriodMs(),
+            l.votePeriodMs(),
+            l.diffusionPeriodMs(),
+            l.committeeSize(),
+            l.quorumThreshold(),
+            l.maxEndorserBlockReferencesSize(),
+            l.maxEndorserBlockTxsSize(),
+            l.maxEndorserBlockExecutionUnitsMemory(),
+            l.maxEndorserBlockExecutionUnitsSteps(),
+            l.maxRefScriptSizePerEndorserBlock()),
+        w.plutusV4CostModel().stream().mapToLong(Long::longValue).toArray(),
+        w.pparamsValues());
+  }
+
+  // ------------------------------------------------------------------------------------ helpers
+
+  private static Object either(Map<?, ?> m, String a, String b) {
+    Object v = m.get(a);
+    return v != null ? v : require(m, b);
+  }
+
+  private static Object require(Map<?, ?> m, String key) {
+    Object v = m.get(key);
+    if (v == null) {
+      throw new IllegalArgumentException("genesis: missing required field '" + key + "'");
+    }
+    return v;
+  }
+
+  private static Map<?, ?> object(Object o, String what) {
+    if (o instanceof Map<?, ?> m) {
+      return m;
+    }
+    throw new IllegalArgumentException(what + " must be a JSON object");
+  }
+
+  private static long uint(Object o, String what) {
+    if (o instanceof Long l && l >= 0) {
+      return l;
+    }
+    throw new IllegalArgumentException(what + " must be a non-negative integer, got " + o);
+  }
+
+  private static long[] vector(Object o, String what) {
+    if (!(o instanceof List<?> list)) {
+      throw new IllegalArgumentException(what + " must be an array of integers");
+    }
+    long[] out = new long[list.size()];
+    for (int i = 0; i < out.length; i++) {
+      if (!(list.get(i) instanceof Long l)) {
+        throw new IllegalArgumentException(what + "[" + i + "] is not an integer");
+      }
+      out[i] = l;
+    }
+    return out;
+  }
+
+  /** A non-negative rational: a JSON decimal or integer, or {@code {numerator, denominator}}. */
+  static Ratio ratio(Object o) {
+    if (o instanceof Map<?, ?> m) {
+      return new Ratio(
+          BigInteger.valueOf(uint(require(m, "numerator"), "numerator")),
+          BigInteger.valueOf(uint(require(m, "denominator"), "denominator")));
+    }
+    if (o instanceof Long l && l >= 0) {
+      return Ratio.ofLong(l);
+    }
+    if (o instanceof BigDecimal d && d.signum() >= 0) {
+      BigDecimal s = d.stripTrailingZeros();
+      return s.scale() <= 0
+          ? new Ratio(s.toBigIntegerExact(), BigInteger.ONE)
+          : new Ratio(s.unscaledValue(), BigInteger.TEN.pow(s.scale()));
+    }
+    throw new IllegalArgumentException("not a non-negative rational: " + o);
+  }
+}
