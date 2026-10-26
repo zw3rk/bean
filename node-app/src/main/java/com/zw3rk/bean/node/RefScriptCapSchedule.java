@@ -247,6 +247,20 @@ public final class RefScriptCapSchedule {
     };
   }
 
+  /**
+   * Keys 34/35 are {@code Word32} on the wire (the class doc): a wider value is refused, like
+   * {@link #seedBase}. Without this a {@code 2^64-1} reads as {@code -1} and installs the UNSET
+   * sentinel, silently disabling the governed cap.
+   */
+  private static long readWord32Cap(CborReader r) {
+    long v = r.readUInt();
+    if (v < 0 || v > 0xFFFF_FFFFL) {
+      throw new IllegalArgumentException(
+          "a reference-script cap outside Word32: " + Long.toUnsignedString(v));
+    }
+    return v;
+  }
+
   private static Caps applyUpdate(Caps c, byte[] protocolParamUpdate) {
     long perBlock = c.perBlock();
     long perTx = c.perTx();
@@ -256,9 +270,9 @@ public final class RefScriptCapSchedule {
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       long key = r.readUInt();
       if (key == 34) {
-        perBlock = r.readUInt();
+        perBlock = readWord32Cap(r);
       } else if (key == 35) {
-        perTx = r.readUInt();
+        perTx = readWord32Cap(r);
       } else {
         r.skipValue();
       }

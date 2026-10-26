@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -67,6 +68,20 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     observeAnnouncement(point, rawBlock);
     delegate.applyBlock(point, rawBlock, endorserBlockTxBodies);
+  }
+
+  /**
+   * S7-R5-C1(b) — forward the outer composite's predecode instead of dropping it to the raw path:
+   * the observation needs only the header (already cheap), and the core composite fans the same
+   * {@code pre} to its children — whose {@code applyDecoded} handling of it is exactly what they do
+   * with the predecode they would otherwise recompute from the same bytes. A delegate without an
+   * {@code applyDecoded} override falls back to the raw three-arg call via the interface default,
+   * i.e. today's behaviour byte for byte.
+   */
+  @Override
+  public void applyDecoded(PreDecodedBlock pre) {
+    observeAnnouncement(pre.point(), pre.rawBlock());
+    delegate.applyDecoded(pre);
   }
 
   @Override

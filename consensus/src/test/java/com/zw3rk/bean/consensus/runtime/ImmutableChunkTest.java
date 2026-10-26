@@ -21,12 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -99,5 +101,52 @@ final class ImmutableChunkTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> ImmutableChunk.blockSlices(MemorySegment.ofArray(new byte[] {0x01})));
+  }
+
+  /**
+   * S7-R5-C2 — a chunk block arm wider than 8 is refused instead of narrowing onto an era tag: an
+   * arm of {@code 2^32 + 7} would otherwise publish {@code eraTag() == 7} (Conway) for a block no
+   * era registry recognises under that arm.
+   */
+  @Test
+  void aWideBlockArmIsRefusedInsteadOfAliasingAnEra() throws IOException {
+    byte[] first = ImmutableChunk.blocks(previewAlonzoHead()).get(0).raw();
+    // [blockArm, block]: the fixture arm is one byte (Alonzo 5); the rest is the verbatim block.
+    CborReader r = new CborReader(MemorySegment.ofArray(first));
+    assertEquals(2, r.readArrayHeader());
+    assertEquals(5, r.readUInt());
+    byte[] eraBlock = Arrays.copyOfRange(first, (int) r.position(), first.length);
+
+    // 0x1B + 8-byte 0x0000000100000007 = 2^32 + 7, whose low 32 bits are Conway's 7.
+    byte[] aliased = spliceArm(eraBlock, new byte[] {(byte) 0x1B, 0, 0, 0, 1, 0, 0, 0, 7});
+    IllegalArgumentException blocksRejected =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ImmutableChunk.blocks(aliased),
+            "a 2^32+7 arm must not decode as era tag 7");
+    assertTrue(
+        blocksRejected.getMessage().contains("out of range"),
+        "the refusal names the arm bound, was: " + blocksRejected.getMessage());
+    IllegalArgumentException slicesRejected =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> ImmutableChunk.blockSlices(MemorySegment.ofArray(aliased)),
+            "the zero-copy path enforces the same bound");
+    assertTrue(
+        slicesRejected.getMessage().contains("out of range"),
+        "the refusal names the arm bound, was: " + slicesRejected.getMessage());
+
+    // The top of the domain still decodes: the door admits arms 0..8.
+    byte[] dijkstra = spliceArm(eraBlock, new byte[] {0x08});
+    assertEquals(8, ImmutableChunk.blocks(dijkstra).get(0).eraTag());
+    assertEquals(8, ImmutableChunk.blockSlices(MemorySegment.ofArray(dijkstra)).get(0).eraTag());
+  }
+
+  private static byte[] spliceArm(byte[] eraBlock, byte[] armHeader) {
+    byte[] out = new byte[1 + armHeader.length + eraBlock.length];
+    out[0] = (byte) 0x82;
+    System.arraycopy(armHeader, 0, out, 1, armHeader.length);
+    System.arraycopy(eraBlock, 0, out, 1 + armHeader.length, eraBlock.length);
+    return out;
   }
 }

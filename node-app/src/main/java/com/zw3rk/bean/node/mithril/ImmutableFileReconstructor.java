@@ -19,14 +19,16 @@ package com.zw3rk.bean.node.mithril;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 
 /**
  * Byte-exact reconstruction of a cardano-node {@code ImmutableDB} chunk trio ({@code NNNNN.chunk},
  * {@code NNNNN.primary}, {@code NNNNN.secondary}) from bean's own settled blocks — the hard,
- * previously-unproven core of the Mithril {@code CardanoDatabase} digest (design phase S2,
- * {@code lode/plan/bean-native-mithril.md} §2; {@code lode/research/mithril/REVIEW.md} §3.2). Every
- * layout constant below is re-derived from the local {@code ouroboros-consensus} source (rule 3) and
+ * previously-unproven core of the Mithril {@code CardanoDatabase} digest (design phase S2, {@code
+ * lode/plan/bean-native-mithril.md} §2; {@code lode/research/mithril/REVIEW.md} §3.2). Every layout
+ * constant below is re-derived from the local {@code ouroboros-consensus} source (rule 3) and
  * pinned byte-for-byte by a real preview trio in {@code MithrilImmutableTrioByteExactTest}.
  *
  * <h2>{@code .chunk} — {@code Storage/ImmutableDB/Impl.hs::appendBlockImpl}</h2>
@@ -52,10 +54,10 @@ import java.util.List;
  *
  * {@code currentVersionNumber = 1} (one byte) followed by {@code (nbSlots + 1)} big-endian {@code
  * u32} {@code SecondaryOffset}s. Offset 0 is always 0; a filled relative slot advances the running
- * offset by one {@code entrySize} (56), an empty slot repeats the previous offset ({@code backfill}).
- * A <b>sealed</b> chunk is padded to the chunk's last relative slot ({@code backfillChunk}); an
- * <b>open</b> (tip) chunk stops one past the last filled slot (the form the vendored {@code 27201}
- * trio is in).
+ * offset by one {@code entrySize} (56), an empty slot repeats the previous offset ({@code
+ * backfill}). A <b>sealed</b> chunk is padded to the chunk's last relative slot ({@code
+ * backfillChunk}); an <b>open</b> (tip) chunk stops one past the last filled slot (the form the
+ * vendored {@code 27201} trio is in).
  */
 public final class ImmutableFileReconstructor {
 
@@ -95,20 +97,72 @@ public final class ImmutableFileReconstructor {
     public byte[] secondary() {
       return secondary.clone();
     }
+
+    /**
+     * SHA-256 of each file hashed in place. The cloning accessors above stay for callers that need
+     * owned bytes; hashing and measuring go through here so a read-once digest never copies the
+     * file (a chunk file runs to the class's stated 128 MiB).
+     */
+    public byte[] sha256Chunk() {
+      return sha256(chunk);
+    }
+
+    /** SHA-256 of the primary file, hashed in place. */
+    public byte[] sha256Primary() {
+      return sha256(primary);
+    }
+
+    /** SHA-256 of the secondary file, hashed in place. */
+    public byte[] sha256Secondary() {
+      return sha256(secondary);
+    }
+
+    /** Sum of the three files' lengths, without cloning (the accessors clone to read length). */
+    public long totalLength() {
+      return (long) chunk.length + primary.length + secondary.length;
+    }
+
+    /**
+     * Read-only views of each file for byte-exact comparisons. The buffers share the record's
+     * arrays (no copy) and reject writes, so the defensive-copy posture of the constructor and the
+     * cloning accessors is unchanged.
+     */
+    public ByteBuffer chunkReadOnly() {
+      return ByteBuffer.wrap(chunk).asReadOnlyBuffer();
+    }
+
+    /** Read-only view of the primary file. */
+    public ByteBuffer primaryReadOnly() {
+      return ByteBuffer.wrap(primary).asReadOnlyBuffer();
+    }
+
+    /** Read-only view of the secondary file. */
+    public ByteBuffer secondaryReadOnly() {
+      return ByteBuffer.wrap(secondary).asReadOnlyBuffer();
+    }
+
+    private static byte[] sha256(byte[] data) {
+      try {
+        return MessageDigest.getInstance("SHA-256").digest(data);
+      } catch (NoSuchAlgorithmException e) {
+        throw new IllegalStateException("SHA-256 unavailable", e); // every JVM ships it
+      }
+    }
   }
 
   /**
    * Reconstruct all three files for one chunk.
    *
-   * @param blocks the chunk's blocks in chain order (which is ascending relative-slot order — an EBB
-   *     first at relative slot 0, then regular blocks). Must be non-empty and strictly increasing in
-   *     relative slot.
+   * @param blocks the chunk's blocks in chain order (which is ascending relative-slot order — an
+   *     EBB first at relative slot 0, then regular blocks). Must be non-empty and strictly
+   *     increasing in relative slot.
    * @param info the chunk geometry (per-network chunk size + EBB reservation)
-   * @param sealed whether this chunk is complete (padded to the chunk size, {@code backfillChunk}) —
-   *     {@code true} for every chunk below the tip (the ones a Mithril beacon digests), {@code false}
-   *     for the still-open tip chunk
+   * @param sealed whether this chunk is complete (padded to the chunk size, {@code backfillChunk})
+   *     — {@code true} for every chunk below the tip (the ones a Mithril beacon digests), {@code
+   *     false} for the still-open tip chunk
    */
-  public static Trio reconstruct(List<ImmutableBlock> blocks, ImmutableChunkInfo info, boolean sealed) {
+  public static Trio reconstruct(
+      List<ImmutableBlock> blocks, ImmutableChunkInfo info, boolean sealed) {
     if (blocks.isEmpty()) {
       throw new IllegalArgumentException("cannot reconstruct an empty chunk (no blocks)");
     }
@@ -156,8 +210,8 @@ public final class ImmutableFileReconstructor {
    * The {@code .primary} file: version byte {@code 1} + big-endian {@code u32} secondary-offsets,
    * one per relative slot (plus the leading 0), with {@code backfill}/{@code backfillChunk} for the
    * empty slots. Reproduces {@code appendBlockImpl}'s per-block {@code backfill relSlot nextFree
-   * currentOffset <> [currentOffset + entrySize]}, plus {@code startNewChunk}'s {@code backfillChunk}
-   * when {@code sealed}.
+   * currentOffset <> [currentOffset + entrySize]}, plus {@code startNewChunk}'s {@code
+   * backfillChunk} when {@code sealed}.
    */
   public static byte[] primaryBytes(
       List<ImmutableBlock> blocks, ImmutableChunkInfo info, boolean sealed) {
@@ -172,7 +226,10 @@ public final class ImmutableFileReconstructor {
       long relSlot = b.relativeSlotIndex(info);
       if (relSlot <= previousRelSlot) {
         throw new IllegalArgumentException(
-            "blocks must be strictly increasing in relative slot: " + previousRelSlot + " -> " + relSlot);
+            "blocks must be strictly increasing in relative slot: "
+                + previousRelSlot
+                + " -> "
+                + relSlot);
       }
       if (relSlot > info.maxRelativeIndex()) {
         throw new IllegalArgumentException(

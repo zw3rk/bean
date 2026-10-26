@@ -17,8 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.storage.ImmutableDb;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -140,9 +138,9 @@ public final class MithrilImmutableDigester {
    */
   public void putChunkDigests(
       long chunkNo, ImmutableFileReconstructor.Trio trio, Map<String, String> into) {
-    into.put(fileName(chunkNo, "chunk"), sha256Hex(trio.chunk()));
-    into.put(fileName(chunkNo, "primary"), sha256Hex(trio.primary()));
-    into.put(fileName(chunkNo, "secondary"), sha256Hex(trio.secondary()));
+    into.put(fileName(chunkNo, "chunk"), hex(trio.sha256Chunk()));
+    into.put(fileName(chunkNo, "primary"), hex(trio.sha256Primary()));
+    into.put(fileName(chunkNo, "secondary"), hex(trio.sha256Secondary()));
   }
 
   /**
@@ -247,12 +245,7 @@ public final class MithrilImmutableDigester {
     return byChunk;
   }
 
-  private static String sha256Hex(byte[] data) {
-    try {
-      MessageDigest md = MessageDigest.getInstance("SHA-256");
-      return HexFormat.of().formatHex(md.digest(data));
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e); // every JVM ships it
-    }
+  private static String hex(byte[] digest) {
+    return HexFormat.of().formatHex(digest);
   }
 }

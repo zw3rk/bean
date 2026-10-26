@@ -406,6 +406,15 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     MultiPeerBranchLedgerGate enforcing = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, closures());
 
     assertEquals(2, enforcing.judgeablePrefix(chunk), "held: the whole chunk");
+    assertEquals(
+        2,
+        enforcing.prefixDecodedViewCountForTest(),
+        "S8-R5-C1: judgeablePrefix caches the decoded BlockViews for the cut prefix");
+    assertEquals(VALID, enforcing.validate(c2.point(), true, chunk).decision());
+    assertEquals(
+        0,
+        enforcing.prefixDecodedViewCountForTest(),
+        "S8-R5-C1: decodeBranch consumes and removes the cached BlockViews instead of re-decoding");
     assertTrue(fetched.isEmpty(), "a held closure is not fetched");
 
     held.set(null);

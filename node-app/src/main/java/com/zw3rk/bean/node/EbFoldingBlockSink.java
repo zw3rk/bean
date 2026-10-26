@@ -1019,7 +1019,11 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    LeiosHeaderFacts facts = leiosHeaderFacts(rawBlock);
+    applyWithFacts(point, rawBlock, leiosHeaderFacts(rawBlock), null);
+  }
+
+  private void applyWithFacts(
+      LedgerPoint point, byte[] rawBlock, LeiosHeaderFacts facts, PreDecodedBlock pre) {
     if (facts != null && facts.announced() != null) {
       // Register the announcer — the ONLY thing an announcing RB contributes here. Its EB's txs
       // are applied later, iff a direct child certifies them (the upstream rule).
@@ -1185,7 +1189,11 @@ public final class EbFoldingBlockSink implements BlockSink {
       }
       return;
     }
-    delegate.applyBlock(point, rawBlock); // announcing/plain/non-Dijkstra: body-only, always
+    if (pre != null) {
+      delegate.applyDecoded(pre);
+    } else {
+      delegate.applyBlock(point, rawBlock); // announcing/plain/non-Dijkstra: body-only, always
+    }
   }
 
   @Override
@@ -1237,7 +1245,7 @@ public final class EbFoldingBlockSink implements BlockSink {
     if (pre.endorserBlockTxBodies().isEmpty()) {
       if (facts != null
           && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
-        applyBlock(pre.point(), pre.rawBlock());
+        applyWithFacts(pre.point(), pre.rawBlock(), facts, pre);
         return;
       }
     } else {

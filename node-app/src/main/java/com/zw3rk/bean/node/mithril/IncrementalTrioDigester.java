@@ -21,8 +21,6 @@ import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -395,14 +393,6 @@ public final class IncrementalTrioDigester {
    */
   private static ImmutableDigestCache.Trio toCacheTrio(ImmutableFileReconstructor.Trio raw) {
     return new ImmutableDigestCache.Trio(
-        sha256(raw.chunk()), sha256(raw.primary()), sha256(raw.secondary()));
-  }
-
-  private static byte[] sha256(byte[] data) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(data);
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("SHA-256 unavailable", e); // every JVM ships it
-    }
+        raw.sha256Chunk(), raw.sha256Primary(), raw.sha256Secondary());
   }
 }
