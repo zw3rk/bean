@@ -76,4 +76,14 @@ final class ProtocolParamsTest {
     ProtocolParams pp = new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO);
     assertEquals(0, pp.minFee(123, 999_999));
   }
+
+  @Test
+  void unsignedHighBitFeeCoefficientsRemainNonNegativeInMinFeeExact() {
+    long twoPow63 = Long.MIN_VALUE; // 0x8000_0000_0000_0000 as unsigned Word64
+    ProtocolParams pp = new ProtocolParams(twoPow63, twoPow63, 0, 0, 0, 0, Ratio.ZERO);
+    java.math.BigInteger expectedTwoPow63 = java.math.BigInteger.ONE.shiftLeft(63);
+    java.math.BigInteger exact =
+        pp.minFeeExact(2L, 0L, java.math.BigInteger.ZERO, java.math.BigInteger.ZERO);
+    assertEquals(expectedTwoPow63.multiply(java.math.BigInteger.valueOf(3)), exact);
+  }
 }

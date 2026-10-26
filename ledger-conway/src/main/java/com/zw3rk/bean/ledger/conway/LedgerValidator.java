@@ -3198,20 +3198,22 @@ public final class LedgerValidator implements AdmissionRules {
     // path consistent with the exact path, whose tier term would throw on a null price instead of
     // pricing at zero.
     if (refScriptsBytes == 0 && size >= 0 && pparams.minFeeRefScriptCostPerByte() != null) {
-      try {
-        long feeA = pparams.minFeeA();
-        long feeB = pparams.minFeeB();
-        long sizeFee = feeA == 0 ? feeB : Math.addExact(Math.multiplyExact(size, feeA), feeB);
-        long total =
-            Math.addExact(
-                sizeFee,
-                ProtocolParams.txScriptFeeLong(
-                    exUnitsMem, exUnitsSteps, pparams.priceMem(), pparams.priceSteps()));
-        if (tx.fee() >= total) {
-          return;
+      long feeA = pparams.minFeeA();
+      long feeB = pparams.minFeeB();
+      if (feeA >= 0 && feeB >= 0 && tx.fee() >= 0) {
+        try {
+          long sizeFee = feeA == 0 ? feeB : Math.addExact(Math.multiplyExact(size, feeA), feeB);
+          long total =
+              Math.addExact(
+                  sizeFee,
+                  ProtocolParams.txScriptFeeLong(
+                      exUnitsMem, exUnitsSteps, pparams.priceMem(), pparams.priceSteps()));
+          if (tx.fee() >= total) {
+            return;
+          }
+        } catch (ArithmeticException unrepresentable) {
+          // Fall through to the exact path below.
         }
-      } catch (ArithmeticException unrepresentable) {
-        // Fall through to the exact path below.
       }
     }
     // L-EXU: the comparison is made in the unbounded domain upstream's `Coin` (an `Integer`) uses.

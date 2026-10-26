@@ -22,6 +22,8 @@ import com.zw3rk.bean.ledger.conway.GenesisPParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -126,7 +128,7 @@ public final class GenesisParamInputs {
     Map<?, ?> tx = object(require(g, "maxTxExUnits"), "maxTxExUnits");
     Map<?, ?> block = object(require(g, "maxBlockExUnits"), "maxBlockExUnits");
     Map<?, ?> models = object(require(g, "costModels"), "costModels");
-    long[] v1 = vector(require(models, "PlutusV1"), "costModels.PlutusV1");
+    long[] v1 = costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1");
     byte[] v1Map = new CostModels(Map.of(CostModels.PLUTUS_V1, v1)).encodeCbor();
     return new HardForkPParams.AlonzoGenesisParams(
         uint(require(g, "lovelacePerUTxOWord"), "lovelacePerUTxOWord"),
@@ -159,7 +161,8 @@ public final class GenesisParamInputs {
                   throw new IllegalArgumentException(
                       "alonzo-genesis extraConfig.costModels: unknown language " + e.getKey());
             };
-        out.put(language, vector(e.getValue(), "extraConfig.costModels." + e.getKey()));
+        out.put(
+            language, costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey()));
       }
     }
     return out;
@@ -251,6 +254,71 @@ public final class GenesisParamInputs {
       return l;
     }
     throw new IllegalArgumentException(what + " must be a non-negative integer, got " + o);
+  }
+
+  private static long[] costModel(Object o, int language, String what) {
+    if (o instanceof List<?>) {
+      return vector(o, what);
+    }
+    if (o instanceof Map<?, ?> m) {
+      return namedCostModel(m, language, what);
+    }
+    throw new IllegalArgumentException(what + " must be an array or object of integers, got " + o);
+  }
+
+  private static long[] namedCostModel(Map<?, ?> m, int language, String what) {
+    int expectedCount =
+        switch (language) {
+          case CostModels.PLUTUS_V1 -> 166;
+          case CostModels.PLUTUS_V2 -> 175;
+          case CostModels.PLUTUS_V3, CostModels.PLUTUS_V4 -> 251;
+          default ->
+              throw new IllegalArgumentException(
+                  what + ": unknown cost-model language " + language);
+        };
+    if (m.size() != expectedCount) {
+      throw new IllegalArgumentException(
+          what
+              + ": Number of parameters supplied "
+              + m.size()
+              + " does not match the expected number of "
+              + expectedCount);
+    }
+    PlutusLanguage plutusLang =
+        switch (language) {
+          case CostModels.PLUTUS_V1 -> PlutusLanguage.PLUTUS_V1;
+          case CostModels.PLUTUS_V2 -> PlutusLanguage.PLUTUS_V2;
+          default -> PlutusLanguage.PLUTUS_V3;
+        };
+    List<String> names = CostModelParamOrder.names(plutusLang).subList(0, expectedCount);
+    long[] out = new long[expectedCount];
+    for (int i = 0; i < expectedCount; i++) {
+      String key =
+          language == CostModels.PLUTUS_V1 ? alonzoV1ParamName(names.get(i)) : names.get(i);
+      Object val = m.get(key);
+      if (val == null) {
+        throw new IllegalArgumentException(
+            what + ": Parameter name missing from cost model: " + key);
+      }
+      if (!(val instanceof Long l)) {
+        throw new IllegalArgumentException(what + "." + key + " is not an integer");
+      }
+      out[i] = l;
+    }
+    return out;
+  }
+
+  private static String alonzoV1ParamName(String name) {
+    return switch (name) {
+      case "blake2b_256-cpu-arguments-intercept" -> "blake2b-cpu-arguments-intercept";
+      case "blake2b_256-cpu-arguments-slope" -> "blake2b-cpu-arguments-slope";
+      case "blake2b_256-memory-arguments" -> "blake2b-memory-arguments";
+      case "verifyEd25519Signature-cpu-arguments-intercept" ->
+          "verifySignature-cpu-arguments-intercept";
+      case "verifyEd25519Signature-cpu-arguments-slope" -> "verifySignature-cpu-arguments-slope";
+      case "verifyEd25519Signature-memory-arguments" -> "verifySignature-memory-arguments";
+      default -> name;
+    };
   }
 
   private static long[] vector(Object o, String what) {

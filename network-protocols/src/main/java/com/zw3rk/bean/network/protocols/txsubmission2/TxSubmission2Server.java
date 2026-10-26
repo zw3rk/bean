@@ -533,7 +533,8 @@ public final class TxSubmission2Server {
         channel.send(
             TxSubmission2.encode(
                 new TxSubmission2Message.RequestTxs(
-                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList(),
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::era).toList())));
         awaitAndDeliverBodies(toRequest);
       }
       ackNext = ids.txIds().size(); // acknowledge this batch next round
@@ -584,7 +585,8 @@ public final class TxSubmission2Server {
         channel.send(
             TxSubmission2.encode(
                 new TxSubmission2Message.RequestTxs(
-                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList())));
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::txId).toList(),
+                    toRequest.stream().map(TxSubmission2Message.TxIdAndSize::era).toList())));
       }
       channel.send(
           TxSubmission2.encode(
