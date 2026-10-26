@@ -45,9 +45,10 @@ import java.util.List;
  * structural skip with the {@link #MAX_DATA_DEPTH} recursive cap, Constr tags 121/1280/102, 64-byte
  * bytestring chunking, indefinite non-empty arrays, {@code IllegalArgumentException} contract
  * pinned by the AR2-24/AR42/C1 regressions). Only where the profiles provably coincide is code
- * shared: plain integer encoding delegates to {@link CborWriter#writeInteger} (byte-equivalence
- * proven by BuiltinCborCrossCodecTest before the local copy was removed). Do not "unify" the rest —
- * the differences are the point.
+ * shared: in-range (±2^64) integer heads encode identically to the ledger profile (byte-equivalence
+ * proven by BuiltinCborCrossCodecTest). Beyond that the profiles diverge by design — chunked Plutus
+ * magnitudes here, one definite bignum string there. Do not "unify" the rest — the differences are
+ * the point.
  */
 final class BuiltinCbor {
 
@@ -93,17 +94,15 @@ final class BuiltinCbor {
   // ===========================================================================
 
   /**
-   * Encodes a BigInteger as a CBOR integer: uint/nint heads up to ±2^64 with minimal widths, bignum
-   * tag 2/3 with a minimal definite magnitude beyond. DRY-13: for plain integers the Plutus-Data
-   * cborg-plain profile coincides with the ledger wire profile, so this delegates to the ledger
-   * codec's {@link CborWriter#writeInteger} — byte-equivalence across every width threshold (plus a
-   * 20k-value seeded random sweep) was proven by BuiltinCborCrossCodecTest BEFORE the independent
-   * implementation here was removed, and that test remains as the guard.
+   * Encodes a BigInteger as a CBOR integer: uint/nint heads up to ±2^64 with minimal widths; beyond
+   * that the magnitude uses the Plutus chunked profile (one definite string up to 64 bytes,
+   * otherwise an indefinite string of 64-byte chunks — Note [Evading the 64-byte limit]), never the
+   * ledger codec's single definite bignum string. DRY-13: inside ±2^64 this coincides with the
+   * ledger wire profile, and BuiltinCborCrossCodecTest guards that coincidence there.
    */
   static byte[] encodeCborInteger(BigInteger n) {
     // All 64-bit uint/nint values encode into one exact-sized array (the unsigned-64 comparisons
-    // in encodeCborHeader/headerSize keep 2^63..2^64-1 minimal-width); beyond Word64 the ledger
-    // codec's writeInteger writes the bignum tag form, as before.
+    // in encodeCborHeader/headerSize keep 2^63..2^64-1 minimal-width).
     if (n.signum() >= 0) {
       if (n.bitLength() <= 64) {
         long u = n.longValue();
@@ -122,7 +121,12 @@ final class BuiltinCbor {
       encodeCborHeader(out, 0, 1, u);
       return out;
     }
-    return new CborWriter().writeInteger(n).toByteArray();
+    // Wide arm: the chunked Plutus profile (encodePlutusInteger's wide arm, inlined) — a definite
+    // bignum limb wider than 64 bytes would fail flat-decode validation of the encoded Data.
+    if (n.signum() >= 0) {
+      return prefix((byte) 0xC2, canonicalBytes(unsignedMagnitude(n)));
+    }
+    return prefix((byte) 0xC3, canonicalBytes(unsignedMagnitude(n.not())));
   }
 
   /** {@code 2^64}, hoisted: the bignum boundary probed on every wide integer. */

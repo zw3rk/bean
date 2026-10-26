@@ -19,23 +19,33 @@ package com.zw3rk.bean.plutus.uplc;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 /**
- * DRY-13 step A: prove {@link BuiltinCbor}'s BigInteger encoder byte-equivalent to the ledger
- * codec's {@link CborWriter#writeInteger} BEFORE collapsing the former onto the latter. The two
- * were written independently (the Plutus-Data cborg-plain profile vs the ledger wire profile), but
- * for plain integers the profiles coincide: uint/nint up to ±2^64 with minimal heads, tag 2/3 +
- * minimal definite bignum magnitude beyond. The plutus conformance corpus does NOT pin this slice
- * (0 serialiseData cases, 1 iData case), so this differential is the equivalence proof — exercised
- * across every width threshold where the implementations could diverge, plus a large seeded-random
- * sweep. After the collapse this test degenerates into a golden guard of the shared encoder.
+ * DRY-13: {@link BuiltinCbor}'s BigInteger encoder is byte-equivalent to the ledger codec's {@link
+ * CborWriter#writeInteger} inside ±2^64 (uint/nint with minimal heads); beyond that the profiles
+ * diverge by design — the Plutus chunked profile (tag 2/3 + definite magnitude up to 64 bytes, else
+ * an indefinite string of 64-byte chunks, Note [Evading the 64-byte limit]) vs the ledger's single
+ * definite bignum string. The plutus conformance corpus does NOT pin this slice (0 serialiseData
+ * cases, 1 iData case), so this differential is the equivalence proof — exercised across every
+ * width threshold where the implementations could diverge, plus a large seeded-random sweep.
  */
 final class BuiltinCborCrossCodecTest {
+
+  private static final BigInteger WORD64_MAX =
+      BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+  private static final BigInteger WORD64_MIN = WORD64_MAX.negate().subtract(BigInteger.ONE);
+
+  /** Whether {@code n} takes an ordinary uint/nint head (the range the two profiles share). */
+  private static boolean inHeadRange(BigInteger n) {
+    return n.compareTo(WORD64_MIN) >= 0 && n.compareTo(WORD64_MAX) <= 0;
+  }
 
   private static List<BigInteger> boundaryValues() {
     List<BigInteger> vs = new ArrayList<>();
@@ -69,10 +79,15 @@ final class BuiltinCborCrossCodecTest {
   @Test
   void boundaryIntegersEncodeIdentically() {
     for (BigInteger n : boundaryValues()) {
-      assertArrayEquals(
-          Builtins.encodeCborInteger(n),
-          new CborWriter().writeInteger(n).toByteArray(),
-          "codec divergence at " + n);
+      if (inHeadRange(n)) {
+        assertArrayEquals(
+            Builtins.encodeCborInteger(n),
+            new CborWriter().writeInteger(n).toByteArray(),
+            "codec divergence at " + n);
+      } else {
+        assertArrayEquals(
+            chunkedBignum(n), Builtins.encodeCborInteger(n), "chunked-profile divergence at " + n);
+      }
     }
   }
 
@@ -85,10 +100,50 @@ final class BuiltinCborCrossCodecTest {
       if (rnd.nextBoolean()) {
         n = n.negate();
       }
-      assertArrayEquals(
-          Builtins.encodeCborInteger(n),
-          new CborWriter().writeInteger(n).toByteArray(),
-          "codec divergence at bits=" + bits + " n=" + n);
+      if (inHeadRange(n)) {
+        assertArrayEquals(
+            Builtins.encodeCborInteger(n),
+            new CborWriter().writeInteger(n).toByteArray(),
+            "codec divergence at bits=" + bits + " n=" + n);
+      } else {
+        assertArrayEquals(
+            chunkedBignum(n),
+            Builtins.encodeCborInteger(n),
+            "chunked-profile divergence at bits=" + bits + " n=" + n);
+      }
     }
+  }
+
+  /**
+   * The Plutus chunked bignum expectation: tag 2/3 over the unsigned magnitude as one definite
+   * string up to 64 bytes, else an indefinite string of 64-byte chunks.
+   */
+  private static byte[] chunkedBignum(BigInteger n) {
+    boolean negative = n.signum() < 0;
+    byte[] twos = (negative ? n.not() : n).toByteArray();
+    byte[] mag = twos[0] == 0 ? Arrays.copyOfRange(twos, 1, twos.length) : twos;
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(negative ? 0xC3 : 0xC2);
+    if (mag.length <= 64) {
+      writeBytesChunk(out, mag, 0, mag.length);
+    } else {
+      out.write(0x5F);
+      for (int o = 0; o < mag.length; o += 64) {
+        int cl = Math.min(64, mag.length - o);
+        writeBytesChunk(out, mag, o, cl);
+      }
+      out.write(0xFF);
+    }
+    return out.toByteArray();
+  }
+
+  private static void writeBytesChunk(ByteArrayOutputStream out, byte[] mag, int off, int len) {
+    if (len < 24) {
+      out.write(0x40 | len);
+    } else {
+      out.write(0x58);
+      out.write(len);
+    }
+    out.write(mag, off, len);
   }
 }

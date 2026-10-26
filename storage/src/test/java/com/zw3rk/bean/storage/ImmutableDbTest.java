@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.sun.management.UnixOperatingSystemMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.OperatingSystemMXBean;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -414,7 +415,15 @@ final class ImmutableDbTest {
   @Test
   void writableRecoveryRejectsANon32ByteHashInASealedSegment(@TempDir Path dir) throws Exception {
     Path store = dir.resolve("immutable");
-    writeSegment(store, 0, 0, 100, new byte[] {1});
+    // The append door refuses non-32-byte hashes, so the malformed record is staged at the byte
+    // level: prefix(blockNo, slotNo, hashLen) + hash + prefix(headerLen) + header +
+    // prefix(bodyLen) + body.
+    Files.createDirectories(store);
+    ByteBuffer record = ByteBuffer.allocate(20 + 1 + 4 + 1 + 4 + 3);
+    record.putLong(0).putLong(100).putInt(1).put((byte) 1);
+    record.putInt(1).put(header(0));
+    record.putInt(3).put(body(0));
+    Files.write(store.resolve("seg-00000000.dat"), record.array());
     writeSegment(store, 1, 1, 200, hash(1));
 
     assertThrows(StorageException.class, () -> perBlockSegments(store));

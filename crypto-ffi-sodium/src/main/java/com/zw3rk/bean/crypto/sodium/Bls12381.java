@@ -1148,16 +1148,19 @@ public final class Bls12381 {
                 }
               });
 
-  private static void cacheG1Affine(byte[] compressedOwned, MemorySegment affine) {
+  private static void cacheG1Affine(byte[] compressed, MemorySegment affine) {
+    // The key owns its backing array: several write sites hand back the same array they return
+    // to the caller, and a caller-side mutation would otherwise corrupt the cached key in place.
     G1_AFFINE_CACHE
         .get()
-        .put(java.nio.ByteBuffer.wrap(compressedOwned), affine.toArray(ValueLayout.JAVA_BYTE));
+        .put(java.nio.ByteBuffer.wrap(compressed.clone()), affine.toArray(ValueLayout.JAVA_BYTE));
   }
 
-  private static void cacheG2Affine(byte[] compressedOwned, MemorySegment affine) {
+  private static void cacheG2Affine(byte[] compressed, MemorySegment affine) {
+    // As above: the cached key must not alias an array that escapes to the caller.
     G2_AFFINE_CACHE
         .get()
-        .put(java.nio.ByteBuffer.wrap(compressedOwned), affine.toArray(ValueLayout.JAVA_BYTE));
+        .put(java.nio.ByteBuffer.wrap(compressed.clone()), affine.toArray(ValueLayout.JAVA_BYTE));
   }
 
   private static MemorySegment uncompressG1Raw(Arena arena, byte[] bytes) throws Throwable {
@@ -1188,7 +1191,7 @@ public final class Bls12381 {
       }
     }
     MemorySegment affine = uncompressG1Raw(arena, bytes);
-    cacheG1Affine(bytes.clone(), affine);
+    cacheG1Affine(bytes, affine);
     return affine;
   }
 
@@ -1202,7 +1205,7 @@ public final class Bls12381 {
       }
     }
     MemorySegment affine = uncompressG2Raw(arena, bytes);
-    cacheG2Affine(bytes.clone(), affine);
+    cacheG2Affine(bytes, affine);
     return affine;
   }
 
@@ -1249,7 +1252,7 @@ public final class Bls12381 {
         throw new IllegalArgumentException(
             "bls12_381 G1 uncompress failed (blst error " + err + ")");
       }
-      cacheG1Affine(compressed.clone(), affine);
+      cacheG1Affine(compressed, affine);
     }
     P1_FROM_AFFINE.invokeExact(jac, affine);
   }
@@ -1273,7 +1276,7 @@ public final class Bls12381 {
         throw new IllegalArgumentException(
             "bls12_381 G2 uncompress failed (blst error " + err + ")");
       }
-      cacheG2Affine(compressed.clone(), affine);
+      cacheG2Affine(compressed, affine);
     }
     P2_FROM_AFFINE.invokeExact(jac, affine);
   }
