@@ -6542,7 +6542,7 @@ public final class LedgerValidator implements AdmissionRules {
                 new ConwayApplyTxErr.DRepNotRegistered(wireCredential(u.drep())));
           }
         }
-        case Cert.UpdateDRep u -> {
+        case Cert.UpdateDRep u when dreps -> {
           Boolean inTx = registeredInTx.get(u.drep());
           boolean currentlyRegistered =
               inTx != null ? inTx : drepRegistrations.isRegistered(u.drep());

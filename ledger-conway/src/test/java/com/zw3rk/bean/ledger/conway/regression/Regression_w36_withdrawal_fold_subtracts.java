@@ -121,6 +121,21 @@ final class Regression_w36_withdrawal_fold_subtracts {
   }
 
   @Test
+  void anUnsignedHugeWithdrawalCoinClampsToPriorAndCountsTheOverdraw() {
+    LedgerState state = seeded(LeiosPrototype.W42);
+    state.applyTransaction(withdrawing(-100L));
+    assertEquals(
+        0L,
+        state.rewardBalanceOf(ACCOUNT),
+        "a coin in [2^63, 2^64) is an unsigned huge declare, not a -100 credit: the fold must"
+            + " clamp to the prior balance instead of manufacturing +100 lovelace");
+    assertEquals(
+        1L,
+        state.withdrawalOverdrawals(),
+        "the unsigned-huge declare exceeds the held balance, so it counts as an overdraw");
+  }
+
+  @Test
   void aHealthyFoldCountsNoOverdraws() {
     LedgerState state = seeded(LeiosPrototype.W42);
     state.applyTransaction(withdrawing(DECLARED));

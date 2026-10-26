@@ -1197,7 +1197,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Map<String, PoolParameters> readPoolParamsMap(CborReader r) {
     long n = requireMap(r, "pool params map");
-    Map<String, PoolParameters> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<String, PoolParameters> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       String key = r.readTextString();
       out.put(key, readPoolParameters(r));
@@ -1277,7 +1277,7 @@ public final class LedgerStateCheckpointCodec {
       CborReader r) {
     long n = requireMap(r, "proposal deposits map");
     Map<Governance.GovActionId, LedgerState.ProposalDeposit> out =
-        new HashMap<>(Math.max(16, (int) (n * 2)));
+        new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       Governance.GovActionId id = readGovActionId(r);
       requireArray(r, 3, "proposal deposit");
@@ -1305,7 +1305,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Map<Credential, Long> readCredLongMap(CborReader r) {
     long n = requireMap(r, "credential->long map");
-    Map<Credential, Long> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<Credential, Long> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       Credential c = readCredential(r);
       out.put(c, r.readUInt());
@@ -1315,7 +1315,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Map<Credential, byte[]> readCredBytesMap(CborReader r) {
     long n = requireMap(r, "credential->bytes map");
-    Map<Credential, byte[]> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<Credential, byte[]> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       Credential c = readCredential(r);
       out.put(c, readBytes(r));
@@ -1325,7 +1325,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Set<Credential> readCredSet(CborReader r) {
     long n = requireArrayNonNeg(r, "credential set");
-    Set<Credential> out = new HashSet<>(Math.max(16, (int) (n * 2)));
+    Set<Credential> out = new HashSet<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       out.add(readCredential(r));
     }
@@ -1334,7 +1334,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Map<String, Long> readStrLongMap(CborReader r) {
     long n = requireMap(r, "string->long map");
-    Map<String, Long> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<String, Long> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       String key = r.readTextString();
       out.put(key, r.readUInt());
@@ -1344,7 +1344,7 @@ public final class LedgerStateCheckpointCodec {
 
   private static Map<String, byte[]> readStrBytesMap(CborReader r) {
     long n = requireMap(r, "string->bytes map");
-    Map<String, byte[]> out = new HashMap<>(Math.max(16, (int) (n * 2)));
+    Map<String, byte[]> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
       String key = r.readTextString();
       out.put(key, readBytes(r));
