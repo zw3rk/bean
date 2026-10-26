@@ -2383,6 +2383,15 @@ public final class LeiosProducerService {
   public void setParamsSource(java.util.function.LongFunction<LeiosParams> source) {
     this.paramsForEpoch = java.util.Objects.requireNonNull(source, "source");
     voteWindowWatch.register();
+    closureLatency.register();
+  }
+
+  /** W43-2: default-off closure-latency timers (see {@link LeiosClosureLatency}). */
+  private final LeiosClosureLatency closureLatency = new LeiosClosureLatency();
+
+  /** Package-private seam: the closure-latency timers. */
+  LeiosClosureLatency closureLatency() {
+    return closureLatency;
   }
 
   /** Says once per epoch when the governed vote window differs from the fixed one voted by. */
@@ -3706,6 +3715,10 @@ public final class LeiosProducerService {
           bytes += tx.length;
         }
       }
+      closureLatency.closureComplete(
+          ctx.announceSeenMillis == 0 ? -1 : ctx.closureHeldMillis - ctx.announceSeenMillis,
+          txs,
+          bytes);
       LOG.log(
           System.Logger.Level.INFO,
           closureHeldRecord(
@@ -3841,6 +3854,10 @@ public final class LeiosProducerService {
         reservedGeneration = outcome.generation();
         long castMillis = System.currentTimeMillis();
         votesCast.incrementAndGet();
+        if (reserved.isEmpty()) { // the first seat of this EB: one margin sample per voted EB
+          closureLatency.voteMargin(
+              paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot) - now);
+        }
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
         voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
@@ -4053,6 +4070,7 @@ public final class LeiosProducerService {
         }
       }
       long micros = (System.nanoTime() - startNanos) / 1_000;
+      closureLatency.closureValidated(micros);
       voteChecksRun.incrementAndGet();
       voteCheckMicrosTotal.addAndGet(micros);
       boolean enforced = check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE;

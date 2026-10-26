@@ -359,6 +359,11 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   a TRUST resume. A later enactment at or under the ceiling restores normal following. B1 keeps the
   network's raw value, so `bean_genesis_params_disagreements_total{consumer="leios"}` counts the
   difference; that is intended.
+- **Closure latency (default off).** `-Dcardano.bean.leios.closureLatency=true` exports histograms
+  per voted EB: `bean_leios_closure_complete_millis` (announcement seen to closure held),
+  `bean_leios_closure_validation_micros` (the vote-time closure check),
+  `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
+  `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
 ## From-genesis parameter shadow (B1)
 
