@@ -16,8 +16,14 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.storage.UtxoKey;
+import com.zw3rk.bean.storage.UtxoLookup;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -42,6 +48,11 @@ public final class CompositeBlockSink implements BlockSink {
     // The parent is the point the sinks sit at before this block — they advance in lockstep, and at
     // least the UTxO sink exposes it via appliedPoint(). Absent (all-stateless / unseeded sinks) ⇒
     // there is no prior state to corrupt; NodeFollower's ledger.rollbackTo(parent) is the backstop.
+    PreDecodedBlock pre = predecodeOrNull(point, rawBlock, List.of());
+    if (pre != null) {
+      applyAtomically(s -> s.applyDecoded(pre));
+      return;
+    }
     applyAtomically(s -> s.applyBlock(point, rawBlock));
   }
 
@@ -55,7 +66,29 @@ public final class CompositeBlockSink implements BlockSink {
    */
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+    PreDecodedBlock pre = predecodeOrNull(point, rawBlock, endorserBlockTxBodies);
+    if (pre != null) {
+      applyAtomically(s -> s.applyDecoded(pre));
+      return;
+    }
     applyAtomically(s -> s.applyBlock(point, rawBlock, endorserBlockTxBodies));
+  }
+
+  private PreDecodedBlock predecodeOrNull(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+    if (sinks.size() <= 1 || rawBlock == null || rawBlock.length == 0) {
+      return null;
+    }
+    try {
+      BlockView view = BlockView.decode(rawBlock);
+      ConwayBlockBody body =
+          (view.isConway() || view.isDijkstra()) ? ConwayShapedBody.of(view) : null;
+      Map<UtxoKey, UtxoLookup> diff =
+          body != null ? UtxoBlockDiff.of(body, endorserBlockTxBodies) : null;
+      return new PreDecodedBlock(point, rawBlock, endorserBlockTxBodies, true, view, body, diff);
+    } catch (RuntimeException decodeFailed) {
+      return null;
+    }
   }
 
   /**
@@ -80,8 +113,8 @@ public final class CompositeBlockSink implements BlockSink {
    * can never mask the original fault.
    *
    * <p>The parent is the point the sinks sit at before this block — they advance in lockstep, and
-   * at least the UTxO sink exposes it via {@link #appliedPoint()}. Absent (all-stateless /
-   * unseeded sinks) ⇒ there is no prior state to corrupt.
+   * at least the UTxO sink exposes it via {@link #appliedPoint()}. Absent (all-stateless / unseeded
+   * sinks) ⇒ there is no prior state to corrupt.
    */
   private void applyAtomically(java.util.function.Consumer<BlockSink> apply) {
     LedgerPoint parent = appliedPoint().orElse(null);
@@ -127,8 +160,8 @@ public final class CompositeBlockSink implements BlockSink {
    * per-point idempotency guard: the silent σ-drift (#35) the comments above defend against.
    *
    * <p>No production sink throws from {@code rollbackTo} today; an mmap/IO {@code
-   * UncheckedIOException} from the UTxO overlay, or a future sink, re-arms it. Same try /
-   * {@code addSuppressed} / continue discipline as {@link #applyBlock}'s reverse rewind.
+   * UncheckedIOException} from the UTxO overlay, or a future sink, re-arms it. Same try / {@code
+   * addSuppressed} / continue discipline as {@link #applyBlock}'s reverse rewind.
    */
   @Override
   public void rollbackTo(LedgerPoint point) {

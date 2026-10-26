@@ -406,4 +406,98 @@ public record NonSegregatedBlockBody(
       throw new IllegalArgumentException("malformed Dijkstra block_body", e);
     }
   }
+
+  /**
+   * Read the {@code leios_certificate} field from a raw non-segregated {@code block_body} without
+   * allocating the {@code transactions} list. Validates the outer arity, the transactions array,
+   * and both trailing {@code strict_maybe} certificate slots identically to {@link #decode}.
+   */
+  public static Optional<byte[]> leiosCertificate(byte[] blockBody) {
+    Objects.requireNonNull(blockBody, "blockBody");
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+      long fields = r.readArrayHeader();
+      if (fields < 0) {
+        r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+        fields = r.readArrayHeader();
+      }
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body must be a "
+                + W36_BODY_FIELDS
+                + "-element (prototype-2026w36) or "
+                + BODY_FIELDS
+                + "-element (prototype-2026w35) array, got "
+                + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
+      }
+      if (fields == BODY_FIELDS) {
+        readStrictMaybe(r); // invalid_transactions (prototype-2026w35 only)
+      }
+      if (r.peekMajorType() != MAJOR_ARRAY) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body transactions field must be an array");
+      }
+      r.skipValue(); // transactions
+      Optional<byte[]> leiosCert = readStrictMaybe(r);
+      readStrictMaybe(r); // peras_certificate
+      return leiosCert;
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Dijkstra block_body", e);
+    }
+  }
+
+  /**
+   * Whether a raw non-segregated {@code block_body} carries at least one transaction, without
+   * allocating the {@code transactions} list. Validates the outer arity, the transactions array,
+   * and both trailing {@code strict_maybe} certificate slots identically to {@link #decode}.
+   */
+  public static boolean hasTransactions(byte[] blockBody) {
+    Objects.requireNonNull(blockBody, "blockBody");
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+      long fields = r.readArrayHeader();
+      if (fields < 0) {
+        r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+        fields = r.readArrayHeader();
+      }
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body must be a "
+                + W36_BODY_FIELDS
+                + "-element (prototype-2026w36) or "
+                + BODY_FIELDS
+                + "-element (prototype-2026w35) array, got "
+                + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
+      }
+      if (fields == BODY_FIELDS) {
+        readStrictMaybe(r); // invalid_transactions (prototype-2026w35 only)
+      }
+      if (r.peekMajorType() != MAJOR_ARRAY) {
+        throw new IllegalArgumentException(
+            "Dijkstra block_body transactions field must be an array");
+      }
+      long txCount = r.readArrayHeader();
+      boolean hasTx = false;
+      if (txCount < 0) {
+        while (!r.tryReadBreak()) {
+          r.skipValue();
+          hasTx = true;
+        }
+      } else {
+        hasTx = txCount > 0;
+        for (long i = 0; i < txCount; i++) {
+          r.skipValue();
+        }
+      }
+      readStrictMaybe(r); // leios_certificate
+      readStrictMaybe(r); // peras_certificate
+      return hasTx;
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("malformed Dijkstra block_body", e);
+    }
+  }
 }

@@ -183,10 +183,10 @@ final class BuiltinValue {
       for (var te : pe.getValue().entrySet()) {
         BigInteger qa =
             ai == null ? BigInteger.ZERO : ai.getOrDefault(te.getKey(), BigInteger.ZERO);
-        if (qa.compareTo(te.getValue()) < 0) return new UplcAst.Const.BoolValue(false);
+        if (qa.compareTo(te.getValue()) < 0) return UplcAst.Const.BoolValue.of(false);
       }
     }
-    return new UplcAst.Const.BoolValue(true);
+    return UplcAst.Const.BoolValue.of(true);
   }
 
   static UplcAst.Const scaleValue(List<UplcAst.Const> args) {
@@ -218,10 +218,7 @@ final class BuiltinValue {
   static UplcAst.Const valueData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("valueData"), args, 1);
     var v = getValue(args, 0, "valueData");
-    long totalSize = 0;
-    for (var inner : v.assets().values()) {
-      totalSize += inner.size();
-    }
+    long totalSize = ExMemory.valueTotalSize(v.assets());
     if (totalSize > VALUE_DATA_MAX_SIZE) {
       throw new CekMachine.CekException("valueData: total size exceeds 40000");
     }

@@ -96,14 +96,14 @@ final class BuiltinBitwise {
     // bit where the reference/node errors (a constant-cost builtin, so the budget never intervenes:
     // a silent accept<->reject flip on a live V3 chain). Mirrors shift/rotateByteString's
     // longValueExact() discipline. See lode PLUTUS-2 / review C3.
-    BigInteger totalBits = BigInteger.valueOf((long) s.length * 8);
-    if (idx.signum() < 0 || s.length == 0 || idx.compareTo(totalBits) >= 0)
+    long totalBits = (long) s.length * 8;
+    if (idx.signum() < 0 || s.length == 0 || idx.bitLength() > 62 || idx.longValue() >= totalBits)
       throw new CekMachine.CekException("readBit: position " + idx + " out of bounds");
-    long bitIndex = idx.longValueExact(); // now provably in [0, 8·len), fits a long
+    long bitIndex = idx.longValue(); // now provably in [0, 8·len), fits a long
     int byteIndex = s.length - 1 - (int) (bitIndex / 8);
     int bitPos = (int) (bitIndex % 8);
     boolean bit = ((s[byteIndex] >> bitPos) & 1) == 1;
-    return new UplcAst.Const.BoolValue(bit);
+    return UplcAst.Const.BoolValue.of(bit);
   }
 
   static UplcAst.Const writeBits(List<UplcAst.Const> args) {
@@ -137,13 +137,16 @@ final class BuiltinBitwise {
     return new UplcAst.Const.ByteStringValue(result);
   }
 
+  private static final BigInteger MAX_REPLICATE_COUNT = BigInteger.valueOf(8192);
+  private static final BigInteger MAX_BYTE_VALUE = BigInteger.valueOf(255);
+
   static UplcAst.Const replicateByte(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("replicateByte"), args, 2);
     BigInteger n = Builtins.getInteger(args, 0, "replicateByte");
     BigInteger b = Builtins.getInteger(args, 1, "replicateByte");
-    if (n.signum() < 0 || n.compareTo(BigInteger.valueOf(8192)) > 0)
+    if (n.signum() < 0 || n.compareTo(MAX_REPLICATE_COUNT) > 0)
       throw new CekMachine.CekException("replicateByte: count out of range 0..8192");
-    if (b.signum() < 0 || b.compareTo(BigInteger.valueOf(255)) > 0)
+    if (b.signum() < 0 || b.compareTo(MAX_BYTE_VALUE) > 0)
       throw new CekMachine.CekException("replicateByte: byte value out of range 0..255");
     int count = n.intValueExact();
     int byteVal = b.intValueExact();
@@ -237,7 +240,10 @@ final class BuiltinBitwise {
     // X58: as for shiftByteString, the empty bytestring comes back only after the amount passed.
     if (s.length == 0) return new UplcAst.Const.ByteStringValue(s);
     int totalBits = s.length * 8;
-    long shift = n.mod(BigInteger.valueOf(totalBits)).longValue();
+    long shift =
+        n.bitLength() <= 63
+            ? Math.floorMod(n.longValue(), (long) totalBits)
+            : n.mod(BigInteger.valueOf(totalBits)).longValue();
     if (shift == 0) return new UplcAst.Const.ByteStringValue(s);
     byte[] result = new byte[s.length];
     long byteShift = shift / 8;

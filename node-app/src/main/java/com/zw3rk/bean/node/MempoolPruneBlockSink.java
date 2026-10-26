@@ -165,8 +165,15 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // mutated the base. We cannot enumerate the spends, so we must not license a skipped pass.
       return null;
     }
+    return blockSpentInputsOrNull(ConwayShapedBody.of(block));
+  }
+
+  private static List<Transaction.Input> blockSpentInputsOrNull(ConwayBlockBody body) {
+    if (body == null) {
+      return null;
+    }
     List<Transaction.Input> spent = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction bt : ConwayShapedBody.of(block).transactions()) {
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       // An is_valid=false transaction spends only its collateral, which the mempool does not model
       // as a read input; treating it like a normal spend would be wrong, and skipping it would make
       // the set incomplete. Neither is safe to guess, so defer to the full pass.
@@ -196,19 +203,20 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * base would then move under inputs this sink cannot see — so an absent resolver is itself a
    * reason to decline.
    */
-  private boolean addCertifiedEbSpentInputs(byte[] rawBlock, List<Transaction.Input> spent) {
+  private boolean addCertifiedEbSpentInputs(
+      EbFoldingBlockSink.Announced announced,
+      Optional<List<byte[]>> resolvedClosure,
+      List<Transaction.Input> spent) {
     if (parentAnnouncement == null || ebClosure == null) {
       return false; // a CertRB's closure could have been folded without us being able to see it
     }
-    EbFoldingBlockSink.Announced announced = certifiedParentAnnouncement(rawBlock);
     if (announced == null) {
       return true; // not a CertRB: no closure was applied, so the RB-body spends are the whole set
     }
-    Optional<List<byte[]>> bodies = ebClosure.resolve(announced.announceSlot(), announced.ebHash());
-    if (bodies.isEmpty()) {
+    if (resolvedClosure.isEmpty()) {
       return false; // certified, but we cannot read what it spent
     }
-    for (byte[] body : bodies.get()) {
+    for (byte[] body : resolvedClosure.get()) {
       try {
         spent.addAll(closureEntryTx(body).inputs());
       } catch (RuntimeException undecodable) {
@@ -262,7 +270,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
     // Conway's four segwit segments, a legacy segregated Dijkstra ranking block (the cert segments
     // carry no txs), or a CIP-176 non-segregated Dijkstra body — ConwayShapedBody yields the
     // transactions for all three (task #184), matching NodeFollower's single-peer prune path.
-    ConwayBlockBody body = ConwayShapedBody.of(block);
+    return blockTxIds(ConwayShapedBody.of(block));
+  }
+
+  private static List<byte[]> blockTxIds(ConwayBlockBody body) {
+    if (body == null) {
+      return List.of();
+    }
     List<byte[]> ids = new ArrayList<>(body.transactions().size());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       ids.add(bt.tx().txId());
@@ -305,9 +319,28 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   @Override
+  public void applyDecoded(com.zw3rk.bean.consensus.runtime.PreDecodedBlock pre) {
+    if (pre.decoded() && pre.view() != null) {
+      applyDecodedBlock(pre.point(), pre.view(), pre.body());
+      return;
+    }
+    applyBlock(pre.point(), pre.rawBlock());
+  }
+
+  @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     try {
-      List<byte[]> ids = new ArrayList<>(blockTxIds(rawBlock));
+      BlockView block = BlockView.decode(eraWrapped(rawBlock));
+      ConwayBlockBody body = block.isParsed() ? ConwayShapedBody.of(block) : null;
+      applyDecodedBlock(point, block, body);
+    } catch (RuntimeException e) {
+      handleDecodeFailure(point, e);
+    }
+  }
+
+  private void applyDecodedBlock(LedgerPoint point, BlockView block, ConwayBlockBody body) {
+    try {
+      List<byte[]> ids = new ArrayList<>(blockTxIds(body));
       // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is
       // keyed
       // by its ANNOUNCE slot, which equals its announcing RB's own slot (Dijkstra Leios.hs
@@ -328,11 +361,19 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // certification-gated drain removes them at the CertRB (mirroring EbFoldingBlockSink's cert
       // fold), so an EB fetched only after its announcing RB was adopted is still drained once
       // certified. Inert without the resolver (non-Leios / RB-body-only paths).
-      addCertifiedEbTxIds(rawBlock, ids);
+      EbFoldingBlockSink.Announced announced =
+          parentAnnouncement != null && ebClosure != null
+              ? certifiedParentAnnouncement(block)
+              : null;
+      Optional<List<byte[]>> resolvedClosure =
+          announced != null
+              ? ebClosure.resolve(announced.announceSlot(), announced.ebHash())
+              : Optional.empty();
+      addCertifiedEbTxIds(announced, resolvedClosure, ids);
       // R1: alongside the confirmed ids, the complete set of inputs this block took from the
       // ledger — or null if any part of it could not be enumerated, which forces the full pass.
-      List<Transaction.Input> spent = blockSpentInputsOrNull(rawBlock);
-      if (spent != null && !addCertifiedEbSpentInputs(rawBlock, spent)) {
+      List<Transaction.Input> spent = blockSpentInputsOrNull(body);
+      if (spent != null && !addCertifiedEbSpentInputs(announced, resolvedClosure, spent)) {
         spent = null;
       }
       if (batching) {
@@ -374,23 +415,27 @@ public final class MempoolPruneBlockSink implements BlockSink {
         publishReadiness(point);
       }
     } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "mempool-prune: skipping block whose body failed to decode: " + e);
-      if (batching) {
-        // M-BATCH2: the same discipline as an unenumerable block above. This block's spends were
-        // never seen, so the chunk's union is incomplete: poison it to force the full pass at the
-        // flush. Advance the chunk's slot as well, so a chunk whose only block failed still
-        // flushes instead of reading as a pure rollback, and clear the pending tip so the flush
-        // stays fail-closed on readiness, as the per-block path below does.
-        pendingSpentInputs = null;
-        pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
-        pendingTip = null;
-      }
-      // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
-      // forge must not build on a block whose effects never reached the mempool.
-      publishReadiness(null);
+      handleDecodeFailure(point, e);
     }
+  }
+
+  private void handleDecodeFailure(LedgerPoint point, RuntimeException e) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "mempool-prune: skipping block whose body failed to decode: " + e);
+    if (batching) {
+      // M-BATCH2: the same discipline as an unenumerable block above. This block's spends were
+      // never seen, so the chunk's union is incomplete: poison it to force the full pass at the
+      // flush. Advance the chunk's slot as well, so a chunk whose only block failed still
+      // flushes instead of reading as a pure rollback, and clear the pending tip so the flush
+      // stays fail-closed on readiness, as the per-block path below does.
+      pendingSpentInputs = null;
+      pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
+      pendingTip = null;
+    }
+    // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
+    // forge must not build on a block whose effects never reached the mempool.
+    publishReadiness(null);
   }
 
   /**
@@ -407,27 +452,24 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * <p>Each entry is named by its <b>transaction id</b> ({@link #closureEntryTxId}), the key the
    * mempool holds it under and records it under for a rollback ({@link Mempool#pruneConfirmed}).
    */
-  private void addCertifiedEbTxIds(byte[] rawBlock, List<byte[]> ids) {
-    if (parentAnnouncement == null || ebClosure == null) {
+  private void addCertifiedEbTxIds(
+      EbFoldingBlockSink.Announced announced,
+      Optional<List<byte[]>> resolvedClosure,
+      List<byte[]> ids) {
+    if (parentAnnouncement == null || ebClosure == null || announced == null) {
       return;
     }
-    EbFoldingBlockSink.Announced announced = certifiedParentAnnouncement(rawBlock);
-    if (announced == null) {
-      return;
-    }
-    ebClosure
-        .resolve(announced.announceSlot(), announced.ebHash())
-        .ifPresent(
-            entries -> {
-              for (byte[] entry : entries) {
-                try {
-                  ids.add(closureEntryTxId(entry));
-                } catch (RuntimeException notATransaction) {
-                  // synthetic / non-Conway EB payload, or an array that is not a transaction
-                  // record: it names no transaction, so there is nothing to drain.
-                }
-              }
-            });
+    resolvedClosure.ifPresent(
+        entries -> {
+          for (byte[] entry : entries) {
+            try {
+              ids.add(closureEntryTxId(entry));
+            } catch (RuntimeException notATransaction) {
+              // synthetic / non-Conway EB payload, or an array that is not a transaction
+              // record: it names no transaction, so there is nothing to drain.
+            }
+          }
+        });
   }
 
   /**
@@ -464,10 +506,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * bit; the EB it certifies was announced by its parent (resolved via {@link
    * #parentAnnouncement}).
    */
-  private EbFoldingBlockSink.Announced certifiedParentAnnouncement(byte[] rawBlock) {
+  private EbFoldingBlockSink.Announced certifiedParentAnnouncement(BlockView block) {
     try {
-      BlockView block = BlockView.decode(rawBlock);
-      if (!block.isDijkstra()) {
+      if (block == null || !block.isDijkstra()) {
         return null; // only Dijkstra headers carry Leios cert/announce fields
       }
       PraosHeader header = PraosHeader.decode(block.headerCbor());

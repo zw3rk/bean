@@ -100,27 +100,15 @@ public record SubTransaction(
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     List<SubTransaction> subs = new ArrayList<>();
-    // Distinctness is decided on the verbatim element bytes — the same identity upstream's OSet
-    // uses
-    // (two elements are equal iff their serialisations are, the sub-tx id being a hash of the
-    // body). The keys are binary: equal exactly when the old hex keys were equal, with hex
-    // formatted only for the error message.
-    Set<ByteBuffer> seen = new HashSet<>();
     // PLT6-2: the transaction id is a hash of the body alone, so two elements can share it while
     // differing in their witness set or auxiliary data — and would then be validated (and
     // double-counted in the aggregate balance) twice. The network's OSet admits no such pair, so
-    // neither does this decoder.
+    // neither does this decoder (which also rejects byte-identical duplicates).
     Set<ByteBuffer> seenTxIds = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      byte[] rawSubTransaction = CborSegments.bytes(r.readRawItem());
-      if (!seen.add(ByteBuffer.wrap(rawSubTransaction))) {
-        throw new IllegalStateException(
-            "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
-                + " sub_transaction must be distinct");
-      }
-      SubTransaction sub = decodeOne(rawSubTransaction, prototype);
+      SubTransaction sub = decodeOne(r.readRawItem(), prototype);
       byte[] txId = sub.body().txId();
       if (!seenTxIds.add(ByteBuffer.wrap(txId))) {
         throw new CborException(
@@ -154,8 +142,8 @@ public record SubTransaction(
    * integer or a string in that slot fails the decode of the sub-transaction. What the map, the
    * list or the tagged item holds is not judged here.
    */
-  private static SubTransaction decodeOne(byte[] subTxCbor, LeiosPrototype prototype) {
-    CborReader r = new CborReader(MemorySegment.ofArray(subTxCbor));
+  private static SubTransaction decodeOne(MemorySegment subTxCbor, LeiosPrototype prototype) {
+    CborReader r = new CborReader(subTxCbor);
     // decodeRecordNamed "DijkstraSubTx" (const 3) (Dijkstra/Tx.hs:182-189, d93c6546), either
     // spelling.
     long n = r.readArrayHeader();

@@ -380,13 +380,15 @@ public final class Bls12381 {
    */
   public static byte[] g1Uncompress(byte[] bytes) {
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment affine = uncompressG1(arena, bytes);
+      MemorySegment affine = uncompressG1Raw(arena, bytes);
       if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G1_uncompress: point not in subgroup G1");
       }
       MemorySegment out = arena.allocate(COMP_G1);
       P1_AFFINE_COMPRESS.invokeExact(out, affine);
-      return out.toArray(ValueLayout.JAVA_BYTE);
+      byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+      cacheG1Affine(compressed, affine);
+      return compressed;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_uncompress", t);
     }
@@ -563,13 +565,15 @@ public final class Bls12381 {
 
   public static byte[] g2Uncompress(byte[] bytes) {
     try (Arena arena = Arena.ofConfined()) {
-      MemorySegment affine = uncompressG2(arena, bytes);
+      MemorySegment affine = uncompressG2Raw(arena, bytes);
       if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
         throw new IllegalArgumentException("bls12_381_G2_uncompress: point not in subgroup G2");
       }
       MemorySegment out = arena.allocate(COMP_G2);
       P2_AFFINE_COMPRESS.invokeExact(out, affine);
-      return out.toArray(ValueLayout.JAVA_BYTE);
+      byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+      cacheG2Affine(compressed, affine);
+      return compressed;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_uncompress", t);
     }
@@ -1120,7 +1124,43 @@ public final class Bls12381 {
   // Internal decode / encode helpers
   // ===========================================================================
 
-  private static MemorySegment uncompressG1(Arena arena, byte[] bytes) throws Throwable {
+  private static final int AFFINE_CACHE_CAPACITY = 128;
+
+  private static final ThreadLocal<java.util.Map<java.nio.ByteBuffer, byte[]>> G1_AFFINE_CACHE =
+      ThreadLocal.withInitial(
+          () ->
+              new java.util.LinkedHashMap<>(AFFINE_CACHE_CAPACITY * 2, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                    java.util.Map.Entry<java.nio.ByteBuffer, byte[]> eldest) {
+                  return size() > AFFINE_CACHE_CAPACITY;
+                }
+              });
+
+  private static final ThreadLocal<java.util.Map<java.nio.ByteBuffer, byte[]>> G2_AFFINE_CACHE =
+      ThreadLocal.withInitial(
+          () ->
+              new java.util.LinkedHashMap<>(AFFINE_CACHE_CAPACITY * 2, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                    java.util.Map.Entry<java.nio.ByteBuffer, byte[]> eldest) {
+                  return size() > AFFINE_CACHE_CAPACITY;
+                }
+              });
+
+  private static void cacheG1Affine(byte[] compressedOwned, MemorySegment affine) {
+    G1_AFFINE_CACHE
+        .get()
+        .put(java.nio.ByteBuffer.wrap(compressedOwned), affine.toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  private static void cacheG2Affine(byte[] compressedOwned, MemorySegment affine) {
+    G2_AFFINE_CACHE
+        .get()
+        .put(java.nio.ByteBuffer.wrap(compressedOwned), affine.toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  private static MemorySegment uncompressG1Raw(Arena arena, byte[] bytes) throws Throwable {
     MemorySegment in = bytesIn(arena, bytes, COMP_G1, "G1");
     MemorySegment affine = arena.allocate(P1_AFFINE);
     int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
@@ -1129,12 +1169,40 @@ public final class Bls12381 {
     return affine;
   }
 
-  private static MemorySegment uncompressG2(Arena arena, byte[] bytes) throws Throwable {
+  private static MemorySegment uncompressG2Raw(Arena arena, byte[] bytes) throws Throwable {
     MemorySegment in = bytesIn(arena, bytes, COMP_G2, "G2");
     MemorySegment affine = arena.allocate(P2_AFFINE);
     int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
     if (err != BLST_SUCCESS)
       throw new IllegalArgumentException("bls12_381 G2 uncompress failed (blst error " + err + ")");
+    return affine;
+  }
+
+  private static MemorySegment uncompressG1(Arena arena, byte[] bytes) throws Throwable {
+    if (bytes != null && bytes.length == COMP_G1) {
+      byte[] cached = G1_AFFINE_CACHE.get().get(java.nio.ByteBuffer.wrap(bytes));
+      if (cached != null) {
+        MemorySegment affine = arena.allocate(P1_AFFINE);
+        MemorySegment.copy(cached, 0, affine, ValueLayout.JAVA_BYTE, 0, (int) P1_AFFINE);
+        return affine;
+      }
+    }
+    MemorySegment affine = uncompressG1Raw(arena, bytes);
+    cacheG1Affine(bytes.clone(), affine);
+    return affine;
+  }
+
+  private static MemorySegment uncompressG2(Arena arena, byte[] bytes) throws Throwable {
+    if (bytes != null && bytes.length == COMP_G2) {
+      byte[] cached = G2_AFFINE_CACHE.get().get(java.nio.ByteBuffer.wrap(bytes));
+      if (cached != null) {
+        MemorySegment affine = arena.allocate(P2_AFFINE);
+        MemorySegment.copy(cached, 0, affine, ValueLayout.JAVA_BYTE, 0, (int) P2_AFFINE);
+        return affine;
+      }
+    }
+    MemorySegment affine = uncompressG2Raw(arena, bytes);
+    cacheG2Affine(bytes.clone(), affine);
     return affine;
   }
 
@@ -1171,10 +1239,17 @@ public final class Bls12381 {
       MemorySegment in, MemorySegment affine, MemorySegment jac, byte[] compressed)
       throws Throwable {
     checkLength(compressed, COMP_G1, "G1");
-    MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
-    int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
-    if (err != BLST_SUCCESS) {
-      throw new IllegalArgumentException("bls12_381 G1 uncompress failed (blst error " + err + ")");
+    byte[] cached = G1_AFFINE_CACHE.get().get(java.nio.ByteBuffer.wrap(compressed));
+    if (cached != null) {
+      MemorySegment.copy(cached, 0, affine, ValueLayout.JAVA_BYTE, 0, (int) P1_AFFINE);
+    } else {
+      MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
+      int err = (int) P1_UNCOMPRESS.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G1 uncompress failed (blst error " + err + ")");
+      }
+      cacheG1Affine(compressed.clone(), affine);
     }
     P1_FROM_AFFINE.invokeExact(jac, affine);
   }
@@ -1188,10 +1263,17 @@ public final class Bls12381 {
       MemorySegment in, MemorySegment affine, MemorySegment jac, byte[] compressed)
       throws Throwable {
     checkLength(compressed, COMP_G2, "G2");
-    MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G2);
-    int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
-    if (err != BLST_SUCCESS) {
-      throw new IllegalArgumentException("bls12_381 G2 uncompress failed (blst error " + err + ")");
+    byte[] cached = G2_AFFINE_CACHE.get().get(java.nio.ByteBuffer.wrap(compressed));
+    if (cached != null) {
+      MemorySegment.copy(cached, 0, affine, ValueLayout.JAVA_BYTE, 0, (int) P2_AFFINE);
+    } else {
+      MemorySegment.copy(compressed, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G2);
+      int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G2 uncompress failed (blst error " + err + ")");
+      }
+      cacheG2Affine(compressed.clone(), affine);
     }
     P2_FROM_AFFINE.invokeExact(jac, affine);
   }
@@ -1205,15 +1287,23 @@ public final class Bls12381 {
   }
 
   private static byte[] compressG1(Arena arena, MemorySegment jac) throws Throwable {
+    MemorySegment affine = arena.allocate(P1_AFFINE);
+    P1_TO_AFFINE.invokeExact(affine, jac);
     MemorySegment out = arena.allocate(COMP_G1);
-    P1_COMPRESS.invokeExact(out, jac);
-    return out.toArray(ValueLayout.JAVA_BYTE);
+    P1_AFFINE_COMPRESS.invokeExact(out, affine);
+    byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+    cacheG1Affine(compressed, affine);
+    return compressed;
   }
 
   private static byte[] compressG2(Arena arena, MemorySegment jac) throws Throwable {
+    MemorySegment affine = arena.allocate(P2_AFFINE);
+    P2_TO_AFFINE.invokeExact(affine, jac);
     MemorySegment out = arena.allocate(COMP_G2);
-    P2_COMPRESS.invokeExact(out, jac);
-    return out.toArray(ValueLayout.JAVA_BYTE);
+    P2_AFFINE_COMPRESS.invokeExact(out, affine);
+    byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+    cacheG2Affine(compressed, affine);
+    return compressed;
   }
 
   private static MemorySegment fp12(Arena arena, byte[] bytes) {

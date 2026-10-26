@@ -120,6 +120,51 @@ final class W42PoolReapStampQueryTest {
     assertFalse(ledger.w42BlsStamp(POOL_HEX).isPresent());
   }
 
+  @Test
+  void upperHalfUnsignedPledgeAndCostProjectAndEncodeAsNonNegativeWord64() {
+    LedgerState ledger = armed();
+    long minBit63 = Long.MIN_VALUE; // 2^63
+    long maxUint64 = -1L; // 2^64 - 1
+    PoolParameters current =
+        new PoolParameters(
+                minBit63,
+                maxUint64,
+                Ratio.of(1, 50),
+                Credential.keyHash(filled(28, 0x55)),
+                List.of())
+            .withLeiosKey(
+                Optional.of(PoolParameters.encodeLeiosKey(filled(96, 0x01), filled(48, 0x01))));
+    PoolParameters future =
+        new PoolParameters(
+                maxUint64,
+                minBit63,
+                Ratio.of(1, 50),
+                Credential.keyHash(filled(28, 0x55)),
+                List.of())
+            .withLeiosKey(
+                Optional.of(PoolParameters.encodeLeiosKey(filled(96, 0x02), filled(48, 0x02))));
+    register(ledger, current);
+    register(ledger, future);
+
+    List<W42StakingQueries.StakePoolRow> rows =
+        W42LedgerQueries.stakePoolRows(ledger, NOTHING, false, 1);
+    assertEquals(1, rows.size());
+    W42StakingQueries.StakePoolState state = rows.get(0).state();
+    BigInteger twoPow63 = BigInteger.ONE.shiftLeft(63);
+    BigInteger maxWord64 = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+    assertEquals(twoPow63, state.pledge());
+    assertEquals(maxWord64, state.cost());
+    assertEquals(maxWord64, state.future().pledge());
+    assertEquals(twoPow63, state.future().cost());
+
+    byte[] encoded = W42StakingQueries.encodeStakePoolState(rows);
+    List<W42StakingQueries.StakePoolRow> decoded = W42StakingQueries.decodeStakePoolState(encoded);
+    assertEquals(twoPow63, decoded.get(0).state().pledge());
+    assertEquals(maxWord64, decoded.get(0).state().cost());
+    assertEquals(maxWord64, decoded.get(0).state().future().pledge());
+    assertEquals(twoPow63, decoded.get(0).state().future().cost());
+  }
+
   private static BigInteger tag40Epoch(LedgerState ledger) {
     List<W42StakingQueries.StakePoolRow> rows =
         W42LedgerQueries.stakePoolRows(ledger, NOTHING, false, 1);

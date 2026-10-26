@@ -118,20 +118,35 @@ public final class DiffusionTracker implements DiffusionObserver {
   static final String PULL_DETAIL_CSV_HEADER =
       "forged_iso,slot,block_no,hash,pull_ms,peer,rtt_ms,path\n";
 
+  private static final long STASH_SLOT_WINDOW = 2_160L;
+
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
   // #102: announce times that arrived BEFORE register() — the append→serve race (ForgeLoop appends
   // the block, making it servable, before the producer registers it here). Keyed by hash,
   // backfilled
   // onto the entry the moment the forged block is registered, so the announce timing isn't lost.
-  private final Map<String, Long> pendingAnnounce = new ConcurrentHashMap<>();
+  private final Map<String, Long> pendingAnnounce = boundedStash(MAX_PENDING_ANNOUNCE);
   // A1: the same append→register race, for the relay-egress bucket (the producer serving the relay
   // the header before it registers the forged block). Kept in its own map so a direct AND a relay
   // announce can both be stashed for one block; both are backfilled on register.
-  private final Map<String, Long> pendingRelayAnnounce = new ConcurrentHashMap<>();
+  private final Map<String, Long> pendingRelayAnnounce = boundedStash(MAX_PENDING_ANNOUNCE);
   // FAD-16: pre-register pulls are backfilled like announces. The samples keep first-ten timings;
   // the count tracks all pulls so the CSV denominator is not silently capped at 10.
-  private final Map<String, PendingPulls> pendingPull = new ConcurrentHashMap<>();
-  private final Map<String, PendingPulls> pendingRelayPull = new ConcurrentHashMap<>();
+  private final Map<String, PendingPulls> pendingPull = boundedStash(MAX_PENDING_PULL);
+  private final Map<String, PendingPulls> pendingRelayPull = boundedStash(MAX_PENDING_PULL);
+  private final java.util.concurrent.atomic.AtomicLong highestObservedSlot =
+      new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
+  private static <V> Map<String, V> boundedStash(int maxEntries) {
+    return java.util.Collections.synchronizedMap(
+        new java.util.LinkedHashMap<>(maxEntries * 2, 0.75f, false) {
+          @Override
+          protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+            return size() > maxEntries;
+          }
+        });
+  }
+
   private final LongSupplier nowNanos;
   private final Consumer<String> csvSink;
   // #170: the per-pull detail row sink (its own file, forge-pull-detail-<net>.csv) and the RTT
@@ -274,6 +289,7 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   /** Begin tracking a freshly forged block. Call right after the block's bytes are ready. */
   public void register(byte[] hash, long slot, long blockNo) {
+    observeSlot(slot);
     String key = HexFormat.of().formatHex(hash);
     // #48: sample the parked-at-tip consumer count NOW (the forge instant), freezing it on the
     // entry — readiness at the moment we forged, not at flush seconds later.
@@ -331,31 +347,44 @@ public final class DiffusionTracker implements DiffusionObserver {
   // interface default delegation) so the real recording logic runs regardless of which arity fired.
   @Override
   public void onAnnounce(byte[] blockHash, long slot, String peer) {
-    recordAnnounce(HexFormat.of().formatHex(blockHash), false);
+    recordAnnounce(HexFormat.of().formatHex(blockHash), slot, false);
   }
 
   @Override
   public void onAnnounce(byte[] blockHash, long slot, String peer, DiffusionPath path) {
-    recordAnnounce(HexFormat.of().formatHex(blockHash), path.isRelayEgress());
+    recordAnnounce(HexFormat.of().formatHex(blockHash), slot, path.isRelayEgress());
   }
 
   @Override
   public void onPull(byte[] blockHash, long slot, String peer) {
-    recordPull(HexFormat.of().formatHex(blockHash), false, peer);
+    recordPull(HexFormat.of().formatHex(blockHash), slot, false, peer);
   }
 
   @Override
   public void onPull(byte[] blockHash, long slot, String peer, DiffusionPath path) {
-    recordPull(HexFormat.of().formatHex(blockHash), path.isRelayEgress(), peer);
+    recordPull(HexFormat.of().formatHex(blockHash), slot, path.isRelayEgress(), peer);
+  }
+
+  private boolean shouldStashUnregistered(long slot) {
+    long high = observeSlot(slot);
+    return high == Long.MIN_VALUE || slot >= high - STASH_SLOT_WINDOW;
+  }
+
+  private long observeSlot(long slot) {
+    return highestObservedSlot.accumulateAndGet(slot, Math::max);
   }
 
   /** Record the first announce for {@code key} into the direct or relay bucket. */
-  private void recordAnnounce(String key, boolean relay) {
+  private void recordAnnounce(String key, long slot, boolean relay) {
     long t = nowNanos.getAsLong();
     Entry e = entries.get(key);
     if (e != null) {
+      observeSlot(slot);
       // first announce wins, per bucket
       (relay ? e.relayAnnounceNanos : e.announceNanos).compareAndSet(Long.MIN_VALUE, t);
+      return;
+    }
+    if (!shouldStashUnregistered(slot)) {
       return;
     }
     // #102: the header may be served before register() runs for a freshly-forged block (append
@@ -363,18 +392,18 @@ public final class DiffusionTracker implements DiffusionObserver {
     // backfills it. Bounded — most stashed hashes are non-forged catch-up serves that are never
     // registered, so evict oldest.
     Map<String, Long> stash = relay ? pendingRelayAnnounce : pendingAnnounce;
-    if (stash.size() >= MAX_PENDING_ANNOUNCE) {
-      var it = stash.keySet().iterator();
-      if (it.hasNext()) {
-        it.next();
-        it.remove();
-      }
-    }
     stash.putIfAbsent(key, t);
   }
 
   /** Append a pull time for {@code key} into the direct or relay bucket (capped at MAX_PULLS). */
-  private void recordPull(String key, boolean relay, String peer) {
+  private void recordPull(String key, long slot, boolean relay, String peer) {
+    Entry e = entries.get(key);
+    if (e == null && !shouldStashUnregistered(slot)) {
+      return;
+    }
+    if (e != null) {
+      observeSlot(slot);
+    }
     long t = nowNanos.getAsLong();
     boolean external = isExternalPeer(peer, relay);
     // #170: read the RTT the KeepAlive prover already recorded for this peer (NaN when unknown) and
@@ -382,7 +411,6 @@ public final class DiffusionTracker implements DiffusionObserver {
     // for the forge-pull-detail file. Reading, not measuring — no extra network I/O.
     double rttMillis = rttMillisForPeer.applyAsDouble(peer);
     PullDetail detail = new PullDetail(t, peer, rttMillis, classifyPullPath(peer, relay));
-    Entry e = entries.get(key);
     if (e == null) {
       recordPendingPull(key, relay, detail, external);
       return;
@@ -392,14 +420,11 @@ public final class DiffusionTracker implements DiffusionObserver {
 
   private void recordPendingPull(String key, boolean relay, PullDetail detail, boolean external) {
     Map<String, PendingPulls> stash = relay ? pendingRelayPull : pendingPull;
-    if (!stash.containsKey(key) && stash.size() >= MAX_PENDING_PULL) {
-      var it = stash.keySet().iterator();
-      if (it.hasNext()) {
-        it.next();
-        it.remove();
-      }
+    PendingPulls bucket;
+    synchronized (stash) {
+      bucket = stash.computeIfAbsent(key, ignored -> new PendingPulls());
     }
-    stash.computeIfAbsent(key, ignored -> new PendingPulls()).add(detail, external);
+    bucket.add(detail, external);
   }
 
   /**

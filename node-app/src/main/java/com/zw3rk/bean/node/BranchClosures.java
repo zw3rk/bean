@@ -122,7 +122,7 @@ final class BranchClosures {
     if (!view.isDijkstra()) {
       return null;
     }
-    return EbFoldingBlockSink.branchLink(view.raw()).orElse(new Link(null, false, false));
+    return EbFoldingBlockSink.branchLink(view).orElse(new Link(null, false, false));
   }
 
   /**

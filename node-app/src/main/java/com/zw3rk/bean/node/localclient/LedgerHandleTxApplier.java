@@ -460,7 +460,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
    * validation cannot advance the state.
    */
   static DijkstraLedgerValidator.UtxoView viewOf(LedgerHandle state) {
-    return input -> state.get(input.txIdReadOnly(), input.index()).map(ConwayTx::decodeTxOutEntry);
+    Map<Transaction.Input, java.util.Optional<UtxoEntry>> memo = new HashMap<>();
+    return input ->
+        memo.computeIfAbsent(
+            input,
+            key -> state.get(key.txIdReadOnly(), key.index()).map(ConwayTx::decodeTxOutEntry));
   }
 
   /** Human-readable detail for a failing CON7-1 Phase-2 outcome (collect errors or failed runs). */

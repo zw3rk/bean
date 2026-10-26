@@ -1230,8 +1230,11 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
+    LeiosHeaderFacts facts =
+        pre.decoded() && pre.view() != null
+            ? leiosHeaderFacts(pre.view())
+            : leiosHeaderFacts(pre.rawBlock());
     if (pre.endorserBlockTxBodies().isEmpty()) {
-      LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
       if (facts != null
           && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
         applyBlock(pre.point(), pre.rawBlock());
@@ -1245,7 +1248,6 @@ public final class EbFoldingBlockSink implements BlockSink {
       // path where the enforce switch did not act. Under MONITOR this only counts (the fold is
       // unchanged); under ENFORCE an INVALID/UNVERIFIABLE certificate rejects the block, exactly
       // as on the gating path.
-      LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
       if (facts != null
           && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
         observeCertificate(pre.point(), facts);
@@ -1355,6 +1357,13 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   static Optional<BranchClosures.Link> branchLink(byte[] rawBlock) {
     LeiosHeaderFacts facts = leiosHeaderFacts(rawBlock);
+    return facts == null
+        ? Optional.empty()
+        : Optional.of(new BranchClosures.Link(facts.announced(), facts.certified(), true));
+  }
+
+  static Optional<BranchClosures.Link> branchLink(BlockView view) {
+    LeiosHeaderFacts facts = leiosHeaderFacts(view);
     return facts == null
         ? Optional.empty()
         : Optional.of(new BranchClosures.Link(facts.announced(), facts.certified(), true));
@@ -1781,10 +1790,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   private static boolean bodyHasTxs(BlockView view) {
     try {
       if (view.isNonSegregatedDijkstra()) {
-        return !com.zw3rk.bean.consensus.NonSegregatedBlockBody.decode(
-                view.bodySegments().get(0))
-            .transactions()
-            .isEmpty();
+        return com.zw3rk.bean.consensus.NonSegregatedBlockBody.hasTransactions(
+            view.bodySegments().get(0));
       }
       return !com.zw3rk.bean.ledger.conway.ConwayTx.rawItems(view.bodySegments().get(0))
           .isEmpty();
@@ -1795,8 +1802,15 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   private static LeiosHeaderFacts leiosHeaderFacts(byte[] rawBlock) {
     try {
-      BlockView view = BlockView.decode(rawBlock);
-      if (!view.isDijkstra()) {
+      return leiosHeaderFacts(BlockView.decode(rawBlock));
+    } catch (RuntimeException undecodable) {
+      return null; // never wedge the fold on a header we cannot parse — body-only apply
+    }
+  }
+
+  private static LeiosHeaderFacts leiosHeaderFacts(BlockView view) {
+    try {
+      if (view == null || !view.isDijkstra()) {
         return null; // only Dijkstra headers carry Leios fields
       }
       PraosHeader header = PraosHeader.decode(view.headerCbor());

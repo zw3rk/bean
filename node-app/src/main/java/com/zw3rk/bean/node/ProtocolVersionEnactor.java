@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -49,8 +48,7 @@ import java.util.function.Supplier;
  */
 public final class ProtocolVersionEnactor implements BlockSink {
 
-  private static final System.Logger LOG =
-      System.getLogger(ProtocolVersionEnactor.class.getName());
+  private static final System.Logger LOG = System.getLogger(ProtocolVersionEnactor.class.getName());
 
   private final Supplier<byte[]> currentPParams;
   private boolean loggedSignal;
@@ -67,7 +65,7 @@ public final class ProtocolVersionEnactor implements BlockSink {
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     try {
-      BlockView block = BlockView.decode(rawBlock);
+      BlockView block = BlockView.decodeHeaderOnly(rawBlock);
       if (!block.isConway()) {
         return; // only the Conway tip carries a protocol version we serve
       }
@@ -77,6 +75,24 @@ public final class ProtocolVersionEnactor implements BlockSink {
       // recoverable, a wedged follower is not.
       LOG.log(System.Logger.Level.WARNING, "protocol-version enactment skipped for a block: " + e);
     }
+  }
+
+  @Override
+  public synchronized void applyDecoded(com.zw3rk.bean.consensus.runtime.PreDecodedBlock pre) {
+    if (pre.decoded() && pre.view() != null) {
+      try {
+        BlockView block = pre.view();
+        if (!block.isConway()) {
+          return;
+        }
+        observe(block.header().protocolMajor(), block.header().protocolMinor());
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING, "protocol-version enactment skipped for a block: " + e);
+      }
+      return;
+    }
+    applyBlock(pre.point(), pre.rawBlock());
   }
 
   /**

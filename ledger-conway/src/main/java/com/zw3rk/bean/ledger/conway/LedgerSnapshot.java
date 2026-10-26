@@ -62,14 +62,14 @@ public final class LedgerSnapshot {
 
     CborWriter w = new CborWriter();
     w.writeArrayHeader(4);
-    w.writeUInt(3); // v2 reference scripts + v3 discriminated payment address
+    w.writeUInt(4); // v2 reference scripts + v3 discriminated payment address + v4 output datum
     w.writeUInt(tip.slot());
     w.writeBytes(tip.hash());
     w.writeArrayHeader(entries.size());
     for (Map.Entry<Transaction.Input, UtxoEntry> e : entries) {
       Transaction.Input in = e.getKey();
       UtxoEntry entry = e.getValue();
-      w.writeArrayHeader(8); // v2 reference-script tuple + v3 payment-address tuple
+      w.writeArrayHeader(9); // v2 ref-script tuple + v3 payment-address tuple + v4 datum tuple
       w.writeBytes(in.txId());
       w.writeUInt(in.index());
       w.writeUInt(entry.coin());
@@ -95,6 +95,7 @@ public final class LedgerSnapshot {
       }
       writeRefScript(w, entry); // v2: the reference script (HE-C1) — so it survives a save/resume
       writePaymentAddress(w, entry.paymentAddress(), entry.stakingCredential());
+      writeDatum(w, entry.datum()); // v4: output datum (R50-STO1)
     }
     return w.toByteArray();
   }
@@ -172,12 +173,26 @@ public final class LedgerSnapshot {
     }
   }
 
+  /** Persist the output's optional datum (absent, 32-byte datum hash, or inline Plutus data). */
+  private static void writeDatum(CborWriter w, Transaction.Output.OutputDatum datum) {
+    w.writeArrayHeader(2); // [tag, bytes]: 0 none, 1 datum hash, 2 inline datum
+    if (datum == null) {
+      w.writeUInt(0).writeBytes(new byte[0]);
+    } else if (datum.hash() != null) {
+      w.writeUInt(1).writeBytes(datum.hash());
+    } else if (datum.inline() != null) {
+      w.writeUInt(2).writeBytes(datum.inline());
+    } else {
+      w.writeUInt(0).writeBytes(new byte[0]);
+    }
+  }
+
   /** Decode a snapshot produced by {@link #encode}. */
   public static Loaded decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     r.readArrayHeader(); // [version, slot, hash, entries]
     long version = r.readUInt();
-    if (version != 1 && version != 2 && version != 3) {
+    if (version < 1 || version > 4) {
       throw new IllegalStateException("unknown ledger-snapshot version " + version);
     }
     LedgerPoint tip = new LedgerPoint(r.readUInt(), CborSegments.bytes(r.readByteString()));
@@ -214,6 +229,9 @@ public final class LedgerSnapshot {
           version >= 2 ? readEntryV2(r, coin, cred, ma) : new UtxoEntry(coin, cred, ma);
       if (version >= 3) {
         entry = withPaymentAddress(entry, readPaymentAddress(r, cred));
+      }
+      if (version >= 4) {
+        entry = withDatum(entry, readDatum(r));
       }
       utxo.put(new Transaction.Input(txId, index), entry);
     }
@@ -345,6 +363,47 @@ public final class LedgerSnapshot {
         entry.datum(),
         entry.refScriptSize(),
         decoded.paymentAddress());
+  }
+
+  private static Transaction.Output.OutputDatum readDatum(CborReader r) {
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalStateException("invalid datum snapshot tuple");
+    }
+    int tag = new StrictCborReader(r).readSmallTag(2);
+    byte[] bytes = CborSegments.bytes(r.readByteString());
+    return switch (tag) {
+      case 0 -> {
+        if (bytes.length != 0) {
+          throw new IllegalStateException("absent datum must carry empty bytes");
+        }
+        yield null;
+      }
+      case 1 -> {
+        if (bytes.length != 32) {
+          throw new IllegalStateException("datum hash must be 32 bytes, got " + bytes.length);
+        }
+        yield new Transaction.Output.OutputDatum(bytes, null);
+      }
+      case 2 -> new Transaction.Output.OutputDatum(null, bytes);
+      default -> throw new IllegalStateException("unknown datum snapshot tag " + tag);
+    };
+  }
+
+  private static UtxoEntry withDatum(UtxoEntry entry, Transaction.Output.OutputDatum datum) {
+    if (datum == null && entry.datum() == null) {
+      return entry;
+    }
+    return new UtxoEntry(
+        entry.coin(),
+        entry.paymentCredential(),
+        entry.stakingCredential(),
+        entry.assets(),
+        entry.referenceScript(),
+        entry.referenceNativeScript(),
+        entry.referenceScriptHash(),
+        datum,
+        entry.refScriptSize(),
+        entry.paymentAddress());
   }
 
   private static int compareInputs(
