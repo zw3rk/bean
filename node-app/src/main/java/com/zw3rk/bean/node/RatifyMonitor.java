@@ -1969,10 +1969,12 @@ public final class RatifyMonitor implements BlockSink {
       return List.of();
     }
     // L-GOVPARAM: the same enacted set, as parameter updates. Isolated from the ids: a consumer
-    // failure must not cost the deposit return its enacted set.
+    // failure must not cost the deposit return its enacted set, but it does leave the governed
+    // parameter schedules missing this boundary's update, so count it with enactCandidateFailures.
     try {
       enactedParameterUpdates.accept(epoch, parameterUpdatesOf(ids));
     } catch (RuntimeException e) {
+      enactCandidateFailures.incrementAndGet();
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not delivered: " + e);
