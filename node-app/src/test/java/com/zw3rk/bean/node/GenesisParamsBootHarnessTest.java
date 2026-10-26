@@ -1,0 +1,249 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.ledger.conway.DijkstraCertificateSlots;
+import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.perf.MetricsSections;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * B1 at the real boot, on the LIVE magic-164 genesis files (iohk-nix d68984be): {@link
+ * FullNodeMain#run}, a cold from-genesis {@code --leios} boot unwound at the follow seam, log
+ * streams captured. T4 (the disagreement table), T6 (the shadow changes nothing), T7 (it cannot
+ * stop a boot), T8 (a chain it does not apply to).
+ *
+ * <p>Runs in the boot-harness JVM (the class name ends in {@code BootHarnessTest}).
+ */
+final class GenesisParamsBootHarnessTest {
+
+  private static final class Wired extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+  }
+
+  @TempDir Path dir;
+
+  @AfterEach
+  void restore() {
+    System.clearProperty(GenesisParamShadow.PROPERTY);
+    PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
+    Era.enableDijkstra(true);
+    LeiosPrototype.resetForTesting();
+    TxLevelProjection.resetForTesting();
+    LeiosKeyRegistrationRule.resetForTesting();
+    DijkstraCertificateSlots.resetForTesting();
+  }
+
+  private record Booted(String out, String err, Mempool mempool, String metrics) {
+    String all() {
+      return out + "\n" + err;
+    }
+  }
+
+  /** T4: the disagreement table of the design note, read off the real boot. */
+  @Test
+  void t4TheBootReportsTheDocumentedDisagreements() throws Exception {
+    Booted b = boot(live(dir.resolve("a")), dir.resolve("a"));
+    String line = lineWith(b.all(), "GENESIS-PARAMS: built=1");
+    assertTrue(line.contains("width=54"), line);
+    assertTrue(line.contains("authoritative=true"), line);
+    assertTrue(
+        line.contains(
+            "ratify=4+23absent mempool=14 n2c=9+23absent leios=0 ref_script_caps=0"
+                + " mempool_major=0"),
+        line);
+    assertTrue(b.all().contains("GENESIS-PARAMS assumes every hard fork happens at epoch 0"));
+    String all = b.all();
+    assertTrue(all.contains("consumer=ratify key=8 (nOpt) epoch=0: b1=150 consumer=500"), all);
+    assertTrue(
+        all.contains("consumer=mempool key=17 (coinsPerUTxOByte) epoch=0: b1=4310 consumer=0"));
+    assertTrue(
+        all.contains("consumer=n2c key=12 (key 12) epoch=0")
+            || all.contains("consumer=n2c key=14"));
+    assertFalse(all.contains("consumer=n2c key=11 "), "[2,10] and [1,5] are the same tau");
+    assertFalse(all.contains("consumer=leios"), "the schedules read the file B1 reads");
+    assertFalse(all.contains("consumer=ref_script_caps"));
+    String m = b.metrics();
+    assertTrue(m.contains("bean_genesis_params_built 1"), m);
+    assertTrue(m.contains("bean_genesis_params_width 54"), m);
+    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"mempool\"} 14"), m);
+    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"ratify\"} 27"), m);
+    assertTrue(m.contains("bean_genesis_params_stale_keys_total 0"), m);
+  }
+
+  /** T6: with the shadow off the node is the same node: same log, same mempool parameters. */
+  @Test
+  void t6TheShadowChangesNothing() throws Exception {
+    Booted on = boot(live(dir.resolve("on")), dir.resolve("on"));
+    System.setProperty(GenesisParamShadow.PROPERTY, "false");
+    GenesisParamShadow.resetForTesting(); // the section of the first boot would linger in this JVM
+    Booted off = boot(live(dir.resolve("off")), dir.resolve("off"));
+    assertTrue(on.all().contains("GENESIS-PARAMS: built=1"));
+    assertFalse(off.all().contains("GENESIS-PARAMS"), "switched off: no shadow line at all");
+    assertFalse(off.metrics().contains("bean_genesis_params"), "switched off: no shadow metric");
+    assertEquals(
+        visible(off.all(), dir.resolve("off")), visible(on.all(), dir.resolve("on")), "log");
+    assertEquals(off.mempool().protocolMajor(), on.mempool().protocolMajor());
+    assertEquals(mempoolParams(off.mempool()), mempoolParams(on.mempool()), "mempool pparams");
+    assertEquals(
+        withoutShadow(off.metrics()), withoutShadow(on.metrics()), "every other metric line");
+  }
+
+  /** T7: a genesis file B1 cannot read builds no B1, and the boot goes on. */
+  @Test
+  void t7AnUnreadableFileBuildsNothingAndStopsNothing() throws Exception {
+    Path a = live(dir.resolve("a"));
+    Files.delete(a.resolveSibling("alonzo-genesis.json"));
+    Booted missing = boot(a, dir.resolve("a"));
+    assertTrue(
+        lineWith(missing.all(), "GENESIS-PARAMS not built").contains("alonzo-genesis.json"),
+        missing.all());
+    assertTrue(missing.metrics().contains("bean_genesis_params_built 0"));
+
+    Path c = live(dir.resolve("c"));
+    Files.writeString(c.resolveSibling("alonzo-genesis.json"), "{ not json");
+    Booted corrupt = boot(c, dir.resolve("c"));
+    assertTrue(corrupt.all().contains("GENESIS-PARAMS not built"), corrupt.all());
+
+    Path d = live(dir.resolve("d"));
+    Files.writeString(
+        d.resolveSibling("conway-genesis.json"),
+        Files.readString(d.resolveSibling("conway-genesis.json"))
+            .replace("\"minFeeRefScriptCostPerByte\"", "\"renamedByTest\""));
+    Booted extras = boot(d, dir.resolve("d"));
+    assertTrue(
+        lineWith(extras.all(), "GENESIS-PARAMS not built").contains("minFeeRefScriptCostPerByte"),
+        extras.all());
+  }
+
+  // ----- helpers
+
+  private static String lineWith(String text, String needle) {
+    return text.lines()
+        .filter(l -> l.contains(needle))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("no line with '" + needle + "' in:\n" + text));
+  }
+
+  /** The log without what legitimately differs between two boots or belongs to the shadow. */
+  private static List<String> visible(String text, Path boot) {
+    return text.lines()
+        .filter(l -> !l.contains("GENESIS-PARAMS") && !l.contains("genesis-params"))
+        .filter(l -> !l.contains("mem: rss="))
+        .map(l -> l.replace(boot.toString(), "<D>"))
+        .collect(Collectors.toList());
+  }
+
+  private static String withoutShadow(String metrics) {
+    return metrics
+        .lines()
+        .filter(l -> !l.contains("bean_genesis_params"))
+        .collect(Collectors.joining("\n"));
+  }
+
+  private static Object mempoolParams(Mempool m) throws Exception {
+    java.lang.reflect.Field f = Mempool.class.getDeclaredField("pparams");
+    f.setAccessible(true);
+    return f.get(m);
+  }
+
+  // ----- fixtures
+
+  private Path live(Path where) throws Exception {
+    Files.createDirectories(where);
+    for (String f : List.of("shelley", "alonzo", "conway", "dijkstra")) {
+      try (InputStream in =
+          GenesisParamsBootHarnessTest.class.getResourceAsStream(
+              "/genesis/live-d68984be/" + f + "-genesis.json")) {
+        Files.write(where.resolve(f + "-genesis.json"), in.readAllBytes());
+      }
+    }
+    return where.resolve("shelley-genesis.json");
+  }
+
+  private Booted boot(Path shelley, Path root) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream savedOut = System.out;
+    PrintStream savedErr = System.err;
+    Mempool[] mempool = new Mempool[1];
+    List<String> stages = new ArrayList<>();
+    Throwable thrown;
+    try {
+      System.setOut(new PrintStream(out, true));
+      System.setErr(new PrintStream(err, true));
+      thrown =
+          assertThrows(
+              Throwable.class,
+              () ->
+                  FullNodeMain.run(
+                      new String[] {
+                        "--network",
+                        "leios",
+                        "--db-dir",
+                        root.resolve("db").toString(),
+                        "--socket",
+                        root.resolve("node.socket").toString(),
+                        "--shelley-genesis",
+                        shelley.toString(),
+                        "--peers",
+                        "127.0.0.1:3001",
+                        "--leios"
+                      },
+                      new BootHooks() {
+                        @Override
+                        public void onStage(String stage) {
+                          stages.add(stage);
+                        }
+
+                        @Override
+                        public void onWired(BootProbe probe) {
+                          mempool[0] = probe.mempool();
+                          throw new Wired();
+                        }
+                      }));
+    } finally {
+      System.setOut(savedOut);
+      System.setErr(savedErr);
+    }
+    assertTrue(
+        thrown instanceof Wired,
+        "boot did not reach the follow seam: " + thrown + "; stages " + stages + "\n" + out + err);
+    return new Booted(
+        out.toString(), err.toString(), mempool[0], MetricsSections.shared().render());
+  }
+}

@@ -335,6 +335,29 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
   (rc-2026w42 · …)`.
 
+## From-genesis parameter shadow (B1)
+
+A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key
+`dijkstra-genesis.json`) builds the 54 initial parameters from `shelley-genesis.json`,
+`alonzo-genesis.json`, `conway-genesis.json` and `dijkstra-genesis.json` (all beside the shelley
+genesis; `alonzo-genesis.json` is read only for this) and compares them with what the mempool, the
+RATIFY monitor, N2C, the Leios schedule and the reference-script cap schedule use. It only logs and
+counts. Nothing reads its result.
+
+- `-Dcardano.bean.genesisparams.shadow=false` switches it off (default on).
+- It assumes every hard fork happens at epoch 0: bean does not read `Test*HardForkAtEpoch`. Any other
+  chain logs `GENESIS-PARAMS not built: <reason>`.
+- Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=14
+  ...` at boot; `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
+  consumer=<v>` once per (consumer, key, epoch) (during the boot re-fold a repeat of the same two values
+  is folded into one summary line when the re-fold ends); `[genesis-params] key <k> (<name>) enacted
+  entering epoch <e> but deferred` when an enacted change touches a key that stays at its genesis value
+  (keys 0 to 33 and 36 to 39; followed: 34, 35, 40 to 48 and the protocol version).
+- Metrics: `bean_genesis_params_built`, `bean_genesis_params_width`,
+  `bean_genesis_params_disagreements_total{consumer}`, `bean_genesis_params_disagreeing_keys{consumer}`,
+  `bean_genesis_params_stale_keys_total`, `bean_genesis_params_stale_keys`,
+  `bean_genesis_params_fold_failed_total`, `bean_genesis_params_shadow_nanos_total`.
+
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 
 Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before

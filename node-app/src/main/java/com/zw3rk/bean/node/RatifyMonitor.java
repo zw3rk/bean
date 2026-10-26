@@ -243,6 +243,19 @@ public final class RatifyMonitor implements BlockSink {
     this.rolledBackToEpoch = sink == null ? epoch -> {} : sink;
   }
 
+  /**
+   * B1 (shadow only): told the protocol version of each candidate the monitor delivers to its enact
+   * consumer, with the same epoch that consumer receives (the ENTERING epoch). Nobody by default. A
+   * throw is swallowed: the shadow must never cost the boundary its enactment.
+   */
+  private BiConsumer<Long, Governance.ProtocolVersion> enactedVersion = (epoch, version) -> {};
+
+  /** Install the {@link #enactedVersion} tap; {@code null} restores the no-op default. */
+  public synchronized void setEnactedVersionSink(
+      BiConsumer<Long, Governance.ProtocolVersion> sink) {
+    this.enactedVersion = sink == null ? (epoch, version) -> {} : sink;
+  }
+
   /** WS48: the committee each freeze records; {@code null} when nothing tracks one. */
   private Supplier<CommitteeMembership> committee = () -> null;
 
@@ -2332,6 +2345,11 @@ public final class RatifyMonitor implements BlockSink {
     PendingEnact p = pendingEnact;
     if (p == null) {
       return;
+    }
+    try {
+      enactedVersion.accept(p.epoch(), Enact.protocolVersionOf(p.pparams()));
+    } catch (RuntimeException shadowOnly) {
+      // B1 is shadow only: an unreadable version or a failing tap changes nothing here.
     }
     try {
       enact.accept(p.epoch(), p.pparams());

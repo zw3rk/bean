@@ -279,6 +279,9 @@ final class ValidationStage {
         ledgerContext.refoldedBlocks(),
         ratifyMonitor,
         Boolean.getBoolean(ParamScheduleAuthority.REFUSE_PROPERTY));
+    if (ledgerContext.genesisParams() != null) {
+      ledgerContext.genesisParams().report(decision); // B1: the boot table line, shadow only
+    }
   }
 
   /**

@@ -1,0 +1,602 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.ledger.conway.GenesisPParams;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.node.genesis.GenesisParamInputs;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosParamsSchedule;
+import com.zw3rk.bean.node.perf.MetricsSections;
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
+
+/**
+ * B1 (shadow only): builds {@link GenesisParamState} on a from-genesis boot and compares it with
+ * what each consumer uses, at boot and at each epoch boundary. It logs and counts. It reads from
+ * the consumers and writes to none of them, and nothing it computes reaches a decision.
+ *
+ * <p>Default on; {@code -Dcardano.bean.genesisparams.shadow=false} switches it off. Every entry
+ * point swallows its own failure (counted), so the RATIFY monitor's lock and the follow thread
+ * never see an exception from here.
+ *
+ * <p>Logging: one WARNING per (consumer, key, epoch). While the boot re-fold runs, a standing
+ * disagreement (the same two values as at the previous epoch) is folded into one summary line per
+ * consumer when the re-fold ends ({@link #endRefold}); a new fact is always logged.
+ */
+final class GenesisParamShadow {
+
+  private static final System.Logger LOG = System.getLogger(GenesisParamShadow.class.getName());
+
+  /** The off switch. */
+  static final String PROPERTY = "cardano.bean.genesisparams.shadow";
+
+  /** The protocol major B1 assumes (shelley-genesis); see {@link #create}. */
+  static final long ASSUMED_MAJOR = 12;
+
+  private static final int SEEN_CAP = 16_384;
+
+  /** The consumers compared. */
+  enum Who {
+    RATIFY("ratify"),
+    MEMPOOL("mempool"),
+    N2C("n2c"),
+    LEIOS("leios"),
+    CAPS("ref_script_caps"),
+    MAJOR("mempool_major");
+
+    final String label;
+
+    Who(String label) {
+      this.label = label;
+    }
+  }
+
+  /**
+   * What the consumers hold, as suppliers so a later value is read when asked.
+   *
+   * @param ratifyHolder RATIFY's own parameter array
+   * @param mempoolBase the parameters the from-genesis mempool was armed with, or {@code null}
+   * @param mempoolMajor the mempool's protocol major
+   * @param n2c the array N2C serves
+   */
+  record Sources(
+      Supplier<byte[]> ratifyHolder,
+      ProtocolParams mempoolBase,
+      RefScriptCapSchedule caps,
+      LeiosParamsSchedule leios,
+      IntSupplier mempoolMajor,
+      byte[] n2c,
+      LeiosPrototype generation,
+      long slotLengthMs,
+      long sizeRb) {}
+
+  /** One disagreement: the update key, B1's value and the consumer's. */
+  record Diff(int key, String b1, String consumer) {
+    boolean absent() {
+      return "absent".equals(consumer);
+    }
+  }
+
+  private final GenesisParamState state;
+  private final String notBuilt;
+  private final Sources src;
+
+  private final Set<Long> seen = new LinkedHashSet<>();
+  private final EnumMap<Who, Long> disagreements = new EnumMap<>(Who.class);
+  private final EnumMap<Who, Integer> disagreeingNow = new EnumMap<>(Who.class);
+  private final int[] bootWrong = new int[Who.values().length];
+  private final int[] bootAbsent = new int[Who.values().length];
+  private final Map<String, String> lastValues = new HashMap<>();
+  private final Map<String, long[]> folded = new HashMap<>();
+  private boolean live;
+  private long failures;
+  private long nanos;
+  private boolean failureLogged;
+
+  /** The previous registration, so a second boot in one JVM (a test) does not double the lines. */
+  private static MetricsSections.Registration registration;
+
+  /** Drop the metric section of an earlier boot in this JVM. For tests. */
+  static synchronized void resetForTesting() {
+    if (registration != null) {
+      registration.close();
+      registration = null;
+    }
+  }
+
+  GenesisParamShadow(GenesisParamState state, String notBuilt, Sources src) {
+    this.state = state;
+    this.notBuilt = notBuilt;
+    this.src = src;
+    for (Who w : Who.values()) {
+      disagreements.put(w, 0L);
+      disagreeingNow.put(w, 0);
+    }
+  }
+
+  static boolean enabled() {
+    return !"false".equalsIgnoreCase(System.getProperty(PROPERTY));
+  }
+
+  /**
+   * Build B1 for a from-genesis boot and compare it at genesis, or {@code null} when the shadow is
+   * switched off. A boot B1 cannot be built for still returns a shadow (with the reason, and the
+   * {@code built} gauge at 0), and logs one line.
+   *
+   * <p>The era path is an ASSUMPTION: bean reads neither the node config nor its {@code
+   * Test*HardForkAtEpoch} keys. B1 takes a chain whose shelley genesis states protocol major 12 and
+   * whose dijkstra genesis has the 24 keys of rc-2026w41 to be born in the Dijkstra era, every
+   * earlier era crossed at slot 0 (iohk-nix {@code leios-config.nix} sets all of them to 0).
+   */
+  static GenesisParamShadow create(Path shelleyGenesisFile, ShelleyGenesis shelley, Sources src) {
+    if (!enabled()) {
+      return null;
+    }
+    GenesisParamState state = null;
+    String why = null;
+    try {
+      if (shelley.protocolMajor() != ASSUMED_MAJOR) {
+        why = "shelley-genesis protocol major " + shelley.protocolMajor() + " is not 12";
+      } else {
+        state =
+            new GenesisParamState(
+                GenesisPParams.build(GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley)));
+      }
+    } catch (IOException | RuntimeException e) {
+      why = e.getMessage() == null ? e.toString() : e.getMessage();
+    }
+    GenesisParamShadow shadow = new GenesisParamShadow(state, why, src);
+    shadow.register();
+    if (state == null) {
+      LOG.log(System.Logger.Level.INFO, "GENESIS-PARAMS not built: " + why);
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "GENESIS-PARAMS assumes every hard fork happens at epoch 0 (shelley protocol major 12 and"
+              + " a 24-key dijkstra genesis); bean does not read Test*HardForkAtEpoch. Shadow only:"
+              + " it logs and counts, nothing reads it.");
+      shadow.compareBoot();
+    }
+    return shadow;
+  }
+
+  GenesisParamState state() {
+    return state;
+  }
+
+  boolean built() {
+    return state != null;
+  }
+
+  // ----------------------------------------------------------------------------------- feeds
+
+  /** The RATIFY monitor's enacted updates for the ENTERING {@code epoch} (every boundary). */
+  synchronized void onEnacted(long epoch, List<byte[]> updates) {
+    if (state == null) {
+      return;
+    }
+    long t0 = System.nanoTime();
+    try {
+      state.enact(epoch, updates);
+      compareBoundary(epoch);
+    } catch (RuntimeException e) {
+      failed("boundary " + epoch, e);
+    } finally {
+      nanos += System.nanoTime() - t0;
+    }
+  }
+
+  /** The protocol version the monitor enacted, in force from {@code epoch}. */
+  synchronized void onVersion(long epoch, Governance.ProtocolVersion version) {
+    if (state == null) {
+      return;
+    }
+    try {
+      state.enactVersion(epoch, version.major(), version.minor());
+    } catch (RuntimeException e) {
+      failed("version " + epoch, e);
+    }
+  }
+
+  /** A rollback to a point in {@code epoch}. */
+  synchronized void onRollback(long epoch) {
+    if (state == null) {
+      return;
+    }
+    try {
+      state.discardAfter(epoch);
+    } catch (RuntimeException e) {
+      failed("rollback " + epoch, e);
+    }
+  }
+
+  /** The boot re-fold is over: from here every disagreement is logged as it happens. */
+  synchronized void endRefold() {
+    live = true;
+    for (Map.Entry<String, long[]> e : folded.entrySet()) {
+      long[] f = e.getValue();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              Locale.ROOT,
+              "[genesis-params] re-fold: %s %s differed at %d further epoch(s) with the same two"
+                  + " values (first %d, last %d)",
+              e.getKey().split("\\|")[0],
+              e.getKey().split("\\|")[1],
+              f[0],
+              f[1],
+              f[2]));
+    }
+    folded.clear();
+  }
+
+  private void failed(String what, RuntimeException e) {
+    failures++;
+    if (!failureLogged) {
+      failureLogged = true;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[genesis-params] shadow failed at " + what + " (counted, not repeated): " + e);
+    }
+  }
+
+  // ----------------------------------------------------------------------------- comparisons
+
+  private void compareBoot() {
+    try {
+      compareAll(0, 0, true);
+    } catch (RuntimeException e) {
+      failed("boot", e);
+    }
+  }
+
+  private void compareBoundary(long epoch) {
+    compareAll(epoch, Math.max(0, epoch - 1), false);
+  }
+
+  private void compareAll(long epoch, long ratifyEpoch, boolean boot) {
+    byte[] holder = src.ratifyHolder() == null ? null : src.ratifyHolder().get();
+    if (holder != null) {
+      observe(Who.RATIFY, epoch, compareArrays(state.enactedArrayFor(ratifyEpoch), holder), boot);
+    }
+    if (boot && src.n2c() != null) {
+      observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(0), src.n2c()), true);
+    }
+    ProtocolParams b1 = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));
+    if (src.mempoolBase() != null) {
+      ProtocolParams mp =
+          src.caps() != null ? src.caps().applyTo(src.mempoolBase(), epoch) : src.mempoolBase();
+      observe(Who.MEMPOOL, epoch, compareMempool(b1, mp), boot);
+    }
+    if (src.caps() != null) {
+      observe(
+          Who.CAPS,
+          epoch,
+          compareCaps(b1, src.caps().applyTo(new ProtocolParams(0, 0), epoch)),
+          boot);
+    }
+    if (src.leios() != null) {
+      observe(Who.LEIOS, epoch, compareLeios(epoch), boot);
+    }
+    if (src.mempoolMajor() != null) {
+      long mine = majorOf(state.servedArrayFor(epoch));
+      long theirs = src.mempoolMajor().getAsInt();
+      observe(
+          Who.MAJOR,
+          epoch,
+          mine == theirs
+              ? List.of()
+              : List.of(new Diff(14, Long.toString(mine), Long.toString(theirs))),
+          boot);
+    }
+  }
+
+  private static long majorOf(byte[] array) {
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(
+                GenesisPParams.slots(array).get(GenesisPParams.PROTOCOL_VERSION_INDEX)));
+    r.readArrayHeader();
+    return r.readUInt();
+  }
+
+  /** Entry by entry, rationals by value; an entry the consumer's array lacks is "absent". */
+  static List<Diff> compareArrays(byte[] b1Array, byte[] consumerArray) {
+    List<byte[]> mine = GenesisPParams.slots(b1Array);
+    List<byte[]> theirs = GenesisPParams.slots(consumerArray);
+    List<Diff> out = new ArrayList<>();
+    for (int i = 0; i < mine.size(); i++) {
+      int key =
+          i == GenesisPParams.PROTOCOL_VERSION_INDEX ? 14 : GenesisPParams.updateKeyOfIndex(i);
+      if (i >= theirs.size()) {
+        out.add(new Diff(key, ParamCbor.show(mine.get(i)), "absent"));
+      } else if (!ParamCbor.sameValue(mine.get(i), theirs.get(i))) {
+        out.add(new Diff(key, ParamCbor.show(mine.get(i)), ParamCbor.show(theirs.get(i))));
+      }
+    }
+    return out;
+  }
+
+  private static void field(List<Diff> out, int key, Object b1, Object consumer) {
+    if (!Objects.equals(b1, consumer)) {
+      out.add(new Diff(key, String.valueOf(b1), String.valueOf(consumer)));
+    }
+  }
+
+  static List<Diff> compareMempool(ProtocolParams b, ProtocolParams m) {
+    List<Diff> d = new ArrayList<>();
+    field(d, 0, b.minFeeA(), m.minFeeA());
+    field(d, 1, b.minFeeB(), m.minFeeB());
+    field(d, 2, b.maxBlockBodySize(), m.maxBlockBodySize());
+    field(d, 3, b.maxTxSize(), m.maxTxSize());
+    field(d, 4, b.maxBlockHeaderSize(), m.maxBlockHeaderSize());
+    field(d, 5, b.keyDeposit(), m.keyDeposit());
+    field(d, 6, b.poolDeposit(), m.poolDeposit());
+    field(d, 7, b.eMax(), m.eMax());
+    field(d, 16, b.minPoolCost(), m.minPoolCost());
+    field(d, 17, b.coinsPerUtxoByte(), m.coinsPerUtxoByte());
+    field(d, 18, models(b), models(m));
+    field(d, 19, b.priceMem() + " " + b.priceSteps(), m.priceMem() + " " + m.priceSteps());
+    field(
+        d,
+        20,
+        b.maxTxExUnitsMem() + "/" + b.maxTxExUnitsSteps(),
+        m.maxTxExUnitsMem() + "/" + m.maxTxExUnitsSteps());
+    field(
+        d,
+        21,
+        b.maxBlockExUnitsMem() + "/" + b.maxBlockExUnitsSteps(),
+        m.maxBlockExUnitsMem() + "/" + m.maxBlockExUnitsSteps());
+    field(d, 22, b.maxValSize(), m.maxValSize());
+    field(d, 23, b.collateralPercentage(), m.collateralPercentage());
+    field(d, 24, b.maxCollateralInputs(), m.maxCollateralInputs());
+    field(d, 30, b.govActionDeposit(), m.govActionDeposit());
+    field(d, 31, b.drepDeposit(), m.drepDeposit());
+    field(d, 33, b.minFeeRefScriptCostPerByte(), m.minFeeRefScriptCostPerByte());
+    field(d, 34, b.maxRefScriptSizePerBlock(), m.maxRefScriptSizePerBlock());
+    field(d, 35, b.maxRefScriptSizePerTx(), m.maxRefScriptSizePerTx());
+    field(d, 36, b.refScriptCostStride(), m.refScriptCostStride());
+    field(d, 37, b.refScriptCostMultiplier(), m.refScriptCostMultiplier());
+    return d;
+  }
+
+  private static String models(ProtocolParams p) {
+    StringBuilder s = new StringBuilder();
+    new java.util.TreeMap<>(p.costModels().byLanguage())
+        .forEach(
+            (l, v) ->
+                s.append('V')
+                    .append(l + 1)
+                    .append('=')
+                    .append(v.length)
+                    .append('#')
+                    .append(Integer.toHexString(java.util.Arrays.hashCode(v)))
+                    .append(' '));
+    return s.length() == 0 ? "none" : s.toString().trim();
+  }
+
+  static List<Diff> compareCaps(ProtocolParams b, ProtocolParams c) {
+    List<Diff> d = new ArrayList<>();
+    field(d, 34, b.maxRefScriptSizePerBlock(), c.maxRefScriptSizePerBlock());
+    field(d, 35, b.maxRefScriptSizePerTx(), c.maxRefScriptSizePerTx());
+    return d;
+  }
+
+  private List<Diff> compareLeios(long epoch) {
+    List<byte[]> e = GenesisPParams.slots(state.servedArrayFor(epoch));
+    Ratio q = ParamCbor.ratio(e.get(41));
+    LeiosParams mine =
+        LeiosParams.fromDijkstraGenesis(
+            src.generation(),
+            ParamCbor.uint(e.get(37)),
+            ParamCbor.uint(e.get(38)),
+            ParamCbor.uint(e.get(39)),
+            ParamCbor.uint(e.get(40)),
+            q.numerator().longValueExact(),
+            q.denominator().longValueExact(),
+            ParamCbor.uint(e.get(42)),
+            ParamCbor.uint(e.get(43)),
+            src.sizeRb(),
+            src.slotLengthMs());
+    List<Diff> d = new ArrayList<>();
+    field(d, 40, mine, src.leios().paramsFor(epoch));
+    CborReader r = new CborReader(MemorySegment.ofArray(e.get(44)));
+    r.readArrayHeader();
+    long mem = r.readUInt();
+    long steps = r.readUInt();
+    field(
+        d,
+        47,
+        (mem <= 0 ? Long.MAX_VALUE : mem) + "/" + (steps <= 0 ? Long.MAX_VALUE : steps),
+        src.leios().maxEbExUnitsMemFor(epoch) + "/" + src.leios().maxEbExUnitsStepsFor(epoch));
+    field(d, 48, ParamCbor.uint(e.get(45)), src.leios().maxRefScriptSizePerEbFor(epoch));
+    return d;
+  }
+
+  // ------------------------------------------------------------------------------- reporting
+
+  private void observe(Who who, long epoch, List<Diff> diffs, boolean boot) {
+    disagreeingNow.put(who, diffs.size());
+    if (boot) {
+      for (Diff d : diffs) {
+        if (d.absent()) {
+          bootAbsent[who.ordinal()]++;
+        } else {
+          bootWrong[who.ordinal()]++;
+        }
+      }
+    }
+    for (Diff d : diffs) {
+      long id = (epoch << 16) | ((long) who.ordinal() << 8) | d.key();
+      if (!seen.add(id)) {
+        continue;
+      }
+      if (seen.size() > SEEN_CAP) {
+        var it = seen.iterator();
+        it.next();
+        it.remove();
+      }
+      disagreements.merge(who, 1L, Long::sum);
+      String name = GenesisParamState.nameOfKey(d.key() == 14 ? 14 : d.key());
+      String pair = d.b1() + "|" + d.consumer();
+      String standing = who.label + "|key " + d.key() + " (" + name + ")";
+      if (!live && !boot && pair.equals(lastValues.get(standing))) {
+        long[] f = folded.computeIfAbsent(standing, k -> new long[] {0, epoch, epoch});
+        f[0]++;
+        f[2] = epoch;
+        continue;
+      }
+      lastValues.put(standing, pair);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              Locale.ROOT,
+              "[genesis-params] DISAGREE consumer=%s key=%d (%s) epoch=%d: b1=%s consumer=%s",
+              who.label,
+              d.key(),
+              name,
+              epoch,
+              d.b1(),
+              d.consumer()));
+    }
+  }
+
+  /** The boot table line, once the boot has the schedule decision. */
+  synchronized void report(ParamScheduleAuthority.Decision decision) {
+    if (state == null) {
+      return;
+    }
+    StringBuilder t = new StringBuilder();
+    for (Who w : Who.values()) {
+      if (t.length() > 0) {
+        t.append(' ');
+      }
+      t.append(w.label).append('=').append(bootWrong[w.ordinal()]);
+      if (bootAbsent[w.ordinal()] > 0) {
+        t.append('+').append(bootAbsent[w.ordinal()]).append("absent");
+      }
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            Locale.ROOT,
+            "GENESIS-PARAMS: built=1 width=%d authoritative=%s source=%s disagreements at genesis"
+                + " %s; stale keys now: %s",
+            GenesisPParams.WIDTH,
+            decision.authoritative(),
+            decision.source().label(),
+            t,
+            state.staleSince(Long.MAX_VALUE)));
+  }
+
+  private synchronized void register() {
+    if (registration != null) {
+      registration.close();
+    }
+    registration = MetricsSections.shared().register("genesis-params", this::prometheus);
+  }
+
+  synchronized String prometheus() {
+    StringBuilder out = new StringBuilder();
+    out.append(
+            "# HELP bean_genesis_params_built 1 when the shadow built the from-genesis parameter")
+        .append(" state (B1), 0 when it could not.\n")
+        .append("# TYPE bean_genesis_params_built gauge\n")
+        .append("bean_genesis_params_built ")
+        .append(state == null ? 0 : 1)
+        .append('\n');
+    if (state == null) {
+      return out.toString();
+    }
+    out.append("# HELP bean_genesis_params_width entries in the built parameter array.\n")
+        .append("# TYPE bean_genesis_params_width gauge\n")
+        .append("bean_genesis_params_width ")
+        .append(GenesisPParams.WIDTH)
+        .append('\n');
+    out.append("# HELP bean_genesis_params_disagreements_total Distinct (consumer, key, epoch)")
+        .append(" triples at which a consumer's value differed from B1, this process. The boot")
+        .append(" re-fold counts the historical epochs; resets at restart.\n")
+        .append("# TYPE bean_genesis_params_disagreements_total counter\n");
+    disagreements.forEach(
+        (w, n) ->
+            out.append("bean_genesis_params_disagreements_total{consumer=\"")
+                .append(w.label)
+                .append("\"} ")
+                .append(n)
+                .append('\n'));
+    out.append("# HELP bean_genesis_params_disagreeing_keys Keys at which the consumer differs")
+        .append(" from B1 at the newest comparison.\n")
+        .append("# TYPE bean_genesis_params_disagreeing_keys gauge\n");
+    disagreeingNow.forEach(
+        (w, n) ->
+            out.append("bean_genesis_params_disagreeing_keys{consumer=\"")
+                .append(w.label)
+                .append("\"} ")
+                .append(n)
+                .append('\n'));
+    out.append("# HELP bean_genesis_params_stale_keys_total Distinct (epoch, key) pairs where an")
+        .append(
+            " enacted ParameterChange touched a deferred key, so B1 serves the genesis value.\n")
+        .append("# TYPE bean_genesis_params_stale_keys_total counter\n")
+        .append("bean_genesis_params_stale_keys_total ")
+        .append(state.staleDistinctTotal())
+        .append('\n');
+    out.append("# HELP bean_genesis_params_stale_keys Distinct keys that are stale at the newest")
+        .append(" epoch.\n")
+        .append("# TYPE bean_genesis_params_stale_keys gauge\n")
+        .append("bean_genesis_params_stale_keys ")
+        .append(state.staleSince(Long.MAX_VALUE).size())
+        .append('\n');
+    out.append("# HELP bean_genesis_params_fold_failed_total Enacted updates or comparisons the")
+        .append(" shadow could not process (it carried on).\n")
+        .append("# TYPE bean_genesis_params_fold_failed_total counter\n")
+        .append("bean_genesis_params_fold_failed_total ")
+        .append(failures + state.foldFailureTotal())
+        .append('\n');
+    out.append("# HELP bean_genesis_params_shadow_nanos_total Time spent folding and comparing.\n")
+        .append("# TYPE bean_genesis_params_shadow_nanos_total counter\n")
+        .append("bean_genesis_params_shadow_nanos_total ")
+        .append(nanos)
+        .append('\n');
+    return out.toString();
+  }
+
+  /** The array N2C serves today (the built-in deployed-Conway set). */
+  static byte[] servedByN2cToday() {
+    return ConwayProtocolParams.pparams();
+  }
+}

@@ -92,7 +92,9 @@ final class LedgerStage {
       long refoldedBlocks,
       // PARAM-RESTORE (phase 2): what seeding the schedules from the snapshot array and the
       // checkpoint's parameter history did on this boot.
-      ParamRestore.Seeded paramSeed) {}
+      ParamRestore.Seeded paramSeed,
+      // B1 (shadow only): the from-genesis parameter shadow, or null.
+      GenesisParamShadow genesisParams) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -383,6 +385,49 @@ final class LedgerStage {
       java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
           leiosParamsForEpoch,
       EpochSchedule leiosEpochs) {
+    return rebuildFromGenesis(
+        chainDb,
+        sigma,
+        govWiring,
+        blockValidatorForEnact,
+        mempoolForEnact,
+        enactedUpdatesSink,
+        ebTxStore,
+        wire,
+        target,
+        peerRoots,
+        collateralFees,
+        genesisUtxo,
+        networkId,
+        scratchDir,
+        leiosParamsForEpoch,
+        leiosEpochs,
+        null);
+  }
+
+  /**
+   * As above; {@code onArmed} (B1, shadow only) sees the monitor right after it is built and before
+   * the local chain is replayed through it, so a tap it installs sees every boundary.
+   */
+  static RatifyMonitor rebuildFromGenesis(
+      ChainDb chainDb,
+      LedgerStateTracker sigma,
+      GovernanceWiring govWiring,
+      BlockValidator blockValidatorForEnact,
+      Mempool mempoolForEnact,
+      java.util.function.BiConsumer<Long, List<byte[]>> enactedUpdatesSink,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir,
+      java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+          leiosParamsForEpoch,
+      EpochSchedule leiosEpochs,
+      java.util.function.Consumer<RatifyMonitor> onArmed) {
     GovernanceTracker governance = govWiring.governanceTracker();
     RatifyMonitor monitor = null;
     if (governance != null) {
@@ -398,6 +443,9 @@ final class LedgerStage {
       if (monitor != null && enactedUpdatesSink != null) {
         // L-GOVPARAM / DIJKSTRA-PP31-FROMGENESIS: the enacted updates of the local history too.
         monitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+      }
+      if (monitor != null && onArmed != null) {
+        onArmed.accept(monitor);
       }
     }
     rebuildFromGenesisCertState(
@@ -728,6 +776,7 @@ final class LedgerStage {
     // WS56: governance and the RATIFY monitor are rebuilt in the same walk (rebuildFromGenesis), so
     // the warm state equals the cold fold's; ValidationStage reuses the monitor armed here.
     RatifyMonitor fromGenesisRatifyMonitor = null;
+    GenesisParamShadow genesisParams = null;
     boolean ratifyMonitorArmed = false;
     final long refoldedBlocks = chainDb.size();
     boolean refoldComplete = false;
@@ -745,6 +794,26 @@ final class LedgerStage {
                 network,
                 bootConfig.leiosParamsForEpoch()));
       }
+      // B1 (shadow only): the from-genesis parameter state, compared with what each consumer uses.
+      genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool);
+      final GenesisParamShadow shadow = genesisParams;
+      java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
+          ValidationStage.enactedUpdatesSink(
+              bootConfig.leiosParamsSchedule(),
+              bootConfig.refScriptCapSchedule(),
+              mempool,
+              bootStorage.fromGenesisMempoolBase());
+      if (shadow != null && shadow.built()) {
+        // Last, so both schedules are updated for the epoch when the shadow compares with them.
+        final java.util.function.BiConsumer<Long, List<byte[]>> first = enactedSink;
+        enactedSink =
+            (epoch, updates) -> {
+              if (first != null) {
+                first.accept(epoch, updates);
+              }
+              shadow.onEnacted(epoch, updates);
+            };
+      }
       fromGenesisRatifyMonitor =
           rebuildFromGenesis(
               chainDb,
@@ -752,11 +821,7 @@ final class LedgerStage {
               govWiring,
               blockValidatorForEnact,
               mempoolForEnact,
-              ValidationStage.enactedUpdatesSink(
-                  bootConfig.leiosParamsSchedule(),
-                  bootConfig.refScriptCapSchedule(),
-                  mempool,
-                  bootStorage.fromGenesisMempoolBase()),
+              enactedSink,
               ebTxStore,
               cfg.leiosWire(),
               target,
@@ -768,13 +833,30 @@ final class LedgerStage {
               networkId,
               dbDir.resolve("collateral-fee-backfill.tmp"),
               bootConfig.leiosParamsForEpoch(),
-              FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
+              FullNodeMain.followEpochSchedule(true, shelleyGenesis, network),
+              monitor -> {
+                if (shadow != null && shadow.built()) {
+                  monitor.setEnactedVersionSink(shadow::onVersion);
+                }
+              });
       FromGenesisCertStateReplay.setReplayCertObserver(null);
+      if (shadow != null) {
+        shadow.endRefold();
+      }
       if (fromGenesisRatifyMonitor != null) {
         // PARAM-RESTORE: a rollback past an enacting boundary drops that boundary's entries.
-        fromGenesisRatifyMonitor.setRolledBackToEpochSink(
+        final java.util.function.LongConsumer scheduleRollback =
             ValidationStage.rolledBackSink(
-                bootConfig.leiosParamsSchedule(), bootConfig.refScriptCapSchedule()));
+                bootConfig.leiosParamsSchedule(), bootConfig.refScriptCapSchedule());
+        fromGenesisRatifyMonitor.setRolledBackToEpochSink(
+            shadow != null && shadow.built()
+                ? epoch -> {
+                  if (scheduleRollback != null) {
+                    scheduleRollback.accept(epoch);
+                  }
+                  shadow.onRollback(epoch);
+                }
+                : scheduleRollback);
       }
       ratifyMonitorArmed = true;
       // The same question the replay asked of the store (STO25-1): a front-pruned store was not
@@ -824,6 +906,44 @@ final class LedgerStage {
         ratifyMonitorArmed,
         refoldComplete,
         refoldedBlocks,
-        paramSeed);
+        paramSeed,
+        genesisParams);
+  }
+
+  /**
+   * B1: the shadow for a from-genesis boot, or {@code null} when it is switched off or the boot has
+   * no dijkstra-genesis schedule to compare. Never throws.
+   */
+  private static GenesisParamShadow genesisParamShadow(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      GovernanceWiring govWiring,
+      Mempool mempool) {
+    try {
+      if (!GenesisParamShadow.enabled()
+          || bootConfig.shelleyGenesisFile() == null
+          || bootConfig.shelleyGenesis().isEmpty()
+          || bootConfig.leiosParamsSchedule() == null) {
+        return null;
+      }
+      ShelleyGenesis genesis = bootConfig.shelleyGenesis().get();
+      var seed = govWiring == null ? null : govWiring.ratifySeed();
+      return GenesisParamShadow.create(
+          bootConfig.shelleyGenesisFile(),
+          genesis,
+          new GenesisParamShadow.Sources(
+              seed == null ? null : seed.currentPParams(),
+              bootStorage.fromGenesisMempoolBase(),
+              bootConfig.refScriptCapSchedule(),
+              bootConfig.leiosParamsSchedule(),
+              mempool == null ? null : mempool::protocolMajor,
+              GenesisParamShadow.servedByN2cToday(),
+              com.zw3rk.bean.ledger.conway.LeiosPrototype.active(),
+              genesis.slotLengthMillis(),
+              genesis.pparamScalars().getOrDefault("maxBlockBodySize", 0L)));
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "GENESIS-PARAMS shadow not started: " + e);
+      return null;
+    }
   }
 }
