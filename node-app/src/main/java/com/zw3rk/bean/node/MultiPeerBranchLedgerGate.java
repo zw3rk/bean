@@ -25,8 +25,10 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -220,6 +222,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   /** Blocks currently in {@link #queue}. Guarded by {@link #budgetLock}. */
   private int queuedBlocks;
+
+  /**
+   * Short-lived memo of {@link BlockView}s decoded by {@link #judgeablePrefix(List)} for the
+   * current forward chunk so {@link #decodeBranch} consumes and removes them without decoding each
+   * {@link ReorgCoordinator.ForkBlock#rawBlock()} a second time (S8-R5-C1).
+   */
+  private final Map<ReorgCoordinator.ForkBlock, BlockView> prefixDecodedViews =
+      new IdentityHashMap<>();
 
   private final AtomicBoolean workerStarted = new AtomicBoolean();
   private volatile Thread worker;
@@ -535,6 +545,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return leg;
     }
     List<BlockValidator.BranchBlock> links = new ArrayList<>(leg);
+    List<BlockView> views = new ArrayList<>(leg);
     for (int i = 0; i < leg; i++) {
       ReorgCoordinator.ForkBlock fb = chunk.get(i);
       BlockView view;
@@ -543,18 +554,43 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       } catch (RuntimeException undecodable) {
         return leg; // validate reports the chunk unavailable; the cut adds nothing to that
       }
+      views.add(view);
       links.add(
           new BlockValidator.BranchBlock(
               fb.point().slot(), fb.point().hash(), null, BranchClosures.linkOf(view)));
     }
-    return Math.max(
-        1,
-        Math.min(
-            leg,
-            leios.forwardJudgeable(
-                forwardAnchor(null, chunk),
-                links,
-                validator == null ? null : validator.epochOfSlot())));
+    int cut =
+        Math.max(
+            1,
+            Math.min(
+                leg,
+                leios.forwardJudgeable(
+                    forwardAnchor(null, chunk),
+                    links,
+                    validator == null ? null : validator.epochOfSlot())));
+    synchronized (prefixDecodedViews) {
+      if (prefixDecodedViews.size() > 4096) {
+        prefixDecodedViews.clear();
+      }
+      for (int i = 0; i < cut; i++) {
+        prefixDecodedViews.put(chunk.get(i), views.get(i));
+      }
+    }
+    return cut;
+  }
+
+  int prefixDecodedViewCountForTest() {
+    synchronized (prefixDecodedViews) {
+      return prefixDecodedViews.size();
+    }
+  }
+
+  private void evictPrefixDecodedViews(List<ReorgCoordinator.ForkBlock> branch) {
+    synchronized (prefixDecodedViews) {
+      for (ReorgCoordinator.ForkBlock fb : branch) {
+        prefixDecodedViews.remove(fb);
+      }
+    }
   }
 
   /**
@@ -661,6 +697,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     accepted.incrementAndGet();
     if (closed || !offerWithinBudget(job)) {
       accepted.decrementAndGet();
+      evictPrefixDecodedViews(job.branch());
       if (!closed) {
         dropped.addAndGet(job.branch().size());
         LOG.log(
@@ -674,6 +711,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     if (closed && queue.remove(job)) {
       releaseBudget(job);
+      evictPrefixDecodedViews(job.branch());
       dropped.addAndGet(job.branch().size());
       finished.incrementAndGet();
     }
@@ -741,8 +779,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     MonitorJob job;
     while ((job = queue.poll()) != null) {
       releaseBudget(job);
+      evictPrefixDecodedViews(job.branch());
       dropped.addAndGet(job.branch().size());
       finished.incrementAndGet();
+    }
+    synchronized (prefixDecodedViews) {
+      prefixDecodedViews.clear();
     }
   }
 
@@ -1043,7 +1085,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       ConwayBlockBody body;
       BlockView view;
       try {
-        view = BlockView.decode(fb.rawBlock());
+        synchronized (prefixDecodedViews) {
+          view = prefixDecodedViews.remove(fb);
+        }
+        if (view == null) {
+          view = BlockView.decode(fb.rawBlock());
+        }
         if (!view.isConway() && !view.isDijkstra()) {
           throw new UndecodableBranch("branch carries a block this gate cannot shape-decode");
         }

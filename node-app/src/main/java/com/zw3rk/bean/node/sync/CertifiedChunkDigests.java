@@ -184,15 +184,19 @@ public final class CertifiedChunkDigests {
    * @throws NotCertified naming the chunk, the file and both digests on the first mismatch
    */
   public void requireTrio(long chunkNo, ImmutableFileReconstructor.Trio trio) {
-    require(chunkNo, "chunk", trio.chunk());
-    require(chunkNo, "primary", trio.primary());
-    require(chunkNo, "secondary", trio.secondary());
+    requireDigest(chunkNo, "chunk", trio.sha256Chunk());
+    requireDigest(chunkNo, "primary", trio.sha256Primary());
+    requireDigest(chunkNo, "secondary", trio.sha256Secondary());
   }
 
   private void require(long chunkNo, String ext, byte[] bytes) {
+    requireDigest(chunkNo, ext, sha256(bytes));
+  }
+
+  private void requireDigest(long chunkNo, String ext, byte[] sha256) {
     String name = MithrilImmutableDigester.fileName(chunkNo, ext);
     try {
-      DigestList.verify(digests, name, sha256Hex(bytes));
+      DigestList.verify(digests, name, HexFormat.of().formatHex(sha256));
     } catch (IllegalStateException refused) {
       throw new NotCertified(
           chunkNo,
@@ -204,11 +208,15 @@ public final class CertifiedChunkDigests {
     }
   }
 
-  static String sha256Hex(byte[] bytes) {
+  private static byte[] sha256(byte[] bytes) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+      return MessageDigest.getInstance("SHA-256").digest(bytes);
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("SHA-256 must be available on every supported JVM", e);
     }
+  }
+
+  static String sha256Hex(byte[] bytes) {
+    return HexFormat.of().formatHex(sha256(bytes));
   }
 }

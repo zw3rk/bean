@@ -248,9 +248,9 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
     }
   }
 
-  /** Sum of the three files' lengths. The accessors clone; one copy per chunk is cheap here. */
+  /** Sum of the three files' lengths, without cloning (the accessors clone per call). */
   private static long sizeOf(ImmutableFileReconstructor.Trio trio) {
-    return (long) trio.chunk().length + trio.primary().length + trio.secondary().length;
+    return trio.totalLength();
   }
 
   @Override

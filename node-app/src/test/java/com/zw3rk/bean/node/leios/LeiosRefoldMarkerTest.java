@@ -65,11 +65,12 @@ final class LeiosRefoldMarkerTest {
   }
 
   @Test
-  @DisplayName("(+) requesting twice is idempotent, not an error")
-  void requestIsIdempotent(@TempDir Path db) {
-    LeiosRefoldMarker.request(db, "first");
+  @DisplayName("(+) requesting twice is idempotent and truncates the prior reason")
+  void requestIsIdempotent(@TempDir Path db) throws IOException {
+    LeiosRefoldMarker.request(db, "first-longer-reason");
     assertDoesNotThrow(() -> LeiosRefoldMarker.request(db, "second"));
     assertTrue(LeiosRefoldMarker.present(db));
+    assertEquals("second" + System.lineSeparator(), Files.readString(LeiosRefoldMarker.path(db)));
   }
 
   @Test

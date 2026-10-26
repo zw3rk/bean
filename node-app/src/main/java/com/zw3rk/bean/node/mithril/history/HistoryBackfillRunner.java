@@ -23,6 +23,7 @@ import com.zw3rk.bean.node.mithril.ImmutableDigestCache;
 import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
 import com.zw3rk.bean.node.mithril.TxRangeRootStore;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -239,9 +240,12 @@ public final class HistoryBackfillRunner {
                   ImmutableFileReconstructor.primaryBytes(List.of(), chunkInfo, true),
                   new byte[0])
               : ImmutableFileReconstructor.reconstruct(forReconstruct, chunkInfo, true);
-      requireByteExact(chunkNo, "chunk", chunkBytes, reconstructed.chunk());
-      requireByteExact(chunkNo, "primary", primaryBytes, reconstructed.primary());
-      requireByteExact(chunkNo, "secondary", secondaryBytes, reconstructed.secondary());
+      requireByteExact(
+          chunkNo, "chunk", ByteBuffer.wrap(chunkBytes), reconstructed.chunkReadOnly());
+      requireByteExact(
+          chunkNo, "primary", ByteBuffer.wrap(primaryBytes), reconstructed.primaryReadOnly());
+      requireByteExact(
+          chunkNo, "secondary", ByteBuffer.wrap(secondaryBytes), reconstructed.secondaryReadOnly());
       timers.stop(BackfillTimers.Phase.RECONSTRUCT, mark);
 
       mark = timers.start();
@@ -340,9 +344,9 @@ public final class HistoryBackfillRunner {
     DigestList.verify(digestList, fileName, HexFormat.of().formatHex(sha256(bytes)));
   }
 
-  private static void requireByteExact(long chunkNo, String what, byte[] expected, byte[] actual)
-      throws IOException {
-    if (!Arrays.equals(expected, actual)) {
+  private static void requireByteExact(
+      long chunkNo, String what, ByteBuffer expected, ByteBuffer actual) throws IOException {
+    if (!expected.equals(actual)) {
       throw new IOException(
           "chunk "
               + chunkNo
@@ -350,9 +354,9 @@ public final class HistoryBackfillRunner {
               + what
               + " does not reconstruct byte-exact from its own blocks (OQ-1a check failed) —"
               + " expected "
-              + expected.length
+              + expected.remaining()
               + " bytes, reconstructed "
-              + actual.length
+              + actual.remaining()
               + " bytes");
     }
   }

@@ -16,8 +16,13 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 /**
  * A durable "this ledger needs re-folding" flag under the node's {@code --db-dir}.
@@ -59,7 +64,25 @@ public final class LeiosRefoldMarker {
     }
     try {
       Files.createDirectories(dbDir);
-      Files.writeString(path(dbDir), reason == null ? "" : reason + System.lineSeparator());
+      // The whole point of the file is the word "durable": force the content and fsync the
+      // directory entry, or a host power loss in the dirty-page window silently loses the flag
+      // (the ParamHistorySidecarStore idiom). A torn write is harmless — present() only tests
+      // for a regular file — so only the create's durability is at stake.
+      byte[] content =
+          (reason == null ? "" : reason + System.lineSeparator()).getBytes(StandardCharsets.UTF_8);
+      try (FileChannel ch =
+          FileChannel.open(
+              path(dbDir),
+              StandardOpenOption.CREATE,
+              StandardOpenOption.WRITE,
+              StandardOpenOption.TRUNCATE_EXISTING)) {
+        ByteBuffer buf = ByteBuffer.wrap(content);
+        while (buf.hasRemaining()) {
+          ch.write(buf);
+        }
+        ch.force(true);
+      }
+      fsyncDirectory(dbDir);
       LOG.log(
           System.Logger.Level.WARNING,
           "🌿 Leios REFOLD REQUESTED — wrote "
@@ -73,6 +96,22 @@ public final class LeiosRefoldMarker {
       LOG.log(
           System.Logger.Level.ERROR,
           "⚠️ could not write the Leios refold marker — an operator rebuild is required: " + io);
+    }
+  }
+
+  /**
+   * fsync a directory entry so a newly created file in it is durable, where the filesystem allows
+   * opening a directory for reading.
+   */
+  private static void fsyncDirectory(Path dir) throws IOException {
+    final FileChannel opened;
+    try {
+      opened = FileChannel.open(dir, StandardOpenOption.READ);
+    } catch (IOException | RuntimeException unsupported) {
+      return;
+    }
+    try (opened) {
+      opened.force(true);
     }
   }
 

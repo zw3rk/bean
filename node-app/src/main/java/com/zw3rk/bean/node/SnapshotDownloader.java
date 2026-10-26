@@ -22,12 +22,13 @@ import com.zw3rk.bean.node.mithril.CardanoDatabaseDigests;
 import com.zw3rk.bean.node.mithril.MithrilAggregatorClient;
 import com.zw3rk.bean.node.mithril.MithrilAncillaryVerifier;
 import com.zw3rk.bean.node.mithril.MithrilArchive;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 
@@ -97,7 +98,7 @@ public final class SnapshotDownloader {
     // bind)
     LOG.log(System.Logger.Level.INFO, "  ② downloading the cardano-database digests…");
     try (InputStream in = client.openArchive(locations(artifact, "digests"))) {
-      Files.write(
+      writeBytesRefusingSymlink(
           dbRoot.resolve("cardano-database-digests.json"), MithrilArchive.extractSingleTarZst(in));
     }
 
@@ -144,18 +145,31 @@ public final class SnapshotDownloader {
 
   // --- layout helpers ---------------------------------------------------------------------------
 
+  /**
+   * Write {@code bytes} to {@code target} without following a pre-planted symlink — the same threat
+   * model the extractor one call earlier refuses ({@code MithrilArchive}: a directory that persists
+   * between runs). A re-run overwrites a regular file, as before.
+   */
+  static void writeBytesRefusingSymlink(Path target, byte[] bytes) throws IOException {
+    if (Files.isSymbolicLink(target)) {
+      throw new IOException("refusing to write over a symlink at " + target);
+    }
+    Files.deleteIfExists(target);
+    Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+  }
+
   /** Concatenate raw JSON objects into a JSON array file: {@code [obj0,obj1,…]}. */
   private static void writeJsonArray(List<byte[]> rawObjects, Path path) throws IOException {
-    try (OutputStream out = Files.newOutputStream(path)) {
-      out.write('[');
-      for (int i = 0; i < rawObjects.size(); i++) {
-        if (i > 0) {
-          out.write(',');
-        }
-        out.write(rawObjects.get(i));
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write('[');
+    for (int i = 0; i < rawObjects.size(); i++) {
+      if (i > 0) {
+        out.write(',');
       }
-      out.write(']');
+      out.write(rawObjects.get(i));
     }
+    out.write(']');
+    writeBytesRefusingSymlink(path, out.toByteArray());
   }
 
   private static void copyBundledResource(String resource, Path target) throws IOException {

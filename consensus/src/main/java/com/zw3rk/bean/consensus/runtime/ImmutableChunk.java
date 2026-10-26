@@ -40,6 +40,21 @@ public final class ImmutableChunk {
 
   private ImmutableChunk() {}
 
+  /**
+   * One chunk block's era arm, door-checked: era arms are {@code Word8}-sized upstream (0..8), so a
+   * wider wire arm can never be honest — narrowing it unchecked would alias era {@code k} for every
+   * consumer dispatching on the tag. The sibling splitter ({@code MultiEraReplay.decodeOne}) bounds
+   * the raw arm the same way.
+   */
+  private static int readBlockArm(CborReader br) {
+    long arm = br.readUInt();
+    if (Long.compareUnsigned(arm, 8L) > 0) {
+      throw new IllegalArgumentException(
+          "chunk block arm out of range: " + Long.toUnsignedString(arm));
+    }
+    return (int) arm;
+  }
+
   /** One block in a chunk: its {@code blockArm} era tag and its raw, verbatim CBOR bytes. */
   public record Block(int eraTag, byte[] raw) {
     public Block {
@@ -94,7 +109,7 @@ public final class ImmutableChunk {
         if (br.readArrayHeader() != 2) {
           throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
         }
-        out.add(new BlockSlice((int) br.readUInt(), raw));
+        out.add(new BlockSlice(readBlockArm(br), raw));
       }
       return out;
     } catch (IllegalArgumentException e) {
@@ -122,7 +137,7 @@ public final class ImmutableChunk {
         if (br.readArrayHeader() != 2) {
           throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
         }
-        out.add(new Block((int) br.readUInt(), raw));
+        out.add(new Block(readBlockArm(br), raw));
       }
       return out;
     } catch (IllegalArgumentException e) {
