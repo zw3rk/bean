@@ -166,4 +166,57 @@ final class GenesisParamStateTest {
     assertArrayEquals(GenesisPParams.toArray(base()), s.enactedArrayFor(3));
     assertEquals(0, s.staleDistinctTotal());
   }
+
+  /** A key-18 update naming one language, its vector written definite-length of any size. */
+  private static byte[] costModelUpdate(int language, int size) {
+    CborWriter w = new CborWriter().writeMapHeader(1).writeUInt(18).writeMapHeader(1);
+    w.writeUInt(language).writeArrayHeader(size);
+    for (int i = 0; i < size; i++) {
+      w.writeUInt(7);
+    }
+    return w.toByteArray();
+  }
+
+  /**
+   * Upstream re-encodes the decoded CostModels when it serves them (cardano-ledger 9df9f98c {@code
+   * CostModels.hs:470-471}, {@code Encoder.hs:499-508}): a definite vector of 24 in the update is
+   * served indefinite; the language the update does not name keeps its upstream form.
+   */
+  @Test
+  void aKey18UpdateWithALongDefiniteVectorIsServedIndefinite() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(costModelUpdate(2, 24)));
+    byte[] want =
+        GenesisPParams.upstreamCostModels(
+            Map.of(
+                0,
+                new long[] {1, 2},
+                2,
+                new long[] {
+                  7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7
+                }));
+    byte[] got = entry(s.enactedArrayFor(24), 15);
+    assertArrayEquals(want, got);
+    // map a2, language 0 definite (82 01 02), language 2 as 9f ... ff
+    assertEquals(0x9f, got[6] & 0xff, "language 2's vector header");
+    assertEquals(0xff, got[got.length - 1] & 0xff);
+  }
+
+  @Test
+  void aKey18UpdateWithAShortVectorStaysDefinite() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(costModelUpdate(2, 23)));
+    byte[] got = entry(s.enactedArrayFor(24), 15);
+    long[] v = new long[23];
+    java.util.Arrays.fill(v, 7);
+    assertArrayEquals(GenesisPParams.upstreamCostModels(Map.of(0, new long[] {1, 2}, 2, v)), got);
+    assertEquals(0x97, got[6] & 0xff, "definite array of 23");
+  }
+
+  @Test
+  void aFoldWithoutAKey18ChangeKeepsTheBaseCostModelsBytes() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(24, List.of(update(45, 308_000)));
+    assertArrayEquals(base().get(15), entry(s.enactedArrayFor(24), 15));
+  }
 }

@@ -313,6 +313,15 @@ public final class GenesisParamState {
     if (v != null) {
       out.set(GenesisPParams.PROTOCOL_VERSION_INDEX, v.getValue());
     }
+    // Upstream holds the decoded CostModels and re-encodes them when it serves them, so the served
+    // bytes are in its length-threshold form whatever bytes an update carried.
+    try {
+      out.set(
+          GenesisPParams.COST_MODELS_INDEX,
+          GenesisPParams.upstreamCostModels(out.get(GenesisPParams.COST_MODELS_INDEX)));
+    } catch (RuntimeException unreadable) {
+      // keep the entry as folded
+    }
     return out;
   }
 
