@@ -142,6 +142,9 @@ public final class GenesisParamState {
   private long staleDistinct;
   private long foldFailures;
 
+  /** Bumped by every change to the enacted history, so a reader can cache a decoded fold. */
+  private long generation;
+
   /**
    * @param baseEntries the 54 genesis entries
    */
@@ -179,6 +182,7 @@ public final class GenesisParamState {
    * the epoch (a re-crossing that enacts nothing). Reports each deferred key the updates touch.
    */
   public synchronized void enact(long epoch, List<byte[]> protocolParamUpdates) {
+    generation++;
     if (protocolParamUpdates.isEmpty()) {
       enacted.remove(epoch);
       return;
@@ -209,6 +213,7 @@ public final class GenesisParamState {
 
   /** Record the protocol version the monitor enacted, in force from {@code epoch}. */
   public synchronized void enactVersion(long epoch, long major, long minor) {
+    generation++;
     versions.put(
         epoch,
         new CborWriter().writeArrayHeader(2).writeUInt(major).writeUInt(minor).toByteArray());
@@ -219,6 +224,7 @@ public final class GenesisParamState {
    * it. The re-crossing, if the new fork has one, enacts again (replacing).
    */
   public synchronized void discardAfter(long epoch) {
+    generation++;
     enacted.tailMap(epoch, false).clear();
     versions.tailMap(epoch, false).clear();
   }
@@ -252,6 +258,14 @@ public final class GenesisParamState {
       }
     }
     return out;
+  }
+
+  /**
+   * A counter that changes whenever {@link #enact}, {@link #enactVersion} or {@link #discardAfter}
+   * runs.
+   */
+  public synchronized long generation() {
+    return generation;
   }
 
   /** Distinct (epoch, key) pairs reported stale this process. */

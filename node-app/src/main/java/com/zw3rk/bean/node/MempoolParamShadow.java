@@ -1,0 +1,585 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.ledger.conway.ParamRule;
+import com.zw3rk.bean.ledger.conway.ParamRuleOutcome;
+import com.zw3rk.bean.ledger.conway.ParamShadow;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.node.perf.MetricsSections;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.LongUnaryOperator;
+
+/**
+ * B4 (count only): counts the transactions the from-genesis mempool admits that it would reject if
+ * it ran on B1's parameters, and the reverse. It changes nothing.
+ *
+ * <p>The mempool offers a {@link ParamShadow.Sample} for each first-time admission verdict. {@link
+ * #offer} only counts, bounds and enqueues (no lock beyond the mempool monitor the caller holds, no
+ * wake-up of the worker). A daemon worker drains the queue every few milliseconds, picks B1's
+ * ENACTED parameters for the epoch of the sample's slot ({@link GenesisParamState#enactedArrayFor}:
+ * the question is what the network would reject, and the network holds every enacted key), and asks
+ * the {@link Evaluator} for the per-rule outcome under G (the parameters the mempool used) and B1.
+ *
+ * <p>Counted per DISTINCT transaction id: a transaction offered again while its id is among the
+ * last {@value #SEEN_CAP} is skipped as {@code duplicate}. The worker is the only thread that
+ * touches the dedupe set, the example caps and the per-epoch tallies.
+ *
+ * <p>There is no mempool lifecycle hook to stop the worker on, so it is a daemon thread; {@link
+ * #close} stops it (tests, and a boot that is torn down).
+ */
+final class MempoolParamShadow implements ParamShadow, AutoCloseable {
+
+  private static final System.Logger LOG = System.getLogger(MempoolParamShadow.class.getName());
+
+  /** The off switch (default on). */
+  static final String PROPERTY = "cardano.bean.mempool.paramshadow";
+
+  /** Judge one transaction in this many (default 1: all). A sampled run cannot gate the flip. */
+  static final String SAMPLE_PROPERTY = "cardano.bean.mempool.paramshadow.sample";
+
+  static final int QUEUE_CAP = 4096;
+  static final int SEEN_CAP = 4096;
+  static final int EXAMPLES_PER_RULE = 5;
+
+  private static final HexFormat HEX = HexFormat.of();
+  private static final String[] ORIGIN = {"local", "relayed"};
+  private static final ParamRule[] RULES = ParamRule.values();
+
+  /**
+   * Judges one sample against B1; the seam that lets the first commit measure the plumbing alone.
+   */
+  @FunctionalInterface
+  interface Evaluator {
+    /** Never throws for a well-formed sample; a throw is counted as an error. */
+    ParamRuleOutcome evaluate(Sample sample, ProtocolParams b1);
+
+    /** Judges nothing: every sample is clean. */
+    Evaluator NOOP = (sample, b1) -> ParamRuleOutcome.clean();
+  }
+
+  /** Reasons a sample is not judged. */
+  enum Skip {
+    NO_B1_EPOCH("no_b1_epoch"),
+    SEAM("seam"),
+    STATE("state"),
+    ERROR("error"),
+    SAMPLED_OUT("sampled_out"),
+    DUPLICATE("duplicate");
+
+    final String label;
+
+    Skip(String label) {
+      this.label = label;
+    }
+  }
+
+  private final GenesisParamState state;
+  private final LongUnaryOperator epochOf;
+  private final Evaluator evaluator;
+  private final int sample;
+  private final int queueCap;
+  private final String evaluatorName;
+
+  private final ConcurrentLinkedQueue<Sample> queue = new ConcurrentLinkedQueue<>();
+  private final AtomicInteger depth = new AtomicInteger();
+  private final AtomicLong offered = new AtomicLong();
+  private final AtomicLong dropped = new AtomicLong();
+  private final AtomicLong droppedThisEpoch = new AtomicLong();
+  private final AtomicLong enqueueNanos = new AtomicLong();
+  private final AtomicLong evalNanos = new AtomicLong();
+  private final AtomicLong errors = new AtomicLong();
+  private final AtomicLong enqueued = new AtomicLong();
+  private final AtomicLong handled = new AtomicLong();
+  private final AtomicLongArray skipped = new AtomicLongArray(Skip.values().length);
+  private final AtomicLongArray judged = new AtomicLongArray(2);
+  private final AtomicLongArray wouldRejectTxs = new AtomicLongArray(2);
+  private final AtomicLongArray wouldReject = new AtomicLongArray(RULES.length * 2);
+  private final AtomicLongArray wouldAdmit = new AtomicLongArray(RULES.length * 2);
+  private final AtomicLong viewDiffersEpochs = new AtomicLong();
+  private final AtomicLong cleanEpochs = new AtomicLong();
+  private final AtomicLong lastWouldRejectEpoch = new AtomicLong(-1);
+
+  // Worker-only state.
+  private final Set<String> seen = new LinkedHashSet<>();
+  private final int[] examples = new int[RULES.length * 2];
+  private long cachedEpoch = Long.MIN_VALUE;
+  private long cachedGeneration = Long.MIN_VALUE;
+  private ProtocolParams cachedB1;
+  private long currentEpoch = Long.MIN_VALUE;
+  private long epochJudged;
+  private long epochWouldReject;
+
+  private volatile boolean running = true;
+  private final Thread worker;
+
+  private static MetricsSections.Registration registration;
+  private MetricsSections.Registration mine;
+
+  /** Drop the metric section of an earlier boot in this JVM. For tests. */
+  static synchronized void resetForTesting() {
+    if (registration != null) {
+      registration.close();
+      registration = null;
+    }
+  }
+
+  static boolean enabled() {
+    return !"false".equalsIgnoreCase(System.getProperty(PROPERTY));
+  }
+
+  static int configuredSample() {
+    try {
+      return Math.max(1, Integer.parseInt(System.getProperty(SAMPLE_PROPERTY, "1")));
+    } catch (NumberFormatException bad) {
+      return 1;
+    }
+  }
+
+  MempoolParamShadow(
+      GenesisParamState state,
+      LongUnaryOperator epochOf,
+      Evaluator evaluator,
+      String evaluatorName,
+      int sample,
+      int queueCap) {
+    this.state = state;
+    this.epochOf = epochOf;
+    this.evaluator = evaluator;
+    this.evaluatorName = evaluatorName;
+    this.sample = Math.max(1, sample);
+    this.queueCap = Math.max(1, queueCap);
+    this.worker = new Thread(this::run, "mempool-param-shadow");
+    this.worker.setDaemon(true);
+    register();
+    this.worker.start();
+    LOG.log(
+        System.Logger.Level.INFO,
+        "MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator="
+            + evaluatorName
+            + " queue="
+            + this.queueCap
+            + " sample="
+            + this.sample
+            + " phase2=off origin-split=on. Shadow only: it counts, nothing reads it.");
+  }
+
+  private void register() {
+    synchronized (MempoolParamShadow.class) {
+      if (registration != null) {
+        registration.close();
+      }
+      registration = MetricsSections.shared().register("mempool-param-shadow", this::prometheus);
+      mine = registration;
+    }
+  }
+
+  // ------------------------------------------------------------------ admission thread
+
+  @Override
+  public void offer(Sample s) {
+    long t0 = System.nanoTime();
+    try {
+      long n = offered.incrementAndGet();
+      if (sample > 1 && n % sample != 0) {
+        skipped.incrementAndGet(Skip.SAMPLED_OUT.ordinal());
+        return;
+      }
+      if (depth.incrementAndGet() > queueCap) {
+        depth.decrementAndGet();
+        dropped.incrementAndGet();
+        droppedThisEpoch.incrementAndGet();
+        return;
+      }
+      queue.offer(s);
+      enqueued.incrementAndGet();
+    } finally {
+      enqueueNanos.addAndGet(System.nanoTime() - t0 + s.captureNanos());
+    }
+  }
+
+  // ------------------------------------------------------------------ worker
+
+  private void run() {
+    while (running) {
+      int did = 0;
+      Sample s;
+      while (running && (s = queue.poll()) != null) {
+        depth.decrementAndGet();
+        did++;
+        try {
+          handle(s);
+        } catch (RuntimeException e) {
+          errors.incrementAndGet();
+          skipped.incrementAndGet(Skip.ERROR.ordinal());
+        } finally {
+          handled.incrementAndGet();
+        }
+      }
+      if (did == 0) {
+        LockSupport.parkNanos(2_000_000L);
+      }
+    }
+  }
+
+  /** Test seam: wait (bounded) until the worker has handled everything enqueued so far. */
+  void drainForTesting() {
+    long deadline = System.nanoTime() + 10_000_000_000L;
+    while (handled.get() < enqueued.get() && System.nanoTime() < deadline) {
+      LockSupport.parkNanos(1_000_000L);
+    }
+  }
+
+  private void handle(Sample s) {
+    long t0 = System.nanoTime();
+    try {
+      String id = HEX.formatHex(s.tx().transaction().txId());
+      if (!seen.add(id)) {
+        skipped.incrementAndGet(Skip.DUPLICATE.ordinal());
+        return;
+      }
+      if (seen.size() > SEEN_CAP) {
+        var it = seen.iterator();
+        it.next();
+        it.remove();
+      }
+      long epoch = epochOf.applyAsLong(s.slot());
+      closeEpochsBefore(epoch);
+      ProtocolParams b1 = b1For(epoch);
+      if (b1 == null) {
+        skipped.incrementAndGet(Skip.NO_B1_EPOCH.ordinal());
+        return;
+      }
+      ParamRuleOutcome out = evaluator.evaluate(s, b1);
+      if (out.skipped() != null) {
+        skipped.incrementAndGet(skipOf(out.skipped()).ordinal());
+        return;
+      }
+      int o = s.localOrigin() ? 0 : 1;
+      judged.incrementAndGet(o);
+      epochJudged++;
+      boolean any = false;
+      if (s.admitted()) {
+        for (ParamRule r : out.b1Fail()) {
+          any = true;
+          wouldReject.incrementAndGet(r.ordinal() * 2 + o);
+          example("WOULD-REJECT", r, o, id, epoch, "ADMITTED", "pass", out.b1Detail().get(r));
+        }
+        if (any) {
+          wouldRejectTxs.incrementAndGet(o);
+          epochWouldReject++;
+          lastWouldRejectEpoch.set(epoch);
+        }
+      } else {
+        for (ParamRule r : out.gFail()) {
+          if (!out.b1Fail().contains(r)) {
+            wouldAdmit.incrementAndGet(r.ordinal() * 2 + o);
+            example(
+                "WOULD-ADMIT",
+                r,
+                o,
+                id,
+                epoch,
+                "REJECTED",
+                String.valueOf(s.rejectReason()),
+                "pass");
+          }
+        }
+      }
+    } finally {
+      evalNanos.addAndGet(System.nanoTime() - t0);
+    }
+  }
+
+  private static Skip skipOf(String reason) {
+    for (Skip k : Skip.values()) {
+      if (k.label.equals(reason)) {
+        return k;
+      }
+    }
+    return Skip.ERROR;
+  }
+
+  /** The epoch of a new sample closes the earlier ones: clean epochs are what the flip reads. */
+  private void closeEpochsBefore(long epoch) {
+    if (currentEpoch == Long.MIN_VALUE) {
+      currentEpoch = epoch;
+      return;
+    }
+    if (epoch <= currentEpoch) {
+      return; // a rollback or an out-of-order slot never reopens a closed epoch
+    }
+    long drops = droppedThisEpoch.getAndSet(0);
+    if (epochWouldReject > 0) {
+      cleanEpochs.set(0);
+    } else if (epochJudged > 0 && drops == 0 && sample == 1) {
+      cleanEpochs.incrementAndGet();
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "MEMPOOL-PARAM-SHADOW epoch="
+            + currentEpoch
+            + " judged="
+            + epochJudged
+            + " would_reject_txs="
+            + epochWouldReject
+            + " dropped="
+            + drops
+            + " clean_epochs="
+            + cleanEpochs.get());
+    currentEpoch = epoch;
+    epochJudged = 0;
+    epochWouldReject = 0;
+  }
+
+  private ProtocolParams b1For(long epoch) {
+    if (state == null || epoch < 0) {
+      return null;
+    }
+    long gen = state.generation();
+    if (cachedB1 != null && cachedEpoch == epoch && cachedGeneration == gen) {
+      return cachedB1;
+    }
+    ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(state.enactedArrayFor(epoch));
+    ProtocolParams served = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));
+    if (!java.util.Objects.equals(enacted, served)) {
+      viewDiffersEpochs.incrementAndGet();
+    }
+    cachedEpoch = epoch;
+    cachedGeneration = gen;
+    cachedB1 = enacted;
+    return enacted;
+  }
+
+  private void example(
+      String kind,
+      ParamRule rule,
+      int origin,
+      String id,
+      long epoch,
+      String real,
+      String g,
+      String b1) {
+    int slot = rule.ordinal() * 2 + origin;
+    if (examples[slot]++ >= EXAMPLES_PER_RULE) {
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[mempool-param-shadow] "
+            + kind
+            + " rule="
+            + rule.label()
+            + " tx="
+            + id
+            + " epoch="
+            + epoch
+            + " origin="
+            + ORIGIN[origin]
+            + " real="
+            + real
+            + " g="
+            + g
+            + " b1="
+            + b1);
+  }
+
+  // ------------------------------------------------------------------ metrics
+
+  String prometheus() {
+    StringBuilder out = new StringBuilder(4096);
+    gauge(
+        out,
+        "bean_mempool_param_shadow_enabled",
+        "1 when the B4 shadow is attached to the armed from-genesis mempool.",
+        1);
+    out.append("# HELP bean_mempool_param_shadow_judged_total Admission verdicts whose")
+        .append(" parameter rules were evaluated under both the mempool's parameters (G) and B1's")
+        .append(" enacted parameters. Excludes capacity rejections, the first pass of a Plutus tx,")
+        .append(" re-admission of held txs and anything in skipped_total. Per distinct tx id.\n")
+        .append("# TYPE bean_mempool_param_shadow_judged_total counter\n");
+    for (int o = 0; o < 2; o++) {
+      out.append("bean_mempool_param_shadow_judged_total{origin=\"")
+          .append(ORIGIN[o])
+          .append("\"} ")
+          .append(judged.get(o))
+          .append('\n');
+    }
+    out.append("# HELP bean_mempool_param_shadow_would_reject_txs_total Distinct txs the mempool")
+        .append(" ADMITTED that fail at least one rule under B1's enacted parameters.\n")
+        .append("# TYPE bean_mempool_param_shadow_would_reject_txs_total counter\n");
+    for (int o = 0; o < 2; o++) {
+      out.append("bean_mempool_param_shadow_would_reject_txs_total{origin=\"")
+          .append(ORIGIN[o])
+          .append("\"} ")
+          .append(wouldRejectTxs.get(o))
+          .append('\n');
+    }
+    perRule(
+        out,
+        "bean_mempool_param_shadow_would_reject_total",
+        "Distinct txs the mempool ADMITTED that fail this rule under B1's enacted parameters of"
+            + " the tx's epoch. A tx failing two rules is counted under both.",
+        wouldReject);
+    perRule(
+        out,
+        "bean_mempool_param_shadow_would_admit_total",
+        "Distinct txs the mempool REJECTED that fail this rule under the mempool's parameters (G)"
+            + " and pass it under B1. The tx may still be invalid for another reason.",
+        wouldAdmit);
+    counter(
+        out,
+        "bean_mempool_param_shadow_dropped_total",
+        "Samples dropped because the queue was full. Those txs are NOT judged.",
+        dropped.get());
+    out.append("# HELP bean_mempool_param_shadow_skipped_total Samples not judged, by reason")
+        .append(" (duplicate txid, seam-claimed or stateful tx, no B1 for the epoch, sampled out,")
+        .append(" error).\n")
+        .append("# TYPE bean_mempool_param_shadow_skipped_total counter\n");
+    for (Skip k : Skip.values()) {
+      out.append("bean_mempool_param_shadow_skipped_total{reason=\"")
+          .append(k.label)
+          .append("\"} ")
+          .append(skipped.get(k.ordinal()))
+          .append('\n');
+    }
+    counter(
+        out,
+        "bean_mempool_param_shadow_errors_total",
+        "Exceptions inside the evaluator or the worker (the shadow carried on).",
+        errors.get());
+    counter(
+        out,
+        "bean_mempool_param_shadow_enqueue_nanos_total",
+        "Nanoseconds the ADMISSION thread spent capturing and enqueueing samples.",
+        enqueueNanos.get());
+    counter(
+        out,
+        "bean_mempool_param_shadow_eval_nanos_total",
+        "Nanoseconds the WORKER thread spent judging samples.",
+        evalNanos.get());
+    gauge(
+        out,
+        "bean_mempool_param_shadow_queue_depth",
+        "Samples waiting for the worker.",
+        depth.get());
+    gauge(
+        out,
+        "bean_mempool_param_shadow_clean_epochs",
+        "Consecutive completed epochs with judged > 0, no would-reject, no drop and sample 1,"
+            + " newest first. An epoch with no traffic neither adds nor resets. A would-reject"
+            + " resets it to 0.",
+        cleanEpochs.get());
+    gauge(
+        out,
+        "bean_mempool_param_shadow_last_would_reject_epoch",
+        "Epoch of the newest would-reject, -1 if none this process.",
+        lastWouldRejectEpoch.get());
+    counter(
+        out,
+        "bean_mempool_param_shadow_view_differs_epochs_total",
+        "Judged epochs in which B1's served and enacted views differ (a deferred key was enacted)."
+            + " In those epochs the choice of the enacted view mattered.",
+        viewDiffersEpochs.get());
+    return out.toString();
+  }
+
+  private static void perRule(StringBuilder out, String name, String help, AtomicLongArray a) {
+    out.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    out.append("# TYPE ").append(name).append(" counter\n");
+    for (ParamRule r : RULES) {
+      for (int o = 0; o < 2; o++) {
+        out.append(name)
+            .append("{rule=\"")
+            .append(r.label())
+            .append("\",origin=\"")
+            .append(ORIGIN[o])
+            .append("\"} ")
+            .append(a.get(r.ordinal() * 2 + o))
+            .append('\n');
+      }
+    }
+  }
+
+  private static void counter(StringBuilder out, String name, String help, long v) {
+    out.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    out.append("# TYPE ").append(name).append(" counter\n");
+    out.append(name).append(' ').append(v).append('\n');
+  }
+
+  private static void gauge(StringBuilder out, String name, String help, long v) {
+    out.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    out.append("# TYPE ").append(name).append(" gauge\n");
+    out.append(name).append(' ').append(v).append('\n');
+  }
+
+  // ------------------------------------------------------------------ test and shutdown access
+
+  Map<String, Long> countsForTesting() {
+    Map<String, Long> m = new java.util.TreeMap<>();
+    m.put("offered", offered.get());
+    m.put("dropped", dropped.get());
+    m.put("errors", errors.get());
+    m.put("judged_local", judged.get(0));
+    m.put("judged_relayed", judged.get(1));
+    m.put("would_reject_txs_local", wouldRejectTxs.get(0));
+    m.put("would_reject_txs_relayed", wouldRejectTxs.get(1));
+    for (ParamRule r : RULES) {
+      long wr = wouldReject.get(r.ordinal() * 2) + wouldReject.get(r.ordinal() * 2 + 1);
+      long wa = wouldAdmit.get(r.ordinal() * 2) + wouldAdmit.get(r.ordinal() * 2 + 1);
+      if (wr != 0) {
+        m.put("would_reject_" + r.label(), wr);
+      }
+      if (wa != 0) {
+        m.put("would_admit_" + r.label(), wa);
+      }
+    }
+    for (Skip k : Skip.values()) {
+      long v = skipped.get(k.ordinal());
+      if (v != 0) {
+        m.put("skipped_" + k.label, v);
+      }
+    }
+    m.put("clean_epochs", cleanEpochs.get());
+    return m;
+  }
+
+  String evaluatorName() {
+    return evaluatorName;
+  }
+
+  @Override
+  public void close() {
+    running = false;
+    LockSupport.unpark(worker);
+    synchronized (MempoolParamShadow.class) {
+      if (registration != null && registration == mine) {
+        registration.close();
+        registration = null;
+      }
+    }
+  }
+}

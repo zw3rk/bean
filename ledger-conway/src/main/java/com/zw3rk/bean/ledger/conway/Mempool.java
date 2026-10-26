@@ -26,6 +26,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -3431,6 +3432,7 @@ public final class Mempool {
       Tx preDecoded,
       RuntimeException preDecodeError) {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PREAMBLE); // WS74-B: default-off probe
+    shadowLocalOrigin = localOrigin; // B4: read by validateForAdmission, nothing else
     if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
       return observed(
           standaloneTxCbor,
@@ -3677,6 +3679,90 @@ public final class Mempool {
     return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
   }
 
+  // ----- B4 (count only): the parameter shadow seam -----
+
+  /** Null unless a parameter shadow is attached. Read once per admission; never written there. */
+  private volatile ParamShadow paramShadow;
+
+  /** Origin of the admission in progress. Guarded by the monitor; read by the shadow hook only. */
+  private boolean shadowLocalOrigin;
+
+  /**
+   * The reference-script total {@link #validate} last measured, -1 when it measured none. Guarded
+   * by the monitor; written by two lines in the validate path, read by the shadow hook only.
+   */
+  private long shadowRefScriptsBytes = -1L;
+
+  /**
+   * Attach (or, with {@code null}, detach) the B4 observer. It sees the first-time admission
+   * verdicts after they are made and cannot change them (see {@link ParamShadow}).
+   */
+  public void setParamShadow(ParamShadow shadow) {
+    this.paramShadow = shadow;
+  }
+
+  /**
+   * {@link #validate} for a NEW admission, plus one sample for the {@link ParamShadow}. The verdict
+   * is {@code validate}'s, returned untouched. With no shadow attached (the default) this is a
+   * volatile read and the call. The first pass of a Plutus transaction, which defers phase 2 and is
+   * decided by the second pass, produces no sample; neither does a relaxed mempool.
+   */
+  private Optional<Reject> validateForAdmission(Tx tx) {
+    ParamShadow shadow = paramShadow;
+    if (shadow == null || !fullValidation || validator == null) {
+      return validate(tx);
+    }
+    long t0 = System.nanoTime();
+    Map<Transaction.Input, UtxoEntry> resolved = Map.of();
+    try {
+      // Taken BEFORE the verdict: on success the transaction's inputs are spent in `working`.
+      // Only a transaction with redeemers needs them (collateral, script integrity).
+      if (!tx.witnessSet().redeemers().isEmpty()) {
+        Map<Transaction.Input, UtxoEntry> found = new HashMap<>();
+        for (Transaction.Input in : tx.transaction().readInputs()) {
+          UtxoEntry e = working.get(in);
+          if (e != null) {
+            found.put(in, e);
+          }
+        }
+        for (Transaction.Input in : tx.transaction().collateral().inputs()) {
+          UtxoEntry e = working.get(in);
+          if (e != null) {
+            found.put(in, e);
+          }
+        }
+        resolved = Collections.unmodifiableMap(found);
+      }
+    } catch (RuntimeException capture) {
+      resolved = Map.of(); // the shadow judges without them; the verdict is unaffected
+    }
+    shadowRefScriptsBytes = -1L;
+    ProtocolParams real = pparams;
+    long captureNanos = System.nanoTime() - t0;
+    Optional<Reject> verdict = validate(tx);
+    if (verdict.isPresent() && verdict.get() == PHASE2_DEFERRED) {
+      return verdict; // decided by the second pass
+    }
+    try {
+      shadow.offer(
+          new ParamShadow.Sample(
+              tx,
+              real,
+              effectiveSlot(),
+              effectiveProtocolMajor(),
+              networkId,
+              verdict.isEmpty(),
+              verdict.map(Reject::message).orElse(null),
+              shadowLocalOrigin,
+              shadowRefScriptsBytes,
+              resolved,
+              captureNanos));
+    } catch (RuntimeException ignored) {
+      // the observer cannot change the verdict
+    }
+    return verdict;
+  }
+
   /**
    * POOL-01 helper: run {@link #validate} and, on a rejection, build the <em>observed</em> {@link
    * Rejected} result; {@link Optional#empty()} means the candidate is admissible. Shared by the
@@ -3686,7 +3772,7 @@ public final class Mempool {
    */
   private Optional<Result> rejectionOf(Tx tx, byte[] txId, byte[] rawTx) {
     try {
-      Optional<Reject> reason = validate(tx);
+      Optional<Reject> reason = validateForAdmission(tx);
       if (reason.isPresent()) {
         return Optional.of(
             observed(
@@ -3803,7 +3889,7 @@ public final class Mempool {
       // transaction that step 4 then evicts — leaving a held set that no longer justifies it.
       accountsPassOpened = true;
       beginAccountsPass(kept, List.of(tx));
-      reject = validate(tx); // applies the candidate's delta to `scratch` on success
+      reject = validateForAdmission(tx); // applies the candidate's delta to `scratch` on success
     } catch (RuntimeException e) {
       this.working = savedWorking;
       this.validator = savedValidator;
@@ -7373,6 +7459,7 @@ public final class Mempool {
         // transaction reports the cap (RefScriptsSizeTooBig / ExecutionUnitsTooLarge), not the
         // fee. Pure reads like the checks below, so they stay in the cheap pre-CEK group.
         refScriptsBytes = validator.referenceScriptsSize(tx.transaction());
+        shadowRefScriptsBytes = refScriptsBytes; // B4: observed, not used
         validator.requireRefScriptSizeCap(tx.transaction(), refScriptsBytes);
         validator.requireExUnits(tx.transaction(), tx.witnessSet());
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
@@ -7562,6 +7649,7 @@ public final class Mempool {
       // the cheap pre-CEK group above.
       long measured =
           refScriptsBytes < 0 ? validator.referenceScriptsSize(tx.transaction()) : refScriptsBytes;
+      shadowRefScriptsBytes = measured; // B4: observed, not used
       validator.requireRefScriptSizeCap(tx.transaction(), measured);
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
       // checks this against the wall-clock slot; otherwise we admit and diffuse
