@@ -1626,7 +1626,8 @@ public final class LeiosProducerService {
         inForce.tauNum(),
         inForce.tauDen(),
         capturedSize,
-        inForce.minCertificationGap());
+        inForce.minCertificationGap(),
+        inForce.slotLengthMs());
   }
 
   /**
@@ -2381,7 +2382,11 @@ public final class LeiosProducerService {
    */
   public void setParamsSource(java.util.function.LongFunction<LeiosParams> source) {
     this.paramsForEpoch = java.util.Objects.requireNonNull(source, "source");
+    voteWindowWatch.register();
   }
+
+  /** Says once per epoch when the governed vote window differs from the fixed one voted by. */
+  private final LeiosVoteWindowWatch voteWindowWatch = new LeiosVoteWindowWatch();
 
   /** The Leios parameters in force at {@code slot} — those of its epoch (L-GOVPARAM). */
   LeiosParams paramsAt(long slot) {
@@ -2870,7 +2875,7 @@ public final class LeiosProducerService {
             long sweptSlot = lastSweptSlot.get();
             if (acquirer != null
                 && sweptSlot != Long.MIN_VALUE
-                && sweptSlot <= paramsAt(rbSlot).voteDeadlineSlot(rbSlot)
+                && sweptSlot <= paramsAt(rbSlot).fixedVoteDeadlineSlot(rbSlot)
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
@@ -3106,7 +3111,7 @@ public final class LeiosProducerService {
         .values()
         .forEach(
             ctx -> {
-              long deadline = paramsAt(ctx.announceSlot).voteDeadlineSlot(ctx.announceSlot);
+              long deadline = paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot);
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
               // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. A
@@ -3679,7 +3684,10 @@ public final class LeiosProducerService {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
     LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
-    if (!paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, now)) {
+    LeiosParams voteParams = paramsAt(ctx.announceSlot);
+    // Says once per epoch if the governed keys 40/41 imply another window than the fixed one.
+    voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), voteParams);
+    if (!voteParams.withinFixedVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
     captureAnnouncerLedger(ctx);
@@ -3731,7 +3739,7 @@ public final class LeiosProducerService {
       // could land past the deadline; the window is rechecked, the vote is not cast.
       long postCheckNow = voteClock != null ? voteClock.getAsLong() : lastVotePulseSlot.get();
       if (postCheckNow >= 0
-          && !paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, postCheckNow)) {
+          && !paramsAt(ctx.announceSlot).withinFixedVoteWindow(ctx.announceSlot, postCheckNow)) {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(

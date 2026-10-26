@@ -470,7 +470,7 @@ public final class LeiosVoteLedger
           row.seenSlot = slot;
           row.seenApprox = true;
         }
-        long deadline = params.voteDeadlineSlot(row.announceSlot);
+        long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
         long closeSlot = deadline + 1;
         if (slot < closeSlot) {
           continue; // window still open — NEVER finalize early (a late closure can flip it)
@@ -512,7 +512,7 @@ public final class LeiosVoteLedger
         Row row = it.next().getValue();
         it.remove();
         rbBySlot.remove(row.announceSlot, row.rbHex);
-        long deadline = params.voteDeadlineSlot(row.announceSlot);
+        long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
         boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
         if (row.voted || windowClosed) {
           finalizeRow(row, deadline, "shutdown-flush");
@@ -728,7 +728,7 @@ public final class LeiosVoteLedger
     Row row = it.next().getValue();
     it.remove();
     rbBySlot.remove(row.announceSlot, row.rbHex);
-    long deadline = params.voteDeadlineSlot(row.announceSlot);
+    long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
     boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
     if (row.voted || windowClosed) {
       finalizeRow(row, deadline, "evicted-pending-overflow");

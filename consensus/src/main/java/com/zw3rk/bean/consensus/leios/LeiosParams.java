@@ -59,7 +59,8 @@ public record LeiosParams(
     long tauNum,
     long tauDen,
     long committeeSize,
-    long minCertificationGap) {
+    long minCertificationGap,
+    long slotLengthMs) {
 
   public LeiosParams {
     requirePositive(lHdr, "lHdr");
@@ -74,6 +75,43 @@ public record LeiosParams(
       throw new IllegalArgumentException("committeeSize must not be negative: " + committeeSize);
     }
     requirePositive(minCertificationGap, "minCertificationGap");
+    requirePositive(slotLengthMs, "slotLengthMs");
+  }
+
+  /** The slot length the Leios nets run at (1 s) when a caller does not state one. */
+  public static final long DEFAULT_SLOT_LENGTH_MS = 1000;
+
+  /**
+   * As the canonical constructor, with the default slot length ({@value #DEFAULT_SLOT_LENGTH_MS}
+   * ms). The slot length only feeds the fixed vote window ({@link #fixedVoteWaitSlots()}).
+   */
+  public LeiosParams(
+      long lHdr,
+      long lVote,
+      long lDiff,
+      long sizeRb,
+      long sizeEb,
+      long sizeEbTx,
+      long sigmaCNum,
+      long sigmaCDen,
+      long tauNum,
+      long tauDen,
+      long committeeSize,
+      long minCertificationGap) {
+    this(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        DEFAULT_SLOT_LENGTH_MS);
   }
 
   /**
@@ -188,7 +226,8 @@ public record LeiosParams(
         quorumNum,
         quorumDen,
         committeeSize,
-        ceilDiv(totalMs, slotLengthMs));
+        ceilDiv(totalMs, slotLengthMs),
+        slotLengthMs);
   }
 
   /**
@@ -292,9 +331,77 @@ public record LeiosParams(
     return votingOpensAt(announceSlot) + lVote;
   }
 
+  // ---- The fixed vote window (rc-2026w43 mirror; owner decision 2026-10-26, Q3) ----------------
+
+  /**
+   * Upstream's equivocation wait, {@code lHdrWait = 3 s}. {@code LeiosVoting.hs} (ouroboros-
+   * consensus {@code 7ff142d5}, and {@code 840e789b} for rc-2026w42) hard-codes it as a stub for
+   * {@code 3·L_hdr} with a TODO to read the ledger, so it ignores the governed key 40.
+   */
+  public static final long UPSTREAM_L_HDR_WAIT_MS = 3000;
+
+  /**
+   * Upstream's vote window, {@code lVoteWindow = 4 s}, a stub for {@code L_vote} that ignores the
+   * governed key 41 (the same file and TODO as {@link #UPSTREAM_L_HDR_WAIT_MS}).
+   */
+  public static final long UPSTREAM_L_VOTE_WINDOW_MS = 4000;
+
+  /**
+   * The slots from the announcement to the opening of the vote window the network actually uses:
+   * upstream's 3 s over this net's slot length, rounded up. Equals {@link #equivocationWindow()}
+   * while the governed L_hdr is the 1 s the stub assumes.
+   */
+  public long fixedVoteWaitSlots() {
+    return ceilDiv(UPSTREAM_L_HDR_WAIT_MS, slotLengthMs);
+  }
+
+  /** Upstream's 4 s vote window in slots; equals {@link #lVote()} while key 41 is 4000 ms. */
+  public long fixedVoteWindowSlots() {
+    return ceilDiv(UPSTREAM_L_VOTE_WINDOW_MS, slotLengthMs);
+  }
+
+  /** The earliest slot at which voting may begin under the fixed window. */
+  public long fixedVotingOpensAt(long announceSlot) {
+    return announceSlot + fixedVoteWaitSlots();
+  }
+
+  /** Whether voting is open at {@code now} under the fixed window. */
+  public boolean fixedVotingOpen(long announceSlot, long now) {
+    return now >= fixedVotingOpensAt(announceSlot);
+  }
+
+  /**
+   * The deadline slot of the fixed window: {@code announceSlot + 3 s + 4 s} in slots. Bean's window
+   * includes this slot ({@link #withinFixedVoteWindow}); upstream's {@code now > deadline} compares
+   * wall-clock instants, so it is already past the instant at the start of this slot (queue item
+   * E1, reported and not changed here).
+   */
+  public long fixedVoteDeadlineSlot(long announceSlot) {
+    return fixedVotingOpensAt(announceSlot) + fixedVoteWindowSlots();
+  }
+
+  /**
+   * Whether {@code now} is inside the fixed window, both ends inclusive (as {@link
+   * #withinVoteWindow}).
+   */
+  public boolean withinFixedVoteWindow(long announceSlot, long now) {
+    return fixedVotingOpen(announceSlot, now) && now <= fixedVoteDeadlineSlot(announceSlot);
+  }
+
+  /**
+   * Whether the window the governed parameters (keys 40 and 41) imply differs from the fixed one
+   * bean votes by: the opening slot or the deadline slot is not the same. False on the live
+   * parameters (1000 ms and 4000 ms).
+   */
+  public boolean voteWindowParamDiffers() {
+    return equivocationWindow() != fixedVoteWaitSlots() || lVote != fixedVoteWindowSlots();
+  }
+
   /**
    * Whether {@code now} lies inside the vote window {@code [announceSlot + 3·L_hdr, announceSlot +
-   * 3·L_hdr + L_vote]} (both ends inclusive) for an EB announced at {@code announceSlot}.
+   * 3·L_hdr + L_vote]} (both ends inclusive) for an EB announced at {@code announceSlot}. This is
+   * the window the GOVERNED parameters imply; the node votes by the fixed one ({@link
+   * #withinFixedVoteWindow}), which mirrors upstream.
    */
   public boolean withinVoteWindow(long announceSlot, long now) {
     return votingOpen(announceSlot, now) && now <= voteDeadlineSlot(announceSlot);

@@ -338,6 +338,17 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
   (rc-2026w42 line (w42, w43) · …)`.
 
+### Vote window, governed EB limits and closure latency (rc-2026w43)
+
+- **Vote window.** Bean casts and judges votes inside upstream's fixed window: it opens at
+  `announce + 3 s` and its deadline is `announce + 3 s + 4 s` (3 and 4 slots on the 1 s Leios
+  slot; `LeiosVoting.hs` `lHdrWait`/`lVoteWindow`, which ignore the governed keys 40 and 41).
+  The deadline slot is inside bean's window; announce+8 is TooLate. On the live parameters
+  (key 40 = 1000 ms, key 41 = 4000 ms) the governed and the fixed window are the same. When they
+  differ (a governed change of key 40 or 41, for example graduation step F6/F7), bean logs one
+  WARNING per epoch and sets the gauge `bean_leios_vote_window_param_differs` to 1 (counter
+  `bean_leios_vote_window_param_differs_epochs_total`). It still votes by the fixed window.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key
