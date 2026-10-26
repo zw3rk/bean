@@ -402,7 +402,9 @@ public final class UplcParser {
      * giving full Unicode codepoints, the named controls (\NUL..\US, \DEL, \SP), and the empty
      * separator \&.
      */
-    private static String unescape(String s) {
+    // Instance (not static) so the numeric arms below can throw the positioned error(...)
+    // the parser contract promises.
+    private String unescape(String s) {
       if (!s.contains("\\")) return s;
       var sb = new StringBuilder(s.length());
       for (int i = 0; i < s.length(); i++) {
@@ -429,14 +431,22 @@ public final class UplcParser {
           case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' -> {
             int start = i;
             while (i < s.length() && isDigit(s.charAt(i))) i++;
-            sb.appendCodePoint(Integer.parseInt(s.substring(start, i)));
+            try {
+              sb.appendCodePoint(Integer.parseInt(s.substring(start, i)));
+            } catch (IllegalArgumentException e) {
+              throw error("Invalid escape sequence: " + e.getMessage());
+            }
             i--;
           }
           case 'x' -> {
             int start = i + 1, j = start;
             while (j < s.length() && Character.digit(s.charAt(j), 16) >= 0) j++;
             if (j > start) {
-              sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 16));
+              try {
+                sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 16));
+              } catch (IllegalArgumentException e) {
+                throw error("Invalid escape sequence: " + e.getMessage());
+              }
               i = j - 1;
             } else sb.append(esc);
           }
@@ -444,7 +454,11 @@ public final class UplcParser {
             int start = i + 1, j = start;
             while (j < s.length() && isOctDigit(s.charAt(j))) j++;
             if (j > start) {
-              sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 8));
+              try {
+                sb.appendCodePoint(Integer.parseInt(s.substring(start, j), 8));
+              } catch (IllegalArgumentException e) {
+                throw error("Invalid escape sequence: " + e.getMessage());
+              }
               i = j - 1;
             } else sb.append(esc);
           }

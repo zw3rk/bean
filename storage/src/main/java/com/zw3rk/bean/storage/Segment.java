@@ -634,12 +634,11 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot append");
     }
-    if (hash == null || hash.length == 0 || hash.length > MAX_HASH_LEN) {
+    // The settled identity is exactly 32 bytes (scanStrict/scanComplete refuse anything else):
+    // admitting any other length writes a record no strict open can ever read back.
+    if (hash == null || hash.length != 32) {
       throw new IllegalArgumentException(
-          "block hash length must be in [1, "
-              + MAX_HASH_LEN
-              + "]: "
-              + (hash == null ? "null" : hash.length));
+          "block hash length must be 32: " + (hash == null ? "null" : hash.length));
     }
     if (header == null || header.length > MAX_BLOCK_LEN) {
       throw new IllegalArgumentException(

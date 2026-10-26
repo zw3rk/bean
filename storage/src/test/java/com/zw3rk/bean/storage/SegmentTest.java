@@ -273,6 +273,14 @@ final class SegmentTest {
           "hash past MAX_HASH_LEN rejected");
       assertThrows(
           IllegalArgumentException.class,
+          () -> seg.append(0, 100, new byte[20], header(0), body(0)),
+          "a 20-byte hash is refused: the strict scan only reads 32");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> seg.append(0, 100, new byte[33], header(0), body(0)),
+          "a 33-byte hash is refused: the strict scan only reads 32");
+      assertThrows(
+          IllegalArgumentException.class,
           () -> seg.append(0, 100, hash(0), null, body(0)),
           "null header rejected");
       assertThrows(
