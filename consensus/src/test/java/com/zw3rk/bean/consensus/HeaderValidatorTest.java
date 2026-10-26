@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 package com.zw3rk.bean.consensus;
+
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -115,5 +116,32 @@ final class HeaderValidatorTest {
         HeaderValidator.verify(
             forgedByImpostor, nonce, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD),
         "a KES signature from an unauthorized key is rejected");
+  }
+
+  /**
+   * S6-R5-C2 — degenerate KES parameters must reject before {@code Math.floorDiv} divides by them
+   * (the same guard {@code TPraosHeaderVerify.verifyKesAndOpcert} carries). A fully valid header is
+   * used so only the degenerate parameter refuses.
+   */
+  @Test
+  void degenerateKesParametersRejectWithoutDividingByZero() {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
+    long slot = 5000;
+    byte[] nonce = bytes(4, 32);
+    byte[] header = forge(kes, kesVkey, coldSecret, vrf, slot, nonce);
+
+    assertFalse(
+        HeaderValidator.verify(header, nonce, Ratio.of(1, 1), Ratio.ONE, 0, Sum6Kes.PERIODS),
+        "slotsPerKesPeriod 0 must reject, not throw ArithmeticException");
+    assertFalse(
+        HeaderValidator.verify(
+            header, nonce, Ratio.of(1, 1), Ratio.ONE, -SLOTS_PER_KES_PERIOD, Sum6Kes.PERIODS),
+        "a negative slotsPerKesPeriod must reject");
+    assertFalse(
+        HeaderValidator.verify(header, nonce, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD, 0),
+        "maxKesEvolutions 0 leaves no evolution window, so the header is refused");
   }
 }

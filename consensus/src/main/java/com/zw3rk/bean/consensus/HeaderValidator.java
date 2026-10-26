@@ -302,6 +302,9 @@ public final class HeaderValidator {
     // refused without public-key work; verdicts unchanged, only the order moves). floorDiv (not
     // /) to match ForgeLoop's period math — identical for slot >= 0, but consistent at the
     // boundary if a slot were negative.
+    if (slotsPerKesPeriod <= 0 || maxKesEvolutions <= 0) {
+      return false;
+    }
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
     if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
       if (DIAG) {

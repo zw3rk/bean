@@ -328,8 +328,14 @@ public final class BlockPacker {
           if (len != 4) {
             throw new IllegalStateException("redeemer entry must have 4 elements, got " + len);
           }
-          int tag = (int) r.readUInt();
-          int index = (int) r.readUInt();
+          long tagRaw = r.readUInt();
+          long indexRaw = r.readUInt();
+          if (Long.compareUnsigned(tagRaw, 6L) > 0
+              || Long.compareUnsigned(indexRaw, 0xFFFFFFFFL) > 0) {
+            throw new IllegalStateException("redeemer pointer out of domain");
+          }
+          int tag = (int) tagRaw;
+          int index = (int) indexRaw;
           r.skipValue();
           long exLen = r.readArrayHeader();
           if (exLen != 2) {
@@ -346,8 +352,14 @@ public final class BlockPacker {
           if (kLen != 2) {
             throw new IllegalStateException("redeemers map key must have 2 elements, got " + kLen);
           }
-          int tag = (int) r.readUInt();
-          int index = (int) r.readUInt();
+          long tagRaw = r.readUInt();
+          long indexRaw = r.readUInt();
+          if (Long.compareUnsigned(tagRaw, 6L) > 0
+              || Long.compareUnsigned(indexRaw, 0xFFFFFFFFL) > 0) {
+            throw new IllegalStateException("redeemer pointer out of domain");
+          }
+          int tag = (int) tagRaw;
+          int index = (int) indexRaw;
           long vLen = r.readArrayHeader();
           if (vLen != 2) {
             throw new IllegalStateException(
