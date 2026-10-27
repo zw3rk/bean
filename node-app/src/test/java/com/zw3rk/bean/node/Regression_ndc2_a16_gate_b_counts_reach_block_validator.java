@@ -151,19 +151,30 @@ final class Regression_ndc2_a16_gate_b_counts_reach_block_validator {
   @Test
   void aMalformedScriptRefOnACertifiedClosureReachesTheBlockValidatorTotals(@TempDir Path dir)
       throws Exception {
-    Closure c = closureWith(malformedV3());
-    try (LsmUtxoStore s = settled(dir, c)) {
-      BlockValidator validator = new BlockValidator(new HashMap<>(), null, 0, false);
-      LeiosEbValidatingGate gate = gateOver(LedgerHandle.base(s), validator);
+    // This test's subject is the gate-b counting plumbing, which needs the count-only posture:
+    // SCRIPT_WELL_FORMED is enforced by default (WS65 pattern).
+    String property = MonitoredRule.SCRIPT_WELL_FORMED.property();
+    System.setProperty(property, "false");
+    try {
+      Closure c = closureWith(malformedV3());
+      try (LsmUtxoStore s = settled(dir, c)) {
+        BlockValidator validator = new BlockValidator(new HashMap<>(), null, 0, false);
+        LeiosEbValidatingGate gate = gateOver(LedgerHandle.base(s), validator);
 
-      var verdict = gate.validate(SLOT, SLOT, filled(32, 0x01), List.of(c.tx()));
+        var verdict = gate.validate(SLOT, SLOT, filled(32, 0x01), List.of(c.tx()));
 
-      assertEquals("FOLD", verdict.decision().name(), "count-only: the closure still folds");
-      assertEquals(1, validator.monitoredDivergenceCount(RULE));
-      assertTrue(validator.monitoredJudged(RULE) >= 1);
-      assertTrue(
-          validator.monitoredDivergenceDetails(RULE).get(0).contains("MalformedReferenceScripts"));
-      assertEquals(1, gate.monitoredDivergenceCount(RULE), "the gate's own accessors agree");
+        assertEquals("FOLD", verdict.decision().name(), "count-only: the closure still folds");
+        assertEquals(1, validator.monitoredDivergenceCount(RULE));
+        assertTrue(validator.monitoredJudged(RULE) >= 1);
+        assertTrue(
+            validator
+                .monitoredDivergenceDetails(RULE)
+                .get(0)
+                .contains("MalformedReferenceScripts"));
+        assertEquals(1, gate.monitoredDivergenceCount(RULE), "the gate's own accessors agree");
+      }
+    } finally {
+      System.clearProperty(property);
     }
   }
 
@@ -191,34 +202,51 @@ final class Regression_ndc2_a16_gate_b_counts_reach_block_validator {
    */
   @Test
   void aClosureIsCountedOnceAndVoteTimeValidationNeverCounts(@TempDir Path dir) throws Exception {
-    Closure c = closureWith(malformedV3());
-    try (LsmUtxoStore s = settled(dir, c)) {
-      BlockValidator validator = new BlockValidator(new HashMap<>(), null, 0, false);
-      LeiosEbValidatingGate gate = gateOver(LedgerHandle.base(s), validator);
-      byte[] eb = filled(32, 0x03);
+    // This test's subject is the gate-b counting plumbing, which needs the count-only posture:
+    // SCRIPT_WELL_FORMED is enforced by default (WS65 pattern).
+    String property = MonitoredRule.SCRIPT_WELL_FORMED.property();
+    System.setProperty(property, "false");
+    try {
+      Closure c = closureWith(malformedV3());
+      try (LsmUtxoStore s = settled(dir, c)) {
+        BlockValidator validator = new BlockValidator(new HashMap<>(), null, 0, false);
+        LeiosEbValidatingGate gate = gateOver(LedgerHandle.base(s), validator);
+        byte[] eb = filled(32, 0x03);
 
-      gate.validateForVote(SLOT, eb, List.of(c.tx()));
-      assertEquals(0, validator.monitoredDivergenceCount(RULE), "vote time counts nothing");
+        gate.validateForVote(SLOT, eb, List.of(c.tx()));
+        assertEquals(0, validator.monitoredDivergenceCount(RULE), "vote time counts nothing");
 
-      gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
-      gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
-      assertEquals(1, validator.monitoredDivergenceCount(RULE), "the same EB counts once");
+        gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
+        gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
+        assertEquals(1, validator.monitoredDivergenceCount(RULE), "the same EB counts once");
 
-      gate.validate(SLOT, SLOT, filled(32, 0x04), List.of(c.tx()));
-      assertEquals(2, validator.monitoredDivergenceCount(RULE), "another EB counts again");
-      assertEquals(2, gate.monitoredDivergenceCount(RULE));
+        gate.validate(SLOT, SLOT, filled(32, 0x04), List.of(c.tx()));
+        assertEquals(2, validator.monitoredDivergenceCount(RULE), "another EB counts again");
+        assertEquals(2, gate.monitoredDivergenceCount(RULE));
+      }
+    } finally {
+      System.clearProperty(property);
     }
   }
 
   /** (+) A gate with no sink wired still keeps its own totals (and does not throw). */
   @Test
   void aGateWithoutASinkKeepsItsOwnTotals(@TempDir Path dir) throws Exception {
-    Closure c = closureWith(malformedV3());
-    try (LsmUtxoStore s = settled(dir, c)) {
-      LeiosEbValidatingGate gate =
-          new LeiosEbValidatingGate(() -> LedgerHandle.base(s), LeiosEbValidatingGate.Mode.MONITOR);
-      gate.validate(SLOT, SLOT, filled(32, 0x05), List.of(c.tx()));
-      assertEquals(1, gate.monitoredDivergenceCount(RULE));
+    // This test's subject is the gate-b counting plumbing, which needs the count-only posture:
+    // SCRIPT_WELL_FORMED is enforced by default (WS65 pattern).
+    String property = MonitoredRule.SCRIPT_WELL_FORMED.property();
+    System.setProperty(property, "false");
+    try {
+      Closure c = closureWith(malformedV3());
+      try (LsmUtxoStore s = settled(dir, c)) {
+        LeiosEbValidatingGate gate =
+            new LeiosEbValidatingGate(
+                () -> LedgerHandle.base(s), LeiosEbValidatingGate.Mode.MONITOR);
+        gate.validate(SLOT, SLOT, filled(32, 0x05), List.of(c.tx()));
+        assertEquals(1, gate.monitoredDivergenceCount(RULE));
+      }
+    } finally {
+      System.clearProperty(property);
     }
   }
 }

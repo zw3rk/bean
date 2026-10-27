@@ -408,4 +408,27 @@ final class PredicateMapping {
         && named.name().equals(f.predicate())
         && (f.description() == null || f.description().equals(named.description()));
   }
+
+  /**
+   * NDC-11: whether bean did what the fixture expects, matching against every collected structured
+   * error. The primary name still decides the report row and the ratchet; a secondary collected
+   * failure satisfies the expectation when the primary does not (multi-predicate collection:
+   * upstream accumulates every failure, so the order of two rejections is free).
+   */
+  static boolean matches(LedgerFixture.Expected e, Outcome outcome, Observed o, Facts facts) {
+    if (matches(e, outcome, name(o, facts))) {
+      return true;
+    }
+    if (o.outcome() != Outcome.REJECTED || !(e instanceof LedgerFixture.Fail f)) {
+      return false;
+    }
+    for (ConwayApplyTxErr err : o.allErrors()) {
+      Named candidate = structured(err, facts);
+      if (candidate.name().equals(f.predicate())
+          && (f.description() == null || f.description().equals(candidate.description()))) {
+        return true;
+      }
+    }
+    return false;
+  }
 }

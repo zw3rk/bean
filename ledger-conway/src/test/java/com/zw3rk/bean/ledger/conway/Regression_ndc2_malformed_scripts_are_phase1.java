@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
@@ -243,6 +244,8 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
     WitnessSet.PlutusScript bad = NdcWellFormedFixture.truncated(V3, 0);
     Transaction tx = transfer(0x31, null, true);
     LedgerValidator v = blockValidator(scriptLockedUtxoFor(tx, bad));
+    // This test's intent is the count-only route: SCRIPT_WELL_FORMED is enforced by default.
+    v.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(block(tx, scriptSpend(bad), false), 0L));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
     assertTrue(v.monitoredJudged(MonitoredRule.SCRIPT_WELL_FORMED) >= 1);
@@ -276,6 +279,8 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
   void theChainValidArmCountsAMalformedOutputReferenceScript() {
     Transaction tx = transfer(0x33, NdcWellFormedFixture.truncated(V3, 0), false);
     LedgerValidator v = blockValidator(utxoFor(tx));
+    // This test's intent is the count-only route: SCRIPT_WELL_FORMED is enforced by default.
+    v.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(block(tx, witnessSet(), true), 0L));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
     assertTrue(
@@ -350,6 +355,8 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
 
     LedgerValidator block = blockValidator(utxoFor(tx));
     block.setScriptWellFormedMonitored(true);
+    // This test's intent is the count-only route: SCRIPT_WELL_FORMED is enforced by default.
+    block.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, false);
     assertDoesNotThrow(() -> block.requireInputsAndWitnesses(tx, witnessSet()));
     assertEquals(1, block.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
   }
@@ -469,6 +476,8 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
     // A hierarchy level hands them over for well-formedness only, and counts on a followed block.
     LedgerValidator level = blockValidator(utxoFor(tx));
     level.setScriptWellFormedMonitored(true);
+    // This test's intent is the count-only route: SCRIPT_WELL_FORMED is enforced by default.
+    level.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, false);
     level.setPlutusV4ScriptsForWellFormedness(List.of(bad));
     assertDoesNotThrow(() -> level.requireInputsAndWitnesses(tx, witnessSet()));
     assertEquals(1, level.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
@@ -512,5 +521,43 @@ final class Regression_ndc2_malformed_scripts_are_phase1 {
     assertDoesNotThrow(() -> level.requireInputsAndWitnesses(tx, witnessSet()));
     assertEquals(1, level.monitoredJudged(MonitoredRule.SCRIPT_WELL_FORMED));
     assertEquals(0, level.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
+  }
+
+  // ---- operational failures are not ledger verdicts ------------------------------------------
+
+  private static final PlutusRules RULES = PlutusRules.LEGACY_1_68;
+  private static final int MAJOR = 10;
+
+  @Test
+  @DisplayName("(o+) a grammar/FLAT decode error is malformed")
+  void aGrammarDecodeErrorIsMalformed() {
+    WitnessSet.PlutusScript bad = NdcWellFormedFixture.truncated(V3, 0);
+    assertFalse(ScriptWellFormedness.isWellFormed(bad, RULES, RULES.protocolVersion(MAJOR), MAJOR));
+  }
+
+  @Test
+  @DisplayName("(o+) a phase-2 version failure is well-formed")
+  void aPhase2VersionFailureIsWellFormed() {
+    // A free variable: the program decodes whole and only the de Bruijn scope check fails, which
+    // upstream reports in mkTermToEvaluate (phase 2), not in deserialiseScript.
+    WitnessSet.PlutusScript freeVar =
+        NdcWellFormedFixture.script(
+            V3,
+            NdcWellFormedFixture.wrapped(NdcWellFormedFixture.flatVariableProgram(TWO_32_PLUS_1)));
+    assertTrue(
+        ScriptWellFormedness.isWellFormed(freeVar, RULES, RULES.protocolVersion(MAJOR), MAJOR));
+  }
+
+  @Test
+  @DisplayName("(o-) a non-decode failure is not swallowed into a ledger verdict")
+  void aNonDecodeFailurePropagates() {
+    // A caller bug (null plutus release): NullPointerException, outside the decode/grammar
+    // taxonomy (CborException | IllegalArgumentException), must propagate rather than read as
+    // malformed. The same narrowed catch lets an operational IllegalStateException (an
+    // interrupted DeepStack decode), a RejectedExecutionException and a VirtualMachineError
+    // through instead of manufacturing a deterministic MalformedScriptWitnesses refusal.
+    WitnessSet.PlutusScript good = NdcWellFormedFixture.good(V3);
+    assertThrows(
+        NullPointerException.class, () -> ScriptWellFormedness.isWellFormed(good, null, 0, MAJOR));
   }
 }

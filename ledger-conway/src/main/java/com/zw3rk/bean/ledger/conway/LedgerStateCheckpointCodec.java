@@ -1239,18 +1239,26 @@ public final class LedgerStateCheckpointCodec {
     if (tag < 0 || tag > 2) {
       throw new IllegalStateException("unknown relay tag: " + tag);
     }
+    // T110: the array must hold every field the tag reads — a short array would otherwise read
+    // past the relay into surrounding checkpoint bytes.
+    if ((tag == 0 || tag == 1) && len < 3) {
+      throw new IllegalStateException("relay array too short: " + len);
+    }
+    if (tag == 2 && len < 2) {
+      throw new IllegalStateException("relay array too short: " + len);
+    }
     int consumed = 1;
     Relay relay;
     switch ((int) tag) {
       case 0 -> {
         byte[] ip = readBytes(r);
-        int port = Math.toIntExact(r.readUInt());
+        int port = readRelayPort(r);
         consumed += 2;
         relay = new Relay.Address(ip, port);
       }
       case 1 -> {
         String dns = r.readTextString();
-        int port = Math.toIntExact(r.readUInt());
+        int port = readRelayPort(r);
         consumed += 2;
         relay = new Relay.Host(dns, port);
       }
@@ -1265,6 +1273,20 @@ public final class LedgerStateCheckpointCodec {
       r.skipValue();
     }
     return relay;
+  }
+
+  /**
+   * T110: a relay {@code port} is genuinely {@code uint .size 2} — cardano-ledger's {@code Port} is
+   * a {@code Word16}. A wider value crashes {@code PeerSelectionStage} at boot with {@code
+   * IllegalArgumentException("port out of word16 range [0, 65535]")}, so the checkpoint refuses it
+   * here instead of decoding a snapshot that can never start.
+   */
+  private static int readRelayPort(CborReader r) {
+    long rawPort = r.readUInt();
+    if (rawPort < 0 || rawPort > 0xFFFFL) {
+      throw new IllegalArgumentException("relay port out of word16 range [0, 65535]: " + rawPort);
+    }
+    return (int) rawPort;
   }
 
   public static Credential readCredential(CborReader r) {

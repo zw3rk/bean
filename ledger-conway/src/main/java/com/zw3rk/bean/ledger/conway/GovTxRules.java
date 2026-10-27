@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -146,12 +147,41 @@ final class GovTxRules {
    * is quadratic in the proposal count; the cursor advances through the proposals once and caches
    * the first {@code InvalidPrev} failure across the transaction (a later proposal is then
    * unreached, exactly as the fold stopping early judges it).
+   *
+   * <p>NDC-11: in {@code continuePastFailure} mode the cursor instead judges every proposal against
+   * the prospective graph without the proposals that already failed (an invalid proposal is not
+   * added, per Gov.hs:564 {@code proposals <$ failBecause}), so a proposal behind an earlier
+   * failure is still judged rather than short-circuiting to {@code UNJUDGED}. The caller marks each
+   * failed proposal with {@link #markFailed}.
    */
   static final class PrevActionCursor {
     private int judgedThrough = -1;
     private GovStateChecks.InvalidPrev firstFailure;
+    private final boolean continuePastFailure;
+    private final Set<Integer> failedProposals = new HashSet<>();
 
-    PrevActionCursor() {}
+    PrevActionCursor() {
+      this(false);
+    }
+
+    PrevActionCursor(boolean continuePastFailure) {
+      this.continuePastFailure = continuePastFailure;
+    }
+
+    /** Record that the proposal at {@code index} failed an enforced check. */
+    void markFailed(int index) {
+      failedProposals.add(index);
+    }
+
+    /** Whether the proposal at {@code index} already failed (excluded from the graph). */
+    boolean failed(int index) {
+      return failedProposals.contains(index);
+    }
+
+    /** The failed proposal indexes, for failed-aware graph resolution. */
+    Set<Integer> failedIndexes() {
+      return Set.copyOf(failedProposals);
+    }
   }
 
   static Verdict prevActionChains(
@@ -184,42 +214,62 @@ final class GovTxRules {
     java.util.function.Function<GovActionId, GovAction> tabled =
         id -> gov.proposal(id).map(ProposalProcedure::action).orElse(null);
     Optional<GovActionId> prev = proposal.action().prevActionId();
-    boolean parentKnown =
-        prev.isPresent()
-            && (tabled.apply(prev.get()) != null
-                || earlierOwnProposal(tx, index, prev.get()) != null);
-    if (roots.isEmpty() && !parentKnown) {
-      return Verdict.UNJUDGED; // a parent not tabled could be the root, which is not known
-    }
-    // Advance the cursor through 0..index at most once per transaction (instead of refolding
-    // every 0..index prefix): identical verdicts, since the fold stops at the first failure. A
-    // cached earlier failure is kept — later proposals were never reached, so they must not
-    // overwrite it (nor be judged against it: an earlier proposal that failed is not a valid
-    // parent).
-    if (prevCursor.firstFailure == null) {
-      for (int j = prevCursor.judgedThrough + 1; j <= index; j++) {
-        GovStateChecks.InvalidPrev bad =
-            GovStateChecks.checkOnePrevAction(proposals, j, roots, tabled, tx.txId());
-        prevCursor.judgedThrough = j;
-        if (bad != null) {
-          prevCursor.firstFailure = bad;
-          break;
+    GovStateChecks.InvalidPrev bad;
+    boolean parentKnown;
+    if (prevCursor.continuePastFailure) {
+      // NDC-11: every proposal is judged against the prospective graph without the proposals
+      // that already failed — an invalid proposal is not added (Gov.hs:564) — instead of
+      // short-circuiting to UNJUDGED behind the first failure.
+      parentKnown =
+          prev.isPresent()
+              && (tabled.apply(prev.get()) != null
+                  || earlierOwnProposal(tx, index, prev.get(), prevCursor) != null);
+      if (roots.isEmpty() && !parentKnown) {
+        return Verdict.UNJUDGED; // a parent not tabled could be the root, which is not known
+      }
+      bad =
+          GovStateChecks.checkOnePrevAction(
+              proposals, index, roots, tabled, tx.txId(), prevCursor.failedIndexes());
+    } else {
+      parentKnown =
+          prev.isPresent()
+              && (tabled.apply(prev.get()) != null
+                  || earlierOwnProposal(tx, index, prev.get()) != null);
+      if (roots.isEmpty() && !parentKnown) {
+        return Verdict.UNJUDGED; // a parent not tabled could be the root, which is not known
+      }
+      // Advance the cursor through 0..index at most once per transaction (instead of refolding
+      // every 0..index prefix): identical verdicts, since the fold stops at the first failure. A
+      // cached earlier failure is kept — later proposals were never reached, so they must not
+      // overwrite it (nor be judged against it: an earlier proposal that failed is not a valid
+      // parent).
+      if (prevCursor.firstFailure == null) {
+        for (int j = prevCursor.judgedThrough + 1; j <= index; j++) {
+          GovStateChecks.InvalidPrev innerBad =
+              GovStateChecks.checkOnePrevAction(proposals, j, roots, tabled, tx.txId());
+          prevCursor.judgedThrough = j;
+          if (innerBad != null) {
+            prevCursor.firstFailure = innerBad;
+            break;
+          }
         }
       }
+      if (prevCursor.firstFailure == null) {
+        return Verdict.PASSED;
+      }
+      if (prevCursor.firstFailure.index() != index) {
+        return Verdict
+            .UNJUDGED; // the fold stopped at an earlier proposal; this one was not reached
+      }
+      bad = prevCursor.firstFailure;
     }
-    if (prevCursor.firstFailure == null) {
+    if (bad == null) {
       return Verdict.PASSED;
-    }
-    if (prevCursor.firstFailure.index() != index) {
-      return Verdict.UNJUDGED; // the fold stopped at an earlier proposal; this one was not reached
     }
     if (prev.isPresent() && !parentKnown && !govStateRequired) {
       return Verdict.UNJUDGED; // "not tabled" is only a verdict on an authoritative tabled set
     }
-    String text =
-        prevCursor.firstFailure.detail()
-            + " (InvalidPrevGovActionId) in tx "
-            + LedgerValidator.id(tx);
+    String text = bad.detail() + " (InvalidPrevGovActionId) in tx " + LedgerValidator.id(tx);
     return Verdict.refused(
         proposal.anchor().isEmpty()
             ? new ValidationException(text)
@@ -232,7 +282,19 @@ final class GovTxRules {
   }
 
   private static GovAction earlierOwnProposal(Transaction tx, int index, GovActionId id) {
+    return earlierOwnProposal(tx, index, id, null);
+  }
+
+  /**
+   * NDC-11: the same-transaction parent of {@code id}, or null. A proposal the cursor already
+   * marked failed is not in the prospective graph (Gov.hs:564 {@code proposals <$ failBecause}).
+   */
+  private static GovAction earlierOwnProposal(
+      Transaction tx, int index, GovActionId id, PrevActionCursor cursor) {
     if (!Arrays.equals(id.txId(), tx.txId()) || id.index() < 0 || id.index() >= index) {
+      return null;
+    }
+    if (cursor != null && cursor.failed(id.index())) {
       return null;
     }
     return tx.governanceProposals().get(id.index()).action();

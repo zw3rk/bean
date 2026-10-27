@@ -124,9 +124,11 @@ public enum MonitoredRule {
    * Plutus script is valid iff {@code deserialiseScript} succeeds at the ledger's protocol version
    * (plutus {@code 48e9bf08f4} {@code SerialisedScript.hs:244-275}); the Plutus Core
    * language-version gate is phase 2 ({@code Eval.hs:311-316}), not well-formedness. UTXOW sits
-   * above the {@code is_valid} split, so the rule binds on both arms. Count-only on the block path:
-   * a wrongly malformed script would reject a block every stock node adopts. Admission enforces
-   * independently of this enum.
+   * above the {@code is_valid} split, so the rule binds on both arms. Enforced by default on the
+   * block path: the follow soaks found zero real-data divergences, and the operational-failure
+   * guard ({@link ScriptWellFormedness#isWellFormed}) keeps an interrupted decode from refusing a
+   * block every stock node adopts. {@code -Dcardano.bean.scriptWellFormed.blockEnforce=false} is
+   * the kill-switch back to count-only. Admission enforces independently of this enum.
    */
   SCRIPT_WELL_FORMED("cardano.bean.scriptWellFormed.blockEnforce"),
 
@@ -307,7 +309,12 @@ public enum MonitoredRule {
    * required).
    */
   private static final Set<MonitoredRule> DEFAULT_ENFORCED =
-      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED, REF_SCRIPT_BLOCK_CAP, INVALID_TX_RULES);
+      EnumSet.of(
+          TREASURY_VALUE,
+          WITHDRAWALS_DELEGATED,
+          REF_SCRIPT_BLOCK_CAP,
+          INVALID_TX_RULES,
+          SCRIPT_WELL_FORMED);
 
   private final String property;
 

@@ -131,7 +131,7 @@ final class NdcLedgerRulesReportTest {
       rows.add(
           new Row(
               fx.id(),
-              PredicateMapping.matches(fx.expected(), o.outcome(), named),
+              PredicateMapping.matches(fx.expected(), o.outcome(), o, facts(fx, certs)),
               named.name(),
               detail));
       ratchet.put(fx.id(), named.full());
