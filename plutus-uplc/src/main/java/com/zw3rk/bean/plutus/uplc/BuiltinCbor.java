@@ -1167,7 +1167,7 @@ final class BuiltinCbor {
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        elems.add(new UplcAst.Const.DataValue(itemCbor));
+        elems.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
       }
       // AR2-24: the break is mandatory — see decodeCborList.
       if (pos >= cbor.length || (cbor[pos] & 0xFF) != 0xFF) {
@@ -1239,7 +1239,7 @@ final class BuiltinCbor {
       int itemStart = posRef[0];
       skipCborValue(cbor, posRef);
       byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, posRef[0]);
-      elems.add(new UplcAst.Const.DataValue(itemCbor));
+      elems.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
     }
     return elems;
   }

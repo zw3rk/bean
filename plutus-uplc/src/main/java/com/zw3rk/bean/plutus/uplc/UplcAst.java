@@ -17,6 +17,7 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * UPLC (Untyped Plutus Core) AST — the intermediate language Plutus scripts compile to. Modeled as
@@ -175,8 +176,41 @@ public final class UplcAst {
     }
 
     record DataValue(byte[] cbor) implements Const {
+      /**
+       * The array the in-progress {@link #fromOwnedBytes} call is adopting, or {@code null}. Lets
+       * the canonical constructor skip its defensive copy exactly once, for the exact array the
+       * factory hands it — every other construction path still clones. Saved and restored around
+       * the construction (never merely cleared) so nested adoptions compose, and always restored in
+       * a {@code finally} so a failed construction cannot leak adoption into an unrelated later
+       * {@code new DataValue}.
+       */
+      private static final ThreadLocal<byte[]> ADOPTED = new ThreadLocal<>();
+
       public DataValue {
-        cbor = cbor.clone();
+        byte[] adopted = ADOPTED.get();
+        if (adopted == null || adopted != cbor) {
+          cbor = cbor.clone();
+        }
+      }
+
+      /**
+       * Wrap an already-unshared {@code byte[]} (e.g. freshly allocated by {@code
+       * Arrays.copyOfRange}) without copying it again. The adoption applies to this call only; a
+       * {@code null} argument is rejected.
+       */
+      static DataValue fromOwnedBytes(byte[] ownedCbor) {
+        Objects.requireNonNull(ownedCbor, "cbor");
+        byte[] prev = ADOPTED.get();
+        ADOPTED.set(ownedCbor);
+        try {
+          return new DataValue(ownedCbor);
+        } finally {
+          if (prev == null) {
+            ADOPTED.remove();
+          } else {
+            ADOPTED.set(prev);
+          }
+        }
       }
     }
 
