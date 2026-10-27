@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.diagnostics.checkpoint;
 
-
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -136,7 +135,8 @@ public final class LedgerCheckpointStore {
     Files.createDirectories(dir);
     Path file = dir.resolve(FILE_NAME);
     // L-19: a fixed, predictable temp name written with a plain Files.write follows a pre-planted
-    // symlink at that path (a local attacker could redirect the write). A unique temp created in the
+    // symlink at that path (a local attacker could redirect the write). A unique temp created in
+    // the
     // same directory is unpredictable and created fresh (Files.createTempFile refuses to follow an
     // existing symlink), so the write always lands on our own new file before the atomic rename.
     Path tmp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
@@ -277,7 +277,10 @@ public final class LedgerCheckpointStore {
     hook.beforeChunk(offset[0]);
     java.nio.ByteBuffer tail = java.nio.ByteBuffer.wrap(digest);
     while (tail.hasRemaining()) {
-      ch.write(tail);
+      int n = ch.write(tail);
+      if (n <= 0) {
+        throw new IOException("short write to " + FILE_NAME);
+      }
     }
   }
 
@@ -294,7 +297,10 @@ public final class LedgerCheckpointStore {
     md.update(src, off, len);
     java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(src, off, len);
     while (bb.hasRemaining()) {
-      ch.write(bb);
+      int n = ch.write(bb);
+      if (n <= 0) {
+        throw new IOException("short write to " + FILE_NAME);
+      }
     }
     offset[0] += len;
   }

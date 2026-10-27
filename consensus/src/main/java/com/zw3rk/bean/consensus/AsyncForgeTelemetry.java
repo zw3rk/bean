@@ -134,5 +134,11 @@ public final class AsyncForgeTelemetry implements ForgeTelemetrySink, AutoClosea
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+    // A submit that read accepting == true just before the flip can still offer afterwards,
+    // after the drain already observed an empty queue and exited. Reap those residuals here so
+    // each is counted in dropped() rather than silently lost without ever running.
+    for (Runnable task = queue.poll(); task != null; task = queue.poll()) {
+      dropped.incrementAndGet();
+    }
   }
 }

@@ -278,7 +278,14 @@ public final class BlockPacker {
       }
       top = new ExUnits(mem, steps, beyondWord);
     } catch (IllegalStateException dijkstraWitnessSet) {
-      top = decodeDijkstraExUnits(tx.witnessSet());
+      try {
+        top = decodeDijkstraExUnits(tx.witnessSet());
+      } catch (RuntimeException corruptShape) {
+        // T147: the fallback reads untrusted witness bytes too — an IllegalStateException
+        // (or any other decode fault) there means "drop the transaction" exactly like an
+        // unreadable sub-transaction below, never a node-wide halt.
+        return new ExUnits(0L, 0L, true);
+      }
     }
     List<WitnessSet.Redeemer> subs;
     try {

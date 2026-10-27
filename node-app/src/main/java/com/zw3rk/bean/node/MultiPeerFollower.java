@@ -2433,6 +2433,7 @@ public final class MultiPeerFollower {
     }
     // Shutdown: stop the selection ticker, retire every peer, then wait for the threads to drain.
     selectTicker.interrupt();
+    joinQuietly(selectTicker);
     wanted.values().forEach(w -> w.set(false));
     threads.values().forEach(MultiPeerFollower::joinQuietly);
   }

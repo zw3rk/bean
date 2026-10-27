@@ -165,7 +165,12 @@ public final class N2nFollowSessions {
                   new TxSubmission2Client(mux.channel(MiniProtocolId.TX_SUBMISSION2), txForward)
                       .run();
                 } catch (RuntimeException ended) {
-                  // The owner reconnects the whole session after a bearer drop.
+                  // A provider throw escapes TxSubmission2Client without closing the mux, so
+                  // report it like every other connection failure (counted, logged, closed)
+                  // instead of leaving tx forwarding silently dead on a live session.
+                  PeerThreadFailures.connectionFailed(
+                      "n2n-follow-tx-forward", mux.peerLabel(), ended, mux);
+                  open.set(false);
                 }
               });
     }

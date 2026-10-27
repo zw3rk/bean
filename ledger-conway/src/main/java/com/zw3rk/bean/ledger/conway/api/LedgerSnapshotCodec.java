@@ -1320,13 +1320,30 @@ final class LedgerSnapshotCodec {
       }
       int value = 0;
       for (int i = 0; i < 4; i++) {
-        int digit = Character.digit(source.charAt(position++), 16);
+        int digit = asciiHexValue(source.charAt(position++));
         if (digit < 0) {
           fail("invalid unicode escape");
         }
         value = value * 16 + digit;
       }
       return (char) value;
+    }
+
+    /**
+     * One ASCII hex digit's value, or -1. JSON requires ASCII HEXDIG here; {@code Character.digit}
+     * would also accept any Unicode decimal digit (such as fullwidth ones).
+     */
+    private static int asciiHexValue(char c) {
+      if (c >= '0' && c <= '9') {
+        return c - '0';
+      }
+      if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+      }
+      if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+      }
+      return -1;
     }
 
     private Object literal(String token, Object value) {

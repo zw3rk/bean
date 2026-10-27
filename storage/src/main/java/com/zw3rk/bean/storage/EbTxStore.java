@@ -147,6 +147,14 @@ public final class EbTxStore implements AutoCloseable {
   private static final int MAX_EB_HASH_LEN = 64;
 
   /**
+   * Largest record {@link #encode} can hold whole: magic(4) + slot(8) + hashLen(4) + hash(≤64) +
+   * txCount(4) + per-tx length(4) + bodies + CRC(4). Anything larger cannot be allocated as one
+   * {@link java.nio.ByteBuffer}, so the put door refuses it before the {@code int} arithmetic in
+   * {@code encode} can wrap.
+   */
+  static final int MAX_RECORD_BYTES = Integer.MAX_VALUE - (4 + 8 + CRC_LEN);
+
+  /**
    * Cap on consecutive zero-progress channel operations in the read/write loops ({@link #append},
    * {@link #read}, {@link #retainAll}, {@link #readAt}): a channel that returns {@code 0} forever
    * without making progress would otherwise wedge the calling thread in an unbounded busy-spin.
@@ -280,6 +288,15 @@ public final class EbTxStore implements AutoCloseable {
       if (tx.length > MAX_TX_LEN) {
         throw new StorageException("implausible EB tx length " + tx.length + " at slot " + slot);
       }
+    }
+    // Total bound in long arithmetic: the per-item bounds above still admit a sum past 2^31,
+    // which would wrap encode()'s int sums. Refuse before encoding (and before allocating).
+    long total = 4L + 8 + 4 + hash.length + 4 + CRC_LEN;
+    for (byte[] tx : txBodies) {
+      total += 4L + tx.length;
+    }
+    if (total > MAX_RECORD_BYTES) {
+      throw new StorageException("implausible EB record length " + total + " at slot " + slot);
     }
     byte[] record = encode(slot, hash, txBodies);
     try {
@@ -457,6 +474,12 @@ public final class EbTxStore implements AutoCloseable {
           return Optional.empty();
         }
         try {
+          // Head bound: the length comes from the scan-time index, but a record rewritten or a
+          // file grown past 2^31 since would make the (int) cast wrap (or demand a hopeless
+          // allocation). Absent, not corrupt: the resolver re-acquires from the network.
+          if (loc[1] < 0 || loc[1] > MAX_RECORD_BYTES) {
+            return Optional.empty();
+          }
           ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
           long pos = loc[0];
           int zeroProgress = 0;
@@ -1018,8 +1041,17 @@ public final class EbTxStore implements AutoCloseable {
       if (torn || pos + CRC_LEN > fileSize) {
         break;
       }
-      // Verify the CRC over slot..last-tx-byte before trusting the record.
-      int bodyLen = (int) (pos - (offset + 4));
+      // Verify the CRC over slot..last-tx-byte before trusting the record. The windowed
+      // walk above bounds every part, but the difference itself is still long arithmetic: a
+      // record longer than the bytes left in the file is torn, not a huge allocation.
+      long bodyLength = pos - (offset + 4);
+      long tailLength = bodyLength + CRC_LEN;
+      if (bodyLength < 0
+          || bodyLength > (long) Integer.MAX_VALUE - CRC_LEN
+          || tailLength > fileSize - (offset + 4)) {
+        break;
+      }
+      int bodyLen = (int) bodyLength;
       ByteBuffer bodyAndCrc =
           sliceWindow(channel, fileSize, window, windowStart, offset + 4, bodyLen + CRC_LEN);
       if (bodyAndCrc == null) {

@@ -162,6 +162,12 @@ public final class PlutusDataGrammar {
         case 4 -> push(listLength(ai), false, false);
         case 5 -> {
           long pairs = listLength(ai);
+          // Unsigned: pairs * 2 below must not wrap (a wrapped child budget would pass a
+          // small count for a huge map). Unreachable while listLength bounds pairs by the
+          // bytes left, but closed explicitly so the choke point never depends on that.
+          if (pairs >= 0 && Long.compareUnsigned(pairs, Long.divideUnsigned(-1L, 2)) > 0) {
+            throw new CborException("plutus data: map pair count overflows the child budget");
+          }
           push(pairs < 0 ? -1 : pairs * 2, true, false);
         }
         case 6 -> tagged(initial, ai);
@@ -211,9 +217,26 @@ public final class PlutusDataGrammar {
 
     /** Push the frame of a container; {@code count < 0} is the indefinite form. */
     private void push(long count, boolean map, boolean breakBelow) {
+      // Every child takes at least one byte (its head), so a definite count larger than the
+      // bytes left cannot complete: fail fast instead of walking to the end of input. Unsigned:
+      // a wrapped count (such as pairs * 2 below) still exceeds any real remainder.
+      if (count >= 0 && Long.compareUnsigned(count, limit - at) > 0) {
+        throw new CborException(
+            "plutus data: definite length "
+                + Long.toUnsignedString(count)
+                + " exceeds the "
+                + (limit - at)
+                + " byte(s) left");
+      }
       if (sp + 2 > remaining.length) {
-        remaining = Arrays.copyOf(remaining, remaining.length * 2);
-        kind = Arrays.copyOf(kind, kind.length * 2);
+        // int-doubling arithmetic in long: the work stack grows with nesting depth, and a
+        // capped growth keeps a hostile depth claim from wrapping the new length.
+        long grown = (long) remaining.length * 2L;
+        if (grown > (long) Integer.MAX_VALUE - 8) {
+          throw new CborException("plutus data: nesting exceeds the work-stack cap");
+        }
+        remaining = Arrays.copyOf(remaining, (int) grown);
+        kind = Arrays.copyOf(kind, (int) grown);
       }
       if (breakBelow) {
         kind[sp++] = EXPECT_BREAK;
