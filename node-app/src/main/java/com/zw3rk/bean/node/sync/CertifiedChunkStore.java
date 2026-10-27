@@ -136,7 +136,14 @@ public final class CertifiedChunkStore implements SyncStore {
   public static ImmutableBlock immutableBlock(byte[] eraTaggedBlock, ImmutableChunkInfo info) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
+    long rawArm = r.readUInt();
+    if (rawArm < 0 || rawArm > 8) {
+      throw new ProtocolException(
+          "[CERT] chunk block has an out-of-range cardanoBlock era arm "
+              + Long.toUnsignedString(rawArm)
+              + " (arms run 0–8, Dijkstra); refusing a tag that would narrow to another era");
+    }
+    int arm = (int) rawArm;
     if (arm < 2) {
       ByronBlock b = ByronBlock.decode(eraTaggedBlock);
       return new ImmutableBlock(

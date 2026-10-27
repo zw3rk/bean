@@ -685,7 +685,14 @@ public final class ChainStore implements SyncStore {
   public static byte[] headerHashOf(byte[] eraTaggedBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
+    long rawArm = r.readUInt();
+    if (rawArm > 8) {
+      throw new IllegalArgumentException(
+          "unexpected cardanoBlock era arm "
+              + Long.toUnsignedString(rawArm)
+              + " (arms run 0–8, Dijkstra); refusing a tag that would narrow to another era");
+    }
+    int arm = (int) rawArm;
     if (arm < 2) {
       return ByronBlock.decode(eraTaggedBlock).hash();
     }
@@ -698,7 +705,14 @@ public final class ChainStore implements SyncStore {
   private Meta decodeMeta(byte[] eraTaggedBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
+    long rawArm = r.readUInt();
+    if (rawArm < 0 || rawArm > 8) {
+      throw new ProtocolException(
+          "[BODY] from-genesis block has an out-of-range cardanoBlock era arm "
+              + Long.toUnsignedString(rawArm)
+              + " (arms run 0–8, Dijkstra); refusing a tag that would narrow to another era");
+    }
+    int arm = (int) rawArm;
     if (arm < 2) {
       // Byron (0 EBB / 1 main): the proven full-block decode gives slot/hash/prev_hash.
       ByronBlock b = ByronBlock.decode(eraTaggedBlock);

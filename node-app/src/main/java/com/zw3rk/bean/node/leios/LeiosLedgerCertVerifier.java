@@ -25,6 +25,8 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -184,15 +186,14 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
                 certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen());
     if (valid && book != null && certifyingSlot >= 0) {
       try {
+        List<Integer> ids =
+            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size());
         book.record(
             epoch,
             com.zw3rk.bean.consensus.leios.LeiosSeatEvidence.fingerprint(c.keys()),
             certifyingSlot,
             parentAnnounceHash,
-            signerIds != null
-                ? signerIds
-                : com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
-                    .voterIds(c.committee().size()));
+            ids);
       } catch (RuntimeException e) {
         // A VALID certificate decodes; a failure here only costs one piece of evidence.
         LOG.log(System.Logger.Level.WARNING, "🌿 Leios seat evidence not recorded: " + e);
@@ -205,6 +206,40 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         certBytes,
         c,
         valid ? EbFoldingBlockSink.CertVerdict.VALID : EbFoldingBlockSink.CertVerdict.INVALID);
+  }
+
+  /**
+   * T156 — the signer seats of a certificate of either on-chain arity, for the seat-evidence book.
+   * Arity 2 is the testnet-respin {@link com.zw3rk.bean.network.protocols.leios.LeiosCert}
+   * bitfield; arity 5 is the CIP-0164 {@link
+   * com.zw3rk.bean.network.protocols.leios.LeiosCertificate}, whose persistent voters name
+   * committee seats exactly as the bitfield does (non-persistent signers are pool ids, not seats,
+   * and carry no seat evidence). The old fallback unconditionally ran the arity-2-only {@code
+   * LeiosCert.decode} here, so every valid arity-5 certificate threw {@code CborException} and
+   * logged a spurious warning on every block. Anything else throws, and the caller records nothing.
+   */
+  private static List<Integer> signerIdsOf(byte[] certBytes, int committeeSize) {
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(MemorySegment.ofArray(certBytes));
+    long arity = r.readArrayHeader();
+    if (arity == 2 || arity == -1) {
+      return com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
+          .voterIds(committeeSize);
+    }
+    if (arity == 5) {
+      List<Integer> persistent =
+          com.zw3rk.bean.network.protocols.leios.LeiosCertificate.decode(certBytes)
+              .persistentVoters();
+      List<Integer> seats = new ArrayList<>(persistent.size());
+      for (int id : persistent) {
+        if (id >= 0 && id < committeeSize) {
+          seats.add(id);
+        }
+      }
+      return seats;
+    }
+    throw new com.zw3rk.bean.cbor.CborException(
+        "unsupported leios certificate arity " + arity);
   }
 
   /** WS93: forget the evidence from certificates in blocks after {@code slot}. */

@@ -21,6 +21,7 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -890,8 +891,18 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    * Put our own chain back above the common ancestor after a branch block was rejected: the
    * ordinary reorg, from the same ancestor, onto the blocks the switch displaced. Nothing to do for
    * a forward extension (the valid prefix of the branch stays, as it extends our chain).
+   *
+   * <p>CON-17 follow-up: the rejected-first-block switch returned with the monitors released, so a
+   * locally forged block may have landed on the ancestor before this restore re-acquires the store.
+   * The restore therefore goes through {@link ReorgCoordinator#reorgReportingGuarded} with a commit
+   * guard that re-checks the live tip atomically with the switch (mirroring the CON-17 guard in
+   * {@link #executeReport}): a guard abort is a benign outcome (the forged chain stays; the follow
+   * re-evaluates next tick), never a {@link ReorgCoordinator.ChainRollbackRefusedException} — that
+   * error means our chain could not be put back, which only a refused switch says.
+   *
+   * <p>Package-visible for deterministic unit tests of the restore guard.
    */
-  private void restoreDisplaced(
+  void restoreDisplaced(
       byte[] ancestorHash,
       LedgerPoint ancestorPoint,
       List<StoredBlock> displaced,
@@ -909,7 +920,25 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
               b.body()));
       prev = b.hash();
     }
-    if (!coordinator.reorg(ancestorHash, ancestorPoint, ours, allowDeepRollback)) {
+    long oursTipBlockNo = ours.get(ours.size() - 1).stored().blockNo();
+    // The common ancestor was on our chain seconds ago (the first switch committed from it). If
+    // it is gone now the restore cannot succeed and must fail loudly as before — the tip guard
+    // below must not launder that chain loss into a benign abort.
+    boolean ancestorKnown = chainDb.get(ancestorHash).isPresent();
+    ReorgCoordinator.GuardedSwitch guarded =
+        coordinator.reorgReportingGuarded(
+            ancestorHash,
+            ancestorPoint,
+            ours,
+            allowDeepRollback,
+            ancestorKnown
+                ? () -> restoreGuardAllows(chainDb.tip(), ancestorHash, oursTipBlockNo)
+                : () -> true,
+            () -> displacedAbove(ancestorHash, ancestorBlockNo(ancestorHash), false));
+    if (guarded.guardAborted()) {
+      return;
+    }
+    if (!guarded.result().switched()) {
       throw new ReorgCoordinator.ChainRollbackRefusedException(
           "our own chain could not be put back above the common ancestor (slot "
               + (ancestorPoint != null ? ancestorPoint.slot() : -1L)
@@ -917,5 +946,32 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
               + rejected.point().slot(),
           rejected.cause());
     }
+  }
+
+  /**
+   * The CON-17 commit guard for {@link #restoreDisplaced}: whether the restore may proceed given
+   * the live store tip. True when nothing landed in the rejected-first-block window (the tip is
+   * still the common ancestor) or when the landed fork is strictly shorter than our displaced chain
+   * (longest-chain still prefers ours). False when the live tip is longer or of equal height: it
+   * may be the rightful (VRF-preferred) head — or already our displaced head, in which case there
+   * is nothing to put back — so the restore aborts benignly instead of clobbering it without the
+   * equal-height VRF tie-break. An empty tip is pathological (a store that lost its tip
+   * mid-restore): allow the switch below to refuse, which throws as before.
+   */
+  static boolean restoreGuardAllows(
+      Optional<StoredBlock> tip, byte[] ancestorHash, long oursTipBlockNo) {
+    if (tip.isEmpty()) {
+      return true;
+    }
+    StoredBlock t = tip.get();
+    if (Arrays.equals(t.hash(), ancestorHash)) {
+      return true;
+    }
+    return t.blockNo() < oursTipBlockNo;
+  }
+
+  /** The stored block number of {@code ancestorHash}, or {@code Long.MIN_VALUE} when unknown. */
+  private long ancestorBlockNo(byte[] ancestorHash) {
+    return chainDb.get(ancestorHash).map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
   }
 }
