@@ -329,8 +329,10 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   only while the block's slot is at least this many slots above its own immutable tip. Set the
   network's value: a network whose immutable tip trails the chain by fewer slots than the lead
   never offers anything (the rc-2026w42 proto-devnet uses 30). It is a node setting, not a protocol
-  parameter. The 2026-10-18 Musashi nix config does not set `LeiosMinOfferLead`, so a boot that
-  does not pass this flag uses 3600.
+  parameter. The published Musashi config sets `LeiosMinOfferLead` 1200 (ouroboros-leios
+  `07e857b1` `testnet/config/config.json`); the 2026-10-18 nix config did not. A boot that does
+  not pass this flag uses 3600, which a magic-164 immutable tip 2116 to 3345 slots behind never
+  reaches. Pass `--leios-min-offer-lead 1200` there.
 - On such a link bean also announces an endorser block (its announcing header) before it offers it,
   offers each part at most once, and states the size of the reference list. A peer that offers
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or

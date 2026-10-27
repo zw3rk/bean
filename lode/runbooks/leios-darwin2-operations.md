@@ -217,7 +217,7 @@ the producer.
 | protocol tau | 0.2. Leios quorum `leiosQuorumStakeThreshold` is 0.75, not this tau |
 | leios periods | announcement 1000 ms, vote 4000 ms, diffusion 7000 ms, committee 900 |
 | EB limits | references 40,000 B; txs 260,000 B; ref scripts per EB 1,048,576 B |
-| LeiosMinOfferLead | not set in that nix config. bean's `--leios-min-offer-lead` default is 3600. The proto-devnet uses 30 |
+| LeiosMinOfferLead | 1200 in the published config (`ouroboros-leios` `07e857b1` `testnet/config/config.json:30`, the same file `book.play` `environments-pre/leios` served when fetched 2026-10-26T08:18Z; iohk-nix PR #621). `d68984be` did not set it. bean's `--leios-min-offer-lead` default is 3600, which the darwin-2 immutable lag (2116 to 3345 slots) never reaches, so every offer was held. The darwin-2 supervisor passes 1200 since the 2026-10-27 reload. The proto-devnet uses 30 |
 | assertion flag | `-Dcardano.bean.leios.prototype=w42` asserts the 24-key file. It does not select the generation. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored |
 
 A boot that loaded a shelley genesis derives `systemStart` and `epochLength` from that file. The
