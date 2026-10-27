@@ -2193,10 +2193,26 @@ public final class LedgerValidator implements AdmissionRules {
     // NDC-2: UTXOW's script well-formedness (validateScriptsWellFormed: MalformedScriptWitnesses /
     // MalformedReferenceScripts), after the metadata test and before the script-integrity hash in
     // upstream's order (Babbage Rules/Utxow.hs:389-397). Above the is_valid split, so it binds on
-    // the chain-invalid arm too. Count-only until the monitored soak shows zero divergences.
-    blockMonitored(
-        MonitoredRule.SCRIPT_WELL_FORMED,
-        () -> judgeScriptsWellFormed(tx, blockTx.witnessSet(), true));
+    // the chain-invalid arm too.
+    if (blockTx.valid() && isRuleEnforced(MonitoredRule.SCRIPT_WELL_FORMED)) {
+      try {
+        judgeScriptsWellFormed(tx, blockTx.witnessSet(), true);
+      } catch (ValidationException wellformed) {
+        // TX-10 preempts a well-formedness refusal on the chain-valid arm: upstream judges
+        // babbageMissingScripts ahead of validateScriptsWellFormed (Dijkstra Utxow.hs:277 before
+        // :301, pin d93c6546; the admission path spells the same order out), so an unneeded
+        // malformed script reports ExtraneousScripts first and the block path agrees with
+        // admission. Both witness checks are read-only, like every continuation.
+        witnesses.requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+        witnesses.requireScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+        lastEnforcedCause = MonitoredRule.SCRIPT_WELL_FORMED.name();
+        throw wellformed;
+      }
+    } else {
+      blockMonitored(
+          MonitoredRule.SCRIPT_WELL_FORMED,
+          () -> judgeScriptsWellFormed(tx, blockTx.witnessSet(), true));
+    }
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
@@ -4405,33 +4421,43 @@ public final class LedgerValidator implements AdmissionRules {
       boolean[] committeeTermChecked) {
     ValidationException firstFailure = null;
     List<ConwayApplyTxErr> extras = new ArrayList<>();
-    if (pparams != null
-        && pparams.govActionDeposit() > 0
-        && proposal.deposit() != pparams.govActionDeposit()) {
-      // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
-      // [provided, required] (#102).
-      throw new ValidationException(
-          "proposal deposit "
-              + proposal.deposit()
-              + " != govActionDeposit "
-              + pparams.govActionDeposit()
-              + " (ProposalDepositIncorrect) in tx "
-              + id(tx),
-          new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
-              proposal.deposit(), pparams.govActionDeposit()));
+    // NDC-11: every per-proposal refusal folds into the running collection in program order, so
+    // the first failure stays the primary and no later check masks it.
+    try {
+      if (pparams != null
+          && pparams.govActionDeposit() > 0
+          && proposal.deposit() != pparams.govActionDeposit()) {
+        // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
+        // [provided, required] (#102).
+        throw new ValidationException(
+            "proposal deposit "
+                + proposal.deposit()
+                + " != govActionDeposit "
+                + pparams.govActionDeposit()
+                + " (ProposalDepositIncorrect) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
+                proposal.deposit(), pparams.govActionDeposit()));
+      }
+    } catch (ValidationException depositFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, depositFailure);
     }
     byte[] account = proposal.rewardAccount();
-    if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
-      // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
-      // reward account + the expected network (#102).
-      throw new ValidationException(
-          "proposal reward account on wrong network ("
-              + (account[0] & 0x0F)
-              + " != "
-              + networkId
-              + ", ProposalProcedureNetworkIdMismatch) in tx "
-              + id(tx),
-          new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
+    try {
+      if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
+        // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
+        // reward account + the expected network (#102).
+        throw new ValidationException(
+            "proposal reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ", ProposalProcedureNetworkIdMismatch) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
+      }
+    } catch (ValidationException networkFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, networkFailure);
     }
     // NDC-11 (00148, 00150): the enforced read-only checks run without aborting the
     // proposal on the first failure; the first refusal stays the primary.
@@ -4464,22 +4490,27 @@ public final class LedgerValidator implements AdmissionRules {
     if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
       // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
       // Upstream tests it before the guardrails and the zero sum (Gov.hs:539-549).
-      if (networkId >= 0) {
-        for (byte[] target : withdrawals.rewardAccounts()) {
-          if (target.length > 0 && (target[0] & 0x0F) != networkId) {
-            // ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3): the
-            // offending
-            // reward account(s) + the expected network (#102).
-            throw new ValidationException(
-                "treasury withdrawal account on wrong network ("
-                    + (target[0] & 0x0F)
-                    + " != "
-                    + networkId
-                    + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
-                    + id(tx),
-                new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(List.of(target), networkId));
+      try {
+        if (networkId >= 0) {
+          for (byte[] target : withdrawals.rewardAccounts()) {
+            if (target.length > 0 && (target[0] & 0x0F) != networkId) {
+              // ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3): the
+              // offending
+              // reward account(s) + the expected network (#102).
+              throw new ValidationException(
+                  "treasury withdrawal account on wrong network ("
+                      + (target[0] & 0x0F)
+                      + " != "
+                      + networkId
+                      + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
+                      + id(tx),
+                  new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(
+                      List.of(target), networkId));
+            }
           }
         }
+      } catch (ValidationException treasuryNetworkFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, treasuryNetworkFailure);
       }
       // GOV23-1: TreasuryWithdrawalReturnAccountsDoNotExist — every beneficiary account the
       // action pays must be registered after this transaction's certificates (the post-bootstrap
@@ -4511,39 +4542,51 @@ public final class LedgerValidator implements AdmissionRules {
       // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
       // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
       // and false-rejects a block the network accepts.
-      if (withdrawals.totalWithdrawal().signum() <= 0) {
-        // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
-        // (#102).
-        throw new ValidationException(
-            "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
-            new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+      try {
+        if (withdrawals.totalWithdrawal().signum() <= 0) {
+          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+          // (#102).
+          throw new ValidationException(
+              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
+              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+        }
+      } catch (ValidationException zeroSumFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, zeroSumFailure);
       }
     } else if (proposal.action() instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
       // ConflictingCommitteeUpdate: no cold credential may be both removed and added
       // (cardano-ledger Gov.hs:551-553: Set.intersection (Map.keysSet membersToAdd)
       // membersToRemove).
-      Set<Credential> toRemove = new HashSet<>(updateCommittee.removed());
-      List<Credential> conflicting =
-          updateCommittee.added().stream()
-              .map(Governance.CommitteeMember::coldCredential)
-              .filter(toRemove::contains)
-              .distinct()
-              .sorted(Credential.LEDGER_ORDER)
-              .toList();
-      if (!conflicting.isEmpty()) {
-        List<ConwayApplyTxErr.Cred> members =
-            conflicting.stream().map(LedgerValidator::wireCredential).toList();
-        throw new ValidationException(
-            "update_committee adds and removes the same cold credential "
-                + "(ConflictingCommitteeUpdate) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
+      try {
+        Set<Credential> toRemove = new HashSet<>(updateCommittee.removed());
+        List<Credential> conflicting =
+            updateCommittee.added().stream()
+                .map(Governance.CommitteeMember::coldCredential)
+                .filter(toRemove::contains)
+                .distinct()
+                .sorted(Credential.LEDGER_ORDER)
+                .toList();
+        if (!conflicting.isEmpty()) {
+          List<ConwayApplyTxErr.Cred> members =
+              conflicting.stream().map(LedgerValidator::wireCredential).toList();
+          throw new ValidationException(
+              "update_committee adds and removes the same cold credential "
+                  + "(ConflictingCommitteeUpdate) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
+        }
+      } catch (ValidationException conflictingCommitteeFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, conflictingCommitteeFailure);
       }
       // GOV23-2: every added member must expire strictly after the current epoch
       // (ExpirationEpochTooSmall), judged at the recorded validation slot.
-      if (!committeeTermChecked[0]) {
-        committeeTermChecked[0] = true;
-        requireCommitteeTermEpoch(tx, validationSlot);
+      try {
+        if (!committeeTermChecked[0]) {
+          committeeTermChecked[0] = true;
+          requireCommitteeTermEpoch(tx, validationSlot);
+        }
+      } catch (ValidationException committeeTermFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, committeeTermFailure);
       }
     } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
       try {

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import java.util.ArrayList;
@@ -238,11 +239,16 @@ public final class ScriptWellFormedness {
 
   /**
    * Whether the ledger can deserialise {@code script} at {@code plutusMajor} under {@code
-   * protocolMajor}: upstream's {@code deserialiseScript}. Any failure other than the phase-2
-   * version case is malformed, including an {@link Error} (fail closed, as phase 2's C1 rule does).
-   * A PlutusV3 script is malformed before Chang: {@code ledgerLanguageIntroducedIn} is 9 for V3
-   * ({@code SerialisedScript.hs:256-259}), so at {@code 0 < protocolMajor < 9} upstream raises
-   * {@code LedgerLanguageNotAvailableError}, not a phase-2 failure.
+   * protocolMajor}: upstream's {@code deserialiseScript}. A grammar or flat-decoding failure
+   * ({@link CborException}, {@link IllegalArgumentException}) is malformed; the phase-2 version
+   * case ({@link UplcFlatDecoder.Phase2DecodeFailure}) decodes whole and is well-formed here. An
+   * operational failure — {@link IllegalStateException} from an interrupted {@code DeepStack}
+   * decode, {@link java.util.concurrent.RejectedExecutionException}, a {@link VirtualMachineError}
+   * — is <b>not</b> a ledger verdict and propagates instead of manufacturing a deterministic {@code
+   * MalformedScriptWitnesses} refusal. A PlutusV3 script is malformed before Chang: {@code
+   * ledgerLanguageIntroducedIn} is 9 for V3 ({@code SerialisedScript.hs:256-259}), so at {@code 0 <
+   * protocolMajor < 9} upstream raises {@code LedgerLanguageNotAvailableError}, not a phase-2
+   * failure.
    */
   static boolean isWellFormed(
       WitnessSet.PlutusScript script, PlutusRules rules, int plutusMajor, int protocolMajor) {
@@ -260,7 +266,7 @@ public final class ScriptWellFormedness {
       return true;
     } catch (UplcFlatDecoder.Phase2DecodeFailure phase2Case) {
       return true; // decodes whole; the declared PLC version is a phase-2 failure upstream
-    } catch (Throwable malformed) {
+    } catch (CborException | IllegalArgumentException malformed) {
       return false;
     }
   }
