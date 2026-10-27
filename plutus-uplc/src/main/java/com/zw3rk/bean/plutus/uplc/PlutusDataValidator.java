@@ -278,11 +278,125 @@ final class PlutusDataValidator {
     }
   }
 
+  private static final int RECURSION_LIMIT = 512;
+
   /** Validate the Data value at offset 0 and return the offset just past it. */
   private static int validatePrefix(byte[] cbor) {
     int[] pos = {0};
+    validateValueRec(cbor, pos, 0);
+    return pos[0];
+  }
+
+  private static void validateValueRec(byte[] b, int[] pos, int depth) {
+    if (depth >= RECURSION_LIMIT) {
+      validateSubtreeDeep(b, pos, depth);
+      return;
+    }
+    int initial = readByte(b, pos, "value");
+    int major = initial >> 5;
+    int additional = initial & 0x1F;
+    switch (major) {
+      case 0, 1 -> skipDefiniteHeaderValue(b, pos, additional);
+      case 2 -> validateBoundedBytes(b, pos, additional);
+      case 4 -> validateSequenceRec(b, pos, additional, depth, 1);
+      case 5 -> validateSequenceRec(b, pos, additional, depth, 2);
+      case 6 -> validateTagRec(b, pos, additional, depth);
+      default ->
+          throw new IllegalArgumentException(
+              "data: CBOR major type " + major + " is not a Plutus Data value");
+    }
+  }
+
+  private static void validateSequenceRec(
+      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry) {
+    int childDepth = depth + 1;
+    if (additional == 31) {
+      while (true) {
+        if (pos[0] >= b.length) {
+          throw new IllegalArgumentException(
+              "data: indefinite-length sequence is not terminated by a break");
+        }
+        if ((b[pos[0]] & 0xFF) == 0xFF) {
+          pos[0]++;
+          return;
+        }
+        validateValueRec(b, pos, childDepth);
+        if (itemsPerEntry == 2) {
+          validateValueRec(b, pos, childDepth);
+        }
+      }
+    }
+    long n = definiteLength(b, pos, additional);
+    if (n < 0) {
+      throw new IllegalArgumentException("data: sequence length exceeds the signed 64-bit bound");
+    }
+    for (long i = 0; i < n; i++) {
+      validateValueRec(b, pos, childDepth);
+      if (itemsPerEntry == 2) {
+        validateValueRec(b, pos, childDepth);
+      }
+    }
+  }
+
+  private static void validateTagRec(byte[] b, int[] pos, int additional, int depth) {
+    if (additional == 31) {
+      throw new IllegalArgumentException("data: indefinite-length CBOR tag");
+    }
+    long tag = definiteLength(b, pos, additional);
+    if (additional < 24 && (tag == 2 || tag == 3)) {
+      int inner = readByte(b, pos, "bignum payload");
+      if ((inner >> 5) != 2) {
+        throw new IllegalArgumentException("data: Bignum must contain a byte string");
+      }
+      validateBoundedBytes(b, pos, inner & 0x1F);
+      return;
+    }
+    if ((tag >= 121 && tag < 128) || (tag >= 1280 && tag < 1401)) {
+      int header = readByte(b, pos, "Constr fields");
+      if ((header >> 5) != 4) {
+        throw new IllegalArgumentException("data: Constr fields must be a CBOR array");
+      }
+      validateSequenceRec(b, pos, header & 0x1F, depth, 1);
+      return;
+    }
+    if (tag == 102) {
+      int header = readByte(b, pos, "general Constr");
+      if ((header >> 5) != 4) {
+        throw new IllegalArgumentException("data: general Constr must be a CBOR array");
+      }
+      int arrAdditional = header & 0x1F;
+      boolean indefinite = arrAdditional == 31;
+      if (!indefinite) {
+        long n = definiteLength(b, pos, arrAdditional);
+        if (n != 2) {
+          throw new IllegalArgumentException("data: Expected exactly two elements, got " + n);
+        }
+      }
+      int idxInitial = readByte(b, pos, "general Constr index");
+      if ((idxInitial >> 5) != 0) {
+        throw new IllegalArgumentException(
+            "data: general Constr index must be an unsigned 64-bit integer");
+      }
+      skipDefiniteHeaderValue(b, pos, idxInitial & 0x1F);
+      int argsHeader = readByte(b, pos, "general Constr fields");
+      if ((argsHeader >> 5) != 4) {
+        throw new IllegalArgumentException("data: general Constr fields must be a CBOR array");
+      }
+      validateSequenceRec(b, pos, argsHeader & 0x1F, depth, 1);
+      if (indefinite) {
+        int brk = readByte(b, pos, "general Constr break");
+        if (brk != 0xFF) {
+          throw new IllegalArgumentException("data: Expected exactly two elements");
+        }
+      }
+      return;
+    }
+    throw new IllegalArgumentException("data: Unrecognized tag " + tag);
+  }
+
+  private static void validateSubtreeDeep(byte[] cbor, int[] pos, int startDepth) {
     WalkStack stack = new WalkStack();
-    stack.pushValue(0);
+    stack.pushValue(startDepth);
     while (!stack.isEmpty()) {
       int kind = stack.peekKind();
       if (kind == WalkStack.BREAK) {
@@ -319,7 +433,6 @@ final class PlutusDataValidator {
       stack.pop();
       dispatchValue(cbor, pos, depth, stack);
     }
-    return pos[0];
   }
 
   private static void dispatchValue(byte[] b, int[] pos, int depth, WalkStack stack) {

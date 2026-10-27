@@ -934,7 +934,8 @@ final class BuiltinCbor {
     }
 
     return new UplcAst.Const.ProtoPair(
-        new UplcAst.Const.IntegerValue(constructorTag), new UplcAst.Const.ProtoList(args));
+        UplcAst.Const.IntegerValue.of(constructorTag),
+        new UplcAst.Const.ProtoList(UplcAst.Type.DATA, args));
   }
 
   /**
@@ -1088,7 +1089,7 @@ final class BuiltinCbor {
           "unMapData: indefinite-length map is not terminated by a break");
     }
 
-    return new UplcAst.Const.ProtoList(pairList);
+    return new UplcAst.Const.ProtoList(BuiltinData.PAIR_OF_DATA, pairList);
   }
 
   static UplcAst.Const.ProtoList decodeCborList(byte[] cbor) {
@@ -1134,7 +1135,7 @@ final class BuiltinCbor {
       elements = decodeCborArrayElements(cbor, 0);
     }
 
-    return new UplcAst.Const.ProtoList(elements);
+    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, elements);
   }
 
   private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
@@ -1338,7 +1339,153 @@ final class BuiltinCbor {
   // ===========================================================================
 
   static void skipCborValue(byte[] data, int[] posRef) {
+    if (walkNodes == null) {
+      posRef[0] = skipValueFast(data, posRef[0], 0);
+      return;
+    }
     skipCborValue(data, posRef, 0);
+  }
+
+  private static int skipChildFast(byte[] data, int pos, int childDepth, int limit) {
+    if (childDepth <= MAX_DATA_DEPTH && pos < limit) {
+      int initial = data[pos] & 0xFF;
+      if ((initial & 0xDF) < 0x18) {
+        return pos + 1;
+      }
+      if ((initial == 0x18 || initial == 0x38) && pos + 1 < limit) {
+        return pos + 2;
+      }
+      if (initial >= 0x40 && initial < 0x58) {
+        int end = pos + 1 + (initial & 0x1F);
+        if (end <= limit) {
+          return end;
+        }
+      } else if (initial == 0x58 && pos + 1 < limit) {
+        int end = pos + 2 + (data[pos + 1] & 0xFF);
+        if (end <= limit) {
+          return end;
+        }
+      } else if (initial == 0xd8 && childDepth + 1 <= MAX_DATA_DEPTH && pos + 1 < limit) {
+        return skipValueFast(data, pos + 2, childDepth + 1);
+      }
+    }
+    return skipValueFast(data, pos, childDepth);
+  }
+
+  private static int skipValueFast(byte[] data, int pos, int depth) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    int limit = data.length;
+    if (pos >= limit) {
+      return pos;
+    }
+    int initial = data[pos++] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    if (majorType == 3 || majorType == 7) {
+      throw new IllegalArgumentException(
+          "skipCborValue: CBOR major type " + majorType + " is not a Plutus Data shape");
+    }
+    if (additional >= 28 && additional <= 30) {
+      throw new IllegalArgumentException(
+          "skipCborValue: reserved CBOR additional info " + additional);
+    }
+    if (additional == 31 && (majorType == 0 || majorType == 1 || majorType == 6)) {
+      throw new IllegalArgumentException(
+          "skipCborValue: indefinite length not allowed for major type " + majorType);
+    }
+    switch (majorType) {
+      case 0, 1 -> {
+        readCborLength(data, pos, additional);
+        int end = pos + sizeOfAdditional(additional);
+        if (end > limit) {
+          throw new IllegalArgumentException("skipCborValue: cursor past end of data");
+        }
+        return end;
+      }
+      case 2 -> {
+        if (additional == 31) {
+          while (pos < limit && (data[pos] & 0xFF) != 0xFF) {
+            pos = skipValueFast(data, pos, depth + 1);
+          }
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length string");
+          }
+          return pos + 1;
+        }
+        long len = readCborLength(data, pos, additional);
+        int bodyPos = pos + sizeOfAdditional(additional);
+        if (bodyPos > limit) {
+          throw new IllegalArgumentException("skipCborValue: truncated string header");
+        }
+        if (len < 0 || len > limit - bodyPos) {
+          throw new IllegalArgumentException("skipCborValue: string length out of bounds: " + len);
+        }
+        return bodyPos + (int) len;
+      }
+      case 4 -> {
+        int childDepth = depth + 1;
+        if (additional == 31) {
+          while (pos < limit && (data[pos] & 0xFF) != 0xFF) {
+            pos = skipChildFast(data, pos, childDepth, limit);
+          }
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length array");
+          }
+          return pos + 1;
+        }
+        long len = readCborLength(data, pos, additional);
+        pos += sizeOfAdditional(additional);
+        if (len < 0 || len > limit - pos) {
+          throw new IllegalArgumentException("CBOR array length out of bounds: " + len);
+        }
+        for (long i = 0; i < len; i++) {
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated definite array");
+          }
+          pos = skipChildFast(data, pos, childDepth, limit);
+        }
+        return pos;
+      }
+      case 5 -> {
+        int childDepth = depth + 1;
+        if (additional == 31) {
+          while (pos < limit && (data[pos] & 0xFF) != 0xFF) {
+            pos = skipChildFast(data, pos, childDepth, limit);
+            pos = skipChildFast(data, pos, childDepth, limit);
+          }
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated indefinite-length map");
+          }
+          return pos + 1;
+        }
+        long len = readCborLength(data, pos, additional);
+        pos += sizeOfAdditional(additional);
+        if (len < 0 || len > limit - pos) {
+          throw new IllegalArgumentException("CBOR map length out of bounds: " + len);
+        }
+        for (long i = 0; i < len; i++) {
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated definite map");
+          }
+          pos = skipChildFast(data, pos, childDepth, limit);
+          if (pos >= limit) {
+            throw new IllegalArgumentException("skipCborValue: truncated definite map");
+          }
+          pos = skipChildFast(data, pos, childDepth, limit);
+        }
+        return pos;
+      }
+      case 6 -> {
+        readCborLength(data, pos, additional);
+        pos += sizeOfAdditional(additional);
+        return skipValueFast(data, pos, depth + 1);
+      }
+      default ->
+          throw new IllegalArgumentException(
+              "skipCborValue: CBOR major type " + majorType + " is not a Plutus Data shape");
+    }
   }
 
   private static void skipCborValue(byte[] data, int[] posRef, int depth) {

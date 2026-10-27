@@ -153,23 +153,19 @@ final class BuiltinData {
   static UplcAst.Const unConstrData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unConstrData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unConstrData");
-    var pair = BuiltinCbor.decodeCborConstr(cbor);
-    var fields = (UplcAst.Const.ProtoList) pair.snd();
-    return new UplcAst.Const.ProtoPair(
-        pair.fst(), new UplcAst.Const.ProtoList(UplcAst.Type.DATA, fields.elements()));
+    return BuiltinCbor.decodeCborConstr(cbor);
   }
 
   static UplcAst.Const unMapData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unMapData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unMapData");
-    return new UplcAst.Const.ProtoList(PAIR_OF_DATA, BuiltinCbor.decodeCborMap(cbor).elements());
+    return BuiltinCbor.decodeCborMap(cbor);
   }
 
   static UplcAst.Const unListData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unListData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unListData");
-    return new UplcAst.Const.ProtoList(
-        UplcAst.Type.DATA, BuiltinCbor.decodeCborList(cbor).elements());
+    return BuiltinCbor.decodeCborList(cbor);
   }
 
   static UplcAst.Const equalsData(List<UplcAst.Const> args) {
@@ -225,7 +221,7 @@ final class BuiltinData {
   }
 
   /** {@code pair data data}: the element type of {@code mkNilPairData} and {@code unMapData}. */
-  private static final UplcAst.Type PAIR_OF_DATA =
+  static final UplcAst.Type PAIR_OF_DATA =
       new UplcAst.Type.PairOf(UplcAst.Type.DATA, UplcAst.Type.DATA);
 
   // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
