@@ -159,4 +159,22 @@ class NdcTurboStatsTest {
       assertTrue(n.startsWith("uplc-turbo.smoke."), n);
     }
   }
+
+  @Test
+  void smokeSamplingIsSeedDeterministicAndDrawsAcrossTheFullCorpus() {
+    List<NdcTurboReportTest.Entry> corpus = new java.util.ArrayList<>();
+    for (int i = 0; i < 10_000; i++) {
+      corpus.add(new NdcTurboReportTest.Entry("id-" + i, 290 + (i * 28 / 10_000)));
+    }
+    var a1 = NdcTurboReportTest.sampleSmokeEntries(corpus, 500, 42L);
+    var a2 = NdcTurboReportTest.sampleSmokeEntries(corpus, 500, 42L);
+    var b = NdcTurboReportTest.sampleSmokeEntries(corpus, 500, 99L);
+    assertEquals(500, a1.size());
+    assertEquals(a1, a2, "same seed must replay the exact same sample");
+    org.junit.jupiter.api.Assertions.assertNotEquals(
+        a1, b, "different seeds must draw different samples");
+    assertTrue(
+        a1.stream().anyMatch(e -> e.epoch() >= 315),
+        "sample must reach the tail epochs of the 10,000-entry corpus");
+  }
 }

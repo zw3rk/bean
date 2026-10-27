@@ -29,9 +29,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -57,9 +60,10 @@ import org.junit.jupiter.api.Test;
  * conformance/ndc/turbo.sh}). Outputs: the two reports in {@code ndc.reportDir}, and {@code
  * ../ndc-details/uplc-turbo.diagnostics.json} beside it (JVM, wall time, warm-up, the as-shipped vs
  * current-thread comparison, and the {@code generated_at} the two reports share). Development
- * knobs, all system properties: {@code ndc.turbo.limit=N} measures only the first N ids and writes
- * {@code uplc-turbo.smoke.*.json} instead (never mistakable for a real report), {@code
- * ndc.turbo.warmup} (scripts used to warm the JIT, default 300).
+ * knobs, all system properties: {@code ndc.turbo.limit=N} randomly samples N ids across the full
+ * corpus (seeded by {@code ndc.turbo.seed=S} when set, or a fresh random seed recorded in stdout
+ * and diagnostics) and writes {@code uplc-turbo.smoke.*.json} instead (never mistakable for a real
+ * report), {@code ndc.turbo.warmup} (scripts used to warm the JIT, default 300).
  *
  * <p>The whole run happens on one dedicated thread with a 512 MiB stack, so the current-thread
  * basis runs on a thread this test controls (see {@link NdcTurboMeasure}).
@@ -68,7 +72,13 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-turbo")
 class NdcTurboReportTest {
 
-  private record Entry(String id, int epoch) {}
+  record Entry(String id, int epoch) {}
+
+  static List<Entry> sampleSmokeEntries(List<Entry> all, int limit, long seed) {
+    List<Entry> shuffled = new ArrayList<>(all);
+    Collections.shuffle(shuffled, new Random(seed));
+    return new ArrayList<>(shuffled.subList(0, Math.min(limit, shuffled.size())));
+  }
 
   @Test
   void writesTheTurboReport() throws Exception {
@@ -90,8 +100,14 @@ class NdcTurboReportTest {
     }
     int limit = Integer.getInteger("ndc.turbo.limit", 0);
     boolean smoke = limit > 0;
+    Long smokeSeed = null;
     if (smoke) {
-      entries = entries.subList(0, Math.min(limit, entries.size()));
+      long seed = Long.getLong("ndc.turbo.seed", ThreadLocalRandom.current().nextLong());
+      smokeSeed = seed;
+      entries = sampleSmokeEntries(entries, limit, seed);
+      System.out.printf(
+          "ndc-turbo: smoke sample %d ids with seed=%d (replay with -Dndc.turbo.seed=%d)%n",
+          entries.size(), seed, seed);
     } else {
       assertEquals(
           10_000, entries.size(), "the real report holds exactly the 10,000 reference ids");
@@ -104,12 +120,13 @@ class NdcTurboReportTest {
     var shippedRows = new AtomicReference<List<Row>>();
     var failure = new AtomicReference<Throwable>();
     List<Entry> work = entries;
+    Long workSeed = smokeSeed;
     Thread worker =
         new Thread(
             null,
             () -> {
               try {
-                run(subset, work, warmup, generatedAt, smoke, rows, diag, shippedRows);
+                run(subset, work, warmup, generatedAt, smoke, workSeed, rows, diag, shippedRows);
               } catch (Throwable t) {
                 failure.set(t);
               }
@@ -174,6 +191,7 @@ class NdcTurboReportTest {
       int warmup,
       Instant generatedAt,
       boolean smoke,
+      Long smokeSeed,
       AtomicReference<List<Row>> rowsOut,
       AtomicReference<String> diagOut,
       AtomicReference<List<Row>> shippedOut)
@@ -269,6 +287,7 @@ class NdcTurboReportTest {
             warmed,
             generatedAt,
             smoke,
+            smokeSeed,
             (end - start) / 1e9,
             (measureEnd - warmEnd) / 1e9));
     rowsOut.set(rows);
@@ -287,6 +306,7 @@ class NdcTurboReportTest {
       int warmed,
       Instant generatedAt,
       boolean smoke,
+      Long smokeSeed,
       double totalS,
       double measureS) {
     Map<String, Integer> errors = new TreeMap<>();
@@ -305,6 +325,9 @@ class NdcTurboReportTest {
         String.join(
             ", ", NdcTurboStats.reportNames(smoke).stream().map(NdcTurboStats::str).toList()));
     b.append("]");
+    if (smokeSeed != null) {
+      b.append(",\n  \"smoke_seed\": ").append(smokeSeed);
+    }
     b.append(",\n  \"vm\": ").append(NdcTurboStats.str(rt.getVmName() + " " + rt.getVmVersion()));
     b.append(",\n  \"java_version\": ")
         .append(NdcTurboStats.str(System.getProperty("java.version")));
