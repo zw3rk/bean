@@ -211,7 +211,9 @@ final class TxAuxDataGrammar {
       switch (r.peekMajorType()) {
         case 0, 1 -> r.skipValue(); // any width, discarded; tags 2/3 (bignums) are major 6
         case 2 -> {
-          long size = r.readByteString().byteSize();
+          // Walk definite or indefinite chunks without materialising a concatenated copy;
+          // fail as soon as the total exceeds 64 (readByteStringLength never allocates).
+          long size = r.readByteStringLength();
           if (size > MAX_METADATUM_BYTES) {
             // The TX-21 wording (ConwayTx.requireValidMetadata), now raised at decode as upstream.
             throw new CborException(
@@ -504,7 +506,9 @@ final class TxAuxDataGrammar {
     if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && r.atIndefiniteStringHead()) {
       throw new CborException(what + " must be a definite byte string before decoder version 12");
     }
-    return r.readByteString().byteSize();
+    // From version 12 an indefinite byte string walks its chunks without allocating a
+    // concatenated copy; the definite form advances without even slicing.
+    return r.readByteStringLength();
   }
 
   /** An unsigned integer of any width ({@code decodeWord} / {@code decodeWord64}). */

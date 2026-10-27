@@ -352,9 +352,12 @@ public final class PParamUpdateGrammar {
    * tryConsumeBytes} the definite string heads only, {@code Codec/CBOR/Read.hs:1757-1885} at cborg
    * 0.2.10.0).
    */
+  private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+
   private static BigInteger ratioTerm(CborReader r, Rules rules) {
     if (rules.word64RatioTerms()) {
-      return new BigInteger(Long.toUnsignedString(word(r, 64, "ratio term")));
+      long v = word(r, 64, "ratio term");
+      return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v).add(TWO_POW_64);
     }
     int major = r.peekMajorType();
     if (major == 0 || major == 1) {

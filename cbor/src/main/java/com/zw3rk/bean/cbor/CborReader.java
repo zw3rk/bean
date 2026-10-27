@@ -216,6 +216,42 @@ public final class CborReader {
   }
 
   /**
+   * Read a byte string's length without materialising its bytes. A definite-length string advances
+   * past its bytes and returns the declared length; an indefinite-length string ({@code 0x5F} …
+   * chunks … {@code 0xFF}) walks its definite chunks, summing their lengths without allocating a
+   * concatenated copy. Chunk framing is validated exactly as {@link #readByteString} validates it.
+   */
+  public long readByteStringLength() {
+    if (pos < limit && (src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF) == 0x5F) {
+      pos++; // consume the indefinite-length marker
+      long total = 0;
+      while (true) {
+        int b = readRawByte() & 0xFF;
+        if (b == 0xFF) {
+          return total; // the break terminates the indefinite-length string
+        }
+        if ((b >>> 5) != 2 || (b & 0x1F) == 31) {
+          throw new CborException(
+              "indefinite-length string chunk must be a definite-length string of major type 2");
+        }
+        long len = readArgument(b & 0x1F);
+        if (len < 0 || len > limit - pos) {
+          throw new CborUnderflowException(
+              "unexpected end of CBOR input: declared length exceeds remaining bytes");
+        }
+        if (total > Long.MAX_VALUE - len) {
+          throw new CborException("indefinite-length string exceeds the supported range");
+        }
+        advance(len);
+        total += len;
+      }
+    }
+    long len = readLength(2);
+    advance(len);
+    return len;
+  }
+
+  /**
    * If the cursor sits on the indefinite-length string marker for {@code major} ({@code
    * (major<<5)|0x1F}: 0x5F byte-string, 0x7F text), consume it and return {@code true}; otherwise
    * leave the cursor and return {@code false}. Shared peek for {@link #readByteString} and {@link
