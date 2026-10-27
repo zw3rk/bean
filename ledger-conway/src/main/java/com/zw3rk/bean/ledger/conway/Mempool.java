@@ -597,13 +597,40 @@ public final class Mempool {
    * LocalTxSubmission server can emit a real {@code HardForkApplyTxErr} reject (#42(B)). Reject
    * sites without a structured form use the one-arg constructor ({@code structured} empty).
    */
-  public record Rejected(String reason, Optional<ConwayApplyTxErr> structured) implements Result {
+  public record Rejected(
+      String reason,
+      Optional<ConwayApplyTxErr> structured,
+      List<ConwayApplyTxErr> additionalStructuredErrors)
+      implements Result {
     public Rejected {
       structured = structured == null ? Optional.empty() : structured;
+      additionalStructuredErrors =
+          additionalStructuredErrors == null ? List.of() : List.copyOf(additionalStructuredErrors);
     }
 
     public Rejected(String reason) {
-      this(reason, Optional.empty());
+      this(reason, Optional.empty(), List.of());
+    }
+
+    public Rejected(String reason, Optional<ConwayApplyTxErr> structured) {
+      this(reason, structured, List.of());
+    }
+
+    /**
+     * NDC-11: every collected phase-1 structured error — the primary {@link #structured} first
+     * (when modelled), then {@link #additionalStructuredErrors} in order, never duplicating the
+     * exact primary instance. Collection sites attach only enforced-rule failures; count-only
+     * monitored rules never appear here.
+     */
+    public List<ConwayApplyTxErr> allStructuredErrors() {
+      List<ConwayApplyTxErr> all = new ArrayList<>();
+      structured.ifPresent(all::add);
+      for (ConwayApplyTxErr extra : additionalStructuredErrors) {
+        if (extra != null && (all.isEmpty() || all.get(0) != extra)) {
+          all.add(extra);
+        }
+      }
+      return List.copyOf(all);
     }
   }
 
@@ -3781,7 +3808,8 @@ public final class Mempool {
             observed(
                 rawTx,
                 txId,
-                new Rejected(reason.get().message(), reason.get().structured()),
+                new Rejected(
+                    reason.get().message(), reason.get().structured(), reason.get().additional()),
                 TxObserver.Verdict.INVALID));
       }
       return Optional.empty();
@@ -3912,7 +3940,8 @@ public final class Mempool {
       return observed(
           rawTx,
           txId,
-          new Rejected(reject.get().message(), reject.get().structured()),
+          new Rejected(
+              reject.get().message(), reject.get().structured(), reject.get().additional()),
           TxObserver.Verdict.INVALID);
     }
 
@@ -4468,13 +4497,18 @@ public final class Mempool {
    * when one is modelled (currently {@code BadInputsUTxO}). Internal to the mempool; surfaced to
    * callers via {@link Rejected}.
    */
-  private record Reject(String message, Optional<ConwayApplyTxErr> structured) {
+  private record Reject(
+      String message, Optional<ConwayApplyTxErr> structured, List<ConwayApplyTxErr> additional) {
     static Reject text(String message) {
-      return new Reject(message, Optional.empty());
+      return new Reject(message, Optional.empty(), List.of());
+    }
+
+    Reject(String message, Optional<ConwayApplyTxErr> structured) {
+      this(message, structured, List.of());
     }
 
     static Reject of(ValidationException e) {
-      return new Reject(e.getMessage(), e.structuredError());
+      return new Reject(e.getMessage(), e.structuredError(), e.additionalStructuredErrors());
     }
   }
 

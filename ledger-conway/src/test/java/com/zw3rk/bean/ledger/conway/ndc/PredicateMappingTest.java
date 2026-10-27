@@ -63,7 +63,8 @@ final class PredicateMappingTest {
         null,
         List.of(),
         0,
-        err);
+        err,
+        err == null ? List.of() : List.of(err));
   }
 
   private static Observed of(Outcome outcome, String message, String exceptionClass) {
@@ -79,7 +80,8 @@ final class PredicateMappingTest {
         null,
         List.of(),
         0,
-        null);
+        null,
+        List.of());
   }
 
   private static String text(String message) {

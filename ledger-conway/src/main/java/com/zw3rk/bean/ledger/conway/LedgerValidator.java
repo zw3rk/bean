@@ -328,6 +328,14 @@ public final class LedgerValidator implements AdmissionRules {
     return on;
   }
 
+  /**
+   * NDC-11: whether {@code rule} rejects on the block path. Count-only rules (this is false) must
+   * never attach errors to {@link ValidationException#additionalStructuredErrors()}.
+   */
+  private boolean isRuleEnforced(MonitoredRule rule) {
+    return blockEnforced.contains(rule);
+  }
+
   /** Enable or disable block-path enforcement of {@code rule} (see {@link MonitoredRule}). */
   public void setBlockEnforce(MonitoredRule rule, boolean enforce) {
     if (enforce) {
@@ -2209,7 +2217,21 @@ public final class LedgerValidator implements AdmissionRules {
       requireLeiosKeyRegistrations(tx, false);
     }
     if (!blockTx.witnessSet().redeemers().isEmpty()) {
-      requireCollateralRules(tx);
+      // NDC-11 (00124): on the chain-invalid arm, when the collateral rules refuse and
+      // INVALID_TX_RULES is enforced, the UTXO conservation check is still judged (read-only,
+      // against the unchanged pre-tx state) and collected alongside the primary refusal.
+      try {
+        requireCollateralRules(tx);
+      } catch (ValidationException primary) {
+        if (!blockTx.valid() && isRuleEnforced(MonitoredRule.INVALID_TX_RULES)) {
+          try {
+            requireInvalidTxUtxoRules(blockTx);
+          } catch (ValidationException secondary) {
+            throw primary.withAdditionalStructuredErrors(secondary.allStructuredErrors());
+          }
+        }
+        throw primary;
+      }
     } else {
       // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
       // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
@@ -2274,7 +2296,18 @@ public final class LedgerValidator implements AdmissionRules {
     //
     // ISVALID-GAPS item 2: validateWithdrawalsDelegated runs before the drain rule upstream, on
     // the pre-certificate accounts. Monitor-only here until real data shows it never disagrees.
-    blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
+    // NDC-11 (00125): on the enforced arm the drain rule is still judged (read-only) and
+    // collected; the count-only arm attaches nothing.
+    if (isRuleEnforced(MonitoredRule.WITHDRAWALS_DELEGATED)) {
+      try {
+        requireWithdrawalsDelegated(tx);
+      } catch (ValidationException primary) {
+        lastEnforcedCause = MonitoredRule.WITHDRAWALS_DELEGATED.name();
+        throw withDrainSecondary(primary, tx, blockTx.witnessSet());
+      }
+    } else {
+      blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
+    }
     requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
     requireGovernanceProposals(tx, this::blockMonitored); // GOV: deposit + reward-account network
@@ -3380,6 +3413,22 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * NDC-11: judge the withdrawal drain rule after a delegation refusal and collect its structured
+   * failure alongside the primary one. The drain check is a pure read of the transaction and the
+   * account facts the delegation rule already read, so judging it changes no state. When the drain
+   * rule passes, the primary refusal stands alone.
+   */
+  private ValidationException withDrainSecondary(
+      ValidationException primary, Transaction tx, WitnessSet witnessSet) {
+    try {
+      requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
+    } catch (ValidationException drainFailure) {
+      return primary.withAdditionalStructuredErrors(drainFailure.allStructuredErrors());
+    }
+    return primary;
+  }
+
+  /**
    * ISVALID-GAPS item 1: {@code ConwayTreasuryValueMismatch}. cardano-ledger {@code a8202cd7f3},
    * {@code Conway/Rules/Ledger.hs:458-470}:
    *
@@ -4284,85 +4333,161 @@ public final class LedgerValidator implements AdmissionRules {
     List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
     // PERF-DS-R5-01: one cursor for the whole proposal loop, so the prev-action fold advances
     // through 0..index at most once per transaction instead of refolding every prefix.
-    GovTxRules.PrevActionCursor prevCursor = new GovTxRules.PrevActionCursor();
+    // NDC-11: on the enforced arm an invalid proposal does not add itself to the prospective
+    // graph, but subsequent proposals still validate against that unchanged graph instead of
+    // short-circuiting to UNJUDGED (Gov.hs:564 `proposals <$ failBecause`).
+    boolean continuePastFailure =
+        (gate == armedGate && registrationRules) || isRuleEnforced(MonitoredRule.GOV_PREV_ACTION);
+    GovTxRules.PrevActionCursor prevCursor = new GovTxRules.PrevActionCursor(continuePastFailure);
     // R5-S1-002: the committee-term check reads the whole proposal list, so run it once per
     // transaction rather than once per update-committee proposal.
-    boolean committeeTermChecked = false;
+    boolean[] committeeTermChecked = new boolean[] {false};
+    // NDC-11 (00148, 00150): the first refusal stays the primary; every further enforced failure
+    // of this transaction is collected alongside it.
+    ValidationException firstFailure = null;
+    List<ConwayApplyTxErr> extras = new ArrayList<>();
     for (int proposalIndex = 0; proposalIndex < proposals.size(); proposalIndex++) {
-      Governance.ProposalProcedure proposal = proposals.get(proposalIndex);
-      if (pparams != null
-          && pparams.govActionDeposit() > 0
-          && proposal.deposit() != pparams.govActionDeposit()) {
-        // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
-        // [provided, required] (#102).
-        throw new ValidationException(
-            "proposal deposit "
-                + proposal.deposit()
-                + " != govActionDeposit "
-                + pparams.govActionDeposit()
-                + " (ProposalDepositIncorrect) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
-                proposal.deposit(), pparams.govActionDeposit()));
+      try {
+        requireOneGovernanceProposal(
+            tx,
+            proposals.get(proposalIndex),
+            proposalIndex,
+            gate,
+            returnAccountsJudged,
+            afterCertificates,
+            prevCursor,
+            committeeTermChecked);
+      } catch (ValidationException proposalFailure) {
+        prevCursor.markFailed(proposalIndex);
+        if (firstFailure == null) {
+          firstFailure = proposalFailure;
+        } else {
+          extras.addAll(proposalFailure.allStructuredErrors());
+        }
       }
-      byte[] account = proposal.rewardAccount();
-      if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
-        // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
-        // reward account + the expected network (#102).
-        throw new ValidationException(
-            "proposal reward account on wrong network ("
-                + (account[0] & 0x0F)
-                + " != "
-                + networkId
-                + ", ProposalProcedureNetworkIdMismatch) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
-      }
+    }
+    if (firstFailure != null) {
+      throw extras.isEmpty() ? firstFailure : firstFailure.withAdditionalStructuredErrors(extras);
+    }
+  }
+
+  /**
+   * NDC-11: fold one proposal-read failure into the running collection — the first stays the
+   * primary, every further structured failure joins the extras.
+   */
+  private static ValidationException collectProposalFailure(
+      ValidationException firstFailure,
+      List<ConwayApplyTxErr> extras,
+      ValidationException failure) {
+    if (firstFailure == null) {
+      return failure;
+    }
+    extras.addAll(failure.allStructuredErrors());
+    return firstFailure;
+  }
+
+  /**
+   * NDC-11 (00148, 00150): judge one governance proposal. The enforced read-only checks — the
+   * return account, the treasury accounts, the guardrails hash and the prev-action chain — run
+   * without aborting on the first failure: the first refusal is thrown with every further
+   * structured failure collected alongside it. Any other throw (deposit, network, zero sum,
+   * conflicting committee, malformed, hard-fork successor) aborts the proposal immediately, as
+   * before, and the outer loop collects it per proposal.
+   */
+  private void requireOneGovernanceProposal(
+      Transaction tx,
+      Governance.ProposalProcedure proposal,
+      int proposalIndex,
+      GovGate gate,
+      boolean returnAccountsJudged,
+      CertState afterCertificates,
+      GovTxRules.PrevActionCursor prevCursor,
+      boolean[] committeeTermChecked) {
+    ValidationException firstFailure = null;
+    List<ConwayApplyTxErr> extras = new ArrayList<>();
+    if (pparams != null
+        && pparams.govActionDeposit() > 0
+        && proposal.deposit() != pparams.govActionDeposit()) {
+      // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
+      // [provided, required] (#102).
+      throw new ValidationException(
+          "proposal deposit "
+              + proposal.deposit()
+              + " != govActionDeposit "
+              + pparams.govActionDeposit()
+              + " (ProposalDepositIncorrect) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
+              proposal.deposit(), pparams.govActionDeposit()));
+    }
+    byte[] account = proposal.rewardAccount();
+    if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
+      // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
+      // reward account + the expected network (#102).
+      throw new ValidationException(
+          "proposal reward account on wrong network ("
+              + (account[0] & 0x0F)
+              + " != "
+              + networkId
+              + ", ProposalProcedureNetworkIdMismatch) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
+    }
+    // NDC-11 (00148, 00150): the enforced read-only checks run without aborting the
+    // proposal on the first failure; the first refusal stays the primary.
+    try {
       if (returnAccountsJudged
           && !GovStateChecks.unregisteredReturnAccounts(List.of(proposal), afterCertificates)
               .isEmpty()) {
-        // ConwayGovPredFailure.ProposalReturnAccountDoesNotExist (GOV Sum 16): the AccountAddress
-        // of the first proposal whose return account is not registered (NDC-5 g).
+        // ConwayGovPredFailure.ProposalReturnAccountDoesNotExist (GOV Sum 16): the
+        // AccountAddress of the first proposal whose return account is not registered (NDC-5 g).
         throw new ValidationException(
             "proposal return account stake credential is not registered "
                 + "(ProposalReturnAccountDoesNotExist) in tx "
                 + id(tx),
             new ConwayApplyTxErr.ProposalReturnAccountDoesNotExist(account));
       }
-      if (returnAccountsJudged
-          && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals targets) {
-        // NDC-4: GOV Sum 17, on the state CERTS left, at the return account's bootstrap guard.
+    } catch (ValidationException returnAccountFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, returnAccountFailure);
+    }
+    if (returnAccountsJudged
+        && proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals targets) {
+      // NDC-4: GOV Sum 17, on the state CERTS left, at the return account's bootstrap guard.
+      try {
         gate.judge(
             MonitoredRule.GOV_TREASURY_ACCOUNTS,
             () -> requireTreasuryAccounts(tx, targets, afterCertificates));
+      } catch (ValidationException treasuryAccountsFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, treasuryAccountsFailure);
       }
-      if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
-        // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
-        // Upstream tests it before the guardrails and the zero sum (Gov.hs:539-549).
-        if (networkId >= 0) {
-          for (byte[] target : withdrawals.rewardAccounts()) {
-            if (target.length > 0 && (target[0] & 0x0F) != networkId) {
-              // ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3): the
-              // offending
-              // reward account(s) + the expected network (#102).
-              throw new ValidationException(
-                  "treasury withdrawal account on wrong network ("
-                      + (target[0] & 0x0F)
-                      + " != "
-                      + networkId
-                      + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
-                      + id(tx),
-                  new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(
-                      List.of(target), networkId));
-            }
+    }
+    if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
+      // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
+      // Upstream tests it before the guardrails and the zero sum (Gov.hs:539-549).
+      if (networkId >= 0) {
+        for (byte[] target : withdrawals.rewardAccounts()) {
+          if (target.length > 0 && (target[0] & 0x0F) != networkId) {
+            // ConwayGovPredFailure.TreasuryWithdrawalsNetworkIdMismatch (GOV Sum 3): the
+            // offending
+            // reward account(s) + the expected network (#102).
+            throw new ValidationException(
+                "treasury withdrawal account on wrong network ("
+                    + (target[0] & 0x0F)
+                    + " != "
+                    + networkId
+                    + ", TreasuryWithdrawalsNetworkIdMismatch) in tx "
+                    + id(tx),
+                new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(List.of(target), networkId));
           }
         }
-        // GOV23-1: TreasuryWithdrawalReturnAccountsDoNotExist — every beneficiary account the
-        // action pays must be registered after this transaction's certificates (the post-bootstrap
-        // form of ProposalReturnAccountDoesNotExist). After the two checks above so transactions
-        // without CertState, or failing those checks first, report exactly as before. Immediate
-        // throw at admission (armed or not); on the block path the same verdict is counted via
-        // GOV_TREASURY_ACCOUNTS (the gate.judge call above) instead.
+      }
+      // GOV23-1: TreasuryWithdrawalReturnAccountsDoNotExist — every beneficiary account the
+      // action pays must be registered after this transaction's certificates (the post-bootstrap
+      // form of ProposalReturnAccountDoesNotExist). After the two checks above so transactions
+      // without CertState, or failing those checks first, report exactly as before. Immediate
+      // throw at admission (armed or not); on the block path the same verdict is counted via
+      // GOV_TREASURY_ACCOUNTS (the gate.judge call above) instead.
+      try {
         if (returnAccountsJudged
             && gate == armedGate
             && !registrationRules
@@ -4374,50 +4499,61 @@ public final class LedgerValidator implements AdmissionRules {
                   + "(TreasuryWithdrawalReturnAccountsDoNotExist) in tx "
                   + id(tx));
         }
-        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
-        // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
-        // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
-        // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
-        // and false-rejects a block the network accepts.
-        if (withdrawals.totalWithdrawal().signum() <= 0) {
-          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
-          // (#102).
-          throw new ValidationException(
-              "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
-              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
-        }
-      } else if (proposal.action()
-          instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
-        // ConflictingCommitteeUpdate: no cold credential may be both removed and added
-        // (cardano-ledger Gov.hs:551-553: Set.intersection (Map.keysSet membersToAdd)
-        // membersToRemove).
-        Set<Credential> toRemove = new HashSet<>(updateCommittee.removed());
-        List<Credential> conflicting =
-            updateCommittee.added().stream()
-                .map(Governance.CommitteeMember::coldCredential)
-                .filter(toRemove::contains)
-                .distinct()
-                .sorted(Credential.LEDGER_ORDER)
-                .toList();
-        if (!conflicting.isEmpty()) {
-          List<ConwayApplyTxErr.Cred> members =
-              conflicting.stream().map(LedgerValidator::wireCredential).toList();
-          throw new ValidationException(
-              "update_committee adds and removes the same cold credential "
-                  + "(ConflictingCommitteeUpdate) in tx "
-                  + id(tx),
-              new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
-        }
-        // GOV23-2: every added member must expire strictly after the current epoch
-        // (ExpirationEpochTooSmall), judged at the recorded validation slot.
-        if (!committeeTermChecked) {
-          committeeTermChecked = true;
-          requireCommitteeTermEpoch(tx, validationSlot);
-        }
-      } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
-        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
+      } catch (ValidationException treasuryBeneficiaryFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, treasuryBeneficiaryFailure);
       }
-      // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
+      try {
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
+      } catch (ValidationException guardrailsFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, guardrailsFailure);
+      }
+      // ZeroTreasuryWithdrawals: the withdrawals must sum to a positive coin (an empty or
+      // all-zero map is rejected — cardano-ledger `F.fold wdrls /= mempty`). The total is an
+      // exact unsigned magnitude (A-HIGH-13): a `long` sum of two uint64 coins ≥ 2^63 wraps to 0
+      // and false-rejects a block the network accepts.
+      if (withdrawals.totalWithdrawal().signum() <= 0) {
+        // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+        // (#102).
+        throw new ValidationException(
+            "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
+            new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+      }
+    } else if (proposal.action() instanceof Governance.GovAction.UpdateCommittee updateCommittee) {
+      // ConflictingCommitteeUpdate: no cold credential may be both removed and added
+      // (cardano-ledger Gov.hs:551-553: Set.intersection (Map.keysSet membersToAdd)
+      // membersToRemove).
+      Set<Credential> toRemove = new HashSet<>(updateCommittee.removed());
+      List<Credential> conflicting =
+          updateCommittee.added().stream()
+              .map(Governance.CommitteeMember::coldCredential)
+              .filter(toRemove::contains)
+              .distinct()
+              .sorted(Credential.LEDGER_ORDER)
+              .toList();
+      if (!conflicting.isEmpty()) {
+        List<ConwayApplyTxErr.Cred> members =
+            conflicting.stream().map(LedgerValidator::wireCredential).toList();
+        throw new ValidationException(
+            "update_committee adds and removes the same cold credential "
+                + "(ConflictingCommitteeUpdate) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.ConflictingCommitteeUpdate(members));
+      }
+      // GOV23-2: every added member must expire strictly after the current epoch
+      // (ExpirationEpochTooSmall), judged at the recorded validation slot.
+      if (!committeeTermChecked[0]) {
+        committeeTermChecked[0] = true;
+        requireCommitteeTermEpoch(tx, validationSlot);
+      }
+    } else if (proposal.action() instanceof Governance.GovAction.ParameterChange) {
+      try {
+        gate.judge(MonitoredRule.GOV_GUARDRAILS, () -> requireGuardrails(tx, proposal));
+      } catch (ValidationException guardrailsFailure) {
+        firstFailure = collectProposalFailure(firstFailure, extras, guardrailsFailure);
+      }
+    }
+    // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
+    try {
       final int index = proposalIndex;
       gate.judge(
           MonitoredRule.GOV_PREV_ACTION,
@@ -4426,6 +4562,11 @@ public final class LedgerValidator implements AdmissionRules {
                   MonitoredRule.GOV_PREV_ACTION,
                   GovTxRules.prevActionChains(
                       tx, index, govState, enactedGovView, govStateRequired, prevCursor)));
+    } catch (ValidationException prevActionFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, prevActionFailure);
+    }
+    if (firstFailure != null) {
+      throw extras.isEmpty() ? firstFailure : firstFailure.withAdditionalStructuredErrors(extras);
     }
   }
 
@@ -4886,7 +5027,13 @@ public final class LedgerValidator implements AdmissionRules {
         tx, measured); // RUL-03 — LEDGER validateRefScriptSize, binds at admission too
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
-    requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
+    // NDC-11 (00125): when the delegation rule refuses, the drain rule is still judged
+    // (read-only, against the same accounts) and collected alongside the primary refusal.
+    try {
+      requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
+    } catch (ValidationException primary) {
+      throw withDrainSecondary(primary, tx, witnessSet);
+    }
     // CERTS
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));

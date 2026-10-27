@@ -302,6 +302,21 @@ public final class GovStateChecks {
       Optional<PrevRoots> roots,
       java.util.function.Function<GovActionId, GovAction> tabled,
       byte[] txId) {
+    return checkOnePrevAction(proposals, i, roots, tabled, txId, Set.of());
+  }
+
+  /**
+   * NDC-11: {@link #checkOnePrevAction(List, int, Optional, Function, byte[])} resolving the
+   * same-transaction parent without the {@code failedIndexes} proposals — an invalid proposal is
+   * not added to the prospective graph (Gov.hs:564 {@code proposals <$ failBecause}).
+   */
+  static InvalidPrev checkOnePrevAction(
+      List<ProposalProcedure> proposals,
+      int i,
+      Optional<PrevRoots> roots,
+      java.util.function.Function<GovActionId, GovAction> tabled,
+      byte[] txId,
+      Set<Integer> failedIndexes) {
     ProposalProcedure p = proposals.get(i);
     GovAction action = p.action();
     Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(action);
@@ -314,7 +329,8 @@ public final class GovStateChecks {
                 && txId != null
                 && java.util.Arrays.equals(prev.get().txId(), txId)
                 && prev.get().index() >= 0
-                && prev.get().index() < i)
+                && prev.get().index() < i
+                && !failedIndexes.contains(prev.get().index()))
             ? proposals.get(prev.get().index()).action()
             : null;
     if (parent == null && prev.isPresent() && tabled != null) {

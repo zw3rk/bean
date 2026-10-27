@@ -90,6 +90,8 @@ final class FixtureRunner {
    * @param unwired fixture state with no seam in bean, carried by this fixture
    * @param elapsedMs wall time of the whole attempt
    * @param error the structured error itself, null when none (the mapping reads its fields)
+   * @param allErrors every collected structured error, primary first (NDC-11 multi-predicate
+   *     collection); empty when none
    */
   record Observed(
       Path path,
@@ -103,7 +105,8 @@ final class FixtureRunner {
       String enforcedCause,
       List<String> unwired,
       long elapsedMs,
-      ConwayApplyTxErr error) {}
+      ConwayApplyTxErr error,
+      List<ConwayApplyTxErr> allErrors) {}
 
   private static final long MEMPOOL_BYTES = 1L << 24;
 
@@ -148,7 +151,8 @@ final class FixtureRunner {
           null,
           st.unwired(),
           ms(t0),
-          null);
+          null,
+          List.of());
     }
   }
 
@@ -192,7 +196,8 @@ final class FixtureRunner {
           null,
           st.unwired(),
           ms(t0),
-          null);
+          null,
+          List.of());
     }
     Mempool.Rejected rej = (Mempool.Rejected) r;
     if (decoded != null && isMempoolOnly(rej.structured())) {
@@ -203,6 +208,8 @@ final class FixtureRunner {
     }
     boolean malformed = rej.reason().startsWith("malformed transaction: ");
     Optional<ConwayApplyTxErr> s = rej.structured();
+    // NDC-11: match the fixture's expected error against every collected phase-1 structured
+    // error, not just the primary.
     return new Observed(
         path,
         isValid,
@@ -215,7 +222,8 @@ final class FixtureRunner {
         null,
         st.unwired(),
         ms(t0),
-        s.orElse(null));
+        s.orElse(null),
+        rej.allStructuredErrors());
   }
 
   /**
@@ -284,6 +292,8 @@ final class FixtureRunner {
       lv.applyBlockTransaction(bt, fx.point().slot());
     } catch (ValidationException rejected) {
       Optional<ConwayApplyTxErr> s = rejected.structuredError();
+      // NDC-11: match the fixture's expected error against every collected phase-1 structured
+      // error, not just the primary.
       return new Observed(
           path,
           d.valid(),
@@ -296,7 +306,8 @@ final class FixtureRunner {
           lv.lastEnforcedBlockRejectionCause().orElse(null),
           st.unwired(),
           ms(t0),
-          s.orElse(null));
+          s.orElse(null),
+          rejected.allStructuredErrors());
     }
     return new Observed(
         path,
@@ -310,7 +321,8 @@ final class FixtureRunner {
         null,
         st.unwired(),
         ms(t0),
-        null);
+        null,
+        List.of());
   }
 
   /** The block-path rules that noticed a violation and, being monitor-only, let it through. */
@@ -347,7 +359,8 @@ final class FixtureRunner {
         null,
         List.of(),
         ms(t0),
-        null);
+        null,
+        List.of());
   }
 
   /**

@@ -16,6 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -34,6 +38,10 @@ public final class ValidationException extends RuntimeException {
   private final transient ConwayApplyTxErr structured;
   private final transient WitnessSet.PlutusScript.Language scriptLanguage;
   private final transient ScriptContextBuilder.ContextError contextError;
+  // NDC-11: further structured failures of the same transaction, collected by read-only
+  // continuation checks after the first refusal. Never consulted for the verdict, the message,
+  // or the wire reply — only for multi-predicate matching.
+  private final transient List<ConwayApplyTxErr> additionalStructuredErrors;
 
   public ValidationException(String message) {
     this(message, null, null, null);
@@ -55,15 +63,71 @@ public final class ValidationException extends RuntimeException {
       ConwayApplyTxErr structured,
       WitnessSet.PlutusScript.Language scriptLanguage,
       ScriptContextBuilder.ContextError contextError) {
+    this(message, structured, scriptLanguage, contextError, List.of());
+  }
+
+  private ValidationException(
+      String message,
+      ConwayApplyTxErr structured,
+      WitnessSet.PlutusScript.Language scriptLanguage,
+      ScriptContextBuilder.ContextError contextError,
+      List<ConwayApplyTxErr> additionalStructuredErrors) {
     super(message);
     this.structured = structured;
     this.scriptLanguage = scriptLanguage;
     this.contextError = contextError;
+    this.additionalStructuredErrors = List.copyOf(additionalStructuredErrors);
   }
 
   /** The structured Conway {@code ApplyTxErr}, when this failure has a modelled form. */
   public Optional<ConwayApplyTxErr> structuredError() {
     return Optional.ofNullable(structured);
+  }
+
+  /**
+   * NDC-11: the further structured failures collected after this refusal, in collection order.
+   * Never consulted for the verdict, the message, or the wire reply.
+   */
+  public List<ConwayApplyTxErr> additionalStructuredErrors() {
+    return additionalStructuredErrors;
+  }
+
+  /**
+   * NDC-11: every structured failure of this rejection — the primary {@link #structuredError()}
+   * first (when modelled), then {@link #additionalStructuredErrors()} in order, preserving the
+   * multiplicity of distinct errors while never duplicating the exact primary instance.
+   */
+  public List<ConwayApplyTxErr> allStructuredErrors() {
+    if (structured == null) {
+      return additionalStructuredErrors;
+    }
+    List<ConwayApplyTxErr> all = new ArrayList<>(additionalStructuredErrors.size() + 1);
+    all.add(structured);
+    for (ConwayApplyTxErr extra : additionalStructuredErrors) {
+      if (extra != null && extra != structured) {
+        all.add(extra);
+      }
+    }
+    return Collections.unmodifiableList(all);
+  }
+
+  /**
+   * NDC-11: a copy of this failure collecting {@code extras} alongside it. The message, the primary
+   * structured error, the script language and the context error are unchanged, so every consumer
+   * that reads only those (logging, {@code BlockValidator} suppression, the N2C wire reply) sees
+   * exactly the primary refusal.
+   */
+  public ValidationException withAdditionalStructuredErrors(Collection<ConwayApplyTxErr> extras) {
+    List<ConwayApplyTxErr> combined = new ArrayList<>(additionalStructuredErrors);
+    if (extras != null) {
+      for (ConwayApplyTxErr extra : extras) {
+        if (extra != null) {
+          combined.add(extra);
+        }
+      }
+    }
+    return new ValidationException(
+        getMessage(), structured, scriptLanguage, contextError, combined);
   }
 
   /**
