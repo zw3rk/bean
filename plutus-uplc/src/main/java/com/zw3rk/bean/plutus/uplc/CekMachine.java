@@ -53,7 +53,21 @@ public final class CekMachine {
       permits CekValue.Con, CekValue.Delayed, CekValue.BuiltinApp, CekValue.ConstrApp {
 
     /** A constant value (literal). */
-    record Con(UplcAst.Const value) implements CekValue {}
+    record Con(UplcAst.Const value) implements CekValue {
+      static final Con UNIT = new Con(new UplcAst.Const.UnitValue());
+      static final Con TRUE = new Con(new UplcAst.Const.BoolValue(true));
+      static final Con FALSE = new Con(new UplcAst.Const.BoolValue(false));
+
+      static Con of(UplcAst.Const value) {
+        if (value instanceof UplcAst.Const.BoolValue(boolean b)) {
+          return b ? TRUE : FALSE;
+        }
+        if (value instanceof UplcAst.Const.UnitValue) {
+          return UNIT;
+        }
+        return new Con(value);
+      }
+    }
 
     /**
      * A suspended computation — used for both lambda closures and delay thunks. The {@code env} is
@@ -73,26 +87,16 @@ public final class CekMachine {
      */
     record BuiltinApp(UplcAst.BuiltinFunction builtin, List<CekValue> args, int forces)
         implements CekValue {
+      public BuiltinApp {
+        args = BuiltinArgs.of(args);
+      }
+
       public BuiltinApp(UplcAst.BuiltinFunction builtin, List<CekValue> args) {
         this(builtin, args, 0);
       }
 
       public BuiltinApp withArg(CekValue arg) {
-        // Immutable small lists: collecting an argument costs one list node instead of a growable
-        // ArrayList copy.
-        List<CekValue> newArgs =
-            switch (args.size()) {
-              case 0 -> List.of(arg);
-              case 1 -> List.of(args.get(0), arg);
-              case 2 -> List.of(args.get(0), args.get(1), arg);
-              default -> {
-                var next = new ArrayList<CekValue>(args.size() + 1);
-                next.addAll(args);
-                next.add(arg);
-                yield next;
-              }
-            };
-        return new BuiltinApp(builtin, newArgs, forces);
+        return new BuiltinApp(builtin, ((BuiltinArgs) args).append(arg), forces);
       }
     }
 
@@ -100,15 +104,114 @@ public final class CekMachine {
     record ConstrApp(java.math.BigInteger tag, List<CekValue> args) implements CekValue {}
   }
 
+  /**
+   * Monomorphic immutable argument list for {@link CekValue.BuiltinApp} and saturated builtin
+   * invocation. Keeping a single concrete {@link List} implementation across 0..6 arguments
+   * prevents megamorphic {@code List.size()}/{@code List.get(int)} dispatch in the CEK loop and
+   * {@link ConstArgsView}.
+   */
+  static final class BuiltinArgs extends AbstractList<CekValue> implements RandomAccess {
+    static final BuiltinArgs EMPTY = new BuiltinArgs(0, null, null, null, null);
+
+    private final int size;
+    private final CekValue a0;
+    private final CekValue a1;
+    private final CekValue a2;
+    private final CekValue[] more;
+
+    private BuiltinArgs(int size, CekValue a0, CekValue a1, CekValue a2, CekValue[] more) {
+      this.size = size;
+      this.a0 = a0;
+      this.a1 = a1;
+      this.a2 = a2;
+      this.more = more;
+    }
+
+    static BuiltinArgs of(List<CekValue> list) {
+      if (list instanceof BuiltinArgs ba) {
+        return ba;
+      }
+      int n = list.size();
+      return switch (n) {
+        case 0 -> EMPTY;
+        case 1 -> new BuiltinArgs(1, list.get(0), null, null, null);
+        case 2 -> new BuiltinArgs(2, list.get(0), list.get(1), null, null);
+        case 3 -> new BuiltinArgs(3, list.get(0), list.get(1), list.get(2), null);
+        default -> {
+          CekValue[] arr = list.toArray(new CekValue[n]);
+          yield new BuiltinArgs(n, arr[0], arr[1], arr[2], arr);
+        }
+      };
+    }
+
+    BuiltinArgs append(CekValue arg) {
+      return switch (size) {
+        case 0 -> new BuiltinArgs(1, arg, null, null, null);
+        case 1 -> new BuiltinArgs(2, a0, arg, null, null);
+        case 2 -> new BuiltinArgs(3, a0, a1, arg, null);
+        case 3 -> new BuiltinArgs(4, a0, a1, a2, new CekValue[] {a0, a1, a2, arg});
+        default -> {
+          CekValue[] next = java.util.Arrays.copyOf(more, size + 1);
+          next[size] = arg;
+          yield new BuiltinArgs(size + 1, a0, a1, a2, next);
+        }
+      };
+    }
+
+    @Override
+    public CekValue get(int index) {
+      if (index < 0 || index >= size) {
+        throw new IndexOutOfBoundsException(index);
+      }
+      return switch (index) {
+        case 0 -> a0;
+        case 1 -> a1;
+        case 2 -> a2;
+        default -> more[index];
+      };
+    }
+
+    @Override
+    public int size() {
+      return size;
+    }
+  }
+
   // ── CEK Environment ─────────────────────────────────────────────────────
 
   /**
-   * An immutable linked-list environment for de Bruijn index lookup. Plutus/Cardano use
-   * <b>1-based</b> de Bruijn indices (the same convention as the flat wire format and the PluC
-   * reference): index 1 is the head (innermost binder), index n is n-1 cons cells deep, and index 0
-   * is a free variable (invalid). An empty environment is represented by {@code null}.
+   * An immutable linked-list environment for de Bruijn index lookup with an 8-step skip pointer.
+   * Plutus/Cardano use <b>1-based</b> de Bruijn indices (the same convention as the flat wire
+   * format and the PluC reference): index 1 is the head (innermost binder), index n is n-1 cons
+   * cells deep, and index 0 is a free variable (invalid). An empty environment is represented by
+   * {@code null}.
    */
-  public record CekEnvironment(CekValue head, CekEnvironment tail) {
+  public static final class CekEnvironment {
+    private final CekValue head;
+    private final CekEnvironment tail;
+    private final CekEnvironment skip8;
+    private final int depth;
+
+    public CekEnvironment(CekValue head, CekEnvironment tail) {
+      this.head = head;
+      this.tail = tail;
+      if (tail == null) {
+        this.depth = 1;
+        this.skip8 = null;
+      } else {
+        int d = tail.depth + 1;
+        this.depth = d;
+        this.skip8 = d > 8 ? tail.tail.tail.tail.tail.tail.tail.tail : null;
+      }
+    }
+
+    public CekValue head() {
+      return head;
+    }
+
+    public CekEnvironment tail() {
+      return tail;
+    }
 
     /** Extend the environment with a new value bound at de Bruijn index 1. */
     public CekEnvironment extend(CekValue value) {
@@ -124,11 +227,39 @@ public final class CekMachine {
       if (deBruijnIndex <= 0) {
         return null;
       }
-      CekEnvironment cur = this;
-      for (int i = 1; i < deBruijnIndex && cur != null; i++) {
-        cur = cur.tail();
+      int rem = deBruijnIndex - 1;
+      if (rem >= this.depth) {
+        return null;
       }
-      return cur != null ? cur.head() : null;
+      CekEnvironment cur = this;
+      while (rem >= 8) {
+        cur = cur.skip8;
+        rem -= 8;
+      }
+      while (rem > 0) {
+        cur = cur.tail;
+        rem--;
+      }
+      return cur.head;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) return true;
+      if (!(o instanceof CekEnvironment that)) return false;
+      return depth == that.depth
+          && java.util.Objects.equals(head, that.head)
+          && java.util.Objects.equals(tail, that.tail);
+    }
+
+    @Override
+    public int hashCode() {
+      return java.util.Objects.hash(head, tail);
+    }
+
+    @Override
+    public String toString() {
+      return "CekEnvironment[head=" + head + ", tail=" + tail + "]";
     }
 
     /** The empty environment. */
@@ -447,7 +578,420 @@ public final class CekMachine {
       CekEnvironment initialEnv,
       CostModel costModel,
       MachineParameters parameters) {
-    return run(new CekState.Computing(term, initialEnv), new ArrayList<>(), costModel, parameters);
+    return runFast(term, initialEnv, costModel, parameters);
+  }
+
+  private static final byte FK_APPLY_FUN = 1;
+  private static final byte FK_APPLY_ARG = 2;
+  private static final byte FK_FORCE = 3;
+  private static final byte FK_CONSTR_ARG = 4;
+  private static final byte FK_CASE = 5;
+  private static final byte FK_APP_VALUE = 6;
+
+  /**
+   * Unboxed, zero-state/frame-allocation CEK machine driver loop. Keeps the current machine state
+   * in local registers ({@code computing}, {@code curTerm}, {@code curEnv}, {@code curVal}) and the
+   * continuation stack in flat parallel arrays ({@code fk}, {@code fa}, {@code fb}), eliminating
+   * per-step {@link CekState} and {@link CekFrame} record allocations while preserving 100%
+   * step-for-step behavioral and budget parity with {@link #step}.
+   */
+  private static CekValue runFast(
+      UplcAst.Term initialTerm,
+      CekEnvironment initialEnv,
+      CostModel costModel,
+      MachineParameters parameters) {
+    boolean computing = true;
+    UplcAst.Term curTerm = initialTerm;
+    CekEnvironment curEnv = initialEnv;
+    CekValue curVal = null;
+
+    byte[] fk = new byte[64];
+    Object[] fa = new Object[64];
+    Object[] fb = new Object[64];
+    int sp = 0;
+
+    while (true) {
+      if (computing) {
+        switch (curTerm) {
+          case UplcAst.Term.Variable(var name) -> {
+            chargeStep(costModel, CostModel.STEP_VAR, curTerm);
+            CekValue val = curEnv != null ? curEnv.lookup(name.deBruijnIndex()) : null;
+            if (val == null) {
+              throw new CekException("Unbound variable at de Bruijn index " + name.deBruijnIndex());
+            }
+            curVal = val;
+            computing = false;
+          }
+
+          case UplcAst.Term.Lambda(var name, var body) -> {
+            chargeStep(costModel, CostModel.STEP_LAMBDA, curTerm);
+            curVal = new CekValue.Delayed(curTerm, curEnv);
+            computing = false;
+          }
+
+          case UplcAst.Term.Apply(var fn, var arg) -> {
+            chargeStep(costModel, CostModel.STEP_APPLY, curTerm);
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = FK_APPLY_FUN;
+            fa[sp] = curEnv;
+            fb[sp] = arg;
+            sp++;
+            curTerm = fn;
+          }
+
+          case UplcAst.Term.Constant(var constVal) -> {
+            chargeStep(costModel, CostModel.STEP_CONSTANT, curTerm);
+            curVal = CekValue.Con.of(constVal);
+            computing = false;
+          }
+
+          case UplcAst.Term.Builtin(int index) -> {
+            chargeStep(costModel, CostModel.STEP_BUILTIN, curTerm);
+            var builtin = UplcAst.BuiltinFunction.byIndex(index);
+            curVal = INITIAL_BUILTINS[builtin.ordinal()];
+            computing = false;
+          }
+
+          case UplcAst.Term.Delay(var body) -> {
+            chargeStep(costModel, CostModel.STEP_DELAY, curTerm);
+            curVal = new CekValue.Delayed(body, curEnv, true);
+            computing = false;
+          }
+
+          case UplcAst.Term.Force(var body) -> {
+            chargeStep(costModel, CostModel.STEP_FORCE, curTerm);
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = FK_FORCE;
+            sp++;
+            curTerm = body;
+          }
+
+          case UplcAst.Term.Error() -> {
+            chargeStep(costModel, CostModel.STEP_ERROR, curTerm);
+            throw new CekException("Encountered error term");
+          }
+
+          case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
+            chargeStep(costModel, CostModel.STEP_CONSTR, curTerm);
+            if (fields.isEmpty()) {
+              curVal = new CekValue.ConstrApp(tag, List.of());
+              computing = false;
+            } else {
+              var first = fields.getFirst();
+              var remaining = new RemainingTerms(fields, 1);
+              if (sp == fk.length) {
+                int nextCap = fk.length << 1;
+                fk = java.util.Arrays.copyOf(fk, nextCap);
+                fa = java.util.Arrays.copyOf(fa, nextCap);
+                fb = java.util.Arrays.copyOf(fb, nextCap);
+              }
+              fk[sp] = FK_CONSTR_ARG;
+              fa[sp] =
+                  new CekFrame.ConstrArg(curEnv, tag, new ArrayList<>(fields.size()), remaining);
+              sp++;
+              curTerm = first;
+            }
+          }
+
+          case UplcAst.Term.Case(var scrutinee, var branches) -> {
+            chargeStep(costModel, CostModel.STEP_CASE, curTerm);
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = FK_CASE;
+            fa[sp] = curEnv;
+            fb[sp] = branches;
+            sp++;
+            curTerm = scrutinee;
+          }
+        }
+      } else {
+        if (sp == 0) {
+          if (curVal instanceof CekValue.BuiltinApp(var b, var args, var f)) {
+            int req = requiredForceCount(b);
+            if (f > req || (!args.isEmpty() && f < req)) {
+              throw new CekException(
+                  "Builtin "
+                      + b.name()
+                      + " requires "
+                      + req
+                      + " force(s) but got "
+                      + f
+                      + " with "
+                      + args.size()
+                      + " arg(s)");
+            }
+          }
+          return curVal;
+        }
+        int top = sp - 1;
+        byte kind = fk[top];
+        switch (kind) {
+          case FK_APPLY_FUN -> {
+            CekEnvironment env = (CekEnvironment) fa[top];
+            UplcAst.Term arg = (UplcAst.Term) fb[top];
+            fk[top] = FK_APPLY_ARG;
+            fa[top] = curVal;
+            fb[top] = null;
+            curTerm = arg;
+            curEnv = env;
+            computing = true;
+          }
+
+          case FK_APPLY_ARG, FK_APP_VALUE -> {
+            CekValue fun;
+            CekValue arg;
+            if (kind == FK_APPLY_ARG) {
+              fun = (CekValue) fa[top];
+              arg = curVal;
+            } else {
+              fun = curVal;
+              arg = (CekValue) fa[top];
+            }
+            fa[top] = null;
+            sp = top;
+            switch (fun) {
+              case CekValue.Delayed(
+                      UplcAst.Term body,
+                      CekEnvironment closureEnv,
+                      boolean fromDelay) -> {
+                if (fromDelay) {
+                  throw new CekException(
+                      "Cannot apply a delayed computation to an argument (not a function)");
+                }
+                if (body instanceof UplcAst.Term.Lambda(var ignored, var lambdaBody)) {
+                  curEnv =
+                      closureEnv != null
+                          ? closureEnv.extend(arg)
+                          : new CekEnvironment(arg, CekEnvironment.EMPTY);
+                  curTerm = lambdaBody;
+                  computing = true;
+                } else {
+                  throw new CekException(
+                      "Cannot apply value of type: " + body.getClass().getSimpleName());
+                }
+              }
+
+              case CekValue.BuiltinApp app -> {
+                var builtin = app.builtin();
+                var args = (BuiltinArgs) app.args();
+                var f = app.forces();
+                int reqForces = requiredForceCount(builtin);
+                if (f != reqForces) {
+                  throw new CekException(
+                      "Builtin "
+                          + builtin.name()
+                          + " requires "
+                          + reqForces
+                          + " force(s) before its arguments but got "
+                          + f);
+                }
+                if (args.size() + 1 != builtin.arity()) {
+                  curVal = new CekValue.BuiltinApp(builtin, args.append(arg), f);
+                } else {
+                  BuiltinArgs saturatedArgs = args.append(arg);
+                  try {
+                    CekValue r = evalBuiltin(builtin, saturatedArgs, costModel);
+                    if (TRACE) {
+                      traceBuiltin(builtin, saturatedArgs, r);
+                    }
+                    curVal = r;
+                  } catch (CostModel.BudgetExhausted e) {
+                    throw e;
+                  } catch (UnsupportedOperationException e) {
+                    throw new CekException("Builtin not implemented: " + builtin.name());
+                  } catch (RuntimeException e) {
+                    throw new CekException(
+                        "Builtin " + builtin.name() + " failed: " + e.getMessage());
+                  }
+                }
+              }
+
+              default ->
+                  throw new CekException(
+                      "Cannot apply value of type: " + fun.getClass().getSimpleName());
+            }
+          }
+
+          case FK_FORCE -> {
+            sp = top;
+            switch (curVal) {
+              case CekValue.Delayed(
+                      UplcAst.Term body,
+                      CekEnvironment closureEnv,
+                      boolean fromDelay) -> {
+                if (!fromDelay) {
+                  throw new CekException(
+                      "Cannot force a lambda — only delayed computations can be forced");
+                }
+                curTerm = body;
+                curEnv = closureEnv;
+                computing = true;
+              }
+              case CekValue.BuiltinApp(var b, var a, var f) -> {
+                int req = requiredForceCount(b);
+                if (f >= req || !a.isEmpty()) {
+                  throw new CekException(
+                      "Builtin "
+                          + b.name()
+                          + " expects no further force ("
+                          + req
+                          + " required, "
+                          + f
+                          + " applied, "
+                          + a.size()
+                          + " arg(s) collected)");
+                }
+                curVal =
+                    f == 0
+                        ? FORCED_1_BUILTINS[b.ordinal()]
+                        : (f == 1
+                            ? FORCED_2_BUILTINS[b.ordinal()]
+                            : new CekValue.BuiltinApp(b, a, f + 1));
+              }
+              default ->
+                  throw new CekException(
+                      "Cannot force value of type: " + curVal.getClass().getSimpleName());
+            }
+          }
+
+          case FK_CONSTR_ARG -> {
+            CekFrame.ConstrArg ca = (CekFrame.ConstrArg) fa[top];
+            List<CekValue> collected = ca.collected();
+            collected.add(curVal);
+            RemainingTerms remaining = ca.remaining();
+            if (remaining.isEmpty()) {
+              fa[top] = null;
+              sp = top;
+              curVal = new CekValue.ConstrApp(ca.tag(), collected);
+            } else {
+              curTerm = remaining.poll();
+              curEnv = ca.env();
+              computing = true;
+            }
+          }
+
+          case FK_CASE -> {
+            CekEnvironment env = (CekEnvironment) fa[top];
+            @SuppressWarnings("unchecked")
+            List<UplcAst.Term.Branch> branches = (List<UplcAst.Term.Branch>) fb[top];
+            fa[top] = null;
+            fb[top] = null;
+            sp = top;
+            switch (curVal) {
+              case CekValue.ConstrApp(java.math.BigInteger tag, List<CekValue> args) -> {
+                UplcAst.Term.Branch branch = null;
+                if (tag.bitLength() <= 63) {
+                  long target = tag.longValue();
+                  if (branches instanceof UplcFlatDecoder.PositionalBranches) {
+                    if (target >= 0 && target < branches.size()) {
+                      branch = branches.get((int) target);
+                    }
+                  } else {
+                    for (int i = 0, n = branches.size(); i < n; i++) {
+                      UplcAst.Term.Branch b = branches.get(i);
+                      if (b.constrTag() == target) {
+                        branch = b;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (branch == null) {
+                  throw new CekException("Case: no branch for constr tag " + tag);
+                }
+                int nArgs = args.size();
+                if (sp + nArgs > fk.length) {
+                  int nextCap = fk.length;
+                  while (nextCap < sp + nArgs) {
+                    nextCap <<= 1;
+                  }
+                  fk = java.util.Arrays.copyOf(fk, nextCap);
+                  fa = java.util.Arrays.copyOf(fa, nextCap);
+                  fb = java.util.Arrays.copyOf(fb, nextCap);
+                }
+                for (int i = nArgs - 1; i >= 0; i--) {
+                  fk[sp] = FK_APP_VALUE;
+                  fa[sp] = args.get(i);
+                  sp++;
+                }
+                curTerm = branch.body();
+                curEnv = env;
+                computing = true;
+              }
+              case CekValue.Con(var c) -> {
+                if (!caseOnConstantsAvailable(costModel)) {
+                  throw new CekException(
+                      "'case' on values of built-in types is not supported in protocol version "
+                          + "< 11 (vanRossem)");
+                }
+                ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
+                if (cc == null) {
+                  throw new CekException(
+                      "Case scrutinee must be a constructor, got: "
+                          + curVal.getClass().getSimpleName());
+                }
+                if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
+                  throw new CekException(
+                      "Case: "
+                          + branches.size()
+                          + " branches for a "
+                          + cc.maxCtors()
+                          + "-constructor type");
+                }
+                if (cc.tag().signum() < 0
+                    || cc.tag().compareTo(java.math.BigInteger.valueOf(branches.size())) >= 0) {
+                  throw new CekException(
+                      "Case: constructor tag "
+                          + cc.tag()
+                          + " out of range for "
+                          + branches.size()
+                          + " branches");
+                }
+                UplcAst.Term.Branch branch = branches.get(cc.tag().intValueExact());
+                List<CekValue> fields = cc.fields();
+                int nFields = fields.size();
+                if (sp + nFields > fk.length) {
+                  int nextCap = fk.length;
+                  while (nextCap < sp + nFields) {
+                    nextCap <<= 1;
+                  }
+                  fk = java.util.Arrays.copyOf(fk, nextCap);
+                  fa = java.util.Arrays.copyOf(fa, nextCap);
+                  fb = java.util.Arrays.copyOf(fb, nextCap);
+                }
+                for (int i = nFields - 1; i >= 0; i--) {
+                  fk[sp] = FK_APP_VALUE;
+                  fa[sp] = fields.get(i);
+                  sp++;
+                }
+                curTerm = branch.body();
+                curEnv = env;
+                computing = true;
+              }
+              default ->
+                  throw new CekException(
+                      "Case scrutinee must be a constructor, got: "
+                          + curVal.getClass().getSimpleName());
+            }
+          }
+          default -> throw new IllegalStateException("Unexpected frame kind: " + kind);
+        }
+      }
+    }
   }
 
   /**
@@ -855,19 +1399,7 @@ public final class CekMachine {
           yield new CekState.Returning(app.withArg(arg));
         }
         // Saturated: build the final argument list directly, without the intermediate BuiltinApp.
-        List<CekValue> saturatedArgs =
-            switch (args.size()) {
-              case 0 -> List.of(arg);
-              case 1 -> List.of(args.get(0), arg);
-              case 2 -> List.of(args.get(0), args.get(1), arg);
-              case 3 -> List.of(args.get(0), args.get(1), args.get(2), arg);
-              default -> {
-                var next = new ArrayList<CekValue>(args.size() + 1);
-                next.addAll(args);
-                next.add(arg);
-                yield next;
-              }
-            };
+        BuiltinArgs saturatedArgs = ((BuiltinArgs) args).append(arg);
         try {
           CekValue r = evalBuiltin(builtin, saturatedArgs, costModel);
           if (TRACE) {
@@ -1093,7 +1625,7 @@ public final class CekMachine {
             ? costModel.semanticsVariant()
             : CostModelFromFlat.CostModelTemplate.VARIANT_E;
     UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs, variant);
-    return new CekValue.Con(result);
+    return CekValue.Con.of(result);
   }
 
   /**
@@ -1278,13 +1810,16 @@ public final class CekMachine {
    * zero allocation. Safe to share: {@link CekValue.BuiltinApp#withArg} and the force path build
    * new instances instead of mutating.
    */
-  private static final CekValue.BuiltinApp[] INITIAL_BUILTINS = buildInitialBuiltins();
+  private static final CekValue.BuiltinApp[] INITIAL_BUILTINS = buildInitialBuiltins(0);
 
-  private static CekValue.BuiltinApp[] buildInitialBuiltins() {
+  private static final CekValue.BuiltinApp[] FORCED_1_BUILTINS = buildInitialBuiltins(1);
+  private static final CekValue.BuiltinApp[] FORCED_2_BUILTINS = buildInitialBuiltins(2);
+
+  private static CekValue.BuiltinApp[] buildInitialBuiltins(int forces) {
     UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();
     CekValue.BuiltinApp[] table = new CekValue.BuiltinApp[fns.length];
     for (UplcAst.BuiltinFunction fn : fns) {
-      table[fn.ordinal()] = new CekValue.BuiltinApp(fn, List.of());
+      table[fn.ordinal()] = new CekValue.BuiltinApp(fn, BuiltinArgs.EMPTY, forces);
     }
     return table;
   }
