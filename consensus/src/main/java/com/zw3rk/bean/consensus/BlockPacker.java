@@ -101,6 +101,23 @@ public final class BlockPacker {
     }
   }
 
+  /**
+   * Which block body encoding the forge will WRITE, and therefore which one the packer must size.
+   * {@link ForgeLoop} compares the encoded body with {@code maxBlockBodySize} after the packer ran,
+   * so a packer that budgets for a different encoding signs a body that is refused and loses the
+   * leader slot.
+   */
+  public enum BodyFormat {
+    /** The Conway / pre-respin Dijkstra four-segment segwit body ({@link BlockForge#body}). */
+    SEGWIT,
+    /**
+     * The respin v2 W42 non-segregated body {@code [[* block_transaction], leios_cert/nil,
+     * peras_cert/nil]} with {@code block_transaction = [body, wits, aux/nil, is_valid]} ({@link
+     * NonSegregatedBlockBody#assembleW36}). {@code extraBodyBytes} is the two certificate elements.
+     */
+    NON_SEGREGATED_W42
+  }
+
   public static Packed<RawTx> packRaw(List<RawTx> candidates, Limits limits) {
     return pack(candidates, Function.identity(), limits, 0);
   }
@@ -111,8 +128,19 @@ public final class BlockPacker {
 
   public static <T> Packed<T> pack(
       List<T> candidates, Function<T, RawTx> rawTx, Limits limits, long extraBodyBytes) {
+    return pack(candidates, rawTx, limits, extraBodyBytes, BodyFormat.SEGWIT);
+  }
+
+  public static <T> Packed<T> pack(
+      List<T> candidates,
+      Function<T, RawTx> rawTx,
+      Limits limits,
+      long extraBodyBytes,
+      BodyFormat format) {
     Objects.requireNonNull(candidates, "candidates");
     Objects.requireNonNull(rawTx, "rawTx");
+    Objects.requireNonNull(format, "format");
+    final boolean w42 = format == BodyFormat.NON_SEGREGATED_W42;
     if (extraBodyBytes < 0) {
       throw new IllegalArgumentException("extraBodyBytes must be non-negative");
     }
@@ -126,7 +154,10 @@ public final class BlockPacker {
     int bodyWithAux = 0;
     int bodyInvalid = 0;
     long bodyPayload = 0;
-    long bodySize = bodySize(selectedRaw, extraBodyBytes);
+    long bodySize =
+        w42
+            ? Math.addExact(1L + BlockForge.cborHeadBytes(0), extraBodyBytes)
+            : bodySize(selectedRaw, extraBodyBytes);
     long exUnitsMem = 0;
     long exUnitsSteps = 0;
     int droppedForSize = 0;
@@ -173,26 +204,44 @@ public final class BlockPacker {
         continue;
       }
 
-      // The exact encoded size with tx appended: both array headers widen to nextN, the
-      // aux/invalid headers to their new counts, and the payload grows by tx's spliced bytes plus
-      // its index heads — byte-identical to BlockForge.body(selectedRaw + tx).size().
-      int head = BlockForge.cborHeadBytes(bodyN);
       int nextN = bodyN + 1;
-      int nextWithAux = bodyWithAux + (tx.auxiliaryData() != null ? 1 : 0);
-      int nextInvalid = bodyInvalid + (tx.valid() ? 0 : 1);
-      long nextPayload =
-          bodyPayload
-              + tx.body().length
-              + tx.witnessSet().length
-              + (tx.auxiliaryData() != null ? head + tx.auxiliaryData().length : 0)
-              + (tx.valid() ? 0 : head);
-      long nextBodySize =
-          Math.addExact(
-              2L * BlockForge.cborHeadBytes(nextN)
-                  + BlockForge.cborHeadBytes(nextWithAux)
-                  + BlockForge.cborHeadBytes(nextInvalid)
-                  + nextPayload,
-              extraBodyBytes);
+      long nextBodySize;
+      long nextPayload;
+      int nextWithAux = bodyWithAux;
+      int nextInvalid = bodyInvalid;
+      if (w42) {
+        // NON_SEGREGATED_W42: outer array(3) head + transactions array head + each whole
+        // block_transaction (array(4) head, the three parts verbatim, a nil byte when there is no
+        // aux, the is_valid bool) + the cert elements. Exactly assembleW36's encoding.
+        nextPayload =
+            bodyPayload
+                + 2L
+                + tx.body().length
+                + tx.witnessSet().length
+                + (tx.auxiliaryData() != null ? tx.auxiliaryData().length : 1);
+        nextBodySize =
+            Math.addExact(1L + BlockForge.cborHeadBytes(nextN) + nextPayload, extraBodyBytes);
+      } else {
+        // The exact encoded size with tx appended: both array headers widen to nextN, the
+        // aux/invalid headers to their new counts, and the payload grows by tx's spliced bytes
+        // plus its index heads — byte-identical to BlockForge.body(selectedRaw + tx).size().
+        int head = BlockForge.cborHeadBytes(bodyN);
+        nextWithAux = bodyWithAux + (tx.auxiliaryData() != null ? 1 : 0);
+        nextInvalid = bodyInvalid + (tx.valid() ? 0 : 1);
+        nextPayload =
+            bodyPayload
+                + tx.body().length
+                + tx.witnessSet().length
+                + (tx.auxiliaryData() != null ? head + tx.auxiliaryData().length : 0)
+                + (tx.valid() ? 0 : head);
+        nextBodySize =
+            Math.addExact(
+                2L * BlockForge.cborHeadBytes(nextN)
+                    + BlockForge.cborHeadBytes(nextWithAux)
+                    + BlockForge.cborHeadBytes(nextInvalid)
+                    + nextPayload,
+                extraBodyBytes);
+      }
       if (effective.hasBodyLimit() && nextBodySize > effective.maxBlockBodySize()) {
         droppedForSize++;
         continue;

@@ -369,4 +369,92 @@ final class BlockPackerTest {
         .writeUInt(steps)
         .toByteArray();
   }
+
+  // ---- respin v2 W42 non-segregated body: the packer must budget for the bytes the forge writes.
+
+  private static final long MAX_BODY = 90_112;
+  /** Leios cert nil + peras cert nil: what a packing (non-certifying) RB carries. */
+  private static final long CERT_BYTES = 2;
+
+  /** A realistic mempool: ~255 B txs, every 3rd with aux data, every 7th phase-2 invalid. */
+  private static List<RawTx> mixedMempool(int count) {
+    java.util.ArrayList<RawTx> txs = new java.util.ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      byte[] aux = i % 3 == 0 ? bytesItem(20 + i % 11) : null;
+      txs.add(new RawTx(bytesItem(150 + i % 17), vkeyWitness(1), aux, i % 7 != 0));
+    }
+    return txs;
+  }
+
+  /** A witness set carrying {@code n} vkey witnesses ({@code {0: [[vkey 32B, sig 64B] * n]}}). */
+  private static byte[] vkeyWitness(int n) {
+    CborWriter w = new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(n);
+    for (int i = 0; i < n; i++) {
+      w.writeArrayHeader(2).writeBytes(new byte[32]).writeBytes(new byte[64]);
+    }
+    return w.toByteArray();
+  }
+
+  /** ForgeLoop's w42 assembly, verbatim. */
+  private static byte[] w42Body(List<RawTx> txs) {
+    List<byte[]> whole = new java.util.ArrayList<>();
+    for (RawTx tx : txs) {
+      whole.add(
+          NonSegregatedBlockBody.blockTransaction(
+              tx.body(), tx.witnessSet(), tx.auxiliaryData(), tx.valid()));
+    }
+    return NonSegregatedBlockBody.assembleW36(
+        whole, java.util.Optional.empty(), java.util.Optional.empty());
+  }
+
+  private static BlockPacker.Packed<RawTx> packW42(List<RawTx> mempool, BlockPacker.Limits limits) {
+    return BlockPacker.pack(
+        mempool,
+        java.util.function.Function.identity(),
+        limits,
+        CERT_BYTES,
+        BlockPacker.BodyFormat.NON_SEGREGATED_W42);
+  }
+
+  @Test
+  void w42PackedBodyNeverExceedsMaxBlockBodySizeAndFillsIt() {
+    List<RawTx> mempool = mixedMempool(1_000);
+    BlockPacker.Packed<RawTx> packed = packW42(mempool, new BlockPacker.Limits(MAX_BODY));
+
+    byte[] written = w42Body(packed.rawTxs());
+    assertTrue(
+        written.length <= MAX_BODY, "forge would refuse: body " + written.length + " > " + MAX_BODY);
+    assertEquals(written.length, packed.bodySize(), "packer size is exact for the W42 body");
+    // Not under-filled: no skipped candidate (~270 B each) could still have fit.
+    assertTrue(MAX_BODY - written.length < 300, "slack " + (MAX_BODY - written.length));
+    assertTrue(packed.selected().size() < mempool.size());
+  }
+
+  @Test
+  void w42SizeIsExactAtEveryPrefix() {
+    List<RawTx> mempool = mixedMempool(300);
+    for (int n : new int[] {0, 1, 23, 24, 255, 256, 300}) {
+      List<RawTx> prefix = mempool.subList(0, n);
+      assertEquals(
+          w42Body(prefix).length, packW42(prefix, BlockPacker.Limits.UNBOUNDED).bodySize(), "n=" + n);
+    }
+  }
+
+  @Test
+  void segwitPathIsUnchangedNearTheLimit() {
+    List<RawTx> mempool = mixedMempool(1_000);
+    BlockPacker.Packed<RawTx> legacy =
+        BlockPacker.packRaw(mempool, new BlockPacker.Limits(MAX_BODY));
+    BlockPacker.Packed<RawTx> explicit =
+        BlockPacker.pack(
+            mempool,
+            java.util.function.Function.identity(),
+            new BlockPacker.Limits(MAX_BODY),
+            0,
+            BlockPacker.BodyFormat.SEGWIT);
+    assertEquals(legacy.selected(), explicit.selected());
+    assertEquals(BlockForge.body(legacy.rawTxs()).size(), legacy.bodySize());
+    assertTrue(legacy.bodySize() <= MAX_BODY);
+    assertTrue(MAX_BODY - legacy.bodySize() < 300);
+  }
 }
