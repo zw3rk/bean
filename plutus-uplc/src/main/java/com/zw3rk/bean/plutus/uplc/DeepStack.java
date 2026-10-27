@@ -16,10 +16,17 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
- * Run a task on a fresh thread with a large, FIXED stack, propagating its result or throwable.
+ * Run a task on a thread with a large, FIXED stack, propagating its result or throwable.
  *
  * <p>The UPLC flat decoder and several {@code Data} builtins are recursive-descent; their nesting
  * depth is attacker-influenced (a small adversarial script / a deep redeemer). On a default ~512
@@ -29,6 +36,11 @@ import java.util.function.Supplier;
  * <em>explicit</em> depth cap (not the host {@code -Xss}) the boundary: realistic-but-deep inputs
  * are handled exactly like cardano-node (no wedge), and a truly-pathological one fails closed with
  * a clean exception. (lode/research/fuzzing/uplc-attack-surface.md U-1/U-2.)
+ *
+ * <p>{@code DeepStack} provides 128 MiB stack isolation: a per-call handoff only when the caller is
+ * not already on a DeepStack thread (nested {@code run} calls execute inline, so a bounded pool can
+ * never deadlock on itself). Budget enforcement (not thread interruption) bounds CEK loops; the
+ * interruption path below exists only to fail a blocked caller closed.
  */
 final class DeepStack {
 
@@ -37,30 +49,56 @@ final class DeepStack {
   /**
    * 128 MiB — reserved (not committed) virtual stack, sized well above the decoder/Data depth caps.
    */
-  static final long BYTES = 128L << 20;
+  static final long STACK_SIZE_BYTES = 128L << 20;
+
+  private static final AtomicLong ID = new AtomicLong();
 
   /**
-   * Cached daemon pool of 128 MiB-stack threads, so a deep-decode burst reuses workers instead of
-   * paying per-call OS thread creation. Threads are daemons (they never block JVM exit) and carry
-   * the same large fixed stack as the per-call thread did.
+   * A 128 MiB-stack daemon worker, recognizable so nested {@link #run} calls execute inline on it
+   * instead of hopping threads (and allocating) again.
    */
-  private static final java.util.concurrent.ExecutorService POOL =
-      java.util.concurrent.Executors.newCachedThreadPool(
-          r -> {
-            Thread t = new Thread(null, r, "uplc-deep-stack", BYTES);
-            t.setDaemon(true);
-            return t;
-          });
+  private static final class DeepStackThread extends Thread {
+    DeepStackThread(Runnable target) {
+      super(null, target, "bean-uplc-deep-stack-" + ID.incrementAndGet(), STACK_SIZE_BYTES);
+      setDaemon(true);
+    }
+  }
+
+  /**
+   * Bounded pool of 128 MiB-stack daemon workers: at most the core count are ever alive, idle ones
+   * retire after a minute, and the unbounded queue means submission never blocks. Nested {@link
+   * #run} calls execute inline via the {@code instanceof} fast path below, so a pool worker never
+   * waits on the pool — the bound cannot deadlock.
+   */
+  private static final ExecutorService POOL;
+
+  static {
+    int workers = Math.max(4, Runtime.getRuntime().availableProcessors());
+    ThreadPoolExecutor pool =
+        new ThreadPoolExecutor(
+            workers,
+            workers,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            DeepStackThread::new);
+    pool.allowCoreThreadTimeOut(true);
+    POOL = pool;
+  }
 
   static <T> T run(String name, Supplier<T> task) {
-    java.util.concurrent.Future<T> future = POOL.submit(task::get);
+    // Fast path: already on a DeepStack thread — run in place, no second thread handoff.
+    if (Thread.currentThread() instanceof DeepStackThread) {
+      return task.get();
+    }
+    Future<T> future = POOL.submit(task::get);
     try {
       return future.get();
     } catch (InterruptedException e) {
       future.cancel(true);
       Thread.currentThread().interrupt();
       throw new IllegalStateException(name + " interrupted", e);
-    } catch (java.util.concurrent.ExecutionException e) {
+    } catch (ExecutionException e) {
       Throwable cause = e.getCause();
       if (cause instanceof RuntimeException re) {
         throw re;

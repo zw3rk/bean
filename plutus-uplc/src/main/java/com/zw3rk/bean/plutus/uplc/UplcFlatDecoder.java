@@ -391,9 +391,28 @@ public final class UplcFlatDecoder {
       return bit;
     }
 
+    /**
+     * P-FLAT: read an n-bit big-endian integer. Multi-bit extraction that is bit-exact with the old
+     * bit-by-bit loop (same values, same {@code IllegalArgumentException("flat: unexpected end")}
+     * on the same truncation boundary): each step consumes up to the rest of the current byte, so
+     * an 8-bit read is at most two shifts instead of eight method calls.
+     */
     int readBits(int n) {
       int v = 0;
-      for (int i = 0; i < n; i++) v = (v << 1) | readBit();
+      int remaining = n;
+      while (remaining > 0) {
+        if (bytePos >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
+        int avail = 8 - bitPos;
+        int take = Math.min(avail, remaining);
+        int bits = ((buf[bytePos] & 0xFF) >> (avail - take)) & ((1 << take) - 1);
+        v = (v << take) | bits;
+        bitPos += take;
+        if (bitPos >= 8) {
+          bitPos = 0;
+          bytePos++;
+        }
+        remaining -= take;
+      }
       return v;
     }
 
