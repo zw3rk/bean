@@ -783,4 +783,28 @@ final class ProducerWiringTest {
     org.junit.jupiter.api.Assertions.assertEquals(
         4, ProducerWiring.ebOverflowShare(snapshot, java.util.List.of()).size());
   }
+
+  @org.junit.jupiter.api.AfterEach
+  void resetLeiosPrototypeAfterEach() {
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+  }
+
+  /** The packer budgets the bytes the forge writes: W42 non-segregated only on armed Dijkstra. */
+  @Test
+  void bodyFormatForForgeFollowsEraAndLeiosPrototype() {
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+    assertEquals(BlockPacker.BodyFormat.SEGWIT, ProducerWiring.bodyFormatForForge(10));
+    assertEquals(
+        BlockPacker.BodyFormat.SEGWIT,
+        ProducerWiring.bodyFormatForForge(12),
+        "Dijkstra with the prototype not armed writes the segwit body");
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    assertEquals(
+        BlockPacker.BodyFormat.NON_SEGREGATED_W42, ProducerWiring.bodyFormatForForge(12));
+    assertEquals(
+        BlockPacker.BodyFormat.SEGWIT,
+        ProducerWiring.bodyFormatForForge(10),
+        "a Conway major stays segwit even when W42 is armed");
+  }
 }
