@@ -61,9 +61,9 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
     /** σ and/or governance diverged — the resume would be wrong; TRUST must stay off. */
     DIVERGED,
     /**
-     * The settled-point cross-check itself threw before it could establish {@link #MATCH} or
-     * {@link #DIVERGED} — the detector fired once (it never retries a throwing comparison) but
-     * proved nothing. Deliberately distinct from {@link #PENDING}: a caller must never mistake "the
+     * The settled-point cross-check itself threw before it could establish {@link #MATCH} or {@link
+     * #DIVERGED} — the detector fired once (it never retries a throwing comparison) but proved
+     * nothing. Deliberately distinct from {@link #PENDING}: a caller must never mistake "the
      * comparison gave up after an internal error" for "the fold hasn't reached the settled point
      * yet" — that confusion is exactly how a self-disabling detector goes on looking green. TRUST
      * must stay off, exactly as for {@link #DIVERGED}.
@@ -171,7 +171,12 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
   /** The byte-exact comparison itself — split out so {@link #maybeVerify} has one narrow try. */
   private void compareAtSettledPoint(LedgerPoint sp) {
     byte[] freshSigma = LedgerStateCheckpointCodec.encode(liveSigma.ledgerState().snapshot());
-    byte[] freshGov = GovStateCheckpointCodec.encode(liveGov.govState(), liveGov.delegationState());
+    byte[] freshGov =
+        GovStateCheckpointCodec.encode(
+            liveGov.govState(),
+            liveGov.delegationState(),
+            liveGov.snapshotPulserEpoch(),
+            liveGov.snapshotPulserRaw());
     boolean sigmaOk = Arrays.equals(freshSigma, validated.checkpoint().sigma());
     boolean govOk = Arrays.equals(freshGov, validated.checkpoint().governance());
     verdict = (sigmaOk && govOk) ? Verdict.MATCH : Verdict.DIVERGED;
@@ -207,17 +212,18 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
    *
    * <p>Package-visible so a test can drive this path directly: the comparison it guards is a pure
    * re-encode of already-in-memory, already-validated state, so provoking a genuine throw from it
-   * needs a real internal bug rather than any adversarial or malformed input a test could construct.
-   * Re-reads {@code validated.settledPoint()} itself (a plain record accessor) rather than taking it
-   * as a parameter, so this stays correct however far {@link #maybeVerify}'s try got before throwing.
+   * needs a real internal bug rather than any adversarial or malformed input a test could
+   * construct. Re-reads {@code validated.settledPoint()} itself (a plain record accessor) rather
+   * than taking it as a parameter, so this stays correct however far {@link #maybeVerify}'s try got
+   * before throwing.
    */
   void recordError(RuntimeException cause) {
     verdict = Verdict.ERROR;
     System.err.printf(
         "🚨 #157 VERIFY ERROR at settled slot %d — the cross-check itself failed before it could"
             + " establish MATCH or DIVERGED. This is NOT a clean result: treat it exactly like a"
-            + " DIVERGED verdict (TRUST mode must stay OFF) and investigate the cause below; forging"
-            + " continues on the fresh fold regardless. Cause: %s%n",
+            + " DIVERGED verdict (TRUST mode must stay OFF) and investigate the cause below;"
+            + " forging continues on the fresh fold regardless. Cause: %s%n",
         validated.settledPoint().slot(), cause);
   }
 }

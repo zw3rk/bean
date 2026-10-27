@@ -321,7 +321,11 @@ public final class CollateralFeeStore implements AutoCloseable {
       long offset = writeOffset;
       ByteBuffer buf = ByteBuffer.wrap(record);
       while (buf.hasRemaining()) {
-        offset += channel.write(buf, offset);
+        int n = channel.write(buf, offset);
+        if (n <= 0) {
+          throw new IOException("short write appending collateral-fee record");
+        }
+        offset += n;
       }
       channel.force(true);
       writeOffset = offset;
@@ -358,9 +362,14 @@ public final class CollateralFeeStore implements AutoCloseable {
       throw new IOException("implausible collateral-fee store size " + size);
     }
     ByteBuffer all = ByteBuffer.allocate((int) size);
+    int idleReads = 0;
     while (all.hasRemaining()) {
-      if (channel.read(all, all.position()) < 0) {
+      int n = channel.read(all, all.position());
+      if (n < 0) {
         break;
+      }
+      if (n == 0 && ++idleReads > 1_000) {
+        throw new IOException("stalled read scanning collateral-fee store");
       }
     }
     all.flip();

@@ -221,6 +221,9 @@ public final class LedgerSnapshot {
             default -> throw new IllegalStateException("unknown credential tag " + credTag);
           };
       long assetCount = r.readArrayHeader();
+      if (assetCount < 0) {
+        throw new IllegalStateException("snapshot UTxO assets must be definite-length");
+      }
       Map<AssetId, BigInteger> assets = new HashMap<>();
       for (long j = 0; j < assetCount; j++) {
         r.readArrayHeader(); // [policy, name, quantity]

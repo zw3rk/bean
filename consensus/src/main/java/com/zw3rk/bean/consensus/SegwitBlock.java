@@ -143,7 +143,8 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
       }
       byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       List<byte[]> segments = new ArrayList<>();
-      long segmentCount = indefinite ? indefiniteSegmentCount(blockArm) : elements - 1;
+      long segmentCount =
+          indefinite ? countIndefiniteSegments(block, blockArm, r.position()) : elements - 1;
       boolean segregated = indefinite ? segmentCount != 1 : elements != 2;
       for (long i = 0; i < segmentCount; i++) {
         // WS75: a segment ends where the node's decoder ends it (TxPartGrammar), which is not a
@@ -172,19 +173,36 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
   }
 
   /**
-   * Body segments of an indefinite-length era block, by its arm: Shelley, Allegra and Mary (arms
-   * 2-4) three, Alonzo to Conway (arms 5-7) four, Dijkstra the single CIP-176 block body.
+   * Body-segment count of an indefinite-length era block: counted to the break on a throwaway probe
+   * over the same bytes, then checked against the same admitted arities as the definite table (arms
+   * 2-4: exactly 3; arms 5-6: exactly 4; arm 7: 4 or 6 with Leios/Peras certificate slots; arm 8:
+   * 1, 4 or 6). The real read below consumes the same items the probe counted. Byron arms (0-1)
+   * have no record arity either way.
    */
-  private static int indefiniteSegmentCount(int blockArm) {
-    if (blockArm >= 2 && blockArm <= 4) {
-      return 3;
+  private static int countIndefiniteSegments(byte[] block, int blockArm, long start) {
+    if (blockArm < 2 || blockArm > 8) {
+      throw new IllegalArgumentException("no block record arity for block arm " + blockArm);
     }
-    if (blockArm >= 5 && blockArm <= 7) {
-      return 4;
+    CborReader probe = new CborReader(MemorySegment.ofArray(block), start, block.length);
+    int count = 0;
+    while (!probe.tryReadBreak()) {
+      probe.skipValue();
+      count++;
+      if (count > 6) {
+        throw new IllegalArgumentException("excess terms in indefinite-length era block");
+      }
     }
-    if (blockArm == 8) {
-      return 1;
+    boolean valid =
+        switch (blockArm) {
+          case 2, 3, 4 -> count == 3;
+          case 5, 6 -> count == 4;
+          case 7 -> count == 4 || count == 6;
+          default -> count == 1 || count == 4 || count == 6;
+        };
+    if (!valid) {
+      throw new IllegalArgumentException(
+          "era block arm " + blockArm + " with " + count + " segments has no record arity");
     }
-    throw new IllegalArgumentException("no block record arity for block arm " + blockArm);
+    return count;
   }
 }
