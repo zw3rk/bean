@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -465,7 +466,32 @@ final class ProducerWiring {
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits, long extraBodyBytes) {
-    return BlockPacker.pack(snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes);
+    return packMempoolSnapshotForForge(
+        snapshot, limits, extraBodyBytes, BlockPacker.BodyFormat.SEGWIT);
+  }
+
+  static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      BlockPacker.BodyFormat format) {
+    return BlockPacker.pack(
+        snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes, format);
+  }
+
+  /**
+   * The body encoding the forge will write for {@code protocolMajor}: the respin v2 W42
+   * non-segregated body on a Dijkstra forge under {@link LeiosPrototype#W42} (the same decision
+   * {@code ForgeLoop} makes — under W42 the era alone selects the 12-field header and the body),
+   * else the segwit body. The packer must budget for the bytes actually written, or the forge's
+   * {@code maxBlockBodySize} guard refuses the block and the leader slot is lost.
+   */
+  static BlockPacker.BodyFormat bodyFormatForForge(int protocolMajor) {
+    boolean dijkstra =
+        Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
+    return dijkstra && LeiosPrototype.active().atLeast(LeiosPrototype.W42)
+        ? BlockPacker.BodyFormat.NON_SEGREGATED_W42
+        : BlockPacker.BodyFormat.SEGWIT;
   }
 
   /**
@@ -531,13 +557,31 @@ final class ProducerWiring {
       long extraBodyBytes,
       RewardAccountView rewardAccounts,
       Mempool.ForgeValidationState parentState) {
+    return packForForgeRecheckedReporting(
+        heldSnapshot,
+        snapshot,
+        limits,
+        extraBodyBytes,
+        BlockPacker.BodyFormat.SEGWIT,
+        rewardAccounts,
+        parentState);
+  }
+
+  static Rechecked packForForgeRecheckedReporting(
+      List<Mempool.Tx> heldSnapshot,
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      BlockPacker.BodyFormat format,
+      RewardAccountView rewardAccounts,
+      Mempool.ForgeValidationState parentState) {
     Runnable probe = forgePackProbe;
     forgePackProbe = null;
     if (probe != null) {
       probe.run();
     }
     BlockPacker.Packed<Mempool.Tx> packed =
-        packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes);
+        packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes, format);
     List<Mempool.Tx> forgeable =
         Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState);
     if (forgeable.size() == packed.selected().size()) {
@@ -556,7 +600,8 @@ final class ProducerWiring {
         }
       }
     }
-    return new Rechecked(packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes), dropped);
+    return new Rechecked(
+        packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes, format), dropped);
   }
 
   /**
@@ -1331,6 +1376,7 @@ final class ProducerWiring {
               bodyCandidates,
               liveLimits.get(),
               extraBodyBytesForForge(major, leiosCertSource, slot),
+              bodyFormatForForge(major),
               mempool.rewardAccountsView(),
               parentState);
       BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
