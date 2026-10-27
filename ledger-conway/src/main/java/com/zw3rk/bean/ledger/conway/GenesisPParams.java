@@ -286,7 +286,7 @@ public final class GenesisPParams {
     if (n < 0) {
       throw new IllegalArgumentException("indefinite-length parameter array");
     }
-    List<byte[]> out = new ArrayList<>((int) n);
+    List<byte[]> out = new ArrayList<>((int) Math.min(n, 1024L));
     for (long i = 0; i < n; i++) {
       long start = r.position();
       r.skipValue();

@@ -277,7 +277,7 @@ public final class HardForkApplyTxErrCodec {
           return Optional.of(new ConwayApplyTxErr.ProposalNetworkMismatch(account, net));
         }
         if (govTag == 3 && govLen == 3) { // TreasuryWithdrawalsNetworkIdMismatch [3, Set, net]
-          r.readTag(); // 258 (set)
+          readSetTag(r); // 258 (set) when tagged; untagged tolerated
           List<byte[]> accounts = new ArrayList<>();
           readArrayElements(r, () -> accounts.add(CborSegments.bytes(r.readByteString())));
           long net = r.readUInt();
@@ -314,7 +314,11 @@ public final class HardForkApplyTxErrCodec {
         }
         // NDC-4 committee: UnelectedCommitteeVoters [18, NonEmpty (Credential HotCommitteeRole)]
         if (govTag == 18 && govLen == 2) {
-          return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
+          List<ConwayApplyTxErr.Cred> creds = readCredentialList(r);
+          if (creds.isEmpty()) {
+            return Optional.empty(); // NonEmpty requires at least one credential
+          }
+          return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(creds));
         }
         if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
           List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
@@ -575,7 +579,7 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.FeeTooSmall(minFee, suppliedFee));
       }
       if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([ [txId,ix], … ])]
-        r.readTag(); // 258 (set)
+        readSetTag(r); // 258 (set) when tagged; untagged tolerated
         List<Transaction.Input> inputs = new ArrayList<>();
         readArrayElements(
             r,
@@ -1602,34 +1606,57 @@ public final class HardForkApplyTxErrCodec {
     w.writeArrayHeader(2).writeUInt(utxowTag).writeBytes(hash);
   }
 
+  /**
+   * Consume the CBOR set tag 258 when one is present, requiring it to be 258. An untagged
+   * collection is tolerated where upstream emits the plain {@code NonEmpty} list form, so no tag is
+   * required when the next item is not a tag (major type 6).
+   */
+  private static void readSetTag(CborReader r) {
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException("expected set tag 258, got " + tag);
+      }
+    }
+  }
+
   /** Read a CBOR {@code NonEmptySet} of byte-string hashes ({@code 258([h, …])}). */
   private static List<byte[]> readHashSet(CborReader r) {
-    r.readTag(); // 258 (set)
+    readSetTag(r); // 258 (set) when tagged; untagged tolerated
     return readPlainList(r);
   }
 
   /** Read a {@code StrictMaybe SlotNo}: {@code []} → empty, {@code [slot]} → the slot. */
   private static OptionalLong readStrictMaybeSlot(CborReader r) {
     long n = r.readArrayHeader();
+    if (n < 0) { // indefinite-length StrictMaybe: 0x9f 0xff empty, 0x9f slot 0xff present
+      if (r.atBreak()) {
+        r.tryReadBreak();
+        return OptionalLong.empty();
+      }
+      OptionalLong slot = OptionalLong.of(r.readUInt());
+      if (!r.tryReadBreak()) {
+        throw new CborException("missing break after indefinite-length collection");
+      }
+      return slot;
+    }
     return n == 0 ? OptionalLong.empty() : OptionalLong.of(r.readUInt());
   }
 
   /**
    * Read a {@code NonEmpty Credential} (a plain list of {@code [kind, hash]}); kind 0=key,
-   * 1=script.
+   * 1=script. Definite or indefinite length (the encoder writes an indefinite array once the list
+   * exceeds {@code LENGTH_THRESHOLD}).
    */
   private static List<ConwayApplyTxErr.Cred> readCredentialList(CborReader r) {
-    long n = r.readArrayHeader();
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
-    for (long i = 0; i < n; i++) {
-      creds.add(readCredential(r));
-    }
+    readArrayElements(r, () -> creds.add(readCredential(r)));
     return creds;
   }
 
   /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
   private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
-    r.readTag(); // 258 (set)
+    readSetTag(r); // 258 (set) when tagged; untagged tolerated
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
     readArrayElements(r, () -> creds.add(readCredential(r)));
     return creds;
@@ -2138,7 +2165,7 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.ProposalNetworkMismatch(account, net));
       }
       if (govTag == 3 && govLen == 3) {
-        r.readTag();
+        readSetTag(r); // 258 (set) when tagged; untagged tolerated
         List<byte[]> accounts = new ArrayList<>();
         readArrayElements(r, () -> accounts.add(CborSegments.bytes(r.readByteString())));
         long net = r.readUInt();
@@ -2175,7 +2202,11 @@ public final class HardForkApplyTxErrCodec {
       }
       // NDC-4 committee: DijkstraGovPredFailure.UnelectedCommitteeVoters [18, NonEmpty Credential]
       if (govTag == 18 && govLen == 2) {
-        return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(readCredentialList(r)));
+        List<ConwayApplyTxErr.Cred> creds = readCredentialList(r);
+        if (creds.isEmpty()) {
+          return Optional.empty(); // NonEmpty requires at least one credential
+        }
+        return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(creds));
       }
       if (govLen == 2 && (govTag == 5 || govTag == 9)) {
         List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
@@ -2444,7 +2475,7 @@ public final class HardForkApplyTxErrCodec {
           : Optional.of(new ConwayApplyTxErr.MissingCostModels(langs));
     }
     if (predTag == 1 && predLen == 2) { // BadInputsUTxO [1, 258([[txId,ix], …])]
-      r.readTag();
+      readSetTag(r); // 258 (set) when tagged; untagged tolerated
       List<Transaction.Input> inputs = new ArrayList<>();
       readArrayElements(
           r,

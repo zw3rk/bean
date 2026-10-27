@@ -2153,6 +2153,9 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // [numerator, denominator]
     long numerator = r.readUInt();
     long denominator = r.readUInt();
+    if (denominator == 0) {
+      throw new IllegalStateException("pool stake rational has zero denominator");
+    }
     long totalStake = r.readUInt();
     byte[] vrf = CborSegments.bytes(r.readByteString());
     if (len < 0) {

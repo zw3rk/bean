@@ -402,7 +402,10 @@ public final class SnapshotGovStateLoader {
   /** roots = a 4-element array of {@code StrictMaybe GovActionId} (the GovRelation chain). */
   private static List<Optional<GovActionId>> decodeRoots(CborReader r) {
     long n = r.readArrayHeader();
-    List<Optional<GovActionId>> roots = new ArrayList<>((int) n);
+    if (n < 0) {
+      throw new IllegalStateException("GovRelation roots must be a definite-length array");
+    }
+    List<Optional<GovActionId>> roots = new ArrayList<>((int) Math.min(n, 1024L));
     for (long i = 0; i < n; i++) {
       roots.add(decodeStrictMaybeGovActionId(r));
     }

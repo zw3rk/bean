@@ -102,8 +102,8 @@ public final class PoolDistribution {
     if (stake == null) {
       return null;
     }
-    // Exactly Ratio.of(numerator, denominator) — including a zero denominator, which the threshold
-    // comparison downstream reads exactly as the freshly built ratio would.
+    // The snapshot loader rejects a zero denominator at load time, so the denominator here is
+    // non-zero and Ratio.of matches the freshly built ratio exactly.
     Ratio ratio = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
     relativeStakeByPoolId.putIfAbsent(poolIdHex, ratio);
     return ratio;

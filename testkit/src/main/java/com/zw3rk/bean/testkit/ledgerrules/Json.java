@@ -208,7 +208,22 @@ public final class Json {
           if (i + 4 > s.length()) {
             throw new IllegalArgumentException("truncated \\u escape in JSON at " + i);
           }
-          b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+          int code = 0;
+          for (int j = 0; j < 4; j++) {
+            char h = s.charAt(i + j);
+            int d;
+            if (h >= '0' && h <= '9') {
+              d = h - '0';
+            } else if (h >= 'a' && h <= 'f') {
+              d = h - 'a' + 10;
+            } else if (h >= 'A' && h <= 'F') {
+              d = h - 'A' + 10;
+            } else {
+              throw new IllegalArgumentException("bad \\u escape in JSON at " + i);
+            }
+            code = (code << 4) | d;
+          }
+          b.append((char) code);
           i += 4;
         }
         case '"', '\\', '/' -> b.append(e);
