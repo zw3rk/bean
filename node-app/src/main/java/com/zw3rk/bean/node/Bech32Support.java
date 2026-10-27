@@ -55,7 +55,11 @@ public final class Bech32Support {
     return result;
   }
 
-  /** Convert 5-bit Bech32 values back to 8-bit bytes (drops trailing padding bits). */
+  /**
+   * Convert 5-bit Bech32 values back to 8-bit bytes. Per BIP-173 the leftover padding bits (fewer
+   * than 5) must be zero — a non-zero pad is a different, non-canonical encoding that must not
+   * alias the same payload.
+   */
   public static byte[] bits5to8(int[] values) {
     byte[] result = new byte[values.length * 5 / 8];
     int bits = 0;
@@ -68,6 +72,9 @@ public final class Bech32Support {
         bits -= 8;
         result[ri++] = (byte) (value >>> bits);
       }
+    }
+    if (bits >= 5 || ((value << (8 - bits)) & 0xFF) != 0) {
+      throw new IllegalArgumentException("Non-canonical Bech32 padding");
     }
     return result;
   }

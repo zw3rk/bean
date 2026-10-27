@@ -563,19 +563,55 @@ public sealed interface DemoLeiosNotify {
     r.readUInt(); // the era index — the announcement is era-agnostic; the field count decides
     CborReader h = (r.peekMajorType() == 6) ? new CborReader(r.readCborInCbor()) : r;
     h.readArrayHeader(); // header = [header_body, body_signature]
-    if (h.readArrayHeader() < LEIOS_HEADER_BODY_FIELDS) {
+    long fields = h.readArrayHeader(); // header_body field count, or -1 when indefinite
+    if (fields < 0) {
+      // W41 accepts an indefinite header_body with exactly 10 items (pre-Leios) or 12 (Leios)
+      // before the break — mirror that here instead of classifying every indefinite body as
+      // pre-Leios.
+      for (int i = 0; i < 10; i++) {
+        h.skipValue(); // the 10 Praos fields
+      }
+      if (h.tryReadBreak()) {
+        return Announcement.NONE; // an indefinite 10-field pre-Leios header_body
+      }
+      h.skipValue(); // leios_certified
+      Announcement announcement = readAnnouncementItem(h);
+      if (!h.tryReadBreak()) {
+        throw new CborException("indefinite header_body missing the closing break");
+      }
+      return announcement;
+    }
+    if (fields < LEIOS_HEADER_BODY_FIELDS) {
       return Announcement.NONE; // a pre-Leios 10-field header_body announces nothing
     }
     for (int i = 0; i < 11; i++) {
       h.skipValue(); // the 10 Praos fields, then 10 leios_certified
     }
+    Announcement announcement = readAnnouncementItem(h);
+    for (long i = LEIOS_HEADER_BODY_FIELDS; i < fields; i++) {
+      h.skipValue(); // any fields past the 12-field Leios shape
+    }
+    return announcement;
+  }
+
+  /**
+   * The {@code leios_announcement} item: nil (nothing announced) or {@code [announced_eb,
+   * announced_eb_size]}. A short hash or an out-of-Word32 size is a loud decode fault, not a silent
+   * announcement.
+   */
+  private static Announcement readAnnouncementItem(CborReader h) {
     if (h.peekMajorType() == 7) {
-      h.readNull(); // 11 leios_announcement = nil
+      h.readNull(); // leios_announcement = nil
       return Announcement.NONE;
     }
     h.readArrayHeader(); // [announced_eb, announced_eb_size]
     byte[] ebHash = CborSegments.bytes(h.readByteString());
-    return new Announcement(ebHash, h.readUInt());
+    if (ebHash.length != 32) {
+      throw new IllegalArgumentException("announced ebHash must be 32 bytes, got " + ebHash.length);
+    }
+    long ebSize = h.readUInt();
+    requireWord32EbSize(ebSize);
+    return new Announcement(ebHash, ebSize);
   }
 
   /**

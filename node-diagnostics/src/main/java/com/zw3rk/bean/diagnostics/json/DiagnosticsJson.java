@@ -19,6 +19,7 @@ package com.zw3rk.bean.diagnostics.json;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * A tiny, dependency-free JSON reader — the shared minimal JSON parser for the small structured
@@ -40,6 +41,32 @@ public final class DiagnosticsJson {
    * crashing (mirrors the CBOR reader's depth cap).
    */
   private static final int MAX_DEPTH = 1024;
+
+  /**
+   * The strict RFC 8259 number grammar: an optional minus, then {@code 0} or a non-zero digit
+   * followed by digits, then an optional fraction ({@code .} with at least one digit) and an
+   * optional exponent. In particular no leading {@code +}, no leading zeros, and no bare-dot or
+   * trailing-dot fractions.
+   */
+  private static final Pattern STRICT_NUMBER =
+      Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
+
+  /**
+   * One ASCII hex digit's value; rejects the signs and non-ASCII digits that {@code
+   * Integer.parseInt(s, i, i + 4, 16)} would accept in a backslash-u escape.
+   */
+  private static int asciiHexNibble(char c) {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+      return c - 'A' + 10;
+    }
+    throw new IllegalArgumentException("bad \\u escape digit: '" + c + "'");
+  }
 
   private final String s;
   private int i;
@@ -138,6 +165,9 @@ public final class DiagnosticsJson {
     int start = i;
     int j = start;
     while (j < s.length() && s.charAt(j) != '\\' && s.charAt(j) != '"') {
+      if (s.charAt(j) < 0x20) {
+        throw new IllegalArgumentException("Unescaped control character in JSON string");
+      }
       j++;
     }
     if (j < s.length() && s.charAt(j) == '"') {
@@ -165,16 +195,17 @@ public final class DiagnosticsJson {
             if (i + 4 > s.length()) {
               throw new IllegalArgumentException("truncated \\u escape");
             }
-            try {
-              b.append((char) Integer.parseInt(s, i, i + 4, 16));
-            } catch (NumberFormatException nfe) {
-              throw new IllegalArgumentException(
-                  "bad \\u escape: \\u" + s.substring(i, i + 4), nfe);
+            int code = 0;
+            for (int k = 0; k < 4; k++) {
+              code = (code << 4) | asciiHexNibble(s.charAt(i + k));
             }
+            b.append((char) code);
             i += 4;
           }
           default -> throw new IllegalArgumentException("bad escape \\" + e);
         }
+      } else if (c < 0x20) {
+        throw new IllegalArgumentException("Unescaped control character in JSON string");
       } else {
         b.append(c);
       }
@@ -194,6 +225,10 @@ public final class DiagnosticsJson {
     if (i == start) {
       throw new IllegalArgumentException("unexpected character '" + s.charAt(i) + "' at " + i);
     }
+    String token = s.substring(start, i);
+    if (!STRICT_NUMBER.matcher(token).matches()) {
+      throw new IllegalArgumentException("Malformed JSON number: " + token);
+    }
     // Integral numbers are kept as Long (exact). Mithril carries integral lovelace stakes
     // (per-signer + the AVK total_stake): the registered total is ~4.4e15 today (< 2^53), but kept
     // as Long — not double — so it stays exact if it grows past 2^53 (9.0e15), where a double would
@@ -203,8 +238,7 @@ public final class DiagnosticsJson {
     // is ever this large). Fractional numbers (e.g. phi_f, genesis rationals) are BigDecimal:
     // exact decimal digits, so high-precision decimals (>15-17 digits) survive without the double
     // rounding that used to corrupt ConwayGenesis.unitInterval / ShelleyGenesis rationals.
-    // The common integral path parses straight off the input (no token copy); the copy is made
-    // only for the BigDecimal path and the Double fallback, exactly as before.
+    // The token copy above also feeds the BigDecimal path and the Double fallback below.
     if (integral) {
       try {
         return Long.parseLong(s, start, i, 10);
@@ -212,7 +246,6 @@ public final class DiagnosticsJson {
         return Double.parseDouble(s.substring(start, i));
       }
     }
-    String token = s.substring(start, i);
     try {
       return new BigDecimal(token);
     } catch (NumberFormatException bad) {
