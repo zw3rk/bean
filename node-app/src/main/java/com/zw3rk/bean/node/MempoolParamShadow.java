@@ -21,6 +21,7 @@ import com.zw3rk.bean.ledger.conway.ParamRuleOutcome;
 import com.zw3rk.bean.ledger.conway.ParamShadow;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.perf.MetricsSections;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -233,6 +234,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     this.sample = Math.max(1, sample);
     this.queueCap = Math.max(1, queueCap);
     this.worker = new Thread(this::run, "mempool-param-shadow");
+    this.worker.setUncaughtExceptionHandler(NodeFatal.HANDLER); // WS78: node-wide
     this.worker.setDaemon(true);
     register();
     this.worker.start();
