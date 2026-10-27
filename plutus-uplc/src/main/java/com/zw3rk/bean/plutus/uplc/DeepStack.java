@@ -162,8 +162,18 @@ public final class DeepStack {
     private static final int STATE_DONE = 2;
     private static final int STATE_INTERRUPTED = 3;
 
+    /**
+     * Spin iterations before parking in the kernel (~3–5 ms on modern cores): covers normal UPLC
+     * script evaluations and back-to-back calls without any kernel park/unpark round-trip.
+     */
+    private static final int CALLER_SPIN_ITERS = 2_000_000;
+
+    private static final int WORKER_SPIN_ITERS = 2_000_000;
+
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private final AtomicInteger state = new AtomicInteger(STATE_IDLE);
+    private volatile boolean workerParked;
+    private volatile boolean callerParked;
     private volatile Supplier<?> taskSlot;
     private volatile Thread callerSlot;
     private volatile Object resultSlot;
@@ -180,24 +190,36 @@ public final class DeepStack {
       taskSlot = task;
       callerSlot = Thread.currentThread();
       state.set(STATE_SUBMITTED);
-      LockSupport.unpark(workerThread);
+      if (workerParked) {
+        LockSupport.unpark(workerThread);
+      }
       boolean wasInterrupted = false;
-      for (int i = 0; i < 64 && state.get() == STATE_SUBMITTED; i++) {
+      for (int i = 0; i < CALLER_SPIN_ITERS && state.get() == STATE_SUBMITTED; i++) {
+        if ((i & 0x3FF) == 0 && Thread.currentThread().isInterrupted()) {
+          break;
+        }
         Thread.onSpinWait();
       }
-      while (state.get() == STATE_SUBMITTED) {
-        LockSupport.park(this);
-        if (Thread.interrupted()) {
-          if (state.compareAndSet(STATE_SUBMITTED, STATE_INTERRUPTED)) {
-            // Nudge a worker parked inside a responsive task so it finishes promptly; the
-            // worker still owns cleanup and releases busy only after the task returns. A task
-            // that ignores interrupts runs to completion and the worker cleans up after it.
-            workerThread.interrupt();
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(name + " interrupted", new InterruptedException());
+      if (state.get() == STATE_SUBMITTED) {
+        callerParked = true;
+        try {
+          while (state.get() == STATE_SUBMITTED) {
+            if (Thread.interrupted()) {
+              if (state.compareAndSet(STATE_SUBMITTED, STATE_INTERRUPTED)) {
+                // Nudge a worker parked inside a responsive task so it finishes promptly; the
+                // worker still owns cleanup and releases busy only after the task returns. A task
+                // that ignores interrupts runs to completion and the worker cleans up after it.
+                workerThread.interrupt();
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(name + " interrupted", new InterruptedException());
+              }
+              wasInterrupted = true;
+              break;
+            }
+            LockSupport.park(this);
           }
-          wasInterrupted = true;
-          break;
+        } finally {
+          callerParked = false;
         }
       }
       // State is DONE here: the worker published the outcome and waits on this cleanup.
@@ -227,11 +249,18 @@ public final class DeepStack {
 
     private void loop() {
       for (; ; ) {
-        for (int i = 0; i < 128 && state.get() != STATE_SUBMITTED; i++) {
+        for (int i = 0; i < WORKER_SPIN_ITERS && state.get() != STATE_SUBMITTED; i++) {
           Thread.onSpinWait();
         }
-        while (state.get() != STATE_SUBMITTED) {
-          LockSupport.park(this);
+        if (state.get() != STATE_SUBMITTED) {
+          workerParked = true;
+          try {
+            while (state.get() != STATE_SUBMITTED) {
+              LockSupport.park(this);
+            }
+          } finally {
+            workerParked = false;
+          }
         }
         // Drain any flag a raced caller-interrupt left behind so it cannot leak into user code.
         Thread.interrupted();
@@ -249,7 +278,9 @@ public final class DeepStack {
         Thread caller = callerSlot;
         callerSlot = null;
         if (state.compareAndSet(STATE_SUBMITTED, STATE_DONE)) {
-          LockSupport.unpark(caller);
+          if (callerParked) {
+            LockSupport.unpark(caller);
+          }
         } else {
           // The caller bailed out via STATE_INTERRUPTED: drop the outcome and release the baton
           // here, so busy is never released while the task is still running.

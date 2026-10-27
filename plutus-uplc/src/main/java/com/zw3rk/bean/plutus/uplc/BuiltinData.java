@@ -59,14 +59,14 @@ final class BuiltinData {
     Builtins.checkArgCount(Builtins.builtinName("unIData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unIData");
     BigInteger n = BuiltinCbor.decodeCborInteger(cbor);
-    return new UplcAst.Const.IntegerValue(n);
+    return UplcAst.Const.IntegerValue.of(n);
   }
 
   static UplcAst.Const unBData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unBData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unBData");
     byte[] bs = BuiltinCbor.decodeCborByteString(cbor);
-    return new UplcAst.Const.ByteStringValue(bs);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(bs);
   }
 
   /**
@@ -202,7 +202,7 @@ final class BuiltinData {
     // where the chain succeeded (e.g. mint tx 26fe5318… — a self-inflicted phase-2 divergence).
     // Re-encode canonically here. See phase2-cost-application-drift + Cardano PlutusCore.Data.
     // The canonical re-encoder lives in BuiltinCbor (the Data CBOR codec extracted from this file).
-    return new UplcAst.Const.ByteStringValue(BuiltinCbor.canonicalizeData(cbor));
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(BuiltinCbor.canonicalizeData(cbor));
   }
 
   static UplcAst.Const chooseData(List<UplcAst.Const> args) {

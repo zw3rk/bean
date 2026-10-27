@@ -558,6 +558,51 @@ public final class UplcFlatDecoder {
       return new BigInteger(1, magnitude);
     }
 
+    UplcAst.Const.IntegerValue readZigzagConst() {
+      int b0 = readByte8();
+      if ((b0 & 0x80) == 0) {
+        int e = b0 & 0x7F;
+        return UplcAst.Const.IntegerValue.of((e >>> 1) ^ -(e & 1));
+      }
+      byte[] chunks = this.naturalChunks;
+      chunks[0] = (byte) (b0 & 0x7F);
+      int n = 1;
+      boolean more = true;
+      while (more) {
+        int b = readByte8();
+        more = (b & 0x80) != 0;
+        if (n == chunks.length) {
+          chunks = java.util.Arrays.copyOf(chunks, n * 2);
+          this.naturalChunks = chunks;
+        }
+        chunks[n++] = (byte) (b & 0x7F);
+      }
+      if (n <= 9) { // up to 63 bits: fits an unsigned 63-bit long
+        long e = 0;
+        for (int i = n - 1; i >= 0; i--) {
+          e = (e << 7) | chunks[i];
+        }
+        return UplcAst.Const.IntegerValue.of((e >>> 1) ^ -(e & 1L));
+      }
+      int bits = 7 * n;
+      byte[] magnitude = new byte[(bits + 7) / 8];
+      for (int i = 0; i < n; i++) {
+        int chunk = chunks[i];
+        for (int b = 0; b < 7; b++) {
+          if (((chunk >> b) & 1) != 0) {
+            int bit = 7 * i + b;
+            magnitude[magnitude.length - 1 - (bit >>> 3)] |= (byte) (1 << (bit & 7));
+          }
+        }
+      }
+      BigInteger encoded = new BigInteger(1, magnitude);
+      BigInteger decoded =
+          encoded.testBit(0)
+              ? encoded.add(BigInteger.ONE).negate().shiftRight(1)
+              : encoded.shiftRight(1);
+      return UplcAst.Const.IntegerValue.of(decoded);
+    }
+
     /**
      * Read an unsigned 64-bit field exactly as upstream's {@code dWord64} does ({@code
      * PlutusCore/Flat/Decoder/Strict.hs:165-183}: nine {@code wordStep}s, then {@code lastStep 63},
@@ -704,35 +749,25 @@ public final class UplcFlatDecoder {
 
   // ---- Term -----------------------------------------------------------------
 
-  /**
-   * One pending composite term on the explicit decode stack: the tag being built, the children
-   * decoded so far, and the state needed to read the rest. One frame replaces one Java call-stack
-   * frame of the old recursive descent, so terms nest to the explicit {@link #MAX_TERM_DEPTH} cap
-   * on any caller thread — no large-stack worker is needed.
-   */
-  private static final class TermFrame {
-    final int tag;
-    UplcAst.Term first; // APPLY function, CASE scrutinee
-    List<UplcAst.Term> fields; // CONSTR fields
-    PositionalBranches branches; // CASE branches
-    BigInteger constrTag; // CONSTR tag
-    int branchTag; // CASE next branch index
-    boolean needFirst; // APPLY/CASE: function/scrutinee not yet attached
-
-    TermFrame(int tag) {
-      this.tag = tag;
-    }
-  }
+  private static final UplcAst.Name LAMBDA_PARAM = UplcAst.Name.deBruijn(0);
+  private static final byte[] EMPTY_BYTES = new byte[0];
 
   /**
-   * Decode one term, dispatching on its 4-bit tag — iteratively over an explicit stack. A completed
-   * subterm attaches to the composite frame on top of the stack; with nothing completed, the next
-   * loop pass reads a new head. Bitstream order, depth accounting ({@code enterTerm}/{@code
-   * exitTerm} fire at the same nodes), the free-index first-wins deferral and every error are
-   * exactly the old recursive decoder's.
+   * Decode one term, dispatching on its 4-bit tag — iteratively over an explicit unboxed parallel
+   * stack (`fk`, `fa`, `fb`, `fc`). A completed subterm attaches to the composite frame on top of
+   * the stack; with nothing completed, the next loop pass reads a new head. Bitstream order, depth
+   * accounting ({@code enterTerm}/{@code exitTerm} fire at the same nodes), the free-index
+   * first-wins deferral and every error are exactly the old recursive decoder's, with zero
+   * per-composite-node frame object allocations.
    */
   static UplcAst.Term decodeTerm(FlatReader r) {
-    ArrayDeque<TermFrame> stack = new ArrayDeque<>();
+    // Frame kinds: 1=DELAY, 2=LAMBDA, 30=APPLY(fn), 31=APPLY(arg), 5=FORCE,
+    // 8=CONSTR(fields), 90=CASE(scrutinee), 91=CASE(branches)
+    byte[] fk = new byte[64];
+    Object[] fa = new Object[64];
+    Object[] fb = new Object[64];
+    int[] fc = new int[64];
+    int sp = 0;
     UplcAst.Term value = null; // last completed term awaiting attachment; null ⇒ read a new head
     for (; ; ) {
       if (value == null) {
@@ -750,18 +785,30 @@ public final class UplcFlatDecoder {
             value = readVariable(r);
             r.exitTerm();
           }
-          case 1 -> stack.push(new TermFrame(1)); // DELAY: one child follows
-          case 2 -> stack.push(new TermFrame(2)); // LAMBDA: one child follows
+          case 1, 2, 5 -> { // DELAY (1), LAMBDA (2), FORCE (5): one child follows
+            if (sp == fk.length) {
+              int n = fk.length << 1;
+              fk = Arrays.copyOf(fk, n);
+              fa = Arrays.copyOf(fa, n);
+              fb = Arrays.copyOf(fb, n);
+              fc = Arrays.copyOf(fc, n);
+            }
+            fk[sp++] = (byte) tag;
+          }
           case 3 -> { // APPLY: function then argument follow
-            TermFrame f = new TermFrame(3);
-            f.needFirst = true;
-            stack.push(f);
+            if (sp == fk.length) {
+              int n = fk.length << 1;
+              fk = Arrays.copyOf(fk, n);
+              fa = Arrays.copyOf(fa, n);
+              fb = Arrays.copyOf(fb, n);
+              fc = Arrays.copyOf(fc, n);
+            }
+            fk[sp++] = 30;
           }
           case 4 -> { // CONST
             value = new UplcAst.Term.Constant(decodeConstant(r));
             r.exitTerm();
           }
-          case 5 -> stack.push(new TermFrame(5)); // FORCE: one child follows
           case 6 -> { // ERROR
             value = UplcAst.Term.Error.INSTANCE;
             r.exitTerm();
@@ -772,15 +819,23 @@ public final class UplcFlatDecoder {
           }
           case 8 -> { // CONSTR
             r.requireSumsOfProducts("constr");
-            TermFrame f = new TermFrame(8);
             // Word64, not a signed long: a tag in [2^63, 2^64) is legal upstream.
-            f.constrTag = r.readNaturalWord64();
-            f.fields = new ArrayList<>();
-            stack.push(f);
+            BigInteger constrTag = r.readNaturalWord64();
             if (r.readBit() == 0) {
-              stack.pop();
               r.exitTerm();
-              value = finishConstr(r, f);
+              value = finishConstr(r, constrTag, List.of());
+            } else {
+              if (sp == fk.length) {
+                int n = fk.length << 1;
+                fk = Arrays.copyOf(fk, n);
+                fa = Arrays.copyOf(fa, n);
+                fb = Arrays.copyOf(fb, n);
+                fc = Arrays.copyOf(fc, n);
+              }
+              fk[sp] = 8;
+              fa[sp] = constrTag;
+              fb[sp] = new ArrayList<UplcAst.Term>();
+              sp++;
             }
           }
           case 9 -> { // CASE
@@ -790,9 +845,14 @@ public final class UplcFlatDecoder {
             // length-prefixed or per-branch-tagged sequence. Branches are positional: branch i
             // handles constr tag i, so assign constrTag = list index (matching the textual parser
             // and the CEK's by-tag select).
-            TermFrame f = new TermFrame(9);
-            f.needFirst = true;
-            stack.push(f);
+            if (sp == fk.length) {
+              int n = fk.length << 1;
+              fk = Arrays.copyOf(fk, n);
+              fa = Arrays.copyOf(fa, n);
+              fb = Arrays.copyOf(fb, n);
+              fc = Arrays.copyOf(fc, n);
+            }
+            fk[sp++] = 90;
           }
           default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
         }
@@ -800,65 +860,84 @@ public final class UplcFlatDecoder {
         // the next pass reads its first child). Never fall through to attach with no new value.
         continue;
       }
-      if (stack.isEmpty()) {
+      if (sp == 0) {
         return value;
       }
-      TermFrame top = stack.peek();
-      switch (top.tag) {
+      int top = sp - 1;
+      switch (fk[top]) {
         case 1 -> { // DELAY: the one child just completed
-          stack.pop();
+          sp = top;
           r.exitTerm();
           value = new UplcAst.Term.Delay(value);
         }
         case 2 -> { // LAMBDA: the one child just completed
-          stack.pop();
+          sp = top;
           r.exitTerm();
-          value = new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), value);
+          value = new UplcAst.Term.Lambda(LAMBDA_PARAM, value);
         }
-        case 3 -> { // APPLY: function first, then argument
-          if (top.needFirst) {
-            top.first = value;
-            top.needFirst = false;
-            value = null;
-          } else {
-            stack.pop();
-            r.exitTerm();
-            value = new UplcAst.Term.Apply(top.first, value);
-          }
+        case 30 -> { // APPLY: function completed, now read argument
+          fk[top] = 31;
+          fa[top] = value;
+          value = null;
+        }
+        case 31 -> { // APPLY: argument completed
+          UplcAst.Term fn = (UplcAst.Term) fa[top];
+          fa[top] = null;
+          sp = top;
+          r.exitTerm();
+          value = new UplcAst.Term.Apply(fn, value);
         }
         case 5 -> { // FORCE: the one child just completed
-          stack.pop();
+          sp = top;
           r.exitTerm();
           value = new UplcAst.Term.Force(value);
         }
         case 8 -> { // CONSTR: one more field just completed
-          top.fields.add(value);
+          @SuppressWarnings("unchecked")
+          List<UplcAst.Term> fields = (List<UplcAst.Term>) fb[top];
+          fields.add(value);
           if (r.readBit() == 1) {
             value = null;
           } else {
-            stack.pop();
+            BigInteger constrTag = (BigInteger) fa[top];
+            fa[top] = null;
+            fb[top] = null;
+            sp = top;
             r.exitTerm();
-            value = finishConstr(r, top);
+            value = finishConstr(r, constrTag, fields);
           }
         }
-        case 9 -> { // CASE: scrutinee or one more branch just completed
-          if (top.needFirst) {
-            top.first = value;
-            top.needFirst = false;
-            top.branches = new PositionalBranches();
-            top.branchTag = 0;
+        case 90 -> { // CASE: scrutinee just completed
+          PositionalBranches branches = new PositionalBranches();
+          if (r.readBit() == 1) {
+            fk[top] = 91;
+            fa[top] = value;
+            fb[top] = branches;
+            fc[top] = 0;
+            value = null;
           } else {
-            top.branches.add(new UplcAst.Term.Branch(top.branchTag++, List.of(), value));
+            sp = top;
+            r.exitTerm();
+            value = new UplcAst.Term.Case(value, branches);
           }
+        }
+        case 91 -> { // CASE: one more branch just completed
+          PositionalBranches branches = (PositionalBranches) fb[top];
+          int bTag = fc[top];
+          fc[top] = bTag + 1;
+          branches.add(new UplcAst.Term.Branch(bTag, List.of(), value));
           if (r.readBit() == 1) {
             value = null;
           } else {
-            stack.pop();
+            UplcAst.Term scrutinee = (UplcAst.Term) fa[top];
+            fa[top] = null;
+            fb[top] = null;
+            sp = top;
             r.exitTerm();
-            value = new UplcAst.Term.Case(top.first, top.branches);
+            value = new UplcAst.Term.Case(scrutinee, branches);
           }
         }
-        default -> throw new AssertionError("unreachable term frame tag " + top.tag);
+        default -> throw new AssertionError("unreachable term frame tag " + fk[top]);
       }
     }
   }
@@ -867,15 +946,16 @@ public final class UplcFlatDecoder {
    * Assemble a decoded constr once its field list is complete, enforcing the van Rossem bound
    * exactly where the old decoder did — after the fields, before the node is returned.
    */
-  private static UplcAst.Term finishConstr(FlatReader r, TermFrame f) {
-    if (r.vanRossemBounds() && f.fields.size() > MAX_CONSTR_FIELDS) {
+  private static UplcAst.Term finishConstr(
+      FlatReader r, BigInteger constrTag, List<UplcAst.Term> fields) {
+    if (r.vanRossemBounds() && fields.size() > MAX_CONSTR_FIELDS) {
       throw new IllegalArgumentException(
           "flat: constr with "
-              + f.fields.size()
+              + fields.size()
               + " fields is not available in protocol version "
               + r.protocolMajor);
     }
-    return new UplcAst.Term.Constr(f.constrTag, f.fields);
+    return new UplcAst.Term.Constr(constrTag, fields);
   }
 
   /**
@@ -958,8 +1038,11 @@ public final class UplcFlatDecoder {
    * parser's.
    */
   private static UplcAst.Type parseConstType(FlatReader r) {
-    ArrayDeque<Object> pending = new ArrayDeque<>();
     int tag = nextTypeTag(r);
+    if (tag != 7) {
+      return groundType(tag);
+    }
+    ArrayDeque<Object> pending = new ArrayDeque<>();
     for (; ; ) {
       UplcAst.Type v;
       if (tag == 7) {
@@ -1056,6 +1139,9 @@ public final class UplcFlatDecoder {
    * recursive decoder's.
    */
   private static UplcAst.Const decodeConstValue(FlatReader r, UplcAst.Type type) {
+    if (type instanceof UplcAst.Type.Ground ground) {
+      return readGroundConst(r, ground);
+    }
     ArrayDeque<ValueFrame> stack = new ArrayDeque<>();
     UplcAst.Type current = type;
     UplcAst.Const value = null; // last completed value awaiting attachment; null ⇒ start a value
@@ -1128,10 +1214,10 @@ public final class UplcFlatDecoder {
   /** Decode one ground-typed constant value (no nesting: no call-stack recursion here). */
   private static UplcAst.Const readGroundConst(FlatReader r, UplcAst.Type.Ground ground) {
     return switch (ground) {
-      case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
-      case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
+      case INTEGER -> r.readZigzagConst();
+      case BYTESTRING -> UplcAst.Const.ByteStringValue.fromOwnedBytes(readChunkedBytes(r));
       case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
-      case UNIT -> new UplcAst.Const.UnitValue();
+      case UNIT -> UplcAst.Const.UnitValue.INSTANCE;
       case BOOL -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
       // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
       // Data's Flat instance is `deriving via FlatViaSerialise` (FlatInstances.hs:126), whose
@@ -1183,7 +1269,7 @@ public final class UplcFlatDecoder {
     }
     int firstLen = r.buf[r.bytePos++] & 0xFF;
     if (firstLen == 0) {
-      return new byte[0];
+      return EMPTY_BYTES;
     }
     if (r.bytePos + firstLen > r.buf.length) {
       throw new IllegalArgumentException("flat: truncated byte-string chunk");

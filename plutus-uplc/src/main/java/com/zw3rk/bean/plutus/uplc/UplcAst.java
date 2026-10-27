@@ -227,17 +227,73 @@ public final class UplcAst {
           Const.ProtoPair,
           Const.ValueValue {
 
-    record IntegerValue(java.math.BigInteger value) implements Const {}
+    record IntegerValue(java.math.BigInteger value) implements Const {
+      private static final int CACHE_MIN = -128;
+      private static final int CACHE_MAX = 255;
+      private static final IntegerValue[] CACHE = buildCache();
+
+      private static IntegerValue[] buildCache() {
+        IntegerValue[] arr = new IntegerValue[CACHE_MAX - CACHE_MIN + 1];
+        for (int i = CACHE_MIN; i <= CACHE_MAX; i++) {
+          arr[i - CACHE_MIN] = new IntegerValue(java.math.BigInteger.valueOf(i));
+        }
+        return arr;
+      }
+
+      public static IntegerValue of(java.math.BigInteger value) {
+        if (value.bitLength() <= 8) {
+          int v = value.intValue();
+          if (v >= CACHE_MIN && v <= CACHE_MAX) {
+            return CACHE[v - CACHE_MIN];
+          }
+        }
+        return new IntegerValue(value);
+      }
+
+      public static IntegerValue of(long value) {
+        if (value >= CACHE_MIN && value <= CACHE_MAX) {
+          return CACHE[(int) value - CACHE_MIN];
+        }
+        return new IntegerValue(java.math.BigInteger.valueOf(value));
+      }
+    }
 
     record ByteStringValue(byte[] bytes) implements Const {
+      private static final ThreadLocal<byte[][]> ADOPTED_SLOT =
+          ThreadLocal.withInitial(() -> new byte[1][]);
+
+      public static final ByteStringValue EMPTY = new ByteStringValue(new byte[0]);
+
       public ByteStringValue {
-        bytes = bytes.clone();
+        Objects.requireNonNull(bytes, "bytes");
+        byte[][] slot = ADOPTED_SLOT.get();
+        if (slot[0] == bytes) {
+          slot[0] = null;
+        } else {
+          bytes = bytes.clone();
+        }
+      }
+
+      static ByteStringValue fromOwnedBytes(byte[] owned) {
+        Objects.requireNonNull(owned, "owned");
+        if (owned.length == 0) {
+          return EMPTY;
+        }
+        byte[][] slot = ADOPTED_SLOT.get();
+        slot[0] = owned;
+        try {
+          return new ByteStringValue(owned);
+        } finally {
+          slot[0] = null;
+        }
       }
     }
 
     record StringValue(String value) implements Const {}
 
-    record UnitValue() implements Const {}
+    record UnitValue() implements Const {
+      public static final UnitValue INSTANCE = new UnitValue();
+    }
 
     record BoolValue(boolean value) implements Const {
       /** Shared {@code False} instance — booleans are values, so every use can share one. */

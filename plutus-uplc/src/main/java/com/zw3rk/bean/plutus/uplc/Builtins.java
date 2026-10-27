@@ -450,21 +450,21 @@ public final class Builtins {
     checkArgCount(builtinName("addInteger"), args, 2);
     var a = getInteger(args, 0, "addInteger");
     var b = getInteger(args, 1, "addInteger");
-    return new UplcAst.Const.IntegerValue(a.add(b));
+    return UplcAst.Const.IntegerValue.of(a.add(b));
   }
 
   private static UplcAst.Const subtractInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("subtractInteger"), args, 2);
     var a = getInteger(args, 0, "subtractInteger");
     var b = getInteger(args, 1, "subtractInteger");
-    return new UplcAst.Const.IntegerValue(a.subtract(b));
+    return UplcAst.Const.IntegerValue.of(a.subtract(b));
   }
 
   private static UplcAst.Const multiplyInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("multiplyInteger"), args, 2);
     var a = getInteger(args, 0, "multiplyInteger");
     var b = getInteger(args, 1, "multiplyInteger");
-    return new UplcAst.Const.IntegerValue(a.multiply(b));
+    return UplcAst.Const.IntegerValue.of(a.multiply(b));
   }
 
   /**
@@ -494,7 +494,7 @@ public final class Builtins {
     if (r.signum() != 0 && r.signum() != b.signum()) {
       q = q.subtract(BigInteger.ONE);
     }
-    return new UplcAst.Const.IntegerValue(q);
+    return UplcAst.Const.IntegerValue.of(q);
   }
 
   /**
@@ -508,7 +508,7 @@ public final class Builtins {
     checkDivisionByZero(b, "quotientInteger");
 
     // Java's BigInteger.divide does truncating division (toward zero)
-    return new UplcAst.Const.IntegerValue(a.divide(b));
+    return UplcAst.Const.IntegerValue.of(a.divide(b));
   }
 
   /**
@@ -521,7 +521,7 @@ public final class Builtins {
     var b = getInteger(args, 1, "remainderInteger");
     checkDivisionByZero(b, "remainderInteger");
 
-    return new UplcAst.Const.IntegerValue(a.remainder(b));
+    return UplcAst.Const.IntegerValue.of(a.remainder(b));
   }
 
   /**
@@ -540,7 +540,7 @@ public final class Builtins {
     if (b.signum() < 0 && r.signum() != 0) {
       r = r.subtract(modulus);
     }
-    return new UplcAst.Const.IntegerValue(r);
+    return UplcAst.Const.IntegerValue.of(r);
   }
 
   private static UplcAst.Const equalsInteger(List<UplcAst.Const> args) {
@@ -575,7 +575,7 @@ public final class Builtins {
     byte[] result = new byte[a.length + b.length];
     System.arraycopy(a, 0, result, 0, a.length);
     System.arraycopy(b, 0, result, a.length, b.length);
-    return new UplcAst.Const.ByteStringValue(result);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(result);
   }
 
   /**
@@ -618,7 +618,7 @@ public final class Builtins {
     byte[] result = new byte[bs.length + 1];
     result[0] = (byte) b;
     System.arraycopy(bs, 0, result, 1, bs.length);
-    return new UplcAst.Const.ByteStringValue(result);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(result);
   }
 
   private static UplcAst.Const sliceByteString(List<UplcAst.Const> args) {
@@ -638,13 +638,13 @@ public final class Builtins {
     // the result array got a negative size.
     long start = Math.max(0L, startBI.longValue());
     if (start >= bs.length) {
-      return new UplcAst.Const.ByteStringValue(new byte[0]);
+      return UplcAst.Const.ByteStringValue.EMPTY;
     }
     int from = (int) start;
     int len = (int) Math.min(Math.max(0L, countBI.longValue()), (long) (bs.length - from));
     byte[] result = new byte[len];
     System.arraycopy(bs, from, result, 0, len);
-    return new UplcAst.Const.ByteStringValue(result);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(result);
   }
 
   /**
@@ -662,7 +662,7 @@ public final class Builtins {
   private static UplcAst.Const lengthOfByteString(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lengthOfByteString"), args, 1);
     byte[] bs = getByteString(args, 0, "lengthOfByteString");
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(bs.length));
+    return UplcAst.Const.IntegerValue.of(bs.length);
   }
 
   private static UplcAst.Const indexByteString(List<UplcAst.Const> args) {
@@ -675,7 +675,7 @@ public final class Builtins {
       throw new IndexOutOfBoundsException(
           "indexByteString: index " + i + " out of bounds for bytestring of length " + bs.length);
     }
-    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(bs[i] & 0xFF));
+    return UplcAst.Const.IntegerValue.of(bs[i] & 0xFF);
   }
 
   private static UplcAst.Const equalsByteString(List<UplcAst.Const> args) {
@@ -992,7 +992,7 @@ public final class Builtins {
     }
     // encodeUtf8: BuiltinString -> BuiltinByteString
     byte[] utf8 = sv.value().getBytes(StandardCharsets.UTF_8);
-    return new UplcAst.Const.ByteStringValue(utf8);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(utf8);
   }
 
   private static UplcAst.Const decodeUtf8(List<UplcAst.Const> args) {
@@ -1077,9 +1077,9 @@ public final class Builtins {
 
     if (value.signum() == 0) {
       // Zero: output all-zero bytes of the requested width (empty if unbounded)
-      if (widthBI.signum() == 0) return new UplcAst.Const.ByteStringValue(new byte[0]);
+      if (widthBI.signum() == 0) return UplcAst.Const.ByteStringValue.EMPTY;
       byte[] result = new byte[widthBI.intValueExact()];
-      return new UplcAst.Const.ByteStringValue(result);
+      return UplcAst.Const.ByteStringValue.fromOwnedBytes(result);
     }
 
     byte[] raw = value.toByteArray();
@@ -1098,7 +1098,7 @@ public final class Builtins {
         result[result.length - 1 - i] = tmp;
       }
     }
-    return new UplcAst.Const.ByteStringValue(result);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(result);
   }
 
   // ===========================================================================

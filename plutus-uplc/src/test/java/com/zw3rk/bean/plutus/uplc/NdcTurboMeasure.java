@@ -174,6 +174,10 @@ final class NdcTurboMeasure {
         decodeOnce(flat, language, protocolMajor, holder);
         evalOnce(holder[0], parts, template, LIMIT);
       }
+      if (holder[0] != null) {
+        UplcFlatDecoder.decode(flat, language, protocolMajor, PlutusRules.LEGACY_1_68);
+        CekMachine.evaluateWithinBudget(holder[0].term(), new CostModel(parts, LIMIT, template));
+      }
     } catch (RuntimeException | StackOverflowError e) {
       // a script that does not decode or evaluate is reported as an error row when measured
     }

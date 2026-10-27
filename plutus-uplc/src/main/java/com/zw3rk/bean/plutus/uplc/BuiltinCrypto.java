@@ -64,7 +64,7 @@ final class BuiltinCrypto {
     MessageDigest md = SHA256.get();
     md.reset();
     byte[] hash = md.digest(data);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const sha3_256(List<UplcAst.Const> args) {
@@ -73,21 +73,21 @@ final class BuiltinCrypto {
     MessageDigest md = SHA3_256.get();
     md.reset();
     byte[] hash = md.digest(data);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const blake2b_256(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("blake2b_256"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "blake2b_256");
     byte[] hash = Blake2b.hash256(data);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const blake2b_224(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("blake2b_224"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "blake2b_224");
     byte[] hash = Blake2b.hash224(data);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const ripemd160(List<UplcAst.Const> args) {
@@ -98,7 +98,7 @@ final class BuiltinCrypto {
     byte[] hash = new byte[digest.getDigestSize()];
     digest.update(data, 0, data.length);
     digest.doFinal(hash, 0);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const keccak_256(List<UplcAst.Const> args) {
@@ -109,7 +109,7 @@ final class BuiltinCrypto {
     digest.update(data, 0, data.length);
     byte[] hash = new byte[32];
     digest.doFinal(hash, 0);
-    return new UplcAst.Const.ByteStringValue(hash);
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   /** Helper: compute a MessageDigest hash. */

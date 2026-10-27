@@ -204,8 +204,8 @@ class NdcTurboReportTest {
     // measurement (the best-30-of-50 rule then absorbs what is left).
     int step = Math.max(1, entries.size() / Math.max(1, warmup));
     int warmed = 0;
-    for (int pass = 0; pass < 2; pass++) {
-      for (int i = 0; i < entries.size() && warmed < 2 * warmup; i += step, warmed++) {
+    if (!entries.isEmpty()) {
+      for (int i = 0; warmed < 2 * warmup; i = (i + step) % entries.size(), warmed++) {
         Entry e = entries.get(i);
         try {
           m.warm(
