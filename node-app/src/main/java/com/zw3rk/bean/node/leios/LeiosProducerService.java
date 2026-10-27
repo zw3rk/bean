@@ -860,6 +860,23 @@ public final class LeiosProducerService {
   private volatile boolean splitVoteBatches =
       Boolean.getBoolean("cardano.bean.leios.vote.splitBatches");
 
+  /**
+   * Decline a leader slot whose plain RB would end an open EB
+   * ({@code -Dcardano.bean.leios.forge.declinePlainRb}). Default OFF, which matches upstream:
+   * {@code decideLeiosCertify} in ouroboros-consensus {@code NodeKernel/Forge.hs} returns
+   * {@code Nothing} when no certificate is ready, and the forge then builds a plain RB (which may
+   * announce its own EB). ON restores the commit-817aafd66 policy: with the parent announced and
+   * its closure held, give up the slot rather than end the EB. Live evidence (darwin-2,
+   * 2026-10-27): that policy declined 126 of 189 leader slots, and 34 of 41 under a tx flood.
+   */
+  private volatile boolean declinePlainRb =
+      Boolean.getBoolean("cardano.bean.leios.forge.declinePlainRb");
+
+  /** Set the open-EB decline at runtime (tests/ops). */
+  void setDeclinePlainRb(boolean enabled) {
+    this.declinePlainRb = enabled;
+  }
+
   /** Arm/disarm the batch-split experiment at runtime (tests/ops). */
   void setSplitVoteBatches(boolean enabled) {
     this.splitVoteBatches = enabled;
@@ -1559,6 +1576,11 @@ public final class LeiosProducerService {
       LeiosParams params,
       Mempool mempool,
       LeiosProducerStore store) {
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios forge: cardano.bean.leios.forge.declinePlainRb={0} (default false: forge the plain"
+            + " RB like upstream)",
+        declinePlainRb);
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -3613,7 +3635,7 @@ public final class LeiosProducerService {
       return false;
     }
     openEbVeto.remove();
-    if (!veto.decline()) {
+    if (!declinePlainRb || !veto.decline()) {
       return false;
     }
     killingChildSkips.incrementAndGet();

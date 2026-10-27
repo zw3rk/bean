@@ -485,7 +485,8 @@ public final class ForgeLoop {
      * <p>The producer source returns true only for the direct child of an announcer whose closure
      * is already held when no certificate will be embedded. Publishing that plain RB ends the EB:
      * only this child can certify it. A parent that did not announce, a missing closure, and a
-     * ready certificate all stay on the forge path.
+     * ready certificate all stay on the forge path. The producer source is opt-in
+     * ({@code -Dcardano.bean.leios.forge.declinePlainRb}, default off, as upstream).
      */
     default boolean declinePlainRb(long slot, byte[] parentHash, long parentSlot) {
       // The short-circuit keeps a null parent from being touched; the names are the decision's
