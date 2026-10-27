@@ -40,6 +40,10 @@ public final class CekMachine {
 
   private static final System.Logger LOG = System.getLogger(CekMachine.class.getName());
 
+  /**
+   * The single shared force frame. Force frames carry no data, so every {@code Force} step reuses
+   * this instance instead of allocating.
+   */
   private CekMachine() {}
 
   // ── CEK Values ──────────────────────────────────────────────────────────
@@ -154,8 +158,13 @@ public final class CekMachine {
      */
     record ApplyArg(CekEnvironment env, CekValue fun) implements CekFrame {}
 
-    /** Forcing a delayed computation. When the value returns, force it. */
-    record Force() implements CekFrame {}
+    /**
+     * Forcing a delayed computation. When the value returns, force it. Carries no data, so every
+     * {@code Force} step reuses {@link #INSTANCE} instead of allocating.
+     */
+    record Force() implements CekFrame {
+      static final Force INSTANCE = new Force();
+    }
 
     /**
      * Collecting constructor arguments left-to-right. {@code collected} are already-evaluated field
@@ -483,18 +492,32 @@ public final class CekMachine {
   }
 
   /**
+   * Charge one machine step of the statically known {@code kind} (see {@link #stepKind}): a single
+   * table lookup with no per-step term dispatch. Each interpreter arm passes its own kind, so the
+   * charge is resolved at the arm, not by re-examining the term.
+   */
+  private static void chargeStep(CostModel costModel, int kind, UplcAst.Term term) {
+    if (costModel != null) {
+      costModel.addTermCost(kind, term);
+    }
+  }
+
+  /**
    * Perform a single CEK transition: interpret the current {@code state} against the continuation
    * {@code stack}. The only place UPLC terms are interpreted.
    */
-  private static CekState step(
+  /**
+   * Package-visible for the differential oracle test ({@code ReferenceCekMachineTest}), which
+   * drives this stepper directly and cross-checks it against {@link #evaluate} / {@link
+   * #evaluateWithBudget} / {@link #evaluateWithinBudget}.
+   */
+  static CekState step(
       CekState state, List<CekFrame> stack, CostModel costModel, MachineParameters parameters) {
     return switch (state) {
       case CekState.Computing(UplcAst.Term t, CekEnvironment env) -> {
-        if (costModel != null) {
-          costModel.addTermCost(t);
-        }
         yield switch (t) {
           case UplcAst.Term.Variable(var name) -> {
+            chargeStep(costModel, CostModel.STEP_VAR, t);
             CekValue val = env != null ? env.lookup(name.deBruijnIndex()) : null;
             if (val == null) {
               yield new CekState.Error(
@@ -503,33 +526,46 @@ public final class CekMachine {
             yield new CekState.Returning(val);
           }
 
-          case UplcAst.Term.Lambda(var name, var body) ->
-              new CekState.Returning(new CekValue.Delayed(t, env));
+          case UplcAst.Term.Lambda(var name, var body) -> {
+            chargeStep(costModel, CostModel.STEP_LAMBDA, t);
+            yield new CekState.Returning(new CekValue.Delayed(t, env));
+          }
 
           case UplcAst.Term.Apply(var fn, var arg) -> {
+            chargeStep(costModel, CostModel.STEP_APPLY, t);
             stack.add(new CekFrame.ApplyFun(env, arg));
             yield new CekState.Computing(fn, env);
           }
 
-          case UplcAst.Term.Constant(var constVal) ->
-              new CekState.Returning(new CekValue.Con(constVal));
-
-          case UplcAst.Term.Builtin(int index) -> {
-            var builtin = UplcAst.BuiltinFunction.byIndex(index);
-            yield new CekState.Returning(new CekValue.BuiltinApp(builtin, List.of()));
+          case UplcAst.Term.Constant(var constVal) -> {
+            chargeStep(costModel, CostModel.STEP_CONSTANT, t);
+            yield new CekState.Returning(new CekValue.Con(constVal));
           }
 
-          case UplcAst.Term.Delay(var body) ->
-              new CekState.Returning(new CekValue.Delayed(body, env, true));
+          case UplcAst.Term.Builtin(int index) -> {
+            chargeStep(costModel, CostModel.STEP_BUILTIN, t);
+            var builtin = UplcAst.BuiltinFunction.byIndex(index);
+            yield new CekState.Returning(INITIAL_BUILTINS[builtin.ordinal()]);
+          }
+
+          case UplcAst.Term.Delay(var body) -> {
+            chargeStep(costModel, CostModel.STEP_DELAY, t);
+            yield new CekState.Returning(new CekValue.Delayed(body, env, true));
+          }
 
           case UplcAst.Term.Force(var body) -> {
-            stack.add(new CekFrame.Force());
+            chargeStep(costModel, CostModel.STEP_FORCE, t);
+            stack.add(CekFrame.Force.INSTANCE);
             yield new CekState.Computing(body, env);
           }
 
-          case UplcAst.Term.Error() -> new CekState.Error("Encountered error term");
+          case UplcAst.Term.Error() -> {
+            chargeStep(costModel, CostModel.STEP_ERROR, t);
+            yield new CekState.Error("Encountered error term");
+          }
 
           case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
+            chargeStep(costModel, CostModel.STEP_CONSTR, t);
             if (fields.isEmpty()) {
               yield new CekState.Returning(new CekValue.ConstrApp(tag, List.of()));
             }
@@ -541,6 +577,7 @@ public final class CekMachine {
             yield new CekState.Computing(first, env);
           }
           case UplcAst.Term.Case(var scrutinee, var branches) -> {
+            chargeStep(costModel, CostModel.STEP_CASE, t);
             stack.add(new CekFrame.Case(env, branches));
             yield new CekState.Computing(scrutinee, env);
           }
@@ -1194,8 +1231,69 @@ public final class CekMachine {
     };
   }
 
+  /**
+   * The precomputed step kind of a term node — the canonical entity numbering the machine charges
+   * by: Variable=0, Lambda=1, Apply=2, Constant=3, Builtin=4, Delay=5, Force=6, Constr=7, Case=8,
+   * Error=9 (which charges nothing). The interpreter arms pass their static kind to {@link
+   * CostModel#addTermCost(int)} so a step costs one table lookup with no per-step term dispatch;
+   * this mapping is the shared definition the step arms, the tally categories ({@link
+   * CostModel.CekMachineCosts#TallyStrings}) and the step-cost tables agree on.
+   */
+  public static int stepKind(UplcAst.Term term) {
+    return switch (term) {
+      case UplcAst.Term.Variable ignored -> 0;
+      case UplcAst.Term.Lambda ignored -> 1;
+      case UplcAst.Term.Apply ignored -> 2;
+      case UplcAst.Term.Constant ignored -> 3;
+      case UplcAst.Term.Builtin ignored -> 4;
+      case UplcAst.Term.Delay ignored -> 5;
+      case UplcAst.Term.Force ignored -> 6;
+      case UplcAst.Term.Constr ignored -> 7;
+      case UplcAst.Term.Case ignored -> 8;
+      case UplcAst.Term.Error ignored -> 9;
+    };
+  }
+
   /** Number of force operations required before a builtin can accept arguments. */
+  /**
+   * Precomputed force counts indexed by {@link UplcAst.BuiltinFunction#ordinal()}: an O(1) array
+   * load instead of a switch on every builtin step. Built once from {@link
+   * #requiredForceCountSwitch} so the compiler still checks the mapping is exhaustive over every
+   * builtin.
+   */
+  private static final byte[] REQUIRED_FORCES = buildRequiredForces();
+
+  private static byte[] buildRequiredForces() {
+    UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();
+    byte[] table = new byte[fns.length];
+    for (UplcAst.BuiltinFunction fn : fns) {
+      table[fn.ordinal()] = (byte) requiredForceCountSwitch(fn);
+    }
+    return table;
+  }
+
+  /**
+   * Prebuilt zero-force, zero-argument builtin applications indexed by {@link
+   * UplcAst.BuiltinFunction#ordinal()}, so a {@code Builtin} step returns a shared instance with
+   * zero allocation. Safe to share: {@link CekValue.BuiltinApp#withArg} and the force path build
+   * new instances instead of mutating.
+   */
+  private static final CekValue.BuiltinApp[] INITIAL_BUILTINS = buildInitialBuiltins();
+
+  private static CekValue.BuiltinApp[] buildInitialBuiltins() {
+    UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();
+    CekValue.BuiltinApp[] table = new CekValue.BuiltinApp[fns.length];
+    for (UplcAst.BuiltinFunction fn : fns) {
+      table[fn.ordinal()] = new CekValue.BuiltinApp(fn, List.of());
+    }
+    return table;
+  }
+
   static int requiredForceCount(UplcAst.BuiltinFunction b) {
+    return REQUIRED_FORCES[b.ordinal()];
+  }
+
+  private static int requiredForceCountSwitch(UplcAst.BuiltinFunction b) {
     return switch (b) {
       case CHOOSE_LIST, FST_PAIR, SND_PAIR -> 2;
       case IF_THEN_ELSE,

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -59,6 +60,26 @@ public final class CostModel {
       super("execution budget exhausted: spent " + spent + " exceeds limit " + limit);
     }
   }
+
+  // ── CEK step kinds ──────────────────────────────────────────────────────
+
+  /**
+   * The canonical step-kind numbering the machine charges by (see {@link CekMachine#stepKind}):
+   * {@code Variable=0, Lambda=1, Apply=2, Constant=3, Builtin=4, Delay=5, Force=6, Constr=7,
+   * Case=8}. {@link #STEP_ERROR} is the local extension for the {@code Error} arm, whose table
+   * slots charge nothing.
+   */
+  public static final int STEP_VAR = 0;
+
+  public static final int STEP_LAMBDA = 1;
+  public static final int STEP_APPLY = 2;
+  public static final int STEP_CONSTANT = 3;
+  public static final int STEP_BUILTIN = 4;
+  public static final int STEP_DELAY = 5;
+  public static final int STEP_FORCE = 6;
+  public static final int STEP_CONSTR = 7;
+  public static final int STEP_CASE = 8;
+  public static final int STEP_ERROR = 9;
 
   // ── Accumulator ─────────────────────────────────────────────────────────
 
@@ -331,15 +352,34 @@ public final class CostModel {
   }
 
   /**
+   * Add the CEK step cost for the precomputed step kind (see {@link CekMachine#stepKind}): a table
+   * lookup, with no per-step term dispatch. {@code Error} spends nothing — the reference machine
+   * throws without charging (it is not a reducible step).
+   */
+  public void addTermCost(int stepKind) {
+    long cpu = machine.stepCpu()[stepKind];
+    long mem = machine.stepMem()[stepKind];
+    if (tally != null) {
+      tally(CekMachineCosts.TallyStrings[stepKind], new ExBudget(cpu, mem));
+    }
+    charge(cpu, mem);
+  }
+
+  /**
+   * Fast-path step charge called from the fused {@code CekMachine} switch branches: the kind is the
+   * arm's static {@code STEP_*} constant, so the step costs one table lookup with no per-step term
+   * dispatch. The {@code term} is carried for diagnostics only and is never dispatched on.
+   */
+  public void addTermCost(int stepKind, UplcAst.Term term) {
+    addTermCost(stepKind);
+  }
+
+  /**
    * Add the CEK step cost for computing a term node. {@code Error} spends nothing — the reference
    * machine throws without charging (it is not a reducible step).
    */
   public void addTermCost(UplcAst.Term term) {
-    ExBudget delta = machine.stepCost(term);
-    if (tally != null) {
-      tally("BStep " + stepCategory(term), delta);
-    }
-    charge(delta);
+    addTermCost(CekMachine.stepKind(term));
   }
 
   /**
@@ -428,22 +468,6 @@ public final class CostModel {
     }
   }
 
-  /** The reference CEK's step-kind name for a term node (matches the canonical {@code BStep …}). */
-  private static String stepCategory(UplcAst.Term term) {
-    return switch (term) {
-      case UplcAst.Term.Variable ignored -> "BVar";
-      case UplcAst.Term.Lambda ignored -> "BLamAbs";
-      case UplcAst.Term.Apply ignored -> "BApply";
-      case UplcAst.Term.Constant ignored -> "BConst";
-      case UplcAst.Term.Builtin ignored -> "BBuiltin";
-      case UplcAst.Term.Delay ignored -> "BDelay";
-      case UplcAst.Term.Force ignored -> "BForce";
-      case UplcAst.Term.Constr ignored -> "BConstr";
-      case UplcAst.Term.Case ignored -> "BCase";
-      case UplcAst.Term.Error ignored -> "BError";
-    };
-  }
-
   /**
    * The per-category budget tally, or {@code null} unless {@code -Dcardano.bean.cek.tally=true}.
    */
@@ -479,22 +503,65 @@ public final class CostModel {
       ExBudget apply,
       ExBudget builtin,
       ExBudget constr,
-      ExBudget casee) {
+      ExBudget casee,
+      long[] stepCpu,
+      long[] stepMem) {
+    public CekMachineCosts {
+      stepCpu = Arrays.copyOf(stepCpu, 10);
+      stepMem = Arrays.copyOf(stepMem, 10);
+    }
 
-    /** The machine cost for computing a given term node. */
-    ExBudget stepCost(UplcAst.Term term) {
-      return switch (term) {
-        case UplcAst.Term.Variable ignored -> var;
-        case UplcAst.Term.Lambda ignored -> lambda;
-        case UplcAst.Term.Apply ignored -> apply;
-        case UplcAst.Term.Constant ignored -> constant;
-        case UplcAst.Term.Builtin ignored -> builtin;
-        case UplcAst.Term.Delay ignored -> delay;
-        case UplcAst.Term.Force ignored -> force;
-        case UplcAst.Term.Error ignored -> ExBudget.ZERO; // no spend on error
-        case UplcAst.Term.Constr ignored -> constr;
-        case UplcAst.Term.Case ignored -> casee;
-      };
+    /**
+     * The tally category per step kind, indexed by {@link CekMachine#stepKind} — including the
+     * leading {@code "BStep "}.
+     */
+    static final String[] TallyStrings = {
+      "BStep BVar",
+      "BStep BLamAbs",
+      "BStep BApply",
+      "BStep BConst",
+      "BStep BBuiltin",
+      "BStep BDelay",
+      "BStep BForce",
+      "BStep BConstr",
+      "BStep BCase",
+      "BStep BError"
+    };
+
+    @Override
+    public boolean equals(Object o) {
+      if (!(o instanceof CekMachineCosts other)) {
+        return false;
+      }
+      return startup.equals(other.startup)
+          && var.equals(other.var)
+          && constant.equals(other.constant)
+          && lambda.equals(other.lambda)
+          && delay.equals(other.delay)
+          && force.equals(other.force)
+          && apply.equals(other.apply)
+          && builtin.equals(other.builtin)
+          && constr.equals(other.constr)
+          && casee.equals(other.casee)
+          && Arrays.equals(stepCpu, other.stepCpu)
+          && Arrays.equals(stepMem, other.stepMem);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = startup.hashCode();
+      h = 31 * h + var.hashCode();
+      h = 31 * h + constant.hashCode();
+      h = 31 * h + lambda.hashCode();
+      h = 31 * h + delay.hashCode();
+      h = 31 * h + force.hashCode();
+      h = 31 * h + apply.hashCode();
+      h = 31 * h + builtin.hashCode();
+      h = 31 * h + constr.hashCode();
+      h = 31 * h + casee.hashCode();
+      h = 31 * h + Arrays.hashCode(stepCpu);
+      h = 31 * h + Arrays.hashCode(stepMem);
+      return h;
     }
 
     static CekMachineCosts load(String resource) {
@@ -507,12 +574,47 @@ public final class CostModel {
      * vector ({@link CostModelFromFlat}) goes through the identical mapping as the vendored JSON.
      */
     static CekMachineCosts fromObject(Map<String, Object> o) {
+      ExBudget startup = budget(o, "cekStartupCost");
+      ExBudget var = budget(o, "cekVarCost");
+      ExBudget constant = budget(o, "cekConstCost");
+      ExBudget lambda = budget(o, "cekLamCost");
+      ExBudget delay = budget(o, "cekDelayCost");
+      ExBudget force = budget(o, "cekForceCost");
+      ExBudget apply = budget(o, "cekApplyCost");
+      ExBudget builtin = budget(o, "cekBuiltinCost");
+      ExBudget constr = budget(o, "cekConstrCost");
+      ExBudget cas = budget(o, "cekCaseCost");
+      // Canonical step-kind order: Variable=0, Lambda=1, Apply=2, Constant=3, Builtin=4,
+      // Delay=5, Force=6, Constr=7, Case=8, Error=9 (which charges nothing).
+      long[] stepCpu =
+          new long[] {
+            var.cpu(),
+            lambda.cpu(),
+            apply.cpu(),
+            constant.cpu(),
+            builtin.cpu(),
+            delay.cpu(),
+            force.cpu(),
+            constr.cpu(),
+            cas.cpu(),
+            0
+          };
+      long[] stepMem =
+          new long[] {
+            var.memory(),
+            lambda.memory(),
+            apply.memory(),
+            constant.memory(),
+            builtin.memory(),
+            delay.memory(),
+            force.memory(),
+            constr.memory(),
+            cas.memory(),
+            0
+          };
       return new CekMachineCosts(
-          budget(o, "cekStartupCost"), budget(o, "cekVarCost"),
-          budget(o, "cekConstCost"), budget(o, "cekLamCost"),
-          budget(o, "cekDelayCost"), budget(o, "cekForceCost"),
-          budget(o, "cekApplyCost"), budget(o, "cekBuiltinCost"),
-          budget(o, "cekConstrCost"), budget(o, "cekCaseCost"));
+          startup, var, constant, lambda, delay, force, apply, builtin, constr, cas, stepCpu,
+          stepMem);
     }
 
     @SuppressWarnings("unchecked")
