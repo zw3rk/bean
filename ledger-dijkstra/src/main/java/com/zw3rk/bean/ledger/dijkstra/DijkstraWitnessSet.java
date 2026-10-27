@@ -372,10 +372,51 @@ public final class DijkstraWitnessSet {
   }
 
   private static void requireSize(CborReader r, int size, String what) {
-    int got = (int) r.readByteString().byteSize();
+    long got = byteStringSize(r);
     if (got != size) {
       throw new TxFieldRefused(what + " must be " + size + " bytes (got " + got + ")");
     }
+  }
+
+  /**
+   * The byte length of the byte string at the cursor, without materialising indefinite chunks. A
+   * definite-length string is the existing zero-copy slice ({@link CborReader#readByteString}); an
+   * indefinite-length string ({@code 0x5f}, legal at decoder v12) is captured as one raw item
+   * (validated exactly as the skip it replaces) and only its definite chunk headers are walked —
+   * chunk payloads are never copied. A nested indefinite chunk, a non-byte-string chunk, a missing
+   * break or a non-byte-string item is refused, exactly as {@link CborReader#readByteString}
+   * refuses it.
+   */
+  static long byteStringSize(CborReader r) {
+    if (r.hasRemaining()
+        && r.peekMajorType() == 2
+        && r.copyBytes(r.position(), r.position() + 1)[0] == (byte) 0x5F) {
+      return indefiniteByteStringSize(r.readRawItem());
+    }
+    return r.readByteString().byteSize();
+  }
+
+  /**
+   * The summed chunk lengths of a captured indefinite-length byte string (see {@link
+   * #byteStringSize}).
+   */
+  private static long indefiniteByteStringSize(MemorySegment raw) {
+    // The 0x5F header is at offset 0; chunks follow until the break.
+    CborReader v = new CborReader(raw, 1, raw.byteSize());
+    long total = 0;
+    while (!v.tryReadBreak()) {
+      byte[] head = v.copyBytes(v.position(), v.position() + 1);
+      int b = head[0] & 0xFF;
+      if ((b >>> 5) != 2 || (b & 0x1F) == 31) {
+        throw new CborException(
+            "indefinite-length byte string chunk must be a definite-length byte string");
+      }
+      total += v.readByteString().byteSize();
+    }
+    if (v.hasRemaining()) {
+      throw new CborException("trailing bytes in an indefinite-length byte string");
+    }
+    return total;
   }
 
   private static void requireBreak(CborReader r) {

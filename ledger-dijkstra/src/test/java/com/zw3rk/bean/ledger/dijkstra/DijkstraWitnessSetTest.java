@@ -17,8 +17,13 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
@@ -174,5 +179,72 @@ final class DijkstraWitnessSetTest {
             .writeBytes(filled(16, 0x4d)) // an opaque plutus script blob
             .toByteArray();
     assertEquals(DijkstraWitnessSet.Novelty.NONE, DijkstraWitnessSet.recognise(ws));
+  }
+
+  // ---- T138: byte-string size without materialising indefinite chunks ----
+
+  /** An indefinite-length byte string ({@code 0x5F} … chunks … {@code 0xFF}). */
+  private static byte[] indefinite(byte[]... chunks) {
+    CborWriter w = new CborWriter().writeEncoded(new byte[] {(byte) 0x5F});
+    for (byte[] c : chunks) {
+      w.writeBytes(c);
+    }
+    return w.writeEncoded(new byte[] {(byte) 0xFF}).toByteArray();
+  }
+
+  private static long byteStringSize(byte[] wire) {
+    CborReader r = new CborReader(MemorySegment.ofArray(wire));
+    long size = DijkstraWitnessSet.byteStringSize(r);
+    assertFalse(r.hasRemaining(), "exactly one item is consumed");
+    return size;
+  }
+
+  @Test
+  void byteStringSizeReadsDefiniteLength() {
+    assertEquals(28L, byteStringSize(new CborWriter().writeBytes(filled(28, 0xAA)).toByteArray()));
+    assertEquals(0L, byteStringSize(new CborWriter().writeBytes(new byte[0]).toByteArray()));
+  }
+
+  @Test
+  void byteStringSizeSumsIndefiniteChunks() {
+    // Two chunks plus an empty chunk: 10 + 0 + 18 = 28, the guard credential hash size.
+    assertEquals(28L, byteStringSize(indefinite(filled(10, 0xAA), new byte[0], filled(18, 0xBB))));
+    // An empty indefinite string is zero bytes.
+    assertEquals(0L, byteStringSize(indefinite()));
+  }
+
+  @Test
+  void byteStringSizeRefusesMalformedByteStrings() {
+    // A nested indefinite chunk is refused, exactly as readByteString refuses it.
+    byte[] nested =
+        new CborWriter()
+            .writeEncoded(new byte[] {(byte) 0x5F})
+            .writeEncoded(indefinite(filled(2, 0xAA)))
+            .writeEncoded(new byte[] {(byte) 0xFF})
+            .toByteArray();
+    assertThrows(
+        CborException.class, () -> byteStringSize(nested), "nested indefinite chunk refuses");
+    // A text chunk is refused.
+    byte[] textChunk =
+        new CborWriter()
+            .writeEncoded(new byte[] {(byte) 0x5F})
+            .writeText("abc")
+            .writeEncoded(new byte[] {(byte) 0xFF})
+            .toByteArray();
+    assertThrows(CborException.class, () -> byteStringSize(textChunk), "text chunk refuses");
+    // A truncated indefinite string (no break) is refused.
+    byte[] truncated =
+        new CborWriter()
+            .writeEncoded(new byte[] {(byte) 0x5F})
+            .writeBytes(filled(2, 0xAA))
+            .toByteArray();
+    assertThrows(CborException.class, () -> byteStringSize(truncated), "truncated refuses");
+    // A non-byte-string item is refused, as before.
+    assertThrows(
+        CborException.class,
+        () -> byteStringSize(new CborWriter().writeUInt(28).toByteArray()),
+        "a uint is not a byte string");
+    // Empty input is refused, as before.
+    assertThrows(CborException.class, () -> byteStringSize(new byte[0]), "empty input refuses");
   }
 }

@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -766,6 +767,62 @@ final class DijkstraPhase2Test {
           IllegalStateException.class,
           () -> DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), generation));
     }
+  }
+
+  // ---- T140: guards decode once across hasPlutus + evaluate ----
+
+  /**
+   * T140: the shared witness cache decodes each level's guards once, and the shared-cache passes
+   * reach the same verdicts as fresh caches. The top carries a script-hash guard and so does its
+   * sub-transaction; {@code hasPlutus} and {@code evaluate} each build a batch, and the second
+   * build must hit the memo, not the decoder.
+   */
+  @Test
+  void guardsDecodeOnceAcrossHasPlutusAndEvaluate() {
+    byte[] tx = guardedTransaction(WELLFORMED, 1, List.of(guardedSubTransaction(WELLFORMED)));
+    DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W42);
+    Map<Transaction.Input, UtxoEntry> utxo = utxo();
+    boolean freshHasPlutus = DijkstraPhase2.hasPlutus(decoded, utxo);
+    Result freshResult = DijkstraPhase2.evaluate(decoded, utxo, pparams(true), SLOTS, 12);
+    DijkstraPhase2.WitnessCache cache = new DijkstraPhase2.WitnessCache();
+    assertSame(cache.guards(decoded.body()), cache.guards(decoded.body()), "top guards memoised");
+    DijkstraTransaction subBody = cache.subs(decoded.body()).getFirst().body();
+    assertSame(cache.guards(subBody), cache.guards(subBody), "sub guards memoised");
+    assertEquals(freshHasPlutus, DijkstraPhase2.hasPlutus(decoded, utxo, cache));
+    Result sharedResult = DijkstraPhase2.evaluate(decoded, utxo, pparams(true), SLOTS, 12, cache);
+    assertEquals(freshResult.valid(), sharedResult.valid());
+    assertEquals(freshResult.runs().size(), sharedResult.runs().size());
+  }
+
+  // ---- T154: the simplified fold reuses the LevelCaches ----
+
+  /**
+   * T154: {@code cachedBatch} over caller-built {@code LevelCache}s assembles byte-identical {@code
+   * TopTxInfo} to the {@code topTxInfo} path that builds its own caches. The withdrawal and
+   * direct-deposit folds read the cached views, not fresh decodes of body key 25.
+   */
+  @Test
+  void cachedBatchWithCachesMatchesTopTxInfo() {
+    DijkstraTx.DecodedTransaction decoded =
+        decode(guardedTransaction(WELLFORMED, 1, List.of()), LeiosPrototype.W42);
+    Map<Transaction.Input, UtxoEntry> utxo = utxo();
+    byte[] sh = WELLFORMED.scriptHash();
+    V4TxInfoBuilder.Pointer pointer = new V4TxInfoBuilder.Pointer(V4TxInfoBuilder.Tag.GUARDING, 1);
+    Map<V4TxInfoBuilder.Pointer, byte[]> hashes = Map.of(pointer, sh);
+    V4TxInfoBuilder.Level level =
+        new V4TxInfoBuilder.Level(
+            decoded.body(),
+            List.of(new V4TxInfoBuilder.Redeemer(pointer, REDEEMER)),
+            List.of(),
+            OptionalLong.empty());
+    PlutusV4Data.TxInfo info = V4TxInfoBuilder.txInfo(level, utxo, SLOTS, hashes);
+    V4TopTxInfoBuilder.LevelInfo top = new V4TopTxInfoBuilder.LevelInfo(level, hashes);
+    byte[] expected = V4TopTxInfoBuilder.topTxInfo(top, info, List.of(), utxo, SLOTS, sh).toData();
+    V4TxInfoBuilder.LevelCache cache = V4TxInfoBuilder.LevelCache.of(decoded.body());
+    V4TopTxInfoBuilder.CachedBatch batch =
+        V4TopTxInfoBuilder.cachedBatch(
+            top, cache, info, List.of(), List.of(), List.of(), utxo, SLOTS);
+    assertArrayEquals(expected, batch.assemble(sh).toData());
   }
 
   /** (+) The W42 witness set types the guarding redeemer and key 8 through one decoder. */

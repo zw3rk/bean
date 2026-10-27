@@ -348,11 +348,17 @@ public final class V4TopTxInfoBuilder {
       List<LevelInfo> subTransactions,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    // One cache per level, shared by the sub-TxInfo translation and the simplified fold below,
+    // so neither sorts nor decodes its views twice.
+    V4TxInfoBuilder.LevelCache topCache = V4TxInfoBuilder.LevelCache.of(top.level().body());
+    List<V4TxInfoBuilder.LevelCache> subCaches = cachesFor(subTransactions);
     return buildBatch(
         top,
+        topCache,
         topTxInfo,
         subTransactions,
-        subTxInfos(subTransactions, utxo, slotTime),
+        subCaches,
+        subTxInfos(subTransactions, subCaches, utxo, slotTime),
         utxo,
         slotTime);
   }
@@ -364,11 +370,88 @@ public final class V4TopTxInfoBuilder {
       List<PlutusV4Data.TxInfo> subInfos,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime) {
+    return buildBatch(
+        top,
+        V4TxInfoBuilder.LevelCache.of(top.level().body()),
+        topTxInfo,
+        subTransactions,
+        cachesFor(subTransactions),
+        subInfos,
+        utxo,
+        slotTime);
+  }
+
+  /**
+   * As {@link #cachedBatch(LevelInfo, PlutusV4Data.TxInfo, List, List, Map, SlotTime)}, over
+   * caller-built {@link V4TxInfoBuilder.LevelCache}s — the top level's, then one per
+   * sub-transaction in order — so the simplified fold reuses the cached withdrawals and direct
+   * deposits instead of re-decoding body key 25 per level. A caller that already holds the caches
+   * it translated with (see {@code DijkstraPhase2.TopContext}) passes them here.
+   */
+  public static CachedBatch cachedBatch(
+      LevelInfo top,
+      V4TxInfoBuilder.LevelCache topCache,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      List<V4TxInfoBuilder.LevelCache> subCaches,
+      List<PlutusV4Data.TxInfo> subInfos,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    Objects.requireNonNull(slotTime, "slotTime");
+    Objects.requireNonNull(topCache, "topCache");
+    Objects.requireNonNull(subCaches, "subCaches");
+    DijkstraTransaction topBody = top.level().body();
+    if (!topBody.prototype().atLeast(LeiosPrototype.W42)) {
+      throw new IllegalStateException(
+          "the Plutus V4 TopTxInfo is a prototype-2026w41 rule (plutus 1.71); this level was"
+              + " decoded under "
+              + topBody.prototype());
+    }
+    if (top.level().subTxIx().isPresent()
+        || topTxInfo.subTxIx().isPresent()
+        || !Arrays.equals(topTxInfo.id(), topBody.txId())) {
+      throw new IllegalArgumentException("the top level and its TxInfo must be the top's");
+    }
+    for (int i = 0; i < subTransactions.size(); i++) {
+      if (!subTransactions.get(i).level().subTxIx().equals(OptionalLong.of(i))) {
+        throw new IllegalArgumentException(
+            "sub-transaction " + i + " must be the level with subTxIx " + i);
+      }
+    }
+    if (subInfos.size() != subTransactions.size() || subCaches.size() != subTransactions.size()) {
+      throw new IllegalArgumentException(
+          "the pre-translated sub-transaction TxInfos and caches must match the sub-transactions"
+              + " in order");
+    }
+    return buildBatch(
+        top, topCache, topTxInfo, subTransactions, subCaches, subInfos, utxo, slotTime);
+  }
+
+  /** One pre-sorted view per sub-transaction, in order. */
+  private static List<V4TxInfoBuilder.LevelCache> cachesFor(List<LevelInfo> subTransactions) {
+    List<V4TxInfoBuilder.LevelCache> caches = new ArrayList<>(subTransactions.size());
+    for (LevelInfo sub : subTransactions) {
+      caches.add(V4TxInfoBuilder.LevelCache.of(sub.level().body()));
+    }
+    return caches;
+  }
+
+  private static CachedBatch buildBatch(
+      LevelInfo top,
+      V4TxInfoBuilder.LevelCache topCache,
+      PlutusV4Data.TxInfo topTxInfo,
+      List<LevelInfo> subTransactions,
+      List<V4TxInfoBuilder.LevelCache> subCaches,
+      List<PlutusV4Data.TxInfo> subInfos,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
     DijkstraTransaction topBody = top.level().body();
 
     // The batch: the sub-transactions in order, then the top (foldMapBatch, :868-873).
     List<LevelInfo> batch = new ArrayList<>(subTransactions);
     batch.add(top);
+    List<V4TxInfoBuilder.LevelCache> batchCaches = new ArrayList<>(subCaches);
+    batchCaches.add(topCache);
     List<PlutusV4Data.TxInfo> batchInfos = new ArrayList<>(subInfos);
     batchInfos.add(topTxInfo);
 
@@ -384,7 +467,7 @@ public final class V4TopTxInfoBuilder {
     return new CachedBatch(
         batch,
         subInfos,
-        simplified(batch, batchInfos, slotTime, batchTopGuards),
+        simplified(batch, batchCaches, batchInfos, slotTime, batchTopGuards),
         V4TxInfoBuilder.accountBalanceIntervals(topBody.startingAccountBalanceIntervalsDecoded()),
         batchTopGuards);
   }
@@ -496,6 +579,7 @@ public final class V4TopTxInfoBuilder {
 
   private static PlutusV4Data.TopTxInfoSimplified simplified(
       List<LevelInfo> batch,
+      List<V4TxInfoBuilder.LevelCache> batchCaches,
       List<PlutusV4Data.TxInfo> batchInfos,
       SlotTime slotTime,
       List<Optional<RequiredTopLevelGuards>> batchTopGuards) {
@@ -546,8 +630,11 @@ public final class V4TopTxInfoBuilder {
                   burns.merge(asset, quantity, BigInteger::add);
                 }
               });
-      withdrawals.add(V4TxInfoBuilder.withdrawals(tx));
-      directDeposits.add(V4TxInfoBuilder.directDeposits(body));
+      // The level's pre-sorted views (see buildBatch): the same lists the TxInfo translation
+      // used, not a fresh decode of body key 25 per level.
+      V4TxInfoBuilder.LevelCache levelCache = batchCaches.get(i);
+      withdrawals.add(levelCache.withdrawals());
+      directDeposits.add(levelCache.directDeposits());
       lower = latest(lower, tx.validityInterval().start());
       upper = earliest(upper, tx.validityInterval().end());
       // R5-S1-017: the batch's single decode (see buildBatch), not a fresh one per guard fold.

@@ -1019,6 +1019,21 @@ public final class DijkstraLedgerValidator {
    * invalid arm consumes the collateral alone.
    */
   public void validate(DijkstraTx.DecodedTransaction decoded, long slot, boolean phase2Valid) {
+    validate(decoded, slot, phase2Valid, null);
+  }
+
+  /**
+   * As {@link #validate(DijkstraTx.DecodedTransaction, long, boolean)}, over an already-decoded
+   * sub-transaction list: admission hands the list {@link DijkstraTxAdmission} decoded back (via
+   * the shared {@code WitnessCache}) instead of re-reading — and re-decoding — it off the body in
+   * phase 1. A {@code null} list falls back to decoding from the body, exactly as before. Every
+   * existing signature stays compatible.
+   */
+  public void validate(
+      DijkstraTx.DecodedTransaction decoded,
+      long slot,
+      boolean phase2Valid,
+      List<SubTransaction> subs) {
     DijkstraTransaction body = decoded.body();
     // One memo per body for the pass: every Dijkstra-only decode below shares it instead of
     // re-decoding its raw CBOR per rule.
@@ -1189,7 +1204,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
 
-    validateWithSubTransactions(decoded, conway, witnessSet, slot, phase2Valid);
+    validateWithSubTransactions(decoded, conway, witnessSet, slot, phase2Valid, subs);
   }
 
   /**
@@ -1356,9 +1371,13 @@ public final class DijkstraLedgerValidator {
       Transaction parentConway,
       WitnessSet parentWits,
       long slot,
-      boolean phase2Valid) {
+      boolean phase2Valid,
+      List<SubTransaction> subsOrNull) {
     DijkstraTransaction parent = decoded.body();
-    List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
+    // Admission already decoded this list and seeded it into the shared WitnessCache: reuse it
+    // instead of re-decoding the sub hierarchy in phase 1.
+    List<SubTransaction> subs =
+        subsOrNull != null ? subsOrNull : parent.subTransactionsDecoded().orElseThrow();
     // One memo per level for the pass: every Dijkstra-only decode below shares it instead of
     // re-decoding its raw CBOR per rule.
     DecodedLevelFields parentFields = new DecodedLevelFields(parent);
