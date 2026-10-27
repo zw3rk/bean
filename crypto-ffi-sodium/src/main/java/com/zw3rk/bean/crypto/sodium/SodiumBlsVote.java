@@ -112,8 +112,9 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   /**
    * The pairing equality {@code e(sig, g2) == e(H_{"Leios"}(aug ‖ message), pk)}. The public key
    * (G2) and signature (G1) are full-validated (encoding, on-curve, prime-order subgroup,
-   * non-identity) via {@link #validG1}/{@link #validG2} before the pairing, so a rogue/small-
-   * subgroup point cannot bypass it. Returns {@code false} (never throws) on malformed input.
+   * non-identity) via {@code Bls12381.checkedG1Affine}/{@code Bls12381.checkedG2Affine} inside the
+   * fused pairing check before the pairing, so a rogue/small-subgroup point cannot bypass it.
+   * Returns {@code false} (never throws) on malformed input.
    */
   @Override
   public boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
@@ -143,21 +144,23 @@ public final class SodiumBlsVote implements BlsVote.Backend {
    * checks {@code finalVerify(ML(H(m), pk), ML(sig, g2))}, i.e. {@code FE(ML(H(m), pk)) ==
    * FE(ML(sig, g2))}; here the right side is computed once per signature and each key's left side
    * once per keyring (lazily), so comparing one signature against every key is one pairing plus
-   * cheap GT equality tests. The point validation is the same {@link #validG1}/{@link #validG2},
-   * and a key that fails it verifies nothing — as {@code verifyUnderDst} returns {@code false}.
+   * cheap GT equality tests. The point validation is the same {@code
+   * Bls12381.checkedG1Affine}/{@code Bls12381.checkedG2Affine} (via {@code
+   * Bls12381.finalExpMillerLoopValidG1}/{@code Bls12381.finalExpMillerLoopValidG2}), and a key that
+   * fails it verifies nothing — as {@code verifyUnderDst} returns {@code false}.
    *
    * <p><b>INVARIANT the split depends on</b> (L-VFLOOD crypto review, 2026-09-25): {@code
    * finalExp}/{@code fp12Equal} are applied ONLY to Miller-loop outputs over points that passed
-   * {@code validG1}/{@code validG2} (and the hash-to-G1 output), NEVER to caller-supplied bytes.
-   * The equivalence with {@code finalVerify} does NOT hold for arbitrary Fp12 input — {@code
-   * finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0), finalExp(0))} is true — and
-   * {@code validG1} is load-bearing on both paths: without it a cofactor-malleated {@code sig +
-   * T1}, or identity points, pair like genuine ones. A {@code pk + T2} key does not (the ate Miller
-   * loop is not bilinear off G2), so {@code validG2} is defence in depth here, as it is in {@code
-   * verifyUnderDst}; it becomes attacker-facing if committee keys ever come from on-chain
-   * registration. Keep both guards. {@code
+   * {@code Bls12381.checkedG1Affine}/{@code Bls12381.checkedG2Affine} (and the hash-to-G1 output),
+   * NEVER to caller-supplied bytes. The equivalence with {@code finalVerify} does NOT hold for
+   * arbitrary Fp12 input — {@code finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0),
+   * finalExp(0))} is true — and {@code checkedG1Affine} is load-bearing on both paths: without it a
+   * cofactor-malleated {@code sig + T1}, or identity points, pair like genuine ones. A {@code pk +
+   * T2} key does not (the ate Miller loop is not bilinear off G2), so {@code checkedG2Affine} is
+   * defence in depth here, as it is in {@code verifyUnderDst}; it becomes attacker-facing if
+   * committee keys ever come from on-chain registration. Keep both guards. {@code
    * DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails when {@code
-   * validG1} is dropped; no verdict-level test can observe {@code validG2} alone.
+   * checkedG1Affine} is dropped; no verdict-level test can observe {@code checkedG2Affine} alone.
    */
   @Override
   public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
@@ -267,14 +270,17 @@ public final class SodiumBlsVote implements BlsVote.Backend {
 
   @Override
   public byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
-    byte[] h = hashSigs(sigmaEids);
-    BigInteger[] scalars = new BigInteger[sigmaEids.size()];
-    for (int i = 0; i < scalars.length; i++) {
-      scalars[i] = BlsVote.hashIndexScalar(i, h);
-    }
-    byte[] sigmaTildeEid = transformedSumG1(sigmaEids, scalars);
+    // T130: one fused pass — each non-persistent signature is uncompressed + subgroup-checked
+    // once for the hash AND the sum, not once each.
+    Bls12381.HashedSum eid =
+        Bls12381.hashAndTransformedSumValidG1(
+            sigmaEids, newSha256(), h -> scalarsFor(sigmaEids.size(), h));
     byte[] sigmaTildeM = aggregateSignatures(sigmaMs);
-    return new byte[][] {sigmaTildeEid, sigmaTildeM};
+    // T131: refuse an identity aggregate — a certificate must never embed the point at infinity.
+    if (eid.sum() == null || sigmaTildeM == null) {
+      throw new IllegalStateException("genCertFa: an aggregate cancelled to the identity point");
+    }
+    return new byte[][] {eid.sum(), sigmaTildeM};
   }
 
   @Override
@@ -291,15 +297,21 @@ public final class SodiumBlsVote implements BlsVote.Backend {
       return false;
     }
     try {
-      byte[] h = hashSigs(nonPersistentSigmaEids);
-      BigInteger[] scalars = new BigInteger[nonPersistentKeys.size()];
-      for (int i = 0; i < scalars.length; i++) {
-        scalars[i] = BlsVote.hashIndexScalar(i, h);
+      // T130: one fused pass, as in genCertFa; the G2 leg reuses the same hash-derived scalars.
+      Bls12381.HashedSum hashed =
+          Bls12381.hashAndTransformedSumValidG1(
+              nonPersistentSigmaEids, newSha256(), h -> scalarsFor(nonPersistentKeys.size(), h));
+      if (hashed.sum() == null) {
+        return false; // T131: the eligibility aggregate is the point at infinity
       }
-      byte[] sigmaTildeEid = transformedSumG1(nonPersistentSigmaEids, scalars);
-      byte[] pk1 = transformedSumG2(nonPersistentKeys, scalars);
+      byte[] pk1 =
+          transformedSumG2(nonPersistentKeys, scalarsFor(nonPersistentKeys.size(), hashed.hash()));
       byte[] pk = aggregatePublicKeys(allPublicKeys);
-      return verifyLeios(pk1, eid, EMPTY, sigmaTildeEid)
+      // T131: a null aggregate (identity-cancelled keys) verifies nothing.
+      if (pk1 == null || pk == null) {
+        return false;
+      }
+      return verifyLeios(pk1, eid, EMPTY, hashed.sum())
           && verifyLeios(pk, eid, ebHash, sigmaTildeM);
     } catch (RuntimeException e) {
       return false;
@@ -375,6 +387,15 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return out;
   }
 
+  /** {@code h = hashSigs} scalars, one per signer, in canonical order. */
+  private static BigInteger[] scalarsFor(int count, byte[] h) {
+    BigInteger[] scalars = new BigInteger[count];
+    for (int i = 0; i < scalars.length; i++) {
+      scalars[i] = BlsVote.hashIndexScalar(i, h);
+    }
+    return scalars;
+  }
+
   /** {@code Σ scalars[i] · points[i]} in G1 — each point validated (subgroup) before use. */
   private static byte[] transformedSumG1(List<byte[]> points, BigInteger[] scalars) {
     return Bls12381.transformedSumValidG1(points, scalars);
@@ -399,43 +420,6 @@ public final class SodiumBlsVote implements BlsVote.Backend {
       throw new IllegalArgumentException("secret key reduces to zero mod the group order");
     }
     return m;
-  }
-
-  /**
-   * CBOR/ZCash compressed-point encoding: bit 6 (0x40) of the first byte flags the point at
-   * infinity.
-   */
-  private static final int INFINITY_FLAG = 0x40;
-
-  /**
-   * Validate an attacker-supplied compressed G1 point and return its canonical bytes: correct
-   * length, canonical encoding, on-curve, in the prime-order subgroup, and not the identity. {@link
-   * Bls12381#g1Uncompress} performs the encoding/on-curve/subgroup checks (throwing otherwise); the
-   * identity (which <em>is</em> in the subgroup) is rejected explicitly so a rogue identity element
-   * cannot be smuggled into a pairing.
-   */
-  private static byte[] validG1(byte[] point) {
-    if (point.length != SIGNATURE_SIZE) {
-      throw new IllegalArgumentException("G1 point must be " + SIGNATURE_SIZE + " bytes");
-    }
-    if ((point[0] & INFINITY_FLAG) != 0) {
-      throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
-    }
-    return Bls12381.g1Uncompress(point); // on-curve + prime-order subgroup, else throws
-  }
-
-  /**
-   * Validate an attacker-supplied compressed G2 point and return its canonical bytes; see {@link
-   * #validG1}.
-   */
-  private static byte[] validG2(byte[] point) {
-    if (point.length != PUBLIC_KEY_SIZE) {
-      throw new IllegalArgumentException("G2 point must be " + PUBLIC_KEY_SIZE + " bytes");
-    }
-    if ((point[0] & INFINITY_FLAG) != 0) {
-      throw new IllegalArgumentException("G2 point is the identity (point at infinity)");
-    }
-    return Bls12381.g2Uncompress(point); // on-curve + prime-order subgroup, else throws
   }
 
   // Aggregation validates every input point (subgroup + non-identity) before adding it, so an

@@ -158,6 +158,18 @@ public final class ChainDb implements AutoCloseable {
    */
   private static final int CLOSE_DRAIN_MAX_RETRIES = 10;
 
+  /**
+   * T122: how long the close drain waits for a re-anchor fence straddling {@link #close} to clear
+   * before giving up with {@code > k} blocks still volatile. A trusted re-anchor ({@code
+   * reanchorPauses > 0}) pauses the settler, so the drain's {@code settleOldestBeyondK} {@code
+   * false} then means "paused", not "drained" — the drain waits (bounded by this deadline) instead
+   * of breaking early.
+   */
+  static final long CLOSE_DRAIN_FENCE_WAIT_MS = 10_000;
+
+  /** T122: re-check cadence while the close drain waits on a straddling re-anchor fence. */
+  private static final long CLOSE_DRAIN_FENCE_POLL_MS = 20;
+
   private final ImmutableDb immutable;
   private final int k;
 
@@ -283,6 +295,15 @@ public final class ChainDb implements AutoCloseable {
    * #close} after the stores are shut, so the caller learns the close was not clean.
    */
   private volatile RuntimeException closeDrainFailure;
+
+  /**
+   * T122: the close drain stopped while a re-anchor fence still held the settler paused (the fence
+   * outlived {@link #CLOSE_DRAIN_FENCE_WAIT_MS}), leaving {@code > k} blocks volatile. Distinct
+   * from {@link #closeDrainFailure} (a settle threw): no settle failed, the drain was fenced out.
+   * Read by {@link #persistVolatileFragment} so its warning names the fence instead of
+   * misattributing the {@code > k} fragment to a settle failure.
+   */
+  private volatile boolean closeDrainFenced;
 
   // Count of fenced re-anchors currently PAUSING the settler (rollbackTo / switchToFork past
   // the volatile fragment, between beginReanchor and endReanchor). While > 0 the settler will
@@ -875,12 +896,44 @@ public final class ChainDb implements AutoCloseable {
     // transient failure is retried with a bounded backoff, and only a terminal one stops the
     // drain: it is recorded in closeDrainFailure for close() to rethrow, with
     // immutable.close()'s force as the durability backstop.
+    //
+    // <p>T122: settleOldestBeyondK() returns false both when drained (fragment.count() <= k) AND
+    // when paused by a re-anchor fence (reanchorPauses > 0). A fence straddling close() must not
+    // end the drain early with > k blocks still volatile: the drain waits for the fence (bounded
+    // by CLOSE_DRAIN_FENCE_WAIT_MS), and only warns truthfully if the deadline expires fenced.
     int drainFailures = 0; // consecutive close-drain settle failures; progress clears it
     long drainBackoffMs = 0;
+    long fenceDeadlineNanos = System.nanoTime() + CLOSE_DRAIN_FENCE_WAIT_MS * 1_000_000L;
     while (true) {
       try {
         if (!settleOldestBeyondK()) {
-          break; // drained back to <= k
+          boolean drained;
+          boolean fenced;
+          synchronized (this) {
+            drained = fragment.count() <= k;
+            fenced = !drained && reanchorPauses > 0;
+          }
+          if (drained) {
+            break; // drained back to <= k
+          }
+          if (!fenced) {
+            // A tail-truncate (or a fence edge) landed between the settle peek and this check —
+            // re-check rather than stop with work remaining.
+            parkQuietly(CLOSE_DRAIN_FENCE_POLL_MS);
+            continue;
+          }
+          if (System.nanoTime() >= fenceDeadlineNanos) {
+            closeDrainFenced = true;
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "chaindb-settler: close drain stopped while a re-anchor fence still held the"
+                    + " settler paused (fragment > k left volatile)");
+            break;
+          }
+          // Paused by a straddling re-anchor fence with work remaining — wait for endReanchor
+          // (bounded by the close deadline above), then retry the settle.
+          parkQuietly(CLOSE_DRAIN_FENCE_POLL_MS);
+          continue;
         }
         drainFailures = 0;
         drainBackoffMs = 0;
@@ -2321,18 +2374,24 @@ public final class ChainDb implements AutoCloseable {
                           : volatileRecoveryParent.hash().clone());
     }
     if (snapshot.size() > k) {
-      // The close drain failed partway (see closeDrainFailure): a > k fragment would write a
-      // sidecar reloadVolatileFragment rejects (it reads with maximumBlocks k), i.e. a file that
-      // can never resume and would shadow nothing. Leave any earlier sidecar alone — the reload
-      // validates its anchor, so a stale one is discarded safely — and let the next restart
-      // re-follow the window.
+      // The close drain did not finish (see closeDrainFailure / closeDrainFenced): a > k fragment
+      // would write a sidecar reloadVolatileFragment rejects (it reads with maximumBlocks k),
+      // i.e. a file that can never resume and would shadow nothing. Leave any earlier sidecar
+      // alone — the reload validates its anchor, so a stale one is discarded safely — and let the
+      // next restart re-follow the window.
+      String drainCause =
+          closeDrainFenced
+              ? "a re-anchor fence that outlived the close drain"
+              : "a failed close drain";
       LOG.log(
           System.Logger.Level.WARNING,
           "↻ fast-restart: skipping the volatile-fragment sidecar (fragment "
               + snapshot.size()
               + " > k "
               + k
-              + " after a failed close drain): the next restart re-follows the window");
+              + " after "
+              + drainCause
+              + "): the next restart re-follows the window");
       return;
     }
     try {

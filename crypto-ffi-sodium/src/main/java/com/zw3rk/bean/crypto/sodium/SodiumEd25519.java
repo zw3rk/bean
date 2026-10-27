@@ -112,8 +112,11 @@ public final class SodiumEd25519 implements Ed25519.Backend {
     MemorySegment message(int length) {
       int need = Math.max(1, length); // a valid pointer even for an empty message (mlen 0)
       if (need > msgCapacity) {
-        msg = Arena.ofAuto().allocate(need);
-        msgCapacity = need;
+        // T150: grow geometrically (matching SodiumBlake2b.Scratch.input) — exact-need growth
+        // re-allocates on every new maximum, so a ramp of message sizes costs O(n²) copies.
+        long cap = Math.max(need, msgCapacity * 2);
+        msg = Arena.ofAuto().allocate(cap);
+        msgCapacity = cap;
       }
       return msg;
     }

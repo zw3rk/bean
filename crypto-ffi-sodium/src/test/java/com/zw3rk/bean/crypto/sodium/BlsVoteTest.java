@@ -115,8 +115,9 @@ final class BlsVoteTest {
   // Verification must reject points that are not in the prime-order subgroup, and the identity
   // (point at infinity). The on-curve-only pairing path would otherwise accept them — the off-
   // subgroup rejection is delegated to Bls12381.g1Uncompress/g2Uncompress (the P1_IN_G1/P2_IN_G2
-  // check), which validG1/validG2 invoke; these tests cover the identity element (a concrete
-  // forgery), rogue keys that sum to the identity, and malformed encodings.
+  // check), which the fused checkedG1Affine/checkedG2Affine paths perform; these tests cover the
+  // identity element (a concrete forgery), rogue keys that sum to the identity, and malformed
+  // encodings.
 
   /** blst-compressed point at infinity: compression flag (0x80) + infinity flag (0x40), x = 0. */
   private static byte[] g1Identity() {

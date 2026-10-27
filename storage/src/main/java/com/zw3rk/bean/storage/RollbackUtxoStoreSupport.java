@@ -225,6 +225,44 @@ final class RollbackUtxoStoreSupport {
   }
 
   /**
+   * T134: drain {@code output} into {@code channel}, refusing a zero-or-negative write with bytes
+   * still outstanding — a 0-returning channel would spin the caller's loop forever, and a {@code
+   * -1} (closed) write must fail loudly rather than loop. Package-visible so a regression test can
+   * drive it with a fault-injecting channel.
+   */
+  static void writeFully(SeekableByteChannel channel, java.nio.ByteBuffer output, String what)
+      throws IOException {
+    while (output.hasRemaining()) {
+      if (channel.write(output) <= 0) {
+        throw new IOException("short write " + what);
+      }
+    }
+  }
+
+  /**
+   * T134: fill {@code bytes} from {@code channel}, refusing a zero-byte read with progress still
+   * outstanding — a 0-returning channel would spin the caller's loop forever. A {@code -1} EOF
+   * surfaces the caller's {@code truncated} failure (whose exact type and message each site keeps);
+   * the stall refusal is always an {@link IOException}. Package-visible so a regression test can
+   * drive it with a fault-injecting channel.
+   */
+  static <E extends Throwable> void readFully(
+      SeekableByteChannel channel,
+      java.nio.ByteBuffer bytes,
+      java.util.function.Supplier<E> truncated)
+      throws IOException, E {
+    while (bytes.hasRemaining()) {
+      int n = channel.read(bytes);
+      if (n < 0) {
+        throw truncated.get();
+      }
+      if (n == 0) {
+        throw new IOException("channel stalled (zero-byte progress with bytes still outstanding)");
+      }
+    }
+  }
+
+  /**
    * Stable handle-relative access to one provider-owned directory.
    *
    * <p>Java cannot exclude an uncooperative same-UID process from renaming entries in a directory
@@ -404,12 +442,14 @@ final class RollbackUtxoStoreSupport {
               label + " violates its fixed size bound");
         }
         java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(Math.toIntExact(size));
-        while (bytes.hasRemaining()) {
-          if (channel.read(bytes) < 0) {
-            throw new RollbackUtxoStore.CorruptStoreException(
-                label + " was truncated while being read");
-          }
-        }
+        // T134: refuse a zero-byte read with progress still outstanding (a 0-returning channel
+        // would spin the read loop forever); the < 0 EOF/truncated failure is unchanged.
+        readFully(
+            channel,
+            bytes,
+            () ->
+                new RollbackUtxoStore.CorruptStoreException(
+                    label + " was truncated while being read"));
         if (channel.read(java.nio.ByteBuffer.allocate(1)) != -1) {
           throw new RollbackUtxoStore.CorruptStoreException(label + " grew while being read");
         }
@@ -566,11 +606,9 @@ final class RollbackUtxoStoreSupport {
           throw new IOException("durability-test file is too large");
         }
         java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate((int) size);
-        while (bytes.hasRemaining()) {
-          if (input.read(bytes) < 0) {
-            throw new EOFException("durability-test file was truncated");
-          }
-        }
+        // T134: refuse a zero-byte read with progress still outstanding (a 0-returning channel
+        // would spin the read loop forever); the < 0 EOF/truncated handling is unchanged.
+        readFully(input, bytes, () -> new EOFException("durability-test file was truncated"));
         return bytes.array();
       }
     }
@@ -721,9 +759,9 @@ final class RollbackUtxoStoreSupport {
                   Path.of(file.getKey()),
                   Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
             java.nio.ByteBuffer bytes = java.nio.ByteBuffer.wrap(file.getValue());
-            while (bytes.hasRemaining()) {
-              output.write(bytes);
-            }
+            // T134: refuse a zero-or-negative write with bytes still outstanding (a 0-returning
+            // channel would spin the write loop forever) instead of hanging the restore.
+            writeFully(output, bytes, "restoring durability-test file " + file.getKey());
           }
         }
       } catch (IOException failure) {
@@ -1570,9 +1608,9 @@ final class RollbackUtxoStoreSupport {
               .put(body)
               .putInt((int) checksum.getValue())
               .flip();
-      while (output.hasRemaining()) {
-        channel.write(output);
-      }
+      // T134: refuse a zero-or-negative write with bytes still outstanding (a 0-returning
+      // channel would spin the write loop forever) instead of hanging the store write.
+      writeFully(channel, output, "to " + label + " temporary file");
       channel.force(true);
       fault(afterTemporaryFsync);
     } catch (IOException failure) {

@@ -86,7 +86,18 @@ public record TPraosHeader(
   public static final int HEADER_BODY_FIELDS = 15;
 
   /**
-   * Decode a TPraos header from its CBOR bytes ({@code [header_body(15), kes_signature]}).
+   * A TPraos header decoded together with the exact raw {@code header_body} bytes (T155): the
+   * KES-signed message. The body span is captured by position (not by re-walking the bytes), so one
+   * pass yields both the header and the message the KES signature covers — including the
+   * indefinite-length break byte when the body uses the {@code 9f ... ff} form. The bytes are a
+   * fresh copy; treat the accessor's reference as read-only, like every other {@code byte[]}
+   * accessor on this type.
+   */
+  public record DecodedWithBody(TPraosHeader header, byte[] bodyBytes) {}
+
+  /**
+   * Decode a TPraos header from its CBOR bytes ({@code [header_body(15), kes_signature]}),
+   * capturing the exact raw {@code header_body} bytes in the same single pass (T155).
    *
    * <p>CON13-1: both records accept the definite- <em>and</em> indefinite-length forms, mirroring
    * {@code decodeRecordNamed} (the outer and {@code header_body} arrays may each be {@code 9f ...
@@ -95,11 +106,12 @@ public record TPraosHeader(
    *
    * @throws IllegalArgumentException if the bytes are not a 15-field TPraos header
    */
-  public static TPraosHeader decode(byte[] headerCbor) {
+  public static DecodedWithBody decodeWithBodyBytes(byte[] headerCbor) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(headerCbor));
       StrictCborReader s = new StrictCborReader(r);
       boolean outerIndef = s.readRecordHeader(2);
+      long bodyStart = r.position();
       boolean bodyIndef = s.readRecordHeader(HEADER_BODY_FIELDS);
       long blockNo = r.readUInt();
       long slot = r.readUInt();
@@ -124,33 +136,52 @@ public record TPraosHeader(
       int protocolMajor = Math.toIntExact(major);
       int protocolMinor = (int) minor;
       s.readRecordEnd(bodyIndef);
+      // T155: the KES-signed message is exactly this span — the raw item the old two-walk
+      // verify path captured with a second pass (readRawItem), break byte included.
+      byte[] bodyBytes = r.copyBytes(bodyStart, r.position());
       byte[] kesSignature = bytes(r);
       s.readRecordEnd(outerIndef);
       if (r.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after TPraos header");
       }
-      return new TPraosHeader(
-          blockNo,
-          slot,
-          prevHash,
-          issuerVkey,
-          vrfVkey,
-          nonceVrf,
-          leaderVrf,
-          blockBodySize,
-          blockBodyHash,
-          ocertHotVkey,
-          ocertN,
-          ocertKesPeriod,
-          ocertSigma,
-          protocolMajor,
-          protocolMinor,
-          kesSignature);
+      return new DecodedWithBody(
+          new TPraosHeader(
+              blockNo,
+              slot,
+              prevHash,
+              issuerVkey,
+              vrfVkey,
+              nonceVrf,
+              leaderVrf,
+              blockBodySize,
+              blockBodyHash,
+              ocertHotVkey,
+              ocertN,
+              ocertKesPeriod,
+              ocertSigma,
+              protocolMajor,
+              protocolMinor,
+              kesSignature),
+          bodyBytes);
     } catch (IllegalArgumentException e) {
       throw e;
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("malformed TPraos header", e);
     }
+  }
+
+  /**
+   * Decode a TPraos header from its CBOR bytes ({@code [header_body(15), kes_signature]}).
+   *
+   * <p>CON13-1: both records accept the definite- <em>and</em> indefinite-length forms, mirroring
+   * {@code decodeRecordNamed} (the outer and {@code header_body} arrays may each be {@code 9f ...
+   * ff}). CON13-2: {@code protocolMinor} is the unsigned {@code Word32} bit pattern (values up to
+   * {@code 0xFFFF_FFFF} decode; {@link #protocolMinorWord32()} is its value).
+   *
+   * @throws IllegalArgumentException if the bytes are not a 15-field TPraos header
+   */
+  public static TPraosHeader decode(byte[] headerCbor) {
+    return decodeWithBodyBytes(headerCbor).header();
   }
 
   private static byte[] bytes(CborReader r) {

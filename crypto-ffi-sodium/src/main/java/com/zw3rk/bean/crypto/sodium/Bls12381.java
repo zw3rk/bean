@@ -395,10 +395,10 @@ public final class Bls12381 {
   }
 
   /**
-   * Validate a 48-byte compressed G1 signature exactly as {@code SodiumBlsVote.validG1} does
-   * (length, non-identity, on-curve, subgroup) and return its 96-byte uncompressed serialization in
-   * a single arena — the fused {@code g1Serialize(validG1(sig))} behind {@code hashSigs}, without
-   * the intermediate compressed round-trip.
+   * Validate a 48-byte compressed G1 signature (length, non-identity, on-curve, subgroup — {@link
+   * #checkedG1Affine}) and return its 96-byte uncompressed serialization in a single arena — the
+   * fused validate-then-serialize behind {@code hashSigs}, without the intermediate compressed
+   * round-trip.
    */
   static byte[] g1SerializeValidated(byte[] sig) {
     if (sig.length != COMP_G1) {
@@ -701,18 +701,17 @@ public final class Bls12381 {
   // operate → compress, per point per op). These helpers perform each composite in ONE
   // Arena.ofConfined() over native structs. Package-private: only SodiumBlsVote calls them.
   //
-  // <p>Validation is exactly the single-op path's: the compressed-length checks (with
-  // SodiumBlsVote's validG1/validG2 messages, including its NullPointerException on a null
-  // point), the {@code (pt[0] & INFINITY_FLAG) == 0} identity checks, the uncompress {@code ==
-  // BLST_SUCCESS} checks, and the affine-in-subgroup checks. Only the ALLOCATION pattern
-  // changes: what the behaviour was (bytes, verdicts, thrown vs returned outcomes) is what it
-  // stays.
+  // <p>Validation is exactly the single-op path's: the compressed-length checks (with the same
+  // messages and the NullPointerException on a null point), the {@code (pt[0] & INFINITY_FLAG)
+  // == 0} identity checks, the uncompress {@code == BLST_SUCCESS} checks, and the
+  // affine-in-subgroup checks. Only the ALLOCATION pattern changes: what the behaviour was
+  // (bytes, verdicts, thrown vs returned outcomes) is what it stays.
 
   /**
-   * Uncompress and subgroup-check a compressed G1 point, returning its affine struct. Throws
-   * exactly as the chained {@code validG1} + {@code decodeG1Affine} did (including the
-   * NullPointerException on a null point); the subgroup-failure message duplicates {@link
-   * #g1Uncompress}'s and must stay in sync with it.
+   * Uncompress and subgroup-check a compressed G1 point, returning its affine struct. Throws on a
+   * null point (NullPointerException), a wrong length, an identity point, an undecodable point, or
+   * a point outside the subgroup; the subgroup-failure message duplicates {@link #g1Uncompress}'s
+   * and must stay in sync with it.
    */
   private static MemorySegment checkedG1Affine(Arena arena, byte[] pt) {
     MemorySegment in = arena.allocate(COMP_G1);
@@ -751,9 +750,10 @@ public final class Bls12381 {
   }
 
   /**
-   * Uncompress and subgroup-check a compressed G2 point, returning its affine struct. Throws
-   * exactly as the chained {@code validG2} + {@code decodeG2Affine} did; the subgroup-failure
-   * message duplicates {@link #g2Uncompress}'s and must stay in sync with it.
+   * Uncompress and subgroup-check a compressed G2 point, returning its affine struct. Throws on a
+   * null point (NullPointerException), a wrong length, an identity point, an undecodable point, or
+   * a point outside the subgroup; the subgroup-failure message duplicates {@link #g2Uncompress}'s
+   * and must stay in sync with it.
    */
   private static MemorySegment checkedG2Affine(Arena arena, byte[] pt) {
     MemorySegment in = arena.allocate(COMP_G2);
@@ -795,7 +795,7 @@ public final class Bls12381 {
    * The pairing equality {@code e(H_dst(msg), pk) == e(sig, g2)} in a single arena: uncompress and
    * subgroup-check {@code pkG2} and {@code sigG1}, hash {@code msg} under {@code dst}, run the two
    * Miller loops and the final verification. Returns {@code false} on any malformed input, exactly
-   * as the chained validG1/validG2 + hash + millerLoop + finalVerify did behind its {@code catch
+   * as the old validate + hash + millerLoop + finalVerify chain did behind its {@code catch
    * (RuntimeException) → false}; unexpected native failures propagate as unchecked, as {@link
    * #rethrow} surfaces them on the single-op path.
    *
@@ -851,8 +851,8 @@ public final class Bls12381 {
 
   /**
    * Plain G1 sum of validated compressed points in one arena — the fused {@code foldG1}: every
-   * input carries the exact {@code validG1} validation above, and {@code null} is returned when the
-   * inputs cancel to the identity (CRY33-1), exactly as the chained adds did. The input must be
+   * input carries the {@link #checkedG1Affine} validation above, and {@code null} is returned when
+   * the inputs cancel to the identity (CRY33-1), exactly as the chained adds did. The input must be
    * non-empty (callers reject the empty set before delegating, as before).
    */
   static byte[] foldValidG1(List<byte[]> points) {
@@ -905,10 +905,10 @@ public final class Bls12381 {
 
   /**
    * {@code Σ scalars[i] · points[i]} in G1 in one arena — the fused {@code transformedSumG1}: every
-   * point carries the exact {@code validG1} validation above, each scalar is reduced mod r into 32
-   * little-endian bytes exactly as {@code g1ScalarMul} does (a scalar of one skips the mult, which
-   * is the identity — byte-identical), and an empty input returns {@code null}, exactly as the
-   * chained scalar-mults and adds did.
+   * point carries the {@link #checkedG1Affine} validation above, each scalar is reduced mod r into
+   * 32 little-endian bytes exactly as {@code g1ScalarMul} does (a scalar of one skips the mult,
+   * which is the identity — byte-identical), and an empty input returns {@code null}, exactly as
+   * the chained scalar-mults and adds did.
    */
   static byte[] transformedSumValidG1(List<byte[]> points, BigInteger[] scalars) {
     if (points.isEmpty()) {
@@ -934,7 +934,10 @@ public final class Bls12381 {
           P1_ADD.invokeExact(acc, acc, proj);
         }
       }
-      return compressG1(arena, acc);
+      // T131: like foldValidG1 — inputs that cancel to the identity must surface as null, never
+      // as the compressed infinity (a certificate must never embed the point at infinity).
+      byte[] out = compressG1(arena, acc);
+      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_multiScalarMul", t);
     }
@@ -968,7 +971,10 @@ public final class Bls12381 {
           P2_ADD.invokeExact(acc, acc, proj);
         }
       }
-      return compressG2(arena, acc);
+      // T131: like foldValidG2 — inputs that cancel to the identity must surface as null, never
+      // as the compressed infinity (a certificate must never embed the point at infinity).
+      byte[] out = compressG2(arena, acc);
+      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_multiScalarMul", t);
     }
@@ -1016,7 +1022,7 @@ public final class Bls12381 {
 
   /**
    * Hash validated G1 signatures in their 96-byte uncompressed form into {@code sha} in a single
-   * arena — the fused {@code hashSigs}: every signature carries the exact {@code validG1}
+   * arena — the fused {@code hashSigs}: every signature carries the {@link #checkedG1Affine}
    * validation above, and an empty input hashes nothing (as the chained per-signature loop did).
    * Package-private: only SodiumBlsVote calls it.
    */
@@ -1037,6 +1043,69 @@ public final class Bls12381 {
       }
     } catch (Throwable t) {
       throw rethrow("bls12_381_g1_serialize", t);
+    }
+  }
+
+  /**
+   * The fused {@code hashSigs + transformedSumValidG1} result (T130): the {@code hash_sigs} digest
+   * the per-signer scalars derive from, and the transformed sum itself ({@code null} when it
+   * cancels to the identity — T131).
+   */
+  record HashedSum(byte[] hash, byte[] sum) {}
+
+  /**
+   * T130: fused {@code hashSigs + transformedSumValidG1} for one certificate's non-persistent
+   * eligibility signatures. Each signature is uncompressed and subgroup-checked exactly ONCE: the
+   * first pass validates every point, feeds its 96-byte uncompressed form to {@code sha}, and
+   * stashes the validated affine on the heap; after the digest the caller's {@code scalarsOfHash}
+   * derives the per-signer scalars from it (exactly as the two-call path did), and the second pass
+   * multiplies and accumulates from the stashed affines — no second uncompress/subgroup check.
+   * Package-private: only SodiumBlsVote calls it.
+   */
+  static HashedSum hashAndTransformedSumValidG1(
+      List<byte[]> sigs,
+      java.security.MessageDigest sha,
+      java.util.function.Function<byte[], BigInteger[]> scalarsOfHash) {
+    if (sigs.isEmpty()) {
+      return new HashedSum(sha.digest(), null);
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment affine = arena.allocate(P1_AFFINE);
+      MemorySegment ser = arena.allocate(UNCOMP_G1);
+      byte[] buf = new byte[UNCOMP_G1];
+      byte[][] validated = new byte[sigs.size()][];
+      for (int i = 0, n = sigs.size(); i < n; i++) {
+        checkedG1AffineInto(in, affine, sigs.get(i));
+        P1_AFFINE_SERIALIZE.invokeExact(ser, affine);
+        MemorySegment.copy(ser, ValueLayout.JAVA_BYTE, 0, buf, 0, UNCOMP_G1);
+        sha.update(buf, 0, UNCOMP_G1);
+        validated[i] = affine.toArray(ValueLayout.JAVA_BYTE);
+      }
+      byte[] h = sha.digest();
+      BigInteger[] scalars = scalarsOfHash.apply(h);
+      MemorySegment acc = arena.allocate(P1);
+      MemorySegment proj = arena.allocate(P1);
+      MemorySegment affSeg = arena.allocate(P1_AFFINE);
+      MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
+      for (int i = 0, n = sigs.size(); i < n; i++) {
+        MemorySegment.copy(validated[i], 0, affSeg, ValueLayout.JAVA_BYTE, 0, (int) P1_AFFINE);
+        P1_FROM_AFFINE.invokeExact(proj, affSeg);
+        if (!BigInteger.ONE.equals(scalars[i])) {
+          scalarSeg.fill((byte) 0);
+          writeScalarLE(scalarSeg, scalars[i]);
+          P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+        }
+        if (i == 0) {
+          MemorySegment.copy(proj, 0, acc, 0, P1);
+        } else {
+          P1_ADD.invokeExact(acc, acc, proj);
+        }
+      }
+      byte[] out = compressG1(arena, acc);
+      return new HashedSum(h, (out[0] & INFINITY_FLAG) != 0 ? null : out);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_multiScalarMul", t);
     }
   }
 

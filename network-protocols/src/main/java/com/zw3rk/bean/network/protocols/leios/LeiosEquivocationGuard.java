@@ -17,10 +17,10 @@
 package com.zw3rk.bean.network.protocols.leios;
 
 import java.nio.ByteBuffer;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Detects Endorser-Block <b>equivocation</b> (CIP-0164 §8; M8.1/M8.5): a producer that diffuses two
@@ -30,23 +30,60 @@ import java.util.Set;
  * from the split.
  *
  * <p>This tracks the EB hashes seen per slot and answers "is this slot equivocated?" / "should I
- * relay this EB?". <b>Mutable, confined</b>: mutable state is permitted only when it stays
- * confined to one owner, so this type is not thread-safe and callers must guard it externally.
- * Pure, freeze-independent.
+ * relay this EB?". <b>Mutable, confined</b>: mutable state is permitted only when it stays confined
+ * to one owner, so this type is not thread-safe and callers must guard it externally. Pure,
+ * freeze-independent.
  */
 public final class LeiosEquivocationGuard {
 
-  /** slot → distinct EB hashes seen for that slot. */
-  private final Map<Long, Set<ByteBuffer>> seenBySlot = new HashMap<>();
+  /**
+   * Default retention window: how many of the most recent slots stay tracked. Slots announce at
+   * most one EB each, so this caps memory at ~{@code MAX_RETAINED_SLOTS} small hash sets; older
+   * slots age out of both equivocation detection and relay refusal. T143: the map was previously
+   * unbounded and grew with every announced slot for the node's whole life.
+   */
+  public static final int MAX_RETAINED_SLOTS = 4096;
+
+  /** slot → distinct EB hashes seen for that slot, oldest slot first. */
+  private final NavigableMap<Long, Set<ByteBuffer>> seenBySlot = new TreeMap<>();
+
+  /** How many of the most recent slots stay tracked (see {@link #MAX_RETAINED_SLOTS}). */
+  private final int maxRetainedSlots;
+
+  /** A guard with the default retention window ({@link #MAX_RETAINED_SLOTS}). */
+  public LeiosEquivocationGuard() {
+    this(MAX_RETAINED_SLOTS);
+  }
+
+  /**
+   * A guard retaining at most {@code maxRetainedSlots} of the most recent slots; older slots are
+   * evicted (oldest first) as newer ones arrive, so equivocation detection only spans the window.
+   */
+  public LeiosEquivocationGuard(int maxRetainedSlots) {
+    if (maxRetainedSlots <= 0) {
+      throw new IllegalArgumentException(
+          "maxRetainedSlots must be positive, got " + maxRetainedSlots);
+    }
+    this.maxRetainedSlots = maxRetainedSlots;
+  }
 
   /**
    * Record that {@code ebHash} was observed for {@code slot}; returns {@code true} iff the slot is
-   * now equivocated (≥2 distinct EB hashes). Observing the same hash again is idempotent.
+   * now equivocated (≥2 distinct EB hashes). Observing the same hash again is idempotent. Slots
+   * older than the retention window are evicted (oldest first) to keep the map bounded.
    */
   public boolean observe(long slot, byte[] ebHash) {
     Set<ByteBuffer> hashes = seenBySlot.computeIfAbsent(slot, k -> new HashSet<>());
     hashes.add(ByteBuffer.wrap(ebHash.clone()));
+    while (seenBySlot.size() > maxRetainedSlots) {
+      seenBySlot.pollFirstEntry();
+    }
     return hashes.size() >= 2;
+  }
+
+  /** How many slots are currently retained (never above the configured cap). */
+  public int retainedSlotCount() {
+    return seenBySlot.size();
   }
 
   /** Whether the slot is known to be equivocated (≥2 distinct EBs seen). */

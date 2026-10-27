@@ -262,13 +262,25 @@ public record LeiosVotingKey(
       try (SeekableByteChannel channel =
           Files.newByteChannel(
               file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), ownerOnly)) {
-        ByteBuffer bytes = ByteBuffer.wrap(json);
-        while (bytes.hasRemaining()) {
-          channel.write(bytes);
-        }
+        writeAll(channel, ByteBuffer.wrap(json), file);
       }
     } else {
       Files.write(file, json, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+    }
+  }
+
+  /**
+   * T157: drain {@code bytes} into {@code channel}, refusing a zero-or-negative write with bytes
+   * still outstanding — a 0-returning channel would spin the caller's loop forever, hanging (or
+   * silently truncating) the secret-key write. Package-visible so a regression test can drive it
+   * with a fault-injecting channel.
+   */
+  static void writeAll(SeekableByteChannel channel, ByteBuffer bytes, Path file)
+      throws IOException {
+    while (bytes.hasRemaining()) {
+      if (channel.write(bytes) <= 0) {
+        throw new IOException("short write to voting key envelope " + file);
+      }
     }
   }
 

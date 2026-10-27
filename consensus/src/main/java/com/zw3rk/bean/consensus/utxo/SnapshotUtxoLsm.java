@@ -242,6 +242,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private final int undoBound;
 
   /**
+   * Below-frontier-restore seqlock (T118): odd while {@link #restoreSettledBelowFrontier} is
+   * replaying staged keys into the settled backing, even otherwise. The restore mutates the shared
+   * settled backing key by key while the published (truncated or still-orphaned) {@link #head}
+   * stays readable, so a lock-free multi-key query racing it could mix restored values for replayed
+   * keys with orphaned values for not-yet-replayed keys. Lock-free readers therefore spin while the
+   * epoch is odd and re-check it after their query, retrying on change — so every served answer is
+   * wholly pre-rollback or wholly post-rollback, never a half-restored mix. Bumped only by the
+   * single writer ({@link #rollbackTo}, which is synchronized); monotonic, so the ABA wrap that
+   * would defeat the post-query check is unreachable.
+   */
+  private volatile long restoreEpoch;
+
+  /**
    * Test seam (DEF-2 window (a)): invoked once per staged key inside {@link
    * #restoreSettledBelowFrontier}'s apply loop, so a test can inject a mid-restore failure and
    * prove a retried rollback still restores EVERY key (stage-then-commit — the throw precedes the
@@ -433,14 +446,21 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
-    LedgerHandle h = head; // a consistent immutable snapshot for the whole query
-    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
-    for (Transaction.Input w : wanted) {
-      if (h.lookup(w.txIdReadOnly(), w.index()) instanceof UtxoLookup.Present p) {
-        result.put(w, p.value());
+    // T118: retry across a racing below-frontier restore — a query that overlapped one may have
+    // mixed restored values for replayed keys with orphaned values for not-yet-replayed keys.
+    while (true) {
+      long fence = awaitRestoreQuiescent();
+      LedgerHandle h = head; // a consistent immutable snapshot for the whole query
+      Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+      for (Transaction.Input w : wanted) {
+        if (h.lookup(w.txIdReadOnly(), w.index()) instanceof UtxoLookup.Present p) {
+          result.put(w, p.value());
+        }
+      }
+      if (restoreEpoch == fence) {
+        return encodeUtxoMap(result);
       }
     }
-    return encodeUtxoMap(result);
   }
 
   /**
@@ -497,126 +517,146 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
-    utxoScanSingleFlight.acquireUninterruptibly();
-    try {
-      Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
-      Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
-      long[] accumulatedBytes = {0L};
-      // Base snapshot outputs paying these addresses, excluding any spent — by a settled overlay
-      // tombstone or a volatile-layer tombstone.
-      if (tables != null) {
-        scanTable(
-            (input, value) -> {
-              // Filter on the address first: the tombstone lookups and the UtxoKey allocation
-              // below are skipped for every entry that pays no wanted address.
-              if (!wanted.contains(MemPackTxOut.addressOf(value, networkId))) {
-                return;
-              }
-              if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
-                return;
-              }
-              if (net.get(new UtxoKey(input.txId(), input.index()))
-                  instanceof UtxoLookup.Tombstone) {
-                return;
-              }
-              byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
-              accumulatedBytes[0] += 36L + outBytes.length;
-              if (accumulatedBytes[0] > maxBytes) {
-                throw new UtxoQueryLimitExceededException(
-                    "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-              }
-              result.put(input, outBytes);
-            });
-      } else if (base != null) {
-        // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap
-        // base,
-        // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter as
-        // the
-        // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
-        base.forEach(
-            (txId, ix, value) -> {
-              // Filter on the address first: the tombstone lookups and the UtxoKey/Input
-              // allocations below are skipped for every entry that pays no wanted address.
-              byte[] address = addressOfConway(value);
-              if (address == null || !wanted.contains(address)) {
-                return;
-              }
-              if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
-                return;
-              }
-              if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
-                return;
-              }
-              accumulatedBytes[0] += 36L + value.length;
-              if (accumulatedBytes[0] > maxBytes) {
-                throw new UtxoQueryLimitExceededException(
-                    "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-              }
-              result.put(new Transaction.Input(txId, ix), value);
-            });
-      }
-      // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer
-      // spend. Never throw IllegalStateException inside overlay.scanLive (which retries up to 17
-      // times on IllegalStateException — W3-S300-2.1); count bytes inside the callback and throw
-      // immediately after scanLive returns.
-      overlay.scanLive(
-          (key, txOut) -> {
-            if (accumulatedBytes[0] > maxBytes) {
-              return;
-            }
-            // Filter on the address first: the volatile-net lookup and the key copy below are
-            // skipped for every live entry that pays no wanted address.
-            byte[] address = addressOfConway(txOut);
-            if (address == null || !wanted.contains(address)) {
-              return;
-            }
-            if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
-                instanceof UtxoLookup.Tombstone) {
-              return;
-            }
-            accumulatedBytes[0] += 36L + txOut.length;
-            if (accumulatedBytes[0] <= maxBytes) {
-              result.put(inputOfKey(key), txOut);
-            }
-          });
-      if (accumulatedBytes[0] > maxBytes) {
-        throw new UtxoQueryLimitExceededException(
-            "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-      }
-      // Volatile (un-settled) creates paying these addresses. A fold landing between the
-      // head snapshot above and the overlay scan duplicates those entries across both layers —
-      // charge only the delta when the key is already present, so the overlap is not
-      // double-counted against the byte cap.
-      net.forEach(
-          (k, v) -> {
-            if (v instanceof UtxoLookup.Present p) {
-              byte[] address = addressOfConway(p.value());
-              if (address != null && wanted.contains(address)) {
-                Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
-                byte[] prev = result.put(input, p.value());
-                long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
-                if (accumulatedBytes[0] + entryBytes > maxBytes) {
-                  throw new UtxoQueryLimitExceededException(
-                      "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+    // T118: retry across a racing below-frontier restore — a scan that overlapped one may have
+    // mixed restored settled values with orphaned ones, so a torn scan is re-run, never served.
+    while (true) {
+      long fence = awaitRestoreQuiescent();
+      utxoScanSingleFlight.acquireUninterruptibly();
+      try {
+        try {
+          Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+          Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+          long[] accumulatedBytes = {0L};
+          // Base snapshot outputs paying these addresses, excluding any spent — by a settled
+          // overlay
+          // tombstone or a volatile-layer tombstone.
+          if (tables != null) {
+            scanTable(
+                (input, value) -> {
+                  // Filter on the address first: the tombstone lookups and the UtxoKey allocation
+                  // below are skipped for every entry that pays no wanted address.
+                  if (!wanted.contains(MemPackTxOut.addressOf(value, networkId))) {
+                    return;
+                  }
+                  if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+                    return;
+                  }
+                  if (net.get(new UtxoKey(input.txId(), input.index()))
+                      instanceof UtxoLookup.Tombstone) {
+                    return;
+                  }
+                  byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+                  accumulatedBytes[0] += 36L + outBytes.length;
+                  if (accumulatedBytes[0] > maxBytes) {
+                    throw new UtxoQueryLimitExceededException(
+                        "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                  }
+                  result.put(input, outBytes);
+                });
+          } else if (base != null) {
+            // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap
+            // base,
+            // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter
+            // as
+            // the
+            // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
+            base.forEach(
+                (txId, ix, value) -> {
+                  // Filter on the address first: the tombstone lookups and the UtxoKey/Input
+                  // allocations below are skipped for every entry that pays no wanted address.
+                  byte[] address = addressOfConway(value);
+                  if (address == null || !wanted.contains(address)) {
+                    return;
+                  }
+                  if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
+                    return;
+                  }
+                  if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+                    return;
+                  }
+                  accumulatedBytes[0] += 36L + value.length;
+                  if (accumulatedBytes[0] > maxBytes) {
+                    throw new UtxoQueryLimitExceededException(
+                        "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                  }
+                  result.put(new Transaction.Input(txId, ix), value);
+                });
+          }
+          // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer
+          // spend. Never throw IllegalStateException inside overlay.scanLive (which retries up to
+          // 17
+          // times on IllegalStateException — W3-S300-2.1); count bytes inside the callback and
+          // throw
+          // immediately after scanLive returns.
+          overlay.scanLive(
+              (key, txOut) -> {
+                if (accumulatedBytes[0] > maxBytes) {
+                  return;
                 }
-                accumulatedBytes[0] += entryBytes;
-              }
-            }
-          });
-      byte[] encoded = encodeUtxoMap(result);
-      if (encoded.length > maxBytes) {
-        throw new UtxoQueryLimitExceededException(
-            "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                // Filter on the address first: the volatile-net lookup and the key copy below are
+                // skipped for every live entry that pays no wanted address.
+                byte[] address = addressOfConway(txOut);
+                if (address == null || !wanted.contains(address)) {
+                  return;
+                }
+                if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
+                    instanceof UtxoLookup.Tombstone) {
+                  return;
+                }
+                accumulatedBytes[0] += 36L + txOut.length;
+                if (accumulatedBytes[0] <= maxBytes) {
+                  result.put(inputOfKey(key), txOut);
+                }
+              });
+          if (accumulatedBytes[0] > maxBytes) {
+            throw new UtxoQueryLimitExceededException(
+                "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+          }
+          // Volatile (un-settled) creates paying these addresses. A fold landing between the
+          // head snapshot above and the overlay scan duplicates those entries across both layers —
+          // charge only the delta when the key is already present, so the overlap is not
+          // double-counted against the byte cap.
+          net.forEach(
+              (k, v) -> {
+                if (v instanceof UtxoLookup.Present p) {
+                  byte[] address = addressOfConway(p.value());
+                  if (address != null && wanted.contains(address)) {
+                    Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
+                    byte[] prev = result.put(input, p.value());
+                    long entryBytes =
+                        36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
+                    if (accumulatedBytes[0] + entryBytes > maxBytes) {
+                      throw new UtxoQueryLimitExceededException(
+                          "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+                    }
+                    accumulatedBytes[0] += entryBytes;
+                  }
+                }
+              });
+          byte[] encoded = encodeUtxoMap(result);
+          if (encoded.length > maxBytes) {
+            throw new UtxoQueryLimitExceededException(
+                "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+          }
+          if (restoreEpoch != fence) {
+            continue; // a below-frontier restore landed mid-scan — re-run, never serve or cache
+          }
+          // Cache only when no mutation landed mid-scan: a bumped storeGeneration means the entry
+          // would be stamped with a generation no later query can ask for (stale-and-dead at best),
+          // so skip the store rather than poison the single-flight cache slot.
+          if (storeGeneration == generation) {
+            byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
+          }
+          return encoded.clone(); // the cached array is shared; hand the caller its own
+        } catch (UtxoQueryLimitExceededException overBudget) {
+          if (restoreEpoch != fence) {
+            continue; // the overrun may itself be torn — re-scan rather than fail
+          }
+          throw overBudget;
+        }
+      } finally {
+        utxoScanSingleFlight.release();
       }
-      // Cache only when no mutation landed mid-scan: a bumped storeGeneration means the entry
-      // would be stamped with a generation no later query can ask for (stale-and-dead at best),
-      // so skip the store rather than poison the single-flight cache slot.
-      if (storeGeneration == generation) {
-        byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
-      }
-      return encoded.clone(); // the cached array is shared; hand the caller its own
-    } finally {
-      utxoScanSingleFlight.release();
     }
   }
 
@@ -951,6 +991,27 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     storeGeneration++;
   }
 
+  /**
+   * T118: park a lock-free reader until no below-frontier restore is in flight, returning the
+   * quiescent (even) {@link #restoreEpoch} the caller must re-check after its query. Restores are
+   * short and rare (one synchronized rollback at a time), so a bounded spin here never starves; the
+   * rollback thread itself never calls this (it OWNS the fence), so there is no self-deadlock — and
+   * a test hook running inside the restore must not call a fenced reader either.
+   */
+  private long awaitRestoreQuiescent() {
+    long epoch = restoreEpoch;
+    int spins = 0;
+    while ((epoch & 1) != 0) {
+      if ((spins++ & 0xFF) == 0) {
+        Thread.yield();
+      } else {
+        Thread.onSpinWait();
+      }
+      epoch = restoreEpoch;
+    }
+    return epoch;
+  }
+
   // ------------------------------------------------------- block application
 
   @Override
@@ -1155,14 +1216,35 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     // Volatile window: drop every layer above the target (a chain walk) — this restores
     // spent-then-orphaned base/settled UTxOs and removes created-then-orphaned ones for the &lt;k
-    // part.
-    head = head.truncateTo(point.slot());
+    // part. Computed first but published only once the settled backing below is whole again
+    // (T118): publishing the truncated head before the below-frontier restore finished let
+    // lock-free readers mix restored values for replayed keys with the orphaned branch's folded
+    // values for not-yet-replayed keys.
+    LedgerHandle truncated = head.truncateTo(point.slot());
     while (!volatilePoints.isEmpty() && volatilePoints.peekLast().slot() > point.slot()) {
       volatilePoints.removeLast();
     }
     volatileUndo.keySet().removeIf(slot -> slot > point.slot()); // shed orphaned pre-images
     if (belowFrontier) {
-      restoreSettledBelowFrontier(point); // undo the settled folds down to the target
+      // Fence the restore for lock-free readers (T118): the epoch goes odd BEFORE the first
+      // memtable write and even only after the truncated head is published, so a racing query
+      // either spins or fails its post-query epoch check and retries — it never resolves a
+      // half-restored settled backing against either head. On a throw the head stays unpublished
+      // and the undo-log is intact (stage-then-commit), so a retried rollbackTo replays everything
+      // (T14's failure recovery).
+      restoreEpoch++;
+      boolean restored = false;
+      try {
+        restoreSettledBelowFrontier(point); // undo the settled folds down to the target
+        restored = true;
+      } finally {
+        if (restored) {
+          head = truncated;
+        }
+        restoreEpoch++;
+      }
+    } else {
+      head = truncated;
     }
     currentPoint = point;
     invalidateQueryCaches();
@@ -1541,14 +1623,31 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
       @Override
       public UtxoEntry get(Object key) {
-        return key instanceof Transaction.Input in
-            ? rawConwayTxOut(handle(), in).map(ConwayTx::decodeTxOutEntry).orElse(null)
-            : null;
+        // T118: a single-key lookup is one settled read, but the answer must still be pinned
+        // against a racing below-frontier restore — retry while the fence moved mid-lookup.
+        while (true) {
+          long fence = awaitRestoreQuiescent();
+          UtxoEntry found =
+              key instanceof Transaction.Input in
+                  ? rawConwayTxOut(handle(), in).map(ConwayTx::decodeTxOutEntry).orElse(null)
+                  : null;
+          if (restoreEpoch == fence) {
+            return found;
+          }
+        }
       }
 
       @Override
       public boolean containsKey(Object key) {
-        return key instanceof Transaction.Input in && rawConwayTxOut(handle(), in).isPresent();
+        // T118: same fence as get() — the presence answer must not straddle a restore.
+        while (true) {
+          long fence = awaitRestoreQuiescent();
+          boolean found =
+              key instanceof Transaction.Input in && rawConwayTxOut(handle(), in).isPresent();
+          if (restoreEpoch == fence) {
+            return found;
+          }
+        }
       }
 
       @Override

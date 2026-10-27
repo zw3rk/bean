@@ -574,4 +574,97 @@ final class LeiosVotingKeyTest {
     assertTrue(start >= 0, "test fixture must contain " + field);
     return start;
   }
+
+  // ---- T157: the secret-envelope channel-write loop --------------------------------------
+
+  /** A channel answering every write with the next queued transfer count, then EOF (-1). */
+  private static final class ScriptedWriteChannel implements java.nio.channels.SeekableByteChannel {
+    private final java.util.Queue<Integer> script = new java.util.ArrayDeque<>();
+    private final java.nio.ByteBuffer sink = java.nio.ByteBuffer.allocate(1 << 16);
+    private boolean open = true;
+
+    ScriptedWriteChannel(int... transfers) {
+      for (int t : transfers) {
+        script.add(t);
+      }
+    }
+
+    @Override
+    public int write(java.nio.ByteBuffer src) {
+      Integer n = script.poll();
+      if (n == null || n < 0) {
+        return -1;
+      }
+      int take = Math.min(n, src.remaining());
+      for (int i = 0; i < take; i++) {
+        sink.put(src.get());
+      }
+      return n == 0 ? 0 : take;
+    }
+
+    @Override
+    public int read(java.nio.ByteBuffer dst) {
+      return -1;
+    }
+
+    byte[] written() {
+      byte[] out = new byte[sink.position()];
+      sink.flip();
+      sink.get(out);
+      return out;
+    }
+
+    @Override
+    public boolean isOpen() {
+      return open;
+    }
+
+    @Override
+    public void close() {
+      open = false;
+    }
+
+    @Override
+    public long position() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public java.nio.channels.SeekableByteChannel position(long newPosition) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long size() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public java.nio.channels.SeekableByteChannel truncate(long size) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  @Test
+  void secretEnvelopeWriteRefusesZeroProgress(@TempDir Path dir) {
+    ScriptedWriteChannel stalled = new ScriptedWriteChannel(0);
+    IOException thrown =
+        assertThrows(
+            IOException.class,
+            () ->
+                LeiosVotingKey.writeAll(
+                    stalled,
+                    java.nio.ByteBuffer.wrap(new byte[] {1, 2, 3}),
+                    dir.resolve("leios-vote.skey")));
+    assertTrue(thrown.getMessage().contains("short write"), thrown.getMessage());
+  }
+
+  @Test
+  void secretEnvelopeWriteCompletesAcrossShortWrites(@TempDir Path dir) throws Exception {
+    byte[] payload = new byte[] {1, 2, 3, 4, 5, 6, 7};
+    ScriptedWriteChannel partial = new ScriptedWriteChannel(1, 2, 4);
+    LeiosVotingKey.writeAll(
+        partial, java.nio.ByteBuffer.wrap(payload), dir.resolve("leios-vote.skey"));
+    assertArrayEquals(payload, partial.written(), "legal short writes still drain fully");
+  }
 }

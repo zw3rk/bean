@@ -16,12 +16,8 @@
  */
 package com.zw3rk.bean.consensus;
 
-import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 
 /**
  * The cryptographic verification of a <b>TPraos</b> header's authorship (genesis-sync plan M8.2) —
@@ -58,12 +54,14 @@ public final class TPraosHeaderVerify {
       return false;
     }
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(header));
-      r.readArrayHeader(); // [header_body, kes_signature]
-      byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // the KES-signed message
-      byte[] kesSignature = CborSegments.bytes(r.readByteString());
+      // T155: one pass — the decode captures the exact raw header_body bytes (the KES-signed
+      // message) by position instead of walking the header twice (manual outer-array parse, then
+      // a full TPraosHeader.decode over the same bytes).
+      TPraosHeader.DecodedWithBody decoded = TPraosHeader.decodeWithBodyBytes(header);
+      TPraosHeader h = decoded.header();
+      byte[] headerBody = decoded.bodyBytes();
+      byte[] kesSignature = h.kesSignature();
 
-      TPraosHeader h = TPraosHeader.decode(header);
       OperationalCert ocert =
           new OperationalCert(h.ocertHotVkey(), h.ocertN(), h.ocertKesPeriod(), h.ocertSigma());
       if (!ocert.verify(h.issuerVkey())) {
