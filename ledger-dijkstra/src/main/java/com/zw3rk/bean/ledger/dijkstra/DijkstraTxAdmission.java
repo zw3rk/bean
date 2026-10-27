@@ -432,7 +432,10 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         validator.enforceRegistrationRules();
       }
       validator.setScriptIntegrityEnforce(ctx.scriptIntegrityEnforce());
-      validator.validate(decoded, slot, phase2Valid);
+      // The sub-transaction list was already decoded (and seeded into this cache) by decode():
+      // hand it back so phase 1 does not re-decode the sub hierarchy.
+      DijkstraPhase2.WitnessCache witnessCache = CACHED_DECODE.get().witnessCache();
+      validator.validate(decoded, slot, phase2Valid, witnessCache.subs(decoded.body()));
       return Phase1Outcome.ok();
     } catch (ValidationException rejected) {
       return Phase1Outcome.rejected(rejected);

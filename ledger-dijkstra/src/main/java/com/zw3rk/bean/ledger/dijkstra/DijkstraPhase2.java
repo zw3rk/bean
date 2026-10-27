@@ -424,6 +424,8 @@ public final class DijkstraPhase2 {
     private final List<Witnesses> subs = new ArrayList<>();
     private DijkstraTransaction subBodiesOwner;
     private List<SubTransaction> subBodies;
+    private final Map<DijkstraTransaction, Optional<DijkstraGuards>> guards =
+        new IdentityHashMap<>();
 
     void seedSubs(DijkstraTransaction top, List<SubTransaction> decodedSubs) {
       this.subBodiesOwner = top;
@@ -436,6 +438,18 @@ public final class DijkstraPhase2 {
         subBodies = top.subTransactionsDecoded().orElse(List.of());
       }
       return subBodies;
+    }
+
+    /**
+     * The decoded guards of {@code body}, decoded at most once. Each {@code Batch.of} build reads
+     * every level's guards, and {@code hasPlutus} plus {@code evaluate} each build one batch, so
+     * without this each level's guards decode twice on the admission path. Keyed by identity — the
+     * entries travel with the decoded transaction they were built from, like the witness sets
+     * above.
+     */
+    Optional<DijkstraGuards> guards(DijkstraTransaction body) {
+      return guards.computeIfAbsent(
+          Objects.requireNonNull(body, "body"), DijkstraTransaction::guardsDecoded);
     }
 
     Witnesses top(byte[] rawWitnessSet, LeiosPrototype generation) {
@@ -516,7 +530,7 @@ public final class DijkstraPhase2 {
     if (utxo == null) {
       return false;
     }
-    Batch batch = Batch.of(transaction, topWitnesses, subs, subWitnesses, utxo);
+    Batch batch = Batch.of(transaction, topWitnesses, subs, subWitnesses, utxo, cache);
     if (!batch.topUsed().isEmpty()) {
       return true;
     }
@@ -868,6 +882,20 @@ public final class DijkstraPhase2 {
         List<SubTransaction> subs,
         List<Witnesses> subWitnesses,
         Map<Transaction.Input, UtxoEntry> utxo) {
+      return of(transaction, topWitnesses, subs, subWitnesses, utxo, new WitnessCache());
+    }
+
+    /**
+     * As {@link #of(DijkstraTx.DecodedTransaction, Witnesses, List, List, Map)}, sharing decoded
+     * guards through {@code cache} with the other passes over the same transaction.
+     */
+    static Batch of(
+        DijkstraTx.DecodedTransaction transaction,
+        Witnesses topWitnesses,
+        List<SubTransaction> subs,
+        List<Witnesses> subWitnesses,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        WitnessCache cache) {
       DijkstraTransaction top = transaction.body();
       // getDijkstraScriptsProvided: the top's, then each sub-transaction's (Map.unions keeps the
       // first; one hash names one script, so the order changes nothing). Keyed by the binary
@@ -881,9 +909,9 @@ public final class DijkstraPhase2 {
       for (int i = 0; i < subs.size(); i++) {
         subLevels.add(
             new SubLevel(
-                subs.get(i), subWitnesses.get(i), used(subs.get(i).body(), utxo, provided)));
+                subs.get(i), subWitnesses.get(i), used(subs.get(i).body(), utxo, provided, cache)));
       }
-      return new Batch(topWitnesses, used(top, utxo, provided), subLevels);
+      return new Batch(topWitnesses, used(top, utxo, provided, cache), subLevels);
     }
   }
 
@@ -919,7 +947,8 @@ public final class DijkstraPhase2 {
   private static List<Used> used(
       DijkstraTransaction body,
       Map<Transaction.Input, UtxoEntry> utxo,
-      Map<ByteBuffer, WitnessSet.PlutusScript> provided) {
+      Map<ByteBuffer, WitnessSet.PlutusScript> provided,
+      WitnessCache cache) {
     List<Used> out = new ArrayList<>();
     for (ScriptPurposePlan.ScriptNeed need : ScriptPurposePlan.scriptsNeeded(body.conway(), utxo)) {
       byte[] hash = need.hash();
@@ -928,8 +957,7 @@ public final class DijkstraPhase2 {
         out.add(new Used(need.tag(), need.index(), hash, script));
       }
     }
-    List<Credential> guards =
-        body.guardsDecoded().map(DijkstraGuards::credentials).orElse(List.of());
+    List<Credential> guards = cache.guards(body).map(DijkstraGuards::credentials).orElse(List.of());
     for (int ix = 0; ix < guards.size(); ix++) {
       Credential guard = guards.get(ix);
       if (!guard.isScript()) {
@@ -1144,7 +1172,14 @@ public final class DijkstraPhase2 {
         if (cachedBatch == null) {
           cachedBatch =
               V4TopTxInfoBuilder.cachedBatch(
-                  topLevelInfo(), txInfo, subLevelInfos(), subInfos, utxo, slotTime);
+                  topLevelInfo(),
+                  topCache(),
+                  txInfo,
+                  subLevelInfos(),
+                  subCaches(),
+                  subInfos,
+                  utxo,
+                  slotTime);
         }
         scriptInfo =
             V4TxInfoBuilder.scriptInfo(
@@ -1196,6 +1231,12 @@ public final class DijkstraPhase2 {
     V4TxInfoBuilder.LevelCache subLevelCache(int index) {
       subLevelInfos();
       return cachedSubCaches.get(index);
+    }
+
+    /** Every sub-transaction's pre-sorted views, in order, shared with the TopTxInfo batch. */
+    private List<V4TxInfoBuilder.LevelCache> subCaches() {
+      subLevelInfos();
+      return cachedSubCaches;
     }
 
     /**
