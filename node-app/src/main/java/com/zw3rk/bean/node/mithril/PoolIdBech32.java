@@ -67,7 +67,12 @@ public final class PoolIdBech32 {
     if (!Bech32Support.verifyChecksum(Bech32Support.hrpExpand(hrp), values)) {
       return Optional.empty();
     }
-    byte[] hash = Bech32Support.bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
+    byte[] hash;
+    try {
+      hash = Bech32Support.bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
+    } catch (IllegalArgumentException nonCanonical) {
+      return Optional.empty(); // non-zero padding bits: not a canonical pool id
+    }
     if (hash.length != 28) {
       return Optional.empty(); // a pool key hash is Blake2b-224 = 28 bytes
     }

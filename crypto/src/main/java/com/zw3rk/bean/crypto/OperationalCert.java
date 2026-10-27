@@ -77,9 +77,10 @@ public record OperationalCert(
     }
     long end = kesPeriod + maxEvolutions;
     if (Long.compareUnsigned(end, kesPeriod) < 0) {
-      // When kesPeriod + maxEvolutions overflows unsigned 64-bit, the window
-      // extends past the representable range; any period >= kesPeriod is in-window.
-      return true;
+      // Unsigned wrap (upstream cardano-ledger OCert.hs Word arithmetic: c0 <= kp &&
+      // kp < c0 + maxKESiterations): the wrapped end lies below kesPeriod, so no period >=
+      // kesPeriod satisfies the upper bound — the window is empty, not unbounded.
+      return false;
     }
     return Long.compareUnsigned(blockKesPeriod, end) < 0;
   }

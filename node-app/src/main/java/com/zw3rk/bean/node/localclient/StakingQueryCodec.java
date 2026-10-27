@@ -115,7 +115,10 @@ final class StakingQueryCodec {
     }
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      long tag = r.readTag(); // 258 (set)
+      if (tag != 258L) {
+        throw new IllegalArgumentException("set tag " + tag + ", expected 258");
+      }
     }
     long n = r.readArrayHeader();
     boolean indef = n < 0;
@@ -148,12 +151,19 @@ final class StakingQueryCodec {
     }
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      long tag = r.readTag(); // 258 (set)
+      if (tag != 258L) {
+        throw new IllegalArgumentException("set tag " + tag + ", expected 258");
+      }
     }
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      ids.add(java.util.HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())));
+      byte[] poolBytes = CborSegments.bytes(r.readByteString());
+      if (poolBytes.length != 28) {
+        throw new IllegalArgumentException("pool id must be 28 bytes, got " + poolBytes.length);
+      }
+      ids.add(java.util.HexFormat.of().formatHex(poolBytes));
     }
     return ids;
   }
@@ -192,12 +202,19 @@ final class StakingQueryCodec {
       if (n == 1 && (r.peekMajorType() == 4 || r.peekMajorType() == 6)) {
         Set<String> ids = new LinkedHashSet<>();
         if (r.peekMajorType() == 6) {
-          r.readTag(); // 258 (set)
+          long tag = r.readTag(); // 258 (set)
+          if (tag != 258L) {
+            throw new IllegalArgumentException("set tag " + tag + ", expected 258");
+          }
         }
         long m = r.readArrayHeader();
         boolean indef = m < 0;
         for (long i = 0; indef ? !r.tryReadBreak() : i < m; i++) {
-          ids.add(java.util.HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())));
+          byte[] poolBytes = CborSegments.bytes(r.readByteString());
+          if (poolBytes.length != 28) {
+            throw new IllegalArgumentException("pool id must be 28 bytes, got " + poolBytes.length);
+          }
+          ids.add(java.util.HexFormat.of().formatHex(poolBytes));
         }
         return ids;
       }

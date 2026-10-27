@@ -57,7 +57,12 @@ final class StakeAddress {
     if (!Bech32Support.verifyChecksum(Bech32Support.hrpExpand(hrp), values)) {
       return Optional.empty();
     }
-    byte[] payload = Bech32Support.bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
+    byte[] payload;
+    try {
+      payload = Bech32Support.bits5to8(java.util.Arrays.copyOf(values, values.length - 6));
+    } catch (IllegalArgumentException nonCanonical) {
+      return Optional.empty(); // non-zero padding bits: not a canonical address
+    }
     if (payload.length != 29) {
       return Optional.empty();
     }

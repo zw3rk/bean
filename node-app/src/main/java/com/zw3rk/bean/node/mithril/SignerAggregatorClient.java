@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.mithril;
 import com.zw3rk.bean.diagnostics.mithril.MithrilCertificate;
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -460,9 +461,20 @@ interface SignerAggregatorClient {
     if (o instanceof Long l) {
       return l;
     }
-    // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
-    if (o instanceof Number n && n.doubleValue() == Math.floor(n.doubleValue())) {
-      return n.longValue();
+    if (o instanceof BigDecimal bd) {
+      try {
+        return bd.longValueExact();
+      } catch (ArithmeticException e) {
+        throw new IllegalArgumentException(
+            "epoch-settings field '" + field + "' is not an exact long: " + o, e);
+      }
+    }
+    if (o instanceof Double d
+        && Double.isFinite(d)
+        && d == Math.floor(d)
+        && d >= -0x1p63
+        && d < 0x1p63) {
+      return d.longValue();
     }
     throw new IllegalArgumentException(
         "epoch-settings field '" + field + "' is not an integer: " + o);

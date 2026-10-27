@@ -47,10 +47,10 @@ import java.util.Arrays;
  * private-network siblings / loopback tunnel peers (bypassing the balancer, <em>no</em> header).
  * {@link #parse} peeks the leading bytes: if they carry a PROXY signature it parses it (a
  * malformed/truncated body ⇒ {@link ProxyProtocolException}, which the relay rejects); if they
- * carry no signature it pushes the peeked bytes back and returns {@link Absent} so the caller
- * falls back to the raw socket address — leaving the sibling and loopback paths working unchanged.
- * A {@code PROXY UNKNOWN} / v2 {@code LOCAL} header (a balancer health check) is a valid header
- * with no client endpoint ⇒ {@link Local}, likewise handled by socket-address fallback.
+ * carry no signature it pushes the peeked bytes back and returns {@link Absent} so the caller falls
+ * back to the raw socket address — leaving the sibling and loopback paths working unchanged. A
+ * {@code PROXY UNKNOWN} / v2 {@code LOCAL} header (a balancer health check) is a valid header with
+ * no client endpoint ⇒ {@link Local}, likewise handled by socket-address fallback.
  *
  * <p>Idiomatic Java: {@link #parse} returns a sealed result the caller matches exhaustively; there
  * is no mutable state and the reader is a pure function of the stream prefix.
@@ -71,8 +71,8 @@ public sealed interface ProxyProtocolHeader
 
   /**
    * No PROXY signature was present on the stream — a direct (un-proxied) connection: a
-   * private-network sibling, the loopback tunnel, or a test peer. The peeked bytes have been
-   * pushed back, so the caller can proceed to the mux handshake and keep the socket address.
+   * private-network sibling, the loopback tunnel, or a test peer. The peeked bytes have been pushed
+   * back, so the caller can proceed to the mux handshake and keep the socket address.
    */
   record Absent() implements ProxyProtocolHeader {}
 
@@ -95,23 +95,23 @@ public sealed interface ProxyProtocolHeader
    * BEAN-AR2-20260818-16 — the largest v2 {@code len} (address block <em>plus</em> any TLV vector)
    * this reader will accept.
    *
-   * <p>The field is a {@code u16}, so a sender may declare 65 535 bytes; the spec explicitly permits
-   * a receiver to refuse a header larger than it supports. Refusing on the declared value, before
-   * the read, is what stops the whole class: a header declaring 65 535 bytes and dribbled one byte
-   * per read window holds a pre-auth connection slot for roughly 7.5 days, and on a listener whose
-   * per-IP cap is waived (the separate {@code forwardedInbound} flag, or loopback — <em>not</em>
-   * {@code expectProxyHeader}, as this note used to claim) one source can hold the whole surface.
-   * Since N-PXSPOOF the header is read only from a trusted forwarder ({@code
+   * <p>The field is a {@code u16}, so a sender may declare 65 535 bytes; the spec explicitly
+   * permits a receiver to refuse a header larger than it supports. Refusing on the declared value,
+   * before the read, is what stops the whole class: a header declaring 65 535 bytes and dribbled
+   * one byte per read window holds a pre-auth connection slot for roughly 7.5 days, and on a
+   * listener whose per-IP cap is waived (the separate {@code forwardedInbound} flag, or loopback —
+   * <em>not</em> {@code expectProxyHeader}, as this note used to claim) one source can hold the
+   * whole surface. Since N-PXSPOOF the header is read only from a trusted forwarder ({@code
    * RelayServer.proxyTrustedSources}), which narrows who can reach this parser at all — but the cap
    * stands on its own: a trusted forwarder is trusted to name its clients, not to be well-behaved.
    *
    * <p>The cap is deliberately <b>not</b> the bare family size (AF_INET 12, AF_INET6 36), which is
    * what a first reading of the finding suggests. {@code len} covers the address block plus any TLV
    * vector, and real balancers emit them — AWS NLB's VPC-endpoint TLV, HAProxy's {@code CRC32C} /
-   * {@code UNIQUE_ID} / SSL TLVs. Capping at the family size would refuse a conforming sender, which
-   * is the more expensive of the two failures: it would silently break every peer behind such a
-   * balancer. 1 KiB is ~28x the largest address block and far above any real TLV set, while leaving
-   * the adversary a 64x smaller lever even before the deadline below applies.
+   * {@code UNIQUE_ID} / SSL TLVs. Capping at the family size would refuse a conforming sender,
+   * which is the more expensive of the two failures: it would silently break every peer behind such
+   * a balancer. 1 KiB is ~28x the largest address block and far above any real TLV set, while
+   * leaving the adversary a 64x smaller lever even before the deadline below applies.
    */
   int V2_MAX_LEN = 1024;
 
@@ -142,9 +142,9 @@ public sealed interface ProxyProtocolHeader
    * <p>A per-read socket timeout cannot bound this: any read returning ≥ 1 byte restarts it, so a
    * sender dribbling one byte per window never trips it while holding a pre-auth connection slot.
    * The budget is therefore checked before every read of the header. That check cannot end a read
-   * that is already blocked: a sender that stops mid-header holds it until the per-read timeout, and
-   * a dribbler is cut up to one read window late. A caller that owns the socket closes it at the
-   * budget to end such a read ({@code RelayServer.parseProxyHeaderWithin},
+   * that is already blocked: a sender that stops mid-header holds it until the per-read timeout,
+   * and a dribbler is cut up to one read window late. A caller that owns the socket closes it at
+   * the budget to end such a read ({@code RelayServer.parseProxyHeaderWithin},
    * PROXY-HEADER-INTERRUPTIBLE).
    *
    * <p><b>What the sender owes.</b> The PROXY header is the balancer's own preamble: it is written
@@ -208,7 +208,10 @@ public sealed interface ProxyProtocolHeader
       throws ProxyProtocolException {
     if (bounded && System.nanoTime() - deadline >= 0) {
       throw new ProxyProtocolException(
-          "PROXY header not complete within the connection deadline (" + have + " of " + want
+          "PROXY header not complete within the connection deadline ("
+              + have
+              + " of "
+              + want
               + " bytes)");
     }
   }
@@ -267,8 +270,8 @@ public sealed interface ProxyProtocolHeader
   }
 
   /** Parse a v2 binary header; the 12-byte signature has already been consumed. */
-  private static ProxyProtocolHeader parseV2(
-      PushbackInputStream in, long deadline, boolean bounded) throws IOException {
+  private static ProxyProtocolHeader parseV2(PushbackInputStream in, long deadline, boolean bounded)
+      throws IOException {
     byte[] meta = new byte[4]; // ver+cmd, family+transport, len(hi), len(lo)
     if (read(in, meta, 0, 4, deadline, bounded) < 4) {
       throw new ProxyProtocolException("truncated PROXY v2 header (meta)");
@@ -376,6 +379,19 @@ public sealed interface ProxyProtocolHeader
   private static InetAddress parseIpv6(String s) throws ProxyProtocolException {
     if (s.isEmpty() || s.indexOf(':') < 0) {
       throw new ProxyProtocolException("malformed IPv6 literal: " + s);
+    }
+    // OpenJDK's InetAddress.getByName only takes its local IPv6-literal path when the first
+    // character is a hex digit or ':'; any other leading character (e.g. ".::1") falls through to
+    // Inet6AddressImpl.lookupAllHostAddr — a blocking native getaddrinfo DNS lookup on the accept
+    // thread. Gate the first character so only literals reach it (never a hostname).
+    char first = s.charAt(0);
+    boolean firstOk =
+        (first >= '0' && first <= '9')
+            || (first >= 'a' && first <= 'f')
+            || (first >= 'A' && first <= 'F')
+            || first == ':';
+    if (!firstOk) {
+      throw new ProxyProtocolException("non-literal IPv6 address: " + s);
     }
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);

@@ -835,7 +835,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     com.zw3rk.bean.cbor.CborReader r =
         new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(cbor));
     if (r.peekMajorType() == 6) {
-      r.readTag();
+      long tag = r.readTag();
+      if (tag != 258L) {
+        throw new IllegalArgumentException("set tag " + tag + ", expected 258");
+      }
     }
     long n = r.readArrayHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
