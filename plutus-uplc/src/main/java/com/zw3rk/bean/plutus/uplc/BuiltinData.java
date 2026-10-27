@@ -45,14 +45,14 @@ final class BuiltinData {
     Builtins.checkArgCount(Builtins.builtinName("iData"), args, 1);
     var n = Builtins.getInteger(args, 0, "iData");
     byte[] cbor = BuiltinCbor.encodeCborInteger(n);
-    return new UplcAst.Const.DataValue(cbor);
+    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
   }
 
   static UplcAst.Const bData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bData"), args, 1);
     byte[] bs = Builtins.getByteString(args, 0, "bData");
     byte[] cbor = BuiltinCbor.encodeCborByteString(bs);
-    return new UplcAst.Const.DataValue(cbor);
+    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
   }
 
   static UplcAst.Const unIData(List<UplcAst.Const> args) {
@@ -99,7 +99,7 @@ final class BuiltinData {
     }
 
     byte[] cbor = BuiltinCbor.encodeCborConstr(tag, list);
-    return new UplcAst.Const.DataValue(cbor);
+    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
   }
 
   static UplcAst.Const mapData(List<UplcAst.Const> args) {
@@ -124,7 +124,7 @@ final class BuiltinData {
 
     // The validated list encodes directly: no intermediate pair list.
     byte[] cbor = BuiltinCbor.encodeCborMap(list);
-    return new UplcAst.Const.DataValue(cbor);
+    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
   }
 
   static UplcAst.Const listData(List<UplcAst.Const> args) {
@@ -142,7 +142,7 @@ final class BuiltinData {
     }
 
     byte[] cbor = BuiltinCbor.encodeCborList(list);
-    return new UplcAst.Const.DataValue(cbor);
+    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
   }
 
   // unConstrData : data -> pair integer (list data), unMapData : data -> list (pair data data) and
