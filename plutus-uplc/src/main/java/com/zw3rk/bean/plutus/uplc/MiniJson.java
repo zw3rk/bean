@@ -22,184 +22,213 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A minimal, dependency-free JSON reader — just enough to parse the vendored
- * Plutus cost-model parameter files ({@code builtinCostModelE.json},
- * {@code cekMachineCostsE.json}).
+ * A minimal, dependency-free JSON reader — just enough to parse the vendored Plutus cost-model
+ * parameter files ({@code builtinCostModelE.json}, {@code cekMachineCostsE.json}).
  *
- * <p>The grammar handled is a strict subset of JSON: objects, arrays, strings,
- * integers (including negatives), booleans, and {@code null}. Numbers are parsed
- * as {@code long} — the cost model contains only integral coefficients. This is
- * deliberately tiny: cardano-bean has no JSON dependency (only crypto is a
- * runtime dep), and the cost-model files are well-formed machine-generated data.
+ * <p>The grammar handled is a strict subset of JSON: objects, arrays, strings, integers (including
+ * negatives), booleans, and {@code null}. Numbers are parsed as {@code long} — the cost model
+ * contains only integral coefficients. This is deliberately tiny: cardano-bean has no JSON
+ * dependency (only crypto is a runtime dep), and the cost-model files are well-formed
+ * machine-generated data.
  *
- * <p>Parsed values are: {@link Map}{@code <String,Object>} (objects, insertion
- * ordered), {@link List}{@code <Object>} (arrays), {@link String}, {@link Long},
- * {@link Boolean}, or {@code null}.
+ * <p>Parsed values are: {@link Map}{@code <String,Object>} (objects, insertion ordered), {@link
+ * List}{@code <Object>} (arrays), {@link String}, {@link Long}, {@link Boolean}, or {@code null}.
  */
 final class MiniJson {
 
-    private final String s;
-    private int i;
+  private final String s;
+  private int i;
 
-    private MiniJson(String s) {
-        this.s = s;
+  private MiniJson(String s) {
+    this.s = s;
+  }
+
+  /** Parse a complete JSON document. */
+  static Object parse(String text) {
+    MiniJson p = new MiniJson(text);
+    p.ws();
+    Object v = p.value();
+    p.ws();
+    if (p.i != p.s.length()) {
+      throw new IllegalArgumentException("trailing characters at offset " + p.i);
     }
+    return v;
+  }
 
-    /** Parse a complete JSON document. */
-    static Object parse(String text) {
-        MiniJson p = new MiniJson(text);
-        p.ws();
-        Object v = p.value();
-        p.ws();
-        if (p.i != p.s.length()) {
-            throw new IllegalArgumentException("trailing characters at offset " + p.i);
-        }
-        return v;
+  /** Convenience: parse a document expected to be an object. */
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> parseObject(String text) {
+    Object v = parse(text);
+    if (!(v instanceof Map)) {
+      throw new IllegalArgumentException("expected a JSON object at top level");
     }
+    return (Map<String, Object>) v;
+  }
 
-    /** Convenience: parse a document expected to be an object. */
-    @SuppressWarnings("unchecked")
-    static Map<String, Object> parseObject(String text) {
-        Object v = parse(text);
-        if (!(v instanceof Map)) {
-            throw new IllegalArgumentException("expected a JSON object at top level");
-        }
-        return (Map<String, Object>) v;
+  private Object value() {
+    char c = peek();
+    return switch (c) {
+      case '{' -> object();
+      case '[' -> array();
+      case '"' -> string();
+      case 't', 'f' -> bool();
+      case 'n' -> nullLiteral();
+      default -> number();
+    };
+  }
+
+  private Map<String, Object> object() {
+    Map<String, Object> m = new LinkedHashMap<>();
+    expect('{');
+    ws();
+    if (peek() == '}') {
+      i++;
+      return m;
     }
-
-    private Object value() {
-        char c = peek();
-        return switch (c) {
-            case '{' -> object();
-            case '[' -> array();
-            case '"' -> string();
-            case 't', 'f' -> bool();
-            case 'n' -> nullLiteral();
-            default -> number();
-        };
+    while (true) {
+      ws();
+      String key = string();
+      ws();
+      expect(':');
+      ws();
+      m.put(key, value());
+      ws();
+      char c = next();
+      if (c == '}') return m;
+      if (c != ',') throw err("expected ',' or '}'");
     }
+  }
 
-    private Map<String, Object> object() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        expect('{');
-        ws();
-        if (peek() == '}') { i++; return m; }
-        while (true) {
-            ws();
-            String key = string();
-            ws();
-            expect(':');
-            ws();
-            m.put(key, value());
-            ws();
-            char c = next();
-            if (c == '}') return m;
-            if (c != ',') throw err("expected ',' or '}'");
-        }
+  private List<Object> array() {
+    List<Object> a = new ArrayList<>();
+    expect('[');
+    ws();
+    if (peek() == ']') {
+      i++;
+      return a;
     }
-
-    private List<Object> array() {
-        List<Object> a = new ArrayList<>();
-        expect('[');
-        ws();
-        if (peek() == ']') { i++; return a; }
-        while (true) {
-            ws();
-            a.add(value());
-            ws();
-            char c = next();
-            if (c == ']') return a;
-            if (c != ',') throw err("expected ',' or ']'");
-        }
+    while (true) {
+      ws();
+      a.add(value());
+      ws();
+      char c = next();
+      if (c == ']') return a;
+      if (c != ',') throw err("expected ',' or ']'");
     }
+  }
 
-    private String string() {
-        expect('"');
-        StringBuilder sb = new StringBuilder();
-        while (true) {
-            char c = next();
-            if (c == '"') return sb.toString();
-            if (c == '\\') {
-                char e = next();
-                switch (e) {
-                    case '"' -> sb.append('"');
-                    case '\\' -> sb.append('\\');
-                    case '/' -> sb.append('/');
-                    case 'b' -> sb.append('\b');
-                    case 'f' -> sb.append('\f');
-                    case 'n' -> sb.append('\n');
-                    case 'r' -> sb.append('\r');
-                    case 't' -> sb.append('\t');
-                    case 'u' -> {
-                        String hex = s.substring(i, i + 4);
-                        i += 4;
-                        sb.append((char) Integer.parseInt(hex, 16));
-                    }
-                    default -> throw err("bad escape \\" + e);
-                }
-            } else {
-                sb.append(c);
+  private String string() {
+    expect('"');
+    StringBuilder sb = new StringBuilder();
+    while (true) {
+      char c = next();
+      if (c == '"') return sb.toString();
+      if (c == '\\') {
+        char e = next();
+        switch (e) {
+          case '"' -> sb.append('"');
+          case '\\' -> sb.append('\\');
+          case '/' -> sb.append('/');
+          case 'b' -> sb.append('\b');
+          case 'f' -> sb.append('\f');
+          case 'n' -> sb.append('\n');
+          case 'r' -> sb.append('\r');
+          case 't' -> sb.append('\t');
+          case 'u' -> {
+            if (i + 4 > s.length()) {
+              throw err("truncated unicode escape");
             }
-        }
-    }
-
-    private Long number() {
-        int start = i;
-        if (peek() == '-') i++;
-        while (i < s.length()) {
-            char c = s.charAt(i);
-            if ((c >= '0' && c <= '9') || c == '+' || c == '-'
-                || c == '.' || c == 'e' || c == 'E') {
-                i++;
-            } else {
-                break;
+            String hex = s.substring(i, i + 4);
+            for (int k = 0; k < 4; k++) {
+              if (!isAsciiHex(hex.charAt(k))) {
+                throw err("invalid unicode escape \\u" + hex);
+              }
             }
+            i += 4;
+            sb.append((char) Integer.parseInt(hex, 16));
+          }
+          default -> throw err("bad escape \\" + e);
         }
-        String num = s.substring(start, i);
-        // Cost-model values are integral; tolerate a trailing ".0" just in case.
-        if (num.indexOf('.') >= 0 || num.indexOf('e') >= 0 || num.indexOf('E') >= 0) {
-            return (long) Double.parseDouble(num);
-        }
-        return Long.parseLong(num);
+      } else {
+        sb.append(c);
+      }
     }
+  }
 
-    private Boolean bool() {
-        if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
-        if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
-        throw err("bad literal");
+  private Long number() {
+    int start = i;
+    if (peek() == '-') i++;
+    while (i < s.length()) {
+      char c = s.charAt(i);
+      if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' || c == 'e' || c == 'E') {
+        i++;
+      } else {
+        break;
+      }
     }
-
-    private Object nullLiteral() {
-        if (s.startsWith("null", i)) { i += 4; return null; }
-        throw err("bad literal");
+    String num = s.substring(start, i);
+    // Cost-model values are integral; tolerate a trailing ".0" just in case.
+    try {
+      if (num.indexOf('.') >= 0 || num.indexOf('e') >= 0 || num.indexOf('E') >= 0) {
+        return (long) Double.parseDouble(num);
+      }
+      return Long.parseLong(num);
+    } catch (NumberFormatException bad) {
+      throw err("invalid number '" + num + "'");
     }
+  }
 
-    // ── lexer helpers ──────────────────────────────────────────────────────
-
-    private void ws() {
-        while (i < s.length()) {
-            char c = s.charAt(i);
-            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') i++;
-            else break;
-        }
+  private Boolean bool() {
+    if (s.startsWith("true", i)) {
+      i += 4;
+      return Boolean.TRUE;
     }
-
-    private char peek() {
-        if (i >= s.length()) throw err("unexpected end of input");
-        return s.charAt(i);
+    if (s.startsWith("false", i)) {
+      i += 5;
+      return Boolean.FALSE;
     }
+    throw err("bad literal");
+  }
 
-    private char next() {
-        if (i >= s.length()) throw err("unexpected end of input");
-        return s.charAt(i++);
+  private Object nullLiteral() {
+    if (s.startsWith("null", i)) {
+      i += 4;
+      return null;
     }
+    throw err("bad literal");
+  }
 
-    private void expect(char c) {
-        char got = next();
-        if (got != c) throw err("expected '" + c + "' but got '" + got + "'");
-    }
+  // ── lexer helpers ──────────────────────────────────────────────────────
 
-    private IllegalArgumentException err(String msg) {
-        return new IllegalArgumentException("JSON parse error at offset " + i + ": " + msg);
+  /** ASCII hex only: rejects +/- signs and non-ASCII Unicode Nd digits. */
+  private static boolean isAsciiHex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+  }
+
+  private void ws() {
+    while (i < s.length()) {
+      char c = s.charAt(i);
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') i++;
+      else break;
     }
+  }
+
+  private char peek() {
+    if (i >= s.length()) throw err("unexpected end of input");
+    return s.charAt(i);
+  }
+
+  private char next() {
+    if (i >= s.length()) throw err("unexpected end of input");
+    return s.charAt(i++);
+  }
+
+  private void expect(char c) {
+    char got = next();
+    if (got != c) throw err("expected '" + c + "' but got '" + got + "'");
+  }
+
+  private IllegalArgumentException err(String msg) {
+    return new IllegalArgumentException("JSON parse error at offset " + i + ": " + msg);
+  }
 }

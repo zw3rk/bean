@@ -48,7 +48,14 @@ record StoredSegwitBlockMeta(
   static StoredSegwitBlockMeta decode(byte[] eraTaggedBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
-    int arm = (int) r.readUInt();
+    long rawArm = r.readUInt();
+    if (rawArm < 0 || rawArm > 8) {
+      throw new ProtocolException(
+          "unexpected cardanoBlock era arm "
+              + Long.toUnsignedString(rawArm)
+              + " in a Conway-snapshot residue (arms run 0–8, Dijkstra)");
+    }
+    int arm = (int) rawArm;
     if (arm < 2) {
       throw new ProtocolException(
           "unexpected pre-segwit (Byron) block arm " + arm + " in a Conway-snapshot residue");

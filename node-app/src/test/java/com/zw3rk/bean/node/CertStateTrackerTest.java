@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -88,5 +89,106 @@ final class CertStateTrackerTest {
     t.commitCheckpoint(new LedgerPoint(50, fill(32, 0x33)));
     t.rollbackTo(new LedgerPoint(10, fill(32, 0x44))); // below every checkpoint → seed (EMPTY)
     assertFalse(t.state().isStakeRegistered(keyCred(0x07)), "rollback below history restores seed");
+  }
+
+  /**
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, …) ] } — pool registration.
+   */
+  private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(10)
+        .writeUInt(3) // pool_registration
+        .writeBytes(poolId) // operator (pool key hash)
+        .writeBytes(vrf) // vrf key hash
+        .writeUInt(0) // pledge
+        .writeUInt(170_000_000L) // cost
+        .writeTag(30)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeUInt(1) // margin = 0/1
+        .writeBytes(fill(29, 0xE0)) // reward_account
+        .writeArrayHeader(0) // pool_owners
+        .writeArrayHeader(0) // relays
+        .writeNull() // pool_metadata
+        .toByteArray();
+  }
+
+  /**
+   * A Dijkstra (Leios) ranking block — HFC block arm 8 — wrapping the given raw tx bodies: a
+   * 10-field Praos {@code header_body} plus the four Conway body segments and two Leios {@code
+   * StrictMaybe} (null) cert segments.
+   */
+  private static byte[] dijkstraBlock(byte[]... txBodies) {
+    byte[] header =
+        new CborWriter()
+            .writeArrayHeader(2) // header = [header_body, body_signature]
+            .writeArrayHeader(10) // header_body (10-field Praos layout, shared with Conway)
+            .writeUInt(1) // 0 block_number
+            .writeUInt(100) // 1 slot
+            .writeNull() // 2 prev_hash
+            .writeBytes(fill(32, 0x11)) // 3 issuer_vkey
+            .writeBytes(fill(32, 0x22)) // 4 vrf_vkey
+            .writeArrayHeader(2)
+            .writeBytes(fill(64, 0x33)) // 5 vrf_cert = [output, proof]
+            .writeBytes(fill(80, 0x44))
+            .writeUInt(0) // 6 block_body_size
+            .writeBytes(fill(32, 0x00)) // 7 block_body_hash
+            .writeArrayHeader(4)
+            .writeBytes(fill(32, 0x55))
+            .writeUInt(0) // 8 operational_cert
+            .writeUInt(0)
+            .writeBytes(fill(64, 0x66))
+            .writeArrayHeader(2)
+            .writeUInt(9)
+            .writeUInt(0) // 9 protocol_version = [major, minor]
+            .writeBytes(fill(448, 0x77)) // body_signature (kes_signature)
+            .toByteArray();
+    CborWriter txSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (byte[] b : txBodies) {
+      txSeg.writeEncoded(b);
+    }
+    // transaction_witness_sets: one empty witness set per body.
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
+    byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(8) // Dijkstra cardanoBlock union arm
+        .writeArrayHeader(7) // header + six segregated-witness body segments
+        .writeEncoded(header)
+        .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
+        .writeEncoded(witSeg.toByteArray()) // 1 transaction_witness_sets
+        .writeEncoded(emptyMap) // 2 auxiliary_data_set
+        .writeEncoded(emptyArray) // 3 invalid_transactions
+        .writeNull() // 4 leios_cert (StrictMaybe = null)
+        .writeNull() // 5 peras_cert (StrictMaybe = null)
+        .toByteArray();
+  }
+
+  @Test
+  void foldsCertificatesFromADijkstraEraBlock() {
+    byte[] poolId = fill(28, 0xAB);
+    String poolHex = HexFormat.of().formatHex(poolId);
+
+    CertStateTracker t = tracker();
+    // The pre-fix gate (`!block.isConway() → return`) dropped every Dijkstra-era block.
+    t.applyBlock(
+        new LedgerPoint(100, fill(32, 0x11)), dijkstraBlock(poolRegBody(poolId, fill(32, 0xCD))));
+
+    assertTrue(
+        t.state().isPoolRegistered(poolHex),
+        "a Dijkstra-era block folds its Conway-shaped certificates");
   }
 }

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.CertState;
@@ -78,13 +79,16 @@ public final class CertStateTracker implements BlockSink {
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     BlockView block = BlockView.decode(rawBlock);
-    if (!block.isConway()) {
-      return; // we follow only the Conway tip
+    if (!block.isConway() && !block.isDijkstra()) {
+      return; // pre-Conway / unknown eras carry no Conway-shaped certificates
     }
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       return; // idempotent per point — the follow loop can re-deliver a block
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    // A Dijkstra ranking block folds its Conway-shaped transactions — the legacy segregated first
+    // four segments, or the CIP-176 non-segregated body — via ConwayShapedBody, exactly as the
+    // UTxO sinks do (MultiForkUtxoSink, CollateralFeeRecorder, ParallelSettledReplay).
+    ConwayBlockBody body = ConwayShapedBody.of(block);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       // An undecodable transaction (ConwayBlockBody#pair) carries a placeholder with no
       // certificates; fold nothing rather than fold an empty set as if that were its content. The
