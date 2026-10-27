@@ -369,8 +369,9 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   producer skip a leader slot when the parent RB announced an EB, bean holds its closure, and no
   certificate is ready. Off (the default), bean forges the plain RB, as upstream does
   (`decideLeiosCertify` in `NodeKernel/Forge.hs`). The setting is logged once at boot. A ready
-  certificate is embedded in both settings. With the decline on, the live producer skipped 126 of
-  189 leader slots (34 of 41 under a tx flood), so keep it off to forge most leader slots.
+  certificate is embedded in both settings. With the decline on, the live producer skipped 74 of 127
+  leader slots on 2026-10-27 05:00-12:55Z and 163 of 174 from 12:55Z under a tx flood (darwin-2
+  `led-slot-outcomes-leios.csv`, reason `forge_veto`), so keep it off to forge most leader slots.
 - **Closure latency (default off).** `-Dcardano.bean.leios.closureLatency=true` exports histograms
   per voted EB: `bean_leios_closure_complete_millis` (announcement seen to closure held),
   `bean_leios_closure_validation_micros` (the vote-time closure check),
