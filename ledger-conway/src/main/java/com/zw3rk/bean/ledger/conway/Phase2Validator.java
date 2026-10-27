@@ -23,6 +23,7 @@ import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
+import com.zw3rk.bean.plutus.uplc.DeepStack;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
@@ -178,6 +179,44 @@ public final class Phase2Validator {
       requireCollectableLegacyContexts(tx, plutusPurposes, slotTime);
     }
 
+    // One DeepStack entry per transaction: the whole redeemer loop runs on a DeepStack thread,
+    // so every UPLC flat decode and CEK evaluation hits the inline fast path instead of hopping
+    // threads once per redeemer.
+    return DeepStack.run(
+        "phase2-validate",
+        () ->
+            evaluateScriptsUnderDeepStack(
+                tx,
+                witnessSet,
+                pparams,
+                utxo,
+                slotTime,
+                protocolMajor,
+                plan,
+                textMeasure,
+                allScripts,
+                redeemers,
+                plutusPurposes));
+  }
+
+  /**
+   * The per-transaction redeemer evaluation, always executed under {@code DeepStack.run} (see
+   * above): transaction context setup plus the redeemer loop, returning the combined result. The
+   * script, redeemer and purpose lists arrive computed so the empty-redeemers early return above
+   * never enters the deep stack.
+   */
+  private static Result evaluateScriptsUnderDeepStack(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      ScriptPurposePlan.Plan plan,
+      CostModel.TextMeasureMode textMeasure,
+      List<WitnessSet.PlutusScript> allScripts,
+      List<WitnessSet.Redeemer> redeemers,
+      List<ScriptPurposePlan.Purpose> plutusPurposes) {
     // One redeemer-independent TxInfo (+ sorted inputs) build per language per transaction: the
     // context prefix is identical for every redeemer, so share it through a per-transaction cache.
     ScriptContextBuilder.TxContextCache txContexts =

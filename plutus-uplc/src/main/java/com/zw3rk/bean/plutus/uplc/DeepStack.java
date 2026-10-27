@@ -22,7 +22,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 /**
@@ -41,8 +44,13 @@ import java.util.function.Supplier;
  * not already on a DeepStack thread (nested {@code run} calls execute inline, so a bounded pool can
  * never deadlock on itself). Budget enforcement (not thread interruption) bounds CEK loops; the
  * interruption path below exists only to fail a blocked caller closed.
+ *
+ * <p>The uncontended handoff goes through a single-slot synchronous baton ({@code BatonWorker}) on
+ * a dedicated daemon {@code DeepStackThread}: no {@code FutureTask}, no queue node, no lock — a
+ * volatile state word plus {@code LockSupport} park/unpark. Concurrent callers that lose the {@code
+ * compareAndSet} race fall back to the pool immediately and never block each other.
  */
-final class DeepStack {
+public final class DeepStack {
 
   private DeepStack() {}
 
@@ -59,7 +67,11 @@ final class DeepStack {
    */
   private static final class DeepStackThread extends Thread {
     DeepStackThread(Runnable target) {
-      super(null, target, "bean-uplc-deep-stack-" + ID.incrementAndGet(), STACK_SIZE_BYTES);
+      this(target, "bean-uplc-deep-stack-" + ID.incrementAndGet());
+    }
+
+    DeepStackThread(Runnable target, String name) {
+      super(null, target, name, STACK_SIZE_BYTES);
       setDaemon(true);
     }
   }
@@ -81,16 +93,32 @@ final class DeepStack {
             60L,
             TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(),
-            DeepStackThread::new);
+            runnable -> new DeepStackThread(runnable));
     pool.allowCoreThreadTimeOut(true);
     POOL = pool;
   }
 
-  static <T> T run(String name, Supplier<T> task) {
+  /**
+   * Run {@code task} on a 128 MiB-stack thread, propagating its result or throwable: {@code
+   * RuntimeException} and {@code Error} propagate as the same instance, any other throwable arrives
+   * wrapped in an {@code IllegalStateException}. A caller that is already on a DeepStack thread
+   * runs in place; an uncontended caller hands off through the lock-free baton; a contended caller
+   * falls back to the pool. An interrupted caller fails closed with {@code IllegalStateException}
+   * ({@code name + " interrupted"}) and a restored interrupt flag.
+   */
+  public static <T> T run(String name, Supplier<T> task) {
     // Fast path: already on a DeepStack thread — run in place, no second thread handoff.
     if (Thread.currentThread() instanceof DeepStackThread) {
       return task.get();
     }
+    if (BATON.busy.compareAndSet(false, true)) {
+      return BATON.execute(name, task);
+    }
+    return runOnPool(name, task);
+  }
+
+  /** The pre-baton handoff, kept as the contended-caller fallback: submit plus blocking get. */
+  private static <T> T runOnPool(String name, Supplier<T> task) {
     Future<T> future = POOL.submit(task::get);
     try {
       return future.get();
@@ -107,6 +135,130 @@ final class DeepStack {
         throw err;
       }
       throw new IllegalStateException(cause);
+    }
+  }
+
+  private static final BatonWorker BATON = new BatonWorker();
+
+  /**
+   * Zero-allocation, lock-free single-slot synchronous handoff for uncontended callers: one
+   * dedicated daemon {@code DeepStackThread} rendezvous with one caller at a time through volatile
+   * slots and a state word, arbitrated by {@link #busy}. The uncontended path allocates nothing (no
+   * {@code FutureTask}, no queue node, no lock, no lambda capture) and round-trips on {@code
+   * LockSupport} park/unpark after a brief spin.
+   *
+   * <p>Interruption protocol (race-free by construction): only the worker releases {@link #busy}
+   * while it might still be executing the task. A caller interrupted while waiting tries {@code
+   * compareAndSet(SUBMITTED, INTERRUPTED)} — on success it bails out, nudges the worker with an
+   * interrupt so a responsive parked task finishes promptly, and the worker drops the outcome and
+   * releases the baton itself once the task finishes; on failure the worker already published the
+   * outcome, so the caller reads it, cleans up, and still throws as interrupted. Either way {@code
+   * busy} is released exactly once and never while the task is running. The worker drains any raced
+   * interrupt flag at pickup so it cannot leak into the next task.
+   */
+  private static final class BatonWorker {
+    private static final int STATE_IDLE = 0;
+    private static final int STATE_SUBMITTED = 1;
+    private static final int STATE_DONE = 2;
+    private static final int STATE_INTERRUPTED = 3;
+
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+    private final AtomicInteger state = new AtomicInteger(STATE_IDLE);
+    private volatile Supplier<?> taskSlot;
+    private volatile Thread callerSlot;
+    private volatile Object resultSlot;
+    private volatile Throwable errorSlot;
+    private final Thread workerThread;
+
+    BatonWorker() {
+      workerThread = new DeepStackThread(this::loop, "bean-uplc-deep-stack-baton");
+      workerThread.start();
+    }
+
+    /** Execute {@code task} on the baton worker; the caller must hold {@link #busy}. */
+    <T> T execute(String name, Supplier<T> task) {
+      taskSlot = task;
+      callerSlot = Thread.currentThread();
+      state.set(STATE_SUBMITTED);
+      LockSupport.unpark(workerThread);
+      boolean wasInterrupted = false;
+      for (int i = 0; i < 64 && state.get() == STATE_SUBMITTED; i++) {
+        Thread.onSpinWait();
+      }
+      while (state.get() == STATE_SUBMITTED) {
+        LockSupport.park(this);
+        if (Thread.interrupted()) {
+          if (state.compareAndSet(STATE_SUBMITTED, STATE_INTERRUPTED)) {
+            // Nudge a worker parked inside a responsive task so it finishes promptly; the
+            // worker still owns cleanup and releases busy only after the task returns. A task
+            // that ignores interrupts runs to completion and the worker cleans up after it.
+            workerThread.interrupt();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(name + " interrupted", new InterruptedException());
+          }
+          wasInterrupted = true;
+          break;
+        }
+      }
+      // State is DONE here: the worker published the outcome and waits on this cleanup.
+      Object res = resultSlot;
+      Throwable err = errorSlot;
+      resultSlot = null;
+      errorSlot = null;
+      state.set(STATE_IDLE);
+      busy.set(false);
+      if (wasInterrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(name + " interrupted", new InterruptedException());
+      }
+      if (err instanceof RuntimeException re) {
+        throw re;
+      }
+      if (err instanceof Error e) {
+        throw e;
+      }
+      if (err != null) {
+        throw new IllegalStateException(err);
+      }
+      @SuppressWarnings("unchecked")
+      T out = (T) res;
+      return out;
+    }
+
+    private void loop() {
+      for (; ; ) {
+        for (int i = 0; i < 128 && state.get() != STATE_SUBMITTED; i++) {
+          Thread.onSpinWait();
+        }
+        while (state.get() != STATE_SUBMITTED) {
+          LockSupport.park(this);
+        }
+        // Drain any flag a raced caller-interrupt left behind so it cannot leak into user code.
+        Thread.interrupted();
+        Supplier<?> fn = taskSlot;
+        taskSlot = null;
+        Object res = null;
+        Throwable err = null;
+        try {
+          res = fn.get();
+        } catch (Throwable t) {
+          err = t;
+        }
+        resultSlot = res;
+        errorSlot = err;
+        Thread caller = callerSlot;
+        callerSlot = null;
+        if (state.compareAndSet(STATE_SUBMITTED, STATE_DONE)) {
+          LockSupport.unpark(caller);
+        } else {
+          // The caller bailed out via STATE_INTERRUPTED: drop the outcome and release the baton
+          // here, so busy is never released while the task is still running.
+          resultSlot = null;
+          errorSlot = null;
+          state.set(STATE_IDLE);
+          busy.set(false);
+        }
+      }
     }
   }
 }
