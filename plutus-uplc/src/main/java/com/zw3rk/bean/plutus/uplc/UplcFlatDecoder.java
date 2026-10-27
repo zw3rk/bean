@@ -753,14 +753,105 @@ public final class UplcFlatDecoder {
   private static final byte[] EMPTY_BYTES = new byte[0];
 
   /**
-   * Decode one term, dispatching on its 4-bit tag — iteratively over an explicit unboxed parallel
-   * stack (`fk`, `fa`, `fb`, `fc`). A completed subterm attaches to the composite frame on top of
-   * the stack; with nothing completed, the next loop pass reads a new head. Bitstream order, depth
-   * accounting ({@code enterTerm}/{@code exitTerm} fire at the same nodes), the free-index
-   * first-wins deferral and every error are exactly the old recursive decoder's, with zero
-   * per-composite-node frame object allocations.
+   * Call-stack recursion threshold before switching to the explicit-stack decoder {@link
+   * #decodeTermDeep(FlatReader)}. 512 frames is well within any thread's call stack while keeping
+   * all real on-chain scripts on the C2-friendly direct recursive descent fast path.
+   */
+  private static final int RECURSION_LIMIT = 512;
+
+  /**
+   * Decode one term, dispatching on its 4-bit tag. Uses direct recursive descent while {@code
+   * r.termDepth < RECURSION_LIMIT} and switches to {@link #decodeTermDeep(FlatReader)} for deeply
+   * nested inputs up to {@link #MAX_TERM_DEPTH}.
    */
   static UplcAst.Term decodeTerm(FlatReader r) {
+    if (r.termDepth >= RECURSION_LIMIT) {
+      return decodeTermDeep(r);
+    }
+    r.enterTerm(); // U-1: bound nesting depth (fail closed before any StackOverflow)
+    int tag;
+    try {
+      tag = r.readTag4();
+    } catch (IllegalArgumentException e) {
+      // End of stream in list context — malformed input
+      throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
+    }
+    return switch (tag) {
+      case 0 -> { // VAR
+        UplcAst.Term v = readVariable(r);
+        r.exitTerm();
+        yield v;
+      }
+      case 1 -> { // DELAY
+        UplcAst.Term body = decodeTerm(r);
+        r.exitTerm();
+        yield new UplcAst.Term.Delay(body);
+      }
+      case 2 -> { // LAMBDA
+        UplcAst.Term body = decodeTerm(r);
+        r.exitTerm();
+        yield new UplcAst.Term.Lambda(LAMBDA_PARAM, body);
+      }
+      case 3 -> { // APPLY
+        UplcAst.Term fn = decodeTerm(r);
+        UplcAst.Term arg = decodeTerm(r);
+        r.exitTerm();
+        yield new UplcAst.Term.Apply(fn, arg);
+      }
+      case 4 -> { // CONST
+        UplcAst.Const c = decodeConstant(r);
+        r.exitTerm();
+        yield new UplcAst.Term.Constant(c);
+      }
+      case 5 -> { // FORCE
+        UplcAst.Term body = decodeTerm(r);
+        r.exitTerm();
+        yield new UplcAst.Term.Force(body);
+      }
+      case 6 -> { // ERROR
+        r.exitTerm();
+        yield UplcAst.Term.Error.INSTANCE;
+      }
+      case 7 -> { // BUILTIN
+        UplcAst.BuiltinFunction fn = decodeBuiltinIndex(r);
+        r.exitTerm();
+        yield UplcAst.Term.Builtin.of(fn);
+      }
+      case 8 -> { // CONSTR
+        r.requireSumsOfProducts("constr");
+        BigInteger constrTag = r.readNaturalWord64();
+        if (r.readBit() == 0) {
+          r.exitTerm();
+          yield finishConstr(r, constrTag, List.of());
+        }
+        List<UplcAst.Term> fields = new ArrayList<>();
+        do {
+          fields.add(decodeTerm(r));
+        } while (r.readBit() == 1);
+        r.exitTerm();
+        yield finishConstr(r, constrTag, fields);
+      }
+      case 9 -> { // CASE
+        r.requireSumsOfProducts("case");
+        UplcAst.Term scrutinee = decodeTerm(r);
+        PositionalBranches branches = new PositionalBranches();
+        int bTag = 0;
+        while (r.readBit() == 1) {
+          branches.add(new UplcAst.Term.Branch(bTag++, List.of(), decodeTerm(r)));
+        }
+        r.exitTerm();
+        yield new UplcAst.Term.Case(scrutinee, branches);
+      }
+      default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
+    };
+  }
+
+  /**
+   * Explicit-stack fallback for {@link #decodeTerm(FlatReader)} once {@code r.termDepth >=
+   * RECURSION_LIMIT}, bounding Java call-stack depth while supporting nesting up to {@link
+   * #MAX_TERM_DEPTH}.
+   */
+  private static UplcAst.Term decodeTermDeep(FlatReader r) {
     // Frame kinds: 1=DELAY, 2=LAMBDA, 30=APPLY(fn), 31=APPLY(arg), 5=FORCE,
     // 8=CONSTR(fields), 90=CASE(scrutinee), 91=CASE(branches)
     byte[] fk = new byte[64];
@@ -1031,13 +1122,41 @@ public final class UplcFlatDecoder {
   private static final Object PAIR_PENDING = new Object();
 
   /**
-   * Parse one type from the pre-order 4-bit tag list — iteratively over an explicit stack. Tag 7 is
-   * type application. A pending application marker is pushed per nesting level; a completed operand
-   * type folds through the pending markers, and a completed pair-first is pushed back as a value
-   * while its second half is read. Tag reads, errors and their order are exactly the old recursive
-   * parser's.
+   * Parse one type from the pre-order 4-bit tag list. Uses direct recursion for normal types
+   * ({@code r.typeTagLen <= 64}) and switches to {@link #parseConstTypeDeep(FlatReader)} for deeply
+   * nested ungated types.
    */
   private static UplcAst.Type parseConstType(FlatReader r) {
+    if (r.typeTagLen > 64) {
+      return parseConstTypeDeep(r);
+    }
+    return parseConstTypeRec(r);
+  }
+
+  private static UplcAst.Type parseConstTypeRec(FlatReader r) {
+    int tag = nextTypeTag(r);
+    if (tag != 7) {
+      return groundType(tag);
+    }
+    int ctor = nextTypeTag(r);
+    return switch (ctor) {
+      case 5 -> new UplcAst.Type.ListOf(parseConstTypeRec(r));
+      case 12 -> new UplcAst.Type.ArrayOf(parseConstTypeRec(r));
+      case 7 -> {
+        int pairTag = nextTypeTag(r);
+        if (pairTag != 6) {
+          throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
+        }
+        UplcAst.Type a = parseConstTypeRec(r);
+        UplcAst.Type b = parseConstTypeRec(r);
+        yield new UplcAst.Type.PairOf(a, b);
+      }
+      default ->
+          throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
+    };
+  }
+
+  private static UplcAst.Type parseConstTypeDeep(FlatReader r) {
     int tag = nextTypeTag(r);
     if (tag != 7) {
       return groundType(tag);
@@ -1133,12 +1252,44 @@ public final class UplcFlatDecoder {
   }
 
   /**
-   * Decode a constant value given its (already-decoded) type — iteratively over an explicit stack.
-   * Completed values attach to the composite frame on top; with nothing completed, the next pass
-   * starts a value of the pending type. Bitstream order and every error are exactly the old
-   * recursive decoder's.
+   * Decode a constant value given its (already-decoded) type. Uses direct recursion when {@code
+   * r.typeTagLen <= 64} (call-stack depth is bounded by type nesting depth {@code <= 32}) and
+   * switches to {@link #decodeConstValueDeep(FlatReader, UplcAst.Type)} for deeply nested ungated
+   * types.
    */
   private static UplcAst.Const decodeConstValue(FlatReader r, UplcAst.Type type) {
+    if (type instanceof UplcAst.Type.Ground ground) {
+      return readGroundConst(r, ground);
+    }
+    if (r.typeTagLen <= 64) {
+      return decodeConstValueRec(r, type);
+    }
+    return decodeConstValueDeep(r, type);
+  }
+
+  private static UplcAst.Const decodeConstValueRec(FlatReader r, UplcAst.Type type) {
+    return switch (type) {
+      case UplcAst.Type.Ground ground -> readGroundConst(r, ground);
+      case UplcAst.Type.PairOf(var a, var b) ->
+          new UplcAst.Const.ProtoPair(decodeConstValueRec(r, a), decodeConstValueRec(r, b));
+      case UplcAst.Type.ListOf(var elem) -> {
+        List<UplcAst.Const> elems = new ArrayList<>();
+        while (r.readBit() == 1) {
+          elems.add(decodeConstValueRec(r, elem));
+        }
+        yield new UplcAst.Const.ProtoList(elem, elems);
+      }
+      case UplcAst.Type.ArrayOf(var elem) -> {
+        List<UplcAst.Const> elems = new ArrayList<>();
+        while (r.readBit() == 1) {
+          elems.add(decodeConstValueRec(r, elem));
+        }
+        yield new UplcAst.Const.ProtoArray(elem, elems);
+      }
+    };
+  }
+
+  private static UplcAst.Const decodeConstValueDeep(FlatReader r, UplcAst.Type type) {
     if (type instanceof UplcAst.Type.Ground ground) {
       return readGroundConst(r, ground);
     }

@@ -259,16 +259,14 @@ public final class UplcAst {
     }
 
     record ByteStringValue(byte[] bytes) implements Const {
-      private static final ThreadLocal<byte[][]> ADOPTED_SLOT =
-          ThreadLocal.withInitial(() -> new byte[1][]);
+      private static byte[] adoptedFast;
 
       public static final ByteStringValue EMPTY = new ByteStringValue(new byte[0]);
 
       public ByteStringValue {
         Objects.requireNonNull(bytes, "bytes");
-        byte[][] slot = ADOPTED_SLOT.get();
-        if (slot[0] == bytes) {
-          slot[0] = null;
+        if (adoptedFast == bytes) {
+          adoptedFast = null;
         } else {
           bytes = bytes.clone();
         }
@@ -279,13 +277,8 @@ public final class UplcAst {
         if (owned.length == 0) {
           return EMPTY;
         }
-        byte[][] slot = ADOPTED_SLOT.get();
-        slot[0] = owned;
-        try {
-          return new ByteStringValue(owned);
-        } finally {
-          slot[0] = null;
-        }
+        adoptedFast = owned;
+        return new ByteStringValue(owned);
       }
     }
 
@@ -310,20 +303,17 @@ public final class UplcAst {
 
     record DataValue(byte[] cbor) implements Const {
       /**
-       * The in-progress {@link #fromOwnedBytes} adoption slot: a permanent one-element holder, so
-       * adopting never creates or deletes a {@code ThreadLocalMap$Entry}. The slot holds the exact
-       * array being adopted (or {@code null} when idle); it is claimed by identity in the canonical
-       * constructor and always cleared in the factory's {@code finally}, so a failed construction
-       * cannot leak adoption into an unrelated later {@code new DataValue}.
+       * Fast identity-checked adoption slot for {@link #fromOwnedBytes(byte[])}. Claimed by exact
+       * reference identity ({@code ==}) in the canonical constructor without {@code ThreadLocal}
+       * lookup; if contended across threads, the losing thread falls back to {@code cbor.clone()},
+       * which is semantically identical for an unshared owned array.
        */
-      private static final ThreadLocal<byte[][]> ADOPTED_SLOT =
-          ThreadLocal.withInitial(() -> new byte[1][]);
+      private static byte[] adoptedFast;
 
       public DataValue {
         Objects.requireNonNull(cbor, "cbor");
-        byte[][] slot = ADOPTED_SLOT.get();
-        if (slot[0] == cbor) {
-          slot[0] = null;
+        if (adoptedFast == cbor) {
+          adoptedFast = null;
         } else {
           cbor = cbor.clone();
         }
@@ -336,13 +326,8 @@ public final class UplcAst {
        */
       static DataValue fromOwnedBytes(byte[] owned) {
         Objects.requireNonNull(owned, "owned");
-        byte[][] slot = ADOPTED_SLOT.get();
-        slot[0] = owned;
-        try {
-          return new DataValue(owned);
-        } finally {
-          slot[0] = null;
-        }
+        adoptedFast = owned;
+        return new DataValue(owned);
       }
     }
 
