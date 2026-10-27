@@ -55,8 +55,38 @@ final class Regression_leios_skip_killing_plain_rb {
   }
 
   @Test
+  void defaultForgesThePlainRbLikeUpstream() {
+    Harness h = new Harness();
+    byte[] rbHash = rb(6);
+    h.announceWithClosure(rbHash, 1000);
+    ForgeLoop.LeiosCertifySource source = h.svc.certifySource();
+
+    assertTrue(source.certFor(1005, rbHash, 1000).isEmpty());
+    assertFalse(source.declinePlainRb(1005, rbHash, 1000), "default OFF: closure held, still forge");
+    assertEquals(0, h.svc.killingChildSkips());
+  }
+
+  @Test
+  void readyCertEmbedsWithTheDeclineOnOrOff() {
+    for (boolean on : new boolean[] {false, true}) {
+      Harness h = new Harness();
+      h.svc.setDeclinePlainRb(on);
+      byte[] rbHash = rb(6);
+      h.announceWithClosure(rbHash, 1000);
+      ForgeLoop.LeiosCertifySource source = h.svc.certifySource();
+      h.tip = Optional.of(rbHash);
+      h.svc.onForgeTick(1003);
+      h.svc.onDemoVotes(List.of(h.remoteVote(rbHash, 0)));
+      assertTrue(source.certFor(1011, rbHash, 1000).isPresent(), "decline=" + on);
+      assertFalse(source.declinePlainRb(1011, rbHash, 1000), "decline=" + on);
+      assertEquals(0, h.svc.killingChildSkips());
+    }
+  }
+
+  @Test
   void closureHeldWithoutACertDeclinesAndTheOtherGatesDoNot() {
     Harness h = new Harness();
+    h.svc.setDeclinePlainRb(true);
     byte[] rbHash = rb(6);
     h.announceWithClosure(rbHash, 1000);
     ForgeLoop.LeiosCertifySource source = h.svc.certifySource();
