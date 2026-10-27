@@ -569,7 +569,8 @@ final class DijkstraTxTest {
     // 16 certificates spanning the surviving tags (2,3,4,7,8,9,10,11,14,15,16,17,18 — none of the
     // removed 0/1). Reference values were computed independently (Python blake2b over the body).
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx);
+    DijkstraTx.DecodedTransaction d =
+        DijkstraTx.decodeTransaction(tx, com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
     DijkstraTransaction body = d.body();
 
     assertTrue(d.valid(), "a Dijkstra standalone tx defaults to valid");
@@ -599,13 +600,12 @@ final class DijkstraTxTest {
     assertTrue(
         body.accountBalanceIntervals().isPresent(), "account_balance_intervals (key 26) present");
 
-    // the golden's witness set carries the Dijkstra `guarding` redeemer (tag 6), which the reused
-    // Conway decoder does not know — so the TYPED witness set is empty, but the verbatim bytes are
-    // always preserved (full typed witness decoding — guarding redeemers, Plutus V4 — is deferred).
+    // the golden's witness set carries the Dijkstra `guarding` redeemer (tag 6), which the W42
+    // decoder types — so the TYPED witness set is present, and the verbatim bytes are always
+    // preserved.
     assertTrue(
-        d.witnessSet().isEmpty(),
-        "the golden's guarding redeemer (tag 6) is a Dijkstra witness novelty -> not typed via"
-            + " Conway");
+        d.witnessSet().isPresent(),
+        "the golden's guarding redeemer (tag 6) is typed by the W42 witness decoder");
     assertTrue(d.rawWitnessSet().length > 0, "raw witness set preserved verbatim");
     // recognition names the exact novelty in the golden's witness set: the guarding redeemer
     // (redeemer_tag 6). This pins recognition against real upstream bytes, not just synthetic ones.
@@ -624,7 +624,9 @@ final class DijkstraTxTest {
     // direct_deposits/account_balance_intervals (keys 25/26) are preserved (validation of them is a
     // later increment), so the DECODE reaches deeper than the former assert-absent.
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    DijkstraTransaction body = DijkstraTx.decodeTransaction(tx).body();
+    DijkstraTransaction body =
+        DijkstraTx.decodeTransaction(tx, com.zw3rk.bean.ledger.conway.LeiosPrototype.W42)
+            .body();
     assertTrue(body.subTransactionsDecoded().isPresent(), "golden carries sub_transactions");
     var subs = body.subTransactionsDecoded().get();
     assertEquals(1, subs.size(), "golden has exactly one sub_transaction");

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
@@ -65,7 +66,7 @@ final class DijkstraTransactionProjectionTest {
   @Test
   void theConwayFormatCannotReadTheGoldenDijkstraBody() {
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    byte[] body = DijkstraTx.decodeTransaction(tx).rawBody();
+    byte[] body = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42).rawBody();
 
     // The strict Conway decoder (decoder version 9) does not know key 14-as-guards, 23, 25 or 26 --
     // this is exactly the gap WS77 F4 left open as an owner decision.
@@ -79,7 +80,7 @@ final class DijkstraTransactionProjectionTest {
   @Test
   void projectsTheGoldenDijkstraBodyAtDecoderVersion12() {
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx);
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
     byte[] body = decoded.rawBody();
 
     LedgerTransactionProjection.TransactionView view =
@@ -100,7 +101,7 @@ final class DijkstraTransactionProjectionTest {
   @Test
   void aPhase2InvalidBodyIsStillProjectedWithThePhase2ValidFlagCleared() {
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    byte[] body = DijkstraTx.decodeTransaction(tx).rawBody();
+    byte[] body = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42).rawBody();
 
     LedgerTransactionProjection.TransactionView view =
         DijkstraTransactionProjection.fromBody(body, false);

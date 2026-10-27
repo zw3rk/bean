@@ -64,15 +64,10 @@ final class DijkstraWitnessSetNativeScriptRecordsTest {
   private static void refused(String witnessSet) {
     assertThrows(
         RuntimeException.class, () -> DijkstraTx.typeWitnessSet(hex(witnessSet)), witnessSet);
-    assertThrows(
-        RuntimeException.class,
-        () -> DijkstraWitnessSet.requireFixedSizes(hex(witnessSet)),
-        witnessSet);
   }
 
-  /** T14: from decoder version 12 the typed decode reads the guard arm; the scan accepts it too. */
+  /** T14: from decoder version 12 the unified W42 decoder reads the guard arm. */
   private static void typed(String witnessSet) {
-    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(hex(witnessSet)), witnessSet);
     assertTrue(
         assertDoesNotThrow(() -> DijkstraTx.typeWitnessSet(hex(witnessSet)), witnessSet)
             .isPresent(),

@@ -326,15 +326,17 @@ public final class DijkstraPhase2 {
     }
 
     /**
-     * {@link #of(byte[], LeiosPrototype)} over an already-typed witness set: a present decode is
-     * reused as-is (it carries no key-8 novelty, so there are no witness V4 scripts to add), while
-     * an absent one falls back to decoding the raw bytes.
+     * {@link #of(byte[], LeiosPrototype)} over an already-typed witness set: a present decode's
+     * Conway-typed part is reused as-is, while the V4 scripts are still read from the raw bytes
+     * (the typed {@link WitnessSet} carries no key-8 field), so phase 2 never loses them; an absent
+     * one falls back to decoding the raw bytes.
      */
     static Witnesses of(
         Optional<WitnessSet> decoded, byte[] rawWitnessSet, LeiosPrototype generation) {
       if (decoded.isPresent()) {
         requireW41(generation);
-        return new Witnesses(decoded.get(), List.of());
+        return new Witnesses(
+            decoded.get(), DijkstraWitnessSet.plutusV4Scripts(rawWitnessSet, generation));
       }
       return of(rawWitnessSet, generation);
     }

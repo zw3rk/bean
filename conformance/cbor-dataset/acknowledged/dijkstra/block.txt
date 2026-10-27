@@ -1,4 +1,12 @@
 # Acknowledged divergences of dijkstra/block.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
+# TPraos-vs-Praos header wrapper (as acknowledged/dijkstra/header.txt): the dataset's `block`
+# rule is `Block (BHeader StandardCrypto)` (app/LedgerRules.hs:189) — a TPraos `BHeader`
+# `[header_body, kes_signature]` wrapper — whereas bean reads a Praos 12-field `Header`
+# (BlockHeader.decodeDijkstra -> readPraosFields). Both samples below carry that wrapper at the
+# same byte offsets: [0]=0x9f (indefinite block array), [1]=0x82 (2-element BHeader), [2]=0x8c
+# (12-element header body), [3..11]=0x1b + uint64 block number below 2^63. The dataset's `block`
+# rule has 0 valid samples, so bean agrees on the other 98 only through unrelated refusals.
 # exposed by T2-E (pre-existing lenient ACCEPT, hidden by the outer-array crash)
-block/invalid-zap-0/00003-f3244b7306dd0cb1	REJECT	ACCEPT	-	UNTRIAGED
+block/invalid-zap-0/00003-f3244b7306dd0cb1	REJECT	ACCEPT	-	ACCEPTED
+block/invalid-zap-0/00098-8f570fb8a22de3aa	REJECT	ACCEPT	-	ACCEPTED

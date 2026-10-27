@@ -24,6 +24,7 @@ import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.utxo;
 import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.validator;
 import static com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.witnessSet;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -36,6 +37,7 @@ import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraWitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
@@ -62,10 +64,10 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger-conway-1.22.1.0} {@code txWitnessField n = invalidField n} ({@code :652}):
  * refused.
  *
- * <p>The Conway decoder does not type key 8: the typed witness set is empty and its bytes are kept.
- * Since Plutus V4 step L6 (J4) the validator types it under W41 and judges the transaction: key 8's
- * scripts are witness scripts like any other, so one that no level needs is extraneous ({@code
- * babbageMissingScripts}, {@code 505fa722} {@code
+ * <p>The single authoritative W42 witness-set decoder types key 8 alongside keys 0-7, so the typed
+ * witness set is present and its bytes are kept. Since Plutus V4 step L6 (J4) the validator judges
+ * the transaction: key 8's scripts are witness scripts like any other, so one that no level needs
+ * is extraneous ({@code babbageMissingScripts}, {@code 505fa722} {@code
  * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:215-223}, over the scripts map key 8
  * joins, {@code Alonzo/TxWits.hs:664}). The generation is the one the transaction is decoded at
  * ({@code DijkstraTx.decodeTransaction(tx, prototype)}), at the top level and in every
@@ -139,21 +141,23 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     }
   }
 
-  /** (+) W41: a top-level key 8 decodes; the witness set is deferred and its bytes are kept. */
+  /** (+) W41: a top-level key 8 decodes; the witness set is typed and its bytes are kept. */
   @Test
   void w41DecodesKey8AndDefersIt() {
     byte[] body = parentBody();
     byte[] witnesses = witnessSet(body, new Field(8, scriptSet(V4_SCRIPT)));
     DijkstraTx.DecodedTransaction decoded =
         DijkstraTx.decodeTransaction(transaction(body, witnesses, null), LeiosPrototype.W42);
-    assertTrue(decoded.witnessSet().isEmpty(), "deferred: the Conway decoder has no key 8");
+    assertTrue(decoded.witnessSet().isPresent(), "typed: the W42 decoder reads key 8");
     assertArrayEquals(witnesses, decoded.rawWitnessSet(), "the witness-set bytes are kept");
     assertEquals(
         DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS,
         DijkstraWitnessSet.recognise(decoded.rawWitnessSet(), LeiosPrototype.W42));
+    assertEquals(
+        1, DijkstraWitnessSet.plutusV4Scripts(decoded.rawWitnessSet(), LeiosPrototype.W42).size());
   }
 
-  /** (+) W41: a sub-transaction's key 8 decodes; only that level is deferred. */
+  /** (+) W41: a sub-transaction's key 8 decodes; both levels are typed. */
   @Test
   void w41DecodesKey8InASubTransaction() {
     DijkstraTx.DecodedTransaction decoded =
@@ -161,7 +165,7 @@ final class Regression_lf4_w41_witness_key_8_decodes {
     assertTrue(decoded.witnessSet().isPresent(), "the parent has no key 8 and is typed");
     List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElseThrow();
     assertEquals(1, subs.size());
-    assertTrue(subs.get(0).witnessSet().isEmpty(), "the sub level is deferred");
+    assertTrue(subs.get(0).witnessSet().isPresent(), "the sub level is typed too");
     assertTrue(hasKey(subs.get(0).rawWitnessSet(), 8), "and keeps its key 8");
     assertEquals(
         DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS,
@@ -173,14 +177,16 @@ final class Regression_lf4_w41_witness_key_8_decodes {
   void w41DecodesTheUpstreamGolden() {
     DijkstraTx.DecodedTransaction decoded =
         DijkstraTx.decodeTransaction(resource("/golden/dijkstra-tx-w41.cbor"), LeiosPrototype.W42);
-    assertTrue(decoded.witnessSet().isEmpty(), "deferred: a guarding redeemer and key 8");
+    assertTrue(decoded.witnessSet().isPresent(), "typed: a guarding redeemer and key 8");
     List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElseThrow();
     assertEquals(1, subs.size());
-    assertTrue(subs.get(0).witnessSet().isEmpty(), "the sub-transaction's too");
+    assertTrue(subs.get(0).witnessSet().isPresent(), "the sub-transaction's too");
     for (byte[] witnesses : List.of(decoded.rawWitnessSet(), subs.get(0).rawWitnessSet())) {
       assertTrue(hasKey(witnesses, 8), "the golden carries key 8 at this level");
-      // key 8 is read by the W41 rule at both levels (the guarding redeemer is recognised first)
-      DijkstraWitnessSet.requireFixedSizes(witnesses, LeiosPrototype.W42);
+      // key 8 is typed by the W42 rule at both levels (the guarding redeemer is recognised first)
+      assertDoesNotThrow(
+          () -> DijkstraPhase2.Witnesses.of(witnesses, LeiosPrototype.W42),
+          "the golden witness set is typed");
     }
   }
 

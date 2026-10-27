@@ -27,7 +27,6 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.TxFieldRefused;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
@@ -99,13 +98,12 @@ public final class DijkstraTx {
    * transaction carries none; {@code valid} is always {@code true} (Dijkstra carries no top-level
    * is_valid).
    *
-   * <p>{@code witnessSet} is the witness set typed through the reused Conway decoder, but only when
-   * that decode succeeds: Dijkstra adds witness-set novelties Conway has no notion of — the {@code
-   * guarding} redeemer (tag 6) and Plutus V4 scripts — so a Dijkstra witness set is not in general
-   * a Conway one. It is therefore {@link Optional#empty()} when the Conway decode rejects a
-   * Dijkstra novelty; the verbatim {@code rawWitnessSet} is always preserved so the witnessing
-   * increment can interpret it fully. (Typed witness decoding — guarding redeemers, Plutus V4 — is
-   * deferred.)
+   * <p>{@code witnessSet} is the witness set typed through the single authoritative W42 witness-set
+   * decoder ({@link #typeWitnessSet(byte[], LeiosPrototype)}): the Dijkstra novelties — the {@code
+   * script_require_guard} native arm, the {@code guarding} redeemer (tag 6), and Plutus V4 scripts
+   * (key 8) — are typed, never deferred. The verbatim {@code rawWitnessSet} is always preserved
+   * alongside the typed view (so a forge / block splice can re-emit it byte-for-byte, and the V4
+   * scripts remain readable from the raw bytes).
    */
   public record DecodedTransaction(
       DijkstraTransaction body,
@@ -253,21 +251,19 @@ public final class DijkstraTx {
   }
 
   /**
-   * Type the witness set through the reused Conway decoder, returning {@link Optional#empty()} when
-   * it carries a Dijkstra-only novelty Conway rejects (a {@code script_require_guard} native arm, a
-   * {@code guarding} redeemer tag 6). The raw bytes are preserved separately, so a Dijkstra witness
-   * set is never lost — full typed decoding is the witnessing increment.
+   * Type the witness set through the single authoritative W42 witness-set decoder: the W42
+   * novelties (the {@code script_require_guard} native arm, the {@code guarding} redeemer tag 6,
+   * and witness-set key 8 {@code plutus_v4_script}) are typed, never deferred. The raw bytes are
+   * preserved separately alongside the typed view.
    *
-   * <p>The catch is narrowed twice over. {@link IllegalStateException} and {@link CborException}
-   * are the decoders' two malformed-input signals, so a genuine programming error still surfaces;
-   * and a failure with <em>no recognised Dijkstra novelty</em> ({@link
-   * DijkstraWitnessSet#recognise} returning {@link DijkstraWitnessSet.Novelty#NONE}) is re-thrown
-   * rather than reported as "a Dijkstra novelty". Otherwise a genuinely malformed witness set — an
-   * unknown witness-set key, a wrong-length vkey, a duplicate witness key, trailing bytes — decoded
-   * "successfully" with {@code witnessSet = empty} and was later rejected with the misleading
-   * reason "unsupported witness-set construct", which reads as a deferred feature rather than the
-   * decode error it is. The accept/reject verdict is unchanged (both paths reject); only the
-   * diagnosis is now truthful.
+   * <p>A malformed witness set — an unknown witness-set key, a wrong-length vkey, a duplicate
+   * witness key or witness-map key, trailing bytes — throws ({@link IllegalStateException} or
+   * {@link CborException}); it is never reported as an empty (deferred) witness set.
+   *
+   * <p>Duplicate {@code (tag, index)} redeemer pointers keep last-wins semantics (cardano-ledger
+   * {@code Alonzo/TxWits.hs:570/584} {@code Map.fromList}, mirrored by {@code
+   * ConwayTx.decodeWitnessSet}); only duplicate witness-map field keys ({@code 0..8}) are rejected.
+   * {@code ExUnits} stay bounded to {@code 0 .. 2^63 - 1} ({@code Int64}).
    *
    * <p>Under the process's {@link LeiosPrototype#active()} generation; see {@link
    * #typeWitnessSet(byte[], LeiosPrototype)}.
@@ -278,61 +274,27 @@ public final class DijkstraTx {
 
   /**
    * {@link #typeWitnessSet(byte[])} for a transaction of the generation {@code prototype}. From
-   * {@link LeiosPrototype#W42} witness-set key 8, {@code plutus_v4_script}, is a field
-   * (cardano-ledger {@code 505fa722}, {@code
-   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}) the Conway decoder cannot type: it
-   * is recognised ({@link DijkstraWitnessSet.Novelty#PLUTUS_V4_SCRIPTS}), read as that decoder
-   * reads it ({@link DijkstraWitnessSet#requireFixedSizes(byte[], LeiosPrototype)}), and deferred.
-   * Before W41 key 8 stays an unknown key and is refused, as at the pin {@code a8202cd7f3} and at
-   * {@code d93c6546} ({@code TxWits.hs:649-650}, {@code _ -> Nothing}) and at the relays' {@code
+   * {@link LeiosPrototype#W42} the witness set is typed by {@link
+   * DijkstraPhase2.Witnesses#of(byte[], LeiosPrototype)}: witness-set key 8, {@code
+   * plutus_v4_script} (cardano-ledger {@code 505fa722}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:664}), is split off and typed as {@code
+   * V4} scripts while keys {@code 0..7} go through {@link ConwayTx#decodeWitnessSet(byte[], int,
+   * LeiosPrototype)} at decoder version 12 (which types the {@code script_require_guard} native arm
+   * and the {@code guarding} redeemer tag 6). Every structural rule — definite/indefinite witness
+   * map, no duplicate map keys {@code 0..8}, non-empty sets, tag-258 rules,
+   * vkey/bootstrap/native/Plutus V1–V4/datum/redeemer rules, the PV12 redeemer-map requirement — is
+   * enforced there; a violation throws and propagates.
+   *
+   * <p>Before W42 key 8 stays an unknown key and is refused, as at the pin {@code a8202cd7f3} and
+   * at {@code d93c6546} ({@code TxWits.hs:649-650}, {@code _ -> Nothing}) and at the relays' {@code
    * cardano-ledger-conway-1.22.1.0} ({@code :652}, {@code invalidField}).
    */
   static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet, LeiosPrototype prototype) {
-    // PV12 list refusal stays outside the novelty catch, so a list container is not deferred as a
-    // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583). A malformed witness set throws;
-    // CborException is not swallowed. Non-empty is ConwayTx.decodeRedeemers, which this calls next.
-    try {
-      return Optional.of(
-          ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
-    } catch (IllegalStateException | CborException malformedOrNovel) {
-      // The happy path (a map container) never scans for a list container: the refusal scan runs
-      // only once the decode above has already failed, preserving the refusal's precedence over
-      // the novelty deferral below.
-      refuseListRedeemers(rawWitnessSet);
-      if (malformedOrNovel instanceof TxFieldRefused
-          || DijkstraWitnessSet.recognise(rawWitnessSet, prototype)
-              == DijkstraWitnessSet.Novelty.NONE) {
-        throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
-      }
-      // The deferral must not hide a field the Haskell type bounds: a vkey, a signature or a key or
-      // guard credential hash of the wrong size fails the decode, novelty or not.
-      DijkstraWitnessSet.requireFixedSizes(rawWitnessSet, prototype);
-      return Optional.empty(); // a recognised Dijkstra witness novelty (deferred by the validator)
+    if (prototype.atLeast(LeiosPrototype.W42)) {
+      return Optional.of(DijkstraPhase2.Witnesses.of(rawWitnessSet, prototype).typed());
     }
-  }
-
-  /**
-   * PV 12: a present redeemer container that is not a map is refused. cardano-ledger {@code
-   * a8202cd7f3}, {@code Alonzo/TxWits.hs}: anything other than a map fails with {@code List
-   * encoding of redeemers not supported starting with PV 12}. No catch: a witness set that is not a
-   * map throws {@link CborException} and does not pass.
-   */
-  static void refuseListRedeemers(byte[] rawWitnessSet) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
-    long n = r.readMapHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      long key = r.readUInt();
-      if (key != 5) {
-        r.skipValue();
-        continue;
-      }
-      if (r.peekMajorType() != 5) {
-        throw new IllegalStateException(
-            "List encoding of redeemers not supported starting with PV 12");
-      }
-      return;
-    }
+    return Optional.of(
+        ConwayTx.decodeWitnessSet(rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION));
   }
 
   /**

@@ -768,12 +768,12 @@ final class DijkstraPhase2Test {
     }
   }
 
-  /** (+) The W41 witness set types the guarding redeemer and key 8; W36 still defers it. */
+  /** (+) The W42 witness set types the guarding redeemer and key 8 through one decoder. */
   @Test
   void theWitnessSetTypesTheGuardingRedeemerAndKey8() {
     byte[] tx = guardedTransaction(WELLFORMED, 1, List.of());
     DijkstraTx.DecodedTransaction decoded = decode(tx, LeiosPrototype.W42);
-    assertTrue(decoded.witnessSet().isEmpty(), "the decode path still defers the novelty (L6)");
+    assertTrue(decoded.witnessSet().isPresent(), "the decode path types the novelty (L6)");
     DijkstraPhase2.Witnesses witnesses =
         DijkstraPhase2.Witnesses.of(decoded.rawWitnessSet(), LeiosPrototype.W42);
     assertEquals(WitnessSet.Redeemer.Tag.GUARD, witnesses.typed().redeemers().getFirst().tag());

@@ -260,17 +260,16 @@ final class Regression_j4_w41_guarding_redeemer_is_judged {
 
   // ---- the w36 line and earlier: deferred, unchanged ------------------------------------------
 
-  /** (+) Below W42: the same transactions stay deferred and name the guarding redeemer. */
+  /** (+) Below W42: the same transactions are refused at decode (unknown redeemer tag 6). */
   @Test
   void beforeW41AGuardingRedeemerStaysDeferred() {
     for (LeiosPrototype before : List.of(LeiosPrototype.NONE)) {
       for (byte[] tx : List.of(guardedTopLevel(referenceInput()), guardedSubLevel(collateral()))) {
-        ValidationException deferred =
-            assertThrows(ValidationException.class, () -> judge(before, tx), before.toString());
+        RuntimeException refused =
+            assertThrows(RuntimeException.class, () -> judge(before, tx), before.toString());
         assertTrue(
-            deferred.getMessage().contains("deferred")
-                && deferred.getMessage().contains("guarding redeemer"),
-            before + ": " + deferred.getMessage());
+            refused.getMessage().contains("unknown redeemer tag 6"),
+            before + ": " + refused.getMessage());
       }
     }
   }

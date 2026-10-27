@@ -22,8 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
-import com.zw3rk.bean.ledger.dijkstra.DijkstraWitnessSet;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.MemorySegment;
@@ -54,9 +56,8 @@ import org.junit.jupiter.api.Test;
  * invalidField} at the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code TxWits.hs:652}). So
  * the w36 reading is unchanged here and every new refusal is W41's.
  *
- * <p>{@link DijkstraWitnessSet#requireFixedSizes(byte[], LeiosPrototype)} is what bean reads of a
- * witness set its typed (Conway) decoder cannot type; the witness sets below carry a {@code
- * script_require_guard} native arm, which is such a novelty.
+ * <p>The single authoritative W42 witness-set decoder ({@link DijkstraPhase2.Witnesses#of}) is what
+ * bean reads; the witness sets below carry a {@code script_require_guard} native arm beside key 8.
  */
 final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
 
@@ -93,7 +94,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
             "d90102" + "81" + "5f" + "4101" + "4102" + "ff", // a chunked script, from version 12
             "da00000102" + "81" + "4101")) { // tag 258 in a five-byte head
       assertDoesNotThrow(
-          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42), value);
+          () -> DijkstraPhase2.Witnesses.of(withKey8(value), LeiosPrototype.W42), value);
     }
   }
 
@@ -105,9 +106,9 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
     r.readArrayHeader();
     byte[] body = CborSegments.bytes(r.readRawItem());
     byte[] topLevel = CborSegments.bytes(r.readRawItem());
-    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(topLevel, LeiosPrototype.W42));
+    assertDoesNotThrow(() -> DijkstraPhase2.Witnesses.of(topLevel, LeiosPrototype.W42));
     byte[] sub = subTransactionWitnessSet(body);
-    assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(sub, LeiosPrototype.W42));
+    assertDoesNotThrow(() -> DijkstraPhase2.Witnesses.of(sub, LeiosPrototype.W42));
   }
 
   /** (−) W41 refuses an empty key 8, in each spelling. */
@@ -117,7 +118,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
       RuntimeException refused =
           assertThrows(
               RuntimeException.class,
-              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
+              () -> DijkstraPhase2.Witnesses.of(withKey8(value), LeiosPrototype.W42),
               value);
       assertTrue(
           refused.getMessage().contains("Empty list of scripts is not allowed"),
@@ -136,7 +137,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
       RuntimeException refused =
           assertThrows(
               RuntimeException.class,
-              () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
+              () -> DijkstraPhase2.Witnesses.of(withKey8(value), LeiosPrototype.W42),
               value);
       assertTrue(refused.getMessage().contains("twice"), refused.getMessage());
     }
@@ -153,7 +154,7 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
             "a0")) { // a map
       assertThrows(
           RuntimeException.class,
-          () -> DijkstraWitnessSet.requireFixedSizes(withKey8(value), LeiosPrototype.W42),
+          () -> DijkstraPhase2.Witnesses.of(withKey8(value), LeiosPrototype.W42),
           value);
     }
   }
@@ -166,9 +167,17 @@ final class Regression_lf4_w41_witness_key_8_plutus_v4_scripts {
     byte[] good = HEX.parseHex("a2" + "00" + "81" + vkeyWitness + "01" + "81" + GUARD);
     byte[] bad = HEX.parseHex("a2" + "00" + "81" + shortVkey + "01" + "81" + GUARD);
     for (LeiosPrototype p : LeiosPrototype.values()) {
-      assertDoesNotThrow(() -> DijkstraWitnessSet.requireFixedSizes(good, p), p.name());
-      assertThrows(
-          RuntimeException.class, () -> DijkstraWitnessSet.requireFixedSizes(bad, p), p.name());
+      if (p.atLeast(LeiosPrototype.W42)) {
+        assertDoesNotThrow(() -> DijkstraPhase2.Witnesses.of(good, p), p.name());
+        assertThrows(RuntimeException.class, () -> DijkstraPhase2.Witnesses.of(bad, p), p.name());
+      } else {
+        assertDoesNotThrow(
+            () -> ConwayTx.decodeWitnessSet(good, TxEnvelope.DIJKSTRA_DECODER_VERSION), p.name());
+        assertThrows(
+            RuntimeException.class,
+            () -> ConwayTx.decodeWitnessSet(bad, TxEnvelope.DIJKSTRA_DECODER_VERSION),
+            p.name());
+      }
     }
   }
 

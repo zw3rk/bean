@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,7 +58,7 @@ final class Regression_z_djtxid_projection_txid {
   @Test
   void goldenDijkstraBodyProjectsRawBodyTxIdInsteadOfStrippedConwayTxId() {
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
-    byte[] body = DijkstraTx.decodeTransaction(tx).rawBody();
+    byte[] body = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42).rawBody();
 
     DijkstraTransaction decoded = DijkstraTx.decodeBody(body);
     LedgerTransactionProjection.TransactionView view =
