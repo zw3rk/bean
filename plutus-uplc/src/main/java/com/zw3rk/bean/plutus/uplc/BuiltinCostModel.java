@@ -44,10 +44,25 @@ public final class BuiltinCostModel {
    */
   private record Entry(CostingFun cpu, CostingFun mem, int argMask) {}
 
-  private final Map<UplcAst.BuiltinFunction, Entry> entries;
+  /**
+   * The model entries on the hot lookup path, indexed by {@link UplcAst.BuiltinFunction#ordinal()}
+   * — an O(1) array load instead of an {@code EnumMap} lookup per builtin step. A {@code null} slot
+   * means the model has no entry for that builtin (same as a missing map key).
+   */
+  private final Entry[] entriesByOrdinal;
 
   private BuiltinCostModel(Map<UplcAst.BuiltinFunction, Entry> entries) {
-    this.entries = entries;
+    Entry[] table = new Entry[UplcAst.BuiltinFunction.values().length];
+    for (var e : entries.entrySet()) {
+      table[e.getKey().ordinal()] = e.getValue();
+    }
+    this.entriesByOrdinal = table;
+  }
+
+  /** The model entry for {@code fn}, or {@code null} when the model has no entry for it. */
+  private Entry entry(UplcAst.BuiltinFunction fn) {
+    int ord = fn.ordinal();
+    return ord < entriesByOrdinal.length ? entriesByOrdinal[ord] : null;
   }
 
   /** The default model parsed from the vendored variant-E parameters. */
@@ -113,7 +128,7 @@ public final class BuiltinCostModel {
    * (variants A-C). See {@link CostModelFromFlat.CostModelTemplate#textCostedByByteLength}.
    */
   ExBudget cost(UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
     }
@@ -138,7 +153,7 @@ public final class BuiltinCostModel {
    */
   void costInto(
       UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes, long[] out) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
     }
@@ -158,7 +173,7 @@ public final class BuiltinCostModel {
    * for it. See {@link CostingFun.Model} (P-DATACOST).
    */
   int argMask(UplcAst.BuiltinFunction fn) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     return e == null ? -1 : e.argMask();
   }
 
@@ -169,7 +184,7 @@ public final class BuiltinCostModel {
    * {@link ExBudget#ZERO} for a builtin the model has no entry for.
    */
   ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long[] sizes) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       return ExBudget.ZERO;
     }
@@ -183,7 +198,7 @@ public final class BuiltinCostModel {
    * Returns {@link ExBudget#ZERO} for a builtin the model has no entry for.
    */
   ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       return ExBudget.ZERO;
     }
@@ -192,7 +207,7 @@ public final class BuiltinCostModel {
 
   /** As {@link #costFromSizes(UplcAst.BuiltinFunction, long)} for a 2-argument builtin. */
   ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0, long s1) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       return ExBudget.ZERO;
     }
@@ -201,7 +216,7 @@ public final class BuiltinCostModel {
 
   /** As {@link #costFromSizes(UplcAst.BuiltinFunction, long)} for a 3-argument builtin. */
   ExBudget costFromSizes(UplcAst.BuiltinFunction fn, long s0, long s1, long s2) {
-    Entry e = entries.get(fn);
+    Entry e = entry(fn);
     if (e == null) {
       return ExBudget.ZERO;
     }
@@ -369,12 +384,7 @@ public final class BuiltinCostModel {
   private static long[] argSizes(
       UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int argMask, boolean textByBytes) {
     long[] sizes = new long[args.size()];
-    if (argMask == 0) {
-      return sizes; // no cost function reads any size: measure nothing at all
-    }
-    for (int i = 0; i < args.size(); i++) {
-      sizes[i] = sizeOf(fn, args, i, argMask, textByBytes);
-    }
+    argSizesInto(fn, args, argMask, textByBytes, sizes, 0);
     // RCA-only diagnostic (work/classA-rca): dump byte lengths + computed word-sizes for the
     // bytestring-comparison builtins so a cost divergence can be reconciled to the exact call.
     if (RCA_BSDUMP
@@ -390,6 +400,27 @@ public final class BuiltinCostModel {
       LOG.log(System.Logger.Level.WARNING, dbg);
     }
     return sizes;
+  }
+
+  /**
+   * As {@link #argSizes}, writing the measured sizes into {@code out} starting at {@code outOffset}
+   * instead of allocating. {@code out} must hold at least {@code outOffset + args.size()} entries.
+   * Measuring nothing when {@code argMask == 0} is preserved: the entries are left untouched, which
+   * callers relying on the zero-filled array contract must account for.
+   */
+  static void argSizesInto(
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      int argMask,
+      boolean textByBytes,
+      long[] out,
+      int outOffset) {
+    if (argMask == 0) {
+      return; // no cost function reads any size: measure nothing at all
+    }
+    for (int i = 0; i < args.size(); i++) {
+      out[outOffset + i] = sizeOf(fn, args, i, argMask, textByBytes);
+    }
   }
 
   private static String readResource(String resource) {
