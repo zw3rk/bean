@@ -68,7 +68,7 @@ final class Regression_sec_con17_restore_guard {
     return new ChainDb.Block(blockNo, slot, h, prev, new byte[] {(byte) 0xF1}, new byte[] {0x0F});
   }
 
-  private static final class NoopSink implements BlockSink {
+  private static class NoopSink implements BlockSink {
     @Override
     public void applyBlock(LedgerPoint point, byte[] rawBlock) {}
 

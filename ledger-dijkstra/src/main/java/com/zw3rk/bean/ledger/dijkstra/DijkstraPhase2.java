@@ -869,7 +869,7 @@ public final class DijkstraPhase2 {
         subWitnesses.add(
             cache.sub(i, subs.get(i).witnessSet(), subs.get(i).rawWitnessSet(), generation));
       }
-      return of(transaction, topWitnesses, subs, subWitnesses, utxo);
+      return of(transaction, topWitnesses, subs, subWitnesses, utxo, cache);
     }
 
     /**

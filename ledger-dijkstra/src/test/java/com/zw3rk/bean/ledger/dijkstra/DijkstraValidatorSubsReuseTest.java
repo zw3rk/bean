@@ -81,7 +81,11 @@ final class DijkstraValidatorSubsReuseTest {
     List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElseThrow();
     DijkstraPhase2.WitnessCache cache = new DijkstraPhase2.WitnessCache();
     cache.seedSubs(decoded.body(), subs);
-    assertSame(subs, cache.subs(decoded.body()));
+    List<SubTransaction> cached = cache.subs(decoded.body());
+    assertSame(cached, cache.subs(decoded.body()));
+    for (int i = 0; i < subs.size(); i++) {
+      assertSame(subs.get(i), cached.get(i));
+    }
     // The seeded list drives phase 1 to the same verdict as the re-decoding path.
     Map<Transaction.Input, UtxoEntry> utxo = utxo();
     DijkstraLedgerValidator redecoding = new DijkstraLedgerValidator(viewOf(utxo));

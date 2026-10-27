@@ -54,13 +54,35 @@ final class Regression_t155_tpraos_single_pass_body_bytes {
     return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
   }
 
+  private static void assertSameHeaderFields(TPraosHeader expected, TPraosHeader actual) {
+    assertEquals(expected.blockNo(), actual.blockNo());
+    assertEquals(expected.slot(), actual.slot());
+    assertEquals(expected.prevHash().isPresent(), actual.prevHash().isPresent());
+    expected.prevHash().ifPresent(p -> assertArrayEquals(p, actual.prevHash().orElseThrow()));
+    assertArrayEquals(expected.issuerVkey(), actual.issuerVkey());
+    assertArrayEquals(expected.vrfVkey(), actual.vrfVkey());
+    assertArrayEquals(expected.nonceVrf().output(), actual.nonceVrf().output());
+    assertArrayEquals(expected.nonceVrf().proof(), actual.nonceVrf().proof());
+    assertArrayEquals(expected.leaderVrf().output(), actual.leaderVrf().output());
+    assertArrayEquals(expected.leaderVrf().proof(), actual.leaderVrf().proof());
+    assertEquals(expected.blockBodySize(), actual.blockBodySize());
+    assertArrayEquals(expected.blockBodyHash(), actual.blockBodyHash());
+    assertArrayEquals(expected.ocertHotVkey(), actual.ocertHotVkey());
+    assertEquals(expected.ocertN(), actual.ocertN());
+    assertEquals(expected.ocertKesPeriod(), actual.ocertKesPeriod());
+    assertArrayEquals(expected.ocertSigma(), actual.ocertSigma());
+    assertEquals(expected.protocolMajor(), actual.protocolMajor());
+    assertEquals(expected.protocolMinor(), actual.protocolMinor());
+    assertArrayEquals(expected.kesSignature(), actual.kesSignature());
+  }
+
   @Test
   void realAlonzoHeadersYieldIdenticalBodyBytes() throws IOException {
     for (String name :
         new String[] {"preview-alonzo-header.cbor", "preview-alonzo-header-1.cbor"}) {
       byte[] header = fixture(name);
       TPraosHeader.DecodedWithBody decoded = TPraosHeader.decodeWithBodyBytes(header);
-      assertEquals(TPraosHeader.decode(header), decoded.header(), "same header in " + name);
+      assertSameHeaderFields(TPraosHeader.decode(header), decoded.header());
       assertArrayEquals(oldWalkBodyBytes(header), decoded.bodyBytes(), "same body span " + name);
     }
   }
@@ -73,7 +95,7 @@ final class Regression_t155_tpraos_single_pass_body_bytes {
             Regression_con13_1_2_tpraos_indefinite_records_and_word32_minor.tpraosHeader(
                 outerIndef, bodyIndef, 7, 0);
         TPraosHeader.DecodedWithBody decoded = TPraosHeader.decodeWithBodyBytes(header);
-        assertEquals(TPraosHeader.decode(header), decoded.header());
+        assertSameHeaderFields(TPraosHeader.decode(header), decoded.header());
         assertArrayEquals(
             oldWalkBodyBytes(header),
             decoded.bodyBytes(),
