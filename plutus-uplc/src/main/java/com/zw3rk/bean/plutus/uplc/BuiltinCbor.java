@@ -1077,9 +1077,11 @@ final class BuiltinCbor {
       int valEnd = pos;
       byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
 
+      // keyCbor/valCbor are fresh copyOfRange slices: adopt them instead of cloning again.
       pairList.add(
           new UplcAst.Const.ProtoPair(
-              new UplcAst.Const.DataValue(keyCbor), new UplcAst.Const.DataValue(valCbor)));
+              UplcAst.Const.DataValue.fromOwnedBytes(keyCbor),
+              UplcAst.Const.DataValue.fromOwnedBytes(valCbor)));
     }
     if (additional == 31 && !sawBreak) {
       throw new IllegalArgumentException(
@@ -1114,7 +1116,8 @@ final class BuiltinCbor {
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        elements.add(new UplcAst.Const.DataValue(itemCbor));
+        // itemCbor is a fresh copyOfRange slice: adopt it instead of cloning again.
+        elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
       }
       // AR2-24: the break is MANDATORY. Upstream decodes an indefinite list with
       // `decodeSequenceLenIndef` (Data.hs:271-275), which terminates only on a break token and

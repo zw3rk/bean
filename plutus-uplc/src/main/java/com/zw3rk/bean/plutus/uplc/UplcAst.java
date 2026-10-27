@@ -76,7 +76,34 @@ public final class UplcAst {
      * A named or de-Bruijn variable reference. A de Bruijn index is 1-based (1 = closest binder);
      * {@code 0} never occurs on a variable.
      */
-    record Variable(Name name) implements Term {}
+    record Variable(Name name) implements Term {
+      /**
+       * One shared instance per common de Bruijn index: variables are value types, and the flat
+       * decoder builds thousands of them, so indices {@code 1 .. 1023} share one record each.
+       * Larger (and non-positive) indices fall back to a fresh record — a cache bound, never an
+       * acceptance bound.
+       */
+      private static final Variable[] DE_BRUIJN_VARS = buildDeBruijnVars();
+
+      private static Variable[] buildDeBruijnVars() {
+        Variable[] arr = new Variable[1024];
+        for (int i = 1; i < arr.length; i++) {
+          arr[i] = new Variable(Name.deBruijn(i));
+        }
+        return arr;
+      }
+
+      /**
+       * The shared instance for de Bruijn {@code index} when cached, otherwise a fresh record —
+       * equal (by record equality) to {@code new Variable(Name.deBruijn(index))} either way.
+       */
+      public static Variable ofDeBruijn(int index) {
+        if (index > 0 && index < DE_BRUIJN_VARS.length) {
+          return DE_BRUIJN_VARS[index];
+        }
+        return new Variable(Name.deBruijn(index));
+      }
+    }
 
     /** Lambda abstraction: {@code (lam name body)}. */
     record Lambda(Name name, Term body) implements Term {}
@@ -88,7 +115,33 @@ public final class UplcAst {
     record Constant(Const value) implements Term {}
 
     /** A reference to a builtin function by index. */
-    record Builtin(int index) implements Term {}
+    record Builtin(int index) implements Term {
+      /**
+       * One shared instance per builtin: builtins are value types, so every decoded reference to
+       * the same function can share one record. Indexed by declaration ordinal, populated from the
+       * wire tag ({@link BuiltinFunction#index}) so the cache is correct however the enum is
+       * ordered.
+       */
+      private static final Builtin[] BY_ORDINAL = buildByOrdinal();
+
+      private static Builtin[] buildByOrdinal() {
+        BuiltinFunction[] fns = BuiltinFunction.values();
+        Builtin[] arr = new Builtin[fns.length];
+        for (BuiltinFunction fn : fns) {
+          arr[fn.ordinal()] = new Builtin(fn.index());
+        }
+        return arr;
+      }
+
+      /**
+       * The shared instance for {@code fn}, avoiding one allocation per decoded builtin node. Equal
+       * (by record equality) to {@code new Builtin(fn.index())}.
+       */
+      public static Builtin of(BuiltinFunction fn) {
+        Objects.requireNonNull(fn, "fn");
+        return BY_ORDINAL[fn.ordinal()];
+      }
+    }
 
     /** Suspends (delays) a computation: {@code (delay term)}. */
     record Delay(Term term) implements Term {}
@@ -97,7 +150,10 @@ public final class UplcAst {
     record Force(Term term) implements Term {}
 
     /** An error term (computation that aborts). */
-    record Error() implements Term {}
+    record Error() implements Term {
+      /** Shared instance — error carries no data, so every use can share one. */
+      public static final Error INSTANCE = new Error();
+    }
 
     /** Data constructor: tag and fields. */
     record Constr(java.math.BigInteger tag, java.util.List<Term> fields) implements Term {}
@@ -119,11 +175,32 @@ public final class UplcAst {
   public record Name(String text, int deBruijnIndex) {
     public static final Name WILDCARD = new Name("_", 0);
 
+    /**
+     * One shared instance per common de Bruijn index ({@code 0 .. 1023}): the flat decoder builds a
+     * {@code Name} on every variable and lambda node, so the hot indices share one record each.
+     * Larger indices fall back to a fresh record — a cache bound, never an acceptance bound.
+     *
+     * <p>The cached entries carry a {@code null} text exactly like {@link #deBruijn(int)} always
+     * has, so {@link #isDeBruijn}, record equality and the textual printer are unchanged.
+     */
+    private static final Name[] DE_BRUIJN_CACHE = buildDeBruijnCache();
+
+    private static Name[] buildDeBruijnCache() {
+      Name[] arr = new Name[1024];
+      for (int i = 0; i < arr.length; i++) {
+        arr[i] = new Name(null, i);
+      }
+      return arr;
+    }
+
     public static Name text(String text) {
       return new Name(text, -1);
     }
 
     public static Name deBruijn(int index) {
+      if (index >= 0 && index < DE_BRUIJN_CACHE.length) {
+        return DE_BRUIJN_CACHE[index];
+      }
       return new Name(null, index);
     }
 
@@ -177,18 +254,21 @@ public final class UplcAst {
 
     record DataValue(byte[] cbor) implements Const {
       /**
-       * The array the in-progress {@link #fromOwnedBytes} call is adopting, or {@code null}. Lets
-       * the canonical constructor skip its defensive copy exactly once, for the exact array the
-       * factory hands it — every other construction path still clones. Saved and restored around
-       * the construction (never merely cleared) so nested adoptions compose, and always restored in
-       * a {@code finally} so a failed construction cannot leak adoption into an unrelated later
-       * {@code new DataValue}.
+       * The in-progress {@link #fromOwnedBytes} adoption slot: a permanent one-element holder, so
+       * adopting never creates or deletes a {@code ThreadLocalMap$Entry}. The slot holds the exact
+       * array being adopted (or {@code null} when idle); it is claimed by identity in the canonical
+       * constructor and always cleared in the factory's {@code finally}, so a failed construction
+       * cannot leak adoption into an unrelated later {@code new DataValue}.
        */
-      private static final ThreadLocal<byte[]> ADOPTED = new ThreadLocal<>();
+      private static final ThreadLocal<byte[][]> ADOPTED_SLOT =
+          ThreadLocal.withInitial(() -> new byte[1][]);
 
       public DataValue {
-        byte[] adopted = ADOPTED.get();
-        if (adopted == null || adopted != cbor) {
+        Objects.requireNonNull(cbor, "cbor");
+        byte[][] slot = ADOPTED_SLOT.get();
+        if (slot[0] == cbor) {
+          slot[0] = null;
+        } else {
           cbor = cbor.clone();
         }
       }
@@ -198,18 +278,14 @@ public final class UplcAst {
        * Arrays.copyOfRange}) without copying it again. The adoption applies to this call only; a
        * {@code null} argument is rejected.
        */
-      static DataValue fromOwnedBytes(byte[] ownedCbor) {
-        Objects.requireNonNull(ownedCbor, "cbor");
-        byte[] prev = ADOPTED.get();
-        ADOPTED.set(ownedCbor);
+      static DataValue fromOwnedBytes(byte[] owned) {
+        Objects.requireNonNull(owned, "owned");
+        byte[][] slot = ADOPTED_SLOT.get();
+        slot[0] = owned;
         try {
-          return new DataValue(ownedCbor);
+          return new DataValue(owned);
         } finally {
-          if (prev == null) {
-            ADOPTED.remove();
-          } else {
-            ADOPTED.set(prev);
-          }
+          slot[0] = null;
         }
       }
     }

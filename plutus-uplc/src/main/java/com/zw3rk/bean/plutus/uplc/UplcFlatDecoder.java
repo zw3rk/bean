@@ -17,6 +17,7 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -103,15 +104,12 @@ public final class UplcFlatDecoder {
       int protocolMajor,
       PlutusRules rules) {
     java.util.Objects.requireNonNull(rules, "rules");
-    // Run the recursive-descent decode on a worker with a large, FIXED stack so the explicit
-    // MAX_TERM_DEPTH cap (not the caller's -Xss) bounds nesting. The flat term decoder recurses per
-    // Delay/Lambda/Apply/Force/Constr/Case; on a default ~512 KiB stack a ~5 KiB adversarial script
-    // of nested Force overflows the native stack with an uncatchable StackOverflowError BEFORE the
-    // evaluator's budget ever runs — a cheap phase-2 DoS, and -Xss-dependent ⇒ a consensus
-    // divergence. The big worker stack guarantees the cap fires first, failing closed with a clean
-    // exception. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
-    return DeepStack.run(
-        "uplc-flat-decode", () -> decodeProgram(bytes, language, protocolMajor, rules));
+    // The term/type/value decoders below are iterative over an explicit stack (no Java call-stack
+    // recursion), so the explicit MAX_TERM_DEPTH cap — not the caller's -Xss — bounds nesting on
+    // ANY caller thread: a deeply nested adversarial script fails closed with a clean
+    // IllegalArgumentException instead of an uncatchable StackOverflowError, and no large-stack
+    // worker handoff is needed. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
+    return decodeProgram(bytes, language, protocolMajor, rules);
   }
 
   /**
@@ -196,6 +194,8 @@ public final class UplcFlatDecoder {
     FlatReader r = new FlatReader(bytes);
     r.language = language;
     r.protocolMajor = protocolMajor;
+    r.introducedForLang =
+        language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
     UplcAst.Version version = decodeVersion(r);
     if (r.versionOutOfRange != null && language == null) {
       // Ungated tooling path: no availability judgement to defer the version to, and a saturated
@@ -335,6 +335,35 @@ public final class UplcFlatDecoder {
       this.buf = buf;
     }
 
+    /**
+     * Per-language builtin introduction table, indexed by {@code
+     * [language.ordinal()][builtin.ordinal()]}: the major protocol version introducing the builtin,
+     * or {@code Integer.MAX_VALUE} when no released protocol version enables it. Hoisting the
+     * {@link BuiltinAvailability} lookup out of the per-builtin gate turns the check in tag 7 into
+     * a single array load. Populated from the wire tag ({@link UplcAst.BuiltinFunction#index}) so
+     * the table is correct however the enum is ordered.
+     */
+    static final int[][] INTRODUCED_BY_LANG = buildIntroducedByLang();
+
+    private static int[][] buildIntroducedByLang() {
+      CostModelParamOrder.PlutusLanguage[] langs = CostModelParamOrder.PlutusLanguage.values();
+      UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();
+      int[][] table = new int[langs.length][fns.length];
+      for (CostModelParamOrder.PlutusLanguage lang : langs) {
+        for (UplcAst.BuiltinFunction fn : fns) {
+          table[lang.ordinal()][fn.ordinal()] = BuiltinAvailability.introducedIn(fn, lang);
+        }
+      }
+      return table;
+    }
+
+    /**
+     * This reader's language row of {@link #INTRODUCED_BY_LANG}, or {@code null} on the ungated
+     * tooling path (no availability gate is consulted there). Assigned in {@link
+     * UplcFlatDecoder#decodeProgram} next to {@link #language}.
+     */
+    int[] introducedForLang;
+
     /** Whether the vanRossem decode bounds apply: the gated ledger decode at protocol 11 on. */
     boolean vanRossemBounds() {
       return language != null && protocolMajor >= VAN_ROSSEM_PV;
@@ -416,6 +445,64 @@ public final class UplcFlatDecoder {
       return v;
     }
 
+    /** Whether {@code n} more bits are available from the current cursor. */
+    boolean hasBits(int n) {
+      return ((long) (buf.length - bytePos)) * 8 - bitPos >= n;
+    }
+
+    /**
+     * Read a 4-bit big-endian field (term and constant-type tags): one byte access when the field
+     * lies within the current byte, two when it straddles the boundary, falling back to {@link
+     * #readBits(int)} only at the stream end. Bit-exact with {@code readBits(4)} — same values,
+     * same {@code IllegalArgumentException("flat: unexpected end")} on the same truncation
+     * boundary.
+     */
+    int readTag4() {
+      if (hasBits(4)) {
+        if (bitPos <= 4) {
+          int v = ((buf[bytePos] & 0xFF) >>> (4 - bitPos)) & 0xF;
+          bitPos += 4;
+          if (bitPos == 8) {
+            bitPos = 0;
+            bytePos++;
+          }
+          return v;
+        }
+        if (bytePos + 1 < buf.length) {
+          int avail = 8 - bitPos;
+          int need = 4 - avail;
+          int v =
+              ((buf[bytePos] & ((1 << avail) - 1)) << need)
+                  | ((buf[bytePos + 1] & 0xFF) >>> (8 - need));
+          bytePos++;
+          bitPos = need;
+          return v;
+        }
+      }
+      return readBits(4);
+    }
+
+    /**
+     * Read 8 bits MSB-first: a single byte access when aligned, two shifted accesses when
+     * straddling a boundary, falling back to {@code (readBit() ? 0x80 : 0) | readBits(7)} only when
+     * fewer than 8 bits remain. Bit-exact with the {@code readBit() + readBits(7)} sequence it
+     * replaces — same value, and the fallback throws the exact same exception at the exact same
+     * bit.
+     */
+    int readByte8() {
+      if (hasBits(8)) {
+        if (bitPos == 0) {
+          return buf[bytePos++] & 0xFF;
+        }
+        if (bytePos + 1 < buf.length) {
+          int b0 = buf[bytePos++] & 0xFF;
+          int b1 = buf[bytePos] & 0xFF;
+          return ((b0 << bitPos) | (b1 >>> (8 - bitPos))) & 0xFF;
+        }
+      }
+      return (readBit() == 1 ? 0x80 : 0) | readBits(7);
+    }
+
     /**
      * Decode a variable-length natural: 7-bit chunks, least significant first, each preceded by a
      * "more" bit ({@code PlutusCore/Flat/Decoder/Strict.hs dUnsigned}).
@@ -432,7 +519,7 @@ public final class UplcFlatDecoder {
      */
     BigInteger readNatural() {
       // Single-chunk fast path: values < 128 are one more-bit + 7 data bits.
-      int b0 = readBits(8);
+      int b0 = readByte8();
       if ((b0 & 0x80) == 0) {
         return BigInteger.valueOf(b0 & 0x7F);
       }
@@ -441,12 +528,13 @@ public final class UplcFlatDecoder {
       int n = 1;
       boolean more = true;
       while (more) {
-        more = readBit() == 1;
+        int b = readByte8();
+        more = (b & 0x80) != 0;
         if (n == chunks.length) {
           chunks = java.util.Arrays.copyOf(chunks, n * 2);
           this.naturalChunks = chunks;
         }
-        chunks[n++] = (byte) readBits(7);
+        chunks[n++] = (byte) (b & 0x7F);
       }
       if (n <= 9) { // up to 63 bits: fits a long
         long v = 0;
@@ -488,16 +576,18 @@ public final class UplcFlatDecoder {
     BigInteger readNaturalWord64() {
       long low = 0; // bits 0..62: the first nine chunks
       for (int i = 0; i < 9; i++) {
-        boolean more = readBit() == 1;
-        long chunk = readBits(7);
+        int b = readByte8();
+        boolean more = (b & 0x80) != 0;
+        long chunk = b & 0x7F;
         low |= chunk << (7 * i);
         if (!more) {
           return BigInteger.valueOf(low); // < 2^63, never negative
         }
       }
       // lastStep 63: the tenth chunk must end the field and may hold only bit 63.
-      boolean more = readBit() == 1;
-      int chunk = readBits(7);
+      int b = readByte8();
+      boolean more = (b & 0x80) != 0;
+      int chunk = b & 0x7F;
       if (more) {
         throw new IllegalArgumentException(
             "flat: unexpected extra byte in an unsigned 64-bit field (more than ten chunks)");
@@ -519,16 +609,18 @@ public final class UplcFlatDecoder {
     long readNaturalWord64Bits() {
       long low = 0; // bits 0..62: the first nine chunks
       for (int i = 0; i < 9; i++) {
-        boolean more = readBit() == 1;
-        long chunk = readBits(7);
+        int b = readByte8();
+        boolean more = (b & 0x80) != 0;
+        long chunk = b & 0x7F;
         low |= chunk << (7 * i);
         if (!more) {
           return low; // < 2^63, never negative
         }
       }
       // lastStep 63: the tenth chunk must end the field and may hold only bit 63.
-      boolean more = readBit() == 1;
-      int chunk = readBits(7);
+      int b = readByte8();
+      boolean more = (b & 0x80) != 0;
+      int chunk = b & 0x7F;
       if (more) {
         throw new IllegalArgumentException(
             "flat: unexpected extra byte in an unsigned 64-bit field (more than ten chunks)");
@@ -612,93 +704,199 @@ public final class UplcFlatDecoder {
 
   // ---- Term -----------------------------------------------------------------
 
-  /** Decode one term, dispatching on its 4-bit tag. */
-  static UplcAst.Term decodeTerm(FlatReader r) {
-    r.enterTerm(); // U-1: bound recursion depth (fail closed before any StackOverflow)
-    try {
-      return decodeTermBody(r);
-    } finally {
-      r.exitTerm();
+  /**
+   * One pending composite term on the explicit decode stack: the tag being built, the children
+   * decoded so far, and the state needed to read the rest. One frame replaces one Java call-stack
+   * frame of the old recursive descent, so terms nest to the explicit {@link #MAX_TERM_DEPTH} cap
+   * on any caller thread — no large-stack worker is needed.
+   */
+  private static final class TermFrame {
+    final int tag;
+    UplcAst.Term first; // APPLY function, CASE scrutinee
+    List<UplcAst.Term> fields; // CONSTR fields
+    PositionalBranches branches; // CASE branches
+    BigInteger constrTag; // CONSTR tag
+    int branchTag; // CASE next branch index
+    boolean needFirst; // APPLY/CASE: function/scrutinee not yet attached
+
+    TermFrame(int tag) {
+      this.tag = tag;
     }
   }
 
-  private static UplcAst.Term decodeTermBody(FlatReader r) {
-    // Read the 4-bit term tag
-    int tag;
-    try {
-      tag = r.readBits(4);
-    } catch (IllegalArgumentException e) {
-      // End of stream in list context — malformed input
-      throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
-    }
-
-    return switch (tag) {
-      case 0 -> { // VAR
-        // De Bruijn index: 1-based in flat format, kept 1-based in our AST. Upstream's Index is a
-        // Word64 (DeBruijn/Internal.hs:102, decoded by dWord64): a wider value fails to decode
-        // (phase 1), a value above Integer.MAX_VALUE decodes and is refused only by checkScope in
-        // phase 2 (Eval.hs:123-125). Never (int)-truncate it into an unrelated in-range index (a
-        // determinism hazard, PLUTUS-2 / review C3): remember it, keep decoding with a placeholder
-        // that is never returned, and let decodeProgram throw FreeVariableException at the end.
-        // The primitive 64-bit read avoids a BigInteger per variable; the range check is the
-        // same (an unsigned value >= 2^31 comes back as a negative long or above MAX_VALUE).
-        long idx = r.readNaturalWord64Bits();
-        if (idx < 0 || idx > Integer.MAX_VALUE) {
-          if (r.freeIndex == null) {
-            r.freeIndex =
-                "flat: de Bruijn variable index out of range: " + Long.toUnsignedString(idx);
+  /**
+   * Decode one term, dispatching on its 4-bit tag — iteratively over an explicit stack. A completed
+   * subterm attaches to the composite frame on top of the stack; with nothing completed, the next
+   * loop pass reads a new head. Bitstream order, depth accounting ({@code enterTerm}/{@code
+   * exitTerm} fire at the same nodes), the free-index first-wins deferral and every error are
+   * exactly the old recursive decoder's.
+   */
+  static UplcAst.Term decodeTerm(FlatReader r) {
+    ArrayDeque<TermFrame> stack = new ArrayDeque<>();
+    UplcAst.Term value = null; // last completed term awaiting attachment; null ⇒ read a new head
+    for (; ; ) {
+      if (value == null) {
+        // Start one term node: the depth guard fires here, exactly as before, before the tag read.
+        r.enterTerm(); // U-1: bound nesting depth (fail closed before any StackOverflow)
+        int tag;
+        try {
+          tag = r.readTag4();
+        } catch (IllegalArgumentException e) {
+          // End of stream in list context — malformed input
+          throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
+        }
+        switch (tag) {
+          case 0 -> { // VAR
+            value = readVariable(r);
+            r.exitTerm();
           }
-          yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn(Integer.MAX_VALUE));
+          case 1 -> stack.push(new TermFrame(1)); // DELAY: one child follows
+          case 2 -> stack.push(new TermFrame(2)); // LAMBDA: one child follows
+          case 3 -> { // APPLY: function then argument follow
+            TermFrame f = new TermFrame(3);
+            f.needFirst = true;
+            stack.push(f);
+          }
+          case 4 -> { // CONST
+            value = new UplcAst.Term.Constant(decodeConstant(r));
+            r.exitTerm();
+          }
+          case 5 -> stack.push(new TermFrame(5)); // FORCE: one child follows
+          case 6 -> { // ERROR
+            value = UplcAst.Term.Error.INSTANCE;
+            r.exitTerm();
+          }
+          case 7 -> { // BUILTIN
+            value = UplcAst.Term.Builtin.of(decodeBuiltinIndex(r));
+            r.exitTerm();
+          }
+          case 8 -> { // CONSTR
+            r.requireSumsOfProducts("constr");
+            TermFrame f = new TermFrame(8);
+            // Word64, not a signed long: a tag in [2^63, 2^64) is legal upstream.
+            f.constrTag = r.readNaturalWord64();
+            f.fields = new ArrayList<>();
+            stack.push(f);
+            if (r.readBit() == 0) {
+              stack.pop();
+              r.exitTerm();
+              value = finishConstr(r, f);
+            }
+          }
+          case 9 -> { // CASE
+            r.requireSumsOfProducts("case");
+            // Upstream `Flat`: Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is
+            // the ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a
+            // length-prefixed or per-branch-tagged sequence. Branches are positional: branch i
+            // handles constr tag i, so assign constrTag = list index (matching the textual parser
+            // and the CEK's by-tag select).
+            TermFrame f = new TermFrame(9);
+            f.needFirst = true;
+            stack.push(f);
+          }
+          default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
         }
-        yield new UplcAst.Term.Variable(UplcAst.Name.deBruijn((int) idx));
+        // A leaf completed above (value set); a composite pushed its frame (value still null, so
+        // the next pass reads its first child). Never fall through to attach with no new value.
+        continue;
       }
-      case 1 -> // DELAY
-          new UplcAst.Term.Delay(decodeTerm(r));
-      case 2 -> // LAMBDA
-          new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), decodeTerm(r));
-      case 3 -> { // APPLY
-        UplcAst.Term fn = decodeTerm(r);
-        UplcAst.Term arg = decodeTerm(r);
-        yield new UplcAst.Term.Apply(fn, arg);
+      if (stack.isEmpty()) {
+        return value;
       }
-      case 4 -> { // CONST
-        yield new UplcAst.Term.Constant(decodeConstant(r));
-      }
-      case 5 -> // FORCE
-          new UplcAst.Term.Force(decodeTerm(r));
-      case 6 -> // ERROR
-          new UplcAst.Term.Error();
-      case 7 -> { // BUILTIN
-        int builtinIdx = decodeBuiltinIndex(r);
-        yield new UplcAst.Term.Builtin(builtinIdx);
-      }
-      case 8 -> { // CONSTR
-        r.requireSumsOfProducts("constr");
-        // Word64, not a signed long: a tag in [2^63, 2^64) is legal upstream.
-        BigInteger constrTag = r.readNaturalWord64();
-        List<UplcAst.Term> fields = decodeTermList(r);
-        if (r.vanRossemBounds() && fields.size() > MAX_CONSTR_FIELDS) {
-          throw new IllegalArgumentException(
-              "flat: constr with "
-                  + fields.size()
-                  + " fields is not available in protocol version "
-                  + r.protocolMajor);
+      TermFrame top = stack.peek();
+      switch (top.tag) {
+        case 1 -> { // DELAY: the one child just completed
+          stack.pop();
+          r.exitTerm();
+          value = new UplcAst.Term.Delay(value);
         }
-        yield new UplcAst.Term.Constr(constrTag, fields);
+        case 2 -> { // LAMBDA: the one child just completed
+          stack.pop();
+          r.exitTerm();
+          value = new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), value);
+        }
+        case 3 -> { // APPLY: function first, then argument
+          if (top.needFirst) {
+            top.first = value;
+            top.needFirst = false;
+            value = null;
+          } else {
+            stack.pop();
+            r.exitTerm();
+            value = new UplcAst.Term.Apply(top.first, value);
+          }
+        }
+        case 5 -> { // FORCE: the one child just completed
+          stack.pop();
+          r.exitTerm();
+          value = new UplcAst.Term.Force(value);
+        }
+        case 8 -> { // CONSTR: one more field just completed
+          top.fields.add(value);
+          if (r.readBit() == 1) {
+            value = null;
+          } else {
+            stack.pop();
+            r.exitTerm();
+            value = finishConstr(r, top);
+          }
+        }
+        case 9 -> { // CASE: scrutinee or one more branch just completed
+          if (top.needFirst) {
+            top.first = value;
+            top.needFirst = false;
+            top.branches = new PositionalBranches();
+            top.branchTag = 0;
+          } else {
+            top.branches.add(new UplcAst.Term.Branch(top.branchTag++, List.of(), value));
+          }
+          if (r.readBit() == 1) {
+            value = null;
+          } else {
+            stack.pop();
+            r.exitTerm();
+            value = new UplcAst.Term.Case(top.first, top.branches);
+          }
+        }
+        default -> throw new AssertionError("unreachable term frame tag " + top.tag);
       }
-      case 9 -> { // CASE
-        r.requireSumsOfProducts("case");
-        // Upstream `Flat`: Case arg cs = tag9 ‖ encode arg ‖ encode cs, where cs :: [Term] is the
-        // ordinary cons-bit list (1‖term … 0) — exactly a Constr's field list, NOT a
-        // length-prefixed
-        // or per-branch-tagged sequence. Branches are positional: branch i handles constr tag i, so
-        // assign constrTag = list index (matching the textual parser and the CEK's by-tag select).
-        UplcAst.Term scrutinee = decodeTerm(r);
-        List<UplcAst.Term.Branch> branches = decodeCaseBranches(r);
-        yield new UplcAst.Term.Case(scrutinee, branches);
+    }
+  }
+
+  /**
+   * Assemble a decoded constr once its field list is complete, enforcing the van Rossem bound
+   * exactly where the old decoder did — after the fields, before the node is returned.
+   */
+  private static UplcAst.Term finishConstr(FlatReader r, TermFrame f) {
+    if (r.vanRossemBounds() && f.fields.size() > MAX_CONSTR_FIELDS) {
+      throw new IllegalArgumentException(
+          "flat: constr with "
+              + f.fields.size()
+              + " fields is not available in protocol version "
+              + r.protocolMajor);
+    }
+    return new UplcAst.Term.Constr(f.constrTag, f.fields);
+  }
+
+  /**
+   * Decode a variable's de Bruijn index. Upstream's Index is a Word64 (DeBruijn/Internal.hs:102,
+   * decoded by dWord64): a wider value fails to decode (phase 1), a value above Integer.MAX_VALUE
+   * decodes and is refused only by checkScope in phase 2 (Eval.hs:123-125). Never (int)-truncate it
+   * into an unrelated in-range index (a determinism hazard, PLUTUS-2 / review C3): remember it,
+   * keep decoding with a placeholder that is never returned, and let decodeProgram throw
+   * FreeVariableException at the end. The primitive 64-bit read avoids a BigInteger per variable;
+   * the range check is the same (an unsigned value >= 2^31 comes back as a negative long or above
+   * MAX_VALUE).
+   */
+  private static UplcAst.Term readVariable(FlatReader r) {
+    long idx = r.readNaturalWord64Bits();
+    if (idx < 0 || idx > Integer.MAX_VALUE) {
+      if (r.freeIndex == null) {
+        r.freeIndex = "flat: de Bruijn variable index out of range: " + Long.toUnsignedString(idx);
       }
-      default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
-    };
+      return UplcAst.Term.Variable.ofDeBruijn(Integer.MAX_VALUE);
+    }
+    return UplcAst.Term.Variable.ofDeBruijn((int) idx);
   }
 
   // ---- Constant -------------------------------------------------------------
@@ -728,7 +926,7 @@ public final class UplcFlatDecoder {
       if (r.typeTagLen == r.typeTags.length) {
         r.typeTags = Arrays.copyOf(r.typeTags, Math.min(r.typeTags.length * 2, MAX_TERM_DEPTH));
       }
-      r.typeTags[r.typeTagLen++] = r.readBits(4);
+      r.typeTags[r.typeTagLen++] = r.readTag4();
     }
     if (r.vanRossemBounds() && r.typeTagLen > MAX_CONSTANT_TYPE_SIZE) {
       throw new IllegalArgumentException(
@@ -745,9 +943,68 @@ public final class UplcFlatDecoder {
     return t;
   }
 
-  /** Parse one type from the pre-order 4-bit tag list. Tag 7 is type application. */
+  /** Pending type applications while iteratively parsing one constant type. */
+  private static final Object LIST_PENDING = new Object();
+
+  private static final Object ARRAY_PENDING = new Object();
+
+  private static final Object PAIR_PENDING = new Object();
+
+  /**
+   * Parse one type from the pre-order 4-bit tag list — iteratively over an explicit stack. Tag 7 is
+   * type application. A pending application marker is pushed per nesting level; a completed operand
+   * type folds through the pending markers, and a completed pair-first is pushed back as a value
+   * while its second half is read. Tag reads, errors and their order are exactly the old recursive
+   * parser's.
+   */
   private static UplcAst.Type parseConstType(FlatReader r) {
+    ArrayDeque<Object> pending = new ArrayDeque<>();
     int tag = nextTypeTag(r);
+    for (; ; ) {
+      UplcAst.Type v;
+      if (tag == 7) {
+        // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) = [7,12,a]
+        int ctor = nextTypeTag(r);
+        if (ctor == 5) {
+          pending.push(LIST_PENDING);
+        } else if (ctor == 12) {
+          pending.push(ARRAY_PENDING);
+        } else if (ctor == 7) {
+          int pairTag = nextTypeTag(r);
+          if (pairTag != 6) {
+            throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
+          }
+          pending.push(PAIR_PENDING);
+        } else {
+          throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
+        }
+        tag = nextTypeTag(r);
+        continue;
+      }
+      v = groundType(tag);
+      // Fold the completed operand through the pending applications.
+      for (; ; ) {
+        if (pending.isEmpty()) {
+          return v;
+        }
+        Object top = pending.pop();
+        if (top == LIST_PENDING) {
+          v = new UplcAst.Type.ListOf(v);
+        } else if (top == ARRAY_PENDING) {
+          v = new UplcAst.Type.ArrayOf(v);
+        } else if (top == PAIR_PENDING) {
+          pending.push(v);
+          tag = nextTypeTag(r);
+          break;
+        } else {
+          v = new UplcAst.Type.PairOf((UplcAst.Type) top, v);
+        }
+      }
+    }
+  }
+
+  /** One ground (non-applied) constant type tag. */
+  private static UplcAst.Type groundType(int tag) {
     return switch (tag) {
       case 0 -> UplcAst.Type.INTEGER;
       case 1 -> UplcAst.Type.BYTESTRING;
@@ -759,23 +1016,6 @@ public final class UplcFlatDecoder {
       case 10 -> UplcAst.Type.BLS12_381_G2_ELEMENT;
       case 11 -> UplcAst.Type.BLS12_381_ML_RESULT;
       case 13 -> UplcAst.Type.VALUE; // CIP-153, DefaultUniValue (Universe.hs:990, 1014 at 1.68)
-      case 7 -> { // type application: (list a) = [7,5,a]; (pair a b) = [7,7,6,a,b]; (array a) =
-        // [7,12,a]
-        int ctor = nextTypeTag(r);
-        yield switch (ctor) {
-          case 5 -> new UplcAst.Type.ListOf(parseConstType(r));
-          case 12 -> new UplcAst.Type.ArrayOf(parseConstType(r));
-          case 7 -> {
-            int pairTag = nextTypeTag(r);
-            if (pairTag != 6) {
-              throw new IllegalArgumentException("flat: expected pair tag 6 but got " + pairTag);
-            }
-            yield new UplcAst.Type.PairOf(parseConstType(r), parseConstType(r));
-          }
-          default ->
-              throw new IllegalArgumentException("flat: unexpected type-application tag " + ctor);
-        };
-      }
       default -> throw new IllegalArgumentException("flat: unknown constant type tag " + tag);
     };
   }
@@ -791,61 +1031,136 @@ public final class UplcFlatDecoder {
     return r.typeTags[r.typeTagPos++];
   }
 
-  /** Decode a constant value given its (already-decoded) type. */
-  private static UplcAst.Const decodeConstValue(FlatReader r, UplcAst.Type type) {
-    return switch (type) {
-      case UplcAst.Type.Ground ground ->
-          switch (ground) {
-            case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
-            case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
-            case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
-            case UNIT -> new UplcAst.Const.UnitValue();
-            case BOOL -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
-            // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
-            // Data's Flat instance is `deriving via FlatViaSerialise` (FlatInstances.hs:126), whose
-            // decode runs the full PlutusCore.Data.decodeData (Data.hs:208-307). bean used to store
-            // the bytes raw and only look when a un*Data builtin did, so a constant carrying a
-            // >64-byte leaf, an oversized bignum limb or a tag-102 index beyond Word64 evaluated
-            // here while every other node refused the script outright.
-            case DATA -> {
-              byte[] d = readChunkedBytes(r);
-              PlutusDataValidator.validateFlatConstant(d);
-              yield new UplcAst.Const.DataValue(d); // CBOR bytes
-            }
-            // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
-            // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
-            // not supported'").
-            // On-chain, BLS group elements and pairing results can only arise via builtins
-            // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
-            case BLS12_381_G1_ELEMENT ->
-                throw new IllegalArgumentException(
-                    "flat: decoding BLS12-381 G1 constants is not supported");
-            case BLS12_381_G2_ELEMENT ->
-                throw new IllegalArgumentException(
-                    "flat: decoding BLS12-381 G2 constants is not supported");
-            case BLS12_381_ML_RESULT ->
-                throw new IllegalArgumentException(
-                    "flat: decoding BLS12-381 MlResult constants is not supported");
-            case VALUE -> decodeValue(r);
-          };
-      // The list and the array keep the element type they were decoded with, also when they have
-      // no elements.
-      case UplcAst.Type.ListOf(var elem) ->
-          new UplcAst.Const.ProtoList(elem, decodeConstList(r, elem));
-      case UplcAst.Type.ArrayOf(var elem) ->
-          new UplcAst.Const.ProtoArray(elem, decodeConstList(r, elem));
-      case UplcAst.Type.PairOf(var a, var b) ->
-          new UplcAst.Const.ProtoPair(decodeConstValue(r, a), decodeConstValue(r, b));
-    };
+  /**
+   * One pending composite constant value on the explicit decode stack: a list/array gathering its
+   * elements, or a pair awaiting its second half. Replaces one Java call-stack frame of the old
+   * recursive value decoder.
+   */
+  private static final class ValueFrame {
+    // 0 = list, 1 = array, 2 = pair.
+    int kind;
+    UplcAst.Type elem; // list/array element type, or the pair's second type
+    List<UplcAst.Const> elems; // list/array elements decoded so far
+    UplcAst.Const first; // pair first half, once decoded
+    boolean needFirst; // pair only: first half not yet attached
+
+    ValueFrame(int kind) {
+      this.kind = kind;
+    }
   }
 
-  /** Decode a flat list of constants of the given element type (1-prefixed, 0-terminated). */
-  private static List<UplcAst.Const> decodeConstList(FlatReader r, UplcAst.Type elem) {
-    List<UplcAst.Const> elems = new ArrayList<>();
-    while (r.readBit() == 1) {
-      elems.add(decodeConstValue(r, elem));
+  /**
+   * Decode a constant value given its (already-decoded) type — iteratively over an explicit stack.
+   * Completed values attach to the composite frame on top; with nothing completed, the next pass
+   * starts a value of the pending type. Bitstream order and every error are exactly the old
+   * recursive decoder's.
+   */
+  private static UplcAst.Const decodeConstValue(FlatReader r, UplcAst.Type type) {
+    ArrayDeque<ValueFrame> stack = new ArrayDeque<>();
+    UplcAst.Type current = type;
+    UplcAst.Const value = null; // last completed value awaiting attachment; null ⇒ start a value
+    for (; ; ) {
+      if (value == null) {
+        if (current instanceof UplcAst.Type.Ground ground) {
+          value = readGroundConst(r, ground);
+          continue;
+        }
+        if (current instanceof UplcAst.Type.PairOf(var a, var b)) {
+          ValueFrame f = new ValueFrame(2);
+          f.elem = b;
+          f.needFirst = true;
+          stack.push(f);
+          current = a;
+          continue;
+        }
+        // List and array keep the element type they were decoded with, also when they have no
+        // elements: the frame carries it, and the empty case builds the typed empty below.
+        ValueFrame f = new ValueFrame(current instanceof UplcAst.Type.ArrayOf ? 1 : 0);
+        UplcAst.Type elem =
+            current instanceof UplcAst.Type.ArrayOf(var ae)
+                ? ae
+                : ((UplcAst.Type.ListOf) current).element();
+        f.elem = elem;
+        f.elems = new ArrayList<>();
+        stack.push(f);
+        if (r.readBit() == 1) {
+          current = elem;
+        } else {
+          stack.pop();
+          value = finishConstList(f);
+        }
+        continue;
+      }
+      if (stack.isEmpty()) {
+        return value;
+      }
+      ValueFrame top = stack.peek();
+      if (top.kind == 2) {
+        if (top.needFirst) {
+          top.first = value;
+          top.needFirst = false;
+          value = null;
+          current = top.elem;
+        } else {
+          stack.pop();
+          value = new UplcAst.Const.ProtoPair(top.first, value);
+        }
+      } else {
+        top.elems.add(value);
+        if (r.readBit() == 1) {
+          value = null;
+          current = top.elem;
+        } else {
+          stack.pop();
+          value = finishConstList(top);
+        }
+      }
     }
-    return elems;
+  }
+
+  /** Assemble a decoded list/array once its element list is complete. */
+  private static UplcAst.Const finishConstList(ValueFrame f) {
+    return f.kind == 1
+        ? new UplcAst.Const.ProtoArray(f.elem, f.elems)
+        : new UplcAst.Const.ProtoList(f.elem, f.elems);
+  }
+
+  /** Decode one ground-typed constant value (no nesting: no call-stack recursion here). */
+  private static UplcAst.Const readGroundConst(FlatReader r, UplcAst.Type.Ground ground) {
+    return switch (ground) {
+      case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
+      case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
+      case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
+      case UNIT -> new UplcAst.Const.UnitValue();
+      case BOOL -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
+      // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
+      // Data's Flat instance is `deriving via FlatViaSerialise` (FlatInstances.hs:126), whose
+      // decode runs the full PlutusCore.Data.decodeData (Data.hs:208-307). bean used to store
+      // the bytes raw and only look when a un*Data builtin did, so a constant carrying a
+      // >64-byte leaf, an oversized bignum limb or a tag-102 index beyond Word64 evaluated
+      // here while every other node refused the script outright.
+      case DATA -> {
+        byte[] d = readChunkedBytes(r);
+        PlutusDataValidator.validateFlatConstant(d);
+        // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
+        yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
+      }
+      // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
+      // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
+      // not supported'").
+      // On-chain, BLS group elements and pairing results can only arise via builtins
+      // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
+      case BLS12_381_G1_ELEMENT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 G1 constants is not supported");
+      case BLS12_381_G2_ELEMENT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 G2 constants is not supported");
+      case BLS12_381_ML_RESULT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 MlResult constants is not supported");
+      case VALUE -> decodeValue(r);
+    };
   }
 
   /**
@@ -1031,71 +1346,54 @@ public final class UplcFlatDecoder {
 
   // ---- Builtin --------------------------------------------------------------
 
-  private static int decodeBuiltinIndex(FlatReader r) {
+  private static UplcAst.BuiltinFunction decodeBuiltinIndex(FlatReader r) {
     // Builtins: exactly 7 bits, no escape. Upstream plutus-core decodes the tag with
     // `decodeBuiltin = dBEBits8 builtinTagWidth` (`builtinTagWidth = 7`), so tag 127 is a decode
     // failure there — while the removed `127 + r.readNaturalLong()` escape additionally overflowed
     // signed 64-bit `long` (a 63-bit natural `N = 2^63 - 127 + k` wrapped to `Long.MIN_VALUE + k`
     // and narrowed to a valid index `k`). Resolve the raw 7-bit tag directly.
     int tag = r.readBits(7);
-    int idx = tag;
     // U-3: reject a builtin tag that is not a canonical DefaultFun at DECODE (cardano-node rejects
     // an unknown/unavailable builtin tag at script deserialization). This throws for the
     // non-canonical sentinel-tagged *_AGGREGATE helpers (≥200) and any unassigned tag, so a flat
     // script can never run an uncosted, network-rejected builtin.
-    UplcAst.BuiltinFunction fn = UplcAst.BuiltinFunction.byIndex(idx);
+    UplcAst.BuiltinFunction fn = UplcAst.BuiltinFunction.byIndex(tag);
     // A-MED-26: a canonical tag is not enough — the builtin must also be ENABLED for this script's
     // Plutus ledger language at this protocol version. cardano-node checks exactly this inside
     // script deserialisation (PlutusLedgerApi.Common.SerialisedScript.scriptCBORDecoder's
     // `checkBuiltin` over `builtinsAvailableIn ll pv`), making it a PHASE-1 rejection: a PlutusV1
     // script naming serialiseData (batch 2, PlutusV1-only from PV11) or a BLS builtin never reaches
     // evaluation on the network at all. Ungated, bean decoded and evaluated such a script and could
-    // report the transaction VALID. See BuiltinAvailability for the pinned upstream table.
-    if (r.language != null && !BuiltinAvailability.isAvailable(fn, r.language, r.protocolMajor)) {
-      throw new IllegalArgumentException(
-          "flat: builtin "
-              + fn
-              + " (tag "
-              + idx
-              + ") is not available in language "
-              + r.language
-              + " at protocol version "
-              + r.protocolMajor);
+    // report the transaction VALID. The gate is one array load into the reader's precomputed
+    // language row (the introducing protocol version, MAX_VALUE when never): exactly
+    // BuiltinAvailability.isAvailable's comparison, without the EnumMap lookup per builtin node.
+    if (r.language != null) {
+      int minPv = r.introducedForLang[fn.ordinal()];
+      if (minPv == Integer.MAX_VALUE || r.protocolMajor < minPv) {
+        throw new IllegalArgumentException(
+            "flat: builtin "
+                + fn
+                + " (tag "
+                + tag
+                + ") is not available in language "
+                + r.language
+                + " at protocol version "
+                + r.protocolMajor);
+      }
     }
-    return idx;
+    return fn;
   }
 
   // ---- Term list ------------------------------------------------------------
-
-  private static List<UplcAst.Term> decodeTermList(FlatReader r) {
-    // Lists in flat format use nil/cons encoding:
-    //   nil  = 1 bit (0 followed by nothing → actually just tag 6? No.)
-    // Actually: lists are encoded as a sequence with a "more" bit:
-    //   hasMore (1 bit) ‖ if hasMore: term ‖ rest
-    List<UplcAst.Term> terms = new ArrayList<>();
-    while (true) {
-      int more = r.readBit();
-      if (more == 0) break;
-      terms.add(decodeTerm(r));
-    }
-    return terms;
-  }
+  //
+  // Constr field lists and case branch lists decode inline in the iterative term driver above
+  // (TermFrame kinds 8 and 9): the cons-bit loop (1‖term … 0) reads each "more" bit and child
+  // term in stream order, exactly as the old decodeTermList/decodeCaseBranches did. Branches keep
+  // their positional constr tag (branch {@code i} handles constr tag {@code i}).
 
   /**
-   * Decode a case-branch list: the ordinary cons-bit term list, but assigning each branch its
-   * positional constr tag inline (branch {@code i} handles constr tag {@code i}) instead of
-   * materialising an intermediate term list and re-tagging it afterwards.
+   * The positional case-branch list: branch {@code i} handles constr tag {@code i}. Kept as a named
+   * type so decoded {@link UplcAst.Term.Case} branches carry the same runtime type as before.
    */
   static final class PositionalBranches extends ArrayList<UplcAst.Term.Branch> {}
-
-  private static List<UplcAst.Term.Branch> decodeCaseBranches(FlatReader r) {
-    PositionalBranches branches = new PositionalBranches();
-    int tag = 0;
-    while (true) {
-      int more = r.readBit();
-      if (more == 0) break;
-      branches.add(new UplcAst.Term.Branch(tag++, List.of(), decodeTerm(r)));
-    }
-    return branches;
-  }
 }
