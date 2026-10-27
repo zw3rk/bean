@@ -210,6 +210,8 @@ public final class BlockPacker {
       int nextWithAux = bodyWithAux;
       int nextInvalid = bodyInvalid;
       if (w42) {
+        // Coupled to DijkstraNonSegregatedBody.FRAMING == DEFINITE; an ENCODE_SEQ framing would
+        // only over-estimate by at most a byte, never refuse.
         // NON_SEGREGATED_W42: outer array(3) head + transactions array head + each whole
         // block_transaction (array(4) head, the three parts verbatim, a nil byte when there is no
         // aux, the is_valid bool) + the cert elements. Exactly assembleW36's encoding.

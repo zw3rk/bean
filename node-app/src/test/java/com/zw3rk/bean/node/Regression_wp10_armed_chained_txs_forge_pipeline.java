@@ -198,6 +198,21 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
    * a Dijkstra v2 forge tick's packing ⇒ the body MUST contain txs AND the overflow MUST forge an
    * EB. This is the executable refutation of the WP10 hypothesis — the pipeline packs.
    */
+  private static byte[] assembleW42(BlockPacker.Packed<Mempool.Tx> packed) {
+    List<byte[]> whole = new java.util.ArrayList<>();
+    for (RawTx tx : packed.rawTxs()) {
+      whole.add(
+          NonSegregatedBlockBody.blockTransaction(
+              tx.body(), tx.witnessSet(), tx.auxiliaryData(), tx.valid()));
+    }
+    return NonSegregatedBlockBody.assembleW36(whole, Optional.empty(), Optional.empty());
+  }
+
+  @org.junit.jupiter.api.AfterEach
+  void resetLeiosPrototype() {
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+  }
+
   @org.junit.jupiter.api.Test
   void armedChainedTxsPackIntoBodyAndOverflowForgesEb() throws IOException {
     Fixture fx = armedWithChainedBatch(10);
@@ -216,8 +231,13 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
 
     // 3. The v2 (Dijkstra, protocol major 12) pack — the exact pendingTxs computation.
     long extra = ProducerWiring.extraBodyBytesForForge(12, null, FORGE_SLOT);
+    // The format the forge actually writes for a W42 Dijkstra major (the production selector).
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    BlockPacker.BodyFormat format = ProducerWiring.bodyFormatForForge(12);
+    assertEquals(BlockPacker.BodyFormat.NON_SEGREGATED_W42, format);
     BlockPacker.Packed<Mempool.Tx> packed =
-        ProducerWiring.packMempoolSnapshotForForge(snapshot, limits, extra);
+        ProducerWiring.packMempoolSnapshotForForge(snapshot, limits, extra, format);
     assertFalse(packed.rawTxs().isEmpty(), "WP10 accusation: the body MUST contain txs");
     assertEquals(packed.selected().size(), packed.rawTxs().size());
     assertEquals(0, packed.droppedForExUnits(), "plain payments carry no exUnits");
@@ -225,6 +245,31 @@ final class Regression_wp10_armed_chained_txs_forge_pipeline {
         10 - packed.selected().size(),
         packed.droppedForSize(),
         "every non-selected tx was a size drop, not a silent null-RawTx skip");
+
+    // 3b. Assembled the way ForgeLoop does under W42, the body fits maxBlockBodySize — at the
+    //     real cap and at a cap pinned to the exact assembled size (no slack for a mis-sized
+    //     packer: SEGWIT sizing would pack a body the W42 encoding pushes over the cap).
+    byte[] assembled = assembleW42(packed);
+    assertTrue(
+        assembled.length <= limits.maxBlockBodySize(),
+        "W42 body " + assembled.length + " exceeds maxBlockBodySize " + limits.maxBlockBodySize());
+    BlockPacker.Limits tight = new BlockPacker.Limits(assembled.length);
+    BlockPacker.Packed<Mempool.Tx> tightPacked =
+        ProducerWiring.packMempoolSnapshotForForge(snapshot, tight, extra, format);
+    assertEquals(
+        packed.selected().size(),
+        tightPacked.selected().size(),
+        "a cap equal to the exact W42 size must still admit the same txs (no over-estimate)");
+    BlockPacker.Limits oneShort = new BlockPacker.Limits(assembled.length - 1L);
+    BlockPacker.Packed<Mempool.Tx> shortPacked =
+        ProducerWiring.packMempoolSnapshotForForge(snapshot, oneShort, extra, format);
+    assertTrue(
+        assembleW42(shortPacked).length <= oneShort.maxBlockBodySize(),
+        "the packer must budget the bytes the W42 forge writes (no under-estimate)");
+    assertEquals(
+        packed.selected().size() - 1,
+        shortPacked.selected().size(),
+        "one byte under the exact W42 size must drop exactly one tx");
 
     // 4. Every packed tx re-frames into the respin non-segwit [body, wits, aux/null] element —
     //    the v2 ForgeLoop body build cannot drop it.
