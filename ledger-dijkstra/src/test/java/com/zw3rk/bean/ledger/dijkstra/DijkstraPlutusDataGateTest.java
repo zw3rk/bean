@@ -31,10 +31,9 @@ import org.junit.jupiter.api.Test;
  * plutus-core {@code PlutusCore/Data.hs:208-307}); {@code TxWits DijkstraEra = AlonzoTxWits
  * DijkstraEra} ({@code Dijkstra/TxWits.hs:19}).
  *
- * <p>A witness set that holds a guarding redeemer (tag 6) is not typed by bean ({@code
- * DijkstraTx.typeWitnessSet} keeps it untyped); the gate runs in the envelope reader before that,
- * so the Data refusal still applies (mirrors {@code
- * dijkstra:redeemers/invalid-zap-1/00001-86cd55eaedd11084}). Hand-built bytes.
+ * <p>A witness set that holds a guarding redeemer (tag 6) is typed by the single W42 witness
+ * decoder; the Data gate runs in the envelope reader, so the Data refusal still applies beside it
+ * (mirrors {@code dijkstra:redeemers/invalid-zap-1/00001-86cd55eaedd11084}). Hand-built bytes.
  */
 final class DijkstraPlutusDataGateTest {
 
@@ -73,7 +72,7 @@ final class DijkstraPlutusDataGateTest {
   }
 
   private static void decode(String txHex) {
-    DijkstraTx.decodeTransaction(bytes(txHex), LeiosPrototype.NONE);
+    DijkstraTx.decodeTransaction(bytes(txHex), LeiosPrototype.W42);
   }
 
   @Test
@@ -90,7 +89,7 @@ final class DijkstraPlutusDataGateTest {
     assertThrows(CborException.class, () -> decode(tx(PLAIN_BODY, redeemers(NOT_DATA, false))));
   }
 
-  /** The masking form: a guarding redeemer leaves the witness set untyped, not unchecked. */
+  /** The masking form: a guarding redeemer is typed, and the other redeemers stay checked. */
   @Test
   void aNotDataRedeemerIsRefusedWhenTheWitnessSetAlsoHoldsAGuardingRedeemer() {
     assertDoesNotThrow(() -> decode(tx(PLAIN_BODY, redeemers(VALID, true))));

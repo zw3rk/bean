@@ -26,6 +26,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -666,24 +667,25 @@ final class DijkstraLedgerValidatorTest {
     // lifted the sub_transactions assert-absent; increment 4 lifts the 25/26 ones (decoded + the
     // enforceable checks applied). So NONE of 23/25/26 is the deferral reason any more. The
     // golden's
-    // witness set still carries a Dijkstra guarding redeemer (redeemer_tag 6) — a phase-2/M5
-    // witness
-    // novelty the reused Conway decoder cannot type — so the golden is deferred for THAT, never for
-    // 23/25/26. This pins that the increment-4 lift is real.
+    // witness set carries a Dijkstra guarding redeemer (redeemer_tag 6), which the single W42
+    // witness decoder types and the validator judges — so the golden is judged (and refused here
+    // on its credential-keyed intervals), never deferred for 23/25/26. This pins that the
+    // increment-4 lift is real.
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
+    DijkstraTx.DecodedTransaction decoded = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W42);
+    assertTrue(decoded.witnessSet().isPresent(), "the guarding redeemer is typed, not deferred");
     DijkstraLedgerValidator validator = new DijkstraLedgerValidator(viewOf(new HashMap<>()));
-    ValidationException e =
-        assertThrows(
-            ValidationException.class, () -> validator.validate(DijkstraTx.decodeTransaction(tx)));
+    IllegalStateException e =
+        assertThrows(IllegalStateException.class, () -> validator.validate(decoded));
     assertTrue(
         !e.getMessage().contains("sub_transactions (body key 23)")
             && !e.getMessage().contains("direct_deposits (body key 25)")
             && !e.getMessage().contains("account_balance_intervals (body key 26)"),
         "23/25/26 must no longer be the deferral reason, was: " + e.getMessage());
     assertTrue(
-        e.getMessage().contains("guarding redeemer"),
-        "the golden's residual deferral is the guarding-redeemer witness novelty, was: "
-            + e.getMessage());
+        e.getMessage().contains("account_balance_intervals")
+            && e.getMessage().contains("credential"),
+        "the golden is refused on its credential-keyed intervals, was: " + e.getMessage());
   }
 
   @Test

@@ -287,9 +287,8 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    * <p>The body is decoded at the top level under this projection's {@link #generation}, and every
    * field {@link DijkstraTransaction} keeps raw is decoded too: the guards (key 14), the
    * sub-transactions (key 23: each sub body at the sub level, each sub witness set), and keys 24 to
-   * 27. Then the witness set is typed ({@link DijkstraTx#typeWitnessSet}); a witness set that
-   * carries a Dijkstra novelty the typed decoder defers is read by {@link
-   * DijkstraWitnessSet#requireFixedSizes}. The first refusal propagates, and {@code
+   * 27. Then the witness set is typed ({@link DijkstraTx#typeWitnessSet}) through the single
+   * authoritative W42 witness-set decoder. The first refusal propagates, and {@code
    * ConwayBlockBody} refuses the block with it.
    *
    * <p>Decode only. A hierarchy {@link #levelsOf} will not fold (a sub-level withdrawal, sub-level
@@ -307,7 +306,11 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     // the fields its body keeps raw.
     body.subTransactionsDecoded()
         .ifPresent(subs -> subs.forEach(sub -> decodeRawFields(sub.body())));
-    DijkstraTx.typeWitnessSet(rawWitnessSet, generation);
+    // The witness set is typed under W42, not under this projection's generation: a Dijkstra block
+    // is a W42 block by era, so its guarding redeemers and key-8 scripts are fields (decoder
+    // version 12), whatever the process default is. Typing them at an earlier generation would
+    // refuse a block the Dijkstra network accepts.
+    DijkstraTx.typeWitnessSet(rawWitnessSet, LeiosPrototype.W42);
   }
 
   /**
