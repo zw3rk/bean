@@ -866,8 +866,10 @@ public final class LeiosProducerService {
    * {@code decideLeiosCertify} in ouroboros-consensus {@code NodeKernel/Forge.hs} returns
    * {@code Nothing} when no certificate is ready, and the forge then builds a plain RB (which may
    * announce its own EB). ON restores the commit-817aafd66 policy: with the parent announced and
-   * its closure held, give up the slot rather than end the EB. Live evidence (darwin-2,
-   * 2026-10-27): that policy declined 126 of 189 leader slots, and 34 of 41 under a tx flood.
+   * its closure held, give up the slot rather than end the EB. Live evidence (darwin-2
+   * {@code led-slot-outcomes-leios.csv}, reason {@code forge_veto}, 2026-10-27): that policy
+   * declined 74 of 127 leader slots from 05:00 to 12:55Z, and 163 of 174 from 12:55Z under a tx
+   * flood.
    */
   private volatile boolean declinePlainRb =
       Boolean.getBoolean("cardano.bean.leios.forge.declinePlainRb");

@@ -64,6 +64,17 @@ final class Regression_leios_skip_killing_plain_rb {
     assertTrue(source.certFor(1005, rbHash, 1000).isEmpty());
     assertFalse(source.declinePlainRb(1005, rbHash, 1000), "default OFF: closure held, still forge");
     assertEquals(0, h.svc.killingChildSkips());
+
+    // Gap met, closure held, no votes: the live no-cert-ready case.
+    assertTrue(source.certFor(1011, rbHash, 1000).isEmpty());
+    assertTrue(h.svc.status().contains("last-skip=no-cert-ready"), h.svc.status());
+    assertFalse(source.declinePlainRb(1011, rbHash, 1000), "default OFF: forge the plain RB");
+    assertEquals(0, h.svc.killingChildSkips());
+
+    h.svc.setDeclinePlainRb(true);
+    assertTrue(source.certFor(1011, rbHash, 1000).isEmpty());
+    assertTrue(source.declinePlainRb(1011, rbHash, 1000), "flag ON: decline");
+    assertEquals(1, h.svc.killingChildSkips());
   }
 
   @Test
