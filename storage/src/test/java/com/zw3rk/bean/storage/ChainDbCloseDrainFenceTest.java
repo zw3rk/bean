@@ -126,9 +126,14 @@ final class ChainDbCloseDrainFenceTest {
       assertFalse(closer.isAlive(), "close returned after the fence cleared");
       assertNull(closeFailure.get(), "close must not throw once the fence clears");
 
-      assertEquals(n - 1 - k, immutable.tip().orElseThrow().blockNo(), "0..n-1-k settled on close");
-      for (int i = 0; i <= n - 1 - k; i++) {
-        assertTrue(immutable.get(hash(i)).isPresent(), "block " + i + " is durable after close");
+      assertEquals(
+          n - 1 - k, immutable.tipNumber().orElseThrow(), "0..n-1-k settled in index on close");
+      try (ImmutableDb reopened = new ImmutableDb(dir.resolve("immutable"))) {
+        assertEquals(
+            n - 1 - k, reopened.tip().orElseThrow().blockNo(), "0..n-1-k settled on close");
+        for (int i = 0; i <= n - 1 - k; i++) {
+          assertTrue(reopened.get(hash(i)).isPresent(), "block " + i + " is durable after close");
+        }
       }
       assertFalse(db.isSettlerAlive(), "the settler thread must be stopped after close (no leak)");
     } finally {
