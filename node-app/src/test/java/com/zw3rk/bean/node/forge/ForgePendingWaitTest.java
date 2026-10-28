@@ -391,7 +391,8 @@ final class ForgePendingWaitTest {
             5_000,
             stats);
     var tip = loop.chainDb().tip();
-    new Thread(
+    Thread closer =
+        new Thread(
             () -> {
               try {
                 Thread.sleep(50);
@@ -399,9 +400,12 @@ final class ForgePendingWaitTest {
                 return;
               }
               loop.chainDb().close();
-            })
-        .start();
+            });
+    closer.start();
     gate.decide(LED_SLOT, tip);
+    // The gate sees the store closed as soon as close() begins; wait for close() to finish so the
+    // @TempDir cleanup does not race the store's last writes.
+    closer.join(10_000);
     assertEquals(1, stats.closed());
     assertEquals(0, stats.timeout());
   }

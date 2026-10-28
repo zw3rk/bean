@@ -404,7 +404,9 @@ slot's leader.
   transactions are excluded as of the target slot, and a verdict that lands before the slot is a
   `miss(bench)`.
 - The `forge tick` line gains ` prebuilt=hit` or ` prebuilt=miss(<reason>)` (absent when off), and
-  `forge-stage-detail-<net>.csv` gains a last column `prebuilt` (`hit`, `miss(<reason>)`, `off`).
+  `forge-stage-detail-<net>.csv` gains a column `prebuilt` (`hit`, `miss(<reason>)`, `off`), followed
+  by `append_backlog_ms,append_monitor_ms,append_locked_ms,append_commit_ms,append_gc_ms` (the split of
+  `append_ms`: backlog valve, wait for the ChainDb monitor, locked append, EB commit, JVM GC time).
   Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
   `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`, `bench`.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
