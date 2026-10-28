@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePendingWait;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import com.zw3rk.bean.node.forge.ForgeReconcileWait;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -104,6 +105,10 @@ final class ProducerProfileContractTest {
     long waitMs = ForgePendingWait.configuredWaitMs();
     assertEquals(400L, prebuildMs, "the pre-build lead is not overridden by the profile");
     assertEquals(400L, waitMs, "the pending wait is not overridden by the profile");
+    assertEquals(
+        0L,
+        ForgeReconcileWait.configuredWaitMs(),
+        "the E27 reconcile wait is off in the live profile");
 
     // Pre-build: the production body wiring, with the poison bench present, keeps it enabled.
     Regression_forge_work_budget.Rig rig =
@@ -136,7 +141,9 @@ final class ProducerProfileContractTest {
             // Plan item 1: off in the live profile until a measured deploy turns it on.
             + " txFacts=off(txFacts=false)"
             // Item 3 + 4b: shadow on the live line to count agreement on real data (never forges).
-            + " speculative=shadow",
+            + " speculative=shadow"
+            // E27: off in the live profile until a measured deploy turns it on.
+            + " reconcileWait=off",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
@@ -146,6 +153,7 @@ final class ProducerProfileContractTest {
             true,
             benchEnforcing,
             true,
-            Long.parseLong(spin.group(1))));
+            Long.parseLong(spin.group(1)),
+            ForgeReconcileWait.configuredWaitMs()));
   }
 }

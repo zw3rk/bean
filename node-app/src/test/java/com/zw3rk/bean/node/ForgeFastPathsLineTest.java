@@ -73,9 +73,10 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
-            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false) txFacts=off(txFacts=false)"
-            + " speculative=off",
-        ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L));
+            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false)"
+            + " txFacts=off(txFacts=false)"
+            + " speculative=off reconcileWait=off",
+        ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L));
   }
 
   @Test
@@ -84,9 +85,10 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
             + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)"
-            + " speculative=off",
-        ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L));
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)"
+            + " txFacts=off(txFacts=false)"
+            + " speculative=off reconcileWait=off",
+        ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L, 0L));
   }
 
   @Test
@@ -95,9 +97,10 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
             + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)"
-            + " speculative=off",
-        ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L));
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)"
+            + " txFacts=off(txFacts=false)"
+            + " speculative=off reconcileWait=off",
+        ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L, 0L));
   }
 
   @Test
@@ -117,9 +120,10 @@ final class ForgeFastPathsLineTest {
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on"
             + " prebuildRearm=off(prebuildRearm=false)"
+            + ""
             + " txFacts=off(txFacts=false)"
-            + " speculative=off",
-        ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L));
+            + " speculative=off reconcileWait=off",
+        ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L, 0L));
   }
 
   @Test
@@ -129,11 +133,11 @@ final class ForgeFastPathsLineTest {
     System.setProperty(key, "true");
     try {
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
               .contains(" prebuildRearm=on "));
       // Flag set but nothing to re-arm: the pre-build itself is off.
       assertTrue(
-          ForgeFastPaths.line(body(0L, true), 0L, true, true, 400L, true, true, true, 25L)
+          ForgeFastPaths.line(body(0L, true), 0L, true, true, 400L, true, true, true, 25L, 0L)
               .contains(" prebuildRearm=off(no prebuild) "));
     } finally {
       System.clearProperty(key);
@@ -148,22 +152,22 @@ final class ForgeFastPathsLineTest {
     try {
       System.clearProperty(key);
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=off"));
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
+              .contains(" speculative=off "));
       System.setProperty(key, "shadow");
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=shadow"));
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
+              .contains(" speculative=shadow "));
       // `on` is explicit configuration, and it is reported as what runs: nothing forges it yet.
       System.setProperty(key, "on");
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=shadow(on requested, speculative forge not wired)"));
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
+              .contains(" speculative=shadow(on requested, speculative forge not wired) "));
       // A mempool-less producer has nothing to speculate on.
       System.setProperty(key, "shadow");
       assertTrue(
-          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=off"));
+          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L, 0L)
+              .contains(" speculative=off "));
     } finally {
       if (saved == null) {
         System.clearProperty(key);
@@ -181,7 +185,7 @@ final class ForgeFastPathsLineTest {
     try {
       // Flag set but the wiring built no builder (no Leios producer): say so.
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
               .contains(" prebuildEb=off(no leios) "));
     } finally {
       System.clearProperty(key);
@@ -195,13 +199,24 @@ final class ForgeFastPathsLineTest {
     System.setProperty(key, "true");
     try {
       assertTrue(
-          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
               .contains(" txFacts=on "));
       assertTrue(
-          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L)
+          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L, 0L)
               .contains(" txFacts=off(no mempool) "));
     } finally {
       System.clearProperty(key);
     }
+  }
+
+  @Test
+  void reconcileWaitNamesItsBound() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    assertTrue(
+        ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 600L)
+            .endsWith(" reconcileWait=on(600ms)"));
+    assertTrue(
+        ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
+            .endsWith(" reconcileWait=off"));
   }
 }

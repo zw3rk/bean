@@ -91,6 +91,13 @@ final class ProducerWiring {
   private static final java.util.concurrent.atomic.AtomicBoolean PENDING_WAIT_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
+  /** Outcomes of the E27 wait for the mempool to reconcile at the selected tip. */
+  private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats
+      RECONCILE_WAIT_STATS = new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean RECONCILE_WAIT_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private static final java.util.concurrent.atomic.AtomicBoolean PREBUILD_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -355,62 +362,99 @@ final class ProducerWiring {
    */
   static ForgeLoop.ForgeableGate composeMempoolReadiness(
       ForgeLoop.ForgeableGate inner, Mempool mempool, boolean emptyOnUnreconciled) {
+    return composeMempoolReadiness(inner, mempool, emptyOnUnreconciled, null);
+  }
+
+  /**
+   * As above, with the optional E27 reconcile wait ({@code
+   * -Dcardano.bean.forge.reconcileWait=<ms>}, {@code null} = off, behaviour unchanged). When the
+   * gate would otherwise veto ONLY because the mempool's reconciled point lags the selected tip, it
+   * first waits (bounded, from slot start) for the mempool's reconcile signal, then re-runs the
+   * whole check once: inner gate, then the exact-tip comparison. The block is therefore still built
+   * only from a mempool reconciled at the very tip it extends (#204), and a timed-out wait falls
+   * through to today's empty-body / skip logic. A veto by the inner gate returns before any wait.
+   */
+  static ForgeLoop.ForgeableGate composeMempoolReadiness(
+      ForgeLoop.ForgeableGate inner,
+      Mempool mempool,
+      boolean emptyOnUnreconciled,
+      com.zw3rk.bean.node.forge.ForgeReconcileWait.Config reconcileWait) {
     if (mempool == null) {
       return inner;
     }
     java.util.concurrent.atomic.AtomicBoolean warned =
         new java.util.concurrent.atomic.AtomicBoolean();
-    return (slot, tip) -> {
-      // The inner gate is optional — with the partition veto off and no caught-up gate wired there
-      // may be none at all, and "no gate" means forge on the tip that was read.
-      ForgeLoop.Verdict verdict =
-          inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(slot, tip);
-      if (!verdict.forge() || !mempool.isFullValidationEnabled()) {
-        return verdict;
+    return new ForgeLoop.ForgeableGate() {
+      @Override
+      public ForgeLoop.Verdict decide(long slot, Optional<StoredBlock> tip) {
+        return decide(slot, tip, reconcileWait != null);
       }
-      // An absent tip is the empty chain, not an unknown one: Mempool.ORIGIN says so explicitly, so
-      // a genesis producer stays forgeable while a genuinely unreconciled mempool (null) does not.
-      LedgerPoint selected =
-          verdict.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash())).orElse(Mempool.ORIGIN);
-      if (mempool.revalidatedAtMatches(selected)) {
-        // Recovered: re-arm the log latch so a later, distinct stall is reported rather than
-        // swallowed because an unrelated one happened hours ago.
-        warned.set(false);
-        return verdict;
-      }
-      if (emptyOnUnreconciled && !mempool.reorgInFlight()) {
-        // The chain is settled; only the mempool lags. Take the block with an empty body rather
-        // than forfeit a won slot — see the class of windows this was measured against.
+
+      private ForgeLoop.Verdict decide(long slot, Optional<StoredBlock> tip, boolean mayWait) {
+        // The inner gate is optional — with the partition veto off and no caught-up gate wired there
+        // may be none at all, and "no gate" means forge on the tip that was read.
+        ForgeLoop.Verdict verdict =
+            inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(slot, tip);
+        if (!verdict.forge() || !mempool.isFullValidationEnabled()) {
+          if (mayWait) {
+            reconcileWait.stats().countNotApplicable(); // vetoed for another reason: never waits
+          }
+          return verdict;
+        }
+        // An absent tip is the empty chain, not an unknown one: Mempool.ORIGIN says so explicitly, so
+        // a genesis producer stays forgeable while a genuinely unreconciled mempool (null) does not.
+        LedgerPoint selected =
+            verdict.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash())).orElse(Mempool.ORIGIN);
+        if (mempool.revalidatedAtMatches(selected)) {
+          // Recovered: re-arm the log latch so a later, distinct stall is reported rather than
+          // swallowed because an unrelated one happened hours ago.
+          warned.set(false);
+          if (mayWait) {
+            reconcileWait.stats().countNotApplicable();
+          }
+          return verdict;
+        }
+        if (mayWait) {
+          // E27: the only thing wrong is that the reconcile has not finished. Wait for it (bounded),
+          // then re-run this whole gate once, without waiting again.
+          com.zw3rk.bean.node.forge.ForgeReconcileWait.await(
+            reconcileWait, slot, verdict.tip());
+          return decide(slot, tip, false);
+        }
+        if (emptyOnUnreconciled && !mempool.reorgInFlight()) {
+          // The chain is settled; only the mempool lags. Take the block with an empty body rather
+          // than forfeit a won slot — see the class of windows this was measured against.
+          if (warned.compareAndSet(false, true)) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "⚒️  led slot "
+                    + slot
+                    + ": the mempool was last reconciled at "
+                    + mempool.revalidatedAt()
+                    + " but the forge would build on "
+                    + selected
+                    + " — forging an EMPTY body rather than forfeiting the slot (#204: a body drawn"
+                    + " from state that predates the tip would be invalid; an empty one is not)."
+                    + " Logged once until readiness recovers.");
+          }
+          return ForgeLoop.Verdict.forgeEmptyOn(verdict.tip());
+        }
         if (warned.compareAndSet(false, true)) {
           LOG.log(
               System.Logger.Level.WARNING,
-              "⚒️  led slot "
+              "⚒️  skipping led slot "
                   + slot
                   + ": the mempool was last reconciled at "
                   + mempool.revalidatedAt()
                   + " but the forge would build on "
                   + selected
-                  + " — forging an EMPTY body rather than forfeiting the slot (#204: a body drawn"
-                  + " from state that predates the tip would be invalid; an empty one is not)."
-                  + " Logged once until readiness recovers.");
+                  + " — building from state that predates the selected tip forges an invalid block"
+                  + " (#204). Logged once until readiness recovers. Following a peer's block clears"
+                  + " this within the sink fan-out; after bean forges its OWN block it clears only"
+                  + " when that block reaches the sinks (see composeMempoolReadiness).");
         }
-        return ForgeLoop.Verdict.forgeEmptyOn(verdict.tip());
+        return ForgeLoop.Verdict.skip();
       }
-      if (warned.compareAndSet(false, true)) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚒️  skipping led slot "
-                + slot
-                + ": the mempool was last reconciled at "
-                + mempool.revalidatedAt()
-                + " but the forge would build on "
-                + selected
-                + " — building from state that predates the selected tip forges an invalid block"
-                + " (#204). Logged once until readiness recovers. Following a peer's block clears"
-                + " this within the sink fan-out; after bean forges its OWN block it clears only"
-                + " when that block reaches the sinks (see composeMempoolReadiness).");
-      }
-      return ForgeLoop.Verdict.skip();
     };
   }
 
@@ -3015,6 +3059,9 @@ final class ProducerWiring {
     // a validated-but-unadopted block, then forge on the newest tip. On, a strictly higher peer
     // chain no longer skips the slot (TIP_TOO_STALE); off, the skip is as before.
     final long pendingWaitMs = com.zw3rk.bean.node.forge.ForgePendingWait.configuredWaitMs();
+    // -Dcardano.bean.forge.reconcileWait=<ms> (default 0 = off): see ForgeReconcileWait.
+    final long reconcileWaitMs =
+        com.zw3rk.bean.node.forge.ForgeReconcileWait.configuredWaitMs();
     java.util.function.BooleanSupplier chainMayForge =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
@@ -3401,12 +3448,27 @@ final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicLong();
     // Outermost: wait for a known pending block first, so every inner gate (partition veto,
     // mempool readiness, fork choice) sees the tip we will build on. null/0 ⇒ verbatim.
+    // E27 (default off): bounded wait for the mempool's reconcile before the #204 readiness veto.
+    final com.zw3rk.bean.node.forge.ForgeReconcileWait.Config reconcileWait =
+        reconcileWaitMs > 0 && mempool != null
+            ? new com.zw3rk.bean.node.forge.ForgeReconcileWait.Config(
+                mempoolReadiness(mempool),
+                reconcileWaitMs,
+                s -> Duration.between(forgeSlotClock.startOf(s), Instant.now()).toNanos(),
+                System::nanoTime,
+                RECONCILE_WAIT_STATS)
+            : null;
+    if (reconcileWait != null && RECONCILE_WAIT_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-reconcile-wait", RECONCILE_WAIT_STATS::prometheus);
+    }
     ForgeLoop.ForgeableGate forgeableGate =
         com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
             composeMempoolReadiness(
                 composePartitionVeto(composedGate, partitionVetoMode, partitionState),
                 mempool,
-                emptyOnUnreconciled),
+                emptyOnUnreconciled,
+                reconcileWait),
             chainDb,
             bestCandidateView,
             s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
@@ -3696,7 +3758,8 @@ final class ProducerWiring {
                     fastPathsBench != null,
                     poisonBenchFilter != null,
                     forgeSpinToBoundary,
-                    forgeSpinPreBoundaryMillis));
+                    forgeSpinPreBoundaryMillis,
+                    mempool != null ? reconcileWaitMs : 0L));
         java.util.function.LongFunction<List<RawTx>> pendingTxs = forgeBody.supplier();
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {

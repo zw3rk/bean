@@ -587,8 +587,28 @@ public final class MempoolPruneBlockSink implements BlockSink {
   @Override
   public AdoptionScope adoptionScope() {
     mempool.publishReorgInFlight(true);
-    return () -> mempool.publishReorgInFlight(false);
+    final long openedNanos = System.nanoTime();
+    return () -> {
+      mempool.publishReorgInFlight(false);
+      if (RECONCILE_TIMERS) {
+        // E27 measurement: how long the adoption bracket (the window in which the #204 gate cannot
+        // take the empty-body escape) stayed open, and whether readiness was back at close.
+        System.getLogger(MempoolPruneBlockSink.class.getName())
+            .log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "[reconcile-timer] adoption bracket open %.1f ms, reconciledAt=%s",
+                    (System.nanoTime() - openedNanos) / 1e6, mempool.revalidatedAt()));
+      }
+    };
   }
+
+  /**
+   * {@code -Dcardano.bean.mempool.reconcileTimers=true} (default off): log the length of every
+   * adoption bracket. Measurement aid for E27; no behaviour change.
+   */
+  private static final boolean RECONCILE_TIMERS =
+      Boolean.getBoolean("cardano.bean.mempool.reconcileTimers");
 
   /**
    * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
