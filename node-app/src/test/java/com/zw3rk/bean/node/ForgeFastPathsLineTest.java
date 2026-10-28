@@ -73,7 +73,8 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
-            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false) txFacts=off(txFacts=false)",
+            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false) txFacts=off(txFacts=false)"
+            + " speculative=off",
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -83,7 +84,8 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
             + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)"
+            + " speculative=off",
         ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L));
   }
 
@@ -93,7 +95,8 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
             + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)"
+            + " speculative=off",
         ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L));
   }
 
@@ -114,7 +117,8 @@ final class ForgeFastPathsLineTest {
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on"
             + " prebuildRearm=off(prebuildRearm=false)"
-            + " txFacts=off(txFacts=false)",
+            + " txFacts=off(txFacts=false)"
+            + " speculative=off",
         ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -133,6 +137,39 @@ final class ForgeFastPathsLineTest {
               .contains(" prebuildRearm=off(no prebuild) "));
     } finally {
       System.clearProperty(key);
+    }
+  }
+
+  @Test
+  void speculativeIsOffByDefaultAndShadowOnlyWhenConfigured() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    String key = SpeculativeShadow.PROPERTY;
+    String saved = System.getProperty(key);
+    try {
+      System.clearProperty(key);
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" speculative=off"));
+      System.setProperty(key, "shadow");
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" speculative=shadow(no-feed)"));
+      // `on` is explicit configuration, and it is reported as what runs: nothing forges it yet.
+      System.setProperty(key, "on");
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" speculative=shadow(on requested, speculative forge not wired; no-feed)"));
+      // A mempool-less producer has nothing to speculate on.
+      System.setProperty(key, "shadow");
+      assertTrue(
+          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L)
+              .endsWith(" speculative=off"));
+    } finally {
+      if (saved == null) {
+        System.clearProperty(key);
+      } else {
+        System.setProperty(key, saved);
+      }
     }
   }
 

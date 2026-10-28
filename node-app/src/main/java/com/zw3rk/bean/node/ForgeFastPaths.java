@@ -94,6 +94,17 @@ final class ForgeFastPaths {
                     ? "no prebuild"
                     : !ForgeBodyPrebuild.rearmConfigured() ? "prebuildRearm=false" : "no signal")
                 + ")";
+    // Item 3: shadow compares a speculative build with the real forge and never forges it. A
+    // configured `on` is reported as what runs: nothing forges the speculative body yet.
+    String speculative =
+        body.speculative() == null
+            ? "off"
+            : "shadow("
+                + (body.speculative().mode() == SpeculativeShadow.Mode.ON
+                    ? "on requested, speculative forge not wired; "
+                    : "")
+                + (body.feed() != null && body.feed().attached() ? "feed" : "no-feed")
+                + ")";
     String timers = ForgePhaseTimers.enabled() ? "on" : "off";
     String spin = spinToBoundary ? "on(" + spinPreBoundaryMs + "ms)" : "off";
     return "⚒️  forge fast paths: prebuild="
@@ -111,6 +122,8 @@ final class ForgeFastPaths {
         + " prebuildRearm="
         + rearm
         + " txFacts="
-        + ForgeTxFacts.describe(mempoolPresent);
+        + ForgeTxFacts.describe(mempoolPresent)
+        + " speculative="
+        + speculative;
   }
 }

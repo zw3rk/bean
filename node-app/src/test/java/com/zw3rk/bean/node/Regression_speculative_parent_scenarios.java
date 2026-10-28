@@ -1,0 +1,638 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
+import com.zw3rk.bean.node.forge.PendingParent;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Scenario B of the plan's harness (lode/plan/forge-precompute.md, item 3 + 4b): a PENDING PARENT.
+ * H's header arrives at S-dh, its verified body db later, and the node adopts it da after that. The
+ * paths are CREATED here, deterministically, on the real production body supplier ({@link
+ * ProducerWiring#productionForgeBody}) over a real {@link Mempool} with a flood-shaped held set
+ * (children chained on held parents included), and a real {@code Mempool.revalidate} for H's
+ * adoption. Time is a hand-set clock; the speculative build and its comparison run on a same-thread
+ * executor.
+ *
+ * <p>Shadow mode forges exactly what it forges without it; the speculative result is only counted.
+ * This class shows, per (content, dh, db, da): the forged body is byte-identical with shadow on and
+ * off; the agreement count equals the number of slots where the speculative build is VALID (the
+ * same selection a fresh pack on the post-H state makes, an oracle independent of the gate); every
+ * other eligible slot names its reason; nothing the speculative build does reserves or delivers.
+ */
+final class Regression_speculative_parent_scenarios {
+
+  private static final long SLOT = 500L;
+  private static final Instant START = Instant.parse("2026-01-01T00:08:20Z");
+  private static final int HELD = 1_000;
+  private static final int CHILDREN = 5;
+  private static final long WAIT_MS = 400L;
+  private static final long BODY_LIMIT = 40_000L; // small enough that most of the set overflows
+
+  /** What H carries. */
+  private enum Content {
+    PLAIN_WITH_DESCENDANTS, // H includes held txs; held children of them stay valid
+    PLAIN_NO_CHILDREN,
+    CONFLICT_WITH_DESCENDANTS, // H spends inputs held txs spend; their held children must go
+    WITHDRAWAL(false),
+    DONATION(false),
+    CERTIFICATE(false),
+    LEIOS_CERTIFIED(false),
+    OWN_POOL(false);
+
+    final boolean eligible;
+
+    Content() {
+      this(true);
+    }
+
+    Content(boolean eligible) {
+      this.eligible = eligible;
+    }
+  }
+
+  private static final class World {
+    final Mempool mempool;
+    final byte[][] txs = new byte[HELD][];
+    final byte[][] children = new byte[CHILDREN * 2][];
+    final Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    final AtomicReference<String> tip = new AtomicReference<>();
+    final AtomicLong msBeforeStart = new AtomicLong(400);
+    final AtomicReference<List<Mempool.Tx>> overflow = new AtomicReference<>(List.of());
+    final AtomicInteger ebPrepared = new AtomicInteger();
+    final AtomicInteger ebDelivered = new AtomicInteger();
+    final ProducerWiring.ForgeBody body;
+    List<Mempool.Tx> hTxs;
+    byte[] hHash = hash(77);
+
+    World() {
+      for (int i = 0; i < HELD; i++) {
+        txs[i] = spending(filled(32, (i % 250) + 1, i / 250), 0, -1);
+      }
+      for (int i = 0; i < CHILDREN; i++) {
+        children[i] = child(txIdOf(txs[i])); // children of held 0..4
+        children[CHILDREN + i] = child(txIdOf(txs[100 + i])); // children of held 100..104
+      }
+      List<Mempool.Tx> decoded = new ArrayList<>();
+      for (byte[] raw : txs) {
+        Mempool.Tx tx = Mempool.Tx.decode(raw);
+        decoded.add(tx);
+        for (Transaction.Input in : tx.transaction().readInputs()) {
+          utxo.put(in, UtxoEntry.ofCoin(5_000));
+        }
+      }
+      mempool = new Mempool(new HashMap<>(utxo), new ProtocolParams(0, 0), -1, 1 << 24);
+      for (Mempool.Tx tx : decoded) {
+        assertTrue(mempool.add(tx), "fixture: the mempool admits the candidate");
+      }
+      for (byte[] raw : children) {
+        assertTrue(mempool.add(Mempool.Tx.decode(raw)), "fixture: the chained child is admitted");
+      }
+      tip.set(HexFormat.of().formatHex(hash(0)));
+      mempool.publishRevalidatedAt(new LedgerPoint(SLOT - 10, hash(0)));
+      EbCounter eb = new EbCounter();
+      body =
+          ProducerWiring.productionForgeBody(
+              mempool,
+              new AtomicBoolean(),
+              () -> new BlockPacker.Limits(BODY_LIMIT, 0, 0),
+              () -> Era.CONWAY.protocolMajorLow(),
+              null,
+              null,
+              overflow,
+              new AtomicReference<>(ForgeTelemetrySink.DIRECT),
+              null,
+              slot -> Long.MAX_VALUE,
+              null,
+              tip::get,
+              () -> "token",
+              400L,
+              new ForgeBodyPrebuild.Stats(),
+              eb.prebuilder(),
+              Runnable::run);
+    }
+
+    /** Counts the EB prepare / deliver calls (the unreserved build and the hit hand-off). */
+    private final class EbCounter {
+      ForgeBodyPrebuild.EbPrebuilder prebuilder() {
+        return new ForgeBodyPrebuild.EbPrebuilder() {
+          @Override
+          public Object prepare(long slot, List<Mempool.Tx> o) {
+            ebPrepared.incrementAndGet();
+            return new Object();
+          }
+
+          @Override
+          public void deliver(Object prepared) {
+            ebDelivered.incrementAndGet();
+          }
+        };
+      }
+    }
+
+    /** H's transactions for {@code content}; also the UTxO H leaves behind (for the adoption). */
+    void makeH(Content content) {
+      List<byte[]> raws = new ArrayList<>();
+      switch (content) {
+        case PLAIN_WITH_DESCENDANTS, LEIOS_CERTIFIED, OWN_POOL -> {
+          for (int i = 0; i < 25; i++) {
+            raws.add(txs[i]);
+          }
+        }
+        case PLAIN_NO_CHILDREN -> {
+          for (int i = 200; i < 225; i++) {
+            raws.add(txs[i]);
+          }
+        }
+        case CONFLICT_WITH_DESCENDANTS -> {
+          for (int i = 100; i < 110; i++) {
+            // A different transaction (a validity bound changes its id) spending the SAME input.
+            raws.add(spending(filled(32, (i % 250) + 1, i / 250), 0, 1_000_000));
+          }
+        }
+        case WITHDRAWAL -> raws.add(withExtra(filled(32, 0xEE, 1), 5, 29));
+        case DONATION -> raws.add(withExtra(filled(32, 0xEE, 2), 22, 0));
+        case CERTIFICATE -> raws.add(withExtra(filled(32, 0xEE, 3), 4, 0));
+      }
+      hTxs = new ArrayList<>();
+      for (byte[] raw : raws) {
+        hTxs.add(Mempool.Tx.decode(raw));
+      }
+    }
+
+    PendingParent pendingParent(Content content) {
+      Mempool.ForgeValidationState state = mempool.forgeValidationState(SLOT);
+      return new PendingParent(
+          hHash,
+          hash(0),
+          SLOT - 1,
+          1,
+          state == null ? 0 : state.forgeEpoch(),
+          content == Content.LEIOS_CERTIFIED,
+          content == Content.OWN_POOL,
+          hTxs);
+    }
+
+    /** The node adopts H: the tip moves, the UTxO changes, the mempool reconciles for real. */
+    void adopt() {
+      Map<Transaction.Input, UtxoEntry> next = new HashMap<>(utxo);
+      for (Mempool.Tx tx : hTxs) {
+        for (Transaction.Input in : tx.transaction().inputs()) {
+          next.remove(in);
+        }
+        for (int i = 0; i < tx.transaction().outputs().size(); i++) {
+          next.put(
+              new Transaction.Input(tx.transaction().txId(), i),
+              LedgerValidator.entryOf(tx.transaction().outputs().get(i)));
+        }
+      }
+      tip.set(HexFormat.of().formatHex(hHash));
+      mempool.revalidate(next);
+      mempool.publishRevalidatedAt(new LedgerPoint(SLOT - 1, hHash));
+    }
+
+    void triggerPrebuild() {
+      msBeforeStart.set(400);
+      body.prebuild().prebuild(SLOT, START, () -> START.minusMillis(msBeforeStart.get()));
+    }
+
+    List<RawTx> atSlot() {
+      msBeforeStart.set(0);
+      overflow.set(List.of());
+      return body.supplier().apply(SLOT);
+    }
+  }
+
+  /** One scenario point's result. */
+  private record Outcome(
+      List<byte[]> forged,
+      Map<String, Long> delta,
+      boolean validSpeculation,
+      boolean slotAdopted,
+      int ebPrepared,
+      int ebDelivered) {}
+
+  private String saved;
+
+  @BeforeEach
+  void save() {
+    saved = System.getProperty(SpeculativeShadow.PROPERTY);
+  }
+
+  @AfterEach
+  void restore() {
+    if (saved == null) {
+      System.clearProperty(SpeculativeShadow.PROPERTY);
+    } else {
+      System.setProperty(SpeculativeShadow.PROPERTY, saved);
+    }
+  }
+
+  /**
+   * Run one point. Timeline relative to S: header at -dh, verified body at -dh+db, adoption at
+   * -dh+db+da; the forge runs at max(adoption, 0) when H is adopted within the pending-wait bound
+   * and otherwise at S on T.
+   */
+  private static Outcome run(boolean shadow, Content content, long dh, long db, long da) {
+    if (shadow) {
+      System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    } else {
+      System.clearProperty(SpeculativeShadow.PROPERTY);
+    }
+    World w = new World();
+    w.makeH(content);
+    SpeculativeShadow spec = w.body.speculative();
+    assertEquals(shadow, spec != null);
+    Map<String, Long> before = spec == null ? Map.of() : spec.stats().snapshot();
+    long bodyAt = -dh + db;
+    long adoptAt = bodyAt + da;
+    boolean adoptedBeforeForge = adoptAt <= WAIT_MS; // the pending wait reaches it
+    boolean feedBeforeForge = bodyAt <= Math.max(adoptAt, 0);
+    w.triggerPrebuild(); // the plain pre-build at S-400 on T
+    boolean feedFirst = bodyAt <= adoptAt;
+    if (feedFirst && feedBeforeForge && spec != null) {
+      spec.onPendingParent(SLOT, w.pendingParent(content));
+    }
+    if (adoptedBeforeForge) {
+      w.adopt();
+    }
+    if (!feedFirst && feedBeforeForge && spec != null) {
+      spec.onPendingParent(SLOT, w.pendingParent(content)); // the body came after the adoption
+    }
+    List<RawTx> forged = w.atSlot();
+    Map<String, Long> delta = new java.util.TreeMap<>();
+    if (spec != null) {
+      spec.stats()
+          .snapshot()
+          .forEach((k, v) -> delta.merge(k, v - before.getOrDefault(k, 0L), Long::sum));
+      delta.values().removeIf(v -> v == 0L);
+    }
+    // The independent oracle: the speculation is VALID iff its content could be speculated on, the
+    // body was in before the adoption, and the adoption landed within the wait.
+    boolean valid = content.eligible && feedFirst && feedBeforeForge && adoptedBeforeForge;
+    List<byte[]> bodies = new ArrayList<>();
+    for (RawTx t : forged) {
+      bodies.add(t.body());
+    }
+    Outcome o =
+        new Outcome(
+            bodies, delta, valid, adoptedBeforeForge, w.ebPrepared.get(), w.ebDelivered.get());
+    w.body.prebuild().close();
+    if (spec != null) {
+      spec.close();
+    }
+    return o;
+  }
+
+  private static void report(String tag, Content c, long dh, long db, long da, Outcome o) {
+    System.out.println(
+        "SCENARIO B "
+            + tag
+            + " content="
+            + c
+            + " dh="
+            + dh
+            + " db="
+            + db
+            + " da="
+            + da
+            + " adopted="
+            + o.slotAdopted()
+            + " expectValid="
+            + o.validSpeculation()
+            + " eb(prepared/delivered)="
+            + o.ebPrepared()
+            + "/"
+            + o.ebDelivered()
+            + " counters="
+            + o.delta());
+  }
+
+  private static boolean sameBytes(List<byte[]> a, List<byte[]> b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (int i = 0; i < a.size(); i++) {
+      if (!Arrays.equals(a.get(i), b.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static long d(Outcome o, String k) {
+    return o.delta().getOrDefault(k, 0L);
+  }
+
+  private static long dPrefix(Outcome o, String prefix) {
+    long n = 0;
+    for (Map.Entry<String, Long> e : o.delta().entrySet()) {
+      if (e.getKey().startsWith(prefix)) {
+        n += e.getValue();
+      }
+    }
+    return n;
+  }
+
+  @Test
+  void sweep_agreementEqualsTheValidSpeculationsAndEveryOtherSlotNamesItsReason() {
+    long[] dhs = {900, 600, 300, 100};
+    long[] dbs = {50, 250};
+    long[] das = {20, 150, 380, 1000};
+    int points = 0;
+    int validPoints = 0;
+    long agrees = 0;
+    long disagrees = 0;
+    for (Content c : Content.values()) {
+      for (long dh : dhs) {
+        for (long db : dbs) {
+          for (long da : das) {
+            points++;
+            Outcome off = run(false, c, dh, db, da);
+            Outcome on = run(true, c, dh, db, da);
+            report("shadow", c, dh, db, da, on);
+            // The forged block does not depend on the shadow: byte-identical bodies.
+            assertTrue(
+                sameBytes(off.forged(), on.forged()),
+                "shadow must not change the forged body: " + c + " " + dh + "/" + db + "/" + da);
+            // No extra reservation or delivery: the EB hand-off to the announce path is the real
+            // forge's alone.
+            assertEquals(
+                off.ebDelivered(), on.ebDelivered(), "the speculation delivers nothing to the EB");
+            long eligible = d(on, "eligible");
+            long agree = d(on, "agree");
+            long disagree = dPrefix(on, "disagree:");
+            agrees += agree;
+            disagrees += disagree;
+            assertEquals(
+                0, d(on, "gate_pass_invalid"), "a passing gate never admits an invalid body");
+            assertEquals(0, d(on, "error"));
+            if (on.validSpeculation()) {
+              validPoints++;
+              assertEquals(
+                  1,
+                  agree,
+                  "valid speculation => agreement: " + c + " " + dh + "/" + db + "/" + da);
+              assertEquals(0, disagree);
+            } else {
+              assertEquals(0, agree, "no agreement without a valid speculation: " + c);
+              if (eligible == 1) {
+                assertEquals(1, disagree, "an eligible slot that disagrees names its reason: " + c);
+              } else {
+                assertEquals(0, disagree, "an ineligible slot is not a disagreement");
+              }
+            }
+          }
+        }
+      }
+    }
+    System.out.println(
+        "SCENARIO B SUMMARY points="
+            + points
+            + " validSpeculations="
+            + validPoints
+            + " agree="
+            + agrees
+            + " disagree="
+            + disagrees);
+    assertEquals(validPoints, agrees, "agreement count == slots where the speculation is valid");
+    assertTrue(validPoints > 0);
+  }
+
+  @Test
+  void plainParentAgrees_theSpeculativeBodyIsTheFreshPackOnTheAdoptedParent() {
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 600, 50, 100);
+    assertEquals(1, d(on, "eligible"));
+    assertEquals(1, d(on, "built"));
+    assertEquals(1, d(on, "gate_pass"));
+    assertEquals(1, d(on, "agree"));
+    assertTrue(on.ebPrepared() >= 0);
+  }
+
+  @Test
+  void conflictingParentStillAgrees_conflictsAndTheirDescendantsAreLeftOut() {
+    Outcome on = run(true, Content.CONFLICT_WITH_DESCENDANTS, 600, 50, 100);
+    assertEquals(
+        1, d(on, "agree"), "the optimistic set predicted the real reconcile: " + on.delta());
+  }
+
+  @Test
+  void eachNoSpeculateContentIsCountedAndNeverBuilt() {
+    for (Content c :
+        new Content[] {
+          Content.WITHDRAWAL,
+          Content.DONATION,
+          Content.CERTIFICATE,
+          Content.LEIOS_CERTIFIED,
+          Content.OWN_POOL
+        }) {
+      Outcome on = run(true, c, 600, 50, 100);
+      assertEquals(0, d(on, "built"), c.name());
+      assertEquals(0, d(on, "agree"), c.name());
+      assertEquals(1, dPrefix(on, "ineligible:"), c.name() + " " + on.delta());
+      assertEquals(
+          1, dPrefix(on, "disagree:no-candidate(ineligible:"), c.name() + " " + on.delta());
+    }
+  }
+
+  @Test
+  void aBodyThatArrivesAfterTheAdoptionIsTooLate_andNamesWhy() {
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 300, 250, -100 - 300);
+    // body at -50 ms, adoption at -450 ms: adopted first, so the parent is no longer the pending
+    // one when the body arrives.
+    assertEquals(0, d(on, "agree"));
+    assertEquals(
+        1, d(on, "disagree:no-candidate(ineligible:parent-not-tip)"), on.delta().toString());
+  }
+
+  @Test
+  void aParentAdoptedAfterTheWaitMakesTheSlotForgeOnT_andIsSkippedNotCounted() {
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 600, 50, 1000);
+    assertFalse(on.slotAdopted());
+    assertEquals(1, d(on, "skipped:tip-not-h"));
+    assertEquals(0, d(on, "eligible"));
+    assertEquals(0, dPrefix(on, "disagree:"));
+  }
+
+  @Test
+  void aCandidateThatTheMempoolMovedUnderIsRefusedByTheGate_andNamesTheGate() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    World w = new World();
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    Map<String, Long> before = spec.stats().snapshot();
+    w.triggerPrebuild();
+    spec.onPendingParent(SLOT, w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    w.adopt();
+    // A held transaction the speculation selected disappears from the mempool after the build
+    // (a gate-2 drop): remove the first candidate, then reconcile again at H.
+    List<Mempool.Tx> held = w.mempool.forgeSnapshot();
+    assertNotNull(held);
+    w.mempool.remove(List.of(held.get(0).transaction().txId()), SLOT - 1);
+    w.mempool.publishRevalidatedAt(new LedgerPoint(SLOT - 1, w.hHash));
+    w.atSlot();
+    Map<String, Long> after = spec.stats().snapshot();
+    long dropped =
+        after.getOrDefault("disagree:gate:dropped-from-held", 0L)
+            - before.getOrDefault("disagree:gate:dropped-from-held", 0L);
+    assertEquals(1, dropped, after.toString());
+    assertEquals(
+        0L,
+        after.getOrDefault("agree", 0L) - before.getOrDefault("agree", 0L),
+        "a refused gate is never an agreement");
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void flagDefaultsOff_noShadowObjectAndNoWork() {
+    System.clearProperty(SpeculativeShadow.PROPERTY);
+    World w = new World();
+    assertEquals(null, w.body.speculative());
+    assertEquals(SpeculativeShadow.Mode.OFF, SpeculativeShadow.configuredMode());
+    System.setProperty(SpeculativeShadow.PROPERTY, "bogus");
+    assertEquals(SpeculativeShadow.Mode.OFF, SpeculativeShadow.configuredMode());
+    w.body.prebuild().close();
+  }
+
+  // ---- fixtures ------------------------------------------------------------------------------
+
+  private static byte[] hash(int n) {
+    return filled(32, 0xA0, n);
+  }
+
+  private static byte[] txIdOf(byte[] tx) {
+    return Mempool.Tx.decode(tx).transaction().txId();
+  }
+
+  /** A transaction spending output 0 of a held parent: its script-locked output, witnessed. */
+  private static byte[] child(byte[] parentTxId) {
+    return tx(parentTxId, 0, -1, -1, 0, true);
+  }
+
+  private static byte[] spending(byte[] inputId, int index, long invalidHereafter) {
+    return tx(inputId, index, invalidHereafter, -1, 0, false);
+  }
+
+  /**
+   * A transaction spending {@code (inputId, 0)} with one extra body field: key 5 (a withdrawal of 1
+   * from a reward account), 22 (a donation of 1) or 4 (a stake-registration certificate).
+   */
+  private static byte[] withExtra(byte[] inputId, int key, int unused) {
+    return tx(inputId, 0, -1, key, unused, false);
+  }
+
+  private static final byte[] NATIVE_SCRIPT_PREIMAGE = {0x00, (byte) 0x82, 0x01, (byte) 0x80};
+
+  /** Witness set {1: [[1, []]]}: the native script {@code all []}. */
+  private static final byte[] NATIVE_WITNESS = {
+    (byte) 0xa1, 0x01, (byte) 0x81, (byte) 0x82, 0x01, (byte) 0x80
+  };
+
+  /** Every output pays the always-true native script, so a child needs only that witness. */
+  private static byte[] scriptAddress() {
+    byte[] address = new byte[29];
+    address[0] = 0x70;
+    System.arraycopy(Blake2b.hash224(NATIVE_SCRIPT_PREIMAGE), 0, address, 1, 28);
+    return address;
+  }
+
+  private static byte[] tx(
+      byte[] inputId, int index, long invalidHereafter, int extraKey, int u, boolean witnessed) {
+    int keys = 3 + (invalidHereafter >= 0 ? 1 : 0) + (extraKey >= 0 ? 1 : 0);
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(keys)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(index)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(scriptAddress())
+            .writeUInt(1)
+            .writeUInt(5_000)
+            .writeUInt(2)
+            .writeUInt(0);
+    if (invalidHereafter >= 0) {
+      body.writeUInt(3).writeUInt(invalidHereafter);
+    }
+    if (extraKey == 5) {
+      body.writeUInt(5).writeMapHeader(1).writeBytes(filled(29, 0xE0, 1)).writeUInt(1);
+    } else if (extraKey == 22) {
+      body.writeUInt(22).writeUInt(1);
+    } else if (extraKey == 4) {
+      body.writeUInt(4)
+          .writeArrayHeader(1)
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeBytes(filled(28, 0xC0, 1));
+    }
+    byte[] wits = witnessed ? NATIVE_WITNESS : new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body.toByteArray())
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] filled(int n, int b, int last) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    a[n - 1] = (byte) last;
+    a[n - 2] = (byte) (last >> 8);
+    return a;
+  }
+}

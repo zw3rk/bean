@@ -240,6 +240,13 @@ public final class ForgeLoop {
   public record ForgeDecision(long slot, OutcomeReason reason) {}
 
   private volatile StageTiming lastStageTiming = new StageTiming(0, 0, 0, 0);
+
+  /**
+   * I2 latch: the slot of the last block this loop appended (one loop per pool, so the key is
+   * (pool, slot)). Checked before every append attempt; a later slot supersedes it.
+   */
+  private volatile long appendedSlot = Long.MIN_VALUE;
+
   private volatile ForgeDecision lastDecision = new ForgeDecision(-1, OutcomeReason.NOT_LED);
   private volatile java.util.function.LongSupplier maxBlockBodySize = () -> 0;
   private volatile IntSupplier protocolMajorForForge;
@@ -984,6 +991,68 @@ public final class ForgeLoop {
       Ratio sigma,
       Ratio activeSlotCoeff,
       Supplier<List<RawTx>> bodyTxsSupplier) {
+    return forgeSlotFor(slot, epochNonce, sigma, activeSlotCoeff, parent -> bodyTxsSupplier.get());
+  }
+
+  /**
+   * The body of a block, chosen by the parent it will be appended to (null at genesis): the
+   * authoritative path hands the parent the gate settled on, so a body prepared for another parent
+   * can be refused there instead of trusted.
+   */
+  @FunctionalInterface
+  public interface ParentBody {
+    List<RawTx> bodyOn(byte[] parentHash);
+  }
+
+  /**
+   * A body prepared off the forge thread for ONE parent (plan item 3, I3/I4): {@code body} is used
+   * only when the block is built on exactly {@code parentHash}; a block on any other parent takes
+   * the fresh body instead.
+   */
+  public record PreparedBody(byte[] parentHash, Supplier<List<RawTx>> body) {
+    public PreparedBody {
+      parentHash = parentHash.clone();
+    }
+
+    @Override
+    public byte[] parentHash() {
+      return parentHash.clone();
+    }
+  }
+
+  /**
+   * Forge {@code slot} with a prepared body (plan item 3, {@code appendPrepared}). This IS the
+   * authoritative path: leadership, the KES window, the forgeable gate, the era, {@code certifyFor}
+   * at the slot, the body hash, the KES signature, the size check and the append (with the I2
+   * latch) all run exactly as in {@link #forgeSlot}, under the same monitor. The prepared body
+   * replaces only the body supplier, and only when the gate's parent equals the one it was prepared
+   * on; otherwise {@code fresh} builds the body, as today. Nothing prepared reaches a sink except
+   * through the successful append (I1).
+   */
+  public Optional<Forged> appendPrepared(
+      long slot,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      PreparedBody prepared,
+      Supplier<List<RawTx>> fresh) {
+    return forgeSlotFor(
+        slot,
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        parent ->
+            parent != null && java.util.Arrays.equals(parent, prepared.parentHash())
+                ? prepared.body().get()
+                : fresh.get());
+  }
+
+  private Optional<Forged> forgeSlotFor(
+      long slot,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      ParentBody bodyTxsSupplier) {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
     // Phase A (synchronized): leadership + the KES-window check. Empty ⇒ the slot is already
     // decided (NOT_LED / KES_EXPIRED), with lastDecision and the logs emitted exactly as before
@@ -1259,7 +1328,7 @@ public final class ForgeLoop {
    */
   private synchronized Optional<Forged> evolveBuildSignAppend(
       long slot,
-      Supplier<List<RawTx>> bodyTxsSupplier,
+      ParentBody bodyTxsSupplier,
       LeaderPlan plan,
       Verdict verdict,
       long t0,
@@ -1373,7 +1442,9 @@ public final class ForgeLoop {
     // An empty body is forced when the gate said so: the chain is settled but the mempool cannot
     // safely supply transactions for THIS tip, and a block is worth more than the fees in it.
     List<RawTx> bodyTxs =
-        (respinCert.isPresent() || verdict.emptyBody()) ? List.of() : bodyTxsSupplier.get();
+        (respinCert.isPresent() || verdict.emptyBody())
+            ? List.of()
+            : bodyTxsSupplier.bodyOn(parentHash);
     BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
     // Respin announce (cert XOR announce): a NON-certifying v2 forge asks the announce source for
     // this slot's EB announcement — consulted AFTER the body snapshot, because the announcing RB
@@ -1602,12 +1673,26 @@ public final class ForgeLoop {
       byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
       long[] appendSplit = new long[ChainDb.TIMED_LEN];
       long gc0 = gcCollectionNanos();
+      // I2: at most one block per (pool, slot). This loop is one pool's, so the latch is the slot.
+      if (appendedSlot == slot) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d refused: a block for this slot was already appended"
+                    + " (I2 latch)",
+                poolLabel, slot));
+        lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+        return Optional.empty();
+      }
       if (!chainDb.addBlockTimed(
           new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock),
           appendSplit)) {
         lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
         return Optional.empty(); // the tip moved under us (forgeSlot logs it once per slot)
       }
+      // I2: latched at once, before any callback below can throw. It survives a rollback of this
+      // block within the slot (nothing resets it but a later slot).
+      appendedSlot = slot;
       // The announcement's EB transactions remain in the mempool. Commit only converts the
       // pre-append reservation into a canonical-announcement reservation; the certification drain
       // is

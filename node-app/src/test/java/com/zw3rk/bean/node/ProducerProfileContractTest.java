@@ -134,7 +134,9 @@ final class ProducerProfileContractTest {
             // Item 4a: likewise off until measured.
             + " prebuildRearm=off(prebuildRearm=false)"
             // Plan item 1: off in the live profile until a measured deploy turns it on.
-            + " txFacts=off(txFacts=false)",
+            + " txFacts=off(txFacts=false)"
+            // Item 3 + 4b: default off; shadow is a measured step, not part of the live profile.
+            + " speculative=off",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
