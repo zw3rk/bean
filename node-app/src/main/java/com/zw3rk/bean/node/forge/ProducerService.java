@@ -921,6 +921,9 @@ public final class ProducerService {
     if (forgeableGate != null) {
       loop.setForgeableGate(forgeableGate);
     }
+    // A led slot whose build loses the append race to a newer tip is re-forged on that tip, but
+    // only while the wall clock is still inside the slot.
+    loop.setSlotStillOpen(s -> slotClock.currentSlot(Clock.systemUTC()) <= s);
     // M9 T2.6 (Leios): install the certificate source so a forged Dijkstra RB embeds a ready quorum
     // certificate (within its inclusion deadline) in body segment 4. null ⇒ the ForgeLoop's default
     // always-empty source ⇒ a CBOR-null leios_cert (the pre-Leios behaviour, flag off).

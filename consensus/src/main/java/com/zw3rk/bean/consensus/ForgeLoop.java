@@ -285,6 +285,14 @@ public final class ForgeLoop {
   // node-app spinner. See event-driven-forge-veto.md.
   private volatile ForgeableGate forgeableGate = ForgeableGate.ALWAYS;
 
+  /** Max re-forges of a led slot whose build lost the append race to a newer tip. */
+  static final int MAX_TIP_MOVED_RETRIES = 2;
+
+  // True while the wall clock is still inside the given slot. Gates the TIP_MOVED re-forge: a block
+  // on the new tip is only worth building if its slot has not ended. Default: never (no retry), so
+  // an unwired loop keeps the single-attempt behaviour.
+  private volatile java.util.function.LongPredicate slotStillOpen = s -> false;
+
   // #141 (P0.3 announce-first): the fire-and-forget sink for the post-append forge log. Default
   // DIRECT ⇒ the log is written inline on the calling thread (un-wired: tests, sole-producer path),
   // so behaviour is unchanged. The producer installs a shared AsyncForgeTelemetry drain so the
@@ -693,6 +701,15 @@ public final class ForgeLoop {
   }
 
   /**
+   * Install the "wall clock is still inside slot s" test that bounds the TIP_MOVED re-forge (see
+   * {@link #forgeSlot}). {@code null} restores the default (never: no re-forge). Set once at
+   * wiring.
+   */
+  public void setSlotStillOpen(java.util.function.LongPredicate open) {
+    this.slotStillOpen = open == null ? s -> false : open;
+  }
+
+  /**
    * #141 (P0.3): install the fire-and-forget {@link ForgeTelemetrySink} the post-append forge log
    * is pushed to, so the stdout write leaves the block-producer thread. {@code null} restores
    * {@link ForgeTelemetrySink#DIRECT} (inline, synchronous — the un-wired default). Set once at
@@ -938,7 +955,55 @@ public final class ForgeLoop {
     long tGate = System.nanoTime(); // WP3b: forge_gate = tip read + forgeableGate.decide(slot, tip)
 
     // Phase C (synchronized): re-check the KES window, evolve, build, sign, append, publish.
-    return evolveBuildSignAppend(slot, bodyTxsSupplier, plan, verdict, t0, tGate);
+    Optional<Forged> forged =
+        evolveBuildSignAppend(slot, bodyTxsSupplier, plan, verdict, t0, tGate);
+
+    // TIP_MOVED re-forge: a newer block arrived while we built, so the append refused (nothing left
+    // the node: push, announcement commit and the reservation all sit behind a successful append).
+    // We still lead this slot and the leader proof does not depend on the parent, so build again on
+    // the new tip through the FULL path (gate, certify decision, mempool snapshot, announcement
+    // reservation, append) - never reusing the first attempt's body/header/announcement. Bounded
+    // by MAX_TIP_MOVED_RETRIES and by the wall clock still being inside the slot.
+    Optional<StoredBlock> builtOn = verdict.tip();
+    for (int attempt = 1;
+        forged.isEmpty()
+            && attempt <= MAX_TIP_MOVED_RETRIES
+            && lastDecision.slot() == slot
+            && lastDecision.reason() == OutcomeReason.TIP_MOVED
+            && slotStillOpen.test(slot);
+        attempt++) {
+      Optional<StoredBlock> newTip = chainDb.tip();
+      if (newTip.isEmpty() || sameBlock(newTip, builtOn)) {
+        break; // not actually a different parent: nothing to gain
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚒️  [forge] pool=%s slot=%d tip moved under us; re-forging on tip slot %d"
+                  + " (attempt %d)",
+              poolLabel, slot, newTip.get().slotNo(), attempt));
+      long r0 = System.nanoTime();
+      Verdict v = forgeableGate.decide(slot, newTip);
+      if (!v.forge()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate"
+                    + " (stale tip / veto)",
+                poolLabel, slot));
+        lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+        return Optional.empty();
+      }
+      builtOn = v.tip();
+      forged = evolveBuildSignAppend(slot, bodyTxsSupplier, plan, v, r0, System.nanoTime());
+    }
+    return forged;
+  }
+
+  private static boolean sameBlock(Optional<StoredBlock> a, Optional<StoredBlock> b) {
+    return a.isPresent()
+        && b.isPresent()
+        && java.util.Arrays.equals(a.get().hash(), b.get().hash());
   }
 
   /**
