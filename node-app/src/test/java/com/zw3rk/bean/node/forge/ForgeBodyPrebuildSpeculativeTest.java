@@ -106,7 +106,7 @@ final class ForgeBodyPrebuildSpeculativeTest {
     off.drain();
 
     Sim on = new Sim();
-    on.prebuild.onArm(slot -> on.prebuild.submitSpeculative(on.specTask()));
+    on.prebuild.onArm((slot, start, clock) -> on.prebuild.submitSpeculative(on.specTask()));
     on.trigger();
     on.drain();
 
@@ -122,7 +122,7 @@ final class ForgeBodyPrebuildSpeculativeTest {
     Sim on = new Sim();
     // (the shadow only submits from arm(); nothing is queued before the plain request)
     assertTrue(on.queue.isEmpty());
-    on.prebuild.onArm(slot -> on.prebuild.submitSpeculative(on.specTask()));
+    on.prebuild.onArm((slot, start, clock) -> on.prebuild.submitSpeculative(on.specTask()));
     on.trigger();
     assertEquals(2, on.queue.size(), "plain first, speculative second");
     on.drain();
@@ -132,7 +132,7 @@ final class ForgeBodyPrebuildSpeculativeTest {
   @Test
   void aPlainRequestDuringSpeculativeWorkQueuesBehindItAndIsNeverDropped() {
     Sim on = new Sim();
-    on.prebuild.onArm(slot -> {});
+    on.prebuild.onArm((slot, start, clock) -> {});
     on.prebuild.submitSpeculative(
         () -> {
           on.nowMs.addAndGet(SPEC_COST_MS);

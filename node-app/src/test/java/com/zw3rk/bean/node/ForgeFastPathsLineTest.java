@@ -196,10 +196,10 @@ final class ForgeFastPathsLineTest {
     try {
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" txFacts=on"));
+              .contains(" txFacts=on "));
       assertTrue(
           ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L)
-              .endsWith(" txFacts=off(no mempool)"));
+              .contains(" txFacts=off(no mempool) "));
     } finally {
       System.clearProperty(key);
     }

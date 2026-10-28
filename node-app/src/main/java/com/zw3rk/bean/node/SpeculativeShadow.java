@@ -191,6 +191,14 @@ final class SpeculativeShadow {
   // At most one queued task: it always builds the LATEST offer (the queue is bounded to one).
   private final AtomicBoolean queued = new AtomicBoolean();
   private volatile long armedSlot = NONE;
+  private volatile java.time.Instant armedStart;
+  private volatile java.time.InstantSource armedClock;
+  // The body build in flight, so another thread can make it stop at its next checkpoint.
+  private volatile ProducerWiring.BodyCtx currentCtx;
+  // How long the last speculative build took; a build that cannot finish before S is not started.
+  private volatile long lastSpecNanos;
+  private static final long MIN_BUILD_NANOS = 150_000_000L; // darwin-2 flood builds: 134-155 ms
+  private static final long MARGIN_NANOS = 25_000_000L;
 
   SpeculativeShadow(
       Mode mode,
@@ -260,15 +268,42 @@ final class SpeculativeShadow {
    * always queued BEHIND the plain build). An offer that arrived before the arm is picked up from
    * the feed's latest.
    */
-  void arm(long slot) {
+  void arm(long slot, java.time.Instant slotStart, java.time.InstantSource clock) {
     if (mode == Mode.OFF) {
       return;
     }
     sweep(slot);
+    armedStart = slotStart;
+    armedClock = clock;
     armedSlot = slot;
+    // Only a block that is STILL pending: in steady state the feed's latest is the last fetched
+    // block, already adopted by now, and registering it would make almost every led slot look
+    // eligible and disagree.
     PendingParent latest = feed == null ? null : feed.latest();
-    if (latest != null) {
+    if (latest != null && latest.slot() < slot && stillPending(latest)) {
       onOffer(latest);
+    }
+  }
+
+  /** Test shape: arm without a slot clock (no too-late check). */
+  void arm(long slot) {
+    arm(slot, null, null);
+  }
+
+  /** Whether {@code h} still extends our current tip, i.e. is not adopted yet. */
+  private boolean stillPending(PendingParent h) {
+    String tip = tipId == null ? null : tipId.get();
+    return tip != null && h.prevHashHex().equals(tip);
+  }
+
+  /**
+   * Make a speculative build in flight stop at its next checkpoint: a plain build was requested or
+   * the slot's forge began, and the plain work always wins.
+   */
+  void cancel() {
+    ProducerWiring.BodyCtx ctx = currentCtx;
+    if (ctx != null) {
+      ctx.cancel();
     }
   }
 
@@ -309,6 +344,11 @@ final class SpeculativeShadow {
     }
     Seen prior = seen.get();
     if (prior != null && prior.slot == slot && Arrays.equals(prior.parent.hash(), h.hash())) {
+      return;
+    }
+    if (!stillPending(h)) {
+      // Only a record that was pending when registered can be eligible at the slot.
+      stats.inc("skipped:not-pending-at-offer");
       return;
     }
     seen.set(new Seen(slot, h));
@@ -396,9 +436,32 @@ final class SpeculativeShadow {
       ineligible(s, "mempool-not-armed");
       return;
     }
+    java.time.Instant start = armedStart;
+    java.time.InstantSource clock = armedClock;
+    if (start != null && clock != null && armedSlot == slot) {
+      long untilStart = java.time.Duration.between(clock.instant(), start).toNanos();
+      if (untilStart < Math.max(lastSpecNanos, MIN_BUILD_NANOS) + MARGIN_NANOS) {
+        ineligible(s, "too-late"); // it would run across S, against the plain work
+        return;
+      }
+    }
     OptimisticSet.Result optimistic = OptimisticSet.compute(mempool.forgeSnapshot(), hTxs);
     ProducerWiring.BodyCtx ctx = ProducerWiring.BodyCtx.prebuildSpeculative(optimistic);
-    List<RawTx> txs = builder.build(slot, ctx);
+    currentCtx = ctx;
+    long t0 = System.nanoTime();
+    List<RawTx> txs;
+    try {
+      txs = builder.build(slot, ctx);
+    } finally {
+      currentCtx = null;
+    }
+    long specNanos = System.nanoTime() - t0;
+    lastSpecNanos = specNanos;
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "spec-parent: slot=%d spec_build_ms=%.1f%s",
+            slot, specNanos / 1e6, ctx.aborted() ? " (stopped at a checkpoint)" : ""));
     if (ctx.aborted() || ctx.selected() == null) {
       ineligible(s, "build-declined");
       return;
