@@ -36,11 +36,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * T16: chain selection and the forge path acquire the chainDb monitor and the adoption lock in the
- * same order (chainDb -&gt; adoption lock), so a reorg racing a self-adopt can never ABBA. Two
- * threads hammer the two paths in a tight loop — reorgs alternating between two branches via {@link
+ * T16: chain selection and the forge path never take the chainDb monitor and the adoption lock in
+ * opposite orders. Since E21 the order is adoption lock -&gt; chainDb monitor (the monitor is taken
+ * last and briefly), so a reorg racing a self-adopt can never ABBA. Two threads hammer the two
+ * paths in a tight loop — reorgs alternating between two branches via {@link
  * ReorgCoordinator#reorgReportingGuarded} while the forge path adopts through {@link
- * ProducerWiring#selfAdoptForged} — and both must finish without deadlock or error.
+ * ProducerWiring#selfAdoptForged} — and both must finish without deadlock or error. The sink-reads-
+ * the-store variant (the harder ABBA) is {@code
+ * Regression_e21_forge_append_not_blocked_by_adoption}.
  */
 final class Regression_t16_reorg_selfadopt_lock_order {
 

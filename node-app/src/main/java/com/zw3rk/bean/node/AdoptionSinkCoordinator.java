@@ -60,18 +60,22 @@ final class AdoptionSinkCoordinator implements BlockSink {
    * membership <em>before</em> taking the lock is not enough: the reorg's sink phase could complete
    * between the check and the apply.
    *
-   * <p>Under the lock the check is sound in both orders. Every reorg switches the {@code ChainDb}
-   * first and then needs this lock for its sink phase. If the switch came before the check, the
-   * block is no longer selected and is discarded. If it comes after, the reorg's sink phase waits
-   * for this method to return and then rolls the sinks back to the fork point, which lies below the
-   * block — so the block is unwound. {@code afterApply} (the mempool drain of the block's
-   * transactions) runs inside the lock for the same reason: a rollback that re-admits drained
-   * transactions must never run between the apply and the drain.
+   * <p>Under the lock the check is sound in both orders. Every reorg takes this lock (its {@link
+   * #adoptionScope()}) BEFORE it switches the {@code ChainDb} and holds it through the whole sink
+   * phase. If the switch came before the check, the block is no longer selected and is discarded.
+   * If the reorg comes after, its scope waits for this method to return, and its sink phase then
+   * rolls the sinks back to the fork point, which lies below the block — so the block is unwound. A
+   * block appended on the NEW tip after the switch self-adopts only after the reorg's batch has
+   * closed, i.e. in chain order. {@code afterApply} (the mempool drain of the block's transactions)
+   * runs inside the lock for the same reason: a rollback that re-admits drained transactions must
+   * never run between the apply and the drain.
    *
-   * <p>Lock order: callers must hold the chainDb monitor while calling this method. The canonical
-   * order is chainDb -&gt; {@code lock} (see {@link ReorgCoordinator#reorgReportingGuarded} and
-   * {@link ProducerWiring#selfAdoptForged}); acquiring them in the opposite order deadlocks against
-   * a concurrent reorg.
+   * <p>Lock order (E21): the canonical order is reorg coordinator -&gt; {@code lock} -&gt; chainDb
+   * monitor. Callers must NOT hold the chainDb monitor when calling this method (see {@link
+   * ReorgCoordinator#reorgReportingGuarded} and {@link ProducerWiring#selfAdoptForged}); the
+   * monitor is taken briefly and last, by {@code stillSelected} and by the sinks' own store reads.
+   * Taking the monitor first and then this lock deadlocks against a concurrent reorg, whose sinks
+   * read the store while holding {@code lock}.
    *
    * @return whether the block was applied; {@code false} means it was displaced and nothing ran
    */
@@ -121,6 +125,41 @@ final class AdoptionSinkCoordinator implements BlockSink {
     } finally {
       lock.unlock();
     }
+  }
+
+  /**
+   * E21: the ordering scope. Takes the one adoption lock (reentrant with the per-call and batch
+   * acquisitions inside it) and then opens the delegate's scope, so the mempool sink publishes
+   * reorg-in-flight only once this thread owns the order. Closing releases the delegate scope and
+   * then the lock, in a {@code finally}.
+   */
+  @Override
+  public AdoptionScope adoptionScope() {
+    lock.lock();
+    AdoptionScope inner;
+    try {
+      inner = delegate.adoptionScope();
+    } catch (RuntimeException | Error e) {
+      lock.unlock();
+      throw e;
+    }
+    return () -> {
+      try {
+        inner.close();
+      } finally {
+        lock.unlock();
+      }
+    };
+  }
+
+  /** Test seam: whether the calling thread holds the ordering lock. */
+  boolean isOrderingHeldByCurrentThread() {
+    return lock.isHeldByCurrentThread();
+  }
+
+  /** Test seam: the calling thread's ordering-lock hold count (0 when not held). */
+  int orderingHoldCount() {
+    return lock.getHoldCount();
   }
 
   @Override

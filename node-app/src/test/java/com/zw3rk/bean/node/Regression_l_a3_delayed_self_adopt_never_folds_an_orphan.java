@@ -85,12 +85,15 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
   }
 
   /**
-   * (−) the ChainDb has switched but the reorg has not yet reached the sinks: the delayed callback
-   * runs in exactly that gap. The reorg thread is parked inside its first sink call (after {@code
-   * switchToFork}, before any rollback) and released only after the callback has returned.
+   * (−) the reorg is mid-flight: it is parked in its first sink call. E21 order: the reorg took the
+   * adoption ordering lock BEFORE it switched the ChainDb and holds it through the whole sink
+   * phase, so the delayed callback cannot run in the gap between the switch and the sink rollback
+   * (the old assertion ran it there and relied on the lock being taken only later). The callback is
+   * started while the reorg is parked, proven to be waiting on the adoption lock, and finds F
+   * displaced once the reorg completes.
    */
   @Test
-  void aCallbackBetweenTheChainSwitchAndTheSinkRollbackDoesNotFoldTheOrphan(@TempDir Path dir)
+  void aCallbackDuringTheReorgWaitsForItAndDoesNotFoldTheOrphan(@TempDir Path dir)
       throws Exception {
     try (ChainDb db = open(dir)) {
       Recording recording = new Recording();
@@ -111,14 +114,29 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
       assertTrue(reorgParked.await(WAIT_S, TimeUnit.SECONDS), "the reorg reaches its sink phase");
       assertArrayEquals(C_HASH, db.tip().orElseThrow().hash(), "precondition: ChainDb is on C");
       AtomicInteger drains = new AtomicInteger();
-      boolean adopted =
-          ProducerWiring.selfAdoptForged(adoption, forged, db, drains::incrementAndGet);
+      AtomicBoolean adopted = new AtomicBoolean(true);
+      AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+      Thread callback =
+          start(
+              () ->
+                  adopted.set(
+                      ProducerWiring.selfAdoptForged(
+                          adoption, forged, db, drains::incrementAndGet)),
+              callbackFailure);
+      awaitCondition(
+          () ->
+              java.util.concurrent.locks.LockSupport.getBlocker(callback)
+                  instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
+          "the callback is parked on the adoption lock the reorg holds");
+      assertEquals(List.of("apply 300"), recording.events(), "no sink call from the callback yet");
       releaseReorg.countDown();
       reorg.join(TimeUnit.SECONDS.toMillis(WAIT_S));
+      callback.join(TimeUnit.SECONDS.toMillis(WAIT_S));
 
       assertFalse(reorg.isAlive(), "the reorg completes");
       assertEquals(null, reorgFailure.get(), "the reorg succeeds");
-      assertFalse(adopted, "F left the selected chain before the callback ran");
+      assertEquals(null, callbackFailure.get(), "the callback succeeds");
+      assertFalse(adopted.get(), "F left the selected chain before the callback could apply it");
       assertFalse(
           recording.events().contains("apply 400"),
           "the sink must never see the orphan F; saw " + recording.events());
@@ -161,12 +179,17 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
               () ->
                   new ReorgCoordinator(db, adoption).reorg(P_HASH, P_POINT, List.of(competitor())),
               reorgFailure);
+      // E21: the reorg takes the adoption lock BEFORE it switches the ChainDb, so while F's
+      // adoption holds the lock the reorg is parked on it with the ChainDb still on F.
       awaitCondition(
           () ->
-              java.util.Arrays.equals(C_HASH, db.tip().orElseThrow().hash())
-                  && java.util.concurrent.locks.LockSupport.getBlocker(reorg)
-                      instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
-          "the reorg has switched the ChainDb and is parked on the adoption lock");
+              java.util.concurrent.locks.LockSupport.getBlocker(reorg)
+                  instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
+          "the reorg is parked on the adoption lock");
+      assertArrayEquals(
+          F_HASH,
+          db.tip().orElseThrow().hash(),
+          "the reorg has not switched the ChainDb: it waits for the lock first");
       releaseF.countDown();
       callback.join(TimeUnit.SECONDS.toMillis(WAIT_S));
       reorg.join(TimeUnit.SECONDS.toMillis(WAIT_S));
@@ -186,9 +209,9 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
    * (−) the decision itself goes stale: a reorg switches the ChainDb while the "still selected"
    * check is being answered (the check answered {@code true} a moment earlier). A check taken
    * outside the adoption lock would let the reorg's whole sink phase run before F's apply and leave
-   * F folded on top of C. Under the lock the reorg's sink phase is held until the adoption is done,
-   * and then unwinds F. The reorg is started from inside the check and proven parked on the
-   * adoption lock before the check returns.
+   * F folded on top of C. Under the lock the reorg (switch included, since E21) is held until the
+   * adoption is done, and then unwinds F. The reorg is started from inside the check and proven
+   * parked on the adoption lock before the check returns.
    */
   @Test
   void aReorgRacingTheSelectionCheckCannotSlipBetweenTheCheckAndTheApply(@TempDir Path dir)
@@ -214,11 +237,12 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
                         reorgFailure));
                 awaitCondition(
                     () ->
-                        java.util.Arrays.equals(C_HASH, db.tip().orElseThrow().hash())
-                            && java.util.concurrent.locks.LockSupport.getBlocker(reorg.get())
-                                instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
-                    "the reorg has switched the ChainDb and is parked on the adoption lock");
-                return true; // the answer F was selected, now stale
+                        java.util.concurrent.locks.LockSupport.getBlocker(reorg.get())
+                            instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
+                    "the reorg is parked on the adoption lock");
+                // E21: it is parked BEFORE its ChainDb switch, so the answer "F is selected"
+                // cannot go stale while the adoption holds the lock.
+                return java.util.Arrays.equals(F_HASH, db.tip().orElseThrow().hash());
               },
               () -> recording.record("drain 400"));
       reorg.get().join(TimeUnit.SECONDS.toMillis(WAIT_S));
@@ -377,6 +401,11 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
     @Override
     public void endReorgBatch() {
       delegate.endReorgBatch();
+    }
+
+    @Override
+    public AdoptionScope adoptionScope() {
+      return delegate.adoptionScope();
     }
   }
 

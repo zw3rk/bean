@@ -564,6 +564,17 @@ public final class MempoolPruneBlockSink implements BlockSink {
   }
 
   /**
+   * E21: publish reorg-in-flight for the WHOLE adoption (before the chain-store switch), so the
+   * forge's empty-body escape is closed from the first moment the store tip can lead this sink, and
+   * clear it when the scope closes on every exit path.
+   */
+  @Override
+  public AdoptionScope adoptionScope() {
+    mempool.publishReorgInFlight(true);
+    return () -> mempool.publishReorgInFlight(false);
+  }
+
+  /**
    * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
    * instead of pruning per block, until {@link #endReorgBatch()}. Clears any prior accumulation so
    * a batch always starts clean (a preceding batch that failed and was rolled back leaves nothing

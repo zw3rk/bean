@@ -41,6 +41,15 @@ import java.util.function.Supplier;
  * had it; the enactors re-arm at the epoch boundary), so {@code rollbackTo} then per-block {@code
  * applyBlock} reproduces exactly the state the branch would have if applied from the ancestor.
  *
+ * <p><b>Locks (E21).</b> The order is: this coordinator's monitor, then the sink <em>adoption
+ * scope</em> ({@link BlockSink#adoptionScope()}: the {@code AdoptionSinkCoordinator} ordering lock
+ * plus the mempool's reorg-in-flight), then the {@link ChainDb} monitor, which is held only for the
+ * store switch itself (never across a sink call, and never taken by this class directly). Every
+ * {@code reorg} overload opens the scope BEFORE the store switch and closes it after the batch
+ * closes, so sinks apply strictly in chain order and a local self-adopt lands wholly before or
+ * wholly after the adoption. The forge's {@code ChainDb} append takes only the store monitor and so
+ * never waits for a sink.
+ *
  * <p>The branch's blocks must already be fetched and validated — the coordinator does not fetch or
  * re-validate; it commits a decision. {@code sink} may be {@code null} (persist-only follow), in
  * which case only the storage switches.
@@ -160,17 +169,20 @@ public final class ReorgCoordinator {
   /**
    * CON-17: as {@link #reorgReporting(byte[], LedgerPoint, List, boolean)}, but the FOLLOW-5 commit
    * guard is re-checked and the displaced suffix is snapshotted atomically with the store switch —
-   * under this coordinator's monitor <em>and</em> the chain store's monitor together. A locally
-   * forged block appends to the {@link ChainDb} under the store monitor only, so it lands either
-   * strictly before the guard re-check (the re-check sees the new tip and aborts to a benign keep,
-   * with nothing mutated) or strictly after the switch (on the new branch, like any post-commit
-   * arrival) — never in the window where the old two-step sequence ({@code commitGuard} → {@code
-   * displacedAbove} → {@code switchToFork} across separate acquisitions) rolled the fresh forge off
-   * without the equal-height VRF tie-break or omitted it from {@code displaced} so {@code
+   * under one acquisition of the chain store's monitor (inside this coordinator's ordering scope).
+   * A locally forged block appends to the {@link ChainDb} under the store monitor only, so it lands
+   * either strictly before the guard re-check (the re-check sees the new tip and aborts to a benign
+   * keep, with nothing mutated) or strictly after the switch (on the new branch, like any
+   * post-commit arrival) — never in the window where the old two-step sequence ({@code commitGuard}
+   * → {@code displacedAbove} → {@code switchToFork} across separate acquisitions) rolled the fresh
+   * forge off without the equal-height VRF tie-break or omitted it from {@code displaced} so {@code
    * restoreDisplaced} dropped it.
    *
-   * <p>Lock order is coordinator → store, the same order every existing {@code reorg} already takes
-   * (the forge path takes the store monitor only), so no new nesting is introduced.
+   * <p>Lock order (E21) is coordinator → sink ordering scope → store monitor. The store monitor is
+   * taken by {@link ChainDb#switchToForkGuarded} for exactly guard + probe + switch and released
+   * before any sink runs, so a forge append never waits for the sink fan-out. This class never
+   * holds the store monitor itself: on the fenced path the settle fence must be taken off the
+   * monitor (it deadlocks with the settler otherwise), which {@code switchToForkGuarded} owns.
    *
    * @param commitGuard re-reads the live tip and asserts the candidate is still preferred; false
    *     aborts with {@code guardAborted == true} and no mutation
@@ -184,15 +196,24 @@ public final class ReorgCoordinator {
       boolean allowDeepRollback,
       BooleanSupplier commitGuard,
       Supplier<List<StoredBlock>> displacedProbe) {
-    synchronized (chainDb) {
-      if (!commitGuard.getAsBoolean()) {
-        return new GuardedSwitch(new SwitchResult(false, null), List.of(), true);
-      }
-      List<StoredBlock> displaced = displacedProbe.get();
-      SwitchResult result =
-          reorgReporting(commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback);
-      return new GuardedSwitch(result, displaced, false);
+    ChainDb.GuardedFork[] store = new ChainDb.GuardedFork[1];
+    SwitchStep step =
+        stored -> {
+          store[0] =
+              chainDb.switchToForkGuarded(
+                  commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
+          return store[0].switched();
+        };
+    SwitchResult result =
+        reportingReorg(commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback, step);
+    ChainDb.GuardedFork fork = store[0];
+    if (fork == null) {
+      return new GuardedSwitch(result, List.of(), false);
     }
+    if (fork.guardAborted()) {
+      return new GuardedSwitch(new SwitchResult(false, null), List.of(), true);
+    }
+    return new GuardedSwitch(result, fork.displaced(), false);
   }
 
   /**
@@ -212,20 +233,33 @@ public final class ReorgCoordinator {
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
       boolean allowDeepRollback) {
+    return reportingReorg(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback));
+  }
+
+  private SwitchResult reportingReorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      SwitchStep step) {
     try {
       return new SwitchResult(
-          reorg(
-              commonAncestorHash,
-              commonAncestorPoint,
-              newBranch,
-              allowDeepRollback,
-              () -> {},
-              () -> {},
-              true),
+          reorg(commonAncestorHash, commonAncestorPoint, newBranch, () -> {}, () -> {}, true, step),
           null);
     } catch (BranchBlockRejected rejected) {
       return new SwitchResult(false, rejected.block);
     }
+  }
+
+  /** The store half of a reorg: switch the chain store, report whether it switched. */
+  @FunctionalInterface
+  private interface SwitchStep {
+    boolean switchStore(List<ChainDb.Block> stored);
   }
 
   /**
@@ -245,29 +279,34 @@ public final class ReorgCoordinator {
         commonAncestorHash,
         commonAncestorPoint,
         newBranch,
-        allowDeepRollback,
         beforeReadinessPublish,
         restoreConsensusState,
-        false);
+        false,
+        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback));
   }
 
+  /**
+   * The single entry every overload funnels through: open the sink adoption scope BEFORE the store
+   * switch and close it after the batch closes (E21), on every exit path.
+   */
   private boolean reorg(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
-      boolean allowDeepRollback,
       Runnable beforeReadinessPublish,
       Runnable restoreConsensusState,
-      boolean reportRejectedBlock) {
-    try {
+      boolean reportRejectedBlock,
+      SwitchStep step) {
+    try (BlockSink.AdoptionScope scope =
+        sink == null ? BlockSink.AdoptionScope.NONE : sink.adoptionScope()) {
       return reorgUnguarded(
           commonAncestorHash,
           commonAncestorPoint,
           newBranch,
-          allowDeepRollback,
           beforeReadinessPublish,
           restoreConsensusState,
-          reportRejectedBlock);
+          reportRejectedBlock,
+          step);
     } catch (Error fatal) {
       NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink apply)", fatal);
       throw fatal;
@@ -278,16 +317,16 @@ public final class ReorgCoordinator {
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
-      boolean allowDeepRollback,
       Runnable beforeReadinessPublish,
       Runnable restoreConsensusState,
-      boolean reportRejectedBlock) {
+      boolean reportRejectedBlock,
+      SwitchStep step) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
     long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
-    if (!chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback)) {
+    if (!step.switchStore(stored)) {
       return false; // refused: chain (and therefore derived state) untouched
     }
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {

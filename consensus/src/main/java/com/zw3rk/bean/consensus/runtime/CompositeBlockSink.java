@@ -169,6 +169,47 @@ public final class CompositeBlockSink implements BlockSink {
   }
 
   /**
+   * E21: open every child's adoption scope in fan-out order and close them in reverse order. A
+   * child whose scope fails to open closes the ones already open before the fault escapes; a child
+   * whose scope fails to close does not stop the rest (the first fault is rethrown with the others
+   * suppressed).
+   */
+  @Override
+  public AdoptionScope adoptionScope() {
+    java.util.ArrayList<AdoptionScope> open = new java.util.ArrayList<>(sinks.size());
+    try {
+      for (BlockSink s : sinks) {
+        open.add(s.adoptionScope());
+      }
+    } catch (RuntimeException | Error e) {
+      closeReverse(open, e);
+      throw e;
+    }
+    return () -> closeReverse(open, null);
+  }
+
+  private static void closeReverse(java.util.List<AdoptionScope> open, Throwable first) {
+    Throwable fault = first;
+    for (int i = open.size() - 1; i >= 0; i--) {
+      try {
+        open.get(i).close();
+      } catch (RuntimeException | Error e) {
+        if (fault == null) {
+          fault = e;
+        } else {
+          fault.addSuppressed(e);
+        }
+      }
+    }
+    if (first == null && fault != null) {
+      switch (fault) {
+        case Error e -> throw e;
+        default -> throw (RuntimeException) fault;
+      }
+    }
+  }
+
+  /**
    * Fix A: fan the batch-open out to every child so a deferring sink (MempoolPrune) can accumulate.
    * Contained (F-SINKROLL): a throwing child must not leave the batch unopened on the sinks behind
    * it — the one deferring sink sits late in the chain, and an unopened batch there either reverts

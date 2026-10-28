@@ -863,6 +863,11 @@ public final class SyncTimers {
     }
 
     @Override
+    public AdoptionScope adoptionScope() {
+      return delegate.adoptionScope();
+    }
+
+    @Override
     public void beginReorgBatch() {
       delegate.beginReorgBatch();
     }

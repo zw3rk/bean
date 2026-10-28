@@ -1581,6 +1581,86 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * What {@link #switchToForkGuarded} did: whether the guard aborted before anything mutated, the
+   * displaced suffix snapshotted atomically with the switch, and whether the switch was applied. On
+   * {@code guardAborted} {@code switched} is false and {@code displaced} is empty.
+   */
+  public record GuardedFork(boolean guardAborted, boolean switched, List<StoredBlock> displaced) {}
+
+  /**
+   * CON-17 / E21: {@link #switchToFork} with a commit guard and a displaced-suffix probe evaluated
+   * atomically with the switch, in ONE {@code synchronized (this)} section. A racing local forge
+   * appends under the same monitor, so it lands strictly before the guard (the guard sees the new
+   * tip and aborts) or strictly after the switch, never between guard and switch.
+   *
+   * <p>The caller must NOT hold this monitor. On the fenced path (ancestor past the volatile
+   * fragment, or {@code allowDeepRollback}) the settle fence is taken first and OFF the monitor,
+   * exactly as in {@link #switchToFork}: {@code beginReanchor} parks on {@code settleLock} while
+   * the settler clears {@code settleInFlight} only under {@code this}, so a caller that held the
+   * monitor across the fence would deadlock with the settler. This is why the guard cannot be a
+   * {@code synchronized (chainDb)} block around {@code switchToFork} in the caller.
+   *
+   * <p>{@code guard} and {@code probe} run while this monitor is held and must be short and must
+   * not take locks ordered before it. The monitor holder is labelled {@code switchToForkGuarded} so
+   * a long wait names this section.
+   */
+  public GuardedFork switchToForkGuarded(
+      byte[] commonAncestorHash,
+      List<Block> newBlocks,
+      boolean allowDeepRollback,
+      java.util.function.BooleanSupplier guard,
+      java.util.function.Supplier<List<StoredBlock>> probe) {
+    if (!allowDeepRollback) {
+      synchronized (this) {
+        if (fragment.byHash(commonAncestorHash) != null) {
+          enterSlowPath("switchToForkGuarded");
+          try {
+            if (!guard.getAsBoolean()) {
+              return new GuardedFork(true, false, List.of());
+            }
+            List<StoredBlock> displaced = probe.get();
+            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            if (fast != null) {
+              return new GuardedFork(false, fast, displaced);
+            }
+          } finally {
+            exitSlowPath();
+          }
+        }
+      }
+    }
+    // Fenced path: fence first, off the monitor (see the method doc), then guard + probe + switch
+    // in one section.
+    if (!beginReanchor()) {
+      return new GuardedFork(false, false, List.of());
+    }
+    try {
+      synchronized (this) {
+        if (closed) {
+          return new GuardedFork(false, false, List.of());
+        }
+        enterSlowPath("switchToForkGuarded");
+        try {
+          if (!guard.getAsBoolean()) {
+            return new GuardedFork(true, false, List.of());
+          }
+          List<StoredBlock> displaced = probe.get();
+          boolean switched =
+              Boolean.TRUE.equals(
+                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
+          return new GuardedFork(false, switched, displaced);
+        } finally {
+          exitSlowPath();
+        }
+      }
+    } finally {
+      synchronized (this) {
+        endReanchor();
+      }
+    }
+  }
+
+  /**
    * The fork-switch body proper; caller holds {@code this} (and, when fenced, has the settler
    * paused for the whole switch via {@link #beginReanchor}). Nested rollbacks call {@link
    * #rollbackToLocked} directly rather than {@link #rollbackTo} so they run under the already-held
