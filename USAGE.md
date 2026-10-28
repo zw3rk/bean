@@ -425,9 +425,21 @@ slot's leader.
   never tighter than baseline + 2 ms) or its absolute cap (fresh 150 ms, hit 50 ms). Environment
   overrides: `BEAN_FORGE_BENCH_FACTOR`, `_SLACK_MS`, `_FRESH_CAP_MS`, `_HIT_CAP_MS`, `_N`, `_WARMUP`,
   `_TXS`, `_BASELINE` (another properties file). `BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make
-  forge-bench` rewrites the baseline from the current machine (do this per host class, then
-  commit). It is excluded from `test`/`check`. The test UTxO holds ~10k entries, so lookups are
+  forge-bench` records this host's keys in the baseline (see below). It
+  is excluded from `test`/`check`. The test UTxO holds ~10k entries, so lookups are
   cheaper than the live LSM (~7 us each); treat the bench as a regression gate, not a prediction.
+- Hard signal and coarse backstop. The bench also asserts deterministic work counts from the
+  `forge-phases` counters on every measured fresh build: RB-walk `rbLookups` <= txs + reference
+  inputs (10,050 for the default fixture) and EB-walk `ebLookups` <= the chained txs (1,000). These
+  do not depend on the host or the UTxO store, so a repeated resolve (the sizeOf+add double walk)
+  fails them even though the test UTxO is too small for it to move the milliseconds. The ms budget
+  is the coarse backstop only.
+- Baselines are per host: `fresh.p50.ms.<host>` / `hit.p50.ms.<host>` (short hostname, override
+  `BEAN_FORGE_BENCH_HOST`); a host without its own keys falls back to the default
+  `fresh.p50.ms`/`hit.p50.ms` (the committing machine's) and the report says so. On another host
+  class run `BEAN_FORGE_BENCH_UPDATE_BASELINE=1 BEAN_FORGE_BENCH_BASELINE=$HOME/forge-bench.properties
+  make forge-bench`, then keep using that `BEAN_FORGE_BENCH_BASELINE` file; only commit the
+  resource file from the reference host.
 - `make forge-slo CSV=forge-stage-detail-<net>.csv [LOG=node.log] [SINCE=<ISO time>]` checks a live
   window: slot-to-sent p90 <= 150 ms (the log's `wake + work` total per block when `LOG` is given,
   else the sum of the CSV stage columns), pre-build miss rate <= 20% (rows with `prebuilt` not

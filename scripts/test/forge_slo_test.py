@@ -103,6 +103,38 @@ class ForgeSloTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("append_monitor_ms > 100  1 of 1", out)
 
+    def _tmp(self, text):
+        t = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False)
+        t.write(text)
+        t.close()
+        self.addCleanup(os.unlink, t.name)
+        return t.name
+
+    def test_unrelated_csv_is_no_usable_data_not_a_pass(self):
+        code, out, err = run("--csv", self._tmp("a,b,c\n1,2,3\n"))
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("no usable data", err)
+        self.assertNotIn("PASS", out)
+
+    def test_blank_stage_columns_are_no_usable_data(self):
+        with open(fx("good-30col.csv")) as f:
+            header = f.readline().strip().split(",")
+            first = f.readline().strip().split(",")
+        for c in slo.STAGE_COLUMNS + ["append_monitor_ms", "prebuilt"]:
+            first[header.index(c)] = ""
+        code, out, err = run("--csv", self._tmp(",".join(header) + "\n" + ",".join(first) + "\n"))
+        self.assertEqual(code, 2, out + err)
+        self.assertNotIn("PASS", out)
+
+    def test_blank_prebuilt_is_a_named_miss(self):
+        with open(fx("good-30col.csv")) as f:
+            header = f.readline().strip().split(",")
+            first = f.readline().strip().split(",")
+        first[header.index("prebuilt")] = ""
+        code, out, _ = run("--csv", self._tmp(",".join(header) + "\n" + ",".join(first) + "\n"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("miss(blank) x1", out)
+
     def test_percentile_nearest_rank(self):
         self.assertEqual(slo.pct([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90), 9)
         self.assertEqual(slo.pct([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50), 5)

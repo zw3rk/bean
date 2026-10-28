@@ -99,6 +99,7 @@ final class ForgeBodyBench {
   private static final ProtocolParams PPARAMS = new ProtocolParams(44, 155_381);
   private static final long SLOT = 865_863L;
   private static final int REF_SCRIPT_OUTPUTS = 4;
+  private static final long EB_REF_SCRIPT_CAP = 8L << 20;
   private static final String RESOURCE = "forge-bench-baseline.properties";
 
   private static String conf(String suffix) {
@@ -201,6 +202,13 @@ final class ForgeBodyBench {
       ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L);
       ProducerWiring.ForgeBody hit = body(mempool, limits, major, leios, captured, 400L);
 
+      // Deterministic work bounds (the hard regression signal; the ms budget is a coarse backstop).
+      // RB walk: each walked tx resolves its spent inputs plus its reference inputs, once each
+      // (a chained tx's single input is a mempool output, still one parent miss). EB walk: only the
+      // txs that did not resolve from the parent-only memo, i.e. the chained ones, one input each.
+      final long rbLookupBound = (long) txs + withRef;
+      final long ebLookupBound = chained;
+      List<String> workFails = new ArrayList<>();
       List<Double> freshMs = new ArrayList<>();
       List<Double> hitMs = new ArrayList<>();
       List<Double> prebuildMs = new ArrayList<>();
@@ -217,6 +225,9 @@ final class ForgeBodyBench {
         List<RawTx> body = fresh.supplier().apply(slot);
         long a1 = System.nanoTime();
         Map<String, Double> freshSplit = lastPhases(phaseLines);
+        if (it >= warm) {
+          checkWork(workFails, it, freshSplit, rbLookupBound, ebLookupBound);
+        }
         List<Mempool.Tx> overflow = captured.get();
 
         // The EB reservation the announce path runs on the same overflow (informational).
@@ -288,10 +299,19 @@ final class ForgeBodyBench {
         return;
       }
       Properties baseline = loadBaseline();
-      List<String> fails = new ArrayList<>();
-      check(
-          report, fails, "fresh", freshP50, baseline.getProperty("fresh.p50.ms"), factor, freshCap);
-      check(report, fails, "hit", hitP50, baseline.getProperty("hit.p50.ms"), factor, hitCap);
+      List<String> fails = new ArrayList<>(workFails.stream().limit(5).toList());
+      line(
+          report,
+          "work bounds: RB lookups <= %d, EB lookups <= %d (%s)",
+          rbLookupBound,
+          ebLookupBound,
+          workFails.isEmpty() ? "ok on every measured iteration" : "EXCEEDED");
+      String host = host();
+      line(report, "host key: %s", host);
+      String freshBase = baselineFor(baseline, "fresh", host, report);
+      String hitBase = baselineFor(baseline, "hit", host, report);
+      check(report, fails, "fresh", freshP50, freshBase, factor, freshCap);
+      check(report, fails, "hit", hitP50, hitBase, factor, hitCap);
       line(report, fails.isEmpty() ? "RESULT: PASS" : "RESULT: FAIL");
       publish(report);
       if (!fails.isEmpty()) {
@@ -321,7 +341,9 @@ final class ForgeBodyBench {
         captured,
         new AtomicReference<>(ForgeTelemetrySink.DIRECT),
         null,
-        leios::ebRefScriptCapAt,
+        // Finite EB reference-script cap, as the key-48 parameter gives a live producer: the EB walk
+        // runs over the overflow share (Long.MAX_VALUE would skip it). The fixture never hits it.
+        slot -> EB_REF_SCRIPT_CAP,
         null,
         () -> "bench-tip",
         leios::reservationViewToken,
@@ -383,21 +405,120 @@ final class ForgeBodyBench {
     return p;
   }
 
-  /** Write the measured p50s to {@code _BASELINE}, default the source-tree test resource. */
+  /**
+   * Record the measured p50s as this host's keys in {@code _BASELINE} (default: the source-tree
+   * resource), keeping every other host's keys and the default keys.
+   */
   private static void writeBaseline(double fresh, double hit) throws Exception {
     String path = conf("_BASELINE");
     Path out =
         path != null && !path.isBlank()
             ? Path.of(path)
             : Path.of(System.getProperty("user.dir"), "src", "test", "resources", RESOURCE);
+    Properties p = new Properties();
+    if (Files.exists(out)) {
+      try (var in = Files.newInputStream(out)) {
+        p.load(in);
+      }
+    }
+    String host = host();
+    p.setProperty("fresh.p50.ms." + host, String.format(Locale.ROOT, "%.2f", fresh));
+    p.setProperty("hit.p50.ms." + host, String.format(Locale.ROOT, "%.2f", hit));
+    p.putIfAbsent("fresh.p50.ms", String.format(Locale.ROOT, "%.2f", fresh));
+    p.putIfAbsent("hit.p50.ms", String.format(Locale.ROOT, "%.2f", hit));
     Files.createDirectories(out.getParent());
-    Files.writeString(
-        out,
-        "# p50 (ms) of the forge body bench on the machine that committed this file. A run fails"
-            + " when p50 > factor (1.5) x these OR p50 > the absolute cap (fresh 150 ms, hit 50"
-            + " ms).\n# Regenerate: BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make forge-bench\n"
-            + String.format(Locale.ROOT, "fresh.p50.ms=%.2f%n", fresh)
-            + String.format(Locale.ROOT, "hit.p50.ms=%.2f%n", hit));
+    StringBuilder sb =
+        new StringBuilder(
+            "# p50 (ms) of the forge body bench. <scenario>.p50.ms.<host> is that host's own"
+                + " baseline; <scenario>.p50.ms is the fallback for hosts without one. A run"
+                + " fails when p50 > factor (1.5) x baseline OR p50 > the absolute cap (fresh 150"
+                + " ms, hit 50 ms).\n# Record this host: BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make"
+                + " forge-bench\n");
+    new java.util.TreeSet<>(p.stringPropertyNames())
+        .forEach(k -> sb.append(k).append('=').append(p.getProperty(k)).append('\n'));
+    Files.writeString(out, sb.toString());
+  }
+
+  /**
+   * The walk-work check: lookups are counted by {@link ForgePhaseTimers} and do not depend on the
+   * speed of the machine or of the UTxO store, so a repeated resolve (the sizeOf+add double walk)
+   * fails here even when the milliseconds still fit the budget.
+   */
+  private static void checkWork(
+      List<String> fails, int it, Map<String, Double> split, long rbBound, long ebBound) {
+    double rb = split.getOrDefault("rbLookups", -1.0);
+    double eb = split.getOrDefault("ebLookups", -1.0);
+    if (split.getOrDefault("rbWalkTxs", 0.0) <= 0 || rb < 0) {
+      fails.add(
+          "iteration "
+              + it
+              + ": RB walk did not run: the bench no longer exercises it (no rbWalkTxs/rbLookups"
+              + " in the forge-phases line)");
+    }
+    if (split.getOrDefault("ebWalkTxs", 0.0) <= 0 || eb < 0) {
+      fails.add(
+          "iteration "
+              + it
+              + ": EB walk did not run: the bench no longer exercises it (no ebWalkTxs/ebLookups"
+              + " in the forge-phases line; is the EB reference-script cap finite and the overflow"
+              + " non-empty?)");
+    }
+    if (rb > rbBound) {
+      fails.add(
+          String.format(
+              Locale.ROOT,
+              "iteration %d: RB walk made %.0f UTxO lookups, bound %d (each input and reference"
+                  + " input of the walked txs may be resolved once)",
+              it,
+              rb,
+              rbBound));
+    }
+    if (eb > ebBound) {
+      fails.add(
+          String.format(
+              Locale.ROOT,
+              "iteration %d: EB walk made %.0f UTxO lookups, bound %d (only txs not resolved from"
+                  + " the parent may look anything up)",
+              it,
+              eb,
+              ebBound));
+    }
+  }
+
+  /** This host's short name (override BEAN_FORGE_BENCH_HOST), safe as a properties key suffix. */
+  private static String host() {
+    String h = conf("_HOST");
+    if (h == null || h.isBlank()) {
+      try {
+        h = java.net.InetAddress.getLocalHost().getHostName();
+      } catch (java.io.IOException e) {
+        h = "unknown";
+      }
+    }
+    int dot = h.indexOf('.');
+    String shortName = dot > 0 ? h.substring(0, dot) : h;
+    return shortName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
+  }
+
+  /** {@code <scenario>.p50.ms.<host>}, else the default {@code <scenario>.p50.ms}, else null. */
+  private static String baselineFor(
+      Properties p, String scenario, String host, StringBuilder report) {
+    String own = p.getProperty(scenario + ".p50.ms." + host);
+    if (own != null) {
+      return own;
+    }
+    String dflt = p.getProperty(scenario + ".p50.ms");
+    if (dflt != null) {
+      line(
+          report,
+          "note: no %s.p50.ms.%s; using the default %s.p50.ms (another host's numbers); record"
+              + " yours with BEAN_FORGE_BENCH_UPDATE_BASELINE=1 and"
+              + " BEAN_FORGE_BENCH_BASELINE=<file>",
+          scenario,
+          host,
+          scenario);
+    }
+    return dflt;
   }
 
   private static void publish(StringBuilder report) throws Exception {

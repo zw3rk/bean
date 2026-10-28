@@ -115,6 +115,12 @@ def pct(values, q):
     return s[int(rank) - 1]
 
 
+def pb(row):
+    """The prebuilt status of a row; a blank cell is a miss with the reason `blank`."""
+    v = (row.get("prebuilt") or "").strip()
+    return v if v else "miss(blank)"
+
+
 def stage_sum(row):
     parts = [num(row, c) for c in STAGE_COLUMNS]
     present = [p for p in parts if p is not None]
@@ -154,15 +160,16 @@ def evaluate(rows, log_totals, args):
 
     # 2. pre-build miss rate (rows with prebuilt != off)
     if any("prebuilt" in r for r in rows):
-        tracked = [r for r in rows if r.get("prebuilt", "off") != "off"]
-        misses = [r for r in tracked if r.get("prebuilt") != "hit"]
+        tracked = [r for r in rows if pb(r) != "off"]
+        misses = [r for r in tracked if pb(r) != "hit"]
         if tracked:
             rate = len(misses) / len(tracked)
             bad = rate > args.miss_rate_max
             ok &= not bad
             reasons = {}
             for r in misses:
-                reasons[r["prebuilt"]] = reasons.get(r["prebuilt"], 0) + 1
+                k = pb(r)
+                reasons[k] = reasons.get(k, 0) + 1
             why = ", ".join(f"{k} x{v}" for k, v in sorted(reasons.items())) or "none"
             lines.append(
                 f"{'FAIL' if bad else 'ok  '} prebuild miss rate  {rate * 100:.1f}% "
@@ -190,7 +197,7 @@ def evaluate(rows, log_totals, args):
 
     # 4. prebuilt=off while pre-build is expected
     if args.expect_prebuild and any("prebuilt" in r for r in rows):
-        off = [r for r in rows if r.get("prebuilt") == "off"]
+        off = [r for r in rows if pb(r) == "off"]
         bad = len(off) > 0
         ok &= not bad
         lines.append(
@@ -250,6 +257,10 @@ def main(argv=None):
     print(f"forge-slo: {len(rows)} forges, {first} .. {last}")
     for line in lines:
         print("  " + line)
+    # A pass needs evidence: with no latency source, or every check n/a, nothing was checked.
+    if lines[0].startswith("n/a") or all(line.startswith("n/a") for line in lines):
+        print("forge-slo: no usable data (no latency source, or every check n/a)", file=sys.stderr)
+        return 2
     print("forge-slo: " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 
