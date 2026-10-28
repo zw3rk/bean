@@ -163,6 +163,11 @@ public final class CollateralFeeRecorder implements BlockSink {
   }
 
   @Override
+  public AdoptionScope adoptionScope() {
+    return utxoSink.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     utxoSink.beginReorgBatch();
   }

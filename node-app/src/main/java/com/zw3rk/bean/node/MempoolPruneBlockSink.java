@@ -329,6 +329,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    // Re-delivery guard (E21 review): a late self-adopt of a block the reorg heal already applied
+    // arrives after later blocks. Re-running the prune at that older slot would move the validity
+    // clock backwards and publish readiness at a point below the tip. The held set is already
+    // reconciled past it, so skip. Inside a batch readiness is withdrawn (null), so this never
+    // fires there.
+    LedgerPoint reconciled = mempool.revalidatedAt();
+    if (reconciled != null && point.slot() < reconciled.slot()) {
+      LOG.log(
+          System.Logger.Level.DEBUG,
+          "mempool-prune: skipping re-delivered block at slot "
+              + point.slot()
+              + " (already reconciled at slot "
+              + reconciled.slot()
+              + ")");
+      return;
+    }
     try {
       BlockView block = BlockView.decode(eraWrapped(rawBlock));
       ConwayBlockBody body = block.isParsed() ? ConwayShapedBody.of(block) : null;
@@ -615,7 +631,18 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return;
     }
     batching = false;
-    mempool.publishReorgInFlight(false);
+    // Reorg-in-flight stays published through the whole O(mempool) flush and the readiness
+    // publish: until readiness is back the forge gate must not take the empty-body escape (E21).
+    // Cleared last, on every exit path.
+    try {
+      flushBatch();
+    } finally {
+      mempool.publishReorgInFlight(false);
+    }
+  }
+
+  /** The chunk-end flush of {@link #endReorgBatch()}; the batch flag is already down. */
+  private void flushBatch() {
     List<byte[]> ids = List.copyOf(pendingIds);
     // R1 / M-BATCH: capture the accumulated spent-input union BEFORE the buffer is reset, exactly
     // as the confirmed ids are captured above. This used to pass the field itself after
