@@ -281,7 +281,19 @@ public final class ForgeBodyPrebuild {
 
   // ---- item 3: the speculative shadow shares this executor ---------------------------------
   /** Called once per armed slot, right after the plain pre-build was requested; null = none. */
-  private volatile java.util.function.LongConsumer speculativeArm;
+  private volatile ArmHook speculativeArm;
+
+  /** Called when any plain build is requested (a speculative build then stops at a checkpoint). */
+  private volatile Runnable plainRequestHook;
+
+  private final java.util.concurrent.CopyOnWriteArrayList<Runnable> closers =
+      new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /** What the speculative shadow is told when a slot is armed. */
+  @FunctionalInterface
+  public interface ArmHook {
+    void arm(long slot, java.time.Instant slotStart, java.time.InstantSource clock);
+  }
 
   /** What the re-arm watches: the slot, its boundary, the clock, the last reconcile count seen. */
   private record Armed(
@@ -358,8 +370,18 @@ public final class ForgeBodyPrebuild {
    * Item 3: be told each time {@link #prebuild(long, java.time.Instant, java.time.InstantSource)}
    * arms a slot, AFTER the plain request was made (so speculation can never precede it).
    */
-  public void onArm(java.util.function.LongConsumer hook) {
+  public void onArm(ArmHook hook) {
     this.speculativeArm = hook;
+  }
+
+  /** Item 3: be told whenever a plain build is requested, so speculation yields to it. */
+  public void onPlainRequest(Runnable hook) {
+    this.plainRequestHook = hook;
+  }
+
+  /** Item 3: run {@code closer} when this pre-build closes (the shadow unsubscribes). */
+  public void onClose(Runnable closer) {
+    closers.add(closer);
   }
 
   /**
@@ -410,9 +432,9 @@ public final class ForgeBodyPrebuild {
       }
     }
     request(slot, false);
-    java.util.function.LongConsumer arm = speculativeArm;
+    ArmHook arm = speculativeArm;
     if (arm != null) {
-      arm.accept(slot);
+      arm.arm(slot, slotStart, clock);
     }
   }
 
@@ -422,6 +444,10 @@ public final class ForgeBodyPrebuild {
    * before the re-arm existed. A slot already consumed by {@link #take} is never started.
    */
   private void request(long slot, boolean coalesce) {
+    Runnable yield = plainRequestHook;
+    if (yield != null) {
+      yield.run(); // a speculative build in flight stops at its next checkpoint
+    }
     long gen;
     final boolean rearm = rearmActive();
     synchronized (lock) {
@@ -717,6 +743,13 @@ public final class ForgeBodyPrebuild {
   /** Drop any cached body and stop the worker thread. */
   public synchronized void close() {
     closed = true;
+    for (Runnable closer : closers) {
+      try {
+        closer.run();
+      } catch (RuntimeException e) {
+        // closing is best effort
+      }
+    }
     armed.set(null); // a pending follow-up is left for runLoop to count as dropped
     entry.set(null);
     if (watcher != null) {

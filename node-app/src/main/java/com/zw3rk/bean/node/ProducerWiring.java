@@ -1327,6 +1327,21 @@ final class ProducerWiring {
     private com.zw3rk.bean.node.forge.OptimisticSet.Result speculative;
     // The transactions the body build selected (set at its end; null if it returned early).
     private List<Mempool.Tx> selected;
+    // Set by another thread to make a speculative build stop at its next checkpoint.
+    private volatile boolean cancelled;
+
+    void cancel() {
+      cancelled = true;
+    }
+
+    /** A speculative build that was told to stop: it declines (nothing is cached). */
+    boolean stopSpeculation() {
+      if (speculative != null && cancelled) {
+        aborted = true;
+        return true;
+      }
+      return false;
+    }
 
     private BodyCtx(
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> ebOut,
@@ -1635,6 +1650,8 @@ final class ProducerWiring {
       // pre-build was requested.
       feed.attachProducer();
       prebuild.onArm(shadow::arm);
+      prebuild.onPlainRequest(shadow::cancel);
+      prebuild.onClose(shadow::close);
     }
     java.util.function.LongFunction<List<RawTx>> realSupplier =
         slot -> {
@@ -1669,6 +1686,7 @@ final class ProducerWiring {
             ? realSupplier
             : slot -> {
               // The real body is computed and returned untouched; the shadow only observes it.
+              shadow.cancel(); // the slot is here: a speculative build in flight yields
               List<RawTx> real = realSupplier.apply(slot);
               shadow.atSlot(
                   slot, tipId == null ? null : tipId.get(), real, capturedEbOverflow.get());
@@ -1901,6 +1919,9 @@ final class ProducerWiring {
         parentState = parentState.withRefusals(ctx.scratch); // counted at the slot, on a hit
       }
       ph.mark("forgeState");
+      if (ctx.stopSpeculation()) {
+        return List.of();
+      }
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
@@ -2024,6 +2045,9 @@ final class ProducerWiring {
       // getSnapshotFor); the held set itself only moves when the crossing block is applied.
       BlockValidator.Rules ticked = rulesForSlot == null ? null : rulesForSlot.apply(slot);
       ph.mark("rulesForSlot"); // the NDC-B22/epoch checks above and the rules-for-slot lookup
+      if (ctx.stopSpeculation()) {
+        return List.of();
+      }
       if (ticked != null
           && ticked.params() != null
           && parentState != null
@@ -2051,6 +2075,9 @@ final class ProducerWiring {
           retainWithinRefScriptBudget(
               forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
       ph.mark("refScriptBudget");
+      if (ctx.stopSpeculation()) {
+        return List.of();
+      }
       bodyCandidates = withholdDescendantsOfWithheld(withholdBase, bodyCandidates, slot, sink);
       ph.mark("descendants");
       // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
@@ -2059,6 +2086,9 @@ final class ProducerWiring {
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
+      }
+      if (ctx.stopSpeculation()) {
+        return List.of(); // the last checkpoint before the pack and the re-judge
       }
       Rechecked rechecked =
           packForForgeRecheckedReporting(

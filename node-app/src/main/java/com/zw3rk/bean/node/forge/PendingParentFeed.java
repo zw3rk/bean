@@ -100,7 +100,7 @@ public final class PendingParentFeed {
     for (Consumer<PendingParent> s : subscribers) {
       try {
         s.accept(parent);
-      } catch (RuntimeException e) {
+      } catch (Throwable e) {
         // a speculative consumer must never disturb the fetch path
       }
     }

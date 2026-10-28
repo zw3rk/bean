@@ -108,6 +108,8 @@ final class Regression_speculative_parent_scenarios {
     final AtomicReference<List<Mempool.Tx>> overflow = new AtomicReference<>(List.of());
     final AtomicInteger ebPrepared = new AtomicInteger();
     final AtomicInteger ebDelivered = new AtomicInteger();
+    final AtomicInteger rulesCalls = new AtomicInteger();
+    volatile Runnable onReserved; // runs inside the body build's reserved-tx filter
     final ProducerWiring.ForgeBody body;
     // Manual mode: the pre-build executor only queues; the test drains it.
     final java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
@@ -161,12 +163,21 @@ final class Regression_speculative_parent_scenarios {
               () -> new BlockPacker.Limits(BODY_LIMIT, 0, 0),
               () -> Era.CONWAY.protocolMajorLow(),
               null,
-              null,
+              (txId, slot) -> {
+                Runnable probe = onReserved;
+                if (probe != null) {
+                  probe.run();
+                }
+                return false;
+              },
               overflow,
               new AtomicReference<>(ForgeTelemetrySink.DIRECT),
               null,
               slot -> Long.MAX_VALUE,
-              null,
+              slot -> {
+                rulesCalls.incrementAndGet(); // asked after the first checkpoint
+                return null;
+              },
               tip::get,
               () -> "token",
               400L,
@@ -348,6 +359,7 @@ final class Regression_speculative_parent_scenarios {
     }
     events.sort(java.util.Comparator.comparingLong(Ev::at).thenComparingInt(Ev::prio));
     for (Ev e : events) {
+      w.msBeforeStart.set(-e.at()); // the hand-set clock the slot start is measured against
       e.run().run();
     }
     List<RawTx> forged = w.atSlot();
@@ -364,8 +376,13 @@ final class Regression_speculative_parent_scenarios {
     // The independent oracle: the speculation is VALID iff its content could be speculated on, the
     // speculative build ran while the tip was still T (at the later of the body's arrival and the
     // arm at S-400), the body was offered, and the adoption landed within the wait.
+    // A build that would not finish before S (less than 150 ms + 25 ms left) is not started.
     boolean valid =
-        content.eligible && offered && adoptedBeforeForge && Math.max(bodyAt, -400) <= adoptAt;
+        content.eligible
+            && offered
+            && adoptedBeforeForge
+            && Math.max(bodyAt, -400) <= adoptAt
+            && Math.max(bodyAt, -400) <= -175;
     List<byte[]> bodies = new ArrayList<>();
     for (RawTx t : forged) {
       bodies.add(t.body());
@@ -523,7 +540,7 @@ final class Regression_speculative_parent_scenarios {
           Content.LEIOS_CERTIFIED,
           Content.OWN_POOL
         }) {
-      Outcome on = run(true, c, 600, 50, 100);
+      Outcome on = run(true, c, 300, 50, 100);
       assertEquals(0, d(on, "built"), c.name());
       assertEquals(0, d(on, "agree"), c.name());
       assertEquals(1, dPrefix(on, "ineligible:"), c.name() + " " + on.delta());
@@ -538,8 +555,8 @@ final class Regression_speculative_parent_scenarios {
     // body at -50 ms, adoption at -450 ms: adopted first, so the parent is no longer the pending
     // one when the body arrives.
     assertEquals(0, d(on, "agree"));
-    assertEquals(
-        1, d(on, "disagree:no-candidate(ineligible:parent-not-tip)"), on.delta().toString());
+    assertEquals(1, d(on, "skipped:not-pending-at-offer"), on.delta().toString());
+    assertEquals(0, d(on, "eligible"), "H was already adopted when the body arrived");
   }
 
   @Test
@@ -682,6 +699,63 @@ final class Regression_speculative_parent_scenarios {
     PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
     spec.arm(SLOT + 10); // the next led slot: the old one is over and was never forged
     assertEquals(1, dc("skipped:stale"));
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void armWithAnAlreadyAdoptedLatestRegistersNothing_steadyStateIsNotEligible() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World();
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    // The last fetched block is on the feed, and by the next arm it is adopted.
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    w.adopt();
+    w.triggerPrebuild(); // the arm: latest is no longer pending
+    w.atSlot(); // the slot forges on H
+    spec.sweep(SLOT + 1);
+    assertEquals(0, dc("eligible"), spec.stats().snapshot().toString());
+    assertEquals(0, dc("built"));
+    assertEquals(0, dc("ineligible:parent-not-tip"));
+    long disagreements = 0;
+    for (Map.Entry<String, Long> e : ProducerWiring.SPECULATIVE_STATS.snapshot().entrySet()) {
+      if (e.getKey().startsWith("disagree:")) {
+        disagreements += e.getValue() - baseline.getOrDefault(e.getKey(), 0L);
+      }
+    }
+    assertEquals(0, disagreements);
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void aPlainRequestDuringASpeculativeBuildMakesItStopAtItsNextCheckpoint() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World(false, true);
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    w.triggerPrebuild();
+    w.drain(); // the plain pre-build
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    assertEquals(1, w.queue.size());
+    int rulesBefore = w.rulesCalls.get();
+    // Inside the speculative build's first filter, a plain request arrives (e.g. a re-arm).
+    w.onReserved =
+        () -> {
+          w.onReserved = null;
+          w.body.prebuild().prebuild(SLOT);
+        };
+    w.queue.poll().run(); // the speculative task only
+    assertEquals(1, dc("ineligible:build-declined"), spec.stats().snapshot().toString());
+    assertEquals(
+        rulesBefore,
+        w.rulesCalls.get(),
+        "it stopped at the first checkpoint, before the rules lookup");
+    assertEquals(0, dc("built"));
+    assertEquals(1, w.queue.size(), "the plain build is queued right behind it");
     w.body.prebuild().close();
     spec.close();
   }
