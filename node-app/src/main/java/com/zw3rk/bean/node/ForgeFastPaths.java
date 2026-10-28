@@ -96,15 +96,15 @@ final class ForgeFastPaths {
                 + ")";
     // Item 3: shadow compares a speculative build with the real forge and never forges it. A
     // configured `on` is reported as what runs: nothing forges the speculative body yet.
+    // The speculative build is wired when a shadow exists and the follow paths' feed is attached.
+    // `on` is explicit configuration and reported as what runs: nothing forges it yet.
+    boolean feedWired = body.feed() != null && body.feed().attached();
     String speculative =
         body.speculative() == null
             ? "off"
-            : "shadow("
-                + (body.speculative().mode() == SpeculativeShadow.Mode.ON
-                    ? "on requested, speculative forge not wired; "
-                    : "")
-                + (body.feed() != null && body.feed().attached() ? "feed" : "no-feed")
-                + ")";
+            : body.speculative().mode() == SpeculativeShadow.Mode.ON
+                ? "shadow(on requested, speculative forge not wired)"
+                : feedWired ? "shadow" : "shadow(no-feed)";
     String timers = ForgePhaseTimers.enabled() ? "on" : "off";
     String spin = spinToBoundary ? "on(" + spinPreBoundaryMs + "ms)" : "off";
     return "⚒️  forge fast paths: prebuild="

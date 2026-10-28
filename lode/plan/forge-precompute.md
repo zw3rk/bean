@@ -436,18 +436,40 @@ separate review, and item 3 keeps its place in the order.
 
 **As built (shadow slice).** Shipped: the optimistic set (`OptimisticSet`), the field-by-field
 speculative key (`ForgeBodyKey.speculativeFirstDifference`), the unsigned speculative build through
-the production body builder (`SpeculativeShadow`, `BodyCtx.prebuildSpeculative`), gates 1-3 and the
-`retainForgeable` re-judge of gate 2 (the EB is re-judged as the RB's continuation), the shadow
-comparison counters `bean_forge_speculative_total{result=...}`, `ForgeLoop.appendPrepared` and the
-I2 latch (`appendedSlot`). Not shipped: gate 4 in shadow (`reservePrepared` would reserve), the
-caller of `appendPrepared` (`on` is reported as shadow), and the live feed of H's verified body
-(`PendingParentFeed` has no producer, so the boot line says `shadow(no-feed)`). The would-be-block
-validator seam (`SpeculativeShadow.Validity`) is unwired in production. `gate_pass_invalid` must
-stay 0; `disagree:<reason>` names every other eligible slot.
+the production body builder (`SpeculativeShadow`, `BodyCtx.prebuildSpeculative`), the commit gate
+(gates 1-3; the `retainForgeable` re-judge of gate 2 with the EB judged as the RB's continuation;
+the RB and EB reference-script budgets re-run on the post-H state; the candidate's parent equals
+H), the shadow comparison counters `bean_forge_speculative_total{result=...}`,
+`ForgeLoop.appendPrepared`, and the I2 latch (`appendedSlot`, refusal reason `ALREADY_APPENDED`).
+Not shipped: gate 4 in shadow (`reservePrepared` would reserve), the caller of `appendPrepared`
+(`on` is reported as shadow), and the would-be-block validator seam in production
+(`SpeculativeShadow.Validity`). `gate_pass_invalid` must stay 0; `disagree:<reason>` names every
+other eligible slot.
 
-**Hypothesis (provisional).** On pending-wait `adopted` slots, our block leaves within a few ms of
-"mempool ready at H", where today it takes the fresh build time. Same-slot VRF races are
-unaffected, and their floor is reported separately.
+*Execution.* Speculative builds run on the pool's own pre-build executor (one thread), queued
+after the plain pre-build: the shadow is armed by `ForgeBodyPrebuild.prebuild(slot, ...)` only
+after the plain request was made, so a plain build is always ahead of it, and a plain request that
+arrives during a speculative build waits behind it (at most one speculative build, never dropped).
+At most one speculative task is queued; it builds the latest offer, and a build checks that its
+offer is still current before it starts and before it stores its candidate.
+
+*Feed.* One process-wide `PendingParentFeed`. `NodeFollower.flushBatch` (after the fetched-body
+check) and `MultiPeerFollower` (after `CheckedFetch.Verified`) offer a block whose parent is the
+tip, before the ledger and `addBlock`, fire-and-forget. The transactions decode lazily on the
+shadow worker. `ownPool` is the issuer hash against our cold keys; `leiosCertified` comes from the
+header (unknown reads as certified); the epoch comes from the wiring's `EpochSchedule`. The
+shadow compares an offer only when `h.slot() < armedSlot`, and picks up the feed's latest at arm.
+
+*Slot end.* A TIP_MOVED re-forge keeps the record: the first attempt on T notes it, the attempt on
+H is compared. A record whose slot is over is counted at the next arm or forge:
+`skipped:tip-not-h` when only T attempts were seen, `skipped:stale` when the supplier never ran.
+
+*Memory bound (I6).* Per pool: one `Seen` (the offer: H's hash, the lazy decode closure and the
+`BlockView` it captures, i.e. one block's bytes, at most `maxBlockSize` ~ 90 kB), one `Candidate`
+(the RB and EB selections as references into the held set, the raw RB tx bytes, one `ForgeBodyKey`,
+and an unreserved prepared EB), one queued task. Both are replaced by the next offer and dropped
+when taken or at the next slot. The feed holds one latest offer for the whole process. Counters
+are a fixed set of names.
 
 ## Guards the items must keep (from the `test/forge-fast-path-guards` owner, 2026-10-28)
 

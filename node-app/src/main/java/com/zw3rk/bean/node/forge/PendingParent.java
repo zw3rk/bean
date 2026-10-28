@@ -19,11 +19,15 @@ package com.zw3rk.bean.node.forge;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * A validated-but-not-yet-adopted candidate block H, one above our tip T: the block the pending
  * wait ({@link ForgePendingWait}) waits for (plan item 3). H is header-validated and its body is
  * fetched and hash-verified, but the body has not passed the ledger.
+ *
+ * <p>The transactions are decoded lazily: the follow thread offers the verified body and the shadow
+ * worker calls {@link #txs()}, so the follow path never pays for the decode.
  *
  * @param hash H's identity hash
  * @param prevHash H's parent hash; the speculation applies only when it is our tip
@@ -32,7 +36,7 @@ import java.util.List;
  * @param epoch the epoch of H's slot, or -1 when unknown
  * @param leiosCertified whether H embeds a Leios certificate (adoption then applies an EB closure)
  * @param ownPool whether one of our own pools forged H (self-adoption is immediate)
- * @param txs H's transactions, decoded; null while its body is not fetched and verified
+ * @param txSource decodes H's transactions (called on the worker); null result = body not fetched
  */
 public record PendingParent(
     byte[] hash,
@@ -42,12 +46,33 @@ public record PendingParent(
     long epoch,
     boolean leiosCertified,
     boolean ownPool,
-    List<Mempool.Tx> txs) {
+    Supplier<List<Mempool.Tx>> txSource) {
 
   public PendingParent {
     hash = hash.clone();
     prevHash = prevHash.clone();
-    txs = txs == null ? null : List.copyOf(txs);
+    txSource = txSource == null ? () -> null : txSource;
+  }
+
+  /** H with its transactions already decoded (null = body not fetched). */
+  public PendingParent(
+      byte[] hash,
+      byte[] prevHash,
+      long slot,
+      long blockNo,
+      long epoch,
+      boolean leiosCertified,
+      boolean ownPool,
+      List<Mempool.Tx> txs) {
+    this(
+        hash,
+        prevHash,
+        slot,
+        blockNo,
+        epoch,
+        leiosCertified,
+        ownPool,
+        txs == null ? null : (Supplier<List<Mempool.Tx>>) () -> List.copyOf(txs));
   }
 
   @Override
@@ -58,6 +83,11 @@ public record PendingParent(
   @Override
   public byte[] prevHash() {
     return prevHash.clone();
+  }
+
+  /** H's transactions; decodes on each call (the worker calls it once). Null: body not fetched. */
+  public List<Mempool.Tx> txs() {
+    return txSource.get();
   }
 
   public String hashHex() {

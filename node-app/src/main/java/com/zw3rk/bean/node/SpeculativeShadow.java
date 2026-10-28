@@ -19,11 +19,11 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
-import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.forge.ForgeBodyKey;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.OptimisticSet;
 import com.zw3rk.bean.node.forge.PendingParent;
+import com.zw3rk.bean.node.forge.PendingParentFeed;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -32,11 +32,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
@@ -164,12 +163,16 @@ final class SpeculativeShadow {
     final long slot;
     final PendingParent parent;
     volatile String status = "queued";
+    // The first forge of this slot ran on another tip (T, before H was adopted).
+    volatile boolean noted;
 
     Seen(long slot, PendingParent parent) {
       this.slot = slot;
       this.parent = parent;
     }
   }
+
+  private static final long NONE = Long.MIN_VALUE;
 
   private final Mode mode;
   private final Mempool mempool;
@@ -178,11 +181,16 @@ final class SpeculativeShadow {
   private final Supplier<String> tipId;
   private final ForgeBodyPrebuild.EbPrebuilder ebPrebuilder;
   private final Stats stats;
-  private final Executor runner; // null: the lazy worker thread
+  // Runs a task on the pool's shared pre-build executor (serialized with the plain pre-builds).
+  private final Consumer<Runnable> executeOnShared;
   private final Validity validity; // null in production: the validator seam is not wired
+  private final PendingParentFeed feed; // null: offers arrive only through onPendingParent
+  private final Consumer<PendingParent> subscriber = this::onOffer;
   private final AtomicReference<Seen> seen = new AtomicReference<>();
   private final AtomicReference<Candidate> candidate = new AtomicReference<>();
-  private ExecutorService executor; // guarded by this
+  // At most one queued task: it always builds the LATEST offer (the queue is bounded to one).
+  private final AtomicBoolean queued = new AtomicBoolean();
+  private volatile long armedSlot = NONE;
 
   SpeculativeShadow(
       Mode mode,
@@ -192,8 +200,9 @@ final class SpeculativeShadow {
       Supplier<String> tipId,
       ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
       Stats stats,
-      Executor runner,
-      Validity validity) {
+      Consumer<Runnable> executeOnShared,
+      Validity validity,
+      PendingParentFeed feed) {
     this.mode = mode;
     this.mempool = mempool;
     this.builder = builder;
@@ -201,8 +210,12 @@ final class SpeculativeShadow {
     this.tipId = tipId;
     this.ebPrebuilder = ebPrebuilder;
     this.stats = stats;
-    this.runner = runner;
+    this.executeOnShared = executeOnShared;
     this.validity = validity;
+    this.feed = feed;
+    if (feed != null && mode != Mode.OFF) {
+      feed.subscribe(subscriber);
+    }
   }
 
   Mode mode() {
@@ -213,43 +226,73 @@ final class SpeculativeShadow {
     return stats;
   }
 
-  private synchronized ExecutorService worker() {
-    if (executor == null) {
-      executor =
-          Executors.newSingleThreadExecutor(
-              r -> {
-                Thread t = new Thread(r, "forge-speculative");
-                t.setDaemon(true);
-                t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
-                return t;
-              });
-    }
-    return executor;
-  }
-
   synchronized void close() {
-    if (executor != null) {
-      executor.shutdownNow();
-      executor = null;
+    if (feed != null) {
+      feed.unsubscribe(subscriber);
     }
     candidate.set(null);
     seen.set(null);
+    armedSlot = NONE;
   }
 
+  /** Run on the shared executor. Anything thrown, an OutOfMemoryError included, stays here. */
   private void submit(Runnable task) {
     Runnable guarded =
         () -> {
           try {
             task.run();
-          } catch (RuntimeException e) {
+          } catch (Throwable e) {
             stats.inc("error");
             LOG.log(System.Logger.Level.WARNING, "speculative shadow task failed: " + e);
           }
         };
     try {
-      (runner != null ? runner : worker()).execute(guarded);
+      executeOnShared.accept(guarded);
     } catch (RuntimeException e) {
       stats.inc("error");
+    }
+  }
+
+  // ---- arming and offers -------------------------------------------------------------------
+
+  /**
+   * Our next led slot is {@code slot} and its plain pre-build was just requested (so speculation is
+   * always queued BEHIND the plain build). An offer that arrived before the arm is picked up from
+   * the feed's latest.
+   */
+  void arm(long slot) {
+    if (mode == Mode.OFF) {
+      return;
+    }
+    sweep(slot);
+    armedSlot = slot;
+    PendingParent latest = feed == null ? null : feed.latest();
+    if (latest != null) {
+      onOffer(latest);
+    }
+  }
+
+  /** A feed subscriber: H is a candidate iff it is from before the armed slot. */
+  private void onOffer(PendingParent h) {
+    long armed = armedSlot;
+    if (armed == NONE || h.slot() >= armed) {
+      return;
+    }
+    onPendingParent(armed, h);
+  }
+
+  /**
+   * Drop what belongs to a slot that is over. A recorded slot older than {@code now} whose supplier
+   * was never called, or never saw H adopted, is counted once and cleared.
+   */
+  void sweep(long now) {
+    Seen s = seen.get();
+    if (s != null && s.slot < now && seen.compareAndSet(s, null)) {
+      stats.inc(s.noted ? "skipped:tip-not-h" : "skipped:stale");
+    }
+    Candidate c = candidate.get();
+    if (c != null && c.slot() < now) {
+      candidate.compareAndSet(c, null);
     }
   }
 
@@ -268,10 +311,20 @@ final class SpeculativeShadow {
     if (prior != null && prior.slot == slot && Arrays.equals(prior.parent.hash(), h.hash())) {
       return;
     }
-    Seen now = new Seen(slot, h);
-    seen.set(now);
+    seen.set(new Seen(slot, h));
     candidate.set(null);
-    submit(() -> build(now));
+    if (queued.compareAndSet(false, true)) {
+      submit(this::drain);
+    }
+  }
+
+  /** The one queued task: build whatever the latest offer is now. */
+  private void drain() {
+    queued.set(false);
+    Seen cur = seen.get();
+    if (cur != null && "queued".equals(cur.status)) {
+      build(cur);
+    }
   }
 
   private void ineligible(Seen s, String reason) {
@@ -282,8 +335,18 @@ final class SpeculativeShadow {
   private void build(Seen s) {
     final long slot = s.slot;
     final PendingParent h = s.parent;
+    if (seen.get() != s) {
+      return; // superseded while queued
+    }
     s.status = "building";
-    if (h.txs() == null) {
+    List<Mempool.Tx> hTxs;
+    try {
+      hTxs = h.txs(); // decoded here, on the worker, never on the follow thread
+    } catch (RuntimeException e) {
+      ineligible(s, "undecodable");
+      return;
+    }
+    if (hTxs == null) {
       ineligible(s, "body-not-fetched");
       return;
     }
@@ -299,7 +362,7 @@ final class SpeculativeShadow {
       ineligible(s, "slot-not-before");
       return;
     }
-    String contentReason = OptimisticSet.noSpeculateReason(h.txs());
+    String contentReason = OptimisticSet.noSpeculateReason(hTxs);
     if (contentReason != null) {
       ineligible(s, contentReason);
       return;
@@ -333,7 +396,7 @@ final class SpeculativeShadow {
       ineligible(s, "mempool-not-armed");
       return;
     }
-    OptimisticSet.Result optimistic = OptimisticSet.compute(mempool.forgeSnapshot(), h.txs());
+    OptimisticSet.Result optimistic = OptimisticSet.compute(mempool.forgeSnapshot(), hTxs);
     ProducerWiring.BodyCtx ctx = ProducerWiring.BodyCtx.prebuildSpeculative(optimistic);
     List<RawTx> txs = builder.build(slot, ctx);
     if (ctx.aborted() || ctx.selected() == null) {
@@ -349,6 +412,10 @@ final class SpeculativeShadow {
     // Same stale-build rule as the plain pre-build: the world must not have moved while we packed.
     if (!before.equals(keyAt.apply(slot))) {
       ineligible(s, "build-stale");
+      return;
+    }
+    if (seen.get() != s) {
+      stats.inc("superseded"); // a newer offer owns the candidate slot: never overwrite it
       return;
     }
     candidate.set(
@@ -378,16 +445,19 @@ final class SpeculativeShadow {
       return;
     }
     try {
+      sweep(slot);
       Seen s = seen.get();
       if (s == null || s.slot != slot) {
         return; // no pending parent was registered for this slot
       }
-      seen.set(null);
-      Candidate c = candidate.getAndSet(null);
       if (!s.parent.hashHex().equals(tipHex)) {
-        stats.inc("skipped:tip-not-h"); // H was not adopted: the slot forged on T
+        // The first forge ran on T (H not adopted yet). Keep the record: a TIP_MOVED re-forge on H
+        // is the attempt to compare. The slot's end counts it (sweep).
+        s.noted = true;
         return;
       }
+      seen.set(null);
+      Candidate c = candidate.getAndSet(null);
       stats.inc("eligible");
       // Reads taken on the forge thread, judged on the worker: the post-H state at this slot.
       List<Mempool.Tx> held = mempool.forgeSnapshot();
@@ -482,6 +552,10 @@ final class SpeculativeShadow {
       List<Mempool.Tx> held,
       Mempool.ForgeValidationState state,
       RewardAccountView accounts) {
+    // H2: the candidate was built on exactly this parent.
+    if (!c.parentHex().equals(h.hashHex())) {
+      return "candidate-parent";
+    }
     // 1 and 3. Tip and reconciliation at H; every field of the speculative key.
     if (nowKey == null) {
       return "no-key";
@@ -517,6 +591,33 @@ final class SpeculativeShadow {
     if (ProducerWiring.retainValidAtForgeSlot(c.selected(), c.slot(), null).size()
         != c.selected().size()) {
       return "interval";
+    }
+    // H1: the reference-script budgets, re-run on the post-H state. A descendant of an H-included
+    // transaction resolved its inputs at T, where a reference to H's outputs counted as unknown.
+    if (state != null) {
+      Map<com.zw3rk.bean.ledger.conway.LedgerValidator.BlockRefScriptTally.TxIdKey, Long>
+          memo = new HashMap<>();
+      List<Mempool.Tx> within =
+          ProducerWiring.retainWithinRefScriptBudget(
+              c.selected(), nowKey.major(), state, c.slot(), null, memo);
+      if (within.size() != c.selected().size()) {
+        return "refscript-budget";
+      }
+      if (!c.ebOverflow().isEmpty() && nowKey.ebRefScriptCap() >= 0) {
+        List<Mempool.Tx> ebWithin =
+            ProducerWiring.retainWithinEbRefScriptBudget(
+                c.ebOverflow(),
+                c.selected(),
+                nowKey.major(),
+                state,
+                nowKey.ebRefScriptCap(),
+                c.slot(),
+                null,
+                memo);
+        if (ebWithin.size() != c.ebOverflow().size()) {
+          return "eb-refscript-cap";
+        }
+      }
     }
     // The EB selection: disjoint from the RB selection, and the same re-judge.
     Set<String> rbIds = new HashSet<>();

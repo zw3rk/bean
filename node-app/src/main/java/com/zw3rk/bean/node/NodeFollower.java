@@ -1210,9 +1210,12 @@ public final class NodeFollower {
         BufferedHeader bh = batch.get(i);
         try {
           // F-TARGETSIZE: pass the live ceiling, as the multi-peer path already does.
-          out.add(
+          DecodedBlock checkedBlock =
               fetchedBodyCheck.check(
-                  networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator));
+                  networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator);
+          // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
+          PendingParentOffers.offerFetched(chainDb, bh.header(), checkedBlock.view());
+          out.add(checkedBlock);
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();

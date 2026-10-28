@@ -5650,6 +5650,10 @@ public final class MultiPeerFollower {
         }
         case CheckedFetch.Verified verified -> checked = verified.blocks();
       }
+      // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
+      if (!headers.isEmpty() && !checked.isEmpty()) {
+        PendingParentOffers.offerFetched(chainDb, headers.get(0), checked.get(0).view());
+      }
       com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(headers); // off by default
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {

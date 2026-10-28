@@ -82,7 +82,7 @@ final class ProducerWiring {
       new java.util.concurrent.atomic.AtomicBoolean();
 
   /** Item 3 shadow comparison counters, process-wide like {@link #PREBUILD_STATS}. */
-  private static final SpeculativeShadow.Stats SPECULATIVE_STATS = new SpeculativeShadow.Stats();
+  static final SpeculativeShadow.Stats SPECULATIVE_STATS = new SpeculativeShadow.Stats();
 
   /** Outcomes of the leader-slot wait for a known-but-unadopted block, shared by every pool. */
   private static final com.zw3rk.bean.node.forge.ForgePendingWait.Stats PENDING_WAIT_STATS =
@@ -1625,10 +1625,17 @@ final class ProducerWiring {
                 tipId,
                 ebPrebuilder,
                 SPECULATIVE_STATS,
-                prebuildRunner,
-                null);
+                prebuild::submitSpeculative, // M1: the pool's shared pre-build executor
+                null,
+                com.zw3rk.bean.node.forge.PendingParentFeed.shared());
     final com.zw3rk.bean.node.forge.PendingParentFeed feed =
-        shadow == null ? null : new com.zw3rk.bean.node.forge.PendingParentFeed();
+        shadow == null ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
+    if (shadow != null) {
+      // The follow paths offer into the shared feed; the pre-build arms the slot, after the plain
+      // pre-build was requested.
+      feed.attachProducer();
+      prebuild.onArm(shadow::arm);
+    }
     java.util.function.LongFunction<List<RawTx>> realSupplier =
         slot -> {
           if (!prebuild.enabled()) {
@@ -3414,6 +3421,7 @@ final class ProducerWiring {
     //    sole/all-bean devnet path — set above by resolveFollowEpochNonce), folding only its own
     //    blocks — exact for an all-bean chain.
     EpochSchedule forgeEpochs = forgeEpochsFor(fromGenesis, shelleyGenesis, network);
+    com.zw3rk.bean.node.forge.PendingParentFeed.shared().setEpochOf(forgeEpochs::epochOf);
     // K-FPARAM: ONE f for the whole process. It used to be Ratio.fromDouble(genesis f) here on a
     // from-genesis net — the binary double nearest 0.05, not 1/20 — and the compiled 1/20 on the
     // snapshot path, while the follow validators used 1/20 everywhere. Now the forge, the schedule
@@ -3547,6 +3555,8 @@ final class ProducerWiring {
         // keep forging, and requireStartedPools fails the boot if none is left.
         PoolKeys keys = PoolKeys.loadForForging(keysDir);
         String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+        com.zw3rk.bean.node.forge.PendingParentFeed.shared()
+            .registerOwnIssuer(Blake2b.hash224(keys.coldVerificationKey()));
         watchedPools.add(beanPoolId);
         // This pool's live relative stake σ for an epoch, from the maintained pool distribution
         // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
