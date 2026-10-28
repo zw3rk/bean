@@ -288,6 +288,41 @@ public final class ForgeSyncGate {
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order,
       boolean followingNetwork) {
+    return legacyForgeSkip(
+        mode,
+        beanTipSlot,
+        networkTipSlot,
+        wallClockSlot,
+        networkTipFresh,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        followingNetwork,
+        /* forgeOnPendingCandidate= */ false);
+  }
+
+  /**
+   * As the overload above, with {@code forgeOnPendingCandidate}: when true a validated peer chain
+   * that is strictly higher than bean's tip no longer skips the slot ({@link
+   * LegacySkip#TIP_TOO_STALE}, nor the {@link LegacySkip#ON_WORSE_FORK} that would follow it).
+   * Upstream forges on its current selection and a sibling at an adjacent slot is a VRF race, not
+   * a born orphan; the leader-only {@code ForgePendingWait} gate waits briefly for the known block
+   * and then forges on whatever the tip is. The caught-up gate ({@link LegacySkip#BEHIND_NETWORK})
+   * and the equal-height VRF fork gate are unchanged.
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      SelectView ourTipView,
+      BestCandidateTip bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      boolean followingNetwork,
+      boolean forgeOnPendingCandidate) {
     if (!legacySkipsActive(mode)) {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
     }
@@ -308,7 +343,8 @@ public final class ForgeSyncGate {
       return LegacySkip.BEHIND_NETWORK;
     }
     if (behindByHeight) {
-      return LegacySkip.TIP_TOO_STALE;
+      // A strictly higher validated chain is a pending block, not a reason to give the slot up.
+      return forgeOnPendingCandidate ? LegacySkip.NONE : LegacySkip.TIP_TOO_STALE;
     }
     if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
       return LegacySkip.ON_WORSE_FORK;
