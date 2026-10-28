@@ -91,6 +91,22 @@ final class Regression_177_leios_follow_stall_stale_forge {
         following);
   }
 
+  /** As {@link #skip} with {@code forgeOnPendingCandidate} on, as ProducerWiring passes it. */
+  private static LegacySkip skipWired(SelectView ourTip, BestCandidateTip bestCandidate) {
+    return ForgeSyncGate.legacyForgeSkip(
+        ForgeVetoMode.OFF,
+        ourTip.slot(),
+        ourTip.slot(),
+        WALL_STALLED,
+        true,
+        ourTip,
+        bestCandidate,
+        true,
+        ORDER,
+        true,
+        /* forgeOnPendingCandidate= */ true);
+  }
+
   @Test
   void lowDensityFrozenTipWithNoPeerAheadStillForges() {
     // THE KEY FIX: the tip is 150 slots behind wall-clock (a normal low-density gap) and NO peer is
@@ -126,6 +142,19 @@ final class Regression_177_leios_follow_stall_stale_forge {
         LegacySkip.TIP_TOO_STALE,
         skip(ForgeVetoMode.MONITOR, ourTip, ahead, /* following= */ true),
         "MONITOR matches — provably behind the network by height ⇒ skip");
+    // The production wiring runs with the pending-block wait on (the default). A gap of two or
+    // more cannot be caught up by waiting, so it still skips; only the adjacent block (gap 1, from
+    // an earlier slot) is handed to the leader-only wait.
+    for (long gap : new long[] {2, 3}) {
+      assertEquals(
+          LegacySkip.TIP_TOO_STALE,
+          skipWired(ourTip, cand(BEAN_BLOCK + gap, FROZEN_TIP_SLOT + 3)),
+          "wait ON: a gap of " + gap + " still skips");
+    }
+    assertEquals(
+        LegacySkip.NONE,
+        skipWired(ourTip, cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 3)),
+        "wait ON: exactly one block above, from an earlier slot, is the wait's to resolve");
   }
 
   @Test

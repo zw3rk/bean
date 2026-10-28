@@ -304,8 +304,9 @@ public final class ForgeSyncGate {
 
   /**
    * As the overload above, with {@code forgeOnPendingCandidate}: when true a validated peer chain
-   * that is strictly higher than bean's tip no longer skips the slot ({@link
-   * LegacySkip#TIP_TOO_STALE}, nor the {@link LegacySkip#ON_WORSE_FORK} that would follow it).
+   * that is exactly one block above bean's tip, from an earlier slot, no longer skips the slot
+   * ({@link LegacySkip#TIP_TOO_STALE}, nor the {@link LegacySkip#ON_WORSE_FORK} that would follow
+   * it); a gap of two or more still skips.
    * Upstream forges on its current selection and a sibling at an adjacent slot is a VRF race, not
    * a born orphan; the leader-only {@code ForgePendingWait} gate waits briefly for the known block
    * and then forges on whatever the tip is. The caught-up gate ({@link LegacySkip#BEHIND_NETWORK})
@@ -343,13 +344,30 @@ public final class ForgeSyncGate {
       return LegacySkip.BEHIND_NETWORK;
     }
     if (behindByHeight) {
-      // A strictly higher validated chain is a pending block, not a reason to give the slot up.
-      return forgeOnPendingCandidate ? LegacySkip.NONE : LegacySkip.TIP_TOO_STALE;
+      // Exactly one block above bean's tip, from an earlier slot, is the adjacent sibling race the
+      // leader-only wait resolves. A bigger gap cannot be caught up by waiting: still stale.
+      return forgeOnPendingCandidate
+              && isPendingSibling(ourTipView, bestCandidate, wallClockSlot)
+          ? LegacySkip.NONE
+          : LegacySkip.TIP_TOO_STALE;
     }
     if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
       return LegacySkip.ON_WORSE_FORK;
     }
     return LegacySkip.NONE;
+  }
+
+  /**
+   * Is the best validated candidate exactly ONE block above bean's tip with its tip slot before
+   * {@code ledSlot}? That is the adjacent sibling race ({@code ForgePendingWait} waits for it); a
+   * larger gap, or a candidate at/after the led slot, is not.
+   */
+  public static boolean isPendingSibling(
+      SelectView ourTipView, BestCandidateTip best, long ledSlot) {
+    return ourTipView != null
+        && best != null
+        && best.view().blockNo() == ourTipView.blockNo() + 1
+        && best.view().slot() < ledSlot;
   }
 
   /**

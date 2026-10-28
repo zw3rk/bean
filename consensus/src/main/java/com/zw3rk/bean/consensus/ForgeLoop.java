@@ -298,6 +298,10 @@ public final class ForgeLoop {
   // (slotStillOpen alone gates).
   private volatile java.util.function.LongUnaryOperator slotRemainingNanos = s -> Long.MAX_VALUE;
 
+  // Receives the duration of every build+append attempt (nanoseconds), so a leader-only gate that
+  // reserves time for a build (the pending-block wait) can size it from what builds really take.
+  private volatile java.util.function.LongConsumer buildNanosSink = n -> {};
+
   // The chain-level "may we forge at all" check the producer runs once per slot before produce();
   // re-asked on the new tip before each retry. Default: always yes.
   private volatile BooleanSupplier retryRecheck = () -> true;
@@ -723,6 +727,11 @@ public final class ForgeLoop {
     this.slotRemainingNanos = remaining == null ? s -> Long.MAX_VALUE : remaining;
   }
 
+  /** Install the sink told how long each build+append attempt took. {@code null} = none. */
+  public void setBuildNanosSink(java.util.function.LongConsumer sink) {
+    this.buildNanosSink = sink == null ? n -> {} : sink;
+  }
+
   /** Install the chain-level check re-run before each re-forge. {@code null} = always yes. */
   public void setRetryRecheck(BooleanSupplier recheck) {
     this.retryRecheck = recheck == null ? () -> true : recheck;
@@ -977,6 +986,7 @@ public final class ForgeLoop {
     Optional<Forged> forged =
         evolveBuildSignAppend(slot, bodyTxsSupplier, plan, verdict, t0, tGate);
     long buildNanos = System.nanoTime() - tGate; // how long one full build+append attempt took
+    buildNanosSink.accept(buildNanos);
 
     // TIP_MOVED re-forge: a newer block arrived while we built, so the append refused (nothing left
     // the node: push, announcement commit and the reservation all sit behind a successful append).
@@ -1049,6 +1059,7 @@ public final class ForgeLoop {
       builtOn = v.tip();
       forged = evolveBuildSignAppend(slot, bodyTxsSupplier, plan, v, r0, System.nanoTime());
       buildNanos = System.nanoTime() - r0;
+      buildNanosSink.accept(buildNanos);
       if (forged.isEmpty() && lastDecision.reason() != OutcomeReason.TIP_MOVED) {
         LOG.log(
             System.Logger.Level.INFO,
