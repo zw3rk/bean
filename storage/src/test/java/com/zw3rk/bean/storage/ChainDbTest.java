@@ -87,7 +87,8 @@ final class ChainDbTest {
 
       assertFalse(db.addBlock(sameSlot), "a child must not share its parent's slot");
       assertFalse(db.addBlock(earlierSlot), "a child must not precede its parent's slot");
-      assertArrayEquals(hash(1), db.tip().orElseThrow().hash(), "the rejected child changes nothing");
+      assertArrayEquals(
+          hash(1), db.tip().orElseThrow().hash(), "the rejected child changes nothing");
     }
   }
 
@@ -203,6 +204,45 @@ final class ChainDbTest {
       assertTrue(db.rollbackTo(hash(1)), "rollback to settled tip clears volatile");
       assertEquals(1, db.tip().orElseThrow().blockNo());
       assertEquals(2, db.size()); // only settled blocks 0,1
+    }
+  }
+
+  @Test
+  void addBlockTimedSplitsTheStagesAndShowsAMonitorWait(@TempDir Path dir) throws Exception {
+    try (ChainDb db = open(dir, 5)) {
+      long[] out = new long[ChainDb.TIMED_LEN];
+      long t0 = System.nanoTime();
+      assertTrue(db.addBlockTimed(block(0), out));
+      long total = System.nanoTime() - t0;
+      for (long v : out) {
+        assertTrue(v >= 0, "components are non-negative");
+      }
+      assertTrue(out[0] + out[1] + out[2] <= total, "components sum to at most the total");
+      assertEquals(0, db.tip().orElseThrow().blockNo());
+
+      // Another thread holds the monitor ~200 ms: the wait lands in the monitor component.
+      java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+      Thread holder =
+          new Thread(
+              () -> {
+                synchronized (db) {
+                  held.countDown();
+                  try {
+                    Thread.sleep(200);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                  }
+                }
+              });
+      holder.start();
+      assertTrue(held.await(5, java.util.concurrent.TimeUnit.SECONDS));
+      t0 = System.nanoTime();
+      assertTrue(db.addBlockTimed(block(1), out));
+      total = System.nanoTime() - t0;
+      holder.join();
+      assertTrue(out[ChainDb.TIMED_MONITOR] >= 100_000_000L, "monitor wait: " + out[1]);
+      assertTrue(out[0] + out[1] + out[2] <= total);
+      assertTrue(out[ChainDb.TIMED_LOCKED] < out[ChainDb.TIMED_MONITOR]);
     }
   }
 

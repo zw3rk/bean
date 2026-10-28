@@ -310,7 +310,8 @@ public final class ProducerService {
       "ts_iso,slot,block_no,pool,hash,vrf_cache_status,vrf_cache_hit,schedule_epoch,"
           + "schedule_present,schedule_covers_slot,schedule_build_inflight,vrf_ms,kes_evolve_ms,"
           + "forge_gate_ms,tip_read_ms,body_build_ms,body_hash_or_cert_ms,header_body_ms,"
-          + "kes_sign_ms,enc_ms,append_ms,block_bytes,tx_count,fullness_pct,prebuilt\n";
+          + "kes_sign_ms,enc_ms,append_ms,block_bytes,tx_count,fullness_pct,prebuilt,"
+          + "append_backlog_ms,append_monitor_ms,append_locked_ms,append_commit_ms,append_gc_ms\n";
   private static final Object FORGE_STAGE_DETAIL_LOCK = new Object();
 
   // --- forge-schedule-build CSV (WP2, off the forge path; one row per leadership-schedule build)
@@ -568,7 +569,7 @@ public final class ProducerService {
     return String.format(
         Locale.ROOT,
         "%s,%d,%d,%s,%s,%s,%s,%d,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
-            + "%d,%d,%.3f,%s\n",
+            + "%d,%d,%.3f,%s,%.3f,%.3f,%.3f,%.3f,%.3f\n",
         tsIso,
         b.slot(),
         b.blockNo(),
@@ -593,7 +594,12 @@ public final class ProducerService {
         b.bodySize(),
         b.txCount(),
         fullnessPct(b.bodySize(), maxBlockBodySize),
-        prebuilt);
+        prebuilt,
+        st.appendBacklogNanos() / 1e6,
+        st.appendMonitorNanos() / 1e6,
+        st.appendLockedNanos() / 1e6,
+        st.appendCommitNanos() / 1e6,
+        st.appendGcNanos() / 1e6);
   }
 
   /** Append one stage-detail row (writing the header to a fresh file). Best effort. */
@@ -1073,8 +1079,7 @@ public final class ProducerService {
                 LOG.log(System.Logger.Level.WARNING, "KES warm-up skipped: " + e);
               }
             });
-    return new PoolProducer(
-        producer, loop, poolId, sigmaLookupNanos, onForged, spec.prebuild());
+    return new PoolProducer(producer, loop, poolId, sigmaLookupNanos, onForged, spec.prebuild());
   }
 
   /**
@@ -1387,7 +1392,8 @@ public final class ProducerService {
                         });
                     // ONE shared sleep/spin to the next slot boundary for all pools.
                     Instant nextBoundary = slotClock.startOf(slot + 1);
-                    // Pre-build the next leader slot's body ahead of its boundary (off-thread, never
+                    // Pre-build the next leader slot's body ahead of its boundary (off-thread,
+                    // never
                     // awaited), so the slot-time forge reuses it instead of packing for ~250 ms.
                     prebuildNextLeaderSlot(pools, scheduleProvider, slot + 1, nextBoundary);
                     waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary);
@@ -1438,9 +1444,9 @@ public final class ProducerService {
    * pre-build sleep before this call consumed time, so a timestamp taken at the top of the
    * iteration would overshoot the boundary by that much (a leader slot forged a slot late).
    *
-   * <p>With {@code spin}: sleep to {@code spinPreBoundaryMillis} before the boundary, then busy-spin
-   * the remainder for a precise wakeup, removing the Thread.sleep overshoot from {@code wake} (#71;
-   * the window must exceed the sleep jitter, ~12 ms under macOS). Without: one sleep.
+   * <p>With {@code spin}: sleep to {@code spinPreBoundaryMillis} before the boundary, then
+   * busy-spin the remainder for a precise wakeup, removing the Thread.sleep overshoot from {@code
+   * wake} (#71; the window must exceed the sleep jitter, ~12 ms under macOS). Without: one sleep.
    */
   static void waitForBoundary(boolean spin, long spinPreBoundaryMillis, Instant nextBoundary)
       throws InterruptedException {
