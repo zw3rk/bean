@@ -2704,6 +2704,50 @@ public final class Mempool {
     // hands back the internal array — so retaining the caller's instance would leave the forge's
     // readiness signal steerable through that array long after it was published.
     this.revalidatedAtPoint = point == null ? null : new LedgerPoint(point.slot(), point.hash());
+    revalidatedLock.lock();
+    try {
+      revalidatedVersion++;
+      revalidatedChanged.signalAll();
+    } finally {
+      revalidatedLock.unlock();
+    }
+  }
+
+  // Dedicated change signal for the reconciled point, so a reader that needs readiness (the
+  // forge's pending-block wait) can block instead of polling. Separate from the mempool monitor:
+  // waiting here never contends with a validating writer.
+  private final java.util.concurrent.locks.ReentrantLock revalidatedLock =
+      new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.Condition revalidatedChanged =
+      revalidatedLock.newCondition();
+  private long revalidatedVersion; // guarded by revalidatedLock
+
+  /** Counter bumped by every {@link #publishRevalidatedAt}; pair with {@link #awaitRevalidatedChange}. */
+  public long revalidatedVersion() {
+    revalidatedLock.lock();
+    try {
+      return revalidatedVersion;
+    } finally {
+      revalidatedLock.unlock();
+    }
+  }
+
+  /**
+   * Block until the reconciled point is republished after {@code lastSeenVersion} (read BEFORE the
+   * readiness check, so no publication is missed), or the timeout elapses.
+   */
+  public void awaitRevalidatedChange(long lastSeenVersion, java.time.Duration timeout) {
+    long nanos = timeout.toNanos();
+    revalidatedLock.lock();
+    try {
+      while (revalidatedVersion == lastSeenVersion && nanos > 0) {
+        nanos = revalidatedChanged.awaitNanos(nanos);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      revalidatedLock.unlock();
+    }
   }
 
   /**

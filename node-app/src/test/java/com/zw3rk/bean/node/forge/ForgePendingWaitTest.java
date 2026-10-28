@@ -94,7 +94,14 @@ final class ForgePendingWaitTest {
     ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
     loop.setForgeableGate(
         ForgePendingWait.wrap(
-            null, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 2_000, stats));
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats));
     List<byte[]> pushed = new ArrayList<>();
     loop.setBlockPushSink((h, b) -> pushed.add(h));
     byte[] pendingHash = bytes(77, 32);
@@ -118,7 +125,14 @@ final class ForgePendingWaitTest {
     ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
     loop.setForgeableGate(
         ForgePendingWait.wrap(
-            null, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 120, stats));
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            120,
+            stats));
 
     long t0 = System.nanoTime();
     ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
@@ -143,6 +157,8 @@ final class ForgePendingWaitTest {
             loop.chainDb(),
             () -> candidate(1, PENDING_SLOT),
             s -> 100_000_000L,
+            () -> 0L,
+            null,
             5_000,
             stats));
 
@@ -162,7 +178,8 @@ final class ForgePendingWaitTest {
     ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
     AtomicReference<BestCandidateTip> cand = new AtomicReference<>();
     loop.setForgeableGate(
-        ForgePendingWait.wrap(null, loop.chainDb(), cand::get, s -> NO_LIMIT, 5_000, stats));
+        ForgePendingWait.wrap(
+            null, loop.chainDb(), cand::get, s -> NO_LIMIT, () -> 0L, null, 5_000, stats));
 
     // none known; level with the tip; higher but not from an earlier slot
     BestCandidateTip[] cases = {
@@ -190,7 +207,14 @@ final class ForgePendingWaitTest {
     ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
     ForgeLoop.ForgeableGate gate =
         ForgePendingWait.wrap(
-            inner, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 0, stats);
+            inner,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            0,
+            stats);
     assertSame(inner, gate);
     loop.setForgeableGate(gate);
     // The block lands 150 ms in; with the wait off the forge does not see it.
@@ -205,7 +229,7 @@ final class ForgePendingWaitTest {
   @Test
   void aHigherValidatedChainNoLongerSkipsTheSlotWhenWaitingIsOn() {
     SelectView ourTip = new SelectView(900, 5_000, new byte[0], 0, new byte[0]);
-    BestCandidateTip ahead = candidate(903, 5_003);
+    BestCandidateTip ahead = candidate(901, 5_003);
     for (boolean waitOn : new boolean[] {false, true}) {
       LegacySkip skip =
           ForgeSyncGate.legacyForgeSkip(
@@ -229,6 +253,157 @@ final class ForgePendingWaitTest {
     SelectView weak = new SelectView(900, 5_000, new byte[0], 0, new byte[] {(byte) 0xff});
     LegacySkip off = fork(weak, level, false);
     assertEquals(off, fork(weak, level, true), "the flag does not touch the equal-height gate");
+  }
+
+  @Test
+  void aGapOfTwoOrMoreStillSkipsTheSlot() {
+    SelectView ourTip = new SelectView(900, 5_000, new byte[0], 0, new byte[0]);
+    for (long gap : new long[] {2, 3}) {
+      assertEquals(
+          LegacySkip.TIP_TOO_STALE,
+          ForgeSyncGate.legacyForgeSkip(
+              ForgeVetoMode.OFF,
+              5_000,
+              5_000,
+              5_150,
+              true,
+              ourTip,
+              candidate(900 + gap, 5_003),
+              true,
+              ChainOrder.conway(),
+              true,
+              true),
+          "gap " + gap + " cannot be caught up by waiting");
+    }
+    // one block above but from the led slot or later is not the adjacent sibling race either
+    assertEquals(
+        LegacySkip.TIP_TOO_STALE,
+        ForgeSyncGate.legacyForgeSkip(
+            ForgeVetoMode.OFF,
+            5_000,
+            5_000,
+            5_150,
+            true,
+            ourTip,
+            candidate(901, 5_150),
+            true,
+            ChainOrder.conway(),
+            true,
+            true));
+  }
+
+  @Test
+  void gateSkipsWhenTheCandidateIsTwoAheadOrGrowsDuringTheWait(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    ForgeLoop.ForgeableGate two =
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(2, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats);
+    long t0 = System.nanoTime();
+    assertTrue(!two.decide(LED_SLOT, loop.chainDb().tip()).forge());
+    assertTrue((System.nanoTime() - t0) / 1_000_000L < 1_000, "no wait for a hopeless gap");
+    assertEquals(1, stats.skipped());
+
+    AtomicReference<BestCandidateTip> cand = new AtomicReference<>(candidate(1, PENDING_SLOT));
+    ForgeLoop.ForgeableGate grows =
+        ForgePendingWait.wrap(
+            null, loop.chainDb(), cand::get, s -> NO_LIMIT, () -> 0L, null, 150, stats);
+    new Thread(
+            () -> {
+              try {
+                Thread.sleep(50);
+              } catch (InterruptedException e) {
+                return;
+              }
+              cand.set(candidate(3, PENDING_SLOT + 1));
+            })
+        .start();
+    assertTrue(
+        !grows.decide(LED_SLOT + 1, loop.chainDb().tip()).forge(), "timeout, target > tip+1");
+    assertEquals(2, stats.skipped());
+  }
+
+  @Test
+  void aRetryOfTheSameSlotDoesNotWaitOrCountAgain(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    ForgeLoop.ForgeableGate gate =
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            150,
+            stats);
+    assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge());
+    long t0 = System.nanoTime();
+    assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge());
+    assertTrue((System.nanoTime() - t0) / 1_000_000L < 50, "the retry consult does not wait");
+    assertEquals(1, stats.timeout(), "counted once per led slot");
+  }
+
+  @Test
+  void aBuildLongerThanTheBoundShortensTheBudget(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    // 500 ms left, last build 450 ms: 50 ms budget, not the 5 s bound.
+    ForgeLoop.ForgeableGate gate =
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> 500_000_000L,
+            () -> 450_000_000L,
+            null,
+            5_000,
+            stats);
+    long t0 = System.nanoTime();
+    assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge());
+    assertTrue((System.nanoTime() - t0) / 1_000_000L < 1_000);
+    assertEquals(1, stats.timeout());
+  }
+
+  @Test
+  void aClosedStoreIsReportedAsClosedNotTimedOut(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    ForgeLoop.ForgeableGate gate =
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            5_000,
+            stats);
+    var tip = loop.chainDb().tip();
+    new Thread(
+            () -> {
+              try {
+                Thread.sleep(50);
+              } catch (InterruptedException e) {
+                return;
+              }
+              loop.chainDb().close();
+            })
+        .start();
+    gate.decide(LED_SLOT, tip);
+    assertEquals(1, stats.closed());
+    assertEquals(0, stats.timeout());
   }
 
   private static LegacySkip fork(SelectView ours, BestCandidateTip best, boolean waitOn) {

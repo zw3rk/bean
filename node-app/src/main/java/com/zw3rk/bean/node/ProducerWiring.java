@@ -407,6 +407,39 @@ final class ProducerWiring {
   }
 
   /**
+   * The readiness {@link #composeMempoolReadiness} demands of a tip, as the pending-block wait's
+   * view of it: the mempool reconciled at exactly that tip, woken by the mempool's publish signal.
+   * Null (nothing to wait for) without a mempool; a mempool without full validation is always
+   * ready, matching the gate.
+   */
+  static com.zw3rk.bean.node.forge.ForgePendingWait.Readiness mempoolReadiness(
+      Mempool mempool) {
+    if (mempool == null) {
+      return null;
+    }
+    return new com.zw3rk.bean.node.forge.ForgePendingWait.Readiness() {
+      @Override
+      public boolean ready(Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock> tip) {
+        if (!mempool.isFullValidationEnabled()) {
+          return true;
+        }
+        return mempool.revalidatedAtMatches(
+            tip.map(t -> new LedgerPoint(t.slotNo(), t.hash())).orElse(Mempool.ORIGIN));
+      }
+
+      @Override
+      public long version() {
+        return mempool.revalidatedVersion();
+      }
+
+      @Override
+      public void await(long lastSeen, Duration timeout) {
+        mempool.awaitRevalidatedChange(lastSeen, timeout);
+      }
+    };
+  }
+
+  /**
    * Apply a just-forged block through the same state sink used by network adoption, with <b>no</b>
    * canonical check. Production uses {@link #selfAdoptForged(BlockSink, ForgeLoop.Forged, ChainDb,
    * Runnable)}, which refuses a block a reorg has displaced (L-A3).
@@ -2993,6 +3026,9 @@ final class ProducerWiring {
               + "=true — a led slot whose mempool is behind"
               + " will be taken with an EMPTY body rather than skipped (outside a reorg).");
     }
+    // The longest recent build+append, fed by every pool's ForgeLoop: sizes the wait's build reserve.
+    final java.util.concurrent.atomic.AtomicLong lastBuildNanos =
+        new java.util.concurrent.atomic.AtomicLong();
     // Outermost: wait for a known pending block first, so every inner gate (partition veto,
     // mempool readiness, fork choice) sees the tip we will build on. null/0 ⇒ verbatim.
     ForgeLoop.ForgeableGate forgeableGate =
@@ -3004,6 +3040,8 @@ final class ProducerWiring {
             chainDb,
             bestCandidateView,
             s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
+            lastBuildNanos::get,
+            mempoolReadiness(mempool),
             pendingWaitMs,
             PENDING_WAIT_STATS);
     if (pendingWaitMs > 0 && PENDING_WAIT_METRICS.compareAndSet(false, true)) {
@@ -3499,6 +3537,9 @@ final class ProducerWiring {
         for (ProducerService.PoolProducer pp : poolProducers) {
           pp.loop().setRetryRecheck(mayForge);
         }
+      }
+      for (ProducerService.PoolProducer pp : poolProducers) {
+        pp.loop().setBuildNanosSink(lastBuildNanos::set);
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
       // 40-thread contention. mayForge/schedule/spin/latency/forgeCsv are chain-level, passed once.
