@@ -1563,7 +1563,8 @@ public final class ProducerService {
       if (sleepMs > 0) {
         clock.sleepMillis(sleepMs);
       }
-      prebuild.prebuild(nextSlot);
+      // The start and clock arm the item-4a re-arm (a no-op while its flag is off).
+      prebuild.prebuild(nextSlot, nextSlotStart, clock::now);
       return;
     }
   }

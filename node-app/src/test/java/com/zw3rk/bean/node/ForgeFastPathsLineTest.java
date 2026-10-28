@@ -72,7 +72,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
-            + " prebuildEb=off(prebuildEb=false)",
+            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false)",
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -82,7 +82,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
             + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
-            + " prebuildEb=off(no prebuild)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)",
         ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L));
   }
 
@@ -92,7 +92,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
             + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
-            + " prebuildEb=off(no prebuild)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)",
         ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L));
   }
 
@@ -111,8 +111,27 @@ final class ForgeFastPathsLineTest {
         };
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
-            + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on",
+            + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on"
+            + " prebuildRearm=off(prebuildRearm=false)",
         ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L));
+  }
+
+  @Test
+  void prebuildRearmIsOnWhenFlaggedAndOnAPrebuildWithAMempool() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    String key = ForgeBodyPrebuild.REARM_PROPERTY;
+    System.setProperty(key, "true");
+    try {
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" prebuildRearm=on"));
+      // Flag set but nothing to re-arm: the pre-build itself is off.
+      assertTrue(
+          ForgeFastPaths.line(body(0L, true), 0L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" prebuildRearm=off(no prebuild)"));
+    } finally {
+      System.clearProperty(key);
+    }
   }
 
   @Test
@@ -124,7 +143,7 @@ final class ForgeFastPathsLineTest {
       // Flag set but the wiring built no builder (no Leios producer): say so.
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" prebuildEb=off(no leios)"));
+              .contains(" prebuildEb=off(no leios) "));
     } finally {
       System.clearProperty(key);
     }

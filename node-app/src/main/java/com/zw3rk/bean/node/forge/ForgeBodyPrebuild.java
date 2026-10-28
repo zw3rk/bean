@@ -41,6 +41,15 @@ import java.util.function.LongFunction;
  *
  * <p>Single-use: {@link #take} removes the entry, so a second consultation for the same slot (the
  * TIP_MOVED re-forge) always builds fresh. Memory is bounded to one entry.
+ *
+ * <p>Re-arm (plan item 4a, {@link #REARM_PROPERTY}, default off): {@link #prebuild(long,
+ * java.time.Instant, java.time.InstantSource)} also arms a watcher on the mempool's reconcile
+ * counter ({@link RearmSignal}). When it moves before the boundary and the key of the slot now
+ * differs from what is cached or building (and the mempool is reconciled at the tip), the pre-build
+ * is requested again. Requests coalesce (one build in flight, one pending follow-up, latest request
+ * generation publishes), a slot consumed by {@link #take} is tombstoned (never re-armed, a late
+ * worker never publishes), and a re-arm with less time left than a build needs ({@link
+ * #REARM_MIN_PROPERTY} or the last measured build) is skipped so the slot packs fresh.
  */
 public final class ForgeBodyPrebuild {
 
@@ -60,6 +69,50 @@ public final class ForgeBodyPrebuild {
   /** Whether {@link #EB_PROPERTY} asks for the EB to be pre-built (default false). */
   public static boolean ebPrebuildConfigured() {
     return Boolean.getBoolean(EB_PROPERTY);
+  }
+
+  /**
+   * System property: re-run the pre-build when the mempool reconciles to a new point after a
+   * pre-build and before the slot (plan item 4a, default off). Read at each use so a test can
+   * toggle it.
+   */
+  public static final String REARM_PROPERTY = "cardano.bean.forge.prebuildRearm";
+
+  /**
+   * System property: the least time (ms) a re-armed build is assumed to need; a re-arm with less
+   * time left before the boundary is skipped and the slot packs fresh. The larger of this and the
+   * last measured build is used. Default 150 (darwin-2 flood builds measured 134-155 ms).
+   */
+  public static final String REARM_MIN_PROPERTY = "cardano.bean.forge.prebuildRearmMinMs";
+
+  public static final long DEFAULT_REARM_MIN_MS = 150L;
+
+  /** Whether {@link #REARM_PROPERTY} asks for the re-arm (default false). */
+  public static boolean rearmConfigured() {
+    return Boolean.getBoolean(REARM_PROPERTY);
+  }
+
+  private static long rearmMinMs() {
+    try {
+      return Math.max(
+          0L,
+          Long.parseLong(
+              System.getProperty(REARM_MIN_PROPERTY, Long.toString(DEFAULT_REARM_MIN_MS))));
+    } catch (NumberFormatException e) {
+      return DEFAULT_REARM_MIN_MS;
+    }
+  }
+
+  /**
+   * The mempool's reconcile signal (the same counter and blocking wait the pending-block wait's
+   * readiness uses), so the re-arm blocks on a publication instead of polling.
+   */
+  public interface RearmSignal {
+    /** Change counter, bumped by every reconciled-point publication. */
+    long version();
+
+    /** Block until the counter moves past {@code lastSeen} or the timeout elapses. */
+    void await(long lastSeen, java.time.Duration timeout);
   }
 
   /**
@@ -121,6 +174,18 @@ public final class ForgeBodyPrebuild {
       misses.computeIfAbsent(reason, r -> new AtomicLong()).incrementAndGet();
     }
 
+    private final Map<String, AtomicLong> rearms = new ConcurrentHashMap<>();
+
+    void rearm(String result) {
+      rearms.computeIfAbsent(result, r -> new AtomicLong()).incrementAndGet();
+    }
+
+    /** Re-arm decisions by result: {@code started} or {@code late} (not enough time left). */
+    public long rearms(String result) {
+      AtomicLong n = rearms.get(result);
+      return n == null ? 0L : n.get();
+    }
+
     public long hits() {
       return hits.get();
     }
@@ -151,6 +216,19 @@ public final class ForgeBodyPrebuild {
                       .append("\"} ")
                       .append(e.getValue().get())
                       .append('\n'));
+      if (!rearms.isEmpty()) {
+        sb.append("# HELP bean_forge_prebuild_rearm_total Pre-build re-arms, by result\n")
+            .append("# TYPE bean_forge_prebuild_rearm_total counter\n");
+        rearms.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .forEach(
+                e ->
+                    sb.append("bean_forge_prebuild_rearm_total{result=\"")
+                        .append(e.getKey())
+                        .append("\"} ")
+                        .append(e.getValue().get())
+                        .append('\n'));
+      }
       return sb.toString();
     }
   }
@@ -165,7 +243,37 @@ public final class ForgeBodyPrebuild {
   private final AtomicLong inflightSlot = new AtomicLong(Long.MIN_VALUE);
   private volatile String lastStatus = "off";
   private ExecutorService executor; // lazily created, guarded by this
+  private ExecutorService watcher; // the re-arm watcher thread, lazily created, guarded by this
   private final java.util.concurrent.Executor runner; // null in production: the lazy worker
+
+  // ---- item 4a: re-arm state --------------------------------------------------------------
+  private static final long NONE = Long.MIN_VALUE;
+
+  /** Guards the request/pending/inflight transitions below (never held while a build runs). */
+  private final Object lock = new Object();
+
+  /** Request generation; every accepted build request takes the next one. Guarded by lock. */
+  private long latestGen;
+
+  /** At most one follow-up request, run after the current build. Guarded by lock. */
+  private long pendingSlot = NONE;
+
+  /** Highest slot {@link #take} consulted: a consumed slot is never re-armed or published. */
+  private volatile long consumedSlot = NONE;
+
+  /** Bumped by every {@link #take}; a build that sees it move before publishing was overtaken. */
+  private final AtomicLong takeSeq = new AtomicLong();
+
+  /** The key the in-flight build read before packing; null before it read it. */
+  private volatile ForgeBodyKey inflightKey;
+
+  private volatile long lastBuildNanos;
+  private volatile RearmSignal rearmSignal;
+  private volatile long armedSlot = NONE;
+  private volatile java.time.Instant armedStart;
+  private volatile java.time.InstantSource armedClock;
+  private volatile long lastSeenVersion;
+  private volatile boolean closed;
 
   /**
    * @param prebuildMs lead time before the boundary; {@code <= 0} disables everything
@@ -181,7 +289,7 @@ public final class ForgeBodyPrebuild {
    * As above, running the pre-build on {@code runner} instead of the worker thread (tests pass a
    * same-thread executor to make the trigger instant deterministic); null keeps the worker.
    */
-  ForgeBodyPrebuild(
+  public ForgeBodyPrebuild(
       long prebuildMs,
       LongFunction<ForgeBodyKey> keyAt,
       LongFunction<Built> compute,
@@ -220,15 +328,95 @@ public final class ForgeBodyPrebuild {
     return lastStatus;
   }
 
+  /** Wire the mempool's reconcile signal (plan item 4a); without one the re-arm is inactive. */
+  public void armRearm(RearmSignal signal) {
+    this.rearmSignal = signal;
+  }
+
+  /** Whether the re-arm will act: pre-build on, flag set, signal wired. */
+  public boolean rearmActive() {
+    return enabled() && rearmSignal != null && rearmConfigured();
+  }
+
   /** Start a pre-build for {@code slot} on the dedicated thread; returns at once. */
   public void prebuild(long slot) {
-    if (!enabled() || !inflightSlot.compareAndSet(Long.MIN_VALUE, slot)) {
+    if (!enabled()) {
       return;
     }
+    request(slot, false);
+  }
+
+  /**
+   * As {@link #prebuild(long)}, additionally arming the re-arm for {@code slot}: until {@code
+   * slotStart} (read through {@code clock}) a change of the mempool's reconciled point re-runs the
+   * pre-build when the key moved and a build can still finish in time. Identical to {@link
+   * #prebuild(long)} when the re-arm is inactive.
+   */
+  public void prebuild(long slot, java.time.Instant slotStart, java.time.InstantSource clock) {
+    if (!enabled()) {
+      return;
+    }
+    RearmSignal signal = rearmSignal;
+    if (rearmActive() && slot > consumedSlot) {
+      armedStart = slotStart;
+      armedClock = clock;
+      lastSeenVersion = signal.version();
+      armedSlot = slot;
+      if (runner == null) {
+        startWatcher(slot);
+      }
+    }
+    request(slot, false);
+  }
+
+  /**
+   * Accept a build request for {@code slot}. With {@code coalesce} a request that finds a build in
+   * flight becomes the one pending follow-up (latest wins); without it the request is dropped, as
+   * before the re-arm existed. A slot already consumed by {@link #take} is never started.
+   */
+  private void request(long slot, boolean coalesce) {
+    long gen;
+    synchronized (lock) {
+      if (slot <= consumedSlot) {
+        return;
+      }
+      if (inflightSlot.get() != NONE) {
+        if (coalesce) {
+          pendingSlot = slot;
+          latestGen++;
+        }
+        return;
+      }
+      gen = ++latestGen;
+      inflightSlot.set(slot);
+    }
     try {
-      (runner != null ? runner : executor()).execute(() -> prebuildNow(slot));
+      long g = gen;
+      (runner != null ? runner : executor()).execute(() -> runLoop(slot, g));
     } catch (RuntimeException e) {
-      inflightSlot.set(Long.MIN_VALUE);
+      inflightSlot.set(NONE);
+    }
+  }
+
+  /**
+   * The worker body: build, then run the single coalesced follow-up (if any) until none is left.
+   */
+  private void runLoop(long slot, long gen) {
+    long curSlot = slot;
+    long curGen = gen;
+    while (true) {
+      buildOnce(curSlot, curGen);
+      synchronized (lock) {
+        long next = pendingSlot;
+        pendingSlot = NONE;
+        if (next == NONE || next <= consumedSlot || closed || !canFinish(next)) {
+          inflightSlot.set(NONE);
+          return;
+        }
+        curSlot = next;
+        curGen = latestGen;
+        inflightSlot.set(curSlot);
+      }
     }
   }
 
@@ -248,15 +436,32 @@ public final class ForgeBodyPrebuild {
     return executor;
   }
 
-  /** The pre-build itself, synchronously: what the worker runs, and what tests call directly. */
+  /** The pre-build itself, synchronously: what tests call directly (no coalescing). */
   public void prebuildNow(long slot) {
     inflightSlot.set(slot);
+    try {
+      buildOnce(slot, NONE);
+    } finally {
+      inflightSlot.set(NONE);
+    }
+  }
+
+  /**
+   * One build. {@code gen} is the request generation (or {@link #NONE} for a direct call): a build
+   * whose generation was superseded, or whose slot was consumed by {@link #take} while it ran,
+   * never publishes.
+   */
+  private void buildOnce(long slot, long gen) {
+    long takesAtStart = takeSeq.get();
     try {
       ForgeBodyKey before = keyAt.apply(slot);
       if (before == null) {
         return;
       }
+      inflightKey = before;
+      long t0 = System.nanoTime();
       Built built = compute.apply(slot);
+      lastBuildNanos = System.nanoTime() - t0;
       if (built == null) {
         return;
       }
@@ -264,11 +469,118 @@ public final class ForgeBodyPrebuild {
       if (!before.equals(keyAt.apply(slot))) {
         return;
       }
-      entry.set(new Entry(slot, before, built));
+      synchronized (lock) {
+        if (gen != NONE && gen != latestGen) {
+          return; // a newer request owns this slot's entry
+        }
+        if (slot <= consumedSlot && takeSeq.get() != takesAtStart) {
+          return; // tombstone: the slot was taken while we built; a late entry must not outlive it
+        }
+        entry.set(new Entry(slot, before, built));
+      }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "forge pre-build for slot " + slot + " failed: " + e);
     } finally {
-      inflightSlot.set(Long.MIN_VALUE);
+      inflightKey = null;
+    }
+  }
+
+  // ---- item 4a: re-arm --------------------------------------------------------------------
+
+  /** Whether a build for {@code slot} can still finish before its boundary (true if unarmed). */
+  private boolean canFinish(long slot) {
+    java.time.InstantSource clock = armedClock;
+    java.time.Instant start = armedStart;
+    if (armedSlot != slot || clock == null || start == null) {
+      return true;
+    }
+    long needNanos = Math.max(rearmMinMs() * 1_000_000L, lastBuildNanos);
+    return java.time.Duration.between(clock.instant(), start).toNanos() >= needNanos;
+  }
+
+  /**
+   * One step of the re-arm watcher: if the mempool's reconcile counter moved since the last step,
+   * and the key of the armed slot now differs from what is cached or being built, request a
+   * rebuild. The watcher thread calls this after each blocking wait; tests (same-thread runner)
+   * call it directly. Cheap when nothing moved. Never blocks.
+   */
+  public void pumpRearm() {
+    RearmSignal signal = rearmSignal;
+    long slot = armedSlot;
+    if (signal == null || slot == NONE || !rearmActive()) {
+      return;
+    }
+    long v = signal.version();
+    if (v == lastSeenVersion) {
+      return;
+    }
+    lastSeenVersion = v;
+    if (slot <= consumedSlot) {
+      return; // consumed-slot tombstone: never re-arm a slot already taken
+    }
+    ForgeBodyKey now = keyAt.apply(slot);
+    // Build only on a mempool reconciled AT the tip: a build between append and reconcile would
+    // be discarded by the post-build key check (and the slot-time gate demands the same).
+    if (now == null || !now.reconciled().endsWith(":" + now.tip())) {
+      return;
+    }
+    Entry e = entry.get();
+    if (e != null && e.slot() == slot && e.key().equals(now)) {
+      return;
+    }
+    ForgeBodyKey building = inflightKey;
+    if (inflightSlot.get() == slot && building != null && building.equals(now)) {
+      return;
+    }
+    if (!canFinish(slot)) {
+      stats.rearm("late");
+      return;
+    }
+    stats.rearm("started");
+    request(slot, true);
+  }
+
+  private void startWatcher(long slot) {
+    ExecutorService w;
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      if (watcher == null) {
+        watcher =
+            Executors.newSingleThreadExecutor(
+                r -> {
+                  Thread t = new Thread(r, "forge-prebuild-rearm");
+                  t.setDaemon(true);
+                  t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
+                  return t;
+                });
+      }
+      w = watcher;
+    }
+    try {
+      w.execute(() -> watch(slot));
+    } catch (RuntimeException e) {
+      // shut down: nothing to watch
+    }
+  }
+
+  /**
+   * Block on the mempool's reconcile signal until the armed slot's boundary, pumping each change.
+   */
+  private void watch(long slot) {
+    RearmSignal signal = rearmSignal;
+    while (!closed && armedSlot == slot && slot > consumedSlot) {
+      long untilNanos = java.time.Duration.between(armedClock.instant(), armedStart).toNanos();
+      if (untilNanos <= 0) {
+        return;
+      }
+      signal.await(lastSeenVersion, java.time.Duration.ofNanos(untilNanos));
+      try {
+        pumpRearm();
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "forge pre-build re-arm for slot " + slot + ": " + e);
+      }
     }
   }
 
@@ -280,6 +592,15 @@ public final class ForgeBodyPrebuild {
     if (!enabled()) {
       lastStatus = "off";
       return new Take(null, "off");
+    }
+    synchronized (lock) {
+      // Tombstone: this slot is consumed. No re-arm starts for it, a pending follow-up is dropped,
+      // and a worker still building it will not publish.
+      consumedSlot = Math.max(consumedSlot, slot);
+      takeSeq.incrementAndGet();
+      if (pendingSlot != NONE && pendingSlot <= slot) {
+        pendingSlot = NONE;
+      }
     }
     Entry e = entry.getAndSet(null);
     String reason;
@@ -305,7 +626,16 @@ public final class ForgeBodyPrebuild {
 
   /** Drop any cached body and stop the worker thread. */
   public synchronized void close() {
+    closed = true;
+    armedSlot = NONE;
+    synchronized (lock) {
+      pendingSlot = NONE;
+    }
     entry.set(null);
+    if (watcher != null) {
+      watcher.shutdownNow();
+      watcher = null;
+    }
     if (executor != null) {
       executor.shutdownNow();
       executor = null;

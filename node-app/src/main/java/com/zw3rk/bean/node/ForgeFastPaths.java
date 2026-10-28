@@ -83,6 +83,16 @@ final class ForgeFastPaths {
                     ? "no prebuild"
                     : !ForgeBodyPrebuild.ebPrebuildConfigured() ? "prebuildEb=false" : "no leios")
                 + ")";
+    // Item 4a: the re-arm needs the pre-build, the flag, and the mempool's reconcile signal; the
+    // verdict is the object's own predicate.
+    String rearm =
+        body.prebuild().rearmActive()
+            ? "on"
+            : "off("
+                + (!body.prebuild().enabled()
+                    ? "no prebuild"
+                    : !ForgeBodyPrebuild.rearmConfigured() ? "prebuildRearm=false" : "no signal")
+                + ")";
     String timers = ForgePhaseTimers.enabled() ? "on" : "off";
     String spin = spinToBoundary ? "on(" + spinPreBoundaryMs + "ms)" : "off";
     return "⚒️  forge fast paths: prebuild="
@@ -96,6 +106,8 @@ final class ForgeFastPaths {
         + " spinToBoundary="
         + spin
         + " prebuildEb="
-        + ebPrebuild;
+        + ebPrebuild
+        + " prebuildRearm="
+        + rearm;
   }
 }
