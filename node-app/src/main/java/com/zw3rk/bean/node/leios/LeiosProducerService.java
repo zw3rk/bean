@@ -3608,14 +3608,20 @@ public final class LeiosProducerService {
                 p.exSteps());
         if (reserved.eb().isPresent()) {
           ph.note("ebPrepared", "hit");
-          return Optional.of(
-              announce(
-                  slot,
-                  reserved.eb().get(),
-                  prepared.demoBlock,
-                  prepared.announcedHash,
-                  prepared.announcedSize,
-                  prepared.announcement));
+          try {
+            return Optional.of(
+                announce(
+                    slot,
+                    reserved.eb().get(),
+                    prepared.demoBlock,
+                    prepared.announcedHash,
+                    prepared.announcedSize,
+                    prepared.announcement));
+          } catch (RuntimeException | Error failedAnnounce) {
+            // As on the fresh path: no ForgeLoop finally owns the reservation yet, so release it.
+            notifier.abort(reserved.eb().get().eb().id());
+            throw failedAnnounce;
+          }
         }
         miss = reserved.missReason();
       }
