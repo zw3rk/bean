@@ -552,13 +552,22 @@ public final class LeiosProducerNotifier {
    * passed. The expiry is a local TTL, not a protocol certificate deadline.
    */
   public synchronized void releaseExpired(long nowSlot) {
-    List<Key> expired = new ArrayList<>();
-    for (Map.Entry<Key, Reservation> entry : reservations.entrySet()) {
-      if (entry.getValue().deadlineSlot() < nowSlot) {
-        expired.add(entry.getKey());
+    // Re-entered from forgeUnpublished under the same monitor: restore the outer label after.
+    final String outer = holder;
+    final boolean labelled = enterHolder("releaseExpired");
+    try {
+      List<Key> expired = new ArrayList<>();
+      for (Map.Entry<Key, Reservation> entry : reservations.entrySet()) {
+        if (entry.getValue().deadlineSlot() < nowSlot) {
+          expired.add(entry.getKey());
+        }
+      }
+      expired.forEach(this::release);
+    } finally {
+      if (labelled) {
+        holder = outer;
       }
     }
-    expired.forEach(this::release);
   }
 
   synchronized int reservationCount() {
