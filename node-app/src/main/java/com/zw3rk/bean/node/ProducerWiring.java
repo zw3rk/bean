@@ -3252,6 +3252,8 @@ final class ProducerWiring {
     }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
+    final java.util.concurrent.atomic.AtomicBoolean fastPathsLogged =
+        new java.util.concurrent.atomic.AtomicBoolean();
     for (Path keysDir : keyDirs) {
       try {
         // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an
@@ -3334,6 +3336,21 @@ final class ProducerWiring {
                 leios == null ? null : leios::reservationViewToken,
                 com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
                 PREBUILD_STATS);
+        // One boot line for the whole producer (every pool shares the same switches), computed from
+        // the predicates the wiring above just used.
+        if (fastPathsLogged.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              ForgeFastPaths.line(
+                  forgeBody,
+                  com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
+                  mempool != null,
+                  pendingWaitMs,
+                  spec.poisonBench() != null,
+                  poisonBenchFilter != null,
+                  forgeSpinToBoundary,
+                  forgeSpinPreBoundaryMillis));
+        }
         java.util.function.LongFunction<List<RawTx>> pendingTxs = forgeBody.supplier();
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {

@@ -1,0 +1,87 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
+import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/** The producer's boot summary of its forge fast paths: the on and the off spellings. */
+final class ForgeFastPathsLineTest {
+
+  @AfterEach
+  void reset() {
+    ForgePhaseTimers.resetForTest();
+  }
+
+  /** A body supplier with no mempool at all. */
+  private static ProducerWiring.ForgeBody bodyWithoutMempool() {
+    return ProducerWiring.productionForgeBody(
+        null,
+        new AtomicBoolean(),
+        () -> new BlockPacker.Limits(1, 0, 0),
+        () -> 10,
+        null,
+        null,
+        new AtomicReference<>(List.of()),
+        new AtomicReference<>(ForgeTelemetrySink.DIRECT),
+        null,
+        null,
+        null,
+        () -> "tip",
+        () -> "token",
+        400L,
+        new ForgeBodyPrebuild.Stats());
+  }
+
+  @Test
+  void allOn() {
+    ForgePhaseTimers.configureForTest(true, null, null);
+    Regression_forge_work_budget.Rig rig = new Regression_forge_work_budget.Rig(400L, true);
+    assertEquals(
+        "⚒️  forge fast paths: prebuild=on(400ms) pendingWait=on(400ms) poisonBench=on"
+            + " phaseTimers=on spinToBoundary=on(25ms)",
+        ForgeFastPaths.line(rig.body, 400L, true, 400L, true, true, true, 25L));
+  }
+
+  @Test
+  void prebuildOffByConfiguration() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    Regression_forge_work_budget.Rig rig = new Regression_forge_work_budget.Rig(0L, false);
+    assertEquals(
+        "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
+            + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off",
+        ForgeFastPaths.line(rig.body, 0L, true, 0L, false, false, false, 0L));
+  }
+
+  @Test
+  void prebuildOffWithoutAMempool() {
+    ForgePhaseTimers.configureForTest(true, null, null);
+    assertEquals(
+        "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
+            + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off",
+        ForgeFastPaths.line(bodyWithoutMempool(), 400L, false, 250L, true, false, false, 25L));
+  }
+}
