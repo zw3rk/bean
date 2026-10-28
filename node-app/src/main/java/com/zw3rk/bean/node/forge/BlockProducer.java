@@ -69,6 +69,8 @@ public final class BlockProducer {
     BLOCK_TOO_LARGE,
     /** Led, but the protocol major names no era bean forges (A-ERA-FORGE). */
     ERA_NOT_FORGEABLE,
+    /** Led, but the I2 latch refused a second block for this (pool, slot). */
+    ALREADY_APPENDED,
     EXCEPTION,
     CHAIN_VETO,
     LOCAL_SLOT_SUPPRESSED

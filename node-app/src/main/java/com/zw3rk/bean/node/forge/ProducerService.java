@@ -1803,6 +1803,7 @@ public final class ProducerService {
       case TIP_MOVED -> BlockProducer.OutcomeReason.TIP_MOVED;
       case BLOCK_TOO_LARGE -> BlockProducer.OutcomeReason.BLOCK_TOO_LARGE;
       case ERA_NOT_FORGEABLE -> BlockProducer.OutcomeReason.ERA_NOT_FORGEABLE;
+      case ALREADY_APPENDED -> BlockProducer.OutcomeReason.ALREADY_APPENDED;
       case NOT_LED -> producerReason;
     };
   }
@@ -1818,6 +1819,7 @@ public final class ProducerService {
           TIP_MOVED,
           BLOCK_TOO_LARGE,
           ERA_NOT_FORGEABLE,
+          ALREADY_APPENDED,
           EXCEPTION ->
           Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;

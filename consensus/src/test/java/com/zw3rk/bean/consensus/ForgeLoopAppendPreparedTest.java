@@ -227,6 +227,7 @@ final class ForgeLoopAppendPreparedTest {
     assertTrue(
         loop.appendPrepared(LED_SLOT, NONCE, ONE, ONE, body, () -> List.of(tx())).isEmpty(),
         "no second block for the same (pool, slot)");
+    assertEquals(ForgeLoop.OutcomeReason.ALREADY_APPENDED, loop.lastDecision().reason());
     assertArrayEquals(parent.hash(), loop.chainDb().tip().orElseThrow().hash());
     // The next slot is not latched.
     assertTrue(loop.forgeSlot(LED_SLOT + 1, NONCE, ONE, ONE, () -> List.of(tx())).isPresent());

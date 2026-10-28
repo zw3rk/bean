@@ -233,7 +233,9 @@ public final class ForgeLoop {
      * Led, but the protocol major to stamp names no era bean forges (none, or a pre-Conway one), so
      * nothing was signed (A-ERA-FORGE).
      */
-    ERA_NOT_FORGEABLE
+    ERA_NOT_FORGEABLE,
+    /** Led, but a block for this (pool, slot) was already appended: the I2 latch refused. */
+    ALREADY_APPENDED
   }
 
   /** The last slot decision, exposed so node-app can write a led-slot denominator row. */
@@ -1681,7 +1683,7 @@ public final class ForgeLoop {
                 "⏭️  [forge] pool=%s slot=%d refused: a block for this slot was already appended"
                     + " (I2 latch)",
                 poolLabel, slot));
-        lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+        lastDecision = new ForgeDecision(slot, OutcomeReason.ALREADY_APPENDED);
         return Optional.empty();
       }
       if (!chainDb.addBlockTimed(

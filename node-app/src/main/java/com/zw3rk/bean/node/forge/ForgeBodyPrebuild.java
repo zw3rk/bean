@@ -279,6 +279,10 @@ public final class ForgeBodyPrebuild {
   private volatile long lastBuildNanos;
   private volatile RearmSignal rearmSignal;
 
+  // ---- item 3: the speculative shadow shares this executor ---------------------------------
+  /** Called once per armed slot, right after the plain pre-build was requested; null = none. */
+  private volatile java.util.function.LongConsumer speculativeArm;
+
   /** What the re-arm watches: the slot, its boundary, the clock, the last reconcile count seen. */
   private record Armed(
       long slot, java.time.Instant start, java.time.InstantSource clock, long lastSeen) {
@@ -350,6 +354,31 @@ public final class ForgeBodyPrebuild {
     this.rearmSignal = signal;
   }
 
+  /**
+   * Item 3: be told each time {@link #prebuild(long, java.time.Instant, java.time.InstantSource)}
+   * arms a slot, AFTER the plain request was made (so speculation can never precede it).
+   */
+  public void onArm(java.util.function.LongConsumer hook) {
+    this.speculativeArm = hook;
+  }
+
+  /**
+   * Item 3 (M1): run a speculative task on THIS pre-build executor, serialized with the plain
+   * pre-builds, so shadow mode adds no concurrent CPU load to the pre-build window. The worker is
+   * one thread, so a plain build that is in flight or already queued runs before the task starts,
+   * and a plain request that arrives while the task runs queues right behind it (it is never
+   * dropped; it waits at most the rest of one speculative build). The shadow only submits after the
+   * slot's plain pre-build was requested ({@link #onArm}), so the plain build is always ahead in
+   * the queue. The task runs inline on the test runner when one is set.
+   */
+  public void submitSpeculative(Runnable task) {
+    try {
+      (runner != null ? runner : executor()).execute(task);
+    } catch (RuntimeException e) {
+      // shut down: speculation is optional
+    }
+  }
+
   /** Whether the re-arm will act: pre-build on, flag set, signal wired. */
   public boolean rearmActive() {
     return enabled() && rearmSignal != null && rearmConfigured();
@@ -381,6 +410,10 @@ public final class ForgeBodyPrebuild {
       }
     }
     request(slot, false);
+    java.util.function.LongConsumer arm = speculativeArm;
+    if (arm != null) {
+      arm.accept(slot);
+    }
   }
 
   /**

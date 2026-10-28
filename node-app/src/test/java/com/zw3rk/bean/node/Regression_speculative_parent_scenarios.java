@@ -28,6 +28,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -35,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.PendingParent;
+import com.zw3rk.bean.node.forge.PendingParentFeed;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -107,12 +109,28 @@ final class Regression_speculative_parent_scenarios {
     final AtomicInteger ebPrepared = new AtomicInteger();
     final AtomicInteger ebDelivered = new AtomicInteger();
     final ProducerWiring.ForgeBody body;
+    // Manual mode: the pre-build executor only queues; the test drains it.
+    final java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
     List<Mempool.Tx> hTxs;
     byte[] hHash = hash(77);
 
     World() {
+      this(false, false);
+    }
+
+    World(boolean refScripts, boolean manual) {
       for (int i = 0; i < HELD; i++) {
-        txs[i] = spending(filled(32, (i % 250) + 1, i / 250), 0, -1);
+        // With reference scripts, held txs 300..319 each reference a 100 kB reference script, so
+        // their sum crosses the per-block cap and the budget walk cuts the candidate list.
+        txs[i] =
+            refScripts && i >= 300 && i < 320
+                ? withReference(filled(32, (i % 250) + 1, i / 250), refId(i))
+                : spending(filled(32, (i % 250) + 1, i / 250), 0, -1);
+        if (refScripts && i >= 300 && i < 320) {
+          utxo.put(
+              new Transaction.Input(refId(i), 0),
+              new UtxoEntry(5_000L, null, MultiAsset.EMPTY, 100_000));
+        }
       }
       for (int i = 0; i < CHILDREN; i++) {
         children[i] = child(txIdOf(txs[i])); // children of held 0..4
@@ -154,7 +172,14 @@ final class Regression_speculative_parent_scenarios {
               400L,
               new ForgeBodyPrebuild.Stats(),
               eb.prebuilder(),
-              Runnable::run);
+              manual ? queue::add : Runnable::run);
+    }
+
+    /** Run everything the executor queued (FIFO), including what the tasks queue. */
+    void drain() {
+      while (!queue.isEmpty()) {
+        queue.poll().run();
+      }
     }
 
     /** Counts the EB prepare / deliver calls (the unreserved build and the hit hand-off). */
@@ -259,9 +284,18 @@ final class Regression_speculative_parent_scenarios {
 
   private String saved;
 
+  // The shadow counters are process-wide; a test reads its own delta.
+  private Map<String, Long> baseline = Map.of();
+
+  private long dc(String key) {
+    return ProducerWiring.SPECULATIVE_STATS.count(key) - baseline.getOrDefault(key, 0L);
+  }
+
   @BeforeEach
   void save() {
     saved = System.getProperty(SpeculativeShadow.PROPERTY);
+    baseline = ProducerWiring.SPECULATIVE_STATS.snapshot();
+    PendingParentFeed.shared().clear();
   }
 
   @AfterEach
@@ -279,12 +313,18 @@ final class Regression_speculative_parent_scenarios {
    * and otherwise at S on T.
    */
   private static Outcome run(boolean shadow, Content content, long dh, long db, long da) {
+    return run(shadow, content, dh, db, da, false);
+  }
+
+  private static Outcome run(
+      boolean shadow, Content content, long dh, long db, long da, boolean refScripts) {
     if (shadow) {
       System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
     } else {
       System.clearProperty(SpeculativeShadow.PROPERTY);
     }
-    World w = new World();
+    PendingParentFeed.shared().clear();
+    World w = new World(refScripts, false);
     w.makeH(content);
     SpeculativeShadow spec = w.body.speculative();
     assertEquals(shadow, spec != null);
@@ -292,19 +332,28 @@ final class Regression_speculative_parent_scenarios {
     long bodyAt = -dh + db;
     long adoptAt = bodyAt + da;
     boolean adoptedBeforeForge = adoptAt <= WAIT_MS; // the pending wait reaches it
-    boolean feedBeforeForge = bodyAt <= Math.max(adoptAt, 0);
-    w.triggerPrebuild(); // the plain pre-build at S-400 on T
-    boolean feedFirst = bodyAt <= adoptAt;
-    if (feedFirst && feedBeforeForge && spec != null) {
-      spec.onPendingParent(SLOT, w.pendingParent(content));
+    long forgeAt = adoptedBeforeForge ? Math.max(adoptAt, 0) : 0;
+    boolean offered = bodyAt <= forgeAt;
+    // The events in time order; at a tie the offer goes first, then the trigger, then the adoption.
+    // The plain pre-build trigger (S-400) is what arms the speculation.
+    record Ev(long at, int prio, Runnable run) {}
+    List<Ev> events = new ArrayList<>();
+    events.add(new Ev(-400, 1, w::triggerPrebuild));
+    if (offered) {
+      events.add(
+          new Ev(bodyAt, 0, () -> PendingParentFeed.shared().offer(w.pendingParent(content))));
     }
     if (adoptedBeforeForge) {
-      w.adopt();
+      events.add(new Ev(adoptAt, 2, w::adopt));
     }
-    if (!feedFirst && feedBeforeForge && spec != null) {
-      spec.onPendingParent(SLOT, w.pendingParent(content)); // the body came after the adoption
+    events.sort(java.util.Comparator.comparingLong(Ev::at).thenComparingInt(Ev::prio));
+    for (Ev e : events) {
+      e.run().run();
     }
     List<RawTx> forged = w.atSlot();
+    if (spec != null) {
+      spec.sweep(SLOT + 1); // the slot is over: a first attempt that never saw H is counted
+    }
     Map<String, Long> delta = new java.util.TreeMap<>();
     if (spec != null) {
       spec.stats()
@@ -313,8 +362,10 @@ final class Regression_speculative_parent_scenarios {
       delta.values().removeIf(v -> v == 0L);
     }
     // The independent oracle: the speculation is VALID iff its content could be speculated on, the
-    // body was in before the adoption, and the adoption landed within the wait.
-    boolean valid = content.eligible && feedFirst && feedBeforeForge && adoptedBeforeForge;
+    // speculative build ran while the tip was still T (at the later of the body's arrival and the
+    // arm at S-400), the body was offered, and the adoption landed within the wait.
+    boolean valid =
+        content.eligible && offered && adoptedBeforeForge && Math.max(bodyAt, -400) <= adoptAt;
     List<byte[]> bodies = new ArrayList<>();
     for (RawTx t : forged) {
       bodies.add(t.body());
@@ -326,6 +377,7 @@ final class Regression_speculative_parent_scenarios {
     if (spec != null) {
       spec.close();
     }
+    PendingParentFeed.shared().clear();
     return o;
   }
 
@@ -446,7 +498,7 @@ final class Regression_speculative_parent_scenarios {
 
   @Test
   void plainParentAgrees_theSpeculativeBodyIsTheFreshPackOnTheAdoptedParent() {
-    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 600, 50, 100);
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 300, 50, 100);
     assertEquals(1, d(on, "eligible"));
     assertEquals(1, d(on, "built"));
     assertEquals(1, d(on, "gate_pass"));
@@ -456,7 +508,7 @@ final class Regression_speculative_parent_scenarios {
 
   @Test
   void conflictingParentStillAgrees_conflictsAndTheirDescendantsAreLeftOut() {
-    Outcome on = run(true, Content.CONFLICT_WITH_DESCENDANTS, 600, 50, 100);
+    Outcome on = run(true, Content.CONFLICT_WITH_DESCENDANTS, 300, 50, 100);
     assertEquals(
         1, d(on, "agree"), "the optimistic set predicted the real reconcile: " + on.delta());
   }
@@ -492,7 +544,7 @@ final class Regression_speculative_parent_scenarios {
 
   @Test
   void aParentAdoptedAfterTheWaitMakesTheSlotForgeOnT_andIsSkippedNotCounted() {
-    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 600, 50, 1000);
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 300, 50, 1000);
     assertFalse(on.slotAdopted());
     assertEquals(1, d(on, "skipped:tip-not-h"));
     assertEquals(0, d(on, "eligible"));
@@ -540,6 +592,100 @@ final class Regression_speculative_parent_scenarios {
     w.body.prebuild().close();
   }
 
+  @Test
+  void referenceScriptsInTheHeldSet_theBudgetWalkAgreesBetweenSpeculationAndFreshPack() {
+    Outcome on = run(true, Content.PLAIN_WITH_DESCENDANTS, 300, 50, 100, true);
+    assertEquals(1, d(on, "agree"), on.delta().toString());
+    assertEquals(0, d(on, "gate_pass_invalid"));
+    Outcome conflict = run(true, Content.CONFLICT_WITH_DESCENDANTS, 300, 50, 100, true);
+    assertEquals(1, d(conflict, "agree"), conflict.delta().toString());
+  }
+
+  @Test
+  void aBuildStillInFlightAtTheSlotIsAMissWithItsReason_andItsLateResultIsNeverKept() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World(false, true);
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    w.triggerPrebuild();
+    w.drain(); // the plain pre-build runs first
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    assertEquals(1, w.queue.size(), "the speculative build is queued on the shared executor");
+    w.adopt();
+    w.atSlot(); // the slot arrives while the build has not started
+    // The build and the comparison both queue on the shared executor, build first. The build finds
+    // its offer consumed and keeps nothing; the comparison names the miss.
+    w.drain();
+    assertEquals(1, dc("disagree:no-candidate(queued)"));
+    assertEquals(0, dc("built"), spec.stats().snapshot().toString());
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void aNewerOfferSupersedes_oneQueuedTaskAndOnlyTheLatestOfferIsBuilt() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World(false, true);
+    w.makeH(Content.DONATION); // would count ineligible:h-donation if it were ever built
+    PendingParent donation = w.pendingParent(Content.DONATION);
+    PendingParent stale = // another block at the same height: a different hash
+        new PendingParent(hash(66), hash(0), SLOT - 1, 1, 0, false, false, donation.txs());
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    w.triggerPrebuild();
+    w.drain();
+    PendingParentFeed.shared().offer(stale);
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    assertEquals(1, w.queue.size(), "the queue is bounded to one task");
+    w.drain();
+    assertEquals(0, dc("ineligible:h-donation"), "the stale offer is never built");
+    assertEquals(1, dc("built"));
+    w.adopt();
+    w.atSlot();
+    w.drain(); // the comparison runs on the shared executor too
+    assertEquals(1, dc("agree"), spec.stats().snapshot().toString());
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void aTipMovedReforgeOnHIsTheAttemptThatIsCompared() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World();
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    w.triggerPrebuild();
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    w.atSlot(); // the first attempt builds on T: nothing is consumed
+    assertEquals(0, dc("eligible"));
+    w.adopt();
+    w.atSlot(); // the re-forge on H
+    assertEquals(1, dc("eligible"));
+    assertEquals(1, dc("agree"), spec.stats().snapshot().toString());
+    spec.sweep(SLOT + 1);
+    assertEquals(0, dc("skipped:tip-not-h"), "H was forged on after all");
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void aSlotWhoseSupplierIsNeverCalledIsCountedStaleAndCleared() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World();
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    SpeculativeShadow spec = w.body.speculative();
+    w.triggerPrebuild();
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    spec.arm(SLOT + 10); // the next led slot: the old one is over and was never forged
+    assertEquals(1, dc("skipped:stale"));
+    w.body.prebuild().close();
+    spec.close();
+  }
+
   // ---- fixtures ------------------------------------------------------------------------------
 
   private static byte[] hash(int n) {
@@ -552,11 +698,11 @@ final class Regression_speculative_parent_scenarios {
 
   /** A transaction spending output 0 of a held parent: its script-locked output, witnessed. */
   private static byte[] child(byte[] parentTxId) {
-    return tx(parentTxId, 0, -1, -1, 0, true);
+    return tx(parentTxId, 0, -1, -1, 0, true, null);
   }
 
   private static byte[] spending(byte[] inputId, int index, long invalidHereafter) {
-    return tx(inputId, index, invalidHereafter, -1, 0, false);
+    return tx(inputId, index, invalidHereafter, -1, 0, false, null);
   }
 
   /**
@@ -564,7 +710,7 @@ final class Regression_speculative_parent_scenarios {
    * from a reward account), 22 (a donation of 1) or 4 (a stake-registration certificate).
    */
   private static byte[] withExtra(byte[] inputId, int key, int unused) {
-    return tx(inputId, 0, -1, key, unused, false);
+    return tx(inputId, 0, -1, key, unused, false, null);
   }
 
   private static final byte[] NATIVE_SCRIPT_PREIMAGE = {0x00, (byte) 0x82, 0x01, (byte) 0x80};
@@ -582,9 +728,27 @@ final class Regression_speculative_parent_scenarios {
     return address;
   }
 
+  /** A transaction spending {@code inputId} and referencing {@code refInput} (a script UTxO). */
+  private static byte[] withReference(byte[] inputId, byte[] refInput) {
+    return tx(inputId, 0, -1, -1, 0, false, refInput);
+  }
+
+  private static byte[] refId(int i) {
+    byte[] a = filled(32, 0x22, i);
+    a[0] = 0x22;
+    return a;
+  }
+
   private static byte[] tx(
-      byte[] inputId, int index, long invalidHereafter, int extraKey, int u, boolean witnessed) {
-    int keys = 3 + (invalidHereafter >= 0 ? 1 : 0) + (extraKey >= 0 ? 1 : 0);
+      byte[] inputId,
+      int index,
+      long invalidHereafter,
+      int extraKey,
+      int u,
+      boolean witnessed,
+      byte[] refInput) {
+    int keys =
+        3 + (invalidHereafter >= 0 ? 1 : 0) + (extraKey >= 0 ? 1 : 0) + (refInput != null ? 1 : 0);
     CborWriter body =
         new CborWriter()
             .writeMapHeader(keys)
@@ -604,6 +768,9 @@ final class Regression_speculative_parent_scenarios {
             .writeUInt(0);
     if (invalidHereafter >= 0) {
       body.writeUInt(3).writeUInt(invalidHereafter);
+    }
+    if (refInput != null) {
+      body.writeUInt(18).writeArrayHeader(1).writeArrayHeader(2).writeBytes(refInput).writeUInt(0);
     }
     if (extraKey == 5) {
       body.writeUInt(5).writeMapHeader(1).writeBytes(filled(29, 0xE0, 1)).writeUInt(1);

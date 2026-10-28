@@ -1,0 +1,116 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import com.zw3rk.bean.node.forge.PendingParent;
+import com.zw3rk.bean.node.forge.PendingParentFeed;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
+
+/**
+ * The follow paths' side of the pending-parent seam (plan item 3): a fetched block whose body was
+ * hash-verified and which extends our tip is offered to {@link PendingParentFeed} BEFORE the ledger
+ * and {@code addBlock} see it. Fire-and-forget: nothing here throws into the follow path, decodes a
+ * transaction, or waits; adoption is untouched.
+ */
+final class PendingParentOffers {
+
+  private PendingParentOffers() {}
+
+  /**
+   * Offer {@code header}'s verified block when it is exactly one above {@code chainDb}'s tip. Free
+   * when nobody subscribed (shadow off).
+   */
+  static void offerFetched(ChainDb chainDb, BlockHeader header, BlockView view) {
+    PendingParentFeed feed = PendingParentFeed.shared();
+    if (!feed.hasSubscribers()) {
+      return;
+    }
+    try {
+      Optional<StoredBlock> tip = chainDb.tip();
+      if (tip.isEmpty() || !Arrays.equals(tip.get().hash(), header.prevHash())) {
+        return; // not the pending block above our tip
+      }
+      feed.offer(
+          new PendingParent(
+              header.headerHash(),
+              header.prevHash(),
+              header.slot(),
+              header.blockNo(),
+              feed.epochOf(header.slot()),
+              leiosCertified(header),
+              feed.isOwnIssuer(header.issuerVkeyHash()),
+              lazyTxs(view)));
+    } catch (RuntimeException e) {
+      // the seam must never disturb the follow path
+    }
+  }
+
+  /** The header's leios_certified flag; unknown reads as certified (never speculate on it). */
+  private static boolean leiosCertified(BlockHeader header) {
+    if (!header.hasLeiosHeaderExtension()) {
+      return false;
+    }
+    try {
+      return PraosHeaderCodec.readForSummary(
+              new CborReader(MemorySegment.ofArray(header.rawHeader())), header.eraIndex())
+          .leiosCertified();
+    } catch (RuntimeException e) {
+      return true;
+    }
+  }
+
+  /** Decoded on the shadow worker, never on the follow thread. */
+  private static Supplier<List<Mempool.Tx>> lazyTxs(BlockView view) {
+    return () -> {
+      ConwayBlockBody body = ConwayShapedBody.of(view);
+      List<Mempool.Tx> out = new ArrayList<>(body.transactions().size());
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (bt.decodeFailure() != null) {
+          throw bt.decodeFailure();
+        }
+        CborWriter w =
+            new CborWriter()
+                .writeArrayHeader(4)
+                .writeEncoded(bt.bodyBytes())
+                .writeEncoded(bt.witnessBytes())
+                .writeBool(bt.valid());
+        if (bt.auxBytes() == null) {
+          w.writeNull();
+        } else {
+          w.writeEncoded(bt.auxBytes());
+        }
+        out.add(Mempool.Tx.decode(w.toByteArray()));
+      }
+      return out;
+    };
+  }
+}

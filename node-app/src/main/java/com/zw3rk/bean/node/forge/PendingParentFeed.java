@@ -16,25 +16,41 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.LongUnaryOperator;
 
 /**
  * The seam that hands the verified-but-unadopted body of H to the speculative pre-build (plan item
- * 3). The block-fetch side calls {@link #offer} the moment H's body is hash-verified; the
- * speculative build subscribes with {@link #subscribe}. Holds at most the latest offer (I6).
+ * 3). The block-fetch paths call {@link #offer} the moment H's body is hash-verified and BEFORE the
+ * ledger and {@code addBlock}; every pool's speculative build subscribes. Holds at most the latest
+ * offer (I6).
  *
- * <p>Nothing in the live follow path offers yet: {@link #attached()} stays false until a producer
- * of offers is registered, and the boot line says so ({@code shadow(no-feed)}).
+ * <p>One feed per process ({@link #shared()}): the follow paths are process-wide and pools are
+ * many. {@link #offer} is fire-and-forget: it never throws into the fetch path and never blocks it
+ * on a consumer's work (a consumer only records the offer and queues its build).
  */
 public final class PendingParentFeed {
 
-  private final AtomicReference<PendingParent> latest = new AtomicReference<>();
-  private final AtomicReference<Consumer<PendingParent>> subscriber = new AtomicReference<>();
-  private final AtomicBoolean attached = new AtomicBoolean();
+  private static final PendingParentFeed SHARED = new PendingParentFeed();
 
-  /** A fetcher announces that it will call {@link #offer}. */
+  /** The process-wide feed. */
+  public static PendingParentFeed shared() {
+    return SHARED;
+  }
+
+  private final AtomicReference<PendingParent> latest = new AtomicReference<>();
+  private final CopyOnWriteArrayList<Consumer<PendingParent>> subscribers =
+      new CopyOnWriteArrayList<>();
+  private final AtomicBoolean attached = new AtomicBoolean();
+  private final Set<String> ownIssuers = ConcurrentHashMap.newKeySet();
+  private volatile LongUnaryOperator epochOf = slot -> -1L;
+
+  /** A shadow is wired: the follow paths offer, so the feed is live. */
   public void attachProducer() {
     attached.set(true);
   }
@@ -43,15 +59,45 @@ public final class PendingParentFeed {
     return attached.get();
   }
 
+  /** Whether anyone listens; the follow paths skip all work when nobody does. */
+  public boolean hasSubscribers() {
+    return !subscribers.isEmpty();
+  }
+
   public void subscribe(Consumer<PendingParent> consumer) {
-    subscriber.set(consumer);
+    subscribers.add(consumer);
+  }
+
+  public void unsubscribe(Consumer<PendingParent> consumer) {
+    subscribers.remove(consumer);
+  }
+
+  /** The hex of an issuer vkey hash (the pool id) of one of OUR pools. */
+  public void registerOwnIssuer(byte[] issuerVkeyHash) {
+    ownIssuers.add(java.util.HexFormat.of().formatHex(issuerVkeyHash));
+  }
+
+  public boolean isOwnIssuer(byte[] issuerVkeyHash) {
+    return ownIssuers.contains(java.util.HexFormat.of().formatHex(issuerVkeyHash));
+  }
+
+  /** slot -> epoch (the wiring's {@code EpochSchedule}); unknown before it is set. */
+  public void setEpochOf(LongUnaryOperator epochOf) {
+    this.epochOf = epochOf;
+  }
+
+  public long epochOf(long slot) {
+    try {
+      return epochOf.applyAsLong(slot);
+    } catch (RuntimeException e) {
+      return -1L;
+    }
   }
 
   /** H's body was fetched and hash-verified; never throws into the fetch path. */
   public void offer(PendingParent parent) {
     latest.set(parent);
-    Consumer<PendingParent> s = subscriber.get();
-    if (s != null) {
+    for (Consumer<PendingParent> s : subscribers) {
       try {
         s.accept(parent);
       } catch (RuntimeException e) {
@@ -63,5 +109,10 @@ public final class PendingParentFeed {
   /** The latest offer, or null. */
   public PendingParent latest() {
     return latest.get();
+  }
+
+  /** Forget the latest offer (tests, and slot hygiene). */
+  public void clear() {
+    latest.set(null);
   }
 }

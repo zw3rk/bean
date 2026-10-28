@@ -153,12 +153,12 @@ final class ForgeFastPathsLineTest {
       System.setProperty(key, "shadow");
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=shadow(no-feed)"));
+              .endsWith(" speculative=shadow"));
       // `on` is explicit configuration, and it is reported as what runs: nothing forges it yet.
       System.setProperty(key, "on");
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" speculative=shadow(on requested, speculative forge not wired; no-feed)"));
+              .endsWith(" speculative=shadow(on requested, speculative forge not wired)"));
       // A mempool-less producer has nothing to speculate on.
       System.setProperty(key, "shadow");
       assertTrue(
