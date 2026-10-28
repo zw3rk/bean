@@ -50,9 +50,17 @@ public final class ForgeBodyPrebuild {
 
   public static final long DEFAULT_PREBUILD_MS = 400L;
 
-  /** A computed body: the RB txs, the EB overflow, and the telemetry deferred to the slot. */
+  /**
+   * A computed body: the RB txs, the EB overflow, and every slot-time effect the computation would
+   * have had (log lines, the forge tick line, one-shot flags, run against the live telemetry sink)
+   * plus the registration-refusal counts it earned. A pre-build records them; a hit applies them
+   * once at the slot; a miss never does.
+   */
   public record Built(
-      List<RawTx> txs, List<Mempool.Tx> ebOverflow, List<Runnable> deferredTelemetry) {}
+      List<RawTx> txs,
+      List<Mempool.Tx> ebOverflow,
+      List<java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeTelemetrySink>> effects,
+      Mempool.RegistrationRefusals refusalsDelta) {}
 
   /** The outcome of consulting the cache: a body (hit) or null with the miss status. */
   public record Take(Built built, String status) {}
@@ -217,7 +225,8 @@ public final class ForgeBodyPrebuild {
     if (e == null) {
       reason = inflightSlot.get() == slot ? "inflight" : "none";
     } else if (e.slot() != slot) {
-      reason = "slot";
+      // A leftover for another slot: this slot's own pre-build cached nothing.
+      reason = "none";
     } else {
       ForgeBodyKey now = keyAt.apply(slot);
       String diff = now == null ? "no-key" : e.key().firstDifference(now);

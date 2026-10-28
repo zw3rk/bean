@@ -739,6 +739,19 @@ public final class Mempool {
     public long boundaryWithheld() {
       return boundaryWithheld.get();
     }
+
+    /**
+     * Add every counter of {@code other} to this one. A pre-built forge body counts into a scratch
+     * instance, and a hit adds it here, at the slot, exactly once.
+     */
+    public void addAll(RegistrationRefusals other) {
+      for (int i = 0; i < counts.length(); i++) {
+        counts.addAndGet(i, other.counts.get(i));
+      }
+      boundaryEmptyBodies.addAndGet(other.boundaryEmptyBodies.get());
+      epochUnknownEmptyBodies.addAndGet(other.epochUnknownEmptyBodies.get());
+      boundaryWithheld.addAndGet(other.boundaryWithheld.get());
+    }
   }
 
   private final RegistrationRefusals registrationRefusals = new RegistrationRefusals();
@@ -1050,6 +1063,30 @@ public final class Mempool {
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
+    /** This state counting its refusals into {@code refusals} instead (a pre-build's scratch). */
+    public ForgeValidationState withRefusals(RegistrationRefusals refusals) {
+      return new ForgeValidationState(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource,
+          refusals,
+          hardForkBase,
+          forgeEpoch,
+          enactedGovView,
+          ledgerEpoch,
+          ratifyEnteredEpoch,
+          boundaryClock,
+          governanceSource);
+    }
+
     ForgeValidationState inForgeEpoch(long epoch) {
       return new ForgeValidationState(
           base,
