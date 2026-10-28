@@ -527,6 +527,8 @@ final class Regression_prebuild_forge_body {
       System.setErr(oldErr);
     }
     return java.util.Arrays.asList(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"));
+  }
+
   // ── default-off per-phase timers ──────────────────────────────────────────────────────────────
 
   @Test

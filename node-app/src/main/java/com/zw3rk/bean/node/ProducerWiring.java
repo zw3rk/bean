@@ -1659,12 +1659,12 @@ final class ProducerWiring {
       // (ouroboros-consensus release-ouroboros-consensus-4.2.0.0, NodeKernel.hs:675-707,
       // getSnapshotFor); the held set itself only moves when the crossing block is applied.
       BlockValidator.Rules ticked = rulesForSlot == null ? null : rulesForSlot.apply(slot);
+      ph.mark("rulesForSlot"); // the NDC-B22/epoch checks above and the rules-for-slot lookup
       if (ticked != null
           && ticked.params() != null
           && parentState != null
           && (ticked.major() != parentState.protocolMajor()
               || !java.util.Objects.equals(ticked.params(), parentState.pparams()))) {
-        ph.mark("rejudge"); // the rules-for-slot lookup
         List<Mempool.Tx> rejudged =
             mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
         if (rejudged == null) {
