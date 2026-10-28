@@ -57,10 +57,10 @@ class ForgeSloTest(unittest.TestCase):
 
     def test_log_total_overrides_stage_sum(self):
         # The stage columns of the healthy file are ~20 ms; the log says slot 1000 took 200 ms.
-        code, out, _ = run("--csv", fx("good-30col.csv"), "--log", fx("node.log"), "--p90-max", "30")
+        code, out, _ = run("--csv", fx("good-30col.csv"), "--log", fx("node-log.txt"), "--p90-max", "30")
         self.assertEqual(code, 1, out)
         self.assertIn("10 from the log, 0 from stage columns", out)
-        code, out, _ = run("--csv", fx("good-30col.csv"), "--log", fx("node.log"), "--p90-max", "60")
+        code, out, _ = run("--csv", fx("good-30col.csv"), "--log", fx("node-log.txt"), "--p90-max", "60")
         self.assertEqual(code, 0, out)
 
     def test_since_narrows_the_window(self):
