@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePendingWait;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import com.zw3rk.bean.node.forge.ForgeReconcileWait;
 import com.zw3rk.bean.node.forge.ForgeTxFacts;
 
 /**
@@ -45,6 +46,7 @@ final class ForgeFastPaths {
    * @param poisonBenchEnforcing whether the bench filter is in the body build
    * @param spinToBoundary {@code --forge-spin-to-boundary}
    * @param spinPreBoundaryMs {@code --forge-spin-pre-boundary-ms}
+   * @param reconcileWaitMs the bound of the E27 mempool-reconcile wait (0 = off)
    */
   static String line(
       ProducerWiring.ForgeBody body,
@@ -55,7 +57,8 @@ final class ForgeFastPaths {
       boolean poisonBenchWired,
       boolean poisonBenchEnforcing,
       boolean spinToBoundary,
-      long spinPreBoundaryMs) {
+      long spinPreBoundaryMs,
+      long reconcileWaitMs) {
     String prebuild =
         body.prebuild().enabled()
             ? "on("
@@ -124,6 +127,8 @@ final class ForgeFastPaths {
         + " txFacts="
         + ForgeTxFacts.describe(mempoolPresent)
         + " speculative="
-        + speculative;
+        + speculative
+        + " reconcileWait="
+        + ForgeReconcileWait.describe(reconcileWaitMs);
   }
 }
