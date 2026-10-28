@@ -174,7 +174,7 @@ tasks.register<Test>("forgeBench") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     useJUnitPlatform()
     filter { includeTestsMatching("*ForgeBodyBench") }
-    environment("BEAN_FORGE_BENCH", System.getenv("BEAN_FORGE_BENCH") ?: "1")
+    environment("BEAN_FORGE_BENCH", "1")
     testLogging {
         showStandardStreams = true
         events("passed", "failed", "skipped")

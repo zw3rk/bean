@@ -243,7 +243,7 @@ forge-bench:
 	@mkdir -p build/forge-bench
 	@rm -f build/forge-bench/report.txt
 	BEAN_FORGE_BENCH=1 BEAN_FORGE_BENCH_REPORT='$(CURDIR)/build/forge-bench/report.txt' \
-	  timeout $(FORGE_BENCH_TIMEOUT) $(GRADLE) --no-daemon --max-workers=1 :node-app:forgeBench \
+	  timeout -k 30 $(FORGE_BENCH_TIMEOUT) $(GRADLE) --no-daemon --max-workers=1 :node-app:forgeBench \
 	  2>&1 | tee build/forge-bench/gradle.log; test $${PIPESTATUS[0]} -eq 0
 	@cat build/forge-bench/report.txt
 
