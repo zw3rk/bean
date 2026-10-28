@@ -75,6 +75,13 @@ final class ProducerWiring {
   private static final com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats PREBUILD_STATS =
       new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats();
 
+  /** Outcomes of the leader-slot wait for a known-but-unadopted block, shared by every pool. */
+  private static final com.zw3rk.bean.node.forge.ForgePendingWait.Stats PENDING_WAIT_STATS =
+      new com.zw3rk.bean.node.forge.ForgePendingWait.Stats();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean PENDING_WAIT_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private static final java.util.concurrent.atomic.AtomicBoolean PREBUILD_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -2568,6 +2575,10 @@ final class ProducerWiring {
     // MultiPeerSelection with ChainOrder.conway()), so the forge gate's equal-height VRF tiebreak
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
+    // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long for
+    // a validated-but-unadopted block, then forge on the newest tip. On, a strictly higher peer
+    // chain no longer skips the slot (TIP_TOO_STALE); off, the skip is as before.
+    final long pendingWaitMs = com.zw3rk.bean.node.forge.ForgePendingWait.configuredWaitMs();
     java.util.function.BooleanSupplier chainMayForge =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
@@ -2633,7 +2644,10 @@ final class ProducerWiring {
                     bestCand,
                     abandonOwnForkAtEqualHeight,
                     forgeChainOrder,
-                    following);
+                    following,
+                    // A strictly higher validated chain is a pending block: the leader-only
+                    // ForgePendingWait gate waits for it, then forges on the newest tip.
+                    pendingWaitMs > 0);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
@@ -2946,11 +2960,23 @@ final class ProducerWiring {
               + "=true — a led slot whose mempool is behind"
               + " will be taken with an EMPTY body rather than skipped (outside a reorg).");
     }
+    // Outermost: wait for a known pending block first, so every inner gate (partition veto,
+    // mempool readiness, fork choice) sees the tip we will build on. null/0 ⇒ verbatim.
     ForgeLoop.ForgeableGate forgeableGate =
-        composeMempoolReadiness(
-            composePartitionVeto(composedGate, partitionVetoMode, partitionState),
-            mempool,
-            emptyOnUnreconciled);
+        com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
+            composeMempoolReadiness(
+                composePartitionVeto(composedGate, partitionVetoMode, partitionState),
+                mempool,
+                emptyOnUnreconciled),
+            chainDb,
+            bestCandidateView,
+            s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
+            pendingWaitMs,
+            PENDING_WAIT_STATS);
+    if (pendingWaitMs > 0 && PENDING_WAIT_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-pending-wait", PENDING_WAIT_STATS::prometheus);
+    }
     // #104 forge-thread consolidation: build each pool's forge state in the loop, then drive ALL of
     // them from ONE shared platform thread (ProducerService.runConsolidated) — instead of one
     // busy-spinning platform thread per pool. With 20 pools × 2 producers = 40 threads contending

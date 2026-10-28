@@ -410,6 +410,28 @@ slot's leader.
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
 
+## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
+
+With the body pre-built, our block leaves about 10 ms after the slot starts, while other pools'
+blocks reach our tip about 1 s after theirs. A block of slot S-1 is often known (a validated
+candidate) but not yet adopted when our slot S starts. A sibling published then is a VRF race we
+lose half the time.
+
+- `-Dcardano.bean.forge.waitForPendingMs=N` (default 400; `0` turns it off). At a slot a local pool
+  leads, if the best validated candidate chain is strictly higher than the ChainDb tip and its tip
+  slot is before the led slot, the forge waits (on the ChainDb tip-change signal, no polling) until
+  the tip reaches that height. The wait is bounded by N ms and by the time left in the slot minus
+  150 ms for one build. It then forges on whatever the tip is: the new tip if the block arrived,
+  otherwise the current one. The pre-built body is keyed by tip, so a moved tip builds fresh.
+- On, the legacy gate no longer skips a leader slot because a validated peer chain is higher
+  (`TIP_TOO_STALE`, "provably behind the network by height"): it waits, then forges. Off, that skip
+  is as before. The caught-up gate, the equal-height VRF fork gate (`ON_WORSE_FORK`) and the
+  private-fork guard are unchanged.
+- Log: `slot S: waiting up to N ms for pending block B (tip T)`, then `pending block B adopted
+  after N ms` or `pending block B timed out after N ms, forging on tip T`.
+- Metrics: `bean_forge_pending_wait_total{outcome=adopted|timeout|none}` (none = a led slot with
+  nothing pending) and `bean_forge_pending_wait_ms_total`.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key

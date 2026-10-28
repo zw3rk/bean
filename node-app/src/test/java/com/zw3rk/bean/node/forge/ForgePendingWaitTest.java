@@ -1,0 +1,270 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.ChainOrder;
+import com.zw3rk.bean.consensus.ForgeLoop;
+import com.zw3rk.bean.consensus.LeiosHeaderMode;
+import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.ForgeSyncGate;
+import com.zw3rk.bean.node.ForgeSyncGate.BestCandidateTip;
+import com.zw3rk.bean.node.ForgeSyncGate.LegacySkip;
+import com.zw3rk.bean.node.NodeConfig.ForgeVetoMode;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * A block bean already knows (a validated candidate higher than its tip, from an earlier slot) but
+ * has not adopted when its own slot starts: the leader-only gate waits for it, then forges on the
+ * newest tip. Never gives the slot up.
+ */
+final class ForgePendingWaitTest {
+
+  private static final long SLOTS_PER_KES_PERIOD = 129_600;
+  private static final Ratio ONE = Ratio.of(1, 1);
+  private static final byte[] NONCE = bytes(4, 32);
+  private static final long LED_SLOT = 111;
+  private static final long PENDING_SLOT = 108;
+  private static final long NO_LIMIT = Long.MAX_VALUE / 2;
+
+  private static BestCandidateTip candidate(long blockNo, long slot) {
+    return new BestCandidateTip(
+        new SelectView(blockNo, slot, new byte[0], 0, new byte[0]), bytes(9, 32));
+  }
+
+  /** Adds the pending block (height 1, slot 108) to the chain after {@code delayMs}. */
+  private static Thread adoptLater(ChainDb db, long delayMs, byte[] hash) {
+    Thread t =
+        new Thread(
+            () -> {
+              try {
+                Thread.sleep(delayMs);
+              } catch (InterruptedException e) {
+                return;
+              }
+              var tip = db.tip().orElseThrow();
+              db.addBlock(
+                  new ChainDb.Block(
+                      tip.blockNo() + 1,
+                      PENDING_SLOT,
+                      hash,
+                      tip.hash(),
+                      new byte[] {1},
+                      new byte[] {2}));
+            });
+    t.start();
+    return t;
+  }
+
+  @Test
+  void pendingBlockAdoptedWithinTheBoundIsBuiltOn(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // tip: height 0, slot 100
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 2_000, stats));
+    List<byte[]> pushed = new ArrayList<>();
+    loop.setBlockPushSink((h, b) -> pushed.add(h));
+    byte[] pendingHash = bytes(77, 32);
+    Thread t = adoptLater(loop.chainDb(), 150, pendingHash);
+
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    t.join();
+
+    assertArrayEquals(pendingHash, f.prevHash(), "built on the block that was pending");
+    assertEquals(2, f.blockNo());
+    assertEquals(1, pushed.size(), "exactly one block");
+    assertEquals(1, stats.adopted());
+    assertEquals(0, stats.timeout());
+    assertTrue(stats.waitedMs() >= 100, "it really waited: " + stats.waitedMs());
+  }
+
+  @Test
+  void pendingBlockNotAdoptedInTimeForgesOnTheCurrentTip(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    var oldTip = loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 120, stats));
+
+    long t0 = System.nanoTime();
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    long ms = (System.nanoTime() - t0) / 1_000_000L;
+
+    assertArrayEquals(oldTip.hash(), f.prevHash(), "no skip: forged on the tip we have");
+    assertEquals(1, f.blockNo());
+    assertEquals(1, stats.timeout());
+    assertEquals(0, stats.adopted());
+    assertTrue(ms >= 100, "waited out the bound: " + ms);
+  }
+
+  @Test
+  void waitIsCutShortBySlotTimeLeft(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    var oldTip = loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    // 100 ms left in the slot: less than the build reserve, so no wait at all.
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> 100_000_000L,
+            5_000,
+            stats));
+
+    long t0 = System.nanoTime();
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    long ms = (System.nanoTime() - t0) / 1_000_000L;
+
+    assertArrayEquals(oldTip.hash(), f.prevHash());
+    assertEquals(1, stats.timeout());
+    assertTrue(ms < 2_000, "did not wait out the 5 s bound: " + ms);
+  }
+
+  @Test
+  void noPendingCandidateMeansNoWait(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    AtomicReference<BestCandidateTip> cand = new AtomicReference<>();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(null, loop.chainDb(), cand::get, s -> NO_LIMIT, 5_000, stats));
+
+    // none known; level with the tip; higher but not from an earlier slot
+    BestCandidateTip[] cases = {
+      null, candidate(0, 100), candidate(1, LED_SLOT), candidate(1, LED_SLOT + 5)
+    };
+    long slot = LED_SLOT;
+    for (BestCandidateTip c : cases) {
+      cand.set(c);
+      long t0 = System.nanoTime();
+      ForgeLoop.Forged f = loop.forgeSlot(slot, NONCE, ONE, ONE).orElseThrow();
+      assertTrue((System.nanoTime() - t0) / 1_000_000L < 2_000, "no wait for " + c);
+      assertEquals(slot, f.slot());
+      slot += 3;
+    }
+    assertEquals(4, stats.none());
+    assertEquals(0, stats.timeout());
+    assertEquals(0, stats.adopted());
+  }
+
+  @Test
+  void zeroDisablesTheWaitAndReturnsTheInnerGate(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    var oldTip = loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgeLoop.ForgeableGate inner = (slot, tip) -> ForgeLoop.Verdict.forgeOn(tip);
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    ForgeLoop.ForgeableGate gate =
+        ForgePendingWait.wrap(
+            inner, loop.chainDb(), () -> candidate(1, PENDING_SLOT), s -> NO_LIMIT, 0, stats);
+    assertSame(inner, gate);
+    loop.setForgeableGate(gate);
+    // The block lands 150 ms in; with the wait off the forge does not see it.
+    adoptLater(loop.chainDb(), 150, bytes(77, 32));
+
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+
+    assertArrayEquals(oldTip.hash(), f.prevHash(), "forged on the old tip, as before");
+    assertEquals(0, stats.adopted() + stats.timeout() + stats.none());
+  }
+
+  @Test
+  void aHigherValidatedChainNoLongerSkipsTheSlotWhenWaitingIsOn() {
+    SelectView ourTip = new SelectView(900, 5_000, new byte[0], 0, new byte[0]);
+    BestCandidateTip ahead = candidate(903, 5_003);
+    for (boolean waitOn : new boolean[] {false, true}) {
+      LegacySkip skip =
+          ForgeSyncGate.legacyForgeSkip(
+              ForgeVetoMode.OFF,
+              5_000,
+              5_000,
+              5_150,
+              true,
+              ourTip,
+              ahead,
+              true,
+              ChainOrder.conway(),
+              true,
+              waitOn);
+      assertEquals(waitOn ? LegacySkip.NONE : LegacySkip.TIP_TOO_STALE, skip);
+    }
+    // The equal-height VRF fork gate is untouched by the flag: a level winning sibling still skips.
+    BestCandidateTip level =
+        new BestCandidateTip(
+            new SelectView(900, 5_000, new byte[0], 0, new byte[] {(byte) 0xff}), bytes(8, 32));
+    SelectView weak = new SelectView(900, 5_000, new byte[0], 0, new byte[] {(byte) 0xff});
+    LegacySkip off = fork(weak, level, false);
+    assertEquals(off, fork(weak, level, true), "the flag does not touch the equal-height gate");
+  }
+
+  private static LegacySkip fork(SelectView ours, BestCandidateTip best, boolean waitOn) {
+    return ForgeSyncGate.legacyForgeSkip(
+        ForgeVetoMode.OFF,
+        5_000,
+        5_000,
+        5_150,
+        true,
+        ours,
+        best,
+        true,
+        ChainOrder.conway(),
+        true,
+        waitOn);
+  }
+
+  private static ForgeLoop loop(Path dir) throws IOException {
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
+    OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    ForgeLoop loop =
+        new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, 12, 0);
+    loop.setLeiosHeaderMode(LeiosHeaderMode.V2);
+    return loop;
+  }
+
+  private static byte[] bytes(int b, int n) {
+    byte[] a = new byte[n];
+    for (int i = 0; i < n; i++) {
+      a[i] = (byte) (b + i);
+    }
+    return a;
+  }
+}
