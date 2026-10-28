@@ -422,11 +422,15 @@ slot's leader.
   (1 in 10 chained, 50 with a reference script, the rest plain) over a real `LsmUtxoStore`, drives
   `ProducerWiring.productionForgeBody` with `ForgePhaseTimers` on, and times (i) a fresh body
   (pre-build off) and (ii) the slot path of a pre-build hit. The report (p50/p90/max per scenario
-  and the median phase split) goes to `build/forge-bench/report.txt`. It fails when a scenario's
-  p50 exceeds 1.5 x the committed baseline (`node-app/src/test/resources/forge-bench-baseline.properties`,
-  never tighter than baseline + 2 ms) or its absolute cap (fresh 150 ms, hit 50 ms). Environment
+  and the median phase split) goes to `build/forge-bench/report.txt`. The run FAILS on a
+  work-bound violation, a missing walk counter, or a pre-build that is not a hit (see below). The
+  millisecond budget is ADVISORY by default (host noise: this machine ranged 40-100 ms fresh p50
+  across runs): the report prints `ms budget: over (advisory)` and the run still passes;
+  `BEAN_FORGE_BENCH_STRICT_MS=1` makes it fail. A scenario is over budget when its
+  p50 exceeds 1.5 x the baseline (`node-app/src/test/resources/forge-bench-baseline.properties`,
+  never tighter than baseline + 2 ms) or its absolute cap (fresh 150 ms, hit 50 ms; also advisory). Environment
   overrides: `BEAN_FORGE_BENCH_FACTOR`, `_SLACK_MS`, `_FRESH_CAP_MS`, `_HIT_CAP_MS`, `_N`, `_WARMUP`,
-  `_TXS`, `_BASELINE` (another properties file). `BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make
+  `_TXS`, `_STRICT_MS`, `_BASELINE` (another properties file). `BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make
   forge-bench` records this host's keys in the baseline (see below). It
   is excluded from `test`/`check`. The test UTxO holds ~10k entries, so lookups are
   cheaper than the live LSM (~7 us each); treat the bench as a regression gate, not a prediction.
@@ -435,7 +439,7 @@ slot's leader.
   inputs (10,050 for the default fixture) and EB-walk `ebLookups` <= the chained txs (1,000). These
   do not depend on the host or the UTxO store, so a repeated resolve (the sizeOf+add double walk)
   fails them even though the test UTxO is too small for it to move the milliseconds. The ms budget
-  is the coarse backstop only.
+  is the coarse backstop only. The work bounds are also checked in baseline-update mode.
 - Baselines are per host: `fresh.p50.ms.<host>` / `hit.p50.ms.<host>` (short hostname, override
   `BEAN_FORGE_BENCH_HOST`); a host without its own keys falls back to the default
   `fresh.p50.ms`/`hit.p50.ms` (the committing machine's) and the report says so. On another host
@@ -445,7 +449,7 @@ slot's leader.
 - `make forge-slo CSV=forge-stage-detail-<net>.csv [LOG=node.log] [SINCE=<ISO time>]` checks a live
   window: slot-to-sent p90 <= 150 ms (the log's `wake + work` total per block when `LOG` is given,
   else the sum of the CSV stage columns), pre-build miss rate <= 20% (rows with `prebuilt` not
-  `off`), no `append_monitor_ms` > 100, no `prebuilt=off`. Exit 0 pass, 1 SLO violated, 2 no data.
+  `off`), no `append_monitor_ms` > 100, no `prebuilt=off`. Exit 0 pass, 1 SLO violated (wins over missing data), 2 nothing could be judged.
   Thresholds: pass flags through `FORGE_SLO_FLAGS='--p90-max 200 --miss-rate-max 0.3 --p50-max 80
   --monitor-max 2 --no-expect-prebuild'`; see `python3 scripts/forge-slo.py --help`. Older CSVs
   with fewer columns are accepted (the affected check prints `n/a`). Tests: `make forge-slo-test`.

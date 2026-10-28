@@ -113,18 +113,33 @@ class ForgeSloTest(unittest.TestCase):
     def test_unrelated_csv_is_no_usable_data_not_a_pass(self):
         code, out, err = run("--csv", self._tmp("a,b,c\n1,2,3\n"))
         self.assertEqual(code, 2, out + err)
-        self.assertIn("no usable data", err)
+        self.assertIn("no usable data", out)
         self.assertNotIn("PASS", out)
 
     def test_blank_stage_columns_are_no_usable_data(self):
+        # A file with no prebuilt/monitor columns whose stage columns are all blank: nothing to judge.
         with open(fx("good-30col.csv")) as f:
-            header = f.readline().strip().split(",")
-            first = f.readline().strip().split(",")
-        for c in slo.STAGE_COLUMNS + ["append_monitor_ms", "prebuilt"]:
+            header = f.readline().strip().split(",")[: slo.CANONICAL.index("append_ms") + 1]
+            first = f.readline().strip().split(",")[: len(header)]
+        for c in slo.STAGE_COLUMNS:
             first[header.index(c)] = ""
         code, out, err = run("--csv", self._tmp(",".join(header) + "\n" + ",".join(first) + "\n"))
         self.assertEqual(code, 2, out + err)
+        self.assertIn("no usable data", out)
         self.assertNotIn("PASS", out)
+
+    def test_a_failed_check_wins_over_no_data(self):
+        # No latency source (stage columns blank) but 150 ms monitor stall: FAIL (1), not 2.
+        with open(fx("good-30col.csv")) as f:
+            header = f.readline().strip().split(",")
+            first = f.readline().strip().split(",")
+        for c in slo.STAGE_COLUMNS:
+            first[header.index(c)] = ""
+        first[header.index("append_monitor_ms")] = "150"
+        code, out, _ = run("--csv", self._tmp(",".join(header) + "\n" + ",".join(first) + "\n"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("n/a  slot-to-sent", out)
+        self.assertIn("forge-slo: FAIL", out)
 
     def test_blank_prebuilt_is_a_named_miss(self):
         with open(fx("good-30col.csv")) as f:

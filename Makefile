@@ -37,7 +37,7 @@ help:
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
 	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
-	  'forge-bench  Budgeted forge-body benchmark (10k-tx mempool, fresh and pre-build hit); report in build/forge-bench/report.txt; never in check' \
+	  'forge-bench  Budgeted forge-body benchmark (10k-tx mempool, fresh and pre-build hit); fails on work-count bounds, ms budget advisory unless BEAN_FORGE_BENCH_STRICT_MS=1; report in build/forge-bench/report.txt; never in check' \
 	  'forge-slo  Check a live forge-stage-detail CSV against the forge SLOs: CSV=... [LOG=...] [SINCE=...]; forge-slo-test runs its tests' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
@@ -236,7 +236,7 @@ integration-check:
 # pre-build hit, against node-app/src/test/resources/forge-bench-baseline.properties and the absolute
 # caps. NOT part of `check`/`test` (the test task excludes it). Bounded by FORGE_BENCH_TIMEOUT seconds.
 # Overrides (environment): BEAN_FORGE_BENCH_FACTOR, _FRESH_CAP_MS, _HIT_CAP_MS, _N, _WARMUP, _TXS,
-# _SLACK_MS, _BASELINE; BEAN_FORGE_BENCH_UPDATE_BASELINE=1 rewrites the baseline from this machine.
+# _SLACK_MS, _BASELINE; BEAN_FORGE_BENCH_STRICT_MS=1 enforces the ms budget (advisory otherwise); BEAN_FORGE_BENCH_UPDATE_BASELINE=1 rewrites the baseline from this machine.
 FORGE_BENCH_TIMEOUT ?= 1800
 forge-bench: SHELL := bash
 forge-bench:
