@@ -154,7 +154,7 @@ final class ProducerServiceTelemetryCsvTest {
   // --- WP2/WP3b: forge-stage-detail-<net>.csv ---
 
   @Test
-  void stageDetailHeaderHasThe25ColumnsInOrderWithPrebuiltAppended() {
+  void stageDetailHeaderHasThe30ColumnsInOrderWithPrebuiltAppended() {
     String[] cols = ProducerService.FORGE_STAGE_DETAIL_HEADER.trim().split(",", -1);
     assertEquals(
         List.of(
@@ -184,7 +184,13 @@ final class ProducerServiceTelemetryCsvTest {
             "block_bytes",
             "tx_count",
             "fullness_pct",
-            "prebuilt"),
+            "prebuilt",
+            // append split, APPENDED after prebuilt (never reordered)
+            "append_backlog_ms",
+            "append_monitor_ms",
+            "append_locked_ms",
+            "append_commit_ms",
+            "append_gc_ms"),
         List.of(cols),
         "the WP2/WP3b stage-detail header must match verbatim, with fullness appended");
   }
@@ -232,8 +238,12 @@ final class ProducerServiceTelemetryCsvTest {
             "off");
     assertTrue(row.endsWith("\n"));
     String[] c = row.trim().split(",", -1);
-    assertEquals(25, c.length, row);
+    assertEquals(30, c.length, row);
     assertEquals("off", c[24]); // prebuilt
+    // st is built through the 10-arg form, so the append split is all zero.
+    for (int i = 25; i < 30; i++) {
+      assertEquals("0.000", c[i], "append split column " + i);
+    }
     assertEquals("2026-07-04T09:00:01Z", c[0]);
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no

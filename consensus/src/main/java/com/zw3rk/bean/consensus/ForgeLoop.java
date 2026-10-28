@@ -153,7 +153,47 @@ public final class ForgeLoop {
       long headerBodyNanos,
       long kesSignNanos,
       long encNanos,
-      long appendNanos) {
+      long appendNanos,
+      long appendBacklogNanos,
+      long appendMonitorNanos,
+      long appendLockedNanos,
+      long appendCommitNanos,
+      long appendGcNanos) {
+
+    /**
+     * The pre-append-split form (the append total only): the five append components are 0. The
+     * components are a diagnostic split of {@code appendNanos}: backlog valve, ChainDb monitor
+     * wait, locked append, EB-announcement commit, and JVM GC collection time accrued across the
+     * whole append (an overlapping measure, not a part of the sum).
+     */
+    public StageTiming(
+        long vrfNanos,
+        long kesEvolveNanos,
+        long forgeGateNanos,
+        long tipReadNanos,
+        long bodyBuildNanos,
+        long bodyHashOrCertNanos,
+        long headerBodyNanos,
+        long kesSignNanos,
+        long encNanos,
+        long appendNanos) {
+      this(
+          vrfNanos,
+          kesEvolveNanos,
+          forgeGateNanos,
+          tipReadNanos,
+          bodyBuildNanos,
+          bodyHashOrCertNanos,
+          headerBodyNanos,
+          kesSignNanos,
+          encNanos,
+          appendNanos,
+          0,
+          0,
+          0,
+          0,
+          0);
+    }
 
     /**
      * Back-compat aggregate: the broad pre-sign/body+KES bucket the old CSV called {@code kes_ms} —
@@ -506,8 +546,8 @@ public final class ForgeLoop {
      * <p>The producer source returns true only for the direct child of an announcer whose closure
      * is already held when no certificate will be embedded. Publishing that plain RB ends the EB:
      * only this child can certify it. A parent that did not announce, a missing closure, and a
-     * ready certificate all stay on the forge path. The producer source is opt-in
-     * ({@code -Dcardano.bean.leios.forge.declinePlainRb}, default off, as upstream).
+     * ready certificate all stay on the forge path. The producer source is opt-in ({@code
+     * -Dcardano.bean.leios.forge.declinePlainRb}, default off, as upstream).
      */
     default boolean declinePlainRb(long slot, byte[] parentHash, long parentSlot) {
       // The short-circuit keeps a null parent from being touched; the names are the decision's
@@ -722,7 +762,9 @@ public final class ForgeLoop {
     this.slotStillOpen = open == null ? s -> false : open;
   }
 
-  /** Install the nanoseconds-left-in-slot source bounding the re-forge. {@code null} = unbounded. */
+  /**
+   * Install the nanoseconds-left-in-slot source bounding the re-forge. {@code null} = unbounded.
+   */
   public void setSlotRemainingNanos(java.util.function.LongUnaryOperator remaining) {
     this.slotRemainingNanos = remaining == null ? s -> Long.MAX_VALUE : remaining;
   }
@@ -1558,8 +1600,11 @@ public final class ForgeLoop {
       // Genesis blocks use a zero-hash predecessor. A real block hash being all-zeros is
       // cryptographically infeasible with Blake2b-256 (2^-256 probability).
       byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
-      if (!chainDb.addBlock(
-          new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
+      long[] appendSplit = new long[ChainDb.TIMED_LEN];
+      long gc0 = gcCollectionNanos();
+      if (!chainDb.addBlockTimed(
+          new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock),
+          appendSplit)) {
         lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
         return Optional.empty(); // the tip moved under us (forgeSlot logs it once per slot)
       }
@@ -1568,7 +1613,10 @@ public final class ForgeLoop {
       // is
       // the sole destructive point. Every return/throw before this line reaches the finally below
       // and releases the reservation.
+      long tCommit0 = System.nanoTime();
       announcementReservation.ifPresent(LeiosAnnouncement::commit);
+      long commitNanos = System.nanoTime() - tCommit0;
+      long gcNanos = Math.max(0L, gcCollectionNanos() - gc0);
       // Forge-stage telemetry (perf D9): attribute the slot→bytes time so a slow forge is
       // diagnosable. vrf = leader VRF eval; the old broad `kes` bucket (tSign - tVrf) is now SPLIT
       // into its seven post-VRF, pre-encode sub-stages (WP3b) — kes_evolve, forge_gate, tip_read,
@@ -1616,7 +1664,24 @@ public final class ForgeLoop {
               tHeaderBody - tHashCert,
               tSign - tHeaderBody,
               tEnc - tSign,
-              tAppend - tEnc); // side-channel
+              tAppend - tEnc,
+              appendSplit[ChainDb.TIMED_BACKLOG],
+              appendSplit[ChainDb.TIMED_MONITOR],
+              appendSplit[ChainDb.TIMED_LOCKED],
+              commitNanos,
+              gcNanos); // side-channel
+      if (appendSplit[ChainDb.TIMED_MONITOR] > MONITOR_WAIT_WARN_NANOS) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚒️  forge pool=%s slot=%d waited %.1f ms for the ChainDb monitor; holder: %s",
+                poolLabel,
+                slot,
+                appendSplit[ChainDb.TIMED_MONITOR] / 1e6,
+                java.util.Objects.requireNonNullElse(
+                    chainDb.monitorHolderDescription(),
+                    "none seen at entry (released or unlabelled)")));
+      }
       lastVrfCacheStatus = vrfCacheStatus; // twin side-channel (paired with lastStageTiming)
       // Run-up KES warning: each block forged within KES_WARN_PERIODS of the opcert's end carries
       // the
@@ -1640,7 +1705,8 @@ public final class ForgeLoop {
                   System.Logger.Level.INFO,
                   String.format(
                       "⚒️  forge pool=%s slot=%d (tip slot %d, gap %d slots) stages: vrf=%.1f"
-                          + " kes=%.1f enc=%.1f append=%.1f ms%s",
+                          + " kes=%.1f enc=%.1f append=%.1f ms"
+                          + " (backlog=%.1f monitor=%.1f locked=%.1f commit=%.1f gc=%.1f)%s",
                       poolLabel,
                       slot,
                       tipSlot,
@@ -1649,6 +1715,11 @@ public final class ForgeLoop {
                       (tSign - tVrf) / 1e6,
                       (tEnc - tSign) / 1e6,
                       (tAppend - tEnc) / 1e6,
+                      appendSplit[ChainDb.TIMED_BACKLOG] / 1e6,
+                      appendSplit[ChainDb.TIMED_MONITOR] / 1e6,
+                      appendSplit[ChainDb.TIMED_LOCKED] / 1e6,
+                      commitNanos / 1e6,
+                      gcNanos / 1e6,
                       kesWarn)));
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGED);
       return Optional.of(
@@ -1666,6 +1737,25 @@ public final class ForgeLoop {
     } finally {
       announcementReservation.ifPresent(LeiosAnnouncement::abort);
     }
+  }
+
+  /** A monitor wait above this logs a WARNING naming the slow path that held the ChainDb. */
+  private static final long MONITOR_WAIT_WARN_NANOS = 100_000_000L;
+
+  /** Cached GC beans (a handful of objects; reading them is a few volatile reads). */
+  private static final java.util.List<java.lang.management.GarbageCollectorMXBean> GC_BEANS =
+      java.lang.management.ManagementFactory.getGarbageCollectorMXBeans();
+
+  /** Total JVM GC collection time so far, in nanoseconds (beans report ms; -1 = unsupported). */
+  private static long gcCollectionNanos() {
+    long ms = 0;
+    for (java.lang.management.GarbageCollectorMXBean bean : GC_BEANS) {
+      long t = bean.getCollectionTime();
+      if (t > 0) {
+        ms += t;
+      }
+    }
+    return ms * 1_000_000L;
   }
 
   /** σ formatted as a fixed-scale decimal for the forge-decision logs (0 if denominator is 0). */

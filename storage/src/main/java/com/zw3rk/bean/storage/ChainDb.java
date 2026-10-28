@@ -630,10 +630,79 @@ public final class ChainDb implements AutoCloseable {
     // with the add, which is fine — the cap has always been soft (an interrupted waiter proceeds
     // regardless), and a rare concurrent-adder overshoot of a few blocks is noise against a
     // 4096-block watermark.
-    awaitBacklogRoom();
+    awaitBacklogRoom(null);
     synchronized (this) {
       return addBlockLocked(block);
     }
+  }
+
+  /** Index of the backlog-valve wait (ns) in the array filled by {@link #addBlockTimed}. */
+  public static final int TIMED_BACKLOG = 0;
+
+  /** Index of the wait to enter the ChainDb monitor (ns). */
+  public static final int TIMED_MONITOR = 1;
+
+  /** Index of the time spent inside {@code addBlockLocked} (ns). */
+  public static final int TIMED_LOCKED = 2;
+
+  /** Length of the array {@link #addBlockTimed} fills. */
+  public static final int TIMED_LEN = 3;
+
+  /**
+   * {@link #addBlock} with a stage split for the forge's append telemetry: fills {@code out[}{@link
+   * #TIMED_BACKLOG}{@code ]} (the {@code awaitBacklogRoom} valve), {@code out[}{@link
+   * #TIMED_MONITOR}{@code ]} (waiting to enter {@code synchronized (this)}) and {@code out[}{@link
+   * #TIMED_LOCKED}{@code ]} (inside {@code addBlockLocked}), all in nanoseconds. Same locking and
+   * result as {@link #addBlock}; the valve's own monitor entry counts as monitor time. Costs three
+   * {@code nanoTime} reads and no allocation. When the monitor wait is long, {@link
+   * #monitorHolderDescription()} (read right after) names the slow path that held it.
+   */
+  public boolean addBlockTimed(Block block, long[] out) {
+    long t0 = System.nanoTime();
+    String seenEarly = monitorHolderLabel;
+    // The valve's size check itself enters the monitor; that wait is booked as monitor time, not
+    // backlog time (awaitBacklogRoom adds it into out[TIMED_MONITOR]).
+    out[TIMED_MONITOR] = 0L;
+    awaitBacklogRoom(out);
+    long t1 = System.nanoTime();
+    long valveMonitor = out[TIMED_MONITOR];
+    // Sample the holder label while still outside, so a long wait is attributable even after the
+    // holder has released: the label the waiter last saw is kept in lastContendedHolder.
+    String seen = monitorHolderLabel != null ? monitorHolderLabel : seenEarly;
+    synchronized (this) {
+      long t2 = System.nanoTime();
+      try {
+        return addBlockLocked(block);
+      } finally {
+        long t3 = System.nanoTime();
+        out[TIMED_BACKLOG] = Math.max(0L, t1 - t0 - valveMonitor);
+        out[TIMED_MONITOR] = valveMonitor + (t2 - t1);
+        out[TIMED_LOCKED] = t3 - t2;
+        lastContendedHolder = seen;
+      }
+    }
+  }
+
+  /**
+   * Best-effort name of the slow path (reorg, rollback, settle) that held the monitor when the last
+   * {@link #addBlockTimed} call began waiting for it; {@code null} when it saw none. Diagnostic
+   * only.
+   */
+  public String monitorHolderDescription() {
+    return lastContendedHolder;
+  }
+
+  /** Label ("method on thread") of the slow path currently holding {@code this}, or null. */
+  private volatile String monitorHolderLabel;
+
+  private volatile String lastContendedHolder;
+
+  private void enterSlowPath(String method) {
+    monitorHolderLabel = method + " on " + Thread.currentThread().getName();
+  }
+
+  private void exitSlowPath() {
+    monitorHolderLabel = null;
   }
 
   /**
@@ -741,10 +810,14 @@ public final class ChainDb implements AutoCloseable {
    * captured before the size check under {@code this}, and re-checked under {@code settleLock}
    * before parking; every settle removal / rollback / close bumps the version under the same lock.
    */
-  private void awaitBacklogRoom() {
+  private void awaitBacklogRoom(long[] monitorWaitOut) {
     while (!closed) {
       long progressSeen = settleProgressVersion; // capture BEFORE the predicate check
+      long tEnter = monitorWaitOut == null ? 0L : System.nanoTime();
       synchronized (this) {
+        if (monitorWaitOut != null) {
+          monitorWaitOut[TIMED_MONITOR] += System.nanoTime() - tEnter;
+        }
         if (fragment.count() <= k + MAX_SETTLE_BACKLOG) {
           return;
         }
@@ -1019,6 +1092,7 @@ public final class ChainDb implements AutoCloseable {
       appended = true;
     } finally {
       synchronized (this) {
+        enterSlowPath("settle(remove)");
         // APPEND-THEN-REMOVE: drop the block only after it is readable from immutable. A failed
         // append leaves it in the fragment for retry; the coalesced force advances durability.
         if (appended) {
@@ -1031,6 +1105,7 @@ public final class ChainDb implements AutoCloseable {
         // condition is near-free, so no waiter-count gating is needed.
         settleInFlight = false;
         bumpSettleProgress();
+        exitSlowPath();
       }
     }
     return true;
@@ -1273,9 +1348,14 @@ public final class ChainDb implements AutoCloseable {
       // the fenced path rather than unboxing to an NPE.)
       synchronized (this) {
         if (fragment.byHash(hash) != null) {
-          Boolean fast = rollbackToLocked(hash, false, false);
-          if (fast != null) {
-            return fast;
+          enterSlowPath("rollbackTo(fast)");
+          try {
+            Boolean fast = rollbackToLocked(hash, false, false);
+            if (fast != null) {
+              return fast;
+            }
+          } finally {
+            exitSlowPath();
           }
         }
       }
@@ -1298,7 +1378,12 @@ public final class ChainDb implements AutoCloseable {
         if (closed) {
           return false;
         }
-        return rollbackToLocked(hash, allowDeepRollback, true);
+        enterSlowPath("rollbackTo(fenced)");
+        try {
+          return rollbackToLocked(hash, allowDeepRollback, true);
+        } finally {
+          exitSlowPath();
+        }
       }
     } finally {
       synchronized (this) {
@@ -1502,9 +1587,14 @@ public final class ChainDb implements AutoCloseable {
       // the fenced path rather than unboxing to an NPE.)
       synchronized (this) {
         if (fragment.byHash(commonAncestorHash) != null) {
-          Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
-          if (fast != null) {
-            return fast;
+          enterSlowPath("switchToFork(fast)");
+          try {
+            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            if (fast != null) {
+              return fast;
+            }
+          } finally {
+            exitSlowPath();
           }
         }
       }
@@ -1529,7 +1619,12 @@ public final class ChainDb implements AutoCloseable {
         if (closed) {
           return false;
         }
-        return switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+        enterSlowPath("switchToFork(fenced)");
+        try {
+          return switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+        } finally {
+          exitSlowPath();
+        }
       }
     } finally {
       synchronized (this) {
