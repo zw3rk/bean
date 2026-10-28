@@ -51,6 +51,7 @@ public final class ForgePhaseTimers {
     "validAtSlot",
     "descendants",
     "forgeState",
+    "rulesForSlot",
     "rejudge",
     "refScriptBudget",
     "packPre",
