@@ -143,9 +143,27 @@ final class ForgeReconcileWaitTest {
   }
 
   private static ForgeReconcileWait.Config config(
-      Mempool mempool, SimClock clock, long waitMs, ForgeReconcileWait.Stats stats) {
+      ChainDb db, Mempool mempool, SimClock clock, long waitMs, ForgeReconcileWait.Stats stats) {
+    return config(db, mempool, clock, waitMs, s -> Long.MAX_VALUE / 4, 0L, stats);
+  }
+
+  private static ForgeReconcileWait.Config config(
+      ChainDb db,
+      Mempool mempool,
+      SimClock clock,
+      long waitMs,
+      java.util.function.LongUnaryOperator remaining,
+      long buildNanos,
+      ForgeReconcileWait.Stats stats) {
     return new ForgeReconcileWait.Config(
-        simReadiness(mempool, clock), waitMs, s -> clock.now, () -> clock.now, stats);
+        simReadiness(mempool, clock),
+        waitMs,
+        s -> clock.now,
+        remaining,
+        () -> buildNanos,
+        () -> clock.now,
+        db::tip,
+        stats);
   }
 
   private static void publish(Mempool mempool, int hash, long slot) {
@@ -187,7 +205,7 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                inner, mempool, false, config(mempool, clock, 600, stats))
+                inner, mempool, false, config(db, mempool, clock, 600, stats))
             .decide(LED_SLOT, db.tip());
 
     assertTrue(v.forge(), "the reconcile landed inside the budget: forge");
@@ -199,7 +217,8 @@ final class ForgeReconcileWaitTest {
     assertEquals(200 * MS, clock.now, "woken by the publish, not by the budget");
     assertEquals(1, stats.passed());
     assertEquals(0, stats.timeout());
-    assertEquals(2, innerCalls.get(), "the whole gate is re-run once after the wait");
+    assertEquals(
+        1, innerCalls.get(), "the tip did not move: the inner verdict is reused, not re-run");
   }
 
   @Test
@@ -212,7 +231,7 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                null, mempool, false, config(mempool, clock, 600, stats))
+                null, mempool, false, config(db, mempool, clock, 600, stats))
             .decide(LED_SLOT, db.tip());
 
     assertFalse(v.forge(), "published 100 ms past the budget: skipped as today");
@@ -230,7 +249,7 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                null, mempool, true, config(mempool, clock, 300, stats))
+                null, mempool, true, config(db, mempool, clock, 300, stats))
             .decide(LED_SLOT, db.tip());
 
     assertTrue(v.forge());
@@ -249,7 +268,7 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                null, mempool, false, config(mempool, clock, 600, stats))
+                null, mempool, false, config(db, mempool, clock, 600, stats))
             .decide(LED_SLOT, db.tip());
 
     assertFalse(v.forge(), "only 100 ms of the 600 ms budget were left; 650 ms is past it");
@@ -267,7 +286,7 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                vetoing, mempool, true, config(mempool, clock, 600, stats))
+                vetoing, mempool, true, config(db, mempool, clock, 600, stats))
             .decide(LED_SLOT, db.tip());
 
     assertFalse(v.forge(), "the inner veto stands");
@@ -287,13 +306,94 @@ final class ForgeReconcileWaitTest {
 
     ForgeLoop.Verdict v =
         ProducerWiring.composeMempoolReadiness(
-                null, mempool, false, config(mempool, clock, 600, stats))
+                null, mempool, false, config(db, mempool, clock, 600, stats))
             .decide(LED_SLOT, db.tip());
 
     assertTrue(v.forge());
     assertFalse(v.emptyBody());
     assertEquals(0, clock.awaits.get());
     assertEquals(1, stats.notApplicable());
+  }
+
+  @Test
+  void theBuildReserveShortensTheBudget(@TempDir Path dir) throws Exception {
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = adoptedBeforeSlot(mempool);
+    // 700 ms left in the slot and a 250 ms build: only 450 ms may be spent waiting, not 600.
+    clock.schedule(500 * MS, () -> publish(mempool, 0xB0, NEW_TIP_SLOT));
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+
+    ForgeLoop.Verdict v =
+        ProducerWiring.composeMempoolReadiness(
+                null,
+                mempool,
+                false,
+                config(db, mempool, clock, 600, s -> 700 * MS - clock.now, 250 * MS, stats))
+            .decide(LED_SLOT, db.tip());
+
+    assertFalse(v.forge(), "published at 500 ms, after the 450 ms the build reserve leaves");
+    assertEquals(450 * MS, clock.now);
+    assertEquals(1, stats.timeout());
+  }
+
+  @Test
+  void nothingPendingToPublishMeansNoWait(@TempDir Path dir) throws Exception {
+    // Never seeded (point null) and no bracket open: no publication is coming, so waiting would
+    // burn the whole budget every slot. Today's empty-body fallback must be reached at once.
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = new SimClock();
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+
+    ForgeLoop.Verdict v =
+        ProducerWiring.composeMempoolReadiness(
+                null, mempool, true, config(db, mempool, clock, 600, stats))
+            .decide(LED_SLOT, db.tip());
+
+    assertTrue(v.forge());
+    assertTrue(v.emptyBody(), "emptyOnUnreconciled is not regressed");
+    assertEquals(0, clock.awaits.get());
+    assertEquals(0, clock.now);
+    assertEquals(1, stats.notApplicable());
+  }
+
+  @Test
+  void anOpenBracketWithNoPointStillWaits(@TempDir Path dir) throws Exception {
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = new SimClock();
+    mempool.publishReorgInFlight(true);
+    mempool.publishRevalidatedAt(null); // the batch withdrew readiness
+    clock.schedule(100 * MS, () -> publish(mempool, 0xB0, NEW_TIP_SLOT));
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+
+    ForgeLoop.Verdict v =
+        ProducerWiring.composeMempoolReadiness(
+                null, mempool, true, config(db, mempool, clock, 600, stats))
+            .decide(LED_SLOT, db.tip());
+
+    assertTrue(v.forge());
+    assertFalse(v.emptyBody());
+    assertEquals(1, stats.passed());
+  }
+
+  @Test
+  void theWaitRunsOncePerSlotNotPerConsult(@TempDir Path dir) throws Exception {
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = adoptedBeforeSlot(mempool);
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+    ForgeLoop.ForgeableGate gate =
+        ProducerWiring.composeMempoolReadiness(
+            null, mempool, false, config(db, mempool, clock, 600, stats));
+
+    assertFalse(gate.decide(LED_SLOT, db.tip()).forge());
+    long after = clock.now;
+    assertFalse(gate.decide(LED_SLOT, db.tip()).forge(), "second pool / the TIP_MOVED retry");
+
+    assertEquals(after, clock.now, "no second wait for the same slot");
+    assertEquals(1, stats.timeout(), "counted once per slot");
   }
 
   /**
@@ -330,7 +430,15 @@ final class ForgeReconcileWaitTest {
         };
     ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
     ForgeReconcileWait.Config cfg =
-        new ForgeReconcileWait.Config(probing, 10_000, s -> 0L, System::nanoTime, stats);
+        new ForgeReconcileWait.Config(
+            probing,
+            10_000,
+            s -> 0L,
+            s -> Long.MAX_VALUE / 4,
+            () -> 0L,
+            System::nanoTime,
+            db::tip,
+            stats);
     AtomicReference<ForgeLoop.Verdict> verdict = new AtomicReference<>();
     Thread gate =
         Thread.ofPlatform()

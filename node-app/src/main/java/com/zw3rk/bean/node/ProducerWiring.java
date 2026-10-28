@@ -384,17 +384,31 @@ final class ProducerWiring {
     }
     java.util.concurrent.atomic.AtomicBoolean warned =
         new java.util.concurrent.atomic.AtomicBoolean();
+    // The wait, its counters and its log run once per SLOT, not per pool or per consult: the gate
+    // is shared by every pool and ForgeLoop consults it again on a TIP_MOVED re-forge. The budget
+    // is measured from slot start, so a later pool or a retry has only what is left of it anyway.
+    final java.util.concurrent.atomic.AtomicLong lastConsultedSlot =
+        new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     return new ForgeLoop.ForgeableGate() {
       @Override
       public ForgeLoop.Verdict decide(long slot, Optional<StoredBlock> tip) {
-        return decide(slot, tip, reconcileWait != null);
+        boolean first = reconcileWait != null && lastConsultedSlot.getAndSet(slot) != slot;
+        return decide(slot, tip, first, null);
       }
 
-      private ForgeLoop.Verdict decide(long slot, Optional<StoredBlock> tip, boolean mayWait) {
+      /**
+       * @param known the inner verdict for exactly this tip when the caller already has it (the
+       *     re-run after a wait that left the tip unchanged), so the inner gate and its telemetry
+       *     run once per tip rather than once per pass
+       */
+      private ForgeLoop.Verdict decide(
+          long slot, Optional<StoredBlock> tip, boolean mayWait, ForgeLoop.Verdict known) {
         // The inner gate is optional — with the partition veto off and no caught-up gate wired there
         // may be none at all, and "no gate" means forge on the tip that was read.
         ForgeLoop.Verdict verdict =
-            inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(slot, tip);
+            known != null
+                ? known
+                : inner == null ? ForgeLoop.Verdict.forgeOn(tip) : inner.decide(slot, tip);
         if (!verdict.forge() || !mempool.isFullValidationEnabled()) {
           if (mayWait) {
             reconcileWait.stats().countNotApplicable(); // vetoed for another reason: never waits
@@ -415,11 +429,24 @@ final class ProducerWiring {
           return verdict;
         }
         if (mayWait) {
-          // E27: the only thing wrong is that the reconcile has not finished. Wait for it (bounded),
-          // then re-run this whole gate once, without waiting again.
-          com.zw3rk.bean.node.forge.ForgeReconcileWait.await(
-            reconcileWait, slot, verdict.tip());
-          return decide(slot, tip, false);
+          if (mempool.reorgInFlight() || mempool.revalidatedAt() != null) {
+            // E27: the only thing wrong is that the reconcile has not finished, and something will
+            // publish it (a bracket is open, or a point was reconciled and is moving). Wait for it
+            // (bounded), then re-judge ONCE, without waiting again. Re-judge against the tip as it
+            // is now: if it moved during the wait the verdict for the old tip is stale, and the
+            // #133 contract lets the gate hand ForgeLoop a fresher tip to build on.
+            com.zw3rk.bean.node.forge.ForgeReconcileWait.await(
+                reconcileWait, slot, verdict.tip());
+            Optional<StoredBlock> fresh = reconcileWait.tip().get();
+            if (sameBlock(fresh, verdict.tip())) {
+              return decide(slot, tip, false, verdict);
+            }
+            return decide(slot, fresh, false, null);
+          }
+          // Nothing will publish (never seeded, or a failed flush/rollback left it null with no
+          // bracket open): waiting would burn the budget every slot. Fall through to today's
+          // empty-body / skip logic.
+          reconcileWait.stats().countNotApplicable();
         }
         if (emptyOnUnreconciled && !mempool.reorgInFlight()) {
           // The chain is settled; only the mempool lags. Take the block with an empty body rather
@@ -456,6 +483,13 @@ final class ProducerWiring {
         return ForgeLoop.Verdict.skip();
       }
     };
+  }
+
+  private static boolean sameBlock(Optional<StoredBlock> a, Optional<StoredBlock> b) {
+    if (a.isEmpty() || b.isEmpty()) {
+      return a.isEmpty() && b.isEmpty();
+    }
+    return java.util.Arrays.equals(a.get().hash(), b.get().hash());
   }
 
   /**
@@ -3455,7 +3489,10 @@ final class ProducerWiring {
                 mempoolReadiness(mempool),
                 reconcileWaitMs,
                 s -> Duration.between(forgeSlotClock.startOf(s), Instant.now()).toNanos(),
+                s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
+                lastBuildNanos::get,
                 System::nanoTime,
+                chainDb::tip,
                 RECONCILE_WAIT_STATS)
             : null;
     if (reconcileWait != null && RECONCILE_WAIT_METRICS.compareAndSet(false, true)) {
