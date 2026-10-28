@@ -133,6 +133,12 @@ public final class LeiosProducerStore
    * LeiosFetch, keyed by {@link EndorserBlock#id()}.
    */
   public void publishEb(long slot, EndorserBlock eb, List<byte[]> txsInRefOrder) {
+    publishEb(slot, eb, txsInRefOrder, PhaseMarks.NONE);
+  }
+
+  /** As {@link #publishEb(long, EndorserBlock, List)}, reporting its sub-steps to {@code marks}. */
+  public void publishEb(
+      long slot, EndorserBlock eb, List<byte[]> txsInRefOrder, PhaseMarks marks) {
     // PERF-ALLOC-4-2: encode once; LeiosFetch.Block clones every tx itself, so hand it the
     // caller's list directly instead of pre-cloning every entry here.
     byte[] encoded = eb.encode();
@@ -140,8 +146,10 @@ public final class LeiosProducerStore
     EbKey key = EbKey.of(ebHash);
     LeiosFetch.Block block = new LeiosFetch.Block(eb, txsInRefOrder);
     LeiosBlockNotify offer = new LeiosBlockNotify.BlockOffer(slot, ebHash, encoded.length);
+    marks.mark("storeEncode");
     lock.lock();
     try {
+      marks.mark("storeLockWait");
       if (!ebs.containsKey(key)) {
         ebOrder.addLast(key);
       }
@@ -154,9 +162,11 @@ public final class LeiosProducerStore
         offerQueue.removeFirst();
       }
       offerReady.signalAll(); // wake a server blocked in awaitNext()
+      marks.mark("storeInsert");
     } finally {
       lock.unlock();
     }
+    marks.mark("storeUnlock");
   }
 
   /** Publish a committee vote for diffusion over LeiosVotes. */

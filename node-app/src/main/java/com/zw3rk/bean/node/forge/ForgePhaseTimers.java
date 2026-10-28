@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.LinkedHashMap;
@@ -100,6 +101,41 @@ public final class ForgePhaseTimers {
     "ebAnnouncedSize",
     "ebTail"
   };
+
+  /**
+   * Line tag and ordered fields of the EB announcement commit (the {@code onCommit} callback that
+   * runs after the announcing RB appended): producer-store publish, bookkeeping, demo-store mirror
+   * and the notifier commit. {@code storeLockWait}, {@code demoEbMonitor}, {@code demoTxsMonitor}
+   * and {@code notifierWait} are lock/monitor acquisition waits; {@code demoTxsObserver} is the
+   * durable EB-tx observer run under the demo store monitor. {@code preNotifier} is the residual
+   * between the last publish step and the notifier call. The line also carries {@code thread=} and
+   * {@code notifierHolder=} (see {@link Phases#note}), then {@code gc} and {@code total}.
+   */
+  public static final String COMMIT_TAG = "forge-eb-commit";
+
+  public static final String[] COMMIT_FIELDS = {
+    "storeEncode",
+    "storeLockWait",
+    "storeInsert",
+    "storeUnlock",
+    "ebBookkeeping",
+    "demoTrack",
+    "demoEbMonitor",
+    "demoEbInsert",
+    "demoEbDrive",
+    "demoStoreLookup",
+    "demoTxsClone",
+    "demoTxsMonitor",
+    "demoTxsInsert",
+    "demoTxsObserver",
+    "demoTxsDrive",
+    "preNotifier",
+    "notifierWait",
+    "notifierCommit"
+  };
+
+  /** Notifier monitor waits above this many ms name the (pre-call) holder on the commit line. */
+  public static final double HOLDER_REPORT_MS = 100.0;
 
   private static final System.Logger LOG = System.getLogger(ForgePhaseTimers.class.getName());
 
@@ -213,13 +249,14 @@ public final class ForgePhaseTimers {
   }
 
   /** One measured run. */
-  public static final class Phases {
+  public static final class Phases implements PhaseMarks {
     private final String tag;
     private final long slot;
     private final ForgeTelemetrySink sink;
     private final Map<String, Long> nanos = new LinkedHashMap<>();
     private final Map<String, long[]> walks = new LinkedHashMap<>();
     private final boolean withCounters;
+    private final Map<String, String> notes = new LinkedHashMap<>();
     private long start;
     private long last;
     private long gcStart;
@@ -229,6 +266,10 @@ public final class ForgePhaseTimers {
       this.slot = slot;
       this.sink = sink;
       this.withCounters = BODY_TAG.equals(tag);
+      if (COMMIT_TAG.equals(tag)) {
+        notes.put("thread", Thread.currentThread().getName());
+        notes.put("notifierHolder", "-");
+      }
       for (String f : fields) {
         nanos.put(f, 0L);
       }
@@ -240,7 +281,28 @@ public final class ForgePhaseTimers {
       last = start;
     }
 
+    /**
+     * Set a text field printed before {@code gc} (only the {@link #COMMIT_TAG} line declares any:
+     * {@code thread}, {@code notifierHolder}). No-op when disabled or undeclared.
+     */
+    public void note(String key, String value) {
+      if (this == NOOP || !notes.containsKey(key)) {
+        return;
+      }
+      notes.put(key, value);
+    }
+
+    /** Milliseconds charged so far to {@code name} (0.0 if never marked). */
+    public double msOf(String name) {
+      if (this == NOOP) {
+        return 0.0;
+      }
+      Long n = nanos.get(name);
+      return n == null ? 0.0 : n / 1_000_000.0;
+    }
+
     /** Charge the time since the previous mark to {@code name}. */
+    @Override
     public void mark(String name) {
       if (this == NOOP) {
         return;
@@ -303,6 +365,9 @@ public final class ForgePhaseTimers {
           sb.append(' ').append(w).append("LookupHits=").append(c[2]);
           sb.append(' ').append(w).append("LookupMs=").append(ms(c[3]));
         }
+      }
+      for (Map.Entry<String, String> e : notes.entrySet()) {
+        sb.append(' ').append(e.getKey()).append('=').append(e.getValue());
       }
       sb.append(" gc=").append(ms(gc * 1_000_000L));
       sb.append(" total=").append(ms(end - start)).append(" ms");

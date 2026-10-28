@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.LeiosVote;
+import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
@@ -3346,7 +3347,7 @@ public final class LeiosProducerService {
     Optional<PreparedAnnouncement> prepared = prepareOverflow(slot, overflow);
     prepared.ifPresent(
         p -> {
-          p.publish().run();
+          p.publish().accept(PhaseMarks.NONE);
           notifier.commit(p.ebId());
         });
     return prepared.map(PreparedAnnouncement::encoded);
@@ -3369,17 +3370,38 @@ public final class LeiosProducerService {
                 new com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement(
                     prepared.encoded(),
                     () -> {
+                      // Default-off phase timers: one forge-eb-commit line per commit (async sink).
+                      final ForgePhaseTimers.Phases ph =
+                          ForgePhaseTimers.start(
+                              ForgePhaseTimers.COMMIT_TAG,
+                              ForgePhaseTimers.COMMIT_FIELDS,
+                              slot,
+                              ForgePhaseTimers.enabled() ? ForgePhaseTimers.asyncSink() : null);
                       try {
-                        prepared.publish().run();
-                      } catch (RuntimeException publishFailed) {
-                        // The RB has appended: the reservation must still commit. A failed publish
-                        // is logged loudly; peers fetching this EB will not find its closure.
-                        LOG.log(
-                            System.Logger.Level.ERROR,
-                            "🌿 publishing the announced EB failed after the RB appended",
-                            publishFailed);
+                        try {
+                          prepared.publish().accept(ph);
+                        } catch (RuntimeException publishFailed) {
+                          // The RB has appended: the reservation must still commit. A failed
+                          // publish is logged loudly; peers fetching this EB will not find its
+                          // closure.
+                          LOG.log(
+                              System.Logger.Level.ERROR,
+                              "🌿 publishing the announced EB failed after the RB appended",
+                              publishFailed);
+                        }
+                        ph.mark("preNotifier");
+                        // Sampled before the (possibly blocking) call: names who held the monitor
+                        // when the wait began. Null with the timers off.
+                        final String holder =
+                            ph == ForgePhaseTimers.NOOP ? null : notifier.currentHolder();
+                        notifier.commit(prepared.ebId());
+                        if (ph != ForgePhaseTimers.NOOP
+                            && ph.msOf("notifierWait") > ForgePhaseTimers.HOLDER_REPORT_MS) {
+                          ph.note("notifierHolder", holder == null ? "unlabelled" : holder);
+                        }
+                      } finally {
+                        ph.finish();
                       }
-                      notifier.commit(prepared.ebId());
                     },
                     () -> notifier.abort(prepared.ebId())));
   }
@@ -3394,7 +3416,8 @@ public final class LeiosProducerService {
     return notifier.isTransactionReserved(txId, slot);
   }
 
-  private record PreparedAnnouncement(byte[] encoded, byte[] ebId, Runnable publish) {
+  private record PreparedAnnouncement(
+      byte[] encoded, byte[] ebId, java.util.function.Consumer<PhaseMarks> publish) {
     PreparedAnnouncement {
       encoded = encoded.clone();
       ebId = ebId.clone();
@@ -3463,13 +3486,14 @@ public final class LeiosProducerService {
           String.format(
               "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B",
               shortHex(announcedHash), slot, eb.referenceCount(), announcedSize));
-      Runnable publish =
-          () -> {
+      java.util.function.Consumer<PhaseMarks> publish =
+          marks -> {
             // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
-            notifier.publish(slot, unpublished);
+            notifier.publish(slot, unpublished, marks);
             ebsForged.incrementAndGet();
             announceSlotByEbHash.put(announcedHash, slot);
-            mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash);
+            marks.mark("ebBookkeeping");
+            mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
           };
       return Optional.of(new PreparedAnnouncement(announcement, eb.id(), publish));
     } catch (RuntimeException | Error failedPreparation) {
@@ -4299,6 +4323,16 @@ public final class LeiosProducerService {
    */
   private void mirrorForgedEbToDemo(
       EndorserBlock eb, long slot, DemoLeiosFetch.Block prebuiltBlock, byte[] precomputedHash) {
+    mirrorForgedEbToDemo(eb, slot, prebuiltBlock, precomputedHash, PhaseMarks.NONE);
+  }
+
+  /** As above, reporting each sub-step to the default-off commit timers. */
+  private void mirrorForgedEbToDemo(
+      EndorserBlock eb,
+      long slot,
+      DemoLeiosFetch.Block prebuiltBlock,
+      byte[] precomputedHash,
+      PhaseMarks marks) {
     LeiosRelayStore ds = this.demoStore;
     if (ds == null) {
       return;
@@ -4306,16 +4340,17 @@ public final class LeiosProducerService {
     // Record BEFORE putTxs so the counting observer never counts our own mirror as "received".
     trackAnnounceSlot(selfForgedAnnounceSlots, slot);
     DemoPoint point = new DemoPoint(slot, precomputedHash);
-    ds.putEb(point, prebuiltBlock);
+    marks.mark("demoTrack");
+    ds.putEb(point, prebuiltBlock, marks);
     // The referenced bodies live in the CIP store (published by the notifier in reference order).
-    store
-        .block(eb.id())
-        .ifPresent(
-            held -> {
-              if (!held.txs().isEmpty()) {
-                ds.putTxs(point, held.txs());
-              }
-            });
+    var heldBlock = store.block(eb.id());
+    marks.mark("demoStoreLookup");
+    heldBlock.ifPresent(
+        held -> {
+          if (!held.txs().isEmpty()) {
+            ds.putTxs(point, held.txs(), marks);
+          }
+        });
   }
 
   /**

@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
+import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -274,12 +275,65 @@ public final class LeiosProducerNotifier {
     store.publishEb(slot, unpublished.eb(), unpublished.closure());
   }
 
+  /** As {@link #publish}, reporting the store's sub-steps to the default-off phase timers. */
+  public void publish(long slot, UnpublishedEb unpublished, PhaseMarks marks) {
+    store.publishEb(slot, unpublished.eb(), unpublished.closure(), marks);
+  }
+
+  /**
+   * Default-off diagnostic: the label and thread of the long synchronized section that currently
+   * holds this notifier's monitor, or {@code null}. Only set while the phase timers are enabled; a
+   * waiter samples it BEFORE blocking (a synchronized entry cannot read it while blocked), so it
+   * names the holder at the moment the wait began.
+   */
+  public String currentHolder() {
+    return holder;
+  }
+
+  private volatile String holder;
+
+  /** Label the section about to run under the monitor; returns whether a label was set. */
+  private boolean enterHolder(String label) {
+    if (!ForgePhaseTimers.enabled()) {
+      return false;
+    }
+    holder = label + "@" + Thread.currentThread().getName();
+    return true;
+  }
+
   /**
    * As the publishing overload, but only builds the EB and takes the reservation: nothing is
    * published to the store, so an {@link #abort} leaves no EB or offer behind. The caller {@link
    * #publish}es it once the announcing RB has appended.
    */
   public synchronized Optional<UnpublishedEb> forgeUnpublished(
+      long slot,
+      List<Mempool.Tx> candidates,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps) {
+    final boolean labelled = enterHolder("forgeUnpublished");
+    try {
+      return forgeUnpublishedLocked(
+          slot,
+          candidates,
+          deadlineSlot,
+          maxEbTxBytes,
+          wire,
+          maxReferencesBytes,
+          maxEbExUnitsMem,
+          maxEbExUnitsSteps);
+    } finally {
+      if (labelled) {
+        holder = null;
+      }
+    }
+  }
+
+  private Optional<UnpublishedEb> forgeUnpublishedLocked(
       long slot,
       List<Mempool.Tx> candidates,
       long deadlineSlot,
@@ -460,11 +514,22 @@ public final class LeiosProducerNotifier {
    * certification/deadline.
    */
   public synchronized void commit(byte[] ebId) {
-    Key key = Key.of(ebId);
-    Reservation reservation = reservations.get(key);
-    if (reservation != null) {
-      reservations.put(key, reservation.commit());
-      publishReservations();
+    // Default-off phase timers: the time since the caller's last mark is the monitor wait.
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
+    ph.mark("notifierWait");
+    final boolean labelled = enterHolder("commit");
+    try {
+      Key key = Key.of(ebId);
+      Reservation reservation = reservations.get(key);
+      if (reservation != null) {
+        reservations.put(key, reservation.commit());
+        publishReservations();
+      }
+      ph.mark("notifierCommit");
+    } finally {
+      if (labelled) {
+        holder = null;
+      }
     }
   }
 
@@ -472,7 +537,14 @@ public final class LeiosProducerNotifier {
    * Release a pre-append reservation after body/signing/append failure. The txs never left mempool.
    */
   public synchronized void abort(byte[] ebId) {
-    release(Key.wrap(ebId));
+    final boolean labelled = enterHolder("abort");
+    try {
+      release(Key.wrap(ebId));
+    } finally {
+      if (labelled) {
+        holder = null;
+      }
+    }
   }
 
   /**

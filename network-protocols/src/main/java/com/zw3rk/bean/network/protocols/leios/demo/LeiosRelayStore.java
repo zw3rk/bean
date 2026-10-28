@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
+import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -489,7 +490,13 @@ public final class LeiosRelayStore implements LeiosServable {
    * so it is appended exactly when the body is new.
    */
   public void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
+    putEb(point, eb, PhaseMarks.NONE);
+  }
+
+  /** As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. */
+  public void putEb(DemoPoint point, DemoLeiosFetch.Block eb, PhaseMarks marks) {
     synchronized (this) {
+      marks.mark("demoEbMonitor");
       if (ebs.put(point, eb) != null) {
         return; // already held — re-offering it tells no subscriber anything new
       }
@@ -503,8 +510,10 @@ public final class LeiosRelayStore implements LeiosServable {
       // are one snapshot: an EB is either in the seed or after the cursor, never both and never
       // neither. The APPEND itself needs no lock; it is here only for that snapshot.
       append(new DemoLeiosNotify.BlockOffer(point, sizes.totalTxBytes()), null);
+      marks.mark("demoEbInsert");
     }
     driveDelivery();
+    marks.mark("demoEbDrive");
   }
 
   /**
@@ -512,6 +521,11 @@ public final class LeiosRelayStore implements LeiosServable {
    * and offer them ({@code BlockTxsOffer}) to downstream peers.
    */
   public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder) {
+    putTxs(point, txsInReferenceOrder, PhaseMarks.NONE);
+  }
+
+  /** As {@link #putTxs(DemoPoint, List)}, reporting its steps to {@code marks}. */
+  public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder, PhaseMarks marks) {
     List<byte[]> copy = new ArrayList<>(txsInReferenceOrder.size());
     // Weight the stored list while cloning it: the sum of the stored lengths, exactly what
     // weightOfTxs would rescan for below — without the second pass.
@@ -521,7 +535,8 @@ public final class LeiosRelayStore implements LeiosServable {
       storedWeight += c.length;
       copy.add(c);
     }
-    depositTxs(point, Collections.unmodifiableList(copy), storedWeight);
+    marks.mark("demoTxsClone");
+    depositTxs(point, Collections.unmodifiableList(copy), storedWeight, marks);
   }
 
   /**
@@ -534,12 +549,14 @@ public final class LeiosRelayStore implements LeiosServable {
     for (byte[] t : txsInReferenceOrder) {
       storedWeight += t.length;
     }
-    depositTxs(point, List.of(txsInReferenceOrder), storedWeight);
+    depositTxs(point, List.of(txsInReferenceOrder), storedWeight, PhaseMarks.NONE);
   }
 
   /** The synchronized deposit core shared by {@link #putTxs} and {@link #putTxsOwned}. */
-  private void depositTxs(DemoPoint point, List<byte[]> stored, long storedWeight) {
+  private void depositTxs(
+      DemoPoint point, List<byte[]> stored, long storedWeight, PhaseMarks marks) {
     synchronized (this) {
+      marks.mark("demoTxsMonitor");
       List<byte[]> previous = ebTxs.put(point, stored);
       haveTxs.add(point);
       verifiedClosures.remove(point);
@@ -555,13 +572,16 @@ public final class LeiosRelayStore implements LeiosServable {
       if (retentionOrder.contains(point)) {
         append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       }
+      marks.mark("demoTxsInsert");
       // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
       // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
       // though the EB arrived on the dedicated fetch connection, decoupled from RB-adoption fold
       // timing.
       ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
+      marks.mark("demoTxsObserver");
     }
     driveDelivery();
+    marks.mark("demoTxsDrive");
   }
 
   /** The immutable tip and the lead a W41 offer is held to ({@link #setOfferLead}). */
