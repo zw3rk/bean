@@ -71,6 +71,13 @@ final class ProducerWiring {
   private static final System.Logger LOG = System.getLogger(ProducerWiring.class.getName());
 
   /** NDC-B22: the empty-body counters are registered on {@code /metrics} once per process. */
+  /** Hit/miss accounting of the pre-built forge bodies, shared by every pool. */
+  private static final com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats PREBUILD_STATS =
+      new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean PREBUILD_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private static final java.util.concurrent.atomic.AtomicBoolean EMPTY_BODY_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -1130,6 +1137,202 @@ final class ProducerWiring {
       ForgePoisonBench poisonBench,
       java.util.function.LongUnaryOperator ebRefScriptCap,
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
+    BodyBuilder builder =
+        forgeBodyBuilder(
+            mempool,
+            warnedRelaxed,
+            liveLimits,
+            protocolMajor,
+            leiosCertSource,
+            reservedTx,
+            poisonBench,
+            ebRefScriptCap,
+            rulesForSlot);
+    return slot -> builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, null));
+  }
+
+  /**
+   * The collaborators of ONE body computation: where the EB overflow goes, where the telemetry
+   * goes, and the {@code prebuilt=} tag of the forge tick line ({@code null} omits the field, which
+   * keeps the line byte-for-byte what it was before pre-building existed). A pre-build runs the
+   * same computation against a private context and replays it at the slot.
+   */
+  record BodyCtx(
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> ebOut,
+      ForgeTelemetrySink sink,
+      java.util.function.Supplier<String> prebuilt) {}
+
+  /** The body computation, parameterised by its per-call context. */
+  @FunctionalInterface
+  interface BodyBuilder {
+    List<RawTx> build(long slot, BodyCtx ctx);
+  }
+
+  private static BodyCtx liveBodyCtx(
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      java.util.function.Supplier<String> prebuilt) {
+    ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+    return new BodyCtx(
+        capturedEbOverflow, configured == null ? ForgeTelemetrySink.DIRECT : configured, prebuilt);
+  }
+
+  /** The body supplier plus its pre-build cache (the cache is disabled when prebuildMs is 0). */
+  record ForgeBody(
+      java.util.function.LongFunction<List<RawTx>> supplier,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild) {}
+
+  /**
+   * The production forge-body supplier with pre-building. {@code prebuild().prebuild(slot)} runs the
+   * body computation for a known upcoming leader slot ahead of its boundary; {@code supplier} then
+   * returns that body at the slot when {@link com.zw3rk.bean.node.forge.ForgeBodyKey} still
+   * matches and otherwise computes fresh, exactly as {@link #productionForgeBodySupplier}. With
+   * {@code prebuildMs <= 0} (or a poison bench, whose strikes must be judged at slot time) it IS
+   * that supplier.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats) {
+    BodyBuilder builder =
+        forgeBodyBuilder(
+            mempool,
+            warnedRelaxed,
+            liveLimits,
+            protocolMajor,
+            leiosCertSource,
+            reservedTx,
+            poisonBench,
+            ebRefScriptCap,
+            rulesForSlot);
+    boolean on = prebuildMs > 0 && mempool != null && poisonBench == null;
+    com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild =
+        new com.zw3rk.bean.node.forge.ForgeBodyPrebuild(
+            on ? prebuildMs : 0L,
+            slot ->
+                forgeBodyKey(
+                    mempool,
+                    liveLimits,
+                    protocolMajor,
+                    leiosCertSource,
+                    ebRefScriptCap,
+                    tipId,
+                    reservationToken,
+                    slot),
+            slot -> prebuildCompute(mempool, builder, slot),
+            stats);
+    java.util.function.LongFunction<List<RawTx>> supplier =
+        slot -> {
+          if (!prebuild.enabled()) {
+            return builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, null));
+          }
+          com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Take take = prebuild.take(slot);
+          com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built built = take.built();
+          if (built == null) {
+            return builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, take::status));
+          }
+          // Hit: the body was packed for exactly this slot, tip and mempool point. Publish its EB
+          // overflow for the announce source and replay the telemetry it deferred (the tick line
+          // carries prebuilt=hit).
+          capturedEbOverflow.set(built.ebOverflow());
+          ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+          ForgeTelemetrySink sink = configured == null ? ForgeTelemetrySink.DIRECT : configured;
+          for (Runnable r : built.deferredTelemetry()) {
+            sink.submit(r);
+          }
+          return built.txs();
+        };
+    return new ForgeBody(supplier, prebuild);
+  }
+
+  /**
+   * The pre-build of {@code slot}: the same builder, against a private overflow holder and a
+   * buffering sink, or null when the slot is one the builder would not pack an ordinary body for
+   * (unarmed, rebuild owed, epoch-boundary or unknown-epoch empty body). Those paths touch counters
+   * and one-shot warnings that belong to the slot-time decision, so they are never run early.
+   */
+  private static com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built prebuildCompute(
+      Mempool mempool, BodyBuilder builder, long slot) {
+    if (!mempool.isFullValidationEnabled() || mempool.forgeRebuildPending()) {
+      return null;
+    }
+    Mempool.ForgeValidationState state = mempool.forgeValidationState(slot);
+    if (state != null
+        && (Mempool.ledgerBoundaryAhead(state) || Mempool.epochUnknownOnWiredSource(state))) {
+      return null;
+    }
+    java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> ebOut =
+        new java.util.concurrent.atomic.AtomicReference<>(List.of());
+    List<Runnable> deferred = new java.util.ArrayList<>();
+    // Replayed only on a hit, so its tick line says so.
+    List<RawTx> txs = builder.build(slot, new BodyCtx(ebOut, deferred::add, () -> "hit"));
+    return new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built(
+        txs, ebOut.get(), List.copyOf(deferred));
+  }
+
+  /** The dependency key of a body for {@code slot} as of now; null while no key can be trusted. */
+  private static com.zw3rk.bean.node.forge.ForgeBodyKey forgeBodyKey(
+      Mempool mempool,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long slot) {
+    if (mempool.forgeRebuildPending()) {
+      return null;
+    }
+    String tip = tipId == null ? null : tipId.get();
+    if (tip == null) {
+      return null;
+    }
+    LedgerPoint reconciled = mempool.revalidatedAt();
+    Mempool.ForgeValidationState state = mempool.forgeValidationState(slot);
+    int major = protocolMajor.getAsInt();
+    return new com.zw3rk.bean.node.forge.ForgeBodyKey(
+        slot,
+        tip,
+        reconciled == null
+            ? "none"
+            : reconciled.slot() + ":" + HexFormat.of().formatHex(reconciled.hash()),
+        mempool.publishGeneration(),
+        mempool.forgeViewEpoch(),
+        mempool.forgeSourcesGeneration(),
+        state == null ? -1L : state.ledgerEpoch(),
+        state == null ? -1L : state.ratifyEnteredEpoch(),
+        major,
+        state == null ? null : state.pparams(),
+        liveLimits.get(),
+        extraBodyBytesForForge(major, leiosCertSource, slot),
+        ebRefScriptCap == null ? -1L : ebRefScriptCap.applyAsLong(slot),
+        new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(
+            reservationToken == null ? null : reservationToken.get()));
+  }
+
+  /** The body computation itself; see {@link #productionForgeBodySupplier}. */
+  static BodyBuilder forgeBodyBuilder(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
     // NDC-B22: the ledger epoch of the last body this supplier signed empty at an epoch boundary
     // (-1 = none, or a body since packed), so a second consecutive empty body for the same ledger
     // epoch is a WARNING. One per pool, like capturedEbOverflow.
@@ -1148,15 +1351,14 @@ final class ProducerWiring {
     // source with the tracker), so a hit is a wiring bug.
     final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknown =
         new java.util.concurrent.atomic.AtomicBoolean();
-    return slot -> {
+    return (slot, ctx) -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
       // list was validated under the previous parameters — packing it would sign a stale tx.
       long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
       int held = heldSnapshot.size();
-      ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
-      ForgeTelemetrySink sink = configured == null ? ForgeTelemetrySink.DIRECT : configured;
+      ForgeTelemetrySink sink = ctx.sink();
       if (!armed) {
         if (mempool != null
             && (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true))) {
@@ -1167,15 +1369,15 @@ final class ProducerWiring {
                       "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB"
                           + " bodies until live UTxO + pparams validation is armed"));
         }
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, false, held, 0, 0, 0, held > 0, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, false, held, 0, 0, 0, held > 0, mempool);
         return List.of();
       }
       if (heldSnapshot.isEmpty()) {
         lastBoundaryEmpty.set(-1L);
         consecutiveEpochUnknown.set(0L);
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, 0, 0, 0, 0, false, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, true, 0, 0, 0, 0, false, mempool);
         return List.of();
       }
       // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
@@ -1224,8 +1426,8 @@ final class ProducerWiring {
       if (forgeSnapshot.isEmpty()) {
         lastBoundaryEmpty.set(-1L); // every transaction filtered: not a repeated boundary body
         consecutiveEpochUnknown.set(0L);
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
@@ -1236,8 +1438,8 @@ final class ProducerWiring {
       // X45: for this slot, so a declared treasury is judged in the block's own epoch.
       Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       // NDC-B22: the first block of an epoch, forged before any block of that epoch was applied.
@@ -1256,7 +1458,7 @@ final class ProducerWiring {
         // evaluated, so the block carries no transaction and announces no EB, exactly as when the
         // ledger is behind. Unreachable on a producer that booted through the guarded wiring; a
         // hit is a wiring bug.
-        capturedEbOverflow.set(List.of());
+        ctx.ebOut().set(List.of());
         long emptied = mempool.registrationRefusals().noteEpochUnknownEmptyBody();
         lastBoundaryEmpty.set(-1L); // a different empty body: not a repeated boundary one
         final long consecutive = consecutiveEpochUnknown.incrementAndGet();
@@ -1288,11 +1490,11 @@ final class ProducerWiring {
                           consecutive,
                           ForgeEmptyBodyStatus.EPOCH_UNKNOWN_WARN_EVERY)));
         }
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       if (Mempool.ledgerBoundaryAhead(parentState)) {
-        capturedEbOverflow.set(List.of());
+        ctx.ebOut().set(List.of());
         long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
         consecutiveEpochUnknown.set(0L); // a different empty body: ends an epoch-unknown run
         final long forgeEpochNow = parentState.forgeEpoch();
@@ -1320,7 +1522,7 @@ final class ProducerWiring {
                                 + " own crossing block did not advance the ledger (displaced by a"
                                 + " reorg, or the SIGMA sink is not folding)"
                             : "")));
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       if (parentState != null
@@ -1351,8 +1553,8 @@ final class ProducerWiring {
         List<Mempool.Tx> rejudged =
             mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
         if (rejudged == null) {
-          capturedEbOverflow.set(List.of());
-          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+          ctx.ebOut().set(List.of());
+          submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
           return List.of(); // no ticked view to judge against: sign no transaction
         }
         forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
@@ -1366,8 +1568,8 @@ final class ProducerWiring {
       // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
       // under the previous epoch; packing it would sign a stale body (WS23).
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
       Rechecked rechecked =
@@ -1405,12 +1607,13 @@ final class ProducerWiring {
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        capturedEbOverflow.set(List.of());
-        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false, mempool);
+        ctx.ebOut().set(List.of());
+        submitForgeBodyTelemetry(ctx, sink, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
-      capturedEbOverflow.set(overflow);
+      ctx.ebOut().set(overflow);
       submitForgeBodyTelemetry(
+          ctx,
           sink,
           slot,
           true,
@@ -1444,6 +1647,7 @@ final class ProducerWiring {
   }
 
   private static void submitForgeBodyTelemetry(
+      BodyCtx ctx,
       ForgeTelemetrySink sink,
       long slot,
       boolean armed,
@@ -1463,7 +1667,7 @@ final class ProducerWiring {
                 System.Logger.Level.INFO,
                 String.format(
                     "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB"
-                        + " ebOverflow=%d%s govWithheld=%d%s",
+                        + " ebOverflow=%d%s govWithheld=%d%s%s",
                     slot,
                     armed,
                     held,
@@ -1474,6 +1678,8 @@ final class ProducerWiring {
                     // NDC fix5 (R5): governance transactions the forge left out for the epoch
                     // boundary (NDC-B20/B21), a monotonic total; read the rate between two ticks.
                     mempool == null ? 0L : mempool.registrationRefusals().boundaryWithheld(),
+                    // Absent entirely when pre-building is off, so that line is unchanged.
+                    ctx.prebuilt() == null ? "" : " prebuilt=" + ctx.prebuilt().get(),
                     relaxedWithTxs
                         ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming missed)"
                         : "")));
@@ -2785,6 +2991,11 @@ final class ProducerWiring {
             .orElse(null);
     // NDC-B22: the empty-body counters on /metrics (added names only), once per process: the
     // mempool is shared by every pool of this producer.
+    if (com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs() > 0
+        && PREBUILD_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-prebuild", PREBUILD_STATS::prometheus);
+    }
     if (mempool != null && EMPTY_BODY_METRICS.compareAndSet(false, true)) {
       ForgeEmptyBodyStatus.register(
           com.zw3rk.bean.node.perf.MetricsSections.shared(), mempool);
@@ -2849,8 +3060,11 @@ final class ProducerWiring {
                   : "⛔ [forge-poison] bench MONITORING: strikes and alarms only —"
                       + " -Dcardano.bean.forge.poisonBench=true excludes benched txs from bodies");
         }
-        java.util.function.LongFunction<List<RawTx>> pendingTxs =
-            productionForgeBodySupplier(
+        // Pre-build (-Dcardano.bean.forge.prebuildMs, default 400, 0 = off): the body for a known
+        // upcoming leader slot is packed ahead of its boundary and reused when nothing it depends
+        // on moved (ForgeBodyKey); the producer loop triggers it, the supplier consumes it.
+        ForgeBody forgeBody =
+            productionForgeBody(
                 mempool,
                 warnedRelaxedMempoolForge,
                 liveBlockPackingLimits,
@@ -2861,7 +3075,16 @@ final class ProducerWiring {
                 monitorForgeVetoTelemetry,
                 poisonBenchFilter,
                 leios == null ? null : leios::ebRefScriptCapAt,
-                spec.forgeRulesForSlot());
+                spec.forgeRulesForSlot(),
+                () ->
+                    chainDb
+                        .tip()
+                        .map(t -> HexFormat.of().formatHex(t.hash()))
+                        .orElse(null),
+                leios == null ? null : leios::reservationViewToken,
+                com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
+                PREBUILD_STATS);
+        java.util.function.LongFunction<List<RawTx>> pendingTxs = forgeBody.supplier();
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
@@ -2963,7 +3186,8 @@ final class ProducerWiring {
                     protocolMajorForForge,
                     () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
                     leiosHeaderMode,
-                    leiosHeaderDetector));
+                    leiosHeaderDetector,
+                    forgeBody.prebuild()));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source

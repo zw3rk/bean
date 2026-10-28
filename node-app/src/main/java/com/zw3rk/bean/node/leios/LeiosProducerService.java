@@ -3383,6 +3383,11 @@ public final class LeiosProducerService {
                     () -> notifier.abort(prepared.ebId())));
   }
 
+  /** Identity token of the current EB reservation view (changes when a reservation changes). */
+  public Object reservationViewToken() {
+    return notifier.reservationViewToken();
+  }
+
   /** Lock-free production-RB exclusion for transactions reserved by an EB announcement. */
   public boolean isTransactionReserved(byte[] txId, long slot) {
     return notifier.isTransactionReserved(txId, slot);

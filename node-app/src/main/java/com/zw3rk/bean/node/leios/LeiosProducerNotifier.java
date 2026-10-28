@@ -485,6 +485,14 @@ public final class LeiosProducerNotifier {
   }
 
   /**
+   * An opaque token that changes identity whenever the published reservation view changes. A
+   * pre-built forge body keys on it, so a reservation made after the pre-build forces a fresh pack.
+   */
+  public Object reservationViewToken() {
+    return publishedReservations;
+  }
+
+  /**
    * Whether {@code txId} is held by a reservation whose deadline includes {@code slot}. This is a
    * lock-free read for the production forge supplier (T22); expiry is judged directly from the
    * requested slot, so an all-reserved mempool becomes eligible even before synchronized cleanup.

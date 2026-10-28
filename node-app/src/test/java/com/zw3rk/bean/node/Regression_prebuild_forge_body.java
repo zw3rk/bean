@@ -1,0 +1,495 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.BlockPacker;
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The forge body for a known leader slot is packed shortly BEFORE the boundary and reused at the slot
+ * when nothing it depends on moved. Measured on darwin-2 (2026-10-28, 10,000-tx mempool) the
+ * slot-time pack was p50 243 ms of a ~250 ms forge, which is what pushed our block past the next
+ * slot's leader. These tests pin: (a) a hit is the same body, overflow and announcement input a
+ * fresh build gives, with no slot-time packing; (b) every dependency that moved is a miss and a fresh
+ * build; (c) validity is judged for the TARGET slot; (d) the cache is single-use, so a TIP_MOVED
+ * re-forge never reuses it; (e) {@code prebuildMs=0} is today's behaviour.
+ */
+final class Regression_prebuild_forge_body {
+
+  private static final long TTL = 100L;
+
+  /** One fixture: a mempool, a controllable tip, and the body supplier under test. */
+  private static final class Rig {
+    final Mempool mempool;
+    final AtomicReference<String> tip = new AtomicReference<>("tipA");
+    final AtomicReference<List<Mempool.Tx>> overflow = new AtomicReference<>(List.of());
+    final AtomicInteger packingTxChecks = new AtomicInteger();
+    final ProducerWiring.ForgeBody body;
+    final ForgeBodyPrebuild.Stats stats = new ForgeBodyPrebuild.Stats();
+
+    Rig(long prebuildMs, long bodyLimit, byte[]... txs) {
+      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), txs.length, txs);
+    }
+
+    /** Admits only the first {@code admit} transactions; the rest have UTxO but are held back. */
+    Rig(long prebuildMs, long bodyLimit, int admit, byte[]... txs) {
+      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), admit, txs);
+    }
+
+    Rig(
+        long prebuildMs,
+        long bodyLimit,
+        java.util.function.LongFunction<java.util.Optional<byte[]>> certSource,
+        int major,
+        int admit,
+        byte[]... txs) {
+      mempool = mempoolWith(admit, txs);
+      body =
+          ProducerWiring.productionForgeBody(
+              mempool,
+              new AtomicBoolean(),
+              () -> new BlockPacker.Limits(bodyLimit, 0, 0),
+              () -> major,
+              certSource,
+              (txId, slot) -> {
+                packingTxChecks.incrementAndGet(); // only the packing computation asks this
+                return false;
+              },
+              overflow,
+              new AtomicReference<>(ForgeTelemetrySink.DIRECT),
+              null,
+              null,
+              null,
+              tip::get,
+              null,
+              prebuildMs,
+              stats);
+    }
+
+    List<RawTx> fresh(long slot) {
+      overflow.set(List.of());
+      return ProducerWiring.productionForgeBodySupplier(
+              mempool,
+              new AtomicBoolean(),
+              () -> new BlockPacker.Limits(limit, 0, 0),
+              () -> Era.CONWAY.protocolMajorLow(),
+              null,
+              null,
+              overflow,
+              new AtomicReference<>(ForgeTelemetrySink.DIRECT))
+          .apply(slot);
+    }
+
+    long limit = Long.MAX_VALUE;
+  }
+
+  private static byte[][] manyTxs(int n, long invalidHereafter) {
+    byte[][] txs = new byte[n][];
+    for (int i = 0; i < n; i++) {
+      txs[i] = txWithInterval(filled(32, i + 1), -1, invalidHereafter);
+    }
+    return txs;
+  }
+
+  private static List<byte[]> bytes(List<RawTx> txs) {
+    List<byte[]> out = new ArrayList<>();
+    for (RawTx t : txs) {
+      out.add(t.body());
+    }
+    return out;
+  }
+
+  private static void assertSameBodies(List<RawTx> expected, List<RawTx> actual, String why) {
+    assertEquals(expected.size(), actual.size(), why + " (tx count)");
+    for (int i = 0; i < expected.size(); i++) {
+      assertArrayEquals(expected.get(i).body(), actual.get(i).body(), why + " (tx " + i + ")");
+    }
+  }
+
+  // ── (a) a hit is the body a fresh build gives, with no slot-time packing ──────────────────────
+
+  @Test
+  void aHitForgesTheIdenticalBodyAndOverflowWithNoSlotTimePacking() {
+    byte[][] txs = manyTxs(6, -1);
+    int txSize = txs[0].length;
+    long limit = txSize * 3L + 8; // three fit, three overflow to the EB
+    Rig rig = new Rig(400L, limit, txs);
+    rig.limit = limit;
+
+    List<RawTx> reference = rig.fresh(10L);
+    List<Mempool.Tx> referenceOverflow = rig.overflow.get();
+    assertTrue(reference.size() > 0 && reference.size() < 6, "fixture: a body and an overflow");
+    assertFalse(referenceOverflow.isEmpty(), "fixture: the EB overflow is not empty");
+
+    rig.body.prebuild().prebuildNow(10L);
+    rig.overflow.set(List.of());
+    int checksBefore = rig.packingTxChecks.get();
+    List<RawTx> got = rig.body.supplier().apply(10L);
+
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertEquals(
+        checksBefore,
+        rig.packingTxChecks.get(),
+        "a hit packs nothing at the slot: the packer never looked at a transaction");
+    assertSameBodies(reference, got, "the pre-built body is the fresh body");
+    assertEquals(
+        referenceOverflow.stream().map(t -> hex(t.transaction().txId())).toList(),
+        rig.overflow.get().stream().map(t -> hex(t.transaction().txId())).toList(),
+        "the EB overflow handed to the announce source is the fresh one");
+    assertEquals(1L, rig.stats.hits());
+  }
+
+  @Test
+  void theTickLineSaysPrebuiltHitOnAHitAndMissWithReasonOtherwise() {
+    byte[][] txs = manyTxs(3, -1);
+    Rig rig = new Rig(400L, 1 << 20, txs);
+    rig.body.prebuild().prebuildNow(10L);
+    List<String> lines =
+        tickLines(
+            () -> {
+              rig.body.supplier().apply(10L);
+              rig.tip.set("tipB");
+              rig.body.supplier().apply(11L);
+            });
+
+    assertEquals(2, lines.size(), lines.toString());
+    assertTrue(
+        lines.get(0).contains("slot=10") && lines.get(0).contains(" prebuilt=hit"), lines.get(0));
+    assertTrue(
+        lines.get(1).contains("slot=11") && lines.get(1).contains(" prebuilt=miss(none)"),
+        lines.get(1));
+  }
+
+  // ── (b) anything that moved is a miss and a fresh build ───────────────────────────────────────
+
+  @Test
+  void aTipChangeIsAMissAndBuildsFresh() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.tip.set("tipB");
+    int before = rig.packingTxChecks.get();
+
+    List<RawTx> got = rig.body.supplier().apply(10L);
+
+    assertEquals("miss(tip)", rig.body.prebuild().lastStatus());
+    assertTrue(rig.packingTxChecks.get() > before, "a miss packs at the slot");
+    assertEquals(3, got.size());
+    assertEquals(1L, rig.stats.misses("tip"));
+  }
+
+  @Test
+  void aMempoolReconcileChangeIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.mempool.publishRevalidatedAt(new LedgerPoint(5L, filled(32, 1)));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.mempool.publishRevalidatedAt(new LedgerPoint(6L, filled(32, 2)));
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(reconciled)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aRemovalFromTheMempoolIsAMissButAnAppendIsNot() {
+    byte[][] txs = manyTxs(4, -1);
+    Rig rig = new Rig(400L, 1 << 20, 3, txs);
+    rig.body.prebuild().prebuildNow(10L);
+
+    // A transaction admitted after the pre-build rides a later block: not a reason to repack.
+    assertTrue(rig.mempool.add(Mempool.Tx.decode(txs[3])), "fixture: the late arrival is admitted");
+    List<RawTx> got = rig.body.supplier().apply(10L);
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertEquals(3, got.size(), "the pre-built body, without the late arrival");
+
+    // A removal (a drain by an adopted block) changes what is valid: repack.
+    rig.body.prebuild().prebuildNow(11L);
+    rig.mempool.remove(List.of(rig.mempool.forgeSnapshot().get(0).transaction().txId()), 10L);
+    List<RawTx> after = rig.body.supplier().apply(11L);
+    assertEquals("miss(mempool)", rig.body.prebuild().lastStatus());
+    assertEquals(3, after.size(), "fresh: the three that remain");
+  }
+
+  @Test
+  void aSlotMismatchIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+
+    rig.body.supplier().apply(11L);
+
+    assertEquals("miss(slot)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aCertificateThatBecameReadyIsAMissNotAReusedBody() {
+    // The certifying RB carries no transactions and ForgeLoop never asks the supplier for one; a
+    // parent whose cert segment changed size between the pre-build and the slot must not reuse a
+    // body packed against the old budget either.
+    AtomicReference<java.util.Optional<byte[]>> cert =
+        new AtomicReference<>(java.util.Optional.empty());
+    Rig rig =
+        new Rig(
+            400L, 1 << 20, slot -> cert.get(), Era.DIJKSTRA.protocolMajorLow(), 3, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    cert.set(java.util.Optional.of(new byte[512]));
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(cert-bytes)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aPrebuildStillRunningAtTheBoundaryIsAMissNotAWait() throws Exception {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    java.util.concurrent.CountDownLatch inCompute = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    ForgeBodyPrebuild slow =
+        new ForgeBodyPrebuild(
+            400L,
+            slot -> keyFor(slot),
+            slot -> {
+              inCompute.countDown();
+              try {
+                release.await();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return new ForgeBodyPrebuild.Built(List.of(), List.of(), List.of());
+            },
+            null);
+    slow.prebuild(10L);
+    assertTrue(inCompute.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+    long t0 = System.nanoTime();
+    ForgeBodyPrebuild.Take take = slow.take(10L);
+
+    assertEquals("miss(inflight)", take.status());
+    assertTrue((System.nanoTime() - t0) < 1_000_000_000L, "the slot never waits for a pre-build");
+    release.countDown();
+    slow.close();
+  }
+
+  // ── (c) validity is judged for the target slot ────────────────────────────────────────────────
+
+  @Test
+  void aTransactionValidAtSMinusOneButNotAtSIsExcludedFromTheBodyBuiltForS() {
+    byte[] expiring = txWithInterval(filled(32, 0x41), -1, TTL);
+    byte[] live = txWithInterval(filled(32, 0x42), -1, -1);
+    Rig rig = new Rig(400L, 1 << 20, expiring, live);
+
+    // Built "now" (before TTL) but FOR slot TTL: the expiring tx is already outside its interval.
+    rig.body.prebuild().prebuildNow(TTL);
+    List<RawTx> got = rig.body.supplier().apply(TTL);
+
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertEquals(1, got.size(), "only the tx whose interval contains slot S");
+    assertArrayEquals(
+        Mempool.Tx.decode(live).rawBody(), got.get(0).body(), "the survivor is the always-valid tx");
+
+    // The same transaction is still packed in a body built for the slot before it.
+    rig.body.prebuild().prebuildNow(TTL - 1);
+    assertEquals(2, rig.body.supplier().apply(TTL - 1).size());
+  }
+
+  // ── (d) the TIP_MOVED re-forge never uses the cache ───────────────────────────────────────────
+
+  @Test
+  void aSecondConsultationForTheSameSlotBuildsFresh() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+
+    rig.body.supplier().apply(10L); // the first attempt: hit, consumes the entry
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    int before = rig.packingTxChecks.get();
+    rig.tip.set("tipB"); // the tip moved under the first attempt; ForgeLoop re-forges
+    List<RawTx> reforged = rig.body.supplier().apply(10L);
+
+    assertEquals("miss(none)", rig.body.prebuild().lastStatus());
+    assertTrue(rig.packingTxChecks.get() > before, "the re-forge packs afresh");
+    assertEquals(3, reforged.size());
+  }
+
+  @Test
+  void aStaleEntryForAnOldTipIsNeverHandedToAReforgeOnTheNewTip() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.tip.set("tipB");
+
+    rig.body.supplier().apply(10L);
+    assertEquals("miss(tip)", rig.body.prebuild().lastStatus());
+    rig.body.supplier().apply(10L);
+    assertEquals("miss(none)", rig.body.prebuild().lastStatus());
+  }
+
+  // ── (e) prebuildMs=0 is today's behaviour ─────────────────────────────────────────────────────
+
+  @Test
+  void zeroDisablesThePrebuildAndLeavesTheForgeTickLineUnchanged() {
+    byte[][] txs = manyTxs(5, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    assertFalse(rig.body.prebuild().enabled());
+    rig.body.prebuild().prebuild(10L); // a no-op
+    rig.body.prebuild().prebuildNow(10L); // even called directly, nothing is served from it
+    List<RawTx>[] gotRef = new List[1];
+    List<String> lines = tickLines(() -> gotRef[0] = rig.body.supplier().apply(10L));
+    List<RawTx> got = gotRef[0];
+    List<Mempool.Tx> gotOverflow = rig.overflow.get();
+    List<RawTx> reference = rig.fresh(10L);
+
+    assertSameBodies(reference, got, "identical to the plain supplier");
+    assertEquals(
+        rig.overflow.get().stream().map(t -> hex(t.transaction().txId())).toList(),
+        gotOverflow.stream().map(t -> hex(t.transaction().txId())).toList());
+    assertEquals("off", rig.body.prebuild().lastStatus());
+    assertEquals(0L, rig.stats.hits());
+    assertEquals(0L, rig.stats.misses("none"));
+    assertFalse(lines.isEmpty());
+    for (String line : lines) {
+      assertFalse(line.contains("prebuilt"), "the tick line is unchanged: " + line);
+    }
+  }
+
+  // ── harness ───────────────────────────────────────────────────────────────────────────────────
+
+  private static com.zw3rk.bean.node.forge.ForgeBodyKey keyFor(long slot) {
+    return new com.zw3rk.bean.node.forge.ForgeBodyKey(
+        slot,
+        "t",
+        "none",
+        0,
+        0,
+        0,
+        0,
+        0,
+        10,
+        null,
+        null,
+        0,
+        0,
+        new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(null));
+  }
+
+  /** BeanLoggerFinder routes System.Logger to stdout/stderr: run {@code body}, return its lines. */
+  private static List<String> tickLines(Runnable body) {
+    java.io.PrintStream oldOut = System.out;
+    java.io.PrintStream oldErr = System.err;
+    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream capture =
+        new java.io.PrintStream(buf, true, java.nio.charset.StandardCharsets.UTF_8);
+    System.setOut(capture);
+    System.setErr(capture);
+    try {
+      body.run();
+    } finally {
+      System.setOut(oldOut);
+      System.setErr(oldErr);
+    }
+    return java.util.Arrays.stream(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"))
+        .filter(l -> l.contains("forge tick"))
+        .toList();
+  }
+
+  private static String hex(byte[] b) {
+    return java.util.HexFormat.of().formatHex(b);
+  }
+
+  private static Mempool mempoolWith(int admit, byte[]... txs) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    List<Mempool.Tx> decoded = new ArrayList<>();
+    for (int i = 0; i < txs.length; i++) {
+      Mempool.Tx tx = Mempool.Tx.decode(txs[i]);
+      if (i < admit) {
+        decoded.add(tx);
+      }
+      for (Transaction.Input in : tx.transaction().readInputs()) {
+        tip.put(in, UtxoEntry.ofCoin(5_000));
+      }
+    }
+    // slot -1 ("unknown") so admission's own interval check is a no-op: the forge-time interval
+    // check is what is under test.
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    for (Mempool.Tx tx : decoded) {
+      assertTrue(mempool.add(tx), "fixture: the mempool admits the candidate");
+    }
+    return mempool;
+  }
+
+  /** A one-input, one-output transaction; a negative bound is omitted from the body. */
+  private static byte[] txWithInterval(byte[] inputId, long invalidBefore, long invalidHereafter) {
+    int keys = 3 + (invalidHereafter >= 0 ? 1 : 0) + (invalidBefore >= 0 ? 1 : 0);
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(keys)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(5_000)
+            .writeUInt(2)
+            .writeUInt(0);
+    if (invalidHereafter >= 0) {
+      body.writeUInt(3).writeUInt(invalidHereafter);
+    }
+    if (invalidBefore >= 0) {
+      body.writeUInt(8).writeUInt(invalidBefore);
+    }
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body.toByteArray())
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    java.util.Arrays.fill(a, (byte) b);
+    return a;
+  }
+}

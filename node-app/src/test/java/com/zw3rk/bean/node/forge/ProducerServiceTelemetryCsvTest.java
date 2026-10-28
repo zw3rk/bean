@@ -154,7 +154,7 @@ final class ProducerServiceTelemetryCsvTest {
   // --- WP2/WP3b: forge-stage-detail-<net>.csv ---
 
   @Test
-  void stageDetailHeaderHasThe24ColumnsInOrderWithFullnessAppended() {
+  void stageDetailHeaderHasThe25ColumnsInOrderWithPrebuiltAppended() {
     String[] cols = ProducerService.FORGE_STAGE_DETAIL_HEADER.trim().split(",", -1);
     assertEquals(
         List.of(
@@ -183,7 +183,8 @@ final class ProducerServiceTelemetryCsvTest {
             // hold.
             "block_bytes",
             "tx_count",
-            "fullness_pct"),
+            "fullness_pct",
+            "prebuilt"),
         List.of(cols),
         "the WP2/WP3b stage-detail header must match verbatim, with fullness appended");
   }
@@ -227,10 +228,12 @@ final class ProducerServiceTelemetryCsvTest {
             false,
             true,
             st,
-            90_112L); // deployed maxBlockBodySize
+            90_112L, // deployed maxBlockBodySize
+            "off");
     assertTrue(row.endsWith("\n"));
     String[] c = row.trim().split(",", -1);
-    assertEquals(24, c.length, row);
+    assertEquals(25, c.length, row);
+    assertEquals("off", c[24]); // prebuilt
     assertEquals("2026-07-04T09:00:01Z", c[0]);
     assertEquals("115230955", c[1]); // slot
     assertEquals("4398374", c[2]); // block_no
@@ -286,7 +289,8 @@ final class ProducerServiceTelemetryCsvTest {
                 true,
                 false,
                 zero,
-                90_112L)
+                90_112L,
+                "off")
             .trim()
             .split(",", -1);
     assertEquals("0", c[21], "block_bytes");
@@ -300,7 +304,17 @@ final class ProducerServiceTelemetryCsvTest {
     ForgeLoop.StageTiming zero = new ForgeLoop.StageTiming(0L, 0L, 0L, 0L);
     String row =
         ProducerService.stageDetailRow(
-            "T", b, "abcd", ForgeLoop.VrfCacheStatus.HIT, 5L, true, true, false, zero, 90_112L);
+            "T",
+            b,
+            "abcd",
+            ForgeLoop.VrfCacheStatus.HIT,
+            5L,
+            true,
+            true,
+            false,
+            zero,
+            90_112L,
+            "hit");
     String[] c = row.trim().split(",", -1);
     assertEquals("hit", c[5]);
     assertEquals("true", c[6], "HIT ⇒ vrf_cache_hit true");
