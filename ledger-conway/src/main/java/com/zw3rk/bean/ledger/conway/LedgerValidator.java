@@ -3685,9 +3685,70 @@ public final class LedgerValidator implements AdmissionRules {
       return nonDistinctRefScriptsSize(tx, this::resolve);
     }
 
+    /**
+     * A transaction id as a hash key: {@link Transaction#txId()} is a byte array, which has
+     * identity equality.
+     */
+    public record TxIdKey(byte[] bytes) {
+      public TxIdKey {
+        bytes = bytes.clone();
+      }
+
+      @Override
+      public boolean equals(Object o) {
+        return o instanceof TxIdKey k && java.util.Arrays.equals(bytes, k.bytes);
+      }
+
+      @Override
+      public int hashCode() {
+        return java.util.Arrays.hashCode(bytes);
+      }
+    }
+
+    /**
+     * As {@link #sizeOf(Transaction)}, through a memo of the sizes that do not depend on this
+     * tally's state: a transaction whose every input and reference input resolved through the
+     * <em>parent</em> lookup with a non-null entry measures the same in any tally over the same
+     * parent, since {@code resolve} consults the parent first and the in-block map only on a miss.
+     * Such a size is looked up in, and recorded into, {@code parentOnlyMemo}; any other size is
+     * computed fresh and never recorded. The memo must be used with one parent lookup only.
+     */
+    public long sizeOf(Transaction tx, Map<TxIdKey, Long> parentOnlyMemo) {
+      TxIdKey key = new TxIdKey(tx.txId());
+      Long hit = parentOnlyMemo.get(key);
+      if (hit != null) {
+        return hit;
+      }
+      boolean[] parentOnly = {true};
+      long size =
+          nonDistinctRefScriptsSize(
+              tx,
+              in -> {
+                UtxoEntry e = parent.apply(in);
+                if (e != null) {
+                  return e;
+                }
+                parentOnly[0] = false;
+                return accumulate ? added.get(in) : null;
+              });
+      if (parentOnly[0]) {
+        parentOnlyMemo.put(key, size);
+      }
+      return size;
+    }
+
     /** Append {@code tx} (with its {@code is_valid} flag) to the block; returns the new total. */
     public long add(Transaction tx, boolean valid) {
-      total += sizeOf(tx);
+      return add(tx, valid, sizeOf(tx));
+    }
+
+    /**
+     * Append {@code tx} with the {@code size} the caller just got from {@link #sizeOf} (or the
+     * memoised overload) against this same tally state, with no {@code add} in between; returns the
+     * new total.
+     */
+    public long add(Transaction tx, boolean valid, long size) {
+      total += size;
       if (accumulate) {
         if (valid) {
           for (int i = 0; i < tx.outputs().size(); i++) {

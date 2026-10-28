@@ -59,6 +59,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -916,6 +917,23 @@ final class ProducerWiring {
       Mempool.ForgeValidationState parentState,
       long slot,
       ForgeTelemetrySink sink) {
+    return retainWithinRefScriptBudget(
+        candidates, protocolMajor, parentState, slot, sink, new java.util.HashMap<>());
+  }
+
+  /**
+   * As above, sharing {@code parentOnlyMemo} (sizes of transactions whose inputs all resolve in
+   * the parent UTxO, see {@link LedgerValidator.BlockRefScriptTally#sizeOf(Transaction, Map)})
+   * with {@link #retainWithinEbRefScriptBudget} so a build resolves each input once. One memo per
+   * body build, one parent state.
+   */
+  static List<Mempool.Tx> retainWithinRefScriptBudget(
+      List<Mempool.Tx> candidates,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long slot,
+      ForgeTelemetrySink sink,
+      Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo) {
     if (parentState == null || parentState.base() == null) {
       return candidates;
     }
@@ -927,7 +945,7 @@ final class ProducerWiring {
     for (int i = 0; i < candidates.size(); i++) {
       Mempool.Tx tx = candidates.get(i);
       ph.walkTx("rb");
-      long size = tally.sizeOf(tx.transaction());
+      long size = tally.sizeOf(tx.transaction(), parentOnlyMemo);
       if (tally.total() + size > cap) {
         if (sink != null) {
           long total = tally.total();
@@ -943,7 +961,7 @@ final class ProducerWiring {
         }
         return candidates.subList(0, i);
       }
-      tally.add(tx.transaction(), tx.valid());
+      tally.add(tx.transaction(), tx.valid(), size);
     }
     return candidates;
   }
@@ -975,6 +993,27 @@ final class ProducerWiring {
       long cap,
       long slot,
       ForgeTelemetrySink sink) {
+    return retainWithinEbRefScriptBudget(
+        overflow,
+        bodySelected,
+        protocolMajor,
+        parentState,
+        cap,
+        slot,
+        sink,
+        new java.util.HashMap<>());
+  }
+
+  /** As above, sharing the build's {@code parentOnlyMemo} with the RB walk. */
+  static List<Mempool.Tx> retainWithinEbRefScriptBudget(
+      List<Mempool.Tx> overflow,
+      List<Mempool.Tx> bodySelected,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long cap,
+      long slot,
+      ForgeTelemetrySink sink,
+      Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo) {
     if (cap == Long.MAX_VALUE
         || overflow.isEmpty()
         || parentState == null
@@ -987,13 +1026,13 @@ final class ProducerWiring {
             protocolMajor, ph.countingLookup("eb", parentState.base()::get));
     for (Mempool.Tx tx : bodySelected) {
       ph.walkTx("eb");
-      tally.add(tx.transaction(), tx.valid());
+      tally.add(tx.transaction(), tx.valid(), tally.sizeOf(tx.transaction(), parentOnlyMemo));
     }
     long used = 0;
     for (int i = 0; i < overflow.size(); i++) {
       Mempool.Tx tx = overflow.get(i);
       ph.walkTx("eb");
-      long size = tally.sizeOf(tx.transaction());
+      long size = tally.sizeOf(tx.transaction(), parentOnlyMemo);
       if (used + size > cap) {
         if (sink != null) {
           long total = used;
@@ -1010,7 +1049,7 @@ final class ProducerWiring {
         return withholdDescendantsOfWithheld(overflow, overflow.subList(0, i), slot, sink);
       }
       used += size;
-      tally.add(tx.transaction(), tx.valid());
+      tally.add(tx.transaction(), tx.valid(), size);
     }
     return overflow;
   }
@@ -1723,8 +1762,12 @@ final class ProducerWiring {
         major = ticked.major();
         ph.mark("rejudge");
       }
+      // One memo per build, shared by the RB and EB walks: a tx whose inputs all resolve in the
+      // parent UTxO measures the same in both, so each such input is looked up once.
+      final Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> refScriptMemo =
+          new java.util.HashMap<>();
       List<Mempool.Tx> bodyCandidates =
-          retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
+          retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink, refScriptMemo);
       ph.mark("refScriptBudget");
       bodyCandidates = withholdDescendantsOfWithheld(heldSnapshot, bodyCandidates, slot, sink);
       ph.mark("descendants");
@@ -1767,7 +1810,8 @@ final class ProducerWiring {
                 parentState,
                 ebRefScriptCap.applyAsLong(slot),
                 slot,
-                sink);
+                sink,
+                refScriptMemo);
       }
       ph.mark("ebRefScriptCap");
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
