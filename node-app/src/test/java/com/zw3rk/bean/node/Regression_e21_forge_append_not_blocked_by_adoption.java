@@ -558,12 +558,7 @@ final class Regression_e21_forge_append_not_blocked_by_adoption {
           "our own chain is restored above the ancestor");
       assertEquals(500, sc.probe.applied.slot(), "the sinks agree with the store tip");
       assertEquals(1, sc.probe.maxOccupancy.get());
-      assertTrue(
-          ChainDbReorgExecutor.restoreGuardAllows(
-              Optional.of(new StoredBlock(1, 405, h1.headerHash(), new byte[0], new byte[0])),
-              P_HASH,
-              2),
-          "the restore ran because the live tip (branch[0]) was strictly shorter than ours");
+      // (master also asserts ChainDbReorgExecutor.restoreGuardAllows here; the live line has no CON-17 restore guard)
     }
   }
 
