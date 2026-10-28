@@ -469,9 +469,10 @@ final class ProducerWiring {
    * AdoptionSinkCoordinator#adoptLocal} for why that closes the race in both orders. With any other
    * sink (or none) there is nothing to serialize against, so it is checked and applied in turn.
    *
-   * <p>Lock order: the adoptLocal call runs under {@code synchronized (chainDb)}, matching {@link
-   * ReorgCoordinator#reorgReportingGuarded}'s chainDb -&gt; adoption-lock order, so a concurrent
-   * chain-select reorg can never deadlock against the forge path.
+   * <p>Lock order (E21): the adoption lock, then the chainDb monitor (briefly, inside {@code
+   * selected}). The caller holds no chainDb monitor. A reorg holds the same adoption lock from
+   * before its store switch to after its batch close, so a self-adopt is wholly before or wholly
+   * after it and never interleaves with the heal, rollback or branch apply.
    *
    * @return whether the block was adopted; {@code false} means a reorg displaced it
    */
@@ -487,12 +488,10 @@ final class ProducerWiring {
                 .orElse(false);
     boolean adopted;
     if (adoptionSink instanceof AdoptionSinkCoordinator coordinator) {
-      // Lock order chainDb -> AdoptionSinkCoordinator.lock, matching
-      // ReorgCoordinator#reorgReportingGuarded: the reorg path holds the chainDb monitor while
-      // calling into the sink, so the forge path must acquire them in the same order.
-      synchronized (chainDb) {
-        adopted = coordinator.adoptLocal(point, forged.cardanoBlock(), selected, afterApply);
-      }
+      // Lock order (E21): coordinator.lock -> chainDb monitor. adoptLocal takes the lock and then
+      // reads the store briefly (stillSelected). Never hold the chainDb monitor around it: the
+      // reorg's sinks read the store while holding the lock, so S -> L would deadlock.
+      adopted = coordinator.adoptLocal(point, forged.cardanoBlock(), selected, afterApply);
     } else if (selected.getAsBoolean()) {
       if (adoptionSink != null) {
         adoptionSink.applyBlock(point, forged.cardanoBlock());

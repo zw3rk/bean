@@ -132,6 +132,11 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
 
   // Fix A: forward the reorg-batch bracket to the wrapped core sink (batched mempool prune).
   @Override
+  public AdoptionScope adoptionScope() {
+    return delegate.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     delegate.beginReorgBatch();
   }

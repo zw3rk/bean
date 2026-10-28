@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -26,7 +27,9 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -166,6 +169,142 @@ final class Regression_sec_con17_guarded_reorg_commit {
 
       assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome(), "no race: switch proceeds");
       assertEquals(4, db.tip().orElseThrow().blockNo());
+    }
+  }
+
+  /**
+   * E21 (T4): the CON-17 property under a RACING forge thread, now that the coordinator no longer
+   * holds the store monitor around the sink fan-out (only {@code switchToForkGuarded} holds it, for
+   * guard + probe + switch). A forge appends block 4 on our tip (3) while a candidate is committed
+   * through the real "candidate still strictly longer than the live tip" guard. Either the forge
+   * landed first (the guard sees height 4 and aborts to KEPT; the fresh forge survives), or the
+   * switch won (the forge's block no longer links and is refused). A forge that was appended AND
+   * rolled off by a switch is the old race.
+   */
+  @Test
+  @org.junit.jupiter.api.Timeout(180)
+  void aRacingForgeIsNeverRolledOffWithoutTheGuardSeeingIt(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    for (int iteration = 0; iteration < 150; iteration++) {
+      java.nio.file.Path d = dir.resolve("it" + iteration);
+      try (ChainDb db = new ChainDb(new ImmutableDb(d.resolve("immutable")), 100)) {
+        for (int i = 0; i <= 3; i++) {
+          db.addBlock(mainBlock(i));
+        }
+        List<BlockHeader> branch = new ArrayList<>();
+        byte[] prev = hash(1);
+        for (int n = 2; n <= 4; n++) {
+          BlockHeader h = forkHeader(n, 1, prev);
+          branch.add(h);
+          prev = h.headerHash();
+        }
+        ChainDbReorgExecutor executor =
+            new ChainDbReorgExecutor(
+                db,
+                new ReorgCoordinator(db, new RecordingSink()),
+                BUILDER,
+                false,
+                512,
+                4L * 1024 * 1024);
+        BooleanSupplier strictlyLonger = () -> db.tip().orElseThrow().blockNo() < 4;
+        ChainDb.Block forged =
+            new ChainDb.Block(4, 450, hashV(4, 7), hash(3), new byte[] {0x7F}, new byte[] {0x0F});
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicReference<Boolean> appended = new AtomicReference<>();
+        Thread forge =
+            new Thread(
+                () -> {
+                  try {
+                    go.await();
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  appended.set(db.addBlock(forged));
+                });
+        forge.start();
+        go.countDown();
+        ChainDbReorgExecutor.ExecReport report =
+            executor.executeReport(hash(1), branch, strictlyLonger);
+        forge.join(30_000);
+        if (Boolean.TRUE.equals(appended.get())) {
+          assertEquals(
+              ChainSelection.Outcome.KEPT,
+              report.outcome(),
+              "iteration " + iteration + ": a landed forge must make the guard abort to KEPT");
+          assertTrue(db.get(hashV(4, 7)).isPresent(), "the fresh forge survives");
+        } else {
+          assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome(), "iteration " + iteration);
+          assertTrue(db.get(hashV(4, 7)).isEmpty());
+        }
+      }
+    }
+  }
+
+  /**
+   * E21 (T4): the displaced snapshot is atomic with the switch under a racing forge. With an
+   * always-true guard a forge that landed before the switch must be IN {@code displaced} (so {@code
+   * restoreDisplaced} can put it back); one that did not land cannot link afterwards.
+   */
+  @Test
+  @org.junit.jupiter.api.Timeout(180)
+  void aRacingForgeIsAlwaysInTheDisplacedSnapshotOrRefused(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    for (int iteration = 0; iteration < 150; iteration++) {
+      java.nio.file.Path d = dir.resolve("it" + iteration);
+      try (ChainDb db = new ChainDb(new ImmutableDb(d.resolve("immutable")), 100)) {
+        for (int i = 0; i <= 3; i++) {
+          db.addBlock(mainBlock(i));
+        }
+        List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>();
+        byte[] prev = hash(1);
+        for (int n = 2; n <= 5; n++) {
+          BlockHeader h = forkHeader(n, 1, prev);
+          branch.addAll(BUILDER.build(List.of(h)).orElseThrow());
+          prev = h.headerHash();
+        }
+        ReorgCoordinator coordinator = new ReorgCoordinator(db, new RecordingSink());
+        ChainDb.Block forged =
+            new ChainDb.Block(4, 450, hashV(4, 7), hash(3), new byte[] {0x7F}, new byte[] {0x0F});
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicReference<Boolean> appended = new AtomicReference<>();
+        Thread forge =
+            new Thread(
+                () -> {
+                  try {
+                    go.await();
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  appended.set(db.addBlock(forged));
+                });
+        forge.start();
+        go.countDown();
+        ReorgCoordinator.GuardedSwitch g =
+            coordinator.reorgReportingGuarded(
+                hash(1),
+                new LedgerPoint(100, hash(1)),
+                branch,
+                false,
+                () -> true,
+                () -> {
+                  List<com.zw3rk.bean.storage.ImmutableDb.StoredBlock> above =
+                      new ArrayList<>();
+                  var n = db.next(hash(1));
+                  while (n.isPresent()) {
+                    above.add(n.get());
+                    n = db.next(n.get().hash());
+                  }
+                  return above;
+                });
+        forge.join(30_000);
+        assertTrue(g.result().switched());
+        boolean inDisplaced =
+            g.displaced().stream().anyMatch(b -> java.util.Arrays.equals(b.hash(), hashV(4, 7)));
+        assertEquals(
+            Boolean.TRUE.equals(appended.get()),
+            inDisplaced,
+            "iteration " + iteration + ": the forge landed iff it is in the displaced snapshot");
+      }
     }
   }
 }

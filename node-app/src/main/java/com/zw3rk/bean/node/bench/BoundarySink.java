@@ -121,6 +121,11 @@ final class BoundarySink implements BlockSink {
   }
 
   @Override
+  public AdoptionScope adoptionScope() {
+    return delegate.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     delegate.beginReorgBatch();
   }

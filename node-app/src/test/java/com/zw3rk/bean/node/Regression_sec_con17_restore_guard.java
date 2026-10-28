@@ -271,4 +271,64 @@ final class Regression_sec_con17_restore_guard {
           hash(3), db.tip().orElseThrow().hash(), "our own chain is put back afterwards");
     }
   }
+
+  /**
+   * E21 (T4): the restore guard under a RACING forge thread. The store sits at the ancestor (the
+   * rejected-first-block window) and a forge appends an equal-height block on it while {@code
+   * restoreDisplaced} runs. The guard is evaluated atomically with the switch (inside {@code
+   * ChainDb.switchToForkGuarded}, no longer under a coordinator-held store monitor), so exactly one
+   * of two things happens: the forge landed first (the guard sees an equal-height tip and aborts:
+   * the forged block is the tip) or the restore won (our chain is the tip and the forged block can
+   * no longer link). Never both a landed forge and our chain.
+   */
+  @Test
+  @org.junit.jupiter.api.Timeout(180)
+  void aRacingForgeIsEitherKeptByTheGuardOrRefusedAfterTheRestore(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    for (int iteration = 0; iteration < 150; iteration++) {
+      java.nio.file.Path d = dir.resolve("it" + iteration);
+      try (ChainDb db = new ChainDb(new ImmutableDb(d.resolve("immutable")), 100)) {
+        db.addBlock(mainBlock(0));
+        db.addBlock(mainBlock(1));
+        db.addBlock(mainBlock(2));
+        StoredBlock displaced2 = db.get(hash(2)).orElseThrow();
+        assertTrue(db.rollbackTo(hash(1)));
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Boolean> appended =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        Thread forge =
+            new Thread(
+                () -> {
+                  try {
+                    go.await();
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  appended.set(db.addBlock(forgedBlock(2, 250, hash(1), 9)));
+                });
+        forge.start();
+        go.countDown();
+
+        executor(db)
+            .restoreDisplaced(
+                hash(1),
+                new LedgerPoint(100, hash(1)),
+                List.of(displaced2),
+                rejectedAt(new LedgerPoint(200, hashV(2, 1))));
+        forge.join(30_000);
+
+        if (Boolean.TRUE.equals(appended.get())) {
+          assertArrayEquals(
+              hashV(2, 9),
+              db.tip().orElseThrow().hash(),
+              "iteration " + iteration + ": a landed equal-height forge is not clobbered");
+        } else {
+          assertArrayEquals(
+              hash(2),
+              db.tip().orElseThrow().hash(),
+              "iteration " + iteration + ": the restore won, so our chain is back");
+        }
+      }
+    }
+  }
 }

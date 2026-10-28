@@ -102,6 +102,11 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
   // Fix A: forward the reorg-batch bracket to the wrapped follow sink so the batched mempool prune
   // reaches MempoolPruneBlockSink through this observer decorator.
   @Override
+  public AdoptionScope adoptionScope() {
+    return delegate.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     delegate.beginReorgBatch();
   }

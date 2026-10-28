@@ -862,6 +862,11 @@ public final class RatifyDecisionLog {
     }
 
     @Override
+    public AdoptionScope adoptionScope() {
+      return delegate.adoptionScope();
+    }
+
+    @Override
     public void beginReorgBatch() {
       delegate.beginReorgBatch();
     }

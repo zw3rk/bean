@@ -116,6 +116,39 @@ public interface BlockSink {
   default void endReorgBatch() {}
 
   /**
+   * A scope an adoption (reorg) holds around its WHOLE sequence, from before the chain-store switch
+   * to after {@link #endReorgBatch()}. Closing never throws a checked exception.
+   */
+  interface AdoptionScope extends AutoCloseable {
+    /** The scope of a sink with nothing to serialise or publish. */
+    AdoptionScope NONE = () -> {};
+
+    @Override
+    void close();
+  }
+
+  /**
+   * Open the adoption scope (E21). The reorg coordinator opens it before it touches the chain store
+   * and closes it, in a {@code finally}, after the batch is closed, so that
+   *
+   * <ul>
+   *   <li>the one adoption <b>ordering lock</b> ({@code AdoptionSinkCoordinator}) is held across
+   *       the heal, the sink rollback, every branch apply and the batch close, and a local
+   *       self-adopt can never slip between two of those steps; and
+   *   <li>the mempool sink publishes <b>reorg-in-flight</b> for the whole adoption (not only from
+   *       {@link #beginReorgBatch()}), so the forge's empty-body escape stays closed until the
+   *       adoption has finished.
+   * </ul>
+   *
+   * Lock order is: reorg coordinator monitor, then this ordering scope, then the chain-store
+   * monitor. Never take the store monitor and then open this scope. A decorator must forward this
+   * call to its delegate, or the scope silently stops at the wrapper. The default is a no-op.
+   */
+  default AdoptionScope adoptionScope() {
+    return AdoptionScope.NONE;
+  }
+
+  /**
    * The chain point this sink has applied up to — its <b>live</b> in-memory position, advancing on
    * every {@link #applyBlock}. The follow loop uses it as the authoritative resume point so a
    * reconnect never restarts <em>ahead</em> of the applied UTxO (which would silently gap the view
