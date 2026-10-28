@@ -1,0 +1,181 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/** Plan item 3: the optimistic set and the no-speculate content rules (units). */
+final class OptimisticSetTest {
+
+  private static byte[] id(int n) {
+    byte[] a = new byte[32];
+    Arrays.fill(a, (byte) 0x40);
+    a[31] = (byte) n;
+    return a;
+  }
+
+  private static String hex(Mempool.Tx tx) {
+    return HexFormat.of().formatHex(tx.transaction().txId());
+  }
+
+  /** A tx with the given spend, reference and collateral inputs (txId, index 0) and extras. */
+  private static Mempool.Tx tx(
+      int salt, List<byte[]> spend, List<byte[]> refs, List<byte[]> collateral, int extraKey) {
+    int keys =
+        3 + (refs.isEmpty() ? 0 : 1) + (collateral.isEmpty() ? 0 : 1) + (extraKey < 0 ? 0 : 1);
+    CborWriter w =
+        new CborWriter().writeMapHeader(keys).writeUInt(0).writeArrayHeader(spend.size());
+    for (byte[] in : spend) {
+      w.writeArrayHeader(2).writeBytes(in).writeUInt(0);
+    }
+    w.writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(new byte[29])
+        .writeUInt(1)
+        .writeUInt(5_000L + salt)
+        .writeUInt(2)
+        .writeUInt(0);
+    if (!refs.isEmpty()) {
+      w.writeUInt(18).writeArrayHeader(refs.size());
+      for (byte[] in : refs) {
+        w.writeArrayHeader(2).writeBytes(in).writeUInt(0);
+      }
+    }
+    if (!collateral.isEmpty()) {
+      w.writeUInt(13).writeArrayHeader(collateral.size());
+      for (byte[] in : collateral) {
+        w.writeArrayHeader(2).writeBytes(in).writeUInt(0);
+      }
+    }
+    if (extraKey == 5) {
+      w.writeUInt(5).writeMapHeader(1).writeBytes(new byte[29]).writeUInt(1);
+    } else if (extraKey == 22) {
+      w.writeUInt(22).writeUInt(1);
+    } else if (extraKey == 4) {
+      w.writeUInt(4)
+          .writeArrayHeader(1)
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeBytes(new byte[28]);
+    }
+    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    return Mempool.Tx.decode(
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(w.toByteArray())
+            .writeEncoded(wits)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray());
+  }
+
+  private static Mempool.Tx plain(int salt, byte[] input) {
+    return tx(salt, List.of(input), List.of(), List.of(), -1);
+  }
+
+  @Test
+  void aTransactionOfHIsNotACandidateButStaysAnAncestor() {
+    Mempool.Tx a = plain(1, id(1));
+    Mempool.Tx b = plain(2, id(2));
+    OptimisticSet.Result r = OptimisticSet.compute(List.of(a, b), List.of(a));
+    assertTrue(r.excluded().contains(hex(a)));
+    assertTrue(r.included().contains(hex(a)));
+    assertFalse(r.excluded().contains(hex(b)));
+  }
+
+  @Test
+  void spendReferenceAndCollateralConflictsAreEachRemoved() {
+    byte[] consumed = id(9);
+    Mempool.Tx h = plain(0, consumed);
+    Mempool.Tx spends = plain(1, consumed);
+    Mempool.Tx references = tx(2, List.of(id(2)), List.of(consumed), List.of(), -1);
+    Mempool.Tx collateralises = tx(3, List.of(id(3)), List.of(), List.of(consumed), -1);
+    Mempool.Tx unrelated = plain(4, id(4));
+    OptimisticSet.Result r =
+        OptimisticSet.compute(List.of(spends, references, collateralises, unrelated), List.of(h));
+    assertTrue(r.excluded().contains(hex(spends)), "spend conflict");
+    assertTrue(r.excluded().contains(hex(references)), "reference input H consumes");
+    assertTrue(r.excluded().contains(hex(collateralises)), "collateral conflict");
+    assertFalse(r.excluded().contains(hex(unrelated)));
+    assertEquals(3, r.conflictRemoved());
+  }
+
+  @Test
+  void hCollateralOfAPhase2InvalidTxIsConsumedToo() {
+    byte[] collateralInput = id(8);
+    Mempool.Tx h = tx(0, List.of(id(7)), List.of(), List.of(collateralInput), -1);
+    Mempool.Tx spendsIt = plain(1, collateralInput);
+    OptimisticSet.Result r = OptimisticSet.compute(List.of(spendsIt), List.of(h));
+    assertTrue(r.excluded().contains(hex(spendsIt)));
+  }
+
+  @Test
+  void aDescendantOfAConflictRemovedTxIsRemoved_aDescendantOfAnHIncludedTxIsKept() {
+    byte[] consumed = id(9);
+    Mempool.Tx h = plain(0, consumed);
+    Mempool.Tx conflicted = plain(1, consumed);
+    Mempool.Tx childOfConflicted = plain(2, conflicted.transaction().txId());
+    Mempool.Tx grandchild = plain(3, childOfConflicted.transaction().txId());
+    Mempool.Tx parentInH = plain(4, id(4));
+    Mempool.Tx childOfIncluded = plain(5, parentInH.transaction().txId());
+    OptimisticSet.Result r =
+        OptimisticSet.compute(
+            // the child precedes its parent: the fixpoint must not depend on order
+            List.of(grandchild, childOfConflicted, conflicted, childOfIncluded, parentInH),
+            List.of(h, parentInH));
+    assertTrue(r.excluded().contains(hex(conflicted)));
+    assertTrue(r.excluded().contains(hex(childOfConflicted)));
+    assertTrue(r.excluded().contains(hex(grandchild)));
+    assertTrue(r.excluded().contains(hex(parentInH)), "H's own tx");
+    assertFalse(
+        r.excluded().contains(hex(childOfIncluded)),
+        "its parent's outputs exist on chain once H is adopted");
+  }
+
+  @Test
+  void eachContentKindIsNamedAndPlainContentIsSpeculable() {
+    assertNull(OptimisticSet.noSpeculateReason(List.of(plain(1, id(1)))));
+    assertEquals(
+        "h-withdrawals",
+        OptimisticSet.noSpeculateReason(List.of(tx(1, List.of(id(1)), List.of(), List.of(), 5))));
+    assertEquals(
+        "h-donation",
+        OptimisticSet.noSpeculateReason(List.of(tx(1, List.of(id(1)), List.of(), List.of(), 22))));
+    assertEquals(
+        "h-certificates",
+        OptimisticSet.noSpeculateReason(List.of(tx(1, List.of(id(1)), List.of(), List.of(), 4))));
+    // the first offender in a mixed block decides
+    assertEquals(
+        "h-donation",
+        OptimisticSet.noSpeculateReason(
+            List.of(plain(2, id(2)), tx(1, List.of(id(1)), List.of(), List.of(), 22))));
+  }
+}

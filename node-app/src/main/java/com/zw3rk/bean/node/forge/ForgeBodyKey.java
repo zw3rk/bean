@@ -92,4 +92,28 @@ public record ForgeBodyKey(
     if (benchGeneration != now.benchGeneration) return "bench";
     return null;
   }
+
+  /**
+   * The speculative key (plan item 3, gate 3), field by field. {@code this} is the key read when
+   * the speculative body was built on the parent T; {@code now} is the key read at H's adoption and
+   * {@code parentHex} is H's hash. {@link #firstDifference} cannot be used as it is: adopting H
+   * bumps {@code publishGeneration} and {@code sourcesGeneration}, and the EB reservation view
+   * moves with it. Those three are NOT compared here; the commit gate replaces them (the
+   * retainForgeable re-judge against the post-H state, and the atomic reservation).
+   *
+   * @return the name of the first component that must hold and does not, or null
+   */
+  public String speculativeFirstDifference(ForgeBodyKey now, String parentHex) {
+    if (slot != now.slot) return "slot";
+    if (!Objects.equals(now.tip, parentHex)) return "tip";
+    if (now.reconciled == null || !now.reconciled.endsWith(":" + parentHex)) return "reconciled";
+    if (viewEpoch != now.viewEpoch) return "view-epoch";
+    if (ledgerEpoch != now.ledgerEpoch || ratifyEntered != now.ratifyEntered) return "epoch";
+    if (major != now.major || !Objects.equals(pparams, now.pparams)) return "rules";
+    if (!Objects.equals(limits, now.limits)) return "limits";
+    if (extraBodyBytes != now.extraBodyBytes) return "cert-bytes";
+    if (ebRefScriptCap != now.ebRefScriptCap) return "eb-cap";
+    if (benchGeneration != now.benchGeneration) return "bench";
+    return null;
+  }
 }

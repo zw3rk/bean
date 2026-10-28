@@ -78,6 +78,12 @@ final class ProducerWiring {
   private static final com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats PREBUILD_STATS =
       new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats();
 
+  private static final java.util.concurrent.atomic.AtomicBoolean SPECULATIVE_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** Item 3 shadow comparison counters, process-wide like {@link #PREBUILD_STATS}. */
+  private static final SpeculativeShadow.Stats SPECULATIVE_STATS = new SpeculativeShadow.Stats();
+
   /** Outcomes of the leader-slot wait for a known-but-unadopted block, shared by every pool. */
   private static final com.zw3rk.bean.node.forge.ForgePendingWait.Stats PENDING_WAIT_STATS =
       new com.zw3rk.bean.node.forge.ForgePendingWait.Stats();
@@ -1317,6 +1323,10 @@ final class ProducerWiring {
     private final List<java.util.function.Consumer<ForgeTelemetrySink>> deferred;
     private final Mempool.RegistrationRefusals scratch;
     private boolean aborted;
+    // Plan item 3: set only for a speculative build on a pending parent H (null otherwise).
+    private com.zw3rk.bean.node.forge.OptimisticSet.Result speculative;
+    // The transactions the body build selected (set at its end; null if it returned early).
+    private List<Mempool.Tx> selected;
 
     private BodyCtx(
         java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> ebOut,
@@ -1349,6 +1359,22 @@ final class ProducerWiring {
           () -> "hit",
           effects,
           new Mempool.RegistrationRefusals());
+    }
+
+    /** A pre-build whose candidates are the optimistic set of the pending parent H (item 3). */
+    static BodyCtx prebuildSpeculative(
+        com.zw3rk.bean.node.forge.OptimisticSet.Result optimistic) {
+      BodyCtx ctx = prebuild();
+      ctx.speculative = optimistic;
+      return ctx;
+    }
+
+    List<Mempool.Tx> selected() {
+      return selected;
+    }
+
+    boolean aborted() {
+      return aborted;
     }
 
     boolean live() {
@@ -1401,11 +1427,20 @@ final class ProducerWiring {
   record ForgeBody(
       java.util.function.LongFunction<List<RawTx>> supplier,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
-      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild) {
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild,
+      SpeculativeShadow speculative,
+      com.zw3rk.bean.node.forge.PendingParentFeed feed) {
     ForgeBody(
         java.util.function.LongFunction<List<RawTx>> supplier,
         com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild) {
-      this(supplier, prebuild, null);
+      this(supplier, prebuild, null, null, null);
+    }
+
+    ForgeBody(
+        java.util.function.LongFunction<List<RawTx>> supplier,
+        com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
+        com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild) {
+      this(supplier, prebuild, ebPrebuild, null, null);
     }
   }
 
@@ -1565,7 +1600,36 @@ final class ProducerWiring {
             }
           });
     }
-    java.util.function.LongFunction<List<RawTx>> supplier =
+    // Item 3, shadow only: the speculative build on the pending parent. Off unless the property
+    // says shadow (or on, which is not wired to forge and so also only compares).
+    final SpeculativeShadow.Mode specMode =
+        mempool == null ? SpeculativeShadow.Mode.OFF : SpeculativeShadow.configuredMode();
+    final SpeculativeShadow shadow =
+        specMode == SpeculativeShadow.Mode.OFF
+            ? null
+            : new SpeculativeShadow(
+                specMode,
+                mempool,
+                builder,
+                slot ->
+                    forgeBodyKey(
+                        mempool,
+                        liveLimits,
+                        protocolMajor,
+                        leiosCertSource,
+                        ebRefScriptCap,
+                        tipId,
+                        reservationToken,
+                        poisonBench,
+                        slot),
+                tipId,
+                ebPrebuilder,
+                SPECULATIVE_STATS,
+                prebuildRunner,
+                null);
+    final com.zw3rk.bean.node.forge.PendingParentFeed feed =
+        shadow == null ? null : new com.zw3rk.bean.node.forge.PendingParentFeed();
+    java.util.function.LongFunction<List<RawTx>> realSupplier =
         slot -> {
           if (!prebuild.enabled()) {
             return builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, null));
@@ -1593,7 +1657,17 @@ final class ProducerWiring {
           }
           return built.txs();
         };
-    return new ForgeBody(supplier, prebuild, ebPrebuilder);
+    java.util.function.LongFunction<List<RawTx>> supplier =
+        shadow == null
+            ? realSupplier
+            : slot -> {
+              // The real body is computed and returned untouched; the shadow only observes it.
+              List<RawTx> real = realSupplier.apply(slot);
+              shadow.atSlot(
+                  slot, tipId == null ? null : tipId.get(), real, capturedEbOverflow.get());
+              return real;
+            };
+    return new ForgeBody(supplier, prebuild, ebPrebuilder, shadow, feed);
   }
 
   /**
@@ -1752,6 +1826,22 @@ final class ProducerWiring {
                 .toList();
       }
       ph.mark("reservedFilter");
+      // Item 3: a speculative build packs the optimistic set of the pending parent H. The ancestor
+      // view for the withholding fixpoint drops the transactions H itself includes, so their
+      // descendants (whose parents' outputs exist once H is adopted) are not withheld with them.
+      List<Mempool.Tx> withholdBase = heldSnapshot;
+      if (ctx.speculative != null) {
+        final com.zw3rk.bean.node.forge.OptimisticSet.Result spec = ctx.speculative;
+        final HexFormat hex = HexFormat.of();
+        forgeSnapshot =
+            forgeSnapshot.stream()
+                .filter(tx -> !spec.excluded().contains(hex.formatHex(tx.transaction().txId())))
+                .toList();
+        withholdBase =
+            heldSnapshot.stream()
+                .filter(tx -> !spec.included().contains(hex.formatHex(tx.transaction().txId())))
+                .toList();
+      }
       // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
       // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
       // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
@@ -1784,7 +1874,7 @@ final class ProducerWiring {
       // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged against
       // the unfiltered held set, such a child is withheld too — before packing AND before the EB
       // overflow split, so it rides neither the RB body nor bean's own announced EB.
-      forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
+      forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
       ph.mark("descendants");
       if (forgeSnapshot.isEmpty()) {
         ctx.defer(s -> lastBoundaryEmpty.set(-1L)); // every transaction filtered: not a repeated boundary body
@@ -1940,7 +2030,7 @@ final class ProducerWiring {
           return List.of(); // no ticked view to judge against: sign no transaction
         }
         forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
-        forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
+        forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
         parentState = parentState.under(ticked.params(), ticked.major());
         major = ticked.major();
         ph.mark("rejudge");
@@ -1954,7 +2044,7 @@ final class ProducerWiring {
           retainWithinRefScriptBudget(
               forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
       ph.mark("refScriptBudget");
-      bodyCandidates = withholdDescendantsOfWithheld(heldSnapshot, bodyCandidates, slot, sink);
+      bodyCandidates = withholdDescendantsOfWithheld(withholdBase, bodyCandidates, slot, sink);
       ph.mark("descendants");
       // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
       // under the previous epoch; packing it would sign a stale body (WS23).
@@ -1973,6 +2063,7 @@ final class ProducerWiring {
               mempool.rewardAccountsView(),
               parentState);
       BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
+      ctx.selected = packed.selected();
       // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for size"
       // and must not ride bean's own EB (stock voters judge the EB against the same state that made
       // the re-check drop it), nor may anything that spends its outputs.
@@ -3431,6 +3522,11 @@ final class ProducerWiring {
         && PREBUILD_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-prebuild", PREBUILD_STATS::prometheus);
+    }
+    if (SpeculativeShadow.configuredMode() != SpeculativeShadow.Mode.OFF
+        && SPECULATIVE_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-speculative", SPECULATIVE_STATS::prometheus);
     }
     if (mempool != null && EMPTY_BODY_METRICS.compareAndSet(false, true)) {
       ForgeEmptyBodyStatus.register(

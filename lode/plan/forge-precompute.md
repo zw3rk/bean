@@ -434,6 +434,17 @@ separate review, and item 3 keeps its place in the order.
 
 **Flag.** `cardano.bean.forge.speculativeParent=off|shadow|on` (default off).
 
+**As built (shadow slice).** Shipped: the optimistic set (`OptimisticSet`), the field-by-field
+speculative key (`ForgeBodyKey.speculativeFirstDifference`), the unsigned speculative build through
+the production body builder (`SpeculativeShadow`, `BodyCtx.prebuildSpeculative`), gates 1-3 and the
+`retainForgeable` re-judge of gate 2 (the EB is re-judged as the RB's continuation), the shadow
+comparison counters `bean_forge_speculative_total{result=...}`, `ForgeLoop.appendPrepared` and the
+I2 latch (`appendedSlot`). Not shipped: gate 4 in shadow (`reservePrepared` would reserve), the
+caller of `appendPrepared` (`on` is reported as shadow), and the live feed of H's verified body
+(`PendingParentFeed` has no producer, so the boot line says `shadow(no-feed)`). The would-be-block
+validator seam (`SpeculativeShadow.Validity`) is unwired in production. `gate_pass_invalid` must
+stay 0; `disagree:<reason>` names every other eligible slot.
+
 **Hypothesis (provisional).** On pending-wait `adopted` slots, our block leaves within a few ms of
 "mempool ready at H", where today it takes the fresh build time. Same-slot VRF races are
 unaffected, and their floor is reported separately.
