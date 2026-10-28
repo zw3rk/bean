@@ -310,7 +310,7 @@ public final class ProducerService {
       "ts_iso,slot,block_no,pool,hash,vrf_cache_status,vrf_cache_hit,schedule_epoch,"
           + "schedule_present,schedule_covers_slot,schedule_build_inflight,vrf_ms,kes_evolve_ms,"
           + "forge_gate_ms,tip_read_ms,body_build_ms,body_hash_or_cert_ms,header_body_ms,"
-          + "kes_sign_ms,enc_ms,append_ms,block_bytes,tx_count,fullness_pct\n";
+          + "kes_sign_ms,enc_ms,append_ms,block_bytes,tx_count,fullness_pct,prebuilt\n";
   private static final Object FORGE_STAGE_DETAIL_LOCK = new Object();
 
   // --- forge-schedule-build CSV (WP2, off the forge path; one row per leadership-schedule build)
@@ -550,7 +550,8 @@ public final class ProducerService {
    * Pure + package-private so the exact R-loadable format is unit-testable; {@code tsIso} injected.
    * The three trailing columns ({@code block_bytes,tx_count,fullness_pct}) are the block-body size,
    * tx count, and {@link #fullnessPct} against {@code maxBlockBodySize} — appended so the
-   * historical column order is untouched.
+   * historical column order is untouched. The last column, {@code prebuilt}, is {@code hit}, {@code
+   * miss(<reason>)} or {@code off} (see {@link ForgeBodyPrebuild}).
    */
   static String stageDetailRow(
       String tsIso,
@@ -562,11 +563,12 @@ public final class ProducerService {
       boolean scheduleCoversSlot,
       boolean buildInflight,
       ForgeLoop.StageTiming st,
-      long maxBlockBodySize) {
+      long maxBlockBodySize,
+      String prebuilt) {
     return String.format(
         Locale.ROOT,
         "%s,%d,%d,%s,%s,%s,%s,%d,%s,%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
-            + "%d,%d,%.3f\n",
+            + "%d,%d,%.3f,%s\n",
         tsIso,
         b.slot(),
         b.blockNo(),
@@ -590,7 +592,8 @@ public final class ProducerService {
         st.appendNanos() / 1e6,
         b.bodySize(),
         b.txCount(),
-        fullnessPct(b.bodySize(), maxBlockBodySize));
+        fullnessPct(b.bodySize(), maxBlockBodySize),
+        prebuilt);
   }
 
   /** Append one stage-detail row (writing the header to a fresh file). Best effort. */
@@ -604,7 +607,8 @@ public final class ProducerService {
       boolean scheduleCoversSlot,
       boolean buildInflight,
       ForgeLoop.StageTiming st,
-      long maxBlockBodySize) {
+      long maxBlockBodySize,
+      String prebuilt) {
     String row =
         stageDetailRow(
             Instant.now().toString(),
@@ -616,7 +620,8 @@ public final class ProducerService {
             scheduleCoversSlot,
             buildInflight,
             st,
-            maxBlockBodySize);
+            maxBlockBodySize,
+            prebuilt);
     appendCsv(
         stageDetailCsv,
         FORGE_STAGE_DETAIL_HEADER,
@@ -823,7 +828,19 @@ public final class ProducerService {
       ForgeLoop loop,
       String poolId,
       java.util.concurrent.atomic.AtomicLong sigmaLookupNanos,
-      Consumer<ForgeLoop.Forged> onForged) {}
+      Consumer<ForgeLoop.Forged> onForged,
+      // The pre-built forge body of this pool's next leader slot; null when not wired.
+      ForgeBodyPrebuild prebuild) {
+    /** The shape without a pre-build cache. */
+    public PoolProducer(
+        BlockProducer producer,
+        ForgeLoop loop,
+        String poolId,
+        java.util.concurrent.atomic.AtomicLong sigmaLookupNanos,
+        Consumer<ForgeLoop.Forged> onForged) {
+      this(producer, loop, poolId, sigmaLookupNanos, onForged, null);
+    }
+  }
 
   /**
    * The outcome of one pool in a single consolidated slot step: the pool, what it forged (empty
@@ -870,7 +887,57 @@ public final class ProducerService {
       com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
       // #168 (LX2): the shared network-format detector; its shouldForgeV2 is the AUTO-mode verdict
       // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
-      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {}
+      com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+      // The pool's pre-built forge body cache (null = none); handed to the producer loop.
+      ForgeBodyPrebuild prebuild) {
+    /** The shape without a pre-build cache. */
+    public PoolProducerSpec(
+        ChainDb chainDb,
+        PoolKeys keys,
+        EpochSchedule epochs,
+        SlotClock slotClock,
+        long slotsPerKesPeriod,
+        int maxKesEvolutions,
+        int protocolMajor,
+        PraosNonces seedNonces,
+        long seedEpoch,
+        long stabilityWindow,
+        Ratio activeSlotCoeff,
+        LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> pendingTxs,
+        Consumer<ForgeLoop.Forged> onForged,
+        LongFunction<Ratio> sigmaForEpoch,
+        BlockProducer.FollowEpochNonce followEpochNonce,
+        ForgeLoop.ForgeableGate forgeableGate,
+        java.util.function.LongFunction<Optional<byte[]>> leiosCertSource,
+        IntSupplier protocolMajorForForge,
+        java.util.function.LongSupplier maxBlockBodySize,
+        com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
+        com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
+      this(
+          chainDb,
+          keys,
+          epochs,
+          slotClock,
+          slotsPerKesPeriod,
+          maxKesEvolutions,
+          protocolMajor,
+          seedNonces,
+          seedEpoch,
+          stabilityWindow,
+          activeSlotCoeff,
+          pendingTxs,
+          onForged,
+          sigmaForEpoch,
+          followEpochNonce,
+          forgeableGate,
+          leiosCertSource,
+          protocolMajorForForge,
+          maxBlockBodySize,
+          leiosHeaderMode,
+          leiosHeaderDetector,
+          null);
+    }
+  }
 
   /**
    * Build one pool's forge state — everything {@link #start} does <em>except</em> spawning the
@@ -1006,7 +1073,8 @@ public final class ProducerService {
                 LOG.log(System.Logger.Level.WARNING, "KES warm-up skipped: " + e);
               }
             });
-    return new PoolProducer(producer, loop, poolId, sigmaLookupNanos, onForged);
+    return new PoolProducer(
+        producer, loop, poolId, sigmaLookupNanos, onForged, spec.prebuild());
   }
 
   /**
@@ -1319,6 +1387,9 @@ public final class ProducerService {
                         });
                     // ONE shared sleep/spin to the next slot boundary for all pools.
                     Instant nextBoundary = slotClock.startOf(slot + 1);
+                    // Pre-build the next leader slot's body ahead of its boundary (off-thread, never
+                    // awaited), so the slot-time forge reuses it instead of packing for ~250 ms.
+                    prebuildNextLeaderSlot(pools, scheduleProvider, slot + 1, nextBoundary);
                     if (spinToBoundary) {
                       // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin the
                       // remainder for a precise wakeup — removing the Thread.sleep overshoot from
@@ -1375,10 +1446,57 @@ public final class ProducerService {
                   }
                 }
               } finally {
+                for (PoolProducer pp : pools) {
+                  if (pp.prebuild() != null) {
+                    pp.prebuild().close();
+                  }
+                }
                 // #141: flush queued telemetry (forge logs + CSV rows) before the thread exits.
                 telemetry.close();
               }
             });
+  }
+
+  /**
+   * When {@code nextSlot} is a leader slot per the precomputed schedule, sleep until {@code
+   * prebuildMs} before its boundary and start the first elected pool's body pre-build (see {@link
+   * ForgeBodyPrebuild}). The build runs on its own thread and is never awaited: the boundary wake
+   * is unchanged, and a build still running there is a miss. Does nothing without a schedule, for a
+   * slot nobody leads, with pre-building off, or when less than half the lead time is left (a late
+   * pass would only race the boundary).
+   */
+  static void prebuildNextLeaderSlot(
+      List<PoolProducer> pools,
+      LeadershipScheduleProvider scheduleProvider,
+      long nextSlot,
+      Instant nextSlotStart)
+      throws InterruptedException {
+    if (scheduleProvider == null) {
+      return;
+    }
+    Optional<int[]> leaders = scheduleProvider.leadersAt(nextSlot);
+    if (leaders.isEmpty()) {
+      return;
+    }
+    for (int idx : leaders.get()) {
+      if (idx < 0 || idx >= pools.size()) {
+        continue;
+      }
+      ForgeBodyPrebuild prebuild = pools.get(idx).prebuild();
+      if (prebuild == null || !prebuild.enabled()) {
+        return; // the first elected pool is the one that forges; nothing to pre-build for it
+      }
+      long untilStartMs = Duration.between(Instant.now(), nextSlotStart).toMillis();
+      long sleepMs = untilStartMs - prebuild.prebuildMs();
+      if (untilStartMs < prebuild.prebuildMs() / 2) {
+        return;
+      }
+      if (sleepMs > 0) {
+        Thread.sleep(sleepMs);
+      }
+      prebuild.prebuild(nextSlot);
+      return;
+    }
   }
 
   /**
@@ -1701,6 +1819,9 @@ public final class ProducerService {
         scheduleProvider != null && scheduleProvider.schedulePresent(b.slot());
     boolean scheduleCovers = scheduleProvider != null && scheduleProvider.scheduleCovers(b.slot());
     boolean buildInflight = scheduleProvider != null && scheduleProvider.buildInFlight(b.slot());
+    // The pre-built-body outcome of THIS forge (the cache's last consultation; the producer thread
+    // is its only consumer, so it describes the block just forged).
+    final String prebuiltStatus = pp.prebuild() == null ? "off" : pp.prebuild().lastStatus();
     // #141 (P0.3 announce-first): the two CSV appends + the ⚒️ forged-block line are
     // fire-and-forget
     // telemetry — route them through the SAME single-consumer FIFO drain the ForgeLoop forge log
@@ -1728,7 +1849,8 @@ public final class ProducerService {
               scheduleCovers,
               buildInflight,
               st,
-              maxBlockBodySize);
+              maxBlockBodySize,
+              prebuiltStatus);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(

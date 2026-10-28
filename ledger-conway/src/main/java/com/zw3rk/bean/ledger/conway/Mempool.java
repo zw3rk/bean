@@ -1919,6 +1919,7 @@ public final class Mempool {
    */
   private void updateForgeValidationSources() {
     publishForgePosture();
+    forgeSourcesGeneration++; // monitor-guarded writer; volatile for the lock-free forge reader
     this.forgeValidationSources =
         new ForgeValidationSources(
             validationBase,
@@ -2190,6 +2191,14 @@ public final class Mempool {
    */
   public long forgeViewEpoch() {
     return forgeViewEpoch;
+  }
+
+  /** Bumped whenever the forge validation sources are republished (pre-built bodies key on it). */
+  private volatile long forgeSourcesGeneration;
+
+  /** Generation of the forge validation sources; moves on any re-judgement of the held set. */
+  public long forgeSourcesGeneration() {
+    return forgeSourcesGeneration;
   }
 
   /** True while the lock-free forge view is withheld for a full rebuild. */

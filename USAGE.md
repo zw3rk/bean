@@ -380,6 +380,35 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
+## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
+
+The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,
+not at its boundary. Under a full 10,000-tx mempool the slot-time pack was p50 243 ms of a ~250 ms
+forge (darwin-2 `forge-stage-detail-leios.csv`, 2026-10-28), which pushed our block past the next
+slot's leader.
+
+- `-Dcardano.bean.forge.prebuildMs=N` (default 400; `0` turns it off and the forge is as before).
+  When the precomputed schedule says the next slot is led, the producer loop starts the same body
+  computation on a `forge-prebuild` thread N ms before the boundary, for that slot (validity
+  intervals, the epoch-boundary empty body and the EB reference-script cap are judged at it). The
+  boundary wake never waits for it.
+- At the slot the body is reused only if the slot, the tip hash, the mempool's reconciled point and
+  re-index generation, the forge view/sources generation, the ledger/RATIFY epochs, the protocol
+  rules and packing limits, the certificate-segment budget, the EB reference-script cap and the EB
+  reservation view are all unchanged. Otherwise (and while a pre-build is still running) the body
+  is built fresh. The entry is single-use, so a TIP_MOVED re-forge always builds fresh. A
+  certifying RB carries no transactions and does not consult it. Transactions admitted after the
+  pre-build wait for the next block.
+- Off for the epoch-boundary and unknown-epoch empty bodies (their counters and warnings stay at the
+  slot) and when `-Dcardano.bean.forge.poisonBench=true`.
+- The `forge tick` line gains ` prebuilt=hit` or ` prebuilt=miss(<reason>)` (absent when off), and
+  `forge-stage-detail-<net>.csv` gains a last column `prebuilt` (`hit`, `miss(<reason>)`, `off`).
+  Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
+  `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`.
+- Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
+  `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
+  upgrade.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key
