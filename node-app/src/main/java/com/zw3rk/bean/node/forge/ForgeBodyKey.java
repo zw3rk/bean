@@ -42,6 +42,8 @@ import java.util.Objects;
  * @param extraBodyBytes the certificate segment budget the packer reserves
  * @param ebRefScriptCap the EB reference-script cap in force at the slot
  * @param reservation the EB reservation view, compared by identity
+ * @param benchGeneration the poison bench's mutation counter (0 without a bench): a verdict that
+ *     struck or cleared a transaction between the pre-build and the slot changes what is excluded
  */
 public record ForgeBodyKey(
     long slot,
@@ -57,7 +59,8 @@ public record ForgeBodyKey(
     Object limits,
     long extraBodyBytes,
     long ebRefScriptCap,
-    Ident reservation) {
+    Ident reservation,
+    long benchGeneration) {
 
   /** Reference-equality wrapper: a published immutable view changes identity when it changes. */
   public record Ident(Object ref) {
@@ -86,6 +89,7 @@ public record ForgeBodyKey(
     if (extraBodyBytes != now.extraBodyBytes) return "cert-bytes";
     if (ebRefScriptCap != now.ebRefScriptCap) return "eb-cap";
     if (!Objects.equals(reservation, now.reservation)) return "reservation";
+    if (benchGeneration != now.benchGeneration) return "bench";
     return null;
   }
 }

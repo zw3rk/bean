@@ -30,7 +30,7 @@ final class ForgeBodyKeyTest {
   /** The base key with one component replaced (by position, see the record's order). */
   private static ForgeBodyKey with(int index, Object value) {
     Object[] c = {
-      10L, "t", "5:ab", 1L, 2L, 3L, 4L, 5L, 10, "pp", "lim", 7L, 8L, new Ident(VIEW)
+      10L, "t", "5:ab", 1L, 2L, 3L, 4L, 5L, 10, "pp", "lim", 7L, 8L, new Ident(VIEW), 0L
     };
     if (index >= 0) {
       c[index] = value;
@@ -49,7 +49,8 @@ final class ForgeBodyKeyTest {
         c[10],
         (long) c[11],
         (long) c[12],
-        (Ident) c[13]);
+        (Ident) c[13],
+        (long) c[14]);
   }
 
   @Test
@@ -74,5 +75,6 @@ final class ForgeBodyKeyTest {
     assertEquals("cert-bytes", b.firstDifference(with(11, 9L)));
     assertEquals("eb-cap", b.firstDifference(with(12, 9L)));
     assertEquals("reservation", b.firstDifference(with(13, new Ident(new Object()))));
+    assertEquals("bench", b.firstDifference(with(14, 1L)));
   }
 }

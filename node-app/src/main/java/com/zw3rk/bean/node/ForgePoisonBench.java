@@ -152,6 +152,14 @@ public final class ForgePoisonBench {
   /** txid hex → standing. Read lock-free by the forge filter; mutated under the monitor. */
   private final ConcurrentHashMap<String, Strike> strikes = new ConcurrentHashMap<>();
 
+  /**
+   * Bumped before AND after every mutation of {@link #strikes} (see {@link #onVerdict}). The forge
+   * body pre-build keys on it: a body packed ahead of the slot is reused only if no verdict landed
+   * since, so the bench is still judged as of the slot. Bumping on both sides closes the window in
+   * which a pre-build reads a half-applied mutation under an already-bumped generation.
+   */
+  private volatile long generation;
+
   private int consecutiveNonEmptyOrphans;
   private int nextAlarmAt = ALARM_RUN_START;
 
@@ -178,11 +186,26 @@ public final class ForgePoisonBench {
       return; // untracked (evicted manifest) or a duplicate emission — never double-account
     }
     m.last = verdict.verdict();
-    switch (verdict.verdict()) {
-      case ORPHANED -> onOrphaned(verdict, m);
-      case ADOPTED -> onAdopted(m);
-      case PENDING -> {} // the tracker never emits PENDING; tolerate it
+    generation++; // monitor-guarded writer; volatile for the lock-free reader
+    try {
+      switch (verdict.verdict()) {
+        case ORPHANED -> onOrphaned(verdict, m);
+        case ADOPTED -> onAdopted(m);
+        case PENDING -> {} // the tracker never emits PENDING; tolerate it
+      }
+    } finally {
+      generation++;
     }
+  }
+
+  /**
+   * A counter that moves whenever {@link #isBenched} may have started answering differently (every
+   * verdict that mutates the strikes). Lock-free. Expiry by the passing of the release slot needs
+   * no bump: {@code isBenched} is judged at the caller's target slot, which a pre-build already
+   * pins.
+   */
+  public long generation() {
+    return generation;
   }
 
   private void onOrphaned(AdoptionVerdict verdict, Manifest m) {
