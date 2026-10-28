@@ -267,6 +267,97 @@ final class LeiosProducerServiceAnnounceTest {
     }
   }
 
+  @Test
+  void commitTimersEmitOneLineWithEveryFieldWhenEnabled() throws Exception {
+    Mempool mempool = armedMempool(filled(32, 0x10));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    var lines = new java.util.concurrent.LinkedBlockingQueue<String>();
+    int[] reads = {0};
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        true, () -> ++reads[0] * 1_000_000L, () -> 0L);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(lines::add);
+    try {
+      var reservation = svc.reserveOverflowAnnouncement(702, mempool.snapshot()).orElseThrow();
+      String prep = lines.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertTrue(prep != null && prep.contains("forge-eb-phases slot=702 "), String.valueOf(prep));
+      invoke(reservation, "commit");
+      String line = lines.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertTrue(line != null && line.contains("forge-eb-commit slot=702 "), String.valueOf(line));
+      for (String f : com.zw3rk.bean.node.forge.ForgePhaseTimers.COMMIT_FIELDS) {
+        assertTrue(line.contains(" " + f + "="), f + " missing in " + line);
+      }
+      assertTrue(line.contains(" thread=") && line.contains(" notifierHolder=-"), line);
+      assertTrue(line.contains(" gc=") && line.contains(" total="), line);
+      assertTrue(lines.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS) == null);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
+  @Test
+  void commitTimersReadNoClockAndEmitNoLineWhenDisabled() throws Exception {
+    Mempool mempool = armedMempool(filled(32, 0x11));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    var lines = new java.util.concurrent.LinkedBlockingQueue<String>();
+    int[] reads = {0};
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        false, () -> ++reads[0], () -> ++reads[0]);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(lines::add);
+    try {
+      var reservation = svc.reserveOverflowAnnouncement(703, mempool.snapshot()).orElseThrow();
+      invoke(reservation, "commit");
+      assertEquals(0, reads[0], "disabled: no clock or GC read on the commit path");
+      assertTrue(lines.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS) == null);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
+  @Test
+  void aHeldNotifierMonitorShowsUpInTheCommitWaitField() throws Exception {
+    Mempool mempool = armedMempool(filled(32, 0x12));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    var lines = new java.util.concurrent.LinkedBlockingQueue<String>();
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(true, System::nanoTime, null);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(lines::add);
+    try {
+      var reservation = svc.reserveOverflowAnnouncement(704, mempool.snapshot()).orElseThrow();
+      assertTrue(lines.poll(10, java.util.concurrent.TimeUnit.SECONDS) != null); // the prep line
+      var field = LeiosProducerService.class.getDeclaredField("notifier");
+      field.setAccessible(true);
+      Object notifier = field.get(svc);
+      var held = new java.util.concurrent.CountDownLatch(1);
+      Thread holder =
+          new Thread(
+              () -> {
+                synchronized (notifier) {
+                  held.countDown();
+                  try {
+                    Thread.sleep(400);
+                  } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                  }
+                }
+              });
+      holder.start();
+      assertTrue(held.await(10, java.util.concurrent.TimeUnit.SECONDS));
+      invoke(reservation, "commit");
+      holder.join();
+      String line = lines.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertTrue(line != null && line.contains("forge-eb-commit slot=704 "), String.valueOf(line));
+      java.util.regex.Matcher m =
+          java.util.regex.Pattern.compile(" notifierWait=([0-9.]+)").matcher(line);
+      assertTrue(m.find(), line);
+      assertTrue(Double.parseDouble(m.group(1)) >= 100.0, "wait field shows the hold: " + line);
+      assertTrue(line.contains(" notifierHolder=unlabelled"), line);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
   /** Reflectively reach the (private) commit/abort callbacks of a reservation. */
   private static void invoke(Object target, String method) {
     try {
