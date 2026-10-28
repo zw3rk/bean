@@ -636,6 +636,23 @@ final class Regression_prebuild_forge_body {
     for (String f : com.zw3rk.bean.node.forge.ForgePhaseTimers.BODY_FIELDS) {
       assertTrue(line.contains(" " + f + "="), f + " missing in " + line);
     }
+    for (String f : com.zw3rk.bean.node.forge.ForgePhaseTimers.BODY_COUNTERS) {
+      assertTrue(line.contains(" " + f + "="), f + " missing in " + line);
+    }
+    // The counters sit after the timed fields and before gc/total.
+    assertTrue(
+        line.indexOf(" ebRefScriptCap=") < line.indexOf(" rbWalkTxs=")
+            && line.indexOf(" ebLookupMs=") < line.indexOf(" gc="),
+        line);
+    // The rig's txs spend base UTxO entries: the RB walk looked them up and found them.
+    java.util.regex.Matcher m =
+        java.util.regex.Pattern.compile(" rbWalkTxs=(\\d+) rbLookups=(\\d+) rbLookupHits=(\\d+) ")
+            .matcher(line);
+    assertTrue(m.find(), line);
+    assertEquals(4, Integer.parseInt(m.group(1)), line);
+    assertTrue(Integer.parseInt(m.group(2)) > 0, line);
+    assertEquals(m.group(2), m.group(3), line);
+    System.out.println("EXAMPLE-LINE " + line);
     assertTrue(line.contains(" gc=") && line.contains(" total="), line);
     assertTrue(line.contains(" pack=") && !line.contains(" pack=0.0 "), line);
   }

@@ -920,10 +920,13 @@ final class ProducerWiring {
       return candidates;
     }
     long cap = LedgerValidator.refScriptSizeCapPerBlock(protocolMajor, parentState.pparams());
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
     LedgerValidator.BlockRefScriptTally tally =
-        new LedgerValidator.BlockRefScriptTally(protocolMajor, parentState.base()::get);
+        new LedgerValidator.BlockRefScriptTally(
+            protocolMajor, ph.countingLookup("rb", parentState.base()::get));
     for (int i = 0; i < candidates.size(); i++) {
       Mempool.Tx tx = candidates.get(i);
+      ph.walkTx("rb");
       long size = tally.sizeOf(tx.transaction());
       if (tally.total() + size > cap) {
         if (sink != null) {
@@ -978,14 +981,18 @@ final class ProducerWiring {
         || parentState.base() == null) {
       return overflow;
     }
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
     LedgerValidator.BlockRefScriptTally tally =
-        new LedgerValidator.BlockRefScriptTally(protocolMajor, parentState.base()::get);
+        new LedgerValidator.BlockRefScriptTally(
+            protocolMajor, ph.countingLookup("eb", parentState.base()::get));
     for (Mempool.Tx tx : bodySelected) {
+      ph.walkTx("eb");
       tally.add(tx.transaction(), tx.valid());
     }
     long used = 0;
     for (int i = 0; i < overflow.size(); i++) {
       Mempool.Tx tx = overflow.get(i);
+      ph.walkTx("eb");
       long size = tally.sizeOf(tx.transaction());
       if (used + size > cap) {
         if (sink != null) {
