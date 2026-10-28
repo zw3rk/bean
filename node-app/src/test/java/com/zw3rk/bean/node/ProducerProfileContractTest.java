@@ -130,7 +130,9 @@ final class ProducerProfileContractTest {
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
             // Plan item 2: off in the live profile until a measured deploy turns it on.
-            + " prebuildEb=off(prebuildEb=false)",
+            + " prebuildEb=off(prebuildEb=false)"
+            // Item 4a: likewise off until measured.
+            + " prebuildRearm=off(prebuildRearm=false)",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,

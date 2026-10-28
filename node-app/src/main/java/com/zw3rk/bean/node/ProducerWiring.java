@@ -1419,6 +1419,49 @@ final class ProducerWiring {
       long prebuildMs,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        ebPrebuilder,
+        null);
+  }
+
+  /**
+   * As above, running the pre-build on {@code prebuildRunner} instead of the worker thread (tests
+   * pass a same-thread executor so the trigger instant is deterministic; null keeps the worker).
+   * With a runner the re-arm has no watcher thread: the test drives it with {@code pumpRearm()}.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+      java.util.concurrent.Executor prebuildRunner) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -1446,7 +1489,23 @@ final class ProducerWiring {
                     poisonBench,
                     slot),
             slot -> prebuildCompute(mempool, builder, slot, ebPrebuilder),
-            stats);
+            stats,
+            prebuildRunner);
+    if (on) {
+      // Item 4a: the re-arm blocks on the same reconcile signal the pending-block wait uses.
+      prebuild.armRearm(
+          new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.RearmSignal() {
+            @Override
+            public long version() {
+              return mempool.revalidatedVersion();
+            }
+
+            @Override
+            public void await(long lastSeen, Duration timeout) {
+              mempool.awaitRevalidatedChange(lastSeen, timeout);
+            }
+          });
+    }
     java.util.function.LongFunction<List<RawTx>> supplier =
         slot -> {
           if (!prebuild.enabled()) {
