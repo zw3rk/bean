@@ -183,7 +183,7 @@ final class LeiosProducerServiceAnnounceTest {
   }
 
   @Test
-  void failedPostPublishPreparationReleasesTheReservationForRetry() {
+  void failedPublishAfterAppendDoesNotThrowOutOfCommit() {
     byte[] p0 = pool(1);
     Mempool mempool = armedMempool(filled(32, 0x0D));
     LeiosProducerService svc =
@@ -198,30 +198,69 @@ final class LeiosProducerServiceAnnounceTest {
                   new LeiosProducerStore())
             .orElseThrow();
     svc.enableDemoWire();
-    AtomicBoolean failOnce = new AtomicBoolean(true);
     svc.setEbTxObserver(
         (slot, ebHash, txs) -> {
-          if (failOnce.getAndSet(false)) {
-            throw new IllegalStateException("synthetic durable-closure failure");
-          }
+          throw new IllegalStateException("synthetic durable-closure failure");
         });
 
-    List<Mempool.Tx> overflow = mempool.snapshot();
-    IllegalStateException failure =
-        assertThrows(
-            IllegalStateException.class,
-            () -> svc.reserveOverflowAnnouncement(800, overflow),
-            "a post-publish demo-mirror failure must remain visible to the forge path");
-    assertEquals("synthetic durable-closure failure", failure.getMessage());
+    var reservation = svc.reserveOverflowAnnouncement(800, mempool.snapshot()).orElseThrow();
+    // The EB is published when the announcing RB has appended (commit), not while reserving. The
+    // RB is already on the chain by then, so a publish failure must not unwind the forge.
+    invoke(reservation, "commit");
     assertEquals(
-        1,
-        mempool.snapshot().size(),
-        "failed announcement preparation never destructively drains the transaction");
+        1, mempool.snapshot().size(), "publishing an announcement stays non-destructive");
+  }
 
-    assertTrue(
-        svc.reserveOverflowAnnouncement(800, overflow).isPresent(),
-        "the exact failed reservation is released so a non-throwing retry remains live");
-    assertEquals(1, mempool.snapshot().size(), "reserving the retry remains non-destructive");
+  /** Reflectively reach the (private) commit/abort callbacks of a reservation. */
+  private static void invoke(Object target, String method) {
+    try {
+      var m = target.getClass().getDeclaredMethod(method);
+      m.setAccessible(true);
+      m.invoke(target);
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  @Test
+  void anAbortedReservationLeavesNoEbNoOfferAndNoAnnounceSlot() {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x0E));
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerService svc =
+        LeiosProducerService.build(
+                0,
+                LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+                  LeiosTestStake.operators(List.of(p0)),
+                  List.of(p0),
+                  PARAMS,
+                  mempool,
+                  store)
+            .orElseThrow();
+    LeiosRelayStore demo = svc.enableDemoWire();
+
+    var reservation = svc.reserveOverflowAnnouncement(900, mempool.snapshot()).orElseThrow();
+    byte[] announcement = reservation.encoded();
+    CborReader r = new CborReader(MemorySegment.ofArray(announcement));
+    r.readArrayHeader();
+    byte[] announcedHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    var point = new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(900, announcedHash);
+
+    // Reserved, not yet appended: nothing is published or offered.
+    assertTrue(store.poll(10).isEmpty(), "no BlockOffer before the RB appends");
+    assertTrue(demo.block(point).isEmpty(), "no demo EB before the RB appends");
+
+    invoke(reservation, "abort");
+
+    assertTrue(store.poll(10).isEmpty(), "an aborted attempt leaves no offer");
+    assertTrue(demo.block(point).isEmpty(), "an aborted attempt leaves no demo EB");
+    assertTrue(!demo.hasTxs(point), "an aborted attempt leaves no demo closure");
+
+    // The same slot re-reserved and committed publishes exactly once.
+    var retry = svc.reserveOverflowAnnouncement(900, mempool.snapshot()).orElseThrow();
+    invoke(retry, "commit");
+    assertEquals(1, store.poll(10).size(), "the committed attempt is offered once");
   }
 
   @Test

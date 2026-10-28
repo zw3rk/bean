@@ -243,6 +243,50 @@ public final class LeiosProducerNotifier {
       long maxReferencesBytes,
       long maxEbExUnitsMem,
       long maxEbExUnitsSteps) {
+    Optional<UnpublishedEb> forged =
+        forgeUnpublished(
+            slot,
+            candidates,
+            deadlineSlot,
+            maxEbTxBytes,
+            wire,
+            maxReferencesBytes,
+            maxEbExUnitsMem,
+            maxEbExUnitsSteps);
+    if (forged.isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      publish(slot, forged.get());
+    } catch (RuntimeException | Error failedPublish) {
+      release(Key.of(forged.get().eb().id()));
+      throw failedPublish;
+    }
+    return Optional.of(forged.get().eb());
+  }
+
+  /** An EB that is built and whose transactions are reserved, but not yet published anywhere. */
+  public record UnpublishedEb(EndorserBlock eb, List<byte[]> closure) {}
+
+  /** Publish an EB from {@link #forgeUnpublished} into the producer store (offers it to peers). */
+  public void publish(long slot, UnpublishedEb unpublished) {
+    store.publishEb(slot, unpublished.eb(), unpublished.closure());
+  }
+
+  /**
+   * As the publishing overload, but only builds the EB and takes the reservation: nothing is
+   * published to the store, so an {@link #abort} leaves no EB or offer behind. The caller {@link
+   * #publish}es it once the announcing RB has appended.
+   */
+  public synchronized Optional<UnpublishedEb> forgeUnpublished(
+      long slot,
+      List<Mempool.Tx> candidates,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         LOG.log(
@@ -328,13 +372,7 @@ public final class LeiosProducerNotifier {
     if (!reserve(ebId, packedIds, deadlineSlot)) {
       return Optional.empty(); // keep every older live reservation authoritative at the bound
     }
-    try {
-      store.publishEb(slot, eb, closure.subList(0, eb.referenceCount()));
-    } catch (RuntimeException | Error failedPublish) {
-      release(ebId);
-      throw failedPublish;
-    }
-    return Optional.of(eb);
+    return Optional.of(new UnpublishedEb(eb, List.copyOf(closure.subList(0, eb.referenceCount()))));
   }
 
   /**

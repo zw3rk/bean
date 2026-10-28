@@ -293,6 +293,15 @@ public final class ForgeLoop {
   // an unwired loop keeps the single-attempt behaviour.
   private volatile java.util.function.LongPredicate slotStillOpen = s -> false;
 
+  // Nanoseconds left in the given slot (<= 0 once it ended). A retry needs at least one build's
+  // worth, so it never overruns into the next slot on a shared producer thread. Default: unbounded
+  // (slotStillOpen alone gates).
+  private volatile java.util.function.LongUnaryOperator slotRemainingNanos = s -> Long.MAX_VALUE;
+
+  // The chain-level "may we forge at all" check the producer runs once per slot before produce();
+  // re-asked on the new tip before each retry. Default: always yes.
+  private volatile BooleanSupplier retryRecheck = () -> true;
+
   // #141 (P0.3 announce-first): the fire-and-forget sink for the post-append forge log. Default
   // DIRECT ⇒ the log is written inline on the calling thread (un-wired: tests, sole-producer path),
   // so behaviour is unchanged. The producer installs a shared AsyncForgeTelemetry drain so the
@@ -709,6 +718,16 @@ public final class ForgeLoop {
     this.slotStillOpen = open == null ? s -> false : open;
   }
 
+  /** Install the nanoseconds-left-in-slot source bounding the re-forge. {@code null} = unbounded. */
+  public void setSlotRemainingNanos(java.util.function.LongUnaryOperator remaining) {
+    this.slotRemainingNanos = remaining == null ? s -> Long.MAX_VALUE : remaining;
+  }
+
+  /** Install the chain-level check re-run before each re-forge. {@code null} = always yes. */
+  public void setRetryRecheck(BooleanSupplier recheck) {
+    this.retryRecheck = recheck == null ? () -> true : recheck;
+  }
+
   /**
    * #141 (P0.3): install the fire-and-forget {@link ForgeTelemetrySink} the post-append forge log
    * is pushed to, so the stdout write leaves the block-producer thread. {@code null} restores
@@ -957,13 +976,18 @@ public final class ForgeLoop {
     // Phase C (synchronized): re-check the KES window, evolve, build, sign, append, publish.
     Optional<Forged> forged =
         evolveBuildSignAppend(slot, bodyTxsSupplier, plan, verdict, t0, tGate);
+    long buildNanos = System.nanoTime() - tGate; // how long one full build+append attempt took
 
     // TIP_MOVED re-forge: a newer block arrived while we built, so the append refused (nothing left
     // the node: push, announcement commit and the reservation all sit behind a successful append).
     // We still lead this slot and the leader proof does not depend on the parent, so build again on
     // the new tip through the FULL path (gate, certify decision, mempool snapshot, announcement
     // reservation, append) - never reusing the first attempt's body/header/announcement. Bounded
-    // by MAX_TIP_MOVED_RETRIES and by the wall clock still being inside the slot.
+    // by MAX_TIP_MOVED_RETRIES, by the wall clock still being inside the slot with at least one
+    // build's worth of time left, by the new tip being a strictly earlier slot than the led one
+    // (a child must be in a later slot than its parent), and by the chain-level recheck. Every
+    // way out of a retry that does not forge leaves the slot recorded as TIP_MOVED: the slot was
+    // lost to the moved tip.
     Optional<StoredBlock> builtOn = verdict.tip();
     for (int attempt = 1;
         forged.isEmpty()
@@ -975,6 +999,34 @@ public final class ForgeLoop {
       Optional<StoredBlock> newTip = chainDb.tip();
       if (newTip.isEmpty() || sameBlock(newTip, builtOn)) {
         break; // not actually a different parent: nothing to gain
+      }
+      if (newTip.get().slotNo() >= slot) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d no re-forge: new tip is at slot %d (a child needs a"
+                    + " later slot than its parent)",
+                poolLabel, slot, newTip.get().slotNo()));
+        break;
+      }
+      long remaining = slotRemainingNanos.applyAsLong(slot);
+      if (remaining < buildNanos) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d no re-forge: %d ms left in the slot, a build took"
+                    + " %d ms",
+                poolLabel, slot, remaining / 1_000_000L, buildNanos / 1_000_000L));
+        break;
+      }
+      if (!retryRecheck.getAsBoolean()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d no re-forge: the chain-level forge check refuses the"
+                    + " new tip",
+                poolLabel, slot));
+        break;
       }
       LOG.log(
           System.Logger.Level.INFO,
@@ -988,14 +1040,33 @@ public final class ForgeLoop {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate"
-                    + " (stale tip / veto)",
+                "⏭️  [forge] pool=%s slot=%d re-forge skipped: forgeable gate vetoed the new tip"
+                    + " (stale tip / partition veto / mempool not reconciled)",
                 poolLabel, slot));
-        lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
-        return Optional.empty();
+        lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        break;
       }
       builtOn = v.tip();
       forged = evolveBuildSignAppend(slot, bodyTxsSupplier, plan, v, r0, System.nanoTime());
+      buildNanos = System.nanoTime() - r0;
+      if (forged.isEmpty() && lastDecision.reason() != OutcomeReason.TIP_MOVED) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⏭️  [forge] pool=%s slot=%d re-forge refused: %s",
+                poolLabel, slot, lastDecision.reason()));
+        lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        break;
+      }
+    }
+    if (forged.isEmpty()
+        && lastDecision.slot() == slot
+        && lastDecision.reason() == OutcomeReason.TIP_MOVED) {
+      // One line per led slot, whatever number of attempts it took.
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us", poolLabel, slot));
     }
     return forged;
   }
@@ -1478,12 +1549,8 @@ public final class ForgeLoop {
       byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
       if (!chainDb.addBlock(
           new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock))) {
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "⏭️  [forge] pool=%s slot=%d LED+built but tip moved under us", poolLabel, slot));
         lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
-        return Optional.empty(); // the tip moved under us
+        return Optional.empty(); // the tip moved under us (forgeSlot logs it once per slot)
       }
       // The announcement's EB transactions remain in the mempool. Commit only converts the
       // pre-append reservation into a canonical-announcement reservation; the certification drain

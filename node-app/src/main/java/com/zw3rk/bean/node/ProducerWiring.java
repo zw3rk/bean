@@ -1635,6 +1635,14 @@ final class ProducerWiring {
         mode == ForgeSyncGate.PartitionVetoMode.ENFORCE ? "skips" : "logs a would-veto for");
   }
 
+  /** The running hit count, advanced once per slot: a repeat consult of the same slot reuses it. */
+  private static long hitNo(
+      java.util.concurrent.atomic.AtomicLong hits,
+      java.util.concurrent.atomic.AtomicLong lastSlot,
+      long slot) {
+    return lastSlot.getAndSet(slot) == slot ? hits.get() : hits.incrementAndGet();
+  }
+
   /**
    * feat/partition-forge-veto: wrap the composed forgeable gate with the partition veto — the
    * leader-only decision on a CONFIRMED network partition. Consulted <b>first</b> (in ENFORCE a
@@ -1671,6 +1679,10 @@ final class ProducerWiring {
     // read the running firing rate from the log tail (…#N) and verify the veto engages next time.
     java.util.concurrent.atomic.AtomicLong confirmedForgeSlotHits =
         new java.util.concurrent.atomic.AtomicLong();
+    // A re-forge of the same led slot consults this gate again; it is one elected slot, so it is
+    // counted once (the log line repeats with the same number).
+    java.util.concurrent.atomic.AtomicLong lastHitSlot =
+        new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     return (leaderSlot, tip) -> {
       MultiPeerFollower.PartitionState ps = partitionState.get();
       switch (ForgeSyncGate.partitionVetoDecision(mode, ps.confirmed())) {
@@ -1680,7 +1692,7 @@ final class ProducerWiring {
               String.format(
                   "⛔ forge veto #%d: network partition (no delivery %ds, %d solo blocks would"
                       + " orphan) — skipping slot %d",
-                  confirmedForgeSlotHits.incrementAndGet(),
+                  hitNo(confirmedForgeSlotHits, lastHitSlot, leaderSlot),
                   ps.droughtSeconds(),
                   ps.soloBlocks(),
                   leaderSlot));
@@ -1693,7 +1705,7 @@ final class ProducerWiring {
                 String.format(
                     "⛔ would-veto (monitor) #%d: network partition (no delivery %ds, %d solo blocks"
                         + " would orphan) — slot %d",
-                    confirmedForgeSlotHits.incrementAndGet(),
+                    hitNo(confirmedForgeSlotHits, lastHitSlot, leaderSlot),
                     ps.droughtSeconds(),
                     ps.soloBlocks(),
                     leaderSlot));
@@ -3099,6 +3111,13 @@ final class ProducerWiring {
       if (blockPushSink != null) {
         for (ProducerService.PoolProducer pp : poolProducers) {
           pp.loop().setBlockPushSink(blockPushSink);
+        }
+      }
+      // A led slot re-forged on a moved tip re-asks the same chain-level check the producer ran once
+      // for the slot (caught-up / fork choice / readiness), now against the new tip.
+      if (mayForge != null) {
+        for (ProducerService.PoolProducer pp : poolProducers) {
+          pp.loop().setRetryRecheck(mayForge);
         }
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
