@@ -418,6 +418,46 @@ separate review, and item 3 keeps its place in the order.
 "mempool ready at H", where today it takes the fresh build time. Same-slot VRF races are
 unaffected, and their floor is reported separately.
 
+## Guards the items must keep (from the `test/forge-fast-path-guards` owner, 2026-10-28)
+
+These are upper bounds and on/off contracts. Change one only deliberately, with a stated new bound.
+
+- **`Regression_forge_work_budget`** (`b3cb57903`). It runs a 3,000-tx mempool through the
+  production body builder over a counting parent UTxO, and bounds the lookups:
+  - the RB walk does ≤ 1 base lookup per (tx, input or reference input)
+  - the EB walk does ≤ 1 lookup per chained tx
+  - the whole build does ≤ 2 × (RB bound + chained)
+
+  Item 1 can only lower these. **Pinned:** with the pre-build on and a poison bench, the
+  *slot-time* call does 0 base lookups and 0 packer invocations. So item 2's `reservePrepared`,
+  and item 3's gate on the 4a/hit path, must check only generations, reservations and ids, with no
+  re-resolution through the parent base. Item 3's `retainForgeable` gate runs on a *different*
+  parent's candidate, so it is not the pinned hit path. State its lookup bound explicitly.
+- **`Regression_chaindb_no_disk_io_on_caller_thread`.** `ForgeLoop.appendPrepared` leaves the
+  settle append and the durability force to the settler thread, the same as `addBlock`.
+- **`ProducerProfileContractTest` plus `producer-profiles/darwin2-leios.properties`**
+  (`f29c04895`). It requires the live flags for the pre-build (400 ms, with a bench), the pending
+  wait (400 ms), the phase timers and the lookup bounds.
+  - New default-off flags don't break it. When an item is enabled live, add its flag to the
+    profile together with an assertion.
+  - Add every new fast path to the `ForgeFastPaths.line` boot line, using the wiring's own
+    predicates: `ebPrebuild=on|off(<reason>)`, `rearm=…`, `txFacts=…`, `speculative=off|shadow|on`.
+- **`test/producer-loop-sim-clock`** (landing soon). It adds the `LoopClock` seam in
+  `ProducerService.runConsolidated`/`waitForBoundary`/`prebuildNextLeaderSlot`, and a
+  package-private `ForgeBodyPrebuild` constructor that takes an `Executor` (null = the WS78
+  worker). Item 4a keeps both. The scenario harness should drive time through `LoopClock`.
+- **`perf/forge-bench-slo`** (landing soon). It adds `ForgeBodyBench` (`make forge-bench`, a
+  10,000-tx fixture):
+  - Hard bounds: RB lookups ≤ 10,050 and EB lookups ≤ 1,000. It fails if either walk's counters
+    are missing.
+  - The hit scenario must report `prebuilt=hit`. The ms budgets are advisory.
+  - `scripts/forge-slo.py` checks the live CSV.
+
+  Item 2 must show up in the bench's hit path. 3/4b in shadow mode must not change the
+  `prebuilt`/forge outcomes the SLO checker reads.
+
+Base each item's branch on the master sha that carries these guards, once its owner reports it.
+
 ## Order, ownership, rollout
 
 1. **Step 0:** the baseline and the two new instruments.
