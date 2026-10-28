@@ -262,6 +262,20 @@ Count the input maps, old snapshots and prepared candidates too. Producers run a
 - The existing `Regression_forge_refscript_budget`, `Regression_dijkstra_eb_refscript_budget` and
   packer-size regressions (`8966c2b15`, `9131c0b55`) still pass.
 
+**Memory bound (as built).** The facts live in one `TxForgeFacts` per held `Mempool.Tx` and die with
+it; there is no global cache.
+- Every held tx: about 32 B for the fact holder plus its reference-script record.
+- Only a tx an EB build has visited: a copy of its served bytes plus about 56 B for the `TxRef`.
+- Upper bound: about the mempool byte cap (the served-bytes copies) plus about 1 MB per 10k txs
+  (holders, records, refs).
+
+**Status as built (`-Dcardano.bean.forge.txFacts`).**
+- Done: the parent-only reference-script size, and the EB closure entry keyed by wire generation.
+- **Still open in this item:** the tx id, the 3-element block-transaction size, the W42
+  non-segregated entry size and ex-units are not cached. They are cheap, or were not measured.
+- With the flag on, the `forge-eb-phases` `ebStandalone` mark disappears: the cost moves to
+  `ebClosure` and `ebRefHash`.
+
 **Flag.** `cardano.bean.forge.txFacts` (default off; the old path runs when off).
 
 **Hypothesis (provisional).** The fresh `body_build_ms` drops by the share Step 0 attributes to

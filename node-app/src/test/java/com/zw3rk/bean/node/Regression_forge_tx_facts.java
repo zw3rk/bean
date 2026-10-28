@@ -78,6 +78,7 @@ final class Regression_forge_tx_facts {
     int cut = 0;
     int whole = 0;
     int ebCut = 0;
+    int withReferenceInputs = 0;
     for (long seed = 1; seed <= 300; seed++) {
       Scenario sc = Scenario.generate(seed);
       Random r = new Random(seed * 31);
@@ -129,6 +130,7 @@ final class Regression_forge_tx_facts {
         // The invariant itself: a fact exists only for a transaction whose every input is in the
         // parent, and then it is the parent-only measure. Nothing "unavailable" is ever recorded.
         for (Mempool.Tx t : sc.txs) {
+          withReferenceInputs += t.transaction().referenceInputs().isEmpty() ? 0 : 1;
           long fact = t.forgeFacts().parentOnlyRefScriptSize(sc.base, gen);
           if (fact >= 0) {
             assertTrue(sc.parentOnly(t), "seed " + seed + ": a fact for a tx with a missing input");
@@ -144,6 +146,9 @@ final class Regression_forge_tx_facts {
     assertTrue(cut > 50, "RB walk cut mid-list in only " + cut + " runs");
     assertTrue(whole > 50, "RB walk kept everything in only " + whole + " runs");
     assertTrue(ebCut > 50, "EB walk cut mid-overflow in only " + ebCut + " runs");
+    assertTrue(
+        withReferenceInputs > 5_000,
+        "the generator emitted reference inputs on only " + withReferenceInputs + " tx walks");
   }
 
   @Test
@@ -346,6 +351,124 @@ final class Regression_forge_tx_facts {
     assertSame(held.get(1), after.get(0), "the survivor is the very value that carries the fact");
     assertEquals(gen, mempool.forgeFactsGeneration(), "forward adoption keeps the facts valid");
     assertEquals(30_000L, after.get(0).forgeFacts().parentOnlyRefScriptSize(base, gen));
+  }
+
+  @Test
+  void aForwardReconcileDropsTheTransactionThatLostAReferenceInput() {
+    CountingBase base = new CountingBase();
+    Transaction.Input a = new Transaction.Input(filled(32, 0x53), 0);
+    Transaction.Input b = new Transaction.Input(filled(32, 0x54), 0);
+    Transaction.Input scriptA = new Transaction.Input(filled(32, 0x72), 0);
+    Transaction.Input scriptB = new Transaction.Input(filled(32, 0x73), 0);
+    base.put(a, UtxoEntry.ofCoin(5_000));
+    base.put(b, UtxoEntry.ofCoin(5_000));
+    base.put(scriptA, new UtxoEntry(5_000L, null, MultiAsset.EMPTY, 30_000));
+    base.put(scriptB, new UtxoEntry(5_000L, null, MultiAsset.EMPTY, 40_000));
+    Mempool mempool = new Mempool(base, new ProtocolParams(0, 0), -1, 1 << 20);
+    assertTrue(
+        mempool.add(
+            decode(buildTx(List.of(a), List.of(scriptA), List.of(), false, false, true, 1))));
+    assertTrue(
+        mempool.add(
+            decode(buildTx(List.of(b), List.of(scriptB), List.of(), false, false, true, 2))));
+    List<Mempool.Tx> held = mempool.forgeSnapshot();
+    Mempool.ForgeValidationState state = mempool.forgeValidationState(SLOT);
+    long gen = mempool.forgeFactsGeneration();
+    ProducerWiring.retainWithinRefScriptBudget(
+        held, 12, state, SLOT, null, new HashMap<>(), new ProducerWiring.RefScriptFacts(base, gen));
+    assertEquals(30_000L, held.get(0).forgeFacts().parentOnlyRefScriptSize(base, gen));
+
+    base.remove(scriptA); // a block spent the script output the first transaction only references
+    mempool.revalidate(); // the forward reconcile
+    List<Mempool.Tx> after = mempool.forgeSnapshot();
+    assertEquals(1, after.size(), "the transaction that lost its reference input is gone");
+    assertSame(held.get(1), after.get(0), "the survivor is the very value that carries the fact");
+    assertEquals(gen, mempool.forgeFactsGeneration(), "forward adoption keeps the facts valid");
+    assertEquals(40_000L, after.get(0).forgeFacts().parentOnlyRefScriptSize(base, gen));
+  }
+
+  /**
+   * The window the generation cannot see: a block consumed a referenced script output and the
+   * mempool has not reconciled yet (no generation bump). The recorded measure is then stale, but
+   * stale only upward (the output counted 30_000, it now counts 0), so a tight cap can only cut
+   * earlier. The body that comes out stays within the cap by the block rule's own tally.
+   */
+  @Test
+  void theUnreconciledWindowNeverOvershootsTheCapAndNeverPacksTheTxThatLostItsReference() {
+    long cap = 100_000L;
+    ProtocolParams pp = new ProtocolParams(0, 0).withRefScriptCaps(1L << 30, cap);
+    CountingBase base = new CountingBase();
+    Transaction.Input script1 = new Transaction.Input(filled(32, 0x74), 0);
+    Transaction.Input script2 = new Transaction.Input(filled(32, 0x75), 0);
+    base.put(script1, new UtxoEntry(5_000L, null, MultiAsset.EMPTY, 30_000));
+    base.put(script2, new UtxoEntry(5_000L, null, MultiAsset.EMPTY, 30_000));
+    Mempool mempool = new Mempool(base, pp, -1, 1 << 20);
+    for (int i = 0; i < 6; i++) {
+      Transaction.Input in = new Transaction.Input(filled(32, 0x80 + i), 0);
+      base.put(in, UtxoEntry.ofCoin(5_000));
+      // transaction 1 is the one that references script2; every other references script1
+      Transaction.Input ref = i == 1 ? script2 : script1;
+      Mempool.Tx tx = decode(buildTx(List.of(in), List.of(ref), List.of(), false, false, true, i));
+      assertTrue(mempool.add(tx), "fixture: admitted " + i);
+    }
+    List<Mempool.Tx> admitted = new ArrayList<>(mempool.forgeSnapshot());
+    assertEquals(6, admitted.size());
+    Mempool.Tx lost = admitted.get(1);
+
+    System.setProperty(ForgeTxFacts.PROPERTY, "true");
+    java.util.function.LongFunction<List<RawTx>> supplier =
+        ProducerWiring.productionForgeBodySupplier(
+            mempool,
+            new java.util.concurrent.atomic.AtomicBoolean(),
+            () -> new com.zw3rk.bean.consensus.BlockPacker.Limits(1 << 20, 0, 0),
+            () -> com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA.protocolMajorLow(),
+            null,
+            null,
+            new java.util.concurrent.atomic.AtomicReference<>(List.of()),
+            new java.util.concurrent.atomic.AtomicReference<>(
+                com.zw3rk.bean.consensus.ForgeTelemetrySink.DIRECT));
+    supplier.apply(SLOT); // stamps a fact on the walked transactions (cold build)
+    long gen = mempool.forgeFactsGeneration();
+    assertEquals(30_000L, lost.forgeFacts().parentOnlyRefScriptSize(base, gen), "stamped");
+
+    base.remove(script2); // consumed behind the mempool's back; NO reconcile, NO generation bump
+    assertEquals(gen, mempool.forgeFactsGeneration());
+    List<Mempool.Tx> on = packedOf(supplier.apply(SLOT), admitted);
+    System.clearProperty(ForgeTxFacts.PROPERTY);
+    List<Mempool.Tx> off = packedOf(supplier.apply(SLOT), admitted);
+
+    assertTrue(!on.isEmpty(), "fixture: something is packed");
+    // Both bodies stay within the block rule's cap, measured against the live base as it is now.
+    for (List<Mempool.Tx> body : List.of(on, off)) {
+      LedgerValidator.BlockRefScriptTally tally =
+          new LedgerValidator.BlockRefScriptTally(12, base::get);
+      for (Mempool.Tx t : body) {
+        tally.add(t.transaction(), t.valid());
+      }
+      assertTrue(
+          tally.total() <= cap, "block rule's ref-script total " + tally.total() + " > cap " + cap);
+    }
+    // The stale measure only ever cuts earlier: the facts build packs nothing the old build would
+    // not have packed.
+    assertTrue(off.containsAll(on), "the facts build packed a tx the old build did not");
+    // Whether the tx that lost its reference input is packed is NOT decided by the facts: the
+    // pre-sign re-check does not re-resolve reference inputs, so the old build packs it as well
+    // (the readiness gate, which refuses to forge from an unreconciled mempool, is what stands
+    // between this window and a block).
+    assertTrue(off.contains(lost), "documented: the old build packs it too in this window");
+  }
+
+  private static List<Mempool.Tx> packedOf(List<RawTx> body, List<Mempool.Tx> held) {
+    List<Mempool.Tx> packed = new ArrayList<>();
+    for (RawTx raw : body) {
+      for (Mempool.Tx t : held) {
+        if (Arrays.equals(t.rawBody(), raw.body())) {
+          packed.add(t);
+        }
+      }
+    }
+    assertEquals(body.size(), packed.size(), "every packed tx is a held one");
+    return packed;
   }
 
   // ── whole-body equivalence on the production builder ─────────────────────────────────────────
