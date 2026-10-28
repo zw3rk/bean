@@ -1200,6 +1200,44 @@ public final class ProducerService {
       // per-forge log leaves the forge critical path. Null (older callers / tests) ⇒ not published,
       // and the gate keeps its safe inline DIRECT default.
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> monitorForgeVetoTelemetry) {
+    return runConsolidated(
+        pools,
+        network,
+        slotClock,
+        mayForge,
+        scheduleProvider,
+        spinToBoundary,
+        spinPreBoundaryMillis,
+        latency,
+        forgeCsv,
+        protocolMajor,
+        maxBlockBodySize,
+        adoptionLedger,
+        running,
+        monitorForgeVetoTelemetry,
+        LoopClock.SYSTEM);
+  }
+
+  /**
+   * As above, with the loop's time source and sleeps injected ({@link LoopClock}). Production uses
+   * {@link LoopClock#SYSTEM}; tests drive whole iterations under a simulated clock.
+   */
+  static Thread runConsolidated(
+      List<PoolProducer> pools,
+      String network,
+      SlotClock slotClock,
+      BooleanSupplier mayForge,
+      LeadershipScheduleProvider scheduleProvider,
+      boolean spinToBoundary,
+      long spinPreBoundaryMillis,
+      com.zw3rk.bean.node.LatencyStats latency,
+      Path forgeCsv,
+      int protocolMajor,
+      long maxBlockBodySize,
+      ForgeAdoptionLedger adoptionLedger,
+      BooleanSupplier running,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> monitorForgeVetoTelemetry,
+      LoopClock loopClock) {
     Path ledSlotCsv = ledSlotCsvPath(network);
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
     // each
@@ -1271,7 +1309,7 @@ public final class ProducerService {
                   long slot = Long.MIN_VALUE;
                   boolean produceAttempted = false;
                   try {
-                    Instant now = Instant.now();
+                    Instant now = loopClock.now();
                     Clock clock = Clock.fixed(now, ZoneOffset.UTC);
                     slot = slotClock.currentSlot(clock);
                     final long currentSlot = slot;
@@ -1345,7 +1383,7 @@ public final class ProducerService {
                     // anchors total_ms at "slot start → block bytes ready", not at the later
                     // metrics-emit point after emitLeadership + the led-slot write +
                     // adoptionLedger.
-                    Instant producedAt = Instant.now();
+                    Instant producedAt = loopClock.now();
                     // #199: per-outcome bookkeeping is ISOLATED — one pool's failure (e.g. the
                     // onForged drain throwing on a decode) must cost that pool's bookkeeping only,
                     // never the remaining pools' rows or the pass's boundary sleep. The forge
@@ -1395,8 +1433,9 @@ public final class ProducerService {
                     // Pre-build the next leader slot's body ahead of its boundary (off-thread,
                     // never
                     // awaited), so the slot-time forge reuses it instead of packing for ~250 ms.
-                    prebuildNextLeaderSlot(pools, scheduleProvider, slot + 1, nextBoundary);
-                    waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary);
+                    prebuildNextLeaderSlot(
+                        pools, scheduleProvider, slot + 1, nextBoundary, loopClock);
+                    waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary, loopClock);
                   } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
@@ -1412,14 +1451,14 @@ public final class ProducerService {
                           slot >= 0
                               ? Math.max(
                                   1L,
-                                  Duration.between(Instant.now(), slotClock.startOf(slot + 1))
+                                  Duration.between(loopClock.now(), slotClock.startOf(slot + 1))
                                       .toMillis())
                               : Math.max(1L, slotClock.slotLength().toMillis());
                       long backoffMs =
                           produceAttempted
                               ? toBoundaryMs
                               : Math.max(1L, Math.min(50L, toBoundaryMs));
-                      Thread.sleep(backoffMs);
+                      loopClock.sleepMillis(backoffMs);
                     } catch (InterruptedException ie) {
                       Thread.currentThread().interrupt();
                       break;
@@ -1450,22 +1489,29 @@ public final class ProducerService {
    */
   static void waitForBoundary(boolean spin, long spinPreBoundaryMillis, Instant nextBoundary)
       throws InterruptedException {
+    waitForBoundary(spin, spinPreBoundaryMillis, nextBoundary, LoopClock.SYSTEM);
+  }
+
+  /** As above, reading time and sleeping through {@code clock}. */
+  static void waitForBoundary(
+      boolean spin, long spinPreBoundaryMillis, Instant nextBoundary, LoopClock clock)
+      throws InterruptedException {
     if (spin) {
       long sleepMs =
           sleepBeforeSpinMillis(
-              Instant.now().toEpochMilli(), nextBoundary.toEpochMilli(), spinPreBoundaryMillis);
+              clock.now().toEpochMilli(), nextBoundary.toEpochMilli(), spinPreBoundaryMillis);
       if (sleepMs > 0) {
-        Thread.sleep(sleepMs);
+        clock.sleepMillis(sleepMs);
       }
-      long remainingNanos = Duration.between(Instant.now(), nextBoundary).toNanos();
+      long remainingNanos = Duration.between(clock.now(), nextBoundary).toNanos();
       if (remainingNanos > 0) {
-        long deadline = System.nanoTime() + remainingNanos;
-        while (System.nanoTime() < deadline) {
-          Thread.onSpinWait();
+        long deadline = clock.nanoTime() + remainingNanos;
+        while (clock.nanoTime() < deadline) {
+          clock.onSpinWait();
         }
       }
     } else {
-      Thread.sleep(Math.max(1, Duration.between(Instant.now(), nextBoundary).toMillis()));
+      clock.sleepMillis(Math.max(1, Duration.between(clock.now(), nextBoundary).toMillis()));
     }
   }
 
@@ -1483,6 +1529,17 @@ public final class ProducerService {
       long nextSlot,
       Instant nextSlotStart)
       throws InterruptedException {
+    prebuildNextLeaderSlot(pools, scheduleProvider, nextSlot, nextSlotStart, LoopClock.SYSTEM);
+  }
+
+  /** As above, reading time and sleeping through {@code clock}. */
+  static void prebuildNextLeaderSlot(
+      List<PoolProducer> pools,
+      LeadershipScheduleProvider scheduleProvider,
+      long nextSlot,
+      Instant nextSlotStart,
+      LoopClock clock)
+      throws InterruptedException {
     if (scheduleProvider == null) {
       return;
     }
@@ -1498,13 +1555,13 @@ public final class ProducerService {
       if (prebuild == null || !prebuild.enabled()) {
         return; // the first elected pool is the one that forges; nothing to pre-build for it
       }
-      long untilStartMs = Duration.between(Instant.now(), nextSlotStart).toMillis();
+      long untilStartMs = Duration.between(clock.now(), nextSlotStart).toMillis();
       long sleepMs = untilStartMs - prebuild.prebuildMs();
       if (untilStartMs < prebuild.prebuildMs() / 2) {
         return;
       }
       if (sleepMs > 0) {
-        Thread.sleep(sleepMs);
+        clock.sleepMillis(sleepMs);
       }
       prebuild.prebuild(nextSlot);
       return;
