@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.LongUnaryOperator;
+import java.util.function.Supplier;
 
 /**
  * Bounded wait for the mempool to finish reconciling with the tip the forge selected (E27).
@@ -116,35 +117,65 @@ public final class ForgeReconcileWait {
     }
   }
 
+  /** Longest single block on the reconcile signal: the chain tip is re-read between slices. */
+  static final Duration TIP_POLL = Duration.ofMillis(25);
+
   /**
    * The wait configuration the readiness gate carries: what to wait on, how long, and how the
-   * elapsed time of the led slot is read. {@code nanoTime} and {@code slotElapsedNanos} are
-   * injected so a simulated clock can drive the wait.
+   * clock and the chain tip are read. Everything time-related is injected so a simulated clock can
+   * drive the wait.
+   *
+   * @param readiness the mempool's reconcile signal
+   * @param waitMs the bound, in ms from the start of the led slot
+   * @param slotElapsedNanos nanoseconds since the start of the given slot
+   * @param slotRemainingNanos nanoseconds left in the given slot
+   * @param buildNanos the last measured build+append duration (0 if none yet)
+   * @param nanoTime the monotonic clock
+   * @param tip the chain tip, re-read while waiting (null: the tip handed to {@link #await})
+   * @param stats outcome counters
    */
   public record Config(
       ForgePendingWait.Readiness readiness,
       long waitMs,
       LongUnaryOperator slotElapsedNanos,
+      LongUnaryOperator slotRemainingNanos,
+      LongSupplier buildNanos,
       LongSupplier nanoTime,
+      Supplier<Optional<StoredBlock>> tip,
       Stats stats) {}
 
   /**
-   * Wait until {@code readiness.ready(tip)} holds or the budget ({@code waitMs} from the start of
-   * {@code slot}, never negative) is spent. Versions are read before the check they guard, so no
+   * Wait until the mempool is reconciled at the CURRENT chain tip, or the budget is spent.
+   *
+   * <p>The budget ends at the earlier of {@code waitMs} after the start of the slot and the time
+   * the build needs before the slot ends (the longer of {@link
+   * ForgePendingWait#MIN_BUILD_RESERVE_NANOS} and the last measured build). After a successful wait
+   * the body pre-build is a guaranteed miss (its key carries the reconciled point), so the build is
+   * a fresh pack and needs that reserve. A block forged after the wait still carries slot S (its
+   * header slot is fixed by leadership, not by when it is built); the reserve only bounds how late
+   * it leaves.
+   *
+   * <p>The tip is re-read between 25 ms slices and readiness is judged at the tip as it is NOW, so
+   * a tip that moves during the wait is followed rather than waited past: the caller re-runs its
+   * gate against {@code tip.get()} afterwards. Versions are read before the check they guard, so no
    * publication is missed.
    *
-   * @return whether readiness held when the wait ended
+   * @return whether the mempool was reconciled at the chain tip when the wait ended
    */
-  public static boolean await(Config cfg, long slot, Optional<StoredBlock> tip) {
+  public static boolean await(Config cfg, long slot, Optional<StoredBlock> tipAtEntry) {
     long start = cfg.nanoTime().getAsLong();
+    long reserve = Math.max(ForgePendingWait.MIN_BUILD_RESERVE_NANOS, cfg.buildNanos().getAsLong());
     long budget =
-        Duration.ofMillis(cfg.waitMs()).toNanos()
-            - Math.max(0L, cfg.slotElapsedNanos().applyAsLong(slot));
+        Math.min(
+            Duration.ofMillis(cfg.waitMs()).toNanos()
+                - Math.max(0L, cfg.slotElapsedNanos().applyAsLong(slot)),
+            cfg.slotRemainingNanos().applyAsLong(slot) - reserve);
     long deadline = start + Math.max(0L, budget);
     boolean ready;
     while (true) {
       long version = cfg.readiness().version();
-      ready = cfg.readiness().ready(tip);
+      Optional<StoredBlock> cur = cfg.tip() == null ? tipAtEntry : cfg.tip().get();
+      ready = cfg.readiness().ready(cur);
       if (ready) {
         break;
       }
@@ -152,7 +183,7 @@ public final class ForgeReconcileWait {
       if (left <= 0) {
         break;
       }
-      cfg.readiness().await(version, Duration.ofNanos(left));
+      cfg.readiness().await(version, Duration.ofNanos(Math.min(left, TIP_POLL.toNanos())));
     }
     long waited = (cfg.nanoTime().getAsLong() - start) / 1_000_000L;
     cfg.stats().waitedMs.addAndGet(waited);
@@ -160,9 +191,14 @@ public final class ForgeReconcileWait {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "⚒️  slot %d: mempool %s at the selected tip after waiting %d ms (budget %d ms from"
-                + " slot start)",
-            slot, ready ? "reconciled" : "still not reconciled", waited, cfg.waitMs()));
+            "⚒️  slot %d: mempool %s at the chain tip after waiting %d ms (budget %d ms: %d ms from"
+                + " slot start, less a %d ms build reserve)",
+            slot,
+            ready ? "reconciled" : "still not reconciled",
+            waited,
+            Math.max(0L, budget) / 1_000_000L,
+            cfg.waitMs(),
+            reserve / 1_000_000L));
     return ready;
   }
 }
