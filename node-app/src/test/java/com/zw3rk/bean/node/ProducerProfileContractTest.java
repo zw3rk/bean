@@ -132,7 +132,9 @@ final class ProducerProfileContractTest {
             // Plan item 2: off in the live profile until a measured deploy turns it on.
             + " prebuildEb=off(prebuildEb=false)"
             // Item 4a: likewise off until measured.
-            + " prebuildRearm=off(prebuildRearm=false)",
+            + " prebuildRearm=off(prebuildRearm=false)"
+            // Plan item 1: off in the live profile until a measured deploy turns it on.
+            + " txFacts=off(txFacts=false)",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,

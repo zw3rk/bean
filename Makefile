@@ -244,7 +244,7 @@ integration-check:
 # pre-build hit, against node-app/src/test/resources/forge-bench-baseline.properties and the absolute
 # caps. NOT part of `check`/`test` (the test task excludes it). Bounded by FORGE_BENCH_TIMEOUT seconds.
 # Overrides (environment): BEAN_FORGE_BENCH_FACTOR, _FRESH_CAP_MS, _HIT_CAP_MS, _N, _WARMUP, _TXS,
-# _SLACK_MS, _BASELINE; BEAN_FORGE_BENCH_STRICT_MS=1 enforces the ms budget (advisory otherwise); BEAN_FORGE_BENCH_UPDATE_BASELINE=1 rewrites the baseline from this machine.
+# _SLACK_MS, _BASELINE, _PREBUILD_EB=1 (item 2), _TX_FACTS=1 (item 1: per-tx facts on; reports cold vs warm); BEAN_FORGE_BENCH_STRICT_MS=1 enforces the ms budget (advisory otherwise); BEAN_FORGE_BENCH_UPDATE_BASELINE=1 rewrites the baseline from this machine.
 FORGE_BENCH_TIMEOUT ?= 1800
 forge-bench: SHELL := bash
 forge-bench:

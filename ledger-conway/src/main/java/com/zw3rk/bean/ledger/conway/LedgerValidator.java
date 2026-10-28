@@ -3802,6 +3802,50 @@ public final class LedgerValidator implements AdmissionRules {
       return size;
     }
 
+    /**
+     * As {@link #sizeOf(Transaction, Map)}, additionally reading and recording the transaction's
+     * {@link TxForgeFacts} parent-only reference-script fact. A fact measured on {@code
+     * baseIdentity} (this tally's parent, compared by identity) at {@code generation} answers
+     * without a single lookup; a size computed here that resolved every distinct input through the
+     * parent is recorded under the same pair. A size that touched an unresolved input is neither
+     * read from nor written to the facts, so "unavailable" is never cached as 0. {@code generation}
+     * must have been read before this walk began (see {@link Mempool#forgeFactsGeneration()}).
+     */
+    public long sizeOf(
+        Transaction tx,
+        Map<TxIdKey, Long> parentOnlyMemo,
+        TxForgeFacts facts,
+        Object baseIdentity,
+        long generation) {
+      long cached = facts.parentOnlyRefScriptSize(baseIdentity, generation);
+      if (cached >= 0) {
+        return cached;
+      }
+      TxIdKey key = new TxIdKey(tx.txId());
+      Long hit = parentOnlyMemo.get(key);
+      if (hit != null) {
+        facts.rememberParentOnlyRefScriptSize(baseIdentity, generation, hit);
+        return hit;
+      }
+      boolean[] parentOnly = {true};
+      long size =
+          nonDistinctRefScriptsSize(
+              tx,
+              in -> {
+                UtxoEntry e = parent.apply(in);
+                if (e != null) {
+                  return e;
+                }
+                parentOnly[0] = false;
+                return accumulate ? added.get(in) : null;
+              });
+      if (parentOnly[0]) {
+        parentOnlyMemo.put(key, size);
+        facts.rememberParentOnlyRefScriptSize(baseIdentity, generation, size);
+      }
+      return size;
+    }
+
     /** Append {@code tx} (with its {@code is_valid} flag) to the block; returns the new total. */
     public long add(Transaction tx, boolean valid) {
       return add(tx, valid, sizeOf(tx));

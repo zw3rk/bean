@@ -47,6 +47,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
+import com.zw3rk.bean.node.forge.ForgeTxFacts;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
@@ -933,6 +934,49 @@ final class ProducerWiring {
       long slot,
       ForgeTelemetrySink sink,
       Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo) {
+    return retainWithinRefScriptBudget(
+        candidates, protocolMajor, parentState, slot, sink, parentOnlyMemo, null);
+  }
+
+  /**
+   * The base a build's per-transaction reference-script facts are measured on, and the {@linkplain
+   * Mempool#forgeFactsGeneration() facts generation} read before the build began (plan item 1). A
+   * null scope is the flag-off path: every size is measured by this build alone.
+   */
+  record RefScriptFacts(Object base, long generation) {}
+
+  /** The scope for one build, or null when the flag is off or there is no parent UTxO. */
+  private static RefScriptFacts refScriptFacts(
+      Mempool mempool, Mempool.ForgeValidationState parentState, long generation) {
+    return mempool == null
+            || parentState == null
+            || parentState.base() == null
+            || !ForgeTxFacts.enabled()
+        ? null
+        : new RefScriptFacts(parentState.base(), generation);
+  }
+
+  /** What {@code tx} adds to {@code tally}, from its cached fact when {@code facts} says it may. */
+  private static long measureRefScripts(
+      LedgerValidator.BlockRefScriptTally tally,
+      Mempool.Tx tx,
+      Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo,
+      RefScriptFacts facts) {
+    return facts == null
+        ? tally.sizeOf(tx.transaction(), parentOnlyMemo)
+        : tally.sizeOf(
+            tx.transaction(), parentOnlyMemo, tx.forgeFacts(), facts.base(), facts.generation());
+  }
+
+  /** As above, with the build's per-transaction facts scope (null = measure afresh). */
+  static List<Mempool.Tx> retainWithinRefScriptBudget(
+      List<Mempool.Tx> candidates,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long slot,
+      ForgeTelemetrySink sink,
+      Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo,
+      RefScriptFacts facts) {
     if (parentState == null || parentState.base() == null) {
       return candidates;
     }
@@ -944,7 +988,7 @@ final class ProducerWiring {
     for (int i = 0; i < candidates.size(); i++) {
       Mempool.Tx tx = candidates.get(i);
       ph.walkTx("rb");
-      long size = tally.sizeOf(tx.transaction(), parentOnlyMemo);
+      long size = measureRefScripts(tally, tx, parentOnlyMemo, facts);
       if (tally.total() + size > cap) {
         if (sink != null) {
           long total = tally.total();
@@ -1013,6 +1057,21 @@ final class ProducerWiring {
       long slot,
       ForgeTelemetrySink sink,
       Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo) {
+    return retainWithinEbRefScriptBudget(
+        overflow, bodySelected, protocolMajor, parentState, cap, slot, sink, parentOnlyMemo, null);
+  }
+
+  /** As above, with the build's per-transaction facts scope (null = measure afresh). */
+  static List<Mempool.Tx> retainWithinEbRefScriptBudget(
+      List<Mempool.Tx> overflow,
+      List<Mempool.Tx> bodySelected,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long cap,
+      long slot,
+      ForgeTelemetrySink sink,
+      Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo,
+      RefScriptFacts facts) {
     if (cap == Long.MAX_VALUE
         || overflow.isEmpty()
         || parentState == null
@@ -1025,13 +1084,13 @@ final class ProducerWiring {
             protocolMajor, ph.countingLookup("eb", parentState.base()::get));
     for (Mempool.Tx tx : bodySelected) {
       ph.walkTx("eb");
-      tally.add(tx.transaction(), tx.valid(), tally.sizeOf(tx.transaction(), parentOnlyMemo));
+      tally.add(tx.transaction(), tx.valid(), measureRefScripts(tally, tx, parentOnlyMemo, facts));
     }
     long used = 0;
     for (int i = 0; i < overflow.size(); i++) {
       Mempool.Tx tx = overflow.get(i);
       ph.walkTx("eb");
-      long size = tally.sizeOf(tx.transaction(), parentOnlyMemo);
+      long size = measureRefScripts(tally, tx, parentOnlyMemo, facts);
       if (used + size > cap) {
         if (sink != null) {
           long total = used;
@@ -1648,6 +1707,9 @@ final class ProducerWiring {
       // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
       // list was validated under the previous parameters — packing it would sign a stale tx.
       long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
+      // Plan item 1: the facts generation, read BEFORE the snapshot and any lookup, so a fact this
+      // build records under it can never outlive a rollback, rebuild or tip change that follows.
+      final long factsGeneration = mempool == null ? 0L : mempool.forgeFactsGeneration();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
       ph.mark("snapshot");
       int held = heldSnapshot.size();
@@ -1887,8 +1949,10 @@ final class ProducerWiring {
       // parent UTxO measures the same in both, so each such input is looked up once.
       final Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> refScriptMemo =
           new java.util.HashMap<>();
+      final RefScriptFacts refFacts = refScriptFacts(mempool, parentState, factsGeneration);
       List<Mempool.Tx> bodyCandidates =
-          retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink, refScriptMemo);
+          retainWithinRefScriptBudget(
+              forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
       ph.mark("refScriptBudget");
       bodyCandidates = withholdDescendantsOfWithheld(heldSnapshot, bodyCandidates, slot, sink);
       ph.mark("descendants");
@@ -1932,7 +1996,8 @@ final class ProducerWiring {
                 ebRefScriptCap.applyAsLong(slot),
                 slot,
                 sink,
-                refScriptMemo);
+                refScriptMemo,
+                refFacts);
       }
       ph.mark("ebRefScriptCap");
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
