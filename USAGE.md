@@ -405,13 +405,17 @@ slot's leader.
   `miss(bench)`.
 - Boot line: once per producer start, one INFO line states which forge fast paths are active,
   computed from the same predicates the wiring uses:
-  `⚒️  forge fast paths: prebuild=on(400ms) pendingWait=on(400ms) poisonBench=on phaseTimers=on spinToBoundary=on(25ms)`.
-  A path that is off prints `off(<reason>)`: `prebuild=off(prebuildMs=0)` or `off(no mempool)`,
+  `⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms) poisonBench=on phaseTimers=on spinToBoundary=on(25ms)`.
+  A path that is off prints `off(<reason>)`: `prebuild=off(prebuildMs=0)` or `off(no mempool)` (`on(400ms, schedule=none)` means the
+  trigger has no leadership schedule and will never start a pre-build),
   `pendingWait=off(waitForPendingMs=0)`, `poisonBench=off(monitor only)` or `off(no bench)`;
   `phaseTimers` and `spinToBoundary` print `off`. Read it after every restart: a missing fast
   path is the first suspect for a slow forge.
 - The live profile is checked in as `node-app/src/test/resources/producer-profiles/darwin2-leios.properties`
-  (a mirror of bean-ops `ops/darwin-2/leios-supervisor.sh`; update both together).
+  (a complete mirror of the `-Dcardano.bean.*` flags of bean-ops `ops/darwin-2/leios-supervisor.sh`;
+  update both together). The deploy procedure runs
+  `make producer-profile-check SUPERVISOR=<path to the leios-supervisor.sh being deployed>`, which
+  fails on any missing, extra or different key (paths, peer and seat lists need only be present).
   `ProducerProfileContractTest` applies it and fails if any fast path is not active under it.
 - The `forge tick` line gains ` prebuilt=hit` or ` prebuilt=miss(<reason>)` (absent when off), and
   `forge-stage-detail-<net>.csv` gains a column `prebuilt` (`hit`, `miss(<reason>)`, `off`), followed

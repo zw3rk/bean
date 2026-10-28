@@ -25,12 +25,13 @@ INTEGRATION_RESULT_DIRS := \
   ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
-  forge-bench forge-slo forge-slo-test install-hooks publish release deploy materialize
+  forge-bench forge-slo forge-slo-test producer-profile-check install-hooks publish release deploy materialize
 
 help:
 	@printf '%s\n' \
 	  'boundary-check  Validate distribution closure and the diagnostics API boundary' \
 	  'policy-check  Validate the retained zw3rk node boundary' \
+	  'producer-profile-check  Diff the checked-in producer profile against the live supervisor (SUPERVISOR=<path to leios-supervisor.sh>)' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran (unit+property)' \
 	  'integration-check  The integrationTest suites, with the same JUnit evidence gate' \
@@ -123,6 +124,13 @@ boundary-check:
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
 # operator tooling, not part of the retained node boundary, and that repository is where they are
 # deployed from. Run them there with `make relay-topology-check`.
+# The producer profile (node-app/src/test/resources/producer-profiles) mirrors the supervisor's
+# -Dcardano.bean.* launch flags; the deploy procedure runs this against the supervisor being deployed.
+producer-profile-check:
+	@test -n "$(SUPERVISOR)" || { echo 'usage: make producer-profile-check SUPERVISOR=<leios-supervisor.sh>' >&2; exit 2; }
+	@python3 -I scripts/test/check_producer_profile_test.py
+	@python3 -I scripts/check-producer-profile.py node-app/src/test/resources/producer-profiles/darwin2-leios.properties "$(SUPERVISOR)"
+
 policy-check: boundary-check conformance-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts

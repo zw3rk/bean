@@ -37,6 +37,8 @@ final class ForgeFastPaths {
    * @param body the production body supplier and its pre-build, as the wiring built them
    * @param configuredPrebuildMs the lead the wiring passed to {@code productionForgeBody}
    * @param mempoolPresent whether the body supplier has a mempool
+   * @param scheduleProvided whether a leadership schedule provider exists: the pre-build trigger
+   *     ({@code ProducerService.prebuildNextLeaderSlot}) does nothing without one
    * @param pendingWaitMs the bound the pending-block gate was wired with
    * @param poisonBenchWired whether the producer has a poison bench at all
    * @param poisonBenchEnforcing whether the bench filter is in the body build
@@ -47,6 +49,7 @@ final class ForgeFastPaths {
       ProducerWiring.ForgeBody body,
       long configuredPrebuildMs,
       boolean mempoolPresent,
+      boolean scheduleProvided,
       long pendingWaitMs,
       boolean poisonBenchWired,
       boolean poisonBenchEnforcing,
@@ -54,7 +57,11 @@ final class ForgeFastPaths {
       long spinPreBoundaryMs) {
     String prebuild =
         body.prebuild().enabled()
-            ? "on(" + body.prebuild().prebuildMs() + "ms)"
+            ? "on("
+                + body.prebuild().prebuildMs()
+                + "ms, schedule="
+                + (scheduleProvided ? "yes" : "none")
+                + ")"
             : "off("
                 + (!mempoolPresent ? "no mempool" : "prebuildMs=" + configuredPrebuildMs)
                 + ")";
