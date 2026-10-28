@@ -58,7 +58,7 @@ final class ProducerProfileContractTest {
       profile.load(in);
     }
     for (String key : profile.stringPropertyNames()) {
-      if (key.startsWith("cli.")) {
+      if (key.startsWith("cli.") || "<elided>".equals(profile.getProperty(key))) {
         continue;
       }
       saved.put(key, System.getProperty(key));
@@ -81,7 +81,9 @@ final class ProducerProfileContractTest {
   }
 
   @Test
-  void theProfileCarriesTheLiveFlags() {
+  void editTripwire_theProfileStillCarriesTheFlagsTheFastPathChecksRelyOn() {
+    // A tripwire against editing the profile into something vacuous; completeness against the
+    // supervisor is `make producer-profile-check`.
     assertEquals("true", profile.getProperty("cardano.bean.forge.poisonBench"));
     assertEquals("true", profile.getProperty("cardano.bean.forge.phaseTimers"));
     assertEquals("monitor", profile.getProperty("cardano.bean.forge.partitionVeto"));
@@ -125,11 +127,12 @@ final class ProducerProfileContractTest {
             .matcher(profile.getProperty("cli.forge"));
     assertTrue(spin.find());
     assertEquals(
-        "⚒️  forge fast paths: prebuild=on(400ms) pendingWait=on(400ms) poisonBench=on"
-            + " phaseTimers=on spinToBoundary=on(25ms)",
+        "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
+            + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
+            true,
             true,
             waitMs,
             true,

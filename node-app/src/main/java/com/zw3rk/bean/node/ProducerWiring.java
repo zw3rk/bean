@@ -3252,8 +3252,10 @@ final class ProducerWiring {
     }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
-    final java.util.concurrent.atomic.AtomicBoolean fastPathsLogged =
-        new java.util.concurrent.atomic.AtomicBoolean();
+    // The boot line of the forge fast paths, formatted once the schedule provider exists (the
+    // pre-build trigger needs it); set by the first pool, every pool shares the same switches.
+    final java.util.concurrent.atomic.AtomicReference<java.util.function.Function<Boolean, String>>
+        fastPathsLine = new java.util.concurrent.atomic.AtomicReference<>();
     for (Path keysDir : keyDirs) {
       try {
         // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an
@@ -3336,21 +3338,23 @@ final class ProducerWiring {
                 leios == null ? null : leios::reservationViewToken,
                 com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
                 PREBUILD_STATS);
-        // One boot line for the whole producer (every pool shares the same switches), computed from
-        // the predicates the wiring above just used.
-        if (fastPathsLogged.compareAndSet(false, true)) {
-          LOG.log(
-              System.Logger.Level.INFO,
-              ForgeFastPaths.line(
-                  forgeBody,
-                  com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
-                  mempool != null,
-                  pendingWaitMs,
-                  spec.poisonBench() != null,
-                  poisonBenchFilter != null,
-                  forgeSpinToBoundary,
-                  forgeSpinPreBoundaryMillis));
-        }
+        // One boot line for the whole producer, computed from the predicates the wiring above just
+        // used; logged below once the schedule provider (the pre-build trigger's input) is known.
+        final ForgeBody fastPathsBody = forgeBody;
+        final ForgePoisonBench fastPathsBench = spec.poisonBench();
+        fastPathsLine.compareAndSet(
+            null,
+            scheduled ->
+                ForgeFastPaths.line(
+                    fastPathsBody,
+                    com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
+                    mempool != null,
+                    scheduled,
+                    pendingWaitMs,
+                    fastPathsBench != null,
+                    poisonBenchFilter != null,
+                    forgeSpinToBoundary,
+                    forgeSpinPreBoundaryMillis));
         java.util.function.LongFunction<List<RawTx>> pendingTxs = forgeBody.supplier();
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
@@ -3546,6 +3550,9 @@ final class ProducerWiring {
                   scheduleVrfSecretKeys,
                   scheduleSigmas,
                   buildTelemetry);
+      if (fastPathsLine.get() != null) {
+        LOG.log(System.Logger.Level.INFO, fastPathsLine.get().apply(scheduleProvider != null));
+      }
       // FORGE-4: enforce the ":MUST match exactly" invariant in code, not a comment — a future edit
       // that reintroduces the divergence fails loudly at startup rather than mis-electing silently.
       if (scheduleProvider != null) {

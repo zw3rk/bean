@@ -81,7 +81,11 @@ final class Regression_forge_work_budget {
     ForgePhaseTimers.resetForTest();
   }
 
-  /** A UTxO map that counts every {@code get}: the seam both reference-script walks read. */
+  /**
+   * A UTxO map that counts every read path ({@code get}, {@code containsKey}, {@code getOrDefault};
+   * the overlay and the validators use all three), so no lookup is invisible. The walks read it
+   * through {@code get}.
+   */
   static final class CountingMap extends HashMap<Transaction.Input, UtxoEntry> {
     long gets;
 
@@ -89,6 +93,18 @@ final class Regression_forge_work_budget {
     public UtxoEntry get(Object key) {
       gets++;
       return super.get(key);
+    }
+
+    @Override
+    public boolean containsKey(Object key) {
+      gets++;
+      return super.containsKey(key);
+    }
+
+    @Override
+    public UtxoEntry getOrDefault(Object key, UtxoEntry fallback) {
+      gets++;
+      return super.getOrDefault(key, fallback);
     }
   }
 
@@ -237,11 +253,28 @@ final class Regression_forge_work_budget {
         ebLookups,
         rig.fx.chained,
         totalGets);
-    // Whole build: both walks, plus the packer's pre-sign re-check, which reads each packed input
-    // once (bounded here by the same per-occurrence budget plus one read per chained input). The
-    // former walks (2 per input in the RB walk, a full re-walk in the EB walk) overshoot this.
-    long totalBound = 2 * (rbBound + rig.fx.chained);
-    assertTrue(totalGets <= totalBound, "total base lookups " + totalGets + " > " + totalBound);
+    // Reads outside the two walks come from the pre-sign re-check of each PACKED tx
+    // (ForgeRetention.retainForgeable -> requireParentStateRules: LedgerValidator.coinSides and
+    // assetMismatch resolve each input through OverlayUtxoMap.get -> base.get). Counted separately
+    // and bounded at 3 base reads per packed input; the walks keep their own bounds above.
+    java.util.Set<String> packed = new java.util.HashSet<>();
+    for (RawTx r : body) {
+      packed.add(HexFormat.of().formatHex(r.body()));
+    }
+    long packedInputs = 0;
+    for (Mempool.Tx t : rig.fx.txs) {
+      if (packed.contains(HexFormat.of().formatHex(t.rawBody()))) {
+        packedInputs += t.transaction().inputs().size();
+      }
+    }
+    long recheckGets = totalGets - rbLookups - ebLookups;
+    System.out.printf(
+        "forge work budget: recheck reads=%d for %d packed inputs (bound %d)%n",
+        recheckGets, packedInputs, 3 * packedInputs);
+    assertTrue(packedInputs > 0, "fixture: some txs are packed");
+    assertTrue(
+        recheckGets <= 3 * packedInputs,
+        "re-check reads " + recheckGets + " > 3 per packed input (" + packedInputs + ")");
   }
 
   // ── (b) a pre-build hit does no slot-time work ────────────────────────────────────────────────

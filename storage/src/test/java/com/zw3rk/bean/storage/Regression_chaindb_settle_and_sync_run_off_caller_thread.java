@@ -28,13 +28,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The forge thread appends through {@link ChainDb#addBlock}; the settling disk write and the
- * durability force must never run on it (a block's disk write is not on the critical path to the
- * announce). The settle appender and the durability action are the only two disk seams, so
- * recording the thread each one runs on pins it: always the dedicated settler / syncer threads,
- * never the caller.
+ * The forge thread appends through {@link ChainDb#addBlock}. This pins the two disk seams ChainDb
+ * writes through: the settle append ({@code SettleAppender}) and the coalesced durability force
+ * ({@code DurabilitySync}) run on the dedicated {@code chaindb-settler} / syncer threads, never on
+ * the {@code addBlock} caller. It does NOT prove the absence of every other write: {@link
+ * ImmutableDb} is final and cannot be wrapped to record all file I/O, and the optional
+ * volatile-fragment sidecar is not covered here.
  */
-final class Regression_chaindb_no_disk_io_on_caller_thread {
+final class Regression_chaindb_settle_and_sync_run_off_caller_thread {
 
   private static byte[] hash(int n) {
     byte[] h = new byte[32];
