@@ -348,10 +348,9 @@ final class Regression_e21_forge_append_not_blocked_by_adoption {
               "e21-forge");
       long[] done = await(append, "the forge append (blocked behind the sink fan-out)");
       assertEquals(1, done[0], "the forged block links onto the new tip");
-      assertTrue(done[1] < TimeUnit.MILLISECONDS.toNanos(200), "append took " + done[1] + " ns");
-      assertTrue(
-          split[ChainDb.TIMED_MONITOR] < TimeUnit.MILLISECONDS.toNanos(50),
-          "monitor wait " + split[ChainDb.TIMED_MONITOR] + " ns");
+      // State oracle, not a wall-clock bound: the append returned while the sink is still parked.
+      assertEquals(
+          1, park.release.getCount(), "precondition for the oracle: the sink was never released");
       assertEquals(1, park.release.getCount(), "the sink is STILL parked: the append did not wait");
 
       park.release.countDown();

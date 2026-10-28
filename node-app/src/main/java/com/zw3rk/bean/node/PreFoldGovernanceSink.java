@@ -108,6 +108,11 @@ final class PreFoldGovernanceSink implements BlockSink {
   }
 
   @Override
+  public AdoptionScope adoptionScope() {
+    return governance.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     governance.beginReorgBatch();
   }

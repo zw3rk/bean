@@ -1326,6 +1326,11 @@ public final class EbFoldingBlockSink implements BlockSink {
   // Fix A: forward the reorg-batch bracket to the wrapped sink (harmless — the mempool prune sits
   // beside, not under, the EB fold; forwarding keeps the bracket intact if the wiring ever nests).
   @Override
+  public AdoptionScope adoptionScope() {
+    return delegate.adoptionScope();
+  }
+
+  @Override
   public void beginReorgBatch() {
     delegate.beginReorgBatch();
   }
