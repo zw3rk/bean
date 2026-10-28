@@ -30,6 +30,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import com.zw3rk.bean.node.forge.ForgeTxFacts;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -444,7 +445,22 @@ public final class LeiosProducerNotifier {
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> closure = new ArrayList<>(snapshot.size());
     List<Key> ids = new ArrayList<>(snapshot.size()); // aligned with closure, for reservation
+    final boolean txFacts = ForgeTxFacts.enabled();
     for (Mempool.Tx tx : snapshot) {
+      if (txFacts) {
+        // Plan item 1: the served bytes and their reference, computed once per (transaction,
+        // wire generation). A validation-only tx (no standalone) yields no entry and is skipped.
+        ClosureEntry entry = closureEntryOf(tx, wire);
+        ph.mark("ebClosure");
+        if (entry == null) {
+          continue;
+        }
+        refs.add(entry.reference());
+        closure.add(entry.served().clone()); // each EB gets its own array, as it always did
+        ids.add(Key.of(tx.transaction().txId()));
+        ph.mark("ebRefHash");
+        continue;
+      }
       // null for validation-only txs — skipped (not forgeable)
       byte[] standalone = tx.standaloneCbor().orElse(null);
       ph.mark("ebStandalone");
@@ -836,6 +852,32 @@ public final class LeiosProducerNotifier {
       }
     }
     publishedReservations = new PublishedReservations(Set.copyOf(all), min, List.copyOf(snap));
+  }
+
+  /** The bytes an EB serves for one transaction under one wire generation, and their reference. */
+  private record ClosureEntry(byte[] served, EndorserBlock.TxRef reference) {}
+
+  /**
+   * The closure entry of {@code tx} under {@code wire}, from the transaction's forge facts when one
+   * was computed for this wire generation, else computed now and recorded. Null for a
+   * validation-only transaction. The fact belongs to the exact {@code Tx} value, hence to its
+   * standalone bytes; the wire generation is the only other input of {@link #closureBytes}, and W42
+   * changes the representation, so it keys the entry. Nothing is recorded when the envelope is
+   * malformed (the exception propagates, as without the cache).
+   */
+  private static ClosureEntry closureEntryOf(Mempool.Tx tx, WireGeneration wire) {
+    ClosureEntry known = (ClosureEntry) tx.forgeFacts().closureEntry(wire);
+    if (known != null) {
+      return known;
+    }
+    byte[] standalone = tx.standaloneCbor().orElse(null);
+    if (standalone == null) {
+      return null;
+    }
+    byte[] served = closureBytes(standalone, wire);
+    ClosureEntry entry = new ClosureEntry(served, closureReference(served));
+    tx.forgeFacts().rememberClosureEntry(wire, entry);
+    return entry;
   }
 
   /**

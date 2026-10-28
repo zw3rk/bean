@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import com.zw3rk.bean.node.forge.ForgeTxFacts;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,7 +73,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
-            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false)",
+            + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false) txFacts=off(txFacts=false)",
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -82,7 +83,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
             + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)",
         ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L));
   }
 
@@ -92,7 +93,7 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
             + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
-            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)",
+            + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild) txFacts=off(txFacts=false)",
         ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L));
   }
 
@@ -112,7 +113,8 @@ final class ForgeFastPathsLineTest {
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
             + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on"
-            + " prebuildRearm=off(prebuildRearm=false)",
+            + " prebuildRearm=off(prebuildRearm=false)"
+            + " txFacts=off(txFacts=false)",
         ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -124,11 +126,11 @@ final class ForgeFastPathsLineTest {
     try {
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" prebuildRearm=on"));
+              .contains(" prebuildRearm=on "));
       // Flag set but nothing to re-arm: the pre-build itself is off.
       assertTrue(
           ForgeFastPaths.line(body(0L, true), 0L, true, true, 400L, true, true, true, 25L)
-              .endsWith(" prebuildRearm=off(no prebuild)"));
+              .contains(" prebuildRearm=off(no prebuild) "));
     } finally {
       System.clearProperty(key);
     }
@@ -144,6 +146,23 @@ final class ForgeFastPathsLineTest {
       assertTrue(
           ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
               .contains(" prebuildEb=off(no leios) "));
+    } finally {
+      System.clearProperty(key);
+    }
+  }
+
+  @Test
+  void txFactsNamesItsStateFromTheFlagAndTheMempool() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    String key = ForgeTxFacts.PROPERTY;
+    System.setProperty(key, "true");
+    try {
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" txFacts=on"));
+      assertTrue(
+          ForgeFastPaths.line(body(400L, false), 400L, false, true, 400L, true, true, true, 25L)
+              .endsWith(" txFacts=off(no mempool)"));
     } finally {
       System.clearProperty(key);
     }

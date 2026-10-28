@@ -202,6 +202,13 @@ final class ForgeBodyBench {
       int major = Era.DIJKSTRA.protocolMajorLow();
       AtomicReference<List<Mempool.Tx>> captured = new AtomicReference<>(List.of());
       ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L, null);
+      // BEAN_FORGE_BENCH_TX_FACTS=1 turns per-transaction forge facts on (plan item 1): the first
+      // iteration measures every tx, later ones reuse the facts, so the report splits cold from
+      // warm and shows the lookup counts. Off, the run is today's bench exactly.
+      final boolean factsOn = "1".equals(conf("_TX_FACTS"));
+      if (factsOn) {
+        System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
+      }
       // BEAN_FORGE_BENCH_PREBUILD_EB=1 also pre-builds the EB with the hit body (plan item 2).
       final boolean ebOn = "1".equals(conf("_PREBUILD_EB"));
       final AtomicReference<LeiosProducerService.PreparedEb> delivered = new AtomicReference<>();
@@ -238,6 +245,8 @@ final class ForgeBodyBench {
       List<Map<String, Double>> hitPhases = new ArrayList<>();
       int rbTxs = 0;
       int ebTxs = 0;
+      Map<String, Double> coldSplit = null;
+      double coldMs = Double.NaN;
       for (int it = 0; it < warm + n; it++) {
         long slot = SLOT + it;
 
@@ -246,6 +255,10 @@ final class ForgeBodyBench {
         List<RawTx> body = fresh.supplier().apply(slot);
         long a1 = System.nanoTime();
         Map<String, Double> freshSplit = lastPhases(phaseLines);
+        if (it == 0) {
+          coldSplit = freshSplit; // with facts on: every tx measured for the first time
+          coldMs = (a1 - a0) / 1e6;
+        }
         if (it >= warm) {
           checkWork(workFails, it, freshSplit, rbLookupBound, ebLookupBound);
         }
@@ -326,6 +339,20 @@ final class ForgeBodyBench {
       if (ebOn) {
         row(report, "EB reserve, prepared hit (info)", ebPreparedReserveMs);
       }
+      if (factsOn && coldSplit != null) {
+        line(
+            report,
+            "txFacts=on: first (cold) fresh build %.1f ms, RB lookups %.0f, EB lookups %.0f;"
+                + " steady state (warm) p50 %.1f ms, RB lookups %.0f, EB lookups %.0f",
+            coldMs,
+            coldSplit.getOrDefault("rbLookups", Double.NaN),
+            coldSplit.getOrDefault("ebLookups", Double.NaN),
+            p50(freshMs),
+            p50(freshPhases.stream().map(m -> m.getOrDefault("rbLookups", 0.0)).toList()),
+            p50(freshPhases.stream().map(m -> m.getOrDefault("ebLookups", 0.0)).toList()));
+      } else {
+        line(report, "txFacts=off (BEAN_FORGE_BENCH_TX_FACTS=1 turns the per-tx facts on)");
+      }
       line(report, "");
       line(report, "median forge-phases split, fresh body (ms):");
       splitRows(report, freshPhases);
@@ -380,6 +407,7 @@ final class ForgeBodyBench {
         throw new AssertionError("forge bench failed: " + fails);
       }
     } finally {
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
       ForgePhaseTimers.resetForTest();
       LeiosPrototype.resetForTesting();
     }

@@ -197,10 +197,42 @@ public final class Mempool {
       boolean valid,
       int size,
       LedgerValidator.WithdrawalRule withdrawalRule,
-      List<TxLevelProjection.TxLevel> levels) {
+      List<TxLevelProjection.TxLevel> levels,
+      TxForgeFacts forgeFacts) {
+
+    /**
+     * The 10-component form: a fresh, empty {@link TxForgeFacts}. Every copy that changes the
+     * bytes, size, validity or rule of a transaction goes through here, so a fact never outlives
+     * the value it was computed from.
+     */
+    public Tx(
+        Transaction transaction,
+        WitnessSet witnessSet,
+        byte[] rawBody,
+        byte[] rawWitnessSet,
+        byte[] rawAuxiliaryData,
+        byte[] standalone,
+        boolean valid,
+        int size,
+        LedgerValidator.WithdrawalRule withdrawalRule,
+        List<TxLevelProjection.TxLevel> levels) {
+      this(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          standalone,
+          valid,
+          size,
+          withdrawalRule,
+          levels,
+          null);
+    }
 
     /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
     public Tx {
+      forgeFacts = forgeFacts == null ? new TxForgeFacts() : forgeFacts;
       rawBody = rawBody == null ? null : rawBody.clone();
       rawWitnessSet = rawWitnessSet == null ? null : rawWitnessSet.clone();
       rawAuxiliaryData = rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
@@ -2015,6 +2047,7 @@ public final class Mempool {
     this.pparams = pparams;
     this.networkId = networkId;
     this.slotTime = slotTime;
+    invalidateForgeFacts(); // a new base
     this.validationBase = tipUtxo;
     // Full rebuild (re-checks every rule below), so the PERF-8 incremental fast path is safe again.
     this.pparamsChangedSinceRebuild = false;
@@ -2686,7 +2719,35 @@ public final class Mempool {
   private volatile boolean reorgInFlight;
 
   public void publishReorgInFlight(boolean inFlight) {
+    if (inFlight) {
+      invalidateForgeFacts(); // a reorg is not a forward step: no cached UTxO fact survives it
+    }
     this.reorgInFlight = inFlight;
+  }
+
+  /**
+   * Source of {@link #forgeFactsGeneration()} values. Process-wide and strictly increasing, so two
+   * mempools (the node's and a forge re-judge's scratch copy) never hand out the same generation to
+   * facts measured on different states.
+   */
+  private static final AtomicLong FACTS_GENERATIONS = new AtomicLong();
+
+  private volatile long forgeFactsGeneration = FACTS_GENERATIONS.incrementAndGet();
+
+  /**
+   * The generation the per-transaction forge facts ({@link TxForgeFacts}) are valid in. It moves on
+   * every event that is <b>not</b> a forward adoption of a block: a tip change or full rebuild, a
+   * reorg in flight or a reconciled point withdrawn (a rollback), and the re-admit of drained
+   * transactions. Forward adoption leaves it alone, because it only consumes outputs and the
+   * incremental reconcile drops every held transaction whose input it consumed. Read it
+   * <em>before</em> measuring, and treat a fact stamped with an older value as absent.
+   */
+  public long forgeFactsGeneration() {
+    return forgeFactsGeneration;
+  }
+
+  private void invalidateForgeFacts() {
+    forgeFactsGeneration = FACTS_GENERATIONS.incrementAndGet();
   }
 
   public boolean reorgInFlight() {
@@ -2700,6 +2761,9 @@ public final class Mempool {
    * so the window is closed from both ends.
    */
   public void publishRevalidatedAt(LedgerPoint point) {
+    if (point == null) {
+      invalidateForgeFacts(); // reconciliation starts to lag: a rollback or a failed fold
+    }
     // Copy on publication. LedgerPoint clones its hash at CONSTRUCTION, but its hash() accessor
     // hands back the internal array — so retaining the caller's instance would leave the forge's
     // readiness signal steerable through that array long after it was published.
@@ -4984,6 +5048,7 @@ public final class Mempool {
   }
 
   private void rebuildNow(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+    invalidateForgeFacts(); // every survivor is re-judged on a possibly different base
     // This is the full rebuild (clear + re-run full Conway phase-1 on every survivor). It re-checks
     // every rule against the current pparams, so it clears the PERF-8 fallback flag: subsequent
     // no-arg revalidate()s may take the incremental fast path again.
@@ -6516,6 +6581,7 @@ public final class Mempool {
 
   /** {@link #reAdmitDrainedAbove}'s pass, under the monitor. */
   private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
+    invalidateForgeFacts(); // a rollback restored outputs the held set may now produce itself
     evictSettledDrained();
     if (drainedAtTip.isEmpty()) {
       return 0;
@@ -8393,6 +8459,7 @@ public final class Mempool {
   }
 
   private void setTip(Map<Transaction.Input, UtxoEntry> tipUtxo) {
+    invalidateForgeFacts();
     this.validationBase = tipUtxo;
     updateForgeValidationSources();
     // Overlay over the tip rather than copying it — the validator mutates the overlay, the base

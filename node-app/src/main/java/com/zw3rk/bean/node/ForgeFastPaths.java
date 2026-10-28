@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePendingWait;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
+import com.zw3rk.bean.node.forge.ForgeTxFacts;
 
 /**
  * The one-line boot summary of the producer's forge fast paths. Every verdict is read from the
@@ -108,6 +109,8 @@ final class ForgeFastPaths {
         + " prebuildEb="
         + ebPrebuild
         + " prebuildRearm="
-        + rearm;
+        + rearm
+        + " txFacts="
+        + ForgeTxFacts.describe(mempoolPresent);
   }
 }
