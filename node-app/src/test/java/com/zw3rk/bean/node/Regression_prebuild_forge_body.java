@@ -42,13 +42,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
- * The forge body for a known leader slot is packed shortly BEFORE the boundary and reused at the slot
- * when nothing it depends on moved. Measured on darwin-2 (2026-10-28, 10,000-tx mempool) the
+ * The forge body for a known leader slot is packed shortly BEFORE the boundary and reused at the
+ * slot when nothing it depends on moved. Measured on darwin-2 (2026-10-28, 10,000-tx mempool) the
  * slot-time pack was p50 243 ms of a ~250 ms forge, which is what pushed our block past the next
  * slot's leader. These tests pin: (a) a hit is the same body, overflow and announcement input a
- * fresh build gives, with no slot-time packing; (b) every dependency that moved is a miss and a fresh
- * build; (c) validity is judged for the TARGET slot; (d) the cache is single-use, so a TIP_MOVED
- * re-forge never reuses it; (e) {@code prebuildMs=0} is today's behaviour.
+ * fresh build gives, with no slot-time packing; (b) every dependency that moved is a miss and a
+ * fresh build; (c) validity is judged for the TARGET slot; (d) the cache is single-use, so a
+ * TIP_MOVED re-forge never reuses it; (e) {@code prebuildMs=0} is today's behaviour.
  */
 final class Regression_prebuild_forge_body {
 
@@ -63,19 +63,25 @@ final class Regression_prebuild_forge_body {
     final ProducerWiring.ForgeBody body;
     final ForgeBodyPrebuild.Stats stats = new ForgeBodyPrebuild.Stats();
     // Knobs a test turns between the pre-build and the slot.
-    final java.util.concurrent.atomic.AtomicLong limitBytes = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.concurrent.atomic.AtomicLong limitBytes =
+        new java.util.concurrent.atomic.AtomicLong();
     final java.util.concurrent.atomic.AtomicLong ebCap =
         new java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE);
     final java.util.Set<String> reserved = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final AtomicReference<Object> reservationToken = new AtomicReference<>(new Object());
 
     Rig(long prebuildMs, long bodyLimit, byte[]... txs) {
-      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), txs.length, txs);
+      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), txs.length, null, txs);
+    }
+
+    /** As above with a poison bench in the forge filter. */
+    Rig(long prebuildMs, long bodyLimit, ForgePoisonBench bench, byte[]... txs) {
+      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), txs.length, bench, txs);
     }
 
     /** Admits only the first {@code admit} transactions; the rest have UTxO but are held back. */
     Rig(long prebuildMs, long bodyLimit, int admit, byte[]... txs) {
-      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), admit, txs);
+      this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), admit, null, txs);
     }
 
     Rig(
@@ -84,6 +90,7 @@ final class Regression_prebuild_forge_body {
         java.util.function.LongFunction<java.util.Optional<byte[]>> certSource,
         int major,
         int admit,
+        ForgePoisonBench bench,
         byte[]... txs) {
       mempool = mempoolWith(admit, txs);
       limitBytes.set(bodyLimit);
@@ -100,7 +107,7 @@ final class Regression_prebuild_forge_body {
               },
               overflow,
               new AtomicReference<>(ForgeTelemetrySink.DIRECT),
-              null,
+              bench,
               slot -> ebCap.get(),
               null,
               tip::get,
@@ -369,7 +376,13 @@ final class Regression_prebuild_forge_body {
         new AtomicReference<>(java.util.Optional.empty());
     Rig rig =
         new Rig(
-            400L, 1 << 20, slot -> cert.get(), Era.DIJKSTRA.protocolMajorLow(), 3, manyTxs(3, -1));
+            400L,
+            1 << 20,
+            slot -> cert.get(),
+            Era.DIJKSTRA.protocolMajorLow(),
+            3,
+            null,
+            manyTxs(3, -1));
     rig.body.prebuild().prebuildNow(10L);
     cert.set(java.util.Optional.of(new byte[512]));
 
@@ -425,11 +438,82 @@ final class Regression_prebuild_forge_body {
     assertEquals("hit", rig.body.prebuild().lastStatus());
     assertEquals(1, got.size(), "only the tx whose interval contains slot S");
     assertArrayEquals(
-        Mempool.Tx.decode(live).rawBody(), got.get(0).body(), "the survivor is the always-valid tx");
+        Mempool.Tx.decode(live).rawBody(),
+        got.get(0).body(),
+        "the survivor is the always-valid tx");
 
     // The same transaction is still packed in a body built for the slot before it.
     rig.body.prebuild().prebuildNow(TTL - 1);
     assertEquals(2, rig.body.supplier().apply(TTL - 1).size());
+  }
+
+  // ── (f) the poison bench no longer disables the pre-build; its generation keys it ────────────
+
+  private static ForgePoisonBench newBench() {
+    return new ForgePoisonBench(n -> java.util.OptionalLong.of(100_000L), line -> {});
+  }
+
+  /** Two refusal-shaped orphans of a block carrying {@code txId}: the second benches it. */
+  private static void strikeTwice(ForgePoisonBench bench, byte[] txId, int seed) {
+    for (int i = 0; i < 2; i++) {
+      byte[] hash = filled(32, seed * 4 + i);
+      long slot = 1000L + 40L * i;
+      bench.onForged(100L + i, slot, hash, List.of(txId));
+      bench.onVerdict(
+          new ForgeAdoptionTracker.AdoptionVerdict(
+              100L + i, slot, hex(hash), ForgeAdoptionTracker.Verdict.ORPHANED, 0, 3));
+    }
+  }
+
+  private static byte[] txIdOf(byte[] tx) {
+    return Mempool.Tx.decode(tx).transaction().txId();
+  }
+
+  @Test
+  void aPoisonBenchKeepsThePrebuildOnAndAHitExcludesTheBenchedTx() {
+    byte[][] txs = manyTxs(3, -1);
+    ForgePoisonBench bench = newBench();
+    strikeTwice(bench, txIdOf(txs[1]), 1);
+    assertTrue(bench.isBenched(txIdOf(txs[1]), 10L), "fixture: txs[1] is benched at slot 10");
+
+    List<RawTx> reference = new Rig(0L, 1 << 20, bench, txs).body.supplier().apply(10L);
+    assertEquals(2, reference.size(), "fixture: the fresh body excludes the benched tx");
+
+    Rig rig = new Rig(400L, 1 << 20, bench, txs);
+    assertTrue(rig.body.prebuild().enabled(), "a poison bench does not disable the pre-build");
+    rig.body.prebuild().prebuildNow(10L);
+    List<RawTx> got = rig.body.supplier().apply(10L);
+
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertSameBodies(reference, got, "the pre-built body is the fresh body");
+    assertEquals(2, got.size());
+    for (RawTx t : got) {
+      assertFalse(
+          java.util.Arrays.equals(Mempool.Tx.decode(txs[1]).rawBody(), t.body()),
+          "the benched tx is not in the pre-built body");
+    }
+  }
+
+  @Test
+  void aVerdictThatBenchesATxAfterThePrebuildIsAMissAndTheFreshBodyExcludesIt() {
+    byte[][] txs = manyTxs(3, -1);
+    ForgePoisonBench bench = newBench();
+    Rig rig = new Rig(400L, 1 << 20, bench, txs);
+
+    rig.body.prebuild().prebuildNow(10L); // all three ride: nothing is benched yet
+    strikeTwice(bench, txIdOf(txs[1]), 2); // the network's verdicts land before the slot
+    assertTrue(bench.isBenched(txIdOf(txs[1]), 10L));
+
+    List<RawTx> got = rig.body.supplier().apply(10L);
+
+    assertEquals("miss(bench)", rig.body.prebuild().lastStatus());
+    assertEquals(1L, rig.stats.misses("bench"));
+    assertEquals(2, got.size(), "the fresh body excludes the newly benched tx");
+    for (RawTx t : got) {
+      assertFalse(
+          java.util.Arrays.equals(Mempool.Tx.decode(txs[1]).rawBody(), t.body()),
+          "the stale pre-built body (which carried it) is not reused");
+    }
   }
 
   // ── (d) the TIP_MOVED re-forge never uses the cache ───────────────────────────────────────────
@@ -509,7 +593,8 @@ final class Regression_prebuild_forge_body {
         null,
         0,
         0,
-        new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(null));
+        new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(null),
+        0);
   }
 
   private static List<String> outputLines(Runnable body) {
@@ -526,7 +611,8 @@ final class Regression_prebuild_forge_body {
       System.setOut(oldOut);
       System.setErr(oldErr);
     }
-    return java.util.Arrays.asList(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"));
+    return java.util.Arrays.asList(
+        buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"));
   }
 
   // ── default-off per-phase timers ──────────────────────────────────────────────────────────────
@@ -586,7 +672,8 @@ final class Regression_prebuild_forge_body {
       System.setOut(oldOut);
       System.setErr(oldErr);
     }
-    return java.util.Arrays.stream(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"))
+    return java.util.Arrays.stream(
+            buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"))
         .filter(l -> l.contains("forge tick"))
         .toList();
   }

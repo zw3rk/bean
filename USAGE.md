@@ -393,17 +393,20 @@ slot's leader.
 - At the slot the body is reused only if the slot, the tip hash, the mempool's reconciled point and
   re-index generation, the forge view/sources generation, the ledger/RATIFY epochs, the protocol
   rules and packing limits, the certificate-segment budget, the EB reference-script cap and the EB
-  reservation view are all unchanged. Otherwise (and while a pre-build is still running) the body
+  reservation view and the poison bench's generation (any verdict that struck or cleared a
+  transaction) are all unchanged. Otherwise (and while a pre-build is still running) the body
   is built fresh. The entry is single-use, so a TIP_MOVED re-forge never reuses the body the first
   attempt took; it can hit only a pre-build that finished afterwards, keyed by the new tip. A
   certifying RB carries no transactions and does not consult it. Transactions admitted after the
   pre-build wait for the next block.
 - Off for the epoch-boundary and unknown-epoch empty bodies (their counters and warnings stay at the
-  slot) and when `-Dcardano.bean.forge.poisonBench=true`.
+  slot). With `-Dcardano.bean.forge.poisonBench=true` the pre-build still runs: benched
+  transactions are excluded as of the target slot, and a verdict that lands before the slot is a
+  `miss(bench)`.
 - The `forge tick` line gains ` prebuilt=hit` or ` prebuilt=miss(<reason>)` (absent when off), and
   `forge-stage-detail-<net>.csv` gains a last column `prebuilt` (`hit`, `miss(<reason>)`, `off`).
   Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
-  `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`.
+  `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`, `bench`.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.

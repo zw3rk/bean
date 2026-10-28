@@ -1303,8 +1303,10 @@ final class ProducerWiring {
    * body computation for a known upcoming leader slot ahead of its boundary; {@code supplier} then
    * returns that body at the slot when {@link com.zw3rk.bean.node.forge.ForgeBodyKey} still
    * matches and otherwise computes fresh, exactly as {@link #productionForgeBodySupplier}. With
-   * {@code prebuildMs <= 0} (or a poison bench, whose strikes must be judged at slot time) it IS
-   * that supplier.
+   * {@code prebuildMs <= 0} it IS that supplier. A poison bench does not disable the pre-build:
+   * {@code isBenched} is judged at the target slot the pre-build already receives, and the bench's
+   * mutation generation is part of the key, so a verdict that landed since is a {@code
+   * miss(bench)}.
    */
   static ForgeBody productionForgeBody(
       Mempool mempool,
@@ -1333,7 +1335,7 @@ final class ProducerWiring {
             poisonBench,
             ebRefScriptCap,
             rulesForSlot);
-    boolean on = prebuildMs > 0 && mempool != null && poisonBench == null;
+    boolean on = prebuildMs > 0 && mempool != null;
     com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild =
         new com.zw3rk.bean.node.forge.ForgeBodyPrebuild(
             on ? prebuildMs : 0L,
@@ -1346,6 +1348,7 @@ final class ProducerWiring {
                     ebRefScriptCap,
                     tipId,
                     reservationToken,
+                    poisonBench,
                     slot),
             slot -> prebuildCompute(mempool, builder, slot),
             stats);
@@ -1410,6 +1413,7 @@ final class ProducerWiring {
       java.util.function.LongUnaryOperator ebRefScriptCap,
       java.util.function.Supplier<String> tipId,
       java.util.function.Supplier<Object> reservationToken,
+      ForgePoisonBench poisonBench,
       long slot) {
     if (mempool.forgeRebuildPending()) {
       return null;
@@ -1438,7 +1442,8 @@ final class ProducerWiring {
         extraBodyBytesForForge(major, leiosCertSource, slot),
         ebRefScriptCap == null ? -1L : ebRefScriptCap.applyAsLong(slot),
         new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(
-            reservationToken == null ? null : reservationToken.get()));
+            reservationToken == null ? null : reservationToken.get()),
+        poisonBench == null ? 0L : poisonBench.generation());
   }
 
   /** The body computation itself; see {@link #productionForgeBodySupplier}. */
