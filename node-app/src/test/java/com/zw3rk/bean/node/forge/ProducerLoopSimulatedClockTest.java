@@ -56,7 +56,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Whole iterations of the REAL consolidated producer loop ({@link ProducerService#runConsolidated})
  * under a simulated clock ({@link SimulatedLoopClock}): a deterministic leader schedule, a body
- * pre-build of 400 ms that takes 250 ms, and the assertion that the leader slot is forged at its
+ * pre-build lead of 400 ms (run same-thread; its compute takes no simulated time, so a 250 ms build
+ * is checked only arithmetically against the trigger instant), and the assertion that the leader
+ * slot is forged at its
  * boundary, never a slot (or a pre-build sleep) late. This is the regression net for the stale-now
  * blocker: the boundary wait measured from the iteration-start instant after the pre-build sleep.
  */
@@ -196,8 +198,8 @@ final class ProducerLoopSimulatedClockTest {
               0L,
               epoch -> Ratio.of(1, 2),
               epoch -> new byte[] {9});
-      // The pre-build runs on its own worker and "takes" PREBUILD_TAKES_MS of simulated time; its
-      // start is the instant of its first key read.
+      // The pre-build runs on the loop thread (same-thread executor) and takes no simulated time;
+      // its start is the instant of its first key read. PREBUILD_TAKES_MS is checked arithmetically.
       ForgeBodyPrebuild prebuild =
           new ForgeBodyPrebuild(
               PREBUILD_MS,
@@ -230,6 +232,9 @@ final class ProducerLoopSimulatedClockTest {
             null,
             sim);
     loop.join(60_000);
+    if (loop.isAlive()) {
+      loop.interrupt(); // a hung loop must not keep spinning for the rest of the JVM
+    }
     assertFalse(loop.isAlive(), "the simulated loop ran to its end");
 
     Path health = ProducerService.loopHealthPath(forgeCsv, NETWORK);
