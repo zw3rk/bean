@@ -269,10 +269,18 @@ public final class ForgeBodyPrebuild {
 
   private volatile long lastBuildNanos;
   private volatile RearmSignal rearmSignal;
-  private volatile long armedSlot = NONE;
-  private volatile java.time.Instant armedStart;
-  private volatile java.time.InstantSource armedClock;
-  private volatile long lastSeenVersion;
+
+  /** What the re-arm watches: the slot, its boundary, the clock, the last reconcile count seen. */
+  private record Armed(
+      long slot, java.time.Instant start, java.time.InstantSource clock, long lastSeen) {
+    Armed seen(long version) {
+      return new Armed(slot, start, clock, version);
+    }
+  }
+
+  private final AtomicReference<Armed> armed = new AtomicReference<>();
+  private final java.util.concurrent.atomic.AtomicInteger watching =
+      new java.util.concurrent.atomic.AtomicInteger();
   private volatile boolean closed;
 
   /**
@@ -358,10 +366,7 @@ public final class ForgeBodyPrebuild {
     }
     RearmSignal signal = rearmSignal;
     if (rearmActive() && slot > consumedSlot) {
-      armedStart = slotStart;
-      armedClock = clock;
-      lastSeenVersion = signal.version();
-      armedSlot = slot;
+      armed.set(new Armed(slot, slotStart, clock, signal.version()));
       if (runner == null) {
         startWatcher(slot);
       }
@@ -376,8 +381,9 @@ public final class ForgeBodyPrebuild {
    */
   private void request(long slot, boolean coalesce) {
     long gen;
+    final boolean rearm = rearmActive();
     synchronized (lock) {
-      if (slot <= consumedSlot) {
+      if (rearm && slot <= consumedSlot) {
         return;
       }
       if (inflightSlot.get() != NONE) {
@@ -409,7 +415,17 @@ public final class ForgeBodyPrebuild {
       synchronized (lock) {
         long next = pendingSlot;
         pendingSlot = NONE;
-        if (next == NONE || next <= consumedSlot || closed || !canFinish(next)) {
+        if (next == NONE) {
+          inflightSlot.set(NONE);
+          return;
+        }
+        if (next <= consumedSlot || closed) {
+          stats.rearm("dropped"); // the slot was taken (or we closed) before the follow-up ran
+          inflightSlot.set(NONE);
+          return;
+        }
+        if (!canFinish(next)) {
+          stats.rearm("late"); // not enough time left for the follow-up to finish
           inflightSlot.set(NONE);
           return;
         }
@@ -452,16 +468,22 @@ public final class ForgeBodyPrebuild {
    * never publishes.
    */
   private void buildOnce(long slot, long gen) {
+    final boolean rearm = rearmActive();
     long takesAtStart = takeSeq.get();
     try {
       ForgeBodyKey before = keyAt.apply(slot);
       if (before == null) {
         return;
       }
-      inflightKey = before;
-      long t0 = System.nanoTime();
+      long t0 = 0L;
+      if (rearm) {
+        inflightKey = before;
+        t0 = System.nanoTime();
+      }
       Built built = compute.apply(slot);
-      lastBuildNanos = System.nanoTime() - t0;
+      if (rearm) {
+        lastBuildNanos = System.nanoTime() - t0;
+      }
       if (built == null) {
         return;
       }
@@ -469,12 +491,19 @@ public final class ForgeBodyPrebuild {
       if (!before.equals(keyAt.apply(slot))) {
         return;
       }
+      if (!rearm) {
+        entry.set(new Entry(slot, before, built));
+        return;
+      }
       synchronized (lock) {
         if (gen != NONE && gen != latestGen) {
           return; // a newer request owns this slot's entry
         }
-        if (slot <= consumedSlot && takeSeq.get() != takesAtStart) {
-          return; // tombstone: the slot was taken while we built; a late entry must not outlive it
+        // Tombstone. A requested build (gen set) never publishes for a consumed slot, even when the
+        // take landed before this build read its start state; a direct call keeps the weaker rule
+        // (only a take that happened while it ran).
+        if (slot <= consumedSlot && (gen != NONE || takeSeq.get() != takesAtStart)) {
+          return;
         }
         entry.set(new Entry(slot, before, built));
       }
@@ -489,13 +518,12 @@ public final class ForgeBodyPrebuild {
 
   /** Whether a build for {@code slot} can still finish before its boundary (true if unarmed). */
   private boolean canFinish(long slot) {
-    java.time.InstantSource clock = armedClock;
-    java.time.Instant start = armedStart;
-    if (armedSlot != slot || clock == null || start == null) {
+    Armed a = armed.get();
+    if (a == null || a.slot() != slot) {
       return true;
     }
     long needNanos = Math.max(rearmMinMs() * 1_000_000L, lastBuildNanos);
-    return java.time.Duration.between(clock.instant(), start).toNanos() >= needNanos;
+    return java.time.Duration.between(a.clock().instant(), a.start()).toNanos() >= needNanos;
   }
 
   /**
@@ -506,15 +534,18 @@ public final class ForgeBodyPrebuild {
    */
   public void pumpRearm() {
     RearmSignal signal = rearmSignal;
-    long slot = armedSlot;
-    if (signal == null || slot == NONE || !rearmActive()) {
+    Armed a = armed.get();
+    if (signal == null || a == null || !rearmActive()) {
       return;
     }
+    long slot = a.slot();
     long v = signal.version();
-    if (v == lastSeenVersion) {
+    if (v == a.lastSeen()) {
       return;
     }
-    lastSeenVersion = v;
+    if (!armed.compareAndSet(a, a.seen(v))) {
+      return; // re-armed for another slot meanwhile; the new arm starts from its own count
+    }
     if (slot <= consumedSlot) {
       return; // consumed-slot tombstone: never re-arm a slot already taken
     }
@@ -570,18 +601,33 @@ public final class ForgeBodyPrebuild {
    */
   private void watch(long slot) {
     RearmSignal signal = rearmSignal;
-    while (!closed && armedSlot == slot && slot > consumedSlot) {
-      long untilNanos = java.time.Duration.between(armedClock.instant(), armedStart).toNanos();
-      if (untilNanos <= 0) {
-        return;
+    watching.incrementAndGet();
+    try {
+      while (!closed && slot > consumedSlot && rearmActive()) {
+        Armed a = armed.get(); // one immutable read: slot, boundary, clock and count agree
+        if (a == null || a.slot() != slot) {
+          return;
+        }
+        long untilNanos = java.time.Duration.between(a.clock().instant(), a.start()).toNanos();
+        if (untilNanos <= 0) {
+          return;
+        }
+        signal.await(a.lastSeen(), java.time.Duration.ofNanos(untilNanos));
+        try {
+          pumpRearm();
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING, "forge pre-build re-arm for slot " + slot + ": " + e);
+        }
       }
-      signal.await(lastSeenVersion, java.time.Duration.ofNanos(untilNanos));
-      try {
-        pumpRearm();
-      } catch (RuntimeException e) {
-        LOG.log(System.Logger.Level.WARNING, "forge pre-build re-arm for slot " + slot + ": " + e);
-      }
+    } finally {
+      watching.decrementAndGet();
     }
+  }
+
+  /** Watcher threads currently inside {@code watch} (test hook). */
+  int watchingForTest() {
+    return watching.get();
   }
 
   /**
@@ -593,13 +639,15 @@ public final class ForgeBodyPrebuild {
       lastStatus = "off";
       return new Take(null, "off");
     }
-    synchronized (lock) {
-      // Tombstone: this slot is consumed. No re-arm starts for it, a pending follow-up is dropped,
-      // and a worker still building it will not publish.
-      consumedSlot = Math.max(consumedSlot, slot);
-      takeSeq.incrementAndGet();
-      if (pendingSlot != NONE && pendingSlot <= slot) {
-        pendingSlot = NONE;
+    if (rearmActive()) {
+      synchronized (lock) {
+        // Tombstone: this slot is consumed. No re-arm starts for it, a pending follow-up is
+        // dropped, and a worker still building it will not publish.
+        consumedSlot = Math.max(consumedSlot, slot);
+        takeSeq.incrementAndGet();
+        if (pendingSlot != NONE && pendingSlot <= slot) {
+          pendingSlot = NONE;
+        }
       }
     }
     Entry e = entry.getAndSet(null);
@@ -627,10 +675,7 @@ public final class ForgeBodyPrebuild {
   /** Drop any cached body and stop the worker thread. */
   public synchronized void close() {
     closed = true;
-    armedSlot = NONE;
-    synchronized (lock) {
-      pendingSlot = NONE;
-    }
+    armed.set(null); // a pending follow-up is left for runLoop to count as dropped
     entry.set(null);
     if (watcher != null) {
       watcher.shutdownNow();
