@@ -133,6 +133,11 @@ public final class ForgePendingWait {
 
   private ForgePendingWait() {}
 
+  /** Whether a bound of {@code waitMs} wires the wait at all ({@link #wrap} returns inner if not). */
+  public static boolean active(long waitMs) {
+    return waitMs > 0;
+  }
+
   /** The configured bound from {@link #PROPERTY}; non-numeric falls back to the default. */
   public static long configuredWaitMs() {
     try {
@@ -163,7 +168,7 @@ public final class ForgePendingWait {
       Readiness readiness,
       long waitMs,
       Stats stats) {
-    if (waitMs <= 0) {
+    if (!active(waitMs)) {
       return inner;
     }
     AtomicLong lastWaitedSlot = new AtomicLong(Long.MIN_VALUE);
