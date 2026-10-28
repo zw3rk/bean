@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.LinkedHashMap;
@@ -157,6 +158,8 @@ public final class ForgePhaseTimers {
                   r -> {
                     Thread t = new Thread(r, "forge-phase-timers");
                     t.setDaemon(true);
+                    // WS78: node-wide: an unhandled failure halts (task failures are dropped below).
+                    t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
                     return t;
                   });
           asyncExecutor = e;
@@ -166,7 +169,14 @@ public final class ForgePhaseTimers {
     final ExecutorService exec = e;
     return task -> {
       try {
-        exec.execute(task);
+        exec.execute(
+            () -> {
+              try {
+                task.run();
+              } catch (RuntimeException failed) {
+                // telemetry must never halt the node (WS78 handler on this thread)
+              }
+            });
       } catch (RuntimeException rejected) {
         // telemetry must never break a forge
       }

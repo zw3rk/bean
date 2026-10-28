@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.RawTx;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -181,6 +182,8 @@ public final class ForgeBodyPrebuild {
               r -> {
                 Thread t = new Thread(r, "forge-prebuild");
                 t.setDaemon(true);
+                // WS78: node-wide: an unhandled failure halts (task failures are caught and logged).
+                t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
                 return t;
               });
     }
