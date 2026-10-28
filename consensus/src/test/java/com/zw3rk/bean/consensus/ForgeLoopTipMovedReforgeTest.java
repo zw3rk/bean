@@ -54,6 +54,7 @@ final class ForgeLoopTipMovedReforgeTest {
   private static final class MovingTip {
     final ChainDb db;
     final int moves;
+    long movedSlot = -1; // -1: slot 100 + n
     final AtomicInteger calls = new AtomicInteger();
     final List<byte[]> movedTo = new ArrayList<>();
 
@@ -71,7 +72,7 @@ final class ForgeLoopTipMovedReforgeTest {
             db.addBlock(
                 new ChainDb.Block(
                     tip.blockNo() + 1,
-                    100 + n,
+                    movedSlot >= 0 ? movedSlot : 100 + n,
                     hash,
                     tip.hash(),
                     new byte[] {1},
@@ -166,6 +167,100 @@ final class ForgeLoopTipMovedReforgeTest {
     assertEquals(3, mover.calls.get());
     assertArrayEquals(mover.movedTo.get(1), f.prevHash());
     assertEquals(ForgeLoop.OutcomeReason.FORGED, loop.lastDecision().reason());
+  }
+
+  @Test
+  void aVetoedRetryIsRecordedAsTipMovedAndPublishesNothing(@TempDir Path dir)
+      throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    AtomicInteger decisions = new AtomicInteger();
+    loop.setForgeableGate(
+        (slot, tip) ->
+            decisions.incrementAndGet() == 1
+                ? ForgeLoop.Verdict.forgeOn(tip)
+                : ForgeLoop.Verdict.skip());
+    Reservations res = new Reservations();
+    loop.setLeiosAnnounceSource(res.source());
+    List<byte[]> pushed = new ArrayList<>();
+    loop.setBlockPushSink((h, b) -> pushed.add(h));
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+
+    assertTrue(loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE, mover::get).isEmpty());
+
+    assertEquals(2, decisions.get(), "the retry consulted the gate");
+    assertEquals(ForgeLoop.OutcomeReason.TIP_MOVED, loop.lastDecision().reason());
+    assertEquals(LED_SLOT, loop.lastDecision().slot());
+    assertEquals(0, pushed.size());
+    assertEquals(1, res.made.get());
+    assertEquals(1, res.aborted.get());
+    assertEquals(0, res.committed.get());
+  }
+
+  @Test
+  void anEmptyBodyRetryForgesAnEmptyBlockOnTheNewTip(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    AtomicInteger decisions = new AtomicInteger();
+    loop.setForgeableGate(
+        (slot, tip) ->
+            decisions.incrementAndGet() == 1
+                ? ForgeLoop.Verdict.forgeOn(tip)
+                : ForgeLoop.Verdict.forgeEmptyOn(tip));
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE, mover::get).orElseThrow();
+
+    assertEquals(0, f.txCount(), "mempool not caught up to the new tip: an empty body");
+    assertEquals(1, mover.calls.get(), "the retry did not draw a body");
+    assertArrayEquals(mover.movedTo.get(0), f.prevHash());
+    assertEquals(ForgeLoop.OutcomeReason.FORGED, loop.lastDecision().reason());
+  }
+
+  @Test
+  void aTipAtTheLedSlotOrLaterIsNotRetried(@TempDir Path dir) throws IOException {
+    for (long movedSlot : new long[] {LED_SLOT, LED_SLOT + 1}) {
+      ForgeLoop loop = loop(dir.resolve("s" + movedSlot));
+      loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+      loop.setSlotStillOpen(s -> true);
+      MovingTip mover = new MovingTip(loop.chainDb(), 1);
+      mover.movedSlot = movedSlot;
+
+      assertTrue(loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE, mover::get).isEmpty());
+
+      assertEquals(1, mover.calls.get(), "a child needs a later slot than its parent");
+      assertEquals(ForgeLoop.OutcomeReason.TIP_MOVED, loop.lastDecision().reason());
+    }
+  }
+
+  @Test
+  void noRetryWhenLessTimeIsLeftThanABuildTook(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    loop.setSlotRemainingNanos(s -> 0L);
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+
+    assertTrue(loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE, mover::get).isEmpty());
+
+    assertEquals(1, mover.calls.get());
+    assertEquals(ForgeLoop.OutcomeReason.TIP_MOVED, loop.lastDecision().reason());
+  }
+
+  @Test
+  void noRetryWhenTheChainLevelRecheckRefuses(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    loop.setRetryRecheck(() -> false);
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+
+    assertTrue(loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE, mover::get).isEmpty());
+
+    assertEquals(1, mover.calls.get());
+    assertEquals(ForgeLoop.OutcomeReason.TIP_MOVED, loop.lastDecision().reason());
   }
 
   private static ForgeLoop loop(Path dir) throws IOException {

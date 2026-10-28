@@ -685,6 +685,8 @@ public final class LeiosProducerService {
   /** WP17-instr: certify decisions consulted at forge time (one per v2 forge with a parent). */
   private final AtomicLong certifyDecisions = new AtomicLong();
 
+  private final AtomicLong lastCountedCertifySlot = new AtomicLong(Long.MIN_VALUE);
+
   /** WP17-instr: certify decisions that EMBEDDED a cert (the on-chain-cert proof, when >0). */
   private final AtomicLong certifyEmbeds = new AtomicLong();
 
@@ -3341,13 +3343,22 @@ public final class LeiosProducerService {
    */
   public Optional<byte[]> announceOverflow(long slot, List<Mempool.Tx> overflow) {
     Optional<PreparedAnnouncement> prepared = prepareOverflow(slot, overflow);
-    prepared.ifPresent(p -> notifier.commit(p.ebId()));
+    prepared.ifPresent(
+        p -> {
+          p.publish().run();
+          notifier.commit(p.ebId());
+        });
     return prepared.map(PreparedAnnouncement::encoded);
   }
 
   /**
    * Live forge source: reserve an EB non-destructively and return callbacks tied to the RB append.
    * The mempool certification sink remains the only destructive removal point.
+   *
+   * <p>The EB is published to the producer store and mirrored to the demo store only in the commit
+   * callback, i.e. after the announcing RB appended and before its header leaves the node. An
+   * aborted reservation (the append lost a race, so the slot is re-forged on a new tip) therefore
+   * leaves no EB, no block offer and no announce-slot entry behind.
    */
   public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
       reserveOverflowAnnouncement(long slot, List<Mempool.Tx> overflow) {
@@ -3356,7 +3367,19 @@ public final class LeiosProducerService {
             prepared ->
                 new com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement(
                     prepared.encoded(),
-                    () -> notifier.commit(prepared.ebId()),
+                    () -> {
+                      try {
+                        prepared.publish().run();
+                      } catch (RuntimeException publishFailed) {
+                        // The RB has appended: the reservation must still commit. A failed publish
+                        // is logged loudly; peers fetching this EB will not find its closure.
+                        LOG.log(
+                            System.Logger.Level.ERROR,
+                            "🌿 publishing the announced EB failed after the RB appended",
+                            publishFailed);
+                      }
+                      notifier.commit(prepared.ebId());
+                    },
                     () -> notifier.abort(prepared.ebId())));
   }
 
@@ -3365,7 +3388,7 @@ public final class LeiosProducerService {
     return notifier.isTransactionReserved(txId, slot);
   }
 
-  private record PreparedAnnouncement(byte[] encoded, byte[] ebId) {
+  private record PreparedAnnouncement(byte[] encoded, byte[] ebId, Runnable publish) {
     PreparedAnnouncement {
       encoded = encoded.clone();
       ebId = ebId.clone();
@@ -3381,8 +3404,8 @@ public final class LeiosProducerService {
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
     LeiosParams inForce = paramsAt(slot);
-    Optional<EndorserBlock> forged =
-        notifier.forgeFrom(
+    Optional<LeiosProducerNotifier.UnpublishedEb> forged =
+        notifier.forgeUnpublished(
             slot,
             overflow,
             inForce.reservationExpirySlot(slot),
@@ -3394,16 +3417,14 @@ public final class LeiosProducerService {
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
-    EndorserBlock eb = forged.get();
+    LeiosProducerNotifier.UnpublishedEb unpublished = forged.get();
+    EndorserBlock eb = unpublished.eb();
     try {
-      ebsForged.incrementAndGet();
       // The DEMO wire hash IS the announced hash: Blake2b256 over the fixed-word32 EB-body bytes
-      // (hashLeiosEb upstream); mirror the EB + closure into the demo store so inbound peers can
-      // pull it the moment the announcing header lands.
+      // (hashLeiosEb upstream); the EB + closure is mirrored into the demo store at publish time so
+      // inbound peers can pull it the moment the announcing header lands.
       DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
       byte[] announcedHash = demoBlock.computeEbHash();
-      announceSlotByEbHash.put(announcedHash, slot);
-      mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash);
       long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
       byte[] announcement =
           new com.zw3rk.bean.cbor.CborWriter()
@@ -3416,11 +3437,19 @@ public final class LeiosProducerService {
           String.format(
               "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B",
               shortHex(announcedHash), slot, eb.referenceCount(), announcedSize));
-      return Optional.of(new PreparedAnnouncement(announcement, eb.id()));
+      Runnable publish =
+          () -> {
+            // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
+            notifier.publish(slot, unpublished);
+            ebsForged.incrementAndGet();
+            announceSlotByEbHash.put(announcedHash, slot);
+            mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash);
+          };
+      return Optional.of(new PreparedAnnouncement(announcement, eb.id(), publish));
     } catch (RuntimeException | Error failedPreparation) {
-      // forgeFrom already published and reserved this exact EB. Before the transactional handle is
-      // returned, no ForgeLoop finally block owns it yet, so every later construction/mirror
-      // failure must release it here while preserving the original failure.
+      // forgeUnpublished already reserved this exact EB. Before the transactional handle is
+      // returned, no ForgeLoop finally block owns it yet, so every later construction failure must
+      // release it here while preserving the original failure.
       notifier.abort(eb.id());
       throw failedPreparation;
     }
@@ -3579,10 +3608,16 @@ public final class LeiosProducerService {
     // status line. Certification is rare BY CONSTRUCTION (the parent must stay bean's un-extended
     // tip for >10 slots AND bean must hold its quorum cert), so this log is the proof the gate WILL
     // fire when the alignment occurs.
-    certifyDecisions.incrementAndGet();
-    if (result.isPresent()) {
-      certifyEmbeds.incrementAndGet();
-    } else {
+    // A re-forge of the same led slot (the tip moved under the first build) decides again; the
+    // counters tally led slots, so only the first decision of a slot is counted. The log line below
+    // still prints every decision.
+    if (lastCountedCertifySlot.getAndSet(slot) != slot) {
+      certifyDecisions.incrementAndGet();
+      if (result.isPresent()) {
+        certifyEmbeds.incrementAndGet();
+      }
+    }
+    if (result.isEmpty()) {
       lastCertifySkipReason = reason;
     }
     LOG.log(
