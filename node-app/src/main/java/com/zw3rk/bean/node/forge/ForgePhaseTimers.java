@@ -28,7 +28,8 @@ import java.util.function.LongSupplier;
 
 /**
  * Default-off per-phase timers for the forge body build and the EB reservation (measure-first
- * instrumentation, no behaviour change). Enabled with {@code -Dcardano.bean.forge.phaseTimers=true}.
+ * instrumentation, no behaviour change). Enabled with {@code
+ * -Dcardano.bean.forge.phaseTimers=true}.
  *
  * <p>Disabled, {@link #start} returns the shared {@link #NOOP}: {@code mark} does nothing and no
  * clock is read. Enabled, a {@link Phases} is bound to the calling thread; each {@code mark(name)}
@@ -62,6 +63,22 @@ public final class ForgePhaseTimers {
     "packTail",
     "ebShare",
     "ebRefScriptCap"
+  };
+
+  /**
+   * Counter fields of the RB body line, printed after the timed fields and before {@code gc}: the
+   * candidate txs and UTxO lookups of the two reference-script walks (RB and EB), and the time
+   * spent inside the underlying {@code base().get} (ms).
+   */
+  public static final String[] BODY_COUNTERS = {
+    "rbWalkTxs",
+    "rbLookups",
+    "rbLookupHits",
+    "rbLookupMs",
+    "ebWalkTxs",
+    "ebLookups",
+    "ebLookupHits",
+    "ebLookupMs"
   };
 
   /** Line tag and ordered fields of the EB reservation. */
@@ -158,7 +175,8 @@ public final class ForgePhaseTimers {
                   r -> {
                     Thread t = new Thread(r, "forge-phase-timers");
                     t.setDaemon(true);
-                    // WS78: node-wide: an unhandled failure halts (task failures are dropped below).
+                    // WS78: node-wide: an unhandled failure halts (task failures are dropped
+                    // below).
                     t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
                     return t;
                   });
@@ -200,6 +218,8 @@ public final class ForgePhaseTimers {
     private final long slot;
     private final ForgeTelemetrySink sink;
     private final Map<String, Long> nanos = new LinkedHashMap<>();
+    private final Map<String, long[]> walks = new LinkedHashMap<>();
+    private final boolean withCounters;
     private long start;
     private long last;
     private long gcStart;
@@ -208,6 +228,7 @@ public final class ForgePhaseTimers {
       this.tag = tag;
       this.slot = slot;
       this.sink = sink;
+      this.withCounters = BODY_TAG.equals(tag);
       for (String f : fields) {
         nanos.put(f, 0L);
       }
@@ -229,6 +250,36 @@ public final class ForgePhaseTimers {
       last = now;
     }
 
+    /** Count one candidate tx walked by {@code walk} ("rb" or "eb"). No-op when disabled. */
+    public void walkTx(String walk) {
+      if (this == NOOP) {
+        return;
+      }
+      walks.computeIfAbsent(walk, k -> new long[4])[0]++;
+    }
+
+    /**
+     * Wrap a UTxO lookup so {@code walk} counts calls, hits and the nanoseconds spent inside {@code
+     * base}. Disabled, returns {@code base} itself: no wrapper, no clock read, no allocation.
+     */
+    public <K, V> java.util.function.Function<K, V> countingLookup(
+        String walk, java.util.function.Function<K, V> base) {
+      if (this == NOOP) {
+        return base;
+      }
+      final long[] acc = walks.computeIfAbsent(walk, k -> new long[4]);
+      return k -> {
+        long t0 = System.nanoTime();
+        V v = base.apply(k);
+        acc[3] += System.nanoTime() - t0;
+        acc[1]++;
+        if (v != null) {
+          acc[2]++;
+        }
+        return v;
+      };
+    }
+
     /** Emit the one line (asynchronously) and unbind from the thread. */
     public void finish() {
       if (this == NOOP) {
@@ -240,6 +291,18 @@ public final class ForgePhaseTimers {
       StringBuilder sb = new StringBuilder("⏱️  ").append(tag).append(" slot=").append(slot);
       for (Map.Entry<String, Long> e : nanos.entrySet()) {
         sb.append(' ').append(e.getKey()).append('=').append(ms(e.getValue()));
+      }
+      if (withCounters) {
+        for (String w : new String[] {"rb", "eb"}) {
+          long[] c = walks.get(w);
+          if (c == null) {
+            c = new long[4];
+          }
+          sb.append(' ').append(w).append("WalkTxs=").append(c[0]);
+          sb.append(' ').append(w).append("Lookups=").append(c[1]);
+          sb.append(' ').append(w).append("LookupHits=").append(c[2]);
+          sb.append(' ').append(w).append("LookupMs=").append(ms(c[3]));
+        }
       }
       sb.append(" gc=").append(ms(gc * 1_000_000L));
       sb.append(" total=").append(ms(end - start)).append(" ms");
