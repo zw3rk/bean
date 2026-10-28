@@ -1390,31 +1390,7 @@ public final class ProducerService {
                     // Pre-build the next leader slot's body ahead of its boundary (off-thread, never
                     // awaited), so the slot-time forge reuses it instead of packing for ~250 ms.
                     prebuildNextLeaderSlot(pools, scheduleProvider, slot + 1, nextBoundary);
-                    if (spinToBoundary) {
-                      // #71: sleep to spinPreBoundaryMillis BEFORE the boundary, then busy-spin the
-                      // remainder for a precise wakeup — removing the Thread.sleep overshoot from
-                      // `wake`. The pre-boundary window must exceed the sleep jitter (~12 ms
-                      // under macOS), else the sleep itself overshoots and the spin never engages.
-                      // Recompute from a FRESH now (the produce pass consumed time).
-                      long sleepMs =
-                          sleepBeforeSpinMillis(
-                              Instant.now().toEpochMilli(),
-                              nextBoundary.toEpochMilli(),
-                              spinPreBoundaryMillis);
-                      if (sleepMs > 0) {
-                        Thread.sleep(sleepMs);
-                      }
-                      long remainingNanos = Duration.between(Instant.now(), nextBoundary).toNanos();
-                      if (remainingNanos > 0) {
-                        long deadline = System.nanoTime() + remainingNanos;
-                        while (System.nanoTime() < deadline) {
-                          Thread.onSpinWait();
-                        }
-                      }
-                    } else {
-                      long sleepMs = Math.max(1, Duration.between(now, nextBoundary).toMillis());
-                      Thread.sleep(sleepMs);
-                    }
+                    waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary);
                   } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
@@ -1455,6 +1431,36 @@ public final class ProducerService {
                 telemetry.close();
               }
             });
+  }
+
+  /**
+   * Wait for {@code nextBoundary}, measured from a FRESH clock read: the produce pass and any
+   * pre-build sleep before this call consumed time, so a timestamp taken at the top of the
+   * iteration would overshoot the boundary by that much (a leader slot forged a slot late).
+   *
+   * <p>With {@code spin}: sleep to {@code spinPreBoundaryMillis} before the boundary, then busy-spin
+   * the remainder for a precise wakeup, removing the Thread.sleep overshoot from {@code wake} (#71;
+   * the window must exceed the sleep jitter, ~12 ms under macOS). Without: one sleep.
+   */
+  static void waitForBoundary(boolean spin, long spinPreBoundaryMillis, Instant nextBoundary)
+      throws InterruptedException {
+    if (spin) {
+      long sleepMs =
+          sleepBeforeSpinMillis(
+              Instant.now().toEpochMilli(), nextBoundary.toEpochMilli(), spinPreBoundaryMillis);
+      if (sleepMs > 0) {
+        Thread.sleep(sleepMs);
+      }
+      long remainingNanos = Duration.between(Instant.now(), nextBoundary).toNanos();
+      if (remainingNanos > 0) {
+        long deadline = System.nanoTime() + remainingNanos;
+        while (System.nanoTime() < deadline) {
+          Thread.onSpinWait();
+        }
+      }
+    } else {
+      Thread.sleep(Math.max(1, Duration.between(Instant.now(), nextBoundary).toMillis()));
+    }
   }
 
   /**

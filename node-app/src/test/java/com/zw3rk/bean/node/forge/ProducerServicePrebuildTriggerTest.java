@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.ProducerService.PoolProducer;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -116,5 +117,35 @@ final class ProducerServicePrebuildTriggerTest {
 
     assertFalse(ran.await(300, TimeUnit.MILLISECONDS), "nothing was started");
     on.close();
+  }
+
+  /**
+   * The leader slot is forged at the boundary, not a slot late: after the pre-build sleep (which
+   * consumes ~prebuildMs of the wait) the boundary wait must be measured from a fresh clock read,
+   * in the spin and the plain-sleep mode alike.
+   */
+  private static void assertForgeAtBoundaryAfterPrebuildSleep(boolean spin) throws Exception {
+    AtomicLong slot = new AtomicLong(-1);
+    ForgeBodyPrebuild pb = recording(400L, slot, new CountDownLatch(1));
+    Instant boundary = Instant.now().plusMillis(700);
+
+    ProducerService.prebuildNextLeaderSlot(
+        List.of(pool(pb)), provider(Ratio.of(1, 1)), 160L, boundary); // sleeps ~300 ms
+    ProducerService.waitForBoundary(spin, 25L, boundary);
+    long lateMs = Duration.between(boundary, Instant.now()).toMillis();
+
+    assertTrue(lateMs >= 0, "never before the boundary: " + lateMs);
+    assertTrue(lateMs < 150, "at the boundary, not ~a pre-build sleep (or a slot) late: " + lateMs);
+    pb.close();
+  }
+
+  @Test
+  void theSpinModeForgesAtTheBoundaryAfterAPrebuildSleep() throws Exception {
+    assertForgeAtBoundaryAfterPrebuildSleep(true);
+  }
+
+  @Test
+  void theDefaultSleepModeForgesAtTheBoundaryAfterAPrebuildSleep() throws Exception {
+    assertForgeAtBoundaryAfterPrebuildSleep(false);
   }
 }

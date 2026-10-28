@@ -62,6 +62,12 @@ final class Regression_prebuild_forge_body {
     final AtomicInteger packingTxChecks = new AtomicInteger();
     final ProducerWiring.ForgeBody body;
     final ForgeBodyPrebuild.Stats stats = new ForgeBodyPrebuild.Stats();
+    // Knobs a test turns between the pre-build and the slot.
+    final java.util.concurrent.atomic.AtomicLong limitBytes = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.concurrent.atomic.AtomicLong ebCap =
+        new java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE);
+    final java.util.Set<String> reserved = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    final AtomicReference<Object> reservationToken = new AtomicReference<>(new Object());
 
     Rig(long prebuildMs, long bodyLimit, byte[]... txs) {
       this(prebuildMs, bodyLimit, null, Era.CONWAY.protocolMajorLow(), txs.length, txs);
@@ -80,24 +86,25 @@ final class Regression_prebuild_forge_body {
         int admit,
         byte[]... txs) {
       mempool = mempoolWith(admit, txs);
+      limitBytes.set(bodyLimit);
       body =
           ProducerWiring.productionForgeBody(
               mempool,
               new AtomicBoolean(),
-              () -> new BlockPacker.Limits(bodyLimit, 0, 0),
+              () -> new BlockPacker.Limits(limitBytes.get(), 0, 0),
               () -> major,
               certSource,
               (txId, slot) -> {
                 packingTxChecks.incrementAndGet(); // only the packing computation asks this
-                return false;
+                return reserved.contains(hex(txId));
               },
               overflow,
               new AtomicReference<>(ForgeTelemetrySink.DIRECT),
               null,
-              null,
+              slot -> ebCap.get(),
               null,
               tip::get,
-              null,
+              reservationToken::get,
               prebuildMs,
               stats);
     }
@@ -246,13 +253,111 @@ final class Regression_prebuild_forge_body {
   }
 
   @Test
-  void aSlotMismatchIsAMiss() {
+  void aSlotMismatchIsAMissAndReportsThatThisSlotCachedNothing() {
     Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
     rig.body.prebuild().prebuildNow(10L);
 
     rig.body.supplier().apply(11L);
 
-    assertEquals("miss(slot)", rig.body.prebuild().lastStatus());
+    assertEquals("miss(none)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aReservationMadeAfterThePrebuildIsAMissAndNeverDoublyIncluded() {
+    byte[][] txs = manyTxs(3, -1);
+    Rig rig = new Rig(400L, 1 << 20, txs);
+    rig.body.prebuild().prebuildNow(10L);
+    // An EB announcement reserves a transaction after the pre-build packed it into the RB body.
+    rig.reserved.add(hex(Mempool.Tx.decode(txs[0]).transaction().txId()));
+    rig.reservationToken.set(new Object());
+
+    List<RawTx> got = rig.body.supplier().apply(10L);
+
+    assertEquals("miss(reservation)", rig.body.prebuild().lastStatus());
+    assertEquals(2, got.size(), "the reserved transaction rides the EB only, not this RB too");
+  }
+
+  @Test
+  void aLimitsChangeIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.limitBytes.set(1 << 10);
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(limits)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void anEbReferenceScriptCapChangeIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.ebCap.set(5L);
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(eb-cap)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aLedgerEpochChangeIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    AtomicInteger epoch = new AtomicInteger(5);
+    rig.mempool.setLedgerEpochSource(epoch::get);
+    rig.body.prebuild().prebuildNow(10L);
+    epoch.set(6);
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(epoch)", rig.body.prebuild().lastStatus());
+  }
+
+  @Test
+  void aSourcesRepublicationIsAMiss() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.mempool.setProtocolMajor(Era.CONWAY.protocolMajorLow()); // re-judges and republishes
+
+    rig.body.supplier().apply(10L);
+
+    assertTrue(
+        rig.body.prebuild().lastStatus().startsWith("miss("), rig.body.prebuild().lastStatus());
+    assertFalse(rig.body.prebuild().lastStatus().equals("miss(none)"));
+  }
+
+  // ── the pre-build records the slot-time effects; only a hit has them, once ───────────────────
+
+  private static final String INERT = "empty-body rule is inert";
+
+  private static long count(List<String> lines, String needle) {
+    return lines.stream().filter(l -> l.contains(needle)).count();
+  }
+
+  @Test
+  void aPrebuildFollowedByAMissLeavesTheOneShotWarningToTheFreshBuild() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    List<String> lines =
+        outputLines(
+            () -> {
+              rig.body.prebuild().prebuildNow(10L); // would have consumed the once-flag
+              rig.tip.set("tipB"); // ... and then missed
+              rig.body.supplier().apply(10L);
+              rig.body.supplier().apply(11L);
+            });
+    assertEquals(1L, count(lines, INERT), "exactly what a single fresh build logs: " + lines);
+  }
+
+  @Test
+  void aHitReplaysTheOneShotWarningExactlyOnce() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    List<String> lines =
+        outputLines(
+            () -> {
+              rig.body.prebuild().prebuildNow(10L);
+              rig.body.supplier().apply(10L); // hit: the warning is emitted now
+              rig.body.supplier().apply(11L); // fresh: the flag is already taken
+            });
+    assertEquals(1L, count(lines, INERT), lines.toString());
   }
 
   @Test
@@ -289,7 +394,8 @@ final class Regression_prebuild_forge_body {
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
               }
-              return new ForgeBodyPrebuild.Built(List.of(), List.of(), List.of());
+              return new ForgeBodyPrebuild.Built(
+                  List.of(), List.of(), List.of(), new Mempool.RegistrationRefusals());
             },
             null);
     slow.prebuild(10L);
@@ -404,6 +510,23 @@ final class Regression_prebuild_forge_body {
         0,
         0,
         new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(null));
+  }
+
+  private static List<String> outputLines(Runnable body) {
+    java.io.PrintStream oldOut = System.out;
+    java.io.PrintStream oldErr = System.err;
+    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream capture =
+        new java.io.PrintStream(buf, true, java.nio.charset.StandardCharsets.UTF_8);
+    System.setOut(capture);
+    System.setErr(capture);
+    try {
+      body.run();
+    } finally {
+      System.setOut(oldOut);
+      System.setErr(oldErr);
+    }
+    return java.util.Arrays.asList(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"));
   }
 
   /** BeanLoggerFinder routes System.Logger to stdout/stderr: run {@code body}, return its lines. */
