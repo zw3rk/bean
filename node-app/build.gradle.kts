@@ -156,7 +156,31 @@ tasks.test {
         excludeTestsMatching("*Regression_k_fparam_*")
         // FS-W3: the catch-up parity harness boots the production composition (many times).
         excludeTestsMatching("*Regression_fs_w3_parity_harness*")
+        // The budgeted forge benchmark runs only through `make forge-bench` (forgeBench below).
+        excludeTestsMatching("*ForgeBodyBench")
     }
+}
+
+// Budgeted forge-body benchmark (make forge-bench): a 10,000-tx mempool through the production body
+// closure, fresh and as a pre-build hit, checked against forge-bench-baseline.properties and the
+// absolute caps. Never part of `check`. Knobs are BEAN_FORGE_BENCH* environment variables, which the
+// forked test JVM inherits; see ForgeBodyBench.
+tasks.register<Test>("forgeBench") {
+    group = "verification"
+    description = "Budgeted forge-body benchmark at production scale (make forge-bench)."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    maxHeapSize = project.findProperty("forgeBenchHeap")?.toString() ?: "3g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    useJUnitPlatform()
+    filter { includeTestsMatching("*ForgeBodyBench") }
+    environment("BEAN_FORGE_BENCH", System.getenv("BEAN_FORGE_BENCH") ?: "1")
+    testLogging {
+        showStandardStreams = true
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    outputs.upToDateWhen { false }
 }
 
 // σ-7 (task #33): the self-frozen-σ measurements against node-1's own settled ledger-checkpoint and

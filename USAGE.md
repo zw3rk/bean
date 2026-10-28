@@ -413,6 +413,31 @@ slot's leader.
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
 
+### Forge benchmark and live SLO check
+
+- `make forge-bench` runs the budgeted forge-body benchmark (`ForgeBodyBench`, the `forgeBench`
+  Gradle task, bounded by `FORGE_BENCH_TIMEOUT`, default 1800 s). It builds a 10,000-tx mempool
+  (1 in 10 chained, 50 with a reference script, the rest plain) over a real `LsmUtxoStore`, drives
+  `ProducerWiring.productionForgeBody` with `ForgePhaseTimers` on, and times (i) a fresh body
+  (pre-build off) and (ii) the slot path of a pre-build hit. The report (p50/p90/max per scenario
+  and the median phase split) goes to `build/forge-bench/report.txt`. It fails when a scenario's
+  p50 exceeds 1.5 x the committed baseline (`node-app/src/test/resources/forge-bench-baseline.properties`,
+  never tighter than baseline + 2 ms) or its absolute cap (fresh 150 ms, hit 50 ms). Environment
+  overrides: `BEAN_FORGE_BENCH_FACTOR`, `_SLACK_MS`, `_FRESH_CAP_MS`, `_HIT_CAP_MS`, `_N`, `_WARMUP`,
+  `_TXS`, `_BASELINE` (another properties file). `BEAN_FORGE_BENCH_UPDATE_BASELINE=1 make
+  forge-bench` rewrites the baseline from the current machine (do this per host class, then
+  commit). It is excluded from `test`/`check`. The test UTxO holds ~10k entries, so lookups are
+  cheaper than the live LSM (~7 us each); treat the bench as a regression gate, not a prediction.
+- `make forge-slo CSV=forge-stage-detail-<net>.csv [LOG=node.log] [SINCE=<ISO time>]` checks a live
+  window: slot-to-sent p90 <= 150 ms (the log's `wake + work` total per block when `LOG` is given,
+  else the sum of the CSV stage columns), pre-build miss rate <= 20% (rows with `prebuilt` not
+  `off`), no `append_monitor_ms` > 100, no `prebuilt=off`. Exit 0 pass, 1 SLO violated, 2 no data.
+  Thresholds: pass flags through `FORGE_SLO_FLAGS='--p90-max 200 --miss-rate-max 0.3 --p50-max 80
+  --monitor-max 2 --no-expect-prebuild'`; see `python3 scripts/forge-slo.py --help`. Older CSVs
+  with fewer columns are accepted (the affected check prints `n/a`). Tests: `make forge-slo-test`.
+  Run it before and after a deploy against the producer's `forge-stage-detail-<net>.csv` with
+  `SINCE` set to the restart time.
+
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
 
 With the body pre-built, our block leaves about 10 ms after the slot starts, while other pools'
