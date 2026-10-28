@@ -82,13 +82,15 @@ import org.junit.jupiter.api.Test;
  *       compute}), then the timed slot-time supplier call, which must report {@code hit}.
  * </ol>
  *
- * <p>Budget: a scenario fails when its p50 exceeds {@code factor x baseline} OR its absolute cap.
- * Baseline: {@code forge-bench-baseline.properties} (test resources). Knobs, read from the
- * environment or the same-named system property: {@code BEAN_FORGE_BENCH=1} (required), {@code
- * _TXS}, {@code _N}, {@code _WARMUP}, {@code _FACTOR} (1.5), {@code _FRESH_CAP_MS} (150), {@code
- * _HIT_CAP_MS} (50), {@code _SLACK_MS} (2: the limit is never below baseline + this), {@code
- * _BASELINE} (properties file to use instead of the resource), {@code _UPDATE_BASELINE=1} (write
- * the measured p50s instead of checking), {@code _REPORT} (report path).
+ * <p>Budget: a scenario is over budget when its p50 exceeds {@code factor x baseline} OR its
+ * absolute cap; that is ADVISORY (reported) unless {@code BEAN_FORGE_BENCH_STRICT_MS=1}. The run
+ * always fails on a work-bound violation, a missing counter or a non-hit pre-build. Baseline:
+ * {@code forge-bench-baseline.properties} (test resources). Knobs, read from the environment or the
+ * same-named system property: {@code BEAN_FORGE_BENCH=1} (required), {@code _TXS}, {@code _N},
+ * {@code _WARMUP}, {@code _FACTOR} (1.5), {@code _FRESH_CAP_MS} (150), {@code _HIT_CAP_MS} (50),
+ * {@code _SLACK_MS} (2: the limit is never below baseline + this), {@code _BASELINE} (properties
+ * file to use instead of the resource), {@code _UPDATE_BASELINE=1} (write the measured p50s instead
+ * of checking), {@code _REPORT} (report path).
  */
 @Tag("forge-bench")
 final class ForgeBodyBench {
@@ -292,13 +294,7 @@ final class ForgeBodyBench {
 
       double freshP50 = p50(freshMs);
       double hitP50 = p50(hitMs);
-      if ("1".equals(conf("_UPDATE_BASELINE"))) {
-        writeBaseline(freshP50, hitP50);
-        line(report, "baseline UPDATED (fresh %.2f ms, hit %.2f ms)", freshP50, hitP50);
-        publish(report);
-        return;
-      }
-      Properties baseline = loadBaseline();
+      // The hard signal: deterministic work bounds (and, above, the hit assertion). Always fails.
       List<String> fails = new ArrayList<>(workFails.stream().limit(5).toList());
       line(
           report,
@@ -306,16 +302,38 @@ final class ForgeBodyBench {
           rbLookupBound,
           ebLookupBound,
           workFails.isEmpty() ? "ok on every measured iteration" : "EXCEEDED");
+      if ("1".equals(conf("_UPDATE_BASELINE"))) {
+        writeBaseline(freshP50, hitP50);
+        line(report, "baseline UPDATED (fresh %.2f ms, hit %.2f ms)", freshP50, hitP50);
+        line(report, fails.isEmpty() ? "RESULT: PASS" : "RESULT: FAIL");
+        publish(report);
+        if (!fails.isEmpty()) {
+          throw new AssertionError("forge work bound exceeded: " + fails);
+        }
+        return;
+      }
+      // The milliseconds are advisory (host noise) unless BEAN_FORGE_BENCH_STRICT_MS=1.
+      boolean strict = "1".equals(conf("_STRICT_MS"));
+      Properties baseline = loadBaseline();
       String host = host();
-      line(report, "host key: %s", host);
+      line(report, "host key: %s; ms budget %s", host, strict ? "ENFORCED" : "advisory");
+      List<String> msOver = new ArrayList<>();
       String freshBase = baselineFor(baseline, "fresh", host, report);
       String hitBase = baselineFor(baseline, "hit", host, report);
-      check(report, fails, "fresh", freshP50, freshBase, factor, freshCap);
-      check(report, fails, "hit", hitP50, hitBase, factor, hitCap);
+      check(report, msOver, "fresh", freshP50, freshBase, factor, freshCap);
+      check(report, msOver, "hit", hitP50, hitBase, factor, hitCap);
+      if (!msOver.isEmpty()) {
+        line(report, "ms budget: over (%s): %s", strict ? "ENFORCED" : "advisory", msOver);
+        if (strict) {
+          fails.addAll(msOver);
+        }
+      } else {
+        line(report, "ms budget: within");
+      }
       line(report, fails.isEmpty() ? "RESULT: PASS" : "RESULT: FAIL");
       publish(report);
       if (!fails.isEmpty()) {
-        throw new AssertionError("forge budget exceeded: " + fails);
+        throw new AssertionError("forge bench failed: " + fails);
       }
     } finally {
       ForgePhaseTimers.resetForTest();
@@ -341,7 +359,8 @@ final class ForgeBodyBench {
         captured,
         new AtomicReference<>(ForgeTelemetrySink.DIRECT),
         null,
-        // Finite EB reference-script cap, as the key-48 parameter gives a live producer: the EB walk
+        // Finite EB reference-script cap, as the key-48 parameter gives a live producer: the EB
+        // walk
         // runs over the overflow share (Long.MAX_VALUE would skip it). The fixture never hits it.
         slot -> EB_REF_SCRIPT_CAP,
         null,

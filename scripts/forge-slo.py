@@ -257,9 +257,10 @@ def main(argv=None):
     print(f"forge-slo: {len(rows)} forges, {first} .. {last}")
     for line in lines:
         print("  " + line)
-    # A pass needs evidence: with no latency source, or every check n/a, nothing was checked.
-    if lines[0].startswith("n/a") or all(line.startswith("n/a") for line in lines):
-        print("forge-slo: no usable data (no latency source, or every check n/a)", file=sys.stderr)
+    # A failed check wins. A pass needs evidence: with no latency source, or every check n/a,
+    # nothing could be judged.
+    if ok and (lines[0].startswith("n/a") or all(line.startswith("n/a") for line in lines)):
+        print("forge-slo: no usable data (no latency source, or every check n/a)")
         return 2
     print("forge-slo: " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
