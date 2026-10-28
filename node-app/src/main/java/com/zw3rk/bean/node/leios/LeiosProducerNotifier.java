@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
+import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -287,6 +288,9 @@ public final class LeiosProducerNotifier {
       long maxReferencesBytes,
       long maxEbExUnitsMem,
       long maxEbExUnitsSteps) {
+    // Default-off phase timers: the time since the caller's last mark is the monitor wait.
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
+    ph.mark("lockWait");
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         LOG.log(
@@ -297,6 +301,7 @@ public final class LeiosProducerNotifier {
       return Optional.empty();
     }
     releaseExpired(slot);
+    ph.mark("releaseExpired");
     // LEI30-1: the cumulative execution-unit budgets in force (Long.MAX_VALUE = ungoverned: the
     // check below is then bypassed entirely, so the MAX_VALUE-delegating overloads pack exactly as
     // before).
@@ -341,19 +346,23 @@ public final class LeiosProducerNotifier {
         break;
       }
     }
+    ph.mark("ebLoop"); // reservation contains + dependsOnSkipped + exUnits, all candidates
     List<EndorserBlock.TxRef> refs = new ArrayList<>(snapshot.size());
     List<byte[]> closure = new ArrayList<>(snapshot.size());
     List<Key> ids = new ArrayList<>(snapshot.size()); // aligned with closure, for reservation
     for (Mempool.Tx tx : snapshot) {
       // null for validation-only txs — skipped (not forgeable)
       byte[] standalone = tx.standaloneCbor().orElse(null);
+      ph.mark("ebStandalone");
       if (standalone == null) {
         continue;
       }
       byte[] served = closureBytes(standalone, wire);
+      ph.mark("ebClosure");
       refs.add(closureReference(served));
       closure.add(served);
       ids.add(Key.of(tx.transaction().txId()));
+      ph.mark("ebRefHash");
     }
     if (refs.isEmpty()) {
       return Optional.empty(); // empty mempool ⇒ no EB this slot
@@ -361,6 +370,7 @@ public final class LeiosProducerNotifier {
 
     EbForge.ForgeResult result =
         EbForge.forge(wire, refs, maxEbTxBytes, maxReferencesBytes, /* certifiesPrevious */ false);
+    ph.mark("ebForge");
     EndorserBlock eb = result.eb();
     if (eb.referenceCount() == 0) {
       return Optional.empty(); // every candidate exceeded the budget
@@ -369,7 +379,10 @@ public final class LeiosProducerNotifier {
     // the packed ones, index-aligned with eb.references().
     Set<Key> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
     Key ebId = Key.of(eb.id());
-    if (!reserve(ebId, packedIds, deadlineSlot)) {
+    ph.mark("ebCopyId");
+    boolean reserved = reserve(ebId, packedIds, deadlineSlot);
+    ph.mark("ebReserve");
+    if (!reserved) {
       return Optional.empty(); // keep every older live reservation authoritative at the bound
     }
     return Optional.of(new UnpublishedEb(eb, List.copyOf(closure.subList(0, eb.referenceCount()))));
