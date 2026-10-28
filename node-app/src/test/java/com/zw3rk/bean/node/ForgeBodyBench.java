@@ -201,8 +201,26 @@ final class ForgeBodyBench {
       BlockPacker.Limits limits = new BlockPacker.Limits(90_112, 62_000_000L, 20_000_000_000L);
       int major = Era.DIJKSTRA.protocolMajorLow();
       AtomicReference<List<Mempool.Tx>> captured = new AtomicReference<>(List.of());
-      ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L);
-      ProducerWiring.ForgeBody hit = body(mempool, limits, major, leios, captured, 400L);
+      ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L, null);
+      // BEAN_FORGE_BENCH_PREBUILD_EB=1 also pre-builds the EB with the hit body (plan item 2).
+      final boolean ebOn = "1".equals(conf("_PREBUILD_EB"));
+      final AtomicReference<LeiosProducerService.PreparedEb> delivered = new AtomicReference<>();
+      final ForgeBodyPrebuild.EbPrebuilder ebPrebuilder =
+          !ebOn
+              ? null
+              : new ForgeBodyPrebuild.EbPrebuilder() {
+                @Override
+                public Object prepare(long slot, List<Mempool.Tx> overflow) {
+                  return leios.prepareEbAhead(slot, overflow).orElse(null);
+                }
+
+                @Override
+                public void deliver(Object prepared) {
+                  delivered.set((LeiosProducerService.PreparedEb) prepared);
+                }
+              };
+      ProducerWiring.ForgeBody hit =
+          body(mempool, limits, major, leios, captured, 400L, ebPrebuilder);
 
       // Deterministic work bounds (the hard regression signal; the ms budget is a coarse backstop).
       // RB walk: each walked tx resolves its spent inputs plus its reference inputs, once each
@@ -215,6 +233,7 @@ final class ForgeBodyBench {
       List<Double> hitMs = new ArrayList<>();
       List<Double> prebuildMs = new ArrayList<>();
       List<Double> ebReserveMs = new ArrayList<>();
+      List<Double> ebPreparedReserveMs = new ArrayList<>();
       List<Map<String, Double>> freshPhases = new ArrayList<>();
       List<Map<String, Double>> hitPhases = new ArrayList<>();
       int rbTxs = 0;
@@ -237,6 +256,7 @@ final class ForgeBodyBench {
         Optional<ForgeLoop.LeiosAnnouncement> ann =
             leios.reserveOverflowAnnouncement(slot, overflow);
         long e1 = System.nanoTime();
+        byte[] freshAnnouncement = ann.map(ForgeLoop.LeiosAnnouncement::encoded).orElse(null);
         if (ann.isPresent()) {
           abortReservation(ann.get());
         }
@@ -256,6 +276,24 @@ final class ForgeBodyBench {
           throw new AssertionError(
               "hit body differs from fresh: " + hitBody.size() + " vs " + body.size());
         }
+        double preparedReserve = Double.NaN;
+        if (ebOn) {
+          LeiosProducerService.PreparedEb prepared = delivered.getAndSet(null);
+          if (prepared == null) {
+            throw new AssertionError("pre-build hit delivered no prepared EB");
+          }
+          long q0 = System.nanoTime();
+          Optional<ForgeLoop.LeiosAnnouncement> preparedAnn =
+              leios.reserveOverflowAnnouncement(slot, captured.get(), prepared);
+          long q1 = System.nanoTime();
+          if (preparedAnn.isEmpty()
+              || freshAnnouncement == null
+              || !java.util.Arrays.equals(freshAnnouncement, preparedAnn.get().encoded())) {
+            throw new AssertionError("prepared EB announcement differs from the fresh build");
+          }
+          abortReservation(preparedAnn.get());
+          preparedReserve = (q1 - q0) / 1e6;
+        }
         if (it == warm) {
           rbTxs = body.size();
           ebTxs = overflow.size();
@@ -265,6 +303,9 @@ final class ForgeBodyBench {
           hitMs.add((h1 - h0) / 1e6);
           prebuildMs.add((p1 - p0) / 1e6);
           ebReserveMs.add((e1 - e0) / 1e6);
+          if (ebOn) {
+            ebPreparedReserveMs.add(preparedReserve);
+          }
           freshPhases.add(freshSplit);
           hitPhases.add(hitSplit);
         }
@@ -282,6 +323,9 @@ final class ForgeBodyBench {
       row(report, "prebuild hit, slot path", hitMs);
       row(report, "prebuild compute (off-slot)", prebuildMs);
       row(report, "EB reserve (info, not budgeted)", ebReserveMs);
+      if (ebOn) {
+        row(report, "EB reserve, prepared hit (info)", ebPreparedReserveMs);
+      }
       line(report, "");
       line(report, "median forge-phases split, fresh body (ms):");
       splitRows(report, freshPhases);
@@ -348,7 +392,8 @@ final class ForgeBodyBench {
       int major,
       LeiosProducerService leios,
       AtomicReference<List<Mempool.Tx>> captured,
-      long prebuildMs) {
+      long prebuildMs,
+      ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
     return ProducerWiring.productionForgeBody(
         mempool,
         new AtomicBoolean(),
@@ -367,7 +412,8 @@ final class ForgeBodyBench {
         () -> "bench-tip",
         leios::reservationViewToken,
         prebuildMs,
-        new ForgeBodyPrebuild.Stats());
+        new ForgeBodyPrebuild.Stats(),
+        ebPrebuilder);
   }
 
   // ── budgets ─────────────────────────────────────────────────────────────────────────────────

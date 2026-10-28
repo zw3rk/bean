@@ -1342,7 +1342,14 @@ final class ProducerWiring {
   /** The body supplier plus its pre-build cache (the cache is disabled when prebuildMs is 0). */
   record ForgeBody(
       java.util.function.LongFunction<List<RawTx>> supplier,
-      com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild) {}
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild) {
+    ForgeBody(
+        java.util.function.LongFunction<List<RawTx>> supplier,
+        com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild) {
+      this(supplier, prebuild, null);
+    }
+  }
 
   /**
    * The production forge-body supplier with pre-building. {@code prebuild().prebuild(slot)} runs the
@@ -1370,6 +1377,49 @@ final class ProducerWiring {
       java.util.function.Supplier<Object> reservationToken,
       long prebuildMs,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        null);
+  }
+
+  /**
+   * As above, additionally pre-building the Endorser Block when {@code ebPrebuilder} is non-null
+   * (plan item 2, {@code -Dcardano.bean.forge.prebuildEb}). The prepared EB rides in the cached
+   * {@link com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built}; on a hit it is delivered to the
+   * announce path, which still re-proves it under the notifier monitor. A null builder is today's
+   * path exactly.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -1396,7 +1446,7 @@ final class ProducerWiring {
                     reservationToken,
                     poisonBench,
                     slot),
-            slot -> prebuildCompute(mempool, builder, slot),
+            slot -> prebuildCompute(mempool, builder, slot, ebPrebuilder),
             stats);
     java.util.function.LongFunction<List<RawTx>> supplier =
         slot -> {
@@ -1405,6 +1455,10 @@ final class ProducerWiring {
           }
           com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Take take = prebuild.take(slot);
           com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built built = take.built();
+          if (ebPrebuilder != null) {
+            // Only a hit carries a prepared EB; any other forge clears a stale one.
+            ebPrebuilder.deliver(built == null ? null : built.preparedEb());
+          }
           if (built == null) {
             return builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, take::status));
           }
@@ -1422,7 +1476,7 @@ final class ProducerWiring {
           }
           return built.txs();
         };
-    return new ForgeBody(supplier, prebuild);
+    return new ForgeBody(supplier, prebuild, ebPrebuilder);
   }
 
   /**
@@ -1432,7 +1486,10 @@ final class ProducerWiring {
    * and one-shot warnings that belong to the slot-time decision, so they are never run early.
    */
   private static com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built prebuildCompute(
-      Mempool mempool, BodyBuilder builder, long slot) {
+      Mempool mempool,
+      BodyBuilder builder,
+      long slot,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
     if (!mempool.isFullValidationEnabled() || mempool.forgeRebuildPending()) {
       return null;
     }
@@ -1446,8 +1503,14 @@ final class ProducerWiring {
     if (ctx.aborted) {
       return null;
     }
+    List<Mempool.Tx> ebOverflow = ctx.ebOut().get();
+    // Item 2: the EB is a pure function of the overflow just computed, so build it now, unreserved.
+    Object preparedEb =
+        ebPrebuilder == null || ebOverflow == null || ebOverflow.isEmpty()
+            ? null
+            : ebPrebuilder.prepare(slot, ebOverflow);
     return new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Built(
-        txs, ctx.ebOut().get(), List.copyOf(ctx.deferred), ctx.scratch);
+        txs, ebOverflow, List.copyOf(ctx.deferred), ctx.scratch, preparedEb);
   }
 
   /** The dependency key of a body for {@code slot} as of now; null while no key can be trusted. */
@@ -3317,6 +3380,25 @@ final class ProducerWiring {
         // Pre-build (-Dcardano.bean.forge.prebuildMs, default 400, 0 = off): the body for a known
         // upcoming leader slot is packed ahead of its boundary and reused when nothing it depends
         // on moved (ForgeBodyKey); the producer loop triggers it, the supplier consumes it.
+        // Item 2 (-Dcardano.bean.forge.prebuildEb, default off): also build the EB ahead.
+        final java.util.concurrent.atomic.AtomicReference<
+                com.zw3rk.bean.node.leios.LeiosProducerService.PreparedEb>
+            preparedEbHolder = new java.util.concurrent.atomic.AtomicReference<>();
+        final com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder =
+            leios != null && com.zw3rk.bean.node.forge.ForgeBodyPrebuild.ebPrebuildConfigured()
+                ? new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder() {
+                  @Override
+                  public Object prepare(long slot, List<Mempool.Tx> overflow) {
+                    return leios.prepareEbAhead(slot, overflow).orElse(null);
+                  }
+
+                  @Override
+                  public void deliver(Object prepared) {
+                    preparedEbHolder.set(
+                        (com.zw3rk.bean.node.leios.LeiosProducerService.PreparedEb) prepared);
+                  }
+                }
+                : null;
         ForgeBody forgeBody =
             productionForgeBody(
                 mempool,
@@ -3337,7 +3419,8 @@ final class ProducerWiring {
                         .orElse(null),
                 leios == null ? null : leios::reservationViewToken,
                 com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
-                PREBUILD_STATS);
+                PREBUILD_STATS,
+                ebPrebuilder);
         // One boot line for the whole producer, computed from the predicates the wiring above just
         // used; logged below once the schedule provider (the pre-build trigger's input) is known.
         final ForgeBody fastPathsBody = forgeBody;
@@ -3480,7 +3563,9 @@ final class ProducerWiring {
                   com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnounceSource.transactional(
                       slot ->
                           leiosService.reserveOverflowAnnouncement(
-                              slot, capturedEbOverflow.getAndSet(List.of()))));
+                              slot,
+                              capturedEbOverflow.getAndSet(List.of()),
+                              preparedEbHolder.getAndSet(null))));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
