@@ -25,7 +25,7 @@ INTEGRATION_RESULT_DIRS := \
   ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
-  install-hooks publish release deploy materialize
+  forge-bench forge-slo forge-slo-test install-hooks publish release deploy materialize
 
 help:
 	@printf '%s\n' \
@@ -37,6 +37,8 @@ help:
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
 	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
+	  'forge-bench  Budgeted forge-body benchmark (10k-tx mempool, fresh and pre-build hit); report in build/forge-bench/report.txt; never in check' \
+	  'forge-slo  Check a live forge-stage-detail CSV against the forge SLOs: CSV=... [LOG=...] [SINCE=...]; forge-slo-test runs its tests' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
 	  'conformance-index  Regenerate conformance/CATALOGUE.md and conformance/MANIFEST.json' \
@@ -229,6 +231,31 @@ integration-check:
 	@# as NO_TESTS_EXECUTED rather than as clean. The stale-skip note is off because a partial scan
 	@# cannot judge staleness — every unit-suite entry would be listed as a prune candidate.
 	@JUNIT_REPORT_STALE_SKIPS=0 scripts/test/junit-evidence-check.sh $(INTEGRATION_RESULT_DIRS)
+
+# Budgeted forge benchmark: a 10,000-tx mempool through the production body closure, fresh and as a
+# pre-build hit, against node-app/src/test/resources/forge-bench-baseline.properties and the absolute
+# caps. NOT part of `check`/`test` (the test task excludes it). Bounded by FORGE_BENCH_TIMEOUT seconds.
+# Overrides (environment): BEAN_FORGE_BENCH_FACTOR, _FRESH_CAP_MS, _HIT_CAP_MS, _N, _WARMUP, _TXS,
+# _SLACK_MS, _BASELINE; BEAN_FORGE_BENCH_UPDATE_BASELINE=1 rewrites the baseline from this machine.
+FORGE_BENCH_TIMEOUT ?= 1800
+forge-bench: SHELL := bash
+forge-bench:
+	@mkdir -p build/forge-bench
+	@rm -f build/forge-bench/report.txt
+	BEAN_FORGE_BENCH=1 BEAN_FORGE_BENCH_REPORT='$(CURDIR)/build/forge-bench/report.txt' \
+	  timeout $(FORGE_BENCH_TIMEOUT) $(GRADLE) --no-daemon --max-workers=1 :node-app:forgeBench \
+	  2>&1 | tee build/forge-bench/gradle.log; test $${PIPESTATUS[0]} -eq 0
+	@cat build/forge-bench/report.txt
+
+# Live forge SLO check over a forge-stage-detail-<net>.csv (and optionally the node log):
+#   make forge-slo CSV=forge-stage-detail-preview.csv [LOG=node.log] [SINCE=2026-10-28T00:00:00Z]
+# Exits 1 when an SLO is violated. Flags and thresholds: scripts/forge-slo.py --help.
+forge-slo:
+	@test -n "$(CSV)" || { printf 'set CSV=<forge-stage-detail-<net>.csv>\n' >&2; exit 2; }
+	@python3 -I scripts/forge-slo.py --csv '$(CSV)' $(if $(LOG),--log '$(LOG)') $(if $(SINCE),--since '$(SINCE)') $(FORGE_SLO_FLAGS)
+
+forge-slo-test:
+	@cd scripts && python3 -I -m unittest discover -s test -p 'forge_slo_test.py' -v
 
 test-report-selftest:
 	@scripts/test/junit-evidence-check-test.sh
