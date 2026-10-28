@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.forge;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,9 +59,9 @@ import org.junit.jupiter.api.io.TempDir;
  * under a simulated clock ({@link SimulatedLoopClock}): a deterministic leader schedule, a body
  * pre-build lead of 400 ms (run same-thread; its compute takes no simulated time, so a 250 ms build
  * is checked only arithmetically against the trigger instant), and the assertion that the leader
- * slot is forged at its
- * boundary, never a slot (or a pre-build sleep) late. This is the regression net for the stale-now
- * blocker: the boundary wait measured from the iteration-start instant after the pre-build sleep.
+ * slot is forged at its boundary, never a slot (or a pre-build sleep) late. This is the regression
+ * net for the stale-now blocker: the boundary wait measured from the iteration-start instant after
+ * the pre-build sleep.
  */
 final class ProducerLoopSimulatedClockTest {
 
@@ -170,6 +171,20 @@ final class ProducerLoopSimulatedClockTest {
       LongUnaryOperator passMs,
       SimulatedLoopClock.Overshoot overshoot)
       throws Exception {
+    return run(spin, startSlot, untilSlot, passMs, overshoot, null);
+  }
+
+  /**
+   * As above; a non-null {@code rearm} replaces the pre-builds' key/compute with its fake world.
+   */
+  private Run run(
+      boolean spin,
+      long startSlot,
+      long untilSlot,
+      LongUnaryOperator passMs,
+      SimulatedLoopClock.Overshoot overshoot,
+      RearmWorld rearm)
+      throws Exception {
     LeadershipScheduleProvider schedule = provider();
     Instant start = SLOT_CLOCK.startOf(startSlot).plusMillis(START_OFFSET_MS);
     Instant end = SLOT_CLOCK.startOf(untilSlot);
@@ -199,17 +214,20 @@ final class ProducerLoopSimulatedClockTest {
               epoch -> Ratio.of(1, 2),
               epoch -> new byte[] {9});
       // The pre-build runs on the loop thread (same-thread executor) and takes no simulated time;
-      // its start is the instant of its first key read. PREBUILD_TAKES_MS is checked arithmetically.
+      // its start is the instant of its first key read. PREBUILD_TAKES_MS is checked
+      // arithmetically.
       ForgeBodyPrebuild prebuild =
-          new ForgeBodyPrebuild(
-              PREBUILD_MS,
-              slot -> {
-                prebuildStarts.putIfAbsent(slot, sim.now());
-                return null;
-              },
-              slot -> null,
-              null,
-              Runnable::run); // same thread: reads the clock at exactly the trigger instant
+          rearm != null
+              ? rearm.newPrebuild(PREBUILD_MS)
+              : new ForgeBodyPrebuild(
+                  PREBUILD_MS,
+                  slot -> {
+                    prebuildStarts.putIfAbsent(slot, sim.now());
+                    return null;
+                  },
+                  slot -> null,
+                  null,
+                  Runnable::run); // same thread: reads the clock at exactly the trigger instant
       pools.add(new PoolProducer(producer, realLoop(i), "0" + i, new AtomicLong(), null, prebuild));
     }
 
@@ -439,5 +457,96 @@ final class ProducerLoopSimulatedClockTest {
     Instant prebuildWake = SLOT_CLOCK.startOf(s).minusMillis(PREBUILD_MS);
     Run r = run(false, s - 2, s + 3, slot -> 5, oversleepEndingAt(prebuildWake, 1_500));
     assertTrue(r.leapRecorded(), "the leap detector fires when the loop really skips a slot");
+  }
+
+  // ---- (f) item 4a: the re-arm inside the real loop ---------------------------------------------
+
+  /** A fake chain/mempool shared by the pools' pre-builds; counts builds per slot. */
+  private static final class RearmWorld implements ForgeBodyPrebuild.RearmSignal {
+    final java.util.concurrent.atomic.AtomicReference<String> tip =
+        new java.util.concurrent.atomic.AtomicReference<>("A");
+    final AtomicLong version = new AtomicLong();
+    final Map<Long, java.util.concurrent.atomic.AtomicInteger> builds = new ConcurrentHashMap<>();
+    final List<ForgeBodyPrebuild> prebuilds = new ArrayList<>();
+
+    ForgeBodyPrebuild newPrebuild(long ms) {
+      ForgeBodyPrebuild pb =
+          new ForgeBodyPrebuild(
+              ms,
+              slot ->
+                  new ForgeBodyKey(
+                      slot,
+                      tip.get(),
+                      "7:" + tip.get(),
+                      version.get(),
+                      0,
+                      0,
+                      0,
+                      0,
+                      10,
+                      null,
+                      null,
+                      0,
+                      0,
+                      new ForgeBodyKey.Ident(null),
+                      0),
+              slot -> {
+                builds
+                    .computeIfAbsent(slot, k -> new java.util.concurrent.atomic.AtomicInteger())
+                    .incrementAndGet();
+                return new ForgeBodyPrebuild.Built(
+                    List.of(), List.of(), List.of(), null, tip.get());
+              },
+              null,
+              Runnable::run);
+      pb.armRearm(this);
+      prebuilds.add(pb);
+      return pb;
+    }
+
+    void adopt() {
+      tip.set("B");
+      version.incrementAndGet();
+      prebuilds.forEach(ForgeBodyPrebuild::pumpRearm);
+    }
+
+    @Override
+    public long version() {
+      return version.get();
+    }
+
+    @Override
+    public void await(long lastSeen, Duration timeout) {
+      throw new AssertionError("same-thread runner: no watcher");
+    }
+  }
+
+  @Test
+  void withTheRearmOnABlockAdoptedAfterThePrebuildStartsRebuildsInsideTheRealLoop()
+      throws Exception {
+    System.setProperty(ForgeBodyPrebuild.REARM_PROPERTY, "true");
+    try {
+      long s = lone();
+      RearmWorld world = new RearmWorld();
+      java.util.concurrent.atomic.AtomicBoolean fired =
+          new java.util.concurrent.atomic.AtomicBoolean();
+      // The loop sleeps from the pre-build instant to the boundary; the adoption lands inside it.
+      SimulatedLoopClock.Overshoot adoptDuringBoundarySleep =
+          (start, ms) -> {
+            if (ms >= 100 && world.builds.containsKey(s) && fired.compareAndSet(false, true)) {
+              world.adopt();
+            }
+            return 0L;
+          };
+
+      Run r = run(false, s - 2, s + 1, slot -> 5, adoptDuringBoundarySleep, world);
+
+      assertTrue(fired.get(), "the adoption was injected during the boundary sleep");
+      assertEquals(2, world.builds.get(s).get(), "built at S-400 ms and re-armed once");
+      assertForgedAtBoundary(r, s, 20);
+      assertFalse(r.leapRecorded(), "no slot leap");
+    } finally {
+      System.clearProperty(ForgeBodyPrebuild.REARM_PROPERTY);
+    }
   }
 }
