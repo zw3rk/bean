@@ -106,9 +106,9 @@ final class ProducerProfileContractTest {
     assertEquals(400L, prebuildMs, "the pre-build lead is not overridden by the profile");
     assertEquals(400L, waitMs, "the pending wait is not overridden by the profile");
     assertEquals(
-        0L,
+        600L,
         ForgeReconcileWait.configuredWaitMs(),
-        "the E27 reconcile wait is off in the live profile");
+        "the E27 reconcile wait is 600 ms in the live profile");
 
     // Pre-build: the production body wiring, with the poison bench present, keeps it enabled.
     Regression_forge_work_budget.Rig rig =
@@ -142,8 +142,8 @@ final class ProducerProfileContractTest {
             + " txFacts=off(txFacts=false)"
             // Item 3 + 4b: shadow on the live line to count agreement on real data (never forges).
             + " speculative=shadow"
-            // E27: off in the live profile until a measured deploy turns it on.
-            + " reconcileWait=off",
+            // E27: on at 600 ms in the live profile (Fable-approved).
+            + " reconcileWait=on(600ms)",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
