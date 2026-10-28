@@ -290,6 +290,12 @@ size/lookup/encode work, at an admission cost that Step 0 also measures.
 
   If any check fails, fall back to today's `forgeUnpublished` on the *whole* RB/EB split.
 
+**As built.** Checks 3 and 4 above (still held, RB/EB disjoint) are not repeated inside
+`reservePrepared`. They are carried by the overflow-list identity (the prepared EB is used only for
+the exact list the body hit produced) plus the body pre-build key checked at `take`. That is correct
+only for that candidates list, and the wiring guarantees it by identity. `reservePrepared` itself
+checks the slot, the limits and that the live reserved-id union equals the one read at prepare.
+
 **Ordering.** The header is encoded and signed after `reservePrepared` succeeds. Publication stays
 after the append (I1).
 
@@ -441,7 +447,7 @@ These are upper bounds and on/off contracts. Change one only deliberately, with 
   - New default-off flags don't break it. When an item is enabled live, add its flag to the
     profile together with an assertion.
   - Add every new fast path to the `ForgeFastPaths.line` boot line, using the wiring's own
-    predicates: `ebPrebuild=on|off(<reason>)`, `rearm=…`, `txFacts=…`, `speculative=off|shadow|on`.
+    predicates: `prebuildEb=on|off(<reason>)`, `rearm=…`, `txFacts=…`, `speculative=off|shadow|on`.
 - **`test/producer-loop-sim-clock`** (landing soon). It adds the `LoopClock` seam in
   `ProducerService.runConsolidated`/`waitForBoundary`/`prebuildNextLeaderSlot`, and a
   package-private `ForgeBodyPrebuild` constructor that takes an `Executor` (null = the WS78

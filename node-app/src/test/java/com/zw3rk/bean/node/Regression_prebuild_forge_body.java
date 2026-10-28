@@ -240,6 +240,38 @@ final class Regression_prebuild_forge_body {
   }
 
   @Test
+  void aTipMovedReforgeInTheSameSlotNeverReusesOrDoubleReservesThePreparedEb() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+    // The announce path, as the wiring installs it: consume the holder once per attempt.
+    AtomicReference<Object> holder = new AtomicReference<>();
+    AtomicInteger liveReservations = new AtomicInteger();
+    int[] peak = {0};
+
+    rig.body.prebuild().prebuildNow(10L);
+    // Attempt 1: a hit; the prepared EB is delivered and reserved; the append is refused (tip
+    // moved) and the loop's finally aborts the reservation.
+    rig.body.supplier().apply(10L);
+    holder.set(eb.delivered.get(eb.delivered.size() - 1));
+    assertEquals(eb.token, holder.getAndSet(null), "attempt 1 reserves the prepared EB");
+    peak[0] = Math.max(peak[0], liveReservations.incrementAndGet());
+    liveReservations.decrementAndGet(); // abort
+
+    // Attempt 2 (re-forge, same slot): the entry was single-use, so take is null; the supplier
+    // delivers null and the fresh path is the only one left.
+    rig.tip.set("tipB");
+    rig.body.supplier().apply(10L);
+    assertTrue(rig.body.prebuild().lastStatus().startsWith("miss("));
+    assertNull(eb.delivered.get(eb.delivered.size() - 1), "the re-forge gets no prepared EB");
+    holder.set(eb.delivered.get(eb.delivered.size() - 1));
+    assertNull(holder.getAndSet(null), "nothing prepared to reserve: a fresh EB is built");
+    peak[0] = Math.max(peak[0], liveReservations.incrementAndGet());
+    assertEquals(1, peak[0], "never two live reservations of the overflow");
+  }
+
+  @Test
   void noOverflowMeansNoEbIsPrepared() {
     byte[][] txs = manyTxs(2, -1);
     RecordingEb eb = new RecordingEb();

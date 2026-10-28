@@ -592,6 +592,11 @@ public final class LeiosProducerNotifier {
    * preparation read (the selection is a function of the candidates, the parameters and that set;
    * the candidate list is the caller's contract, checked there by identity). On any refusal nothing
    * is reserved and the caller builds fresh.
+   *
+   * <p>The plan's slot-time re-checks that every selected tx is still held and that the RB and EB
+   * selections are disjoint are not repeated here. They are carried by the caller's identity check
+   * of the candidate list plus the body pre-build key checked at take: the prepared EB is correct
+   * only for the overflow list the body hit produced, and the wiring guarantees that by identity.
    */
   public synchronized Reserved reservePrepared(
       long slot,

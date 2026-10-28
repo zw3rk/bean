@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
@@ -362,6 +363,41 @@ final class LeiosPreparedEbTest {
         fresh(n2, 20, m2.snapshot(), 1_000).orElseThrow().eb().id(),
         r.eb().get().eb().id(),
         "the same EB a fresh build produces");
+  }
+
+  @Test
+  void aReservationWhoseDeadlineIsTheSlotIsStillLiveForBothPrepareAndRelease() {
+    // releaseExpired drops deadline < slot; liveUnion must agree at the boundary deadline == slot.
+    Mempool m = mempool(3);
+    LeiosProducerNotifier n = notifier(m);
+    List<Mempool.Tx> txs = m.snapshot();
+    assertTrue(fresh(n, 5, List.of(txs.get(0)), 20).isPresent());
+    LeiosProducerNotifier.PreparedCore p = prepare(n, 20, txs, 1_000);
+    assertEquals(2, p.eb().referenceCount(), "deadline == slot: tx 0 is still reserved");
+    assertTrue(reservePrepared(n, 20, p, 1_000, 1 << 20).eb().isPresent());
+    assertEquals(3, n.reservedTransactionCount());
+
+    // One slot later the same reservation is expired on both sides.
+    Mempool m2 = mempool(3);
+    LeiosProducerNotifier n2 = notifier(m2);
+    List<Mempool.Tx> txs2 = m2.snapshot();
+    fresh(n2, 5, List.of(txs2.get(0)), 20);
+    LeiosProducerNotifier.PreparedCore p2 = prepare(n2, 21, txs2, 1_000);
+    assertEquals(3, p2.eb().referenceCount());
+    assertTrue(reservePrepared(n2, 21, p2, 1_000, 1 << 20).eb().isPresent());
+  }
+
+  @Test
+  void aFailureWhileAnnouncingAPreparedHitReleasesTheReservation() throws Exception {
+    Rig a = rig(3);
+    LeiosProducerService.PreparedEb prepared = a.svc.prepareEbAhead(SLOT, a.txs).orElseThrow();
+    // Make announce() throw (its log line formats the hash) after the reservation succeeded.
+    var f = LeiosProducerService.PreparedEb.class.getDeclaredField("announcedHash");
+    f.setAccessible(true);
+    f.set(prepared, null);
+    assertThrows(RuntimeException.class, () -> reserve(a, SLOT, a.txs, prepared));
+    assertEquals(0, a.svc.reservedTransactionCount(), "nothing stays reserved");
+    assertEquals(List.of("-", "-", "-"), ids(a, a.txs, SLOT));
   }
 
   @Test
