@@ -255,8 +255,8 @@ public final class ForgePhaseTimers {
     private final ForgeTelemetrySink sink;
     private final Map<String, Long> nanos = new LinkedHashMap<>();
     private final Map<String, long[]> walks = new LinkedHashMap<>();
-    private final boolean withCounters;
     private final Map<String, String> notes = new LinkedHashMap<>();
+    private final boolean withCounters;
     private long start;
     private long last;
     private long gcStart;
@@ -281,16 +281,6 @@ public final class ForgePhaseTimers {
       last = start;
     }
 
-    /**
-     * Set a text field printed before {@code gc} (only the {@link #COMMIT_TAG} line declares any:
-     * {@code thread}, {@code notifierHolder}). No-op when disabled or undeclared.
-     */
-    public void note(String key, String value) {
-      if (this == NOOP || !notes.containsKey(key)) {
-        return;
-      }
-      notes.put(key, value);
-    }
 
     /** Milliseconds charged so far to {@code name} (0.0 if never marked). */
     public double msOf(String name) {
@@ -310,6 +300,17 @@ public final class ForgePhaseTimers {
       long now = clock.getAsLong();
       nanos.merge(name, now - last, Long::sum);
       last = now;
+    }
+
+    /**
+     * Attach a {@code key=value} label (for example {@code ebPrepared=hit}) printed after the timed
+     * fields. Absent unless set, so a run that never labels prints exactly as before.
+     */
+    public void note(String key, String value) {
+      if (this == NOOP) {
+        return;
+      }
+      notes.put(key, value);
     }
 
     /** Count one candidate tx walked by {@code walk} ("rb" or "eb"). No-op when disabled. */
@@ -354,6 +355,9 @@ public final class ForgePhaseTimers {
       for (Map.Entry<String, Long> e : nanos.entrySet()) {
         sb.append(' ').append(e.getKey()).append('=').append(ms(e.getValue()));
       }
+      for (Map.Entry<String, String> e : notes.entrySet()) {
+        sb.append(' ').append(e.getKey()).append('=').append(e.getValue());
+      }
       if (withCounters) {
         for (String w : new String[] {"rb", "eb"}) {
           long[] c = walks.get(w);
@@ -365,9 +369,6 @@ public final class ForgePhaseTimers {
           sb.append(' ').append(w).append("LookupHits=").append(c[2]);
           sb.append(' ').append(w).append("LookupMs=").append(ms(c[3]));
         }
-      }
-      for (Map.Entry<String, String> e : notes.entrySet()) {
-        sb.append(' ').append(e.getKey()).append('=').append(e.getValue());
       }
       sb.append(" gc=").append(ms(gc * 1_000_000L));
       sb.append(" total=").append(ms(end - start)).append(" ms");

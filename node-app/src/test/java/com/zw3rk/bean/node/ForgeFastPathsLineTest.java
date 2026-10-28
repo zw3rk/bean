@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
@@ -41,6 +42,11 @@ final class ForgeFastPathsLineTest {
 
   /** A minimal body supplier: an empty mempool (or none) and the given pre-build lead. */
   private static ProducerWiring.ForgeBody body(long prebuildMs, boolean withMempool) {
+    return body(prebuildMs, withMempool, null);
+  }
+
+  private static ProducerWiring.ForgeBody body(
+      long prebuildMs, boolean withMempool, ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
     return ProducerWiring.productionForgeBody(
         withMempool ? new Mempool(new HashMap<>(), new ProtocolParams(0, 0), -1, 1 << 20) : null,
         new AtomicBoolean(),
@@ -56,7 +62,8 @@ final class ForgeFastPathsLineTest {
         () -> "tip",
         () -> "token",
         prebuildMs,
-        new ForgeBodyPrebuild.Stats());
+        new ForgeBodyPrebuild.Stats(),
+        ebPrebuilder);
   }
 
   @Test
@@ -64,7 +71,8 @@ final class ForgeFastPathsLineTest {
     ForgePhaseTimers.configureForTest(true, null, null);
     assertEquals(
         "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
-            + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)",
+            + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
+            + " prebuildEb=off(prebuildEb=false)",
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L));
   }
 
@@ -73,7 +81,8 @@ final class ForgeFastPathsLineTest {
     ForgePhaseTimers.configureForTest(false, null, null);
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(prebuildMs=0) pendingWait=off(waitForPendingMs=0)"
-            + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off",
+            + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
+            + " prebuildEb=off(no prebuild)",
         ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L));
   }
 
@@ -82,7 +91,42 @@ final class ForgeFastPathsLineTest {
     ForgePhaseTimers.configureForTest(true, null, null);
     assertEquals(
         "⚒️  forge fast paths: prebuild=off(no mempool) pendingWait=on(250ms)"
-            + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off",
+            + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
+            + " prebuildEb=off(no prebuild)",
         ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L));
+  }
+
+  @Test
+  void prebuildEbIsOnWhenTheWiringBuiltAnEbPrebuilder() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    ForgeBodyPrebuild.EbPrebuilder eb =
+        new ForgeBodyPrebuild.EbPrebuilder() {
+          @Override
+          public Object prepare(long slot, List<com.zw3rk.bean.ledger.conway.Mempool.Tx> o) {
+            return null;
+          }
+
+          @Override
+          public void deliver(Object prepared) {}
+        };
+    assertEquals(
+        "⚒️  forge fast paths: prebuild=on(400ms, schedule=yes) pendingWait=on(400ms)"
+            + " poisonBench=on phaseTimers=off spinToBoundary=on(25ms) prebuildEb=on",
+        ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L));
+  }
+
+  @Test
+  void prebuildEbNamesWhyItIsOff() {
+    ForgePhaseTimers.configureForTest(false, null, null);
+    String key = ForgeBodyPrebuild.EB_PROPERTY;
+    System.setProperty(key, "true");
+    try {
+      // Flag set but the wiring built no builder (no Leios producer): say so.
+      assertTrue(
+          ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L)
+              .endsWith(" prebuildEb=off(no leios)"));
+    } finally {
+      System.clearProperty(key);
+    }
   }
 }

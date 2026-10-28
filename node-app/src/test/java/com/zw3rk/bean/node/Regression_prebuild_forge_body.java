@@ -19,6 +19,8 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -92,6 +94,18 @@ final class Regression_prebuild_forge_body {
         int admit,
         ForgePoisonBench bench,
         byte[]... txs) {
+      this(prebuildMs, bodyLimit, certSource, major, admit, bench, null, txs);
+    }
+
+    Rig(
+        long prebuildMs,
+        long bodyLimit,
+        java.util.function.LongFunction<java.util.Optional<byte[]>> certSource,
+        int major,
+        int admit,
+        ForgePoisonBench bench,
+        ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+        byte[]... txs) {
       mempool = mempoolWith(admit, txs);
       limitBytes.set(bodyLimit);
       body =
@@ -113,7 +127,8 @@ final class Regression_prebuild_forge_body {
               tip::get,
               reservationToken::get,
               prebuildMs,
-              stats);
+              stats,
+              ebPrebuilder);
     }
 
     List<RawTx> fresh(long slot) {
@@ -154,6 +169,83 @@ final class Regression_prebuild_forge_body {
     for (int i = 0; i < expected.size(); i++) {
       assertArrayEquals(expected.get(i).body(), actual.get(i).body(), why + " (tx " + i + ")");
     }
+  }
+
+  // ── plan item 2: the EB is prepared with the body and handed over on a hit only ─────────────
+
+  /** Counts prepare calls and records what the slot delivered. */
+  private static final class RecordingEb implements ForgeBodyPrebuild.EbPrebuilder {
+    final AtomicInteger prepares = new AtomicInteger();
+    final List<Object> delivered = new ArrayList<>();
+    final Object token = new Object();
+    volatile List<Mempool.Tx> preparedFrom;
+
+    @Override
+    public Object prepare(long slot, List<Mempool.Tx> overflow) {
+      prepares.incrementAndGet();
+      preparedFrom = overflow;
+      return token;
+    }
+
+    @Override
+    public synchronized void deliver(Object prepared) {
+      delivered.add(prepared);
+    }
+  }
+
+  @Test
+  void aPrebuildHitDeliversThePreparedEbAndPreparesNothingAtTheSlot() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+
+    rig.body.prebuild().prebuildNow(10L);
+    assertEquals(1, eb.prepares.get(), "the EB is prepared with the body, off the slot");
+    assertSame(eb.preparedFrom, rig.body.prebuild().take(10L).built().ebOverflow());
+
+    rig.body.prebuild().prebuildNow(10L);
+    int preparesBefore = eb.prepares.get();
+    rig.body.supplier().apply(10L);
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertEquals(preparesBefore, eb.prepares.get(), "the slot-time hit prepares no EB");
+    assertEquals(
+        List.of(eb.token), eb.delivered, "a hit hands the prepared EB to the announce path");
+  }
+
+  @Test
+  void aMissDeliversNullSoAStalePreparedEbIsNeverUsed() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+
+    rig.body.prebuild().prebuildNow(10L);
+    rig.tip.set("tipB"); // the world moved: miss(tip)
+    rig.body.supplier().apply(10L);
+    assertTrue(rig.body.prebuild().lastStatus().startsWith("miss("));
+    assertEquals(java.util.Collections.singletonList(null), eb.delivered);
+  }
+
+  @Test
+  void withoutAnEbPrebuilderNothingIsPreparedAndNothingDelivered() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig rig = new Rig(400L, limit, txs); // flag off: the wiring passes no builder
+    rig.body.prebuild().prebuildNow(10L);
+    rig.body.supplier().apply(10L);
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertNull(rig.body.ebPrebuild());
+    assertNull(rig.body.prebuild().take(10L).built());
+  }
+
+  @Test
+  void noOverflowMeansNoEbIsPrepared() {
+    byte[][] txs = manyTxs(2, -1);
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, 1 << 20, null, Era.CONWAY.protocolMajorLow(), 2, null, eb, txs);
+    rig.body.prebuild().prebuildNow(10L);
+    assertEquals(0, eb.prepares.get(), "the body took everything: no EB, nothing to prepare");
   }
 
   // ── (a) a hit is the body a fresh build gives, with no slot-time packing ──────────────────────

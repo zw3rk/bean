@@ -40,6 +40,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.math.BigInteger;
@@ -3364,7 +3365,16 @@ public final class LeiosProducerService {
    */
   public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
       reserveOverflowAnnouncement(long slot, List<Mempool.Tx> overflow) {
-    return prepareOverflow(slot, overflow)
+    return reserveOverflowAnnouncement(slot, overflow, null);
+  }
+
+  /**
+   * As above, using {@code prepared} (from {@link #prepareEbAhead}) when it is provably the EB a
+   * fresh build would produce now; otherwise (or when null) builds fresh, exactly as without it.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveOverflowAnnouncement(long slot, List<Mempool.Tx> overflow, PreparedEb preparedEb) {
+    return prepareOverflow(slot, overflow, preparedEb)
         .map(
             prepared ->
                 new com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement(
@@ -3406,6 +3416,11 @@ public final class LeiosProducerService {
                     () -> notifier.abort(prepared.ebId())));
   }
 
+  /** Transactions currently held by live EB reservations (test and diagnostics). */
+  int reservedTransactionCount() {
+    return notifier.reservedTransactionCount();
+  }
+
   /** Identity token of the current EB reservation view (changes when a reservation changes). */
   public Object reservationViewToken() {
     return notifier.reservationViewToken();
@@ -3425,6 +3440,11 @@ public final class LeiosProducerService {
   }
 
   private Optional<PreparedAnnouncement> prepareOverflow(long slot, List<Mempool.Tx> overflow) {
+    return prepareOverflow(slot, overflow, null);
+  }
+
+  private Optional<PreparedAnnouncement> prepareOverflow(
+      long slot, List<Mempool.Tx> overflow, PreparedEb prepared) {
     if (overflow.isEmpty()) {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
@@ -3436,29 +3456,183 @@ public final class LeiosProducerService {
             slot,
             ForgePhaseTimers.enabled() ? ForgePhaseTimers.asyncSink() : null);
     try {
-      return prepareOverflowTimed(slot, overflow, phases);
+      return prepareOverflowTimed(slot, overflow, prepared, phases);
     } finally {
       phases.finish();
     }
   }
 
-  private Optional<PreparedAnnouncement> prepareOverflowTimed(
-      long slot, List<Mempool.Tx> overflow, ForgePhaseTimers.Phases ph) {
+  /** The EB-forge parameters in force at {@code slot}; both build paths read exactly these. */
+  private record EbParams(
+      long expirySlot,
+      long sizeEbTx,
+      WireGeneration generation,
+      long sizeEb,
+      long exMem,
+      long exSteps) {}
+
+  private EbParams ebParamsAt(long slot) {
     // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
     // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
     LeiosParams inForce = paramsAt(slot);
-    final long expirySlot = inForce.reservationExpirySlot(slot);
-    final long sizeEbTx = inForce.sizeEbTx();
-    final WireGeneration generation = forgeGeneration();
-    final long sizeEb = inForce.sizeEb();
-    final long exMem = ebExUnitsMemAt(slot);
-    final long exSteps = ebExUnitsStepsAt(slot);
+    return new EbParams(
+        inForce.reservationExpirySlot(slot),
+        inForce.sizeEbTx(),
+        forgeGeneration(),
+        inForce.sizeEb(),
+        ebExUnitsMemAt(slot),
+        ebExUnitsStepsAt(slot));
+  }
+
+  /**
+   * An EB built ahead of its slot (item 2 of the forge precompute plan): the unreserved selection,
+   * the demo block, the announced hash and size and the encoded announcement, all pure functions of
+   * the overflow list and the parameters at the slot. Nothing is reserved or published; {@link
+   * #reserveOverflowAnnouncement(long, List, PreparedEb)} uses it only if it can prove a fresh
+   * build would produce the same EB.
+   */
+  public static final class PreparedEb {
+    private final List<Mempool.Tx> overflow;
+    private final LeiosProducerNotifier.PreparedCore core;
+    private final EbParams params;
+    private final DemoLeiosFetch.Block demoBlock;
+    private final byte[] announcedHash;
+    private final long announcedSize;
+    private final byte[] announcement;
+
+    private PreparedEb(
+        List<Mempool.Tx> overflow,
+        LeiosProducerNotifier.PreparedCore core,
+        EbParams params,
+        DemoLeiosFetch.Block demoBlock,
+        byte[] announcedHash,
+        long announcedSize,
+        byte[] announcement) {
+      this.overflow = overflow;
+      this.core = core;
+      this.params = params;
+      this.demoBlock = demoBlock;
+      this.announcedHash = announcedHash;
+      this.announcedSize = announcedSize;
+      this.announcement = announcement;
+    }
+
+    /** The encoded {@code [announced_eb, announced_eb_size]} a use of this EB announces. */
+    public byte[] announcement() {
+      return announcement.clone();
+    }
+
+    public byte[] announcedHash() {
+      return announcedHash.clone();
+    }
+
+    public long announcedSize() {
+      return announcedSize;
+    }
+
+    /** The EB's id (the reservation key). */
+    public byte[] ebId() {
+      return core.eb().id();
+    }
+  }
+
+  /**
+   * Build the EB for {@code overflow} at {@code slot} without reserving anything, or empty when
+   * there is nothing to announce or the preparation failed (a failure here is only a later miss:
+   * the slot-time build repeats the work and surfaces it as today). Safe off the forge thread: it
+   * takes no lock and touches no shared state.
+   */
+  public Optional<PreparedEb> prepareEbAhead(long slot, List<Mempool.Tx> overflow) {
+    if (overflow.isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      EbParams p = ebParamsAt(slot);
+      Optional<LeiosProducerNotifier.PreparedCore> core =
+          notifier.prepareUnreserved(
+              slot,
+              overflow,
+              p.expirySlot(),
+              p.sizeEbTx(),
+              p.generation(),
+              p.sizeEb(),
+              p.exMem(),
+              p.exSteps());
+      if (core.isEmpty()) {
+        return Optional.empty();
+      }
+      DemoLeiosFetch.Block demoBlock = toDemoBlock(core.get().eb());
+      byte[] hash = demoBlock.computeEbHash();
+      long size = DemoLeiosFetch.announcedEbSize(demoBlock.references());
+      return Optional.of(
+          new PreparedEb(
+              overflow, core.get(), p, demoBlock, hash, size, encodeAnnouncement(hash, size)));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 EB pre-build for slot " + slot + " failed; the slot builds it fresh: " + e);
+      return Optional.empty();
+    }
+  }
+
+  private static byte[] encodeAnnouncement(byte[] announcedHash, long announcedSize) {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(announcedHash)
+        .writeUInt(announcedSize)
+        .toByteArray();
+  }
+
+  private Optional<PreparedAnnouncement> prepareOverflowTimed(
+      long slot, List<Mempool.Tx> overflow, PreparedEb prepared, ForgePhaseTimers.Phases ph) {
+    final EbParams p = ebParamsAt(slot);
     ph.mark("ebPrep");
+    if (prepared != null) {
+      String miss = null;
+      if (prepared.overflow != overflow) {
+        miss = "overflow"; // not built from the list this forge consumes
+      } else if (!p.equals(prepared.params)) {
+        miss = "limits";
+      } else {
+        LeiosProducerNotifier.Reserved reserved =
+            notifier.reservePrepared(
+                slot,
+                prepared.core,
+                p.expirySlot(),
+                p.sizeEbTx(),
+                p.generation(),
+                p.sizeEb(),
+                p.exMem(),
+                p.exSteps());
+        if (reserved.eb().isPresent()) {
+          ph.note("ebPrepared", "hit");
+          return Optional.of(
+              announce(
+                  slot,
+                  reserved.eb().get(),
+                  prepared.demoBlock,
+                  prepared.announcedHash,
+                  prepared.announcedSize,
+                  prepared.announcement));
+        }
+        miss = reserved.missReason();
+      }
+      ph.note("ebPrepared", "miss(" + miss + ")");
+    } else if (ForgeBodyPrebuild.ebPrebuildConfigured()) {
+      ph.note("ebPrepared", "miss(none)");
+    }
     Optional<LeiosProducerNotifier.UnpublishedEb> forged =
         notifier.forgeUnpublished(
-            slot, overflow, expirySlot, sizeEbTx, generation, sizeEb, exMem, exSteps);
+            slot,
+            overflow,
+            p.expirySlot(),
+            p.sizeEbTx(),
+            p.generation(),
+            p.sizeEb(),
+            p.exMem(),
+            p.exSteps());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
@@ -3475,27 +3649,9 @@ public final class LeiosProducerService {
       ph.mark("ebHash");
       long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
       ph.mark("ebAnnouncedSize");
-      byte[] announcement =
-          new com.zw3rk.bean.cbor.CborWriter()
-              .writeArrayHeader(2)
-              .writeBytes(announcedHash)
-              .writeUInt(announcedSize)
-              .toByteArray();
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B",
-              shortHex(announcedHash), slot, eb.referenceCount(), announcedSize));
-      java.util.function.Consumer<PhaseMarks> publish =
-          marks -> {
-            // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
-            notifier.publish(slot, unpublished, marks);
-            ebsForged.incrementAndGet();
-            announceSlotByEbHash.put(announcedHash, slot);
-            marks.mark("ebBookkeeping");
-            mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
-          };
-      return Optional.of(new PreparedAnnouncement(announcement, eb.id(), publish));
+      byte[] announcement = encodeAnnouncement(announcedHash, announcedSize);
+      return Optional.of(
+          announce(slot, unpublished, demoBlock, announcedHash, announcedSize, announcement));
     } catch (RuntimeException | Error failedPreparation) {
       // forgeUnpublished already reserved this exact EB. Before the transactional handle is
       // returned, no ForgeLoop finally block owns it yet, so every later construction failure must
@@ -3503,6 +3659,32 @@ public final class LeiosProducerService {
       notifier.abort(eb.id());
       throw failedPreparation;
     }
+  }
+
+  /** The announcement handle of a reserved EB: the log line and the publish-on-append callback. */
+  private PreparedAnnouncement announce(
+      long slot,
+      LeiosProducerNotifier.UnpublishedEb unpublished,
+      DemoLeiosFetch.Block demoBlock,
+      byte[] announcedHash,
+      long announcedSize,
+      byte[] announcement) {
+    EndorserBlock eb = unpublished.eb();
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🌿 announcing Leios EB %s at slot %d: %d tx ref(s), announced size %d B",
+            shortHex(announcedHash), slot, eb.referenceCount(), announcedSize));
+    java.util.function.Consumer<PhaseMarks> publish =
+        marks -> {
+          // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
+          notifier.publish(slot, unpublished, marks);
+          ebsForged.incrementAndGet();
+          announceSlotByEbHash.put(announcedHash, slot);
+          marks.mark("ebBookkeeping");
+          mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
+        };
+    return new PreparedAnnouncement(announcement, eb.id(), publish);
   }
 
   /**

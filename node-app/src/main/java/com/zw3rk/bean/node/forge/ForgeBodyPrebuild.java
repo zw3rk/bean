@@ -52,16 +52,58 @@ public final class ForgeBodyPrebuild {
   public static final long DEFAULT_PREBUILD_MS = 400L;
 
   /**
+   * System property: also pre-build the Endorser Block with the RB body (default off, plan item 2).
+   * Read at each use so a test can toggle it.
+   */
+  public static final String EB_PROPERTY = "cardano.bean.forge.prebuildEb";
+
+  /** Whether {@link #EB_PROPERTY} asks for the EB to be pre-built (default false). */
+  public static boolean ebPrebuildConfigured() {
+    return Boolean.getBoolean(EB_PROPERTY);
+  }
+
+  /**
    * A computed body: the RB txs, the EB overflow, and every slot-time effect the computation would
    * have had (log lines, the forge tick line, one-shot flags, run against the live telemetry sink)
    * plus the registration-refusal counts it earned. A pre-build records them; a hit applies them
    * once at the slot; a miss never does.
+   *
+   * <p>{@code preparedEb} is the opaque, unreserved EB built from {@code ebOverflow} (null when the
+   * EB pre-build is off or there is nothing to announce); the wiring that built it is the only
+   * consumer, and it re-proves validity at the slot.
    */
   public record Built(
       List<RawTx> txs,
       List<Mempool.Tx> ebOverflow,
       List<java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeTelemetrySink>> effects,
-      Mempool.RegistrationRefusals refusalsDelta) {}
+      Mempool.RegistrationRefusals refusalsDelta,
+      Object preparedEb) {
+
+    public Built(
+        List<RawTx> txs,
+        List<Mempool.Tx> ebOverflow,
+        List<java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeTelemetrySink>> effects,
+        Mempool.RegistrationRefusals refusalsDelta) {
+      this(txs, ebOverflow, effects, refusalsDelta, null);
+    }
+  }
+
+  /**
+   * The EB half of a pre-build, supplied by the wiring (the forge package has no Leios dependency).
+   */
+  public interface EbPrebuilder {
+    /**
+     * Build the EB for {@code overflow} at {@code slot} without reserving anything; null when there
+     * is nothing to announce. Runs on the pre-build thread.
+     */
+    Object prepare(long slot, List<Mempool.Tx> overflow);
+
+    /**
+     * Hand the prepared EB of a pre-build hit to the slot-time announce path, or null (any non-hit
+     * forge) to clear a stale one. Runs on the forge thread, before the announce source is read.
+     */
+    void deliver(Object prepared);
+  }
 
   /** The outcome of consulting the cache: a body (hit) or null with the miss status. */
   public record Take(Built built, String status) {}

@@ -73,6 +73,16 @@ final class ForgeFastPaths {
         poisonBenchEnforcing
             ? "on"
             : "off(" + (poisonBenchWired ? "monitor only" : "no bench") + ")";
+    // The EB pre-build is on only when the wiring built an EbPrebuilder (flag set, Leios producer)
+    // on top of an enabled body pre-build, which carries it.
+    String ebPrebuild =
+        body.ebPrebuild() != null && body.prebuild().enabled()
+            ? "on"
+            : "off("
+                + (!body.prebuild().enabled()
+                    ? "no prebuild"
+                    : !ForgeBodyPrebuild.ebPrebuildConfigured() ? "prebuildEb=false" : "no leios")
+                + ")";
     String timers = ForgePhaseTimers.enabled() ? "on" : "off";
     String spin = spinToBoundary ? "on(" + spinPreBoundaryMs + "ms)" : "off";
     return "⚒️  forge fast paths: prebuild="
@@ -84,6 +94,8 @@ final class ForgeFastPaths {
         + " phaseTimers="
         + timers
         + " spinToBoundary="
-        + spin;
+        + spin
+        + " prebuildEb="
+        + ebPrebuild;
   }
 }

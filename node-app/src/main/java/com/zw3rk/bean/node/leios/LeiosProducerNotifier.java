@@ -356,6 +356,46 @@ public final class LeiosProducerNotifier {
     }
     releaseExpired(slot);
     ph.mark("releaseExpired");
+    Optional<Selected> selected =
+        select(
+            candidates,
+            maxEbTxBytes,
+            wire,
+            maxReferencesBytes,
+            maxEbExUnitsMem,
+            maxEbExUnitsSteps,
+            reservedTxIds::contains,
+            ph);
+    if (selected.isEmpty()) {
+      return Optional.empty();
+    }
+    Selected s = selected.get();
+    boolean reserved = reserve(s.ebId(), s.packedIds(), deadlineSlot);
+    ph.mark("ebReserve");
+    if (!reserved) {
+      return Optional.empty(); // keep every older live reservation authoritative at the bound
+    }
+    return Optional.of(new UnpublishedEb(s.eb(), s.closure()));
+  }
+
+  /** The pure result of EB selection: the EB, its packed closure and the ids it would reserve. */
+  private record Selected(EndorserBlock eb, List<byte[]> closure, Set<Key> packedIds, Key ebId) {}
+
+  /**
+   * Everything {@link #forgeUnpublished} computes before it takes the reservation: filter the
+   * candidates against {@code reserved}, apply the execution-unit budget, build the closure and
+   * references, forge the EB. Pure apart from reading {@code reserved}, so the slot-time path and
+   * {@link #prepareUnreserved} share one implementation and cannot drift apart byte-wise.
+   */
+  private Optional<Selected> select(
+      List<Mempool.Tx> candidates,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps,
+      java.util.function.Predicate<Key> reserved,
+      ForgePhaseTimers.Phases ph) {
     // LEI30-1: the cumulative execution-unit budgets in force (Long.MAX_VALUE = ungoverned: the
     // check below is then bypassed entirely, so the MAX_VALUE-delegating overloads pack exactly as
     // before).
@@ -370,7 +410,7 @@ public final class LeiosProducerNotifier {
     List<Mempool.Tx> snapshot = new ArrayList<>(Math.min(candidates.size(), MAX_TXS_PER_EB));
     for (Mempool.Tx tx : candidates) {
       Key id = Key.of(tx.transaction().txId());
-      if (reservedTxIds.contains(id) || dependsOnSkipped(tx, skippedTxIds)) {
+      if (reserved.test(id) || dependsOnSkipped(tx, skippedTxIds)) {
         skippedTxIds.add(id);
         continue;
       }
@@ -434,12 +474,162 @@ public final class LeiosProducerNotifier {
     Set<Key> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
     Key ebId = Key.of(eb.id());
     ph.mark("ebCopyId");
-    boolean reserved = reserve(ebId, packedIds, deadlineSlot);
-    ph.mark("ebReserve");
-    if (!reserved) {
-      return Optional.empty(); // keep every older live reservation authoritative at the bound
+    return Optional.of(
+        new Selected(eb, List.copyOf(closure.subList(0, eb.referenceCount())), packedIds, ebId));
+  }
+
+  /**
+   * An EB selected and built against a reservation view, with nothing reserved (item 2 of the forge
+   * precompute plan). It records every input the selection read, so {@link #reservePrepared} can
+   * prove at the slot that a fresh {@link #forgeUnpublished} would select the identical EB.
+   */
+  public static final class PreparedCore {
+    private final Selected selected;
+    private final long slot;
+    private final long deadlineSlot;
+    private final long maxEbTxBytes;
+    private final WireGeneration wire;
+    private final long maxReferencesBytes;
+    private final long maxEbExUnitsMem;
+    private final long maxEbExUnitsSteps;
+
+    /** Union of the tx ids reserved by every reservation live at {@code slot} when prepared. */
+    private final Set<Key> reservedUnion;
+
+    private PreparedCore(
+        Selected selected,
+        long slot,
+        long deadlineSlot,
+        long maxEbTxBytes,
+        WireGeneration wire,
+        long maxReferencesBytes,
+        long maxEbExUnitsMem,
+        long maxEbExUnitsSteps,
+        Set<Key> reservedUnion) {
+      this.selected = selected;
+      this.slot = slot;
+      this.deadlineSlot = deadlineSlot;
+      this.maxEbTxBytes = maxEbTxBytes;
+      this.wire = wire;
+      this.maxReferencesBytes = maxReferencesBytes;
+      this.maxEbExUnitsMem = maxEbExUnitsMem;
+      this.maxEbExUnitsSteps = maxEbExUnitsSteps;
+      this.reservedUnion = reservedUnion;
     }
-    return Optional.of(new UnpublishedEb(eb, List.copyOf(closure.subList(0, eb.referenceCount()))));
+
+    public EndorserBlock eb() {
+      return selected.eb();
+    }
+  }
+
+  /**
+   * Build the EB for {@code slot} without reserving anything: the pure half of {@link
+   * #forgeUnpublished}, run ahead of the slot. Takes no lock: it reads the immutable published
+   * reservation view, treating a reservation whose deadline has passed at {@code slot} as released
+   * (which is what {@link #releaseExpired} will do at the slot). Empty when {@link
+   * #forgeUnpublished} would be empty under that view.
+   */
+  public Optional<PreparedCore> prepareUnreserved(
+      long slot,
+      List<Mempool.Tx> candidates,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps) {
+    if (!mempool.isFullValidationEnabled()) {
+      return Optional.empty();
+    }
+    Set<Key> union = liveUnion(publishedReservations, slot);
+    Optional<Selected> selected =
+        select(
+            candidates,
+            maxEbTxBytes,
+            wire,
+            maxReferencesBytes,
+            maxEbExUnitsMem,
+            maxEbExUnitsSteps,
+            union::contains,
+            ForgePhaseTimers.NOOP);
+    return selected.map(
+        s ->
+            new PreparedCore(
+                s,
+                slot,
+                deadlineSlot,
+                maxEbTxBytes,
+                wire,
+                maxReferencesBytes,
+                maxEbExUnitsMem,
+                maxEbExUnitsSteps,
+                union));
+  }
+
+  /** Tx ids of the reservations still live at {@code slot}; the view's own union when all are. */
+  private static Set<Key> liveUnion(PublishedReservations view, long slot) {
+    if (slot <= view.minDeadlineSlot()) {
+      return view.allTxIds();
+    }
+    Set<Key> live = new HashSet<>();
+    for (Reservation r : view.reservations()) {
+      if (r.deadlineSlot() >= slot) {
+        live.addAll(r.txIds());
+      }
+    }
+    return Set.copyOf(live);
+  }
+
+  /** The outcome of {@link #reservePrepared}: the reserved EB, or the reason it was refused. */
+  public record Reserved(Optional<UnpublishedEb> eb, String missReason) {}
+
+  /**
+   * Slot-time half: atomically (under this monitor) reserve exactly {@code prepared}, or refuse.
+   * Reads only the parameters, the armed flag and the reservation state (ids and deadlines): no
+   * mempool re-walk, no UTxO lookup, no packer. The EB is reserved iff a fresh {@link
+   * #forgeUnpublished} with the same arguments would select the identical EB, which holds when the
+   * parameters match and the set of reserved tx ids live at {@code slot} equals the one the
+   * preparation read (the selection is a function of the candidates, the parameters and that set;
+   * the candidate list is the caller's contract, checked there by identity). On any refusal nothing
+   * is reserved and the caller builds fresh.
+   */
+  public synchronized Reserved reservePrepared(
+      long slot,
+      PreparedCore prepared,
+      long deadlineSlot,
+      long maxEbTxBytes,
+      WireGeneration wire,
+      long maxReferencesBytes,
+      long maxEbExUnitsMem,
+      long maxEbExUnitsSteps) {
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
+    ph.mark("lockWait");
+    if (!mempool.isFullValidationEnabled()) {
+      return new Reserved(Optional.empty(), "relaxed");
+    }
+    if (slot != prepared.slot) {
+      return new Reserved(Optional.empty(), "slot");
+    }
+    if (deadlineSlot != prepared.deadlineSlot
+        || maxEbTxBytes != prepared.maxEbTxBytes
+        || wire != prepared.wire
+        || maxReferencesBytes != prepared.maxReferencesBytes
+        || maxEbExUnitsMem != prepared.maxEbExUnitsMem
+        || maxEbExUnitsSteps != prepared.maxEbExUnitsSteps) {
+      return new Reserved(Optional.empty(), "limits");
+    }
+    releaseExpired(slot);
+    ph.mark("releaseExpired");
+    Set<Key> now = publishedReservations.allTxIds();
+    if (now != prepared.reservedUnion && !now.equals(prepared.reservedUnion)) {
+      return new Reserved(Optional.empty(), "reservations");
+    }
+    Selected s = prepared.selected;
+    if (!reserve(s.ebId(), s.packedIds(), deadlineSlot)) {
+      return new Reserved(Optional.empty(), "capacity");
+    }
+    ph.mark("ebReserve");
+    return new Reserved(Optional.of(new UnpublishedEb(s.eb(), s.closure())), null);
   }
 
   /**
