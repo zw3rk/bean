@@ -430,6 +430,28 @@ lose half the time.
 - Metrics: `bean_forge_pending_wait_total{outcome=adopted|timeout|none}` (none = a led slot with
   nothing pending) and `bean_forge_pending_wait_ms_total`.
 
+## Forge phase timers (`-Dcardano.bean.forge.phaseTimers=true`)
+
+Default-off measure-first instrumentation of the forge body build and the EB reservation. Off, no
+clock or GC counter is read. On, each body build logs one line through the async forge telemetry
+sink and each EB reservation logs one line through its own daemon sink (both also run for a
+pre-build, which carries the pre-built slot):
+
+- `forge-phases slot=S snapshot reservedFilter poisonFilter validAtSlot descendants forgeState
+  rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare ebRefScriptCap gc
+  total` (ms; `descendants` sums every withholding pass; governance withholding runs inside
+  `retainForgeable`; `rejudge` is 0.0 unless the epoch re-judge ran; `repack` is 0.0 unless the
+  re-check dropped something).
+- `forge-eb-phases slot=S ebPrep lockWait releaseExpired ebLoop ebStandalone ebClosure ebRefHash
+  ebForge ebCopyId ebReserve ebDemoBlock ebHash ebAnnouncedSize ebTail gc total`. `lockWait` is the
+  time to enter the notifier monitor; `ebLoop` is the candidate loop (reservation `contains`,
+  descendant and ex-unit checks); `ebStandalone`, `ebClosure` and `ebRefHash` sum the second loop;
+  `ebForge` is `EbForge.forge` (prefix, announce encode and hash). `gc` is the JVM
+  collection time that elapsed during the run.
+
+Fields partition the run (each is the time since the previous mark); `total` also counts the
+untimed remainder.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key

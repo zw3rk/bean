@@ -39,6 +39,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -3404,21 +3405,37 @@ public final class LeiosProducerService {
     if (overflow.isEmpty()) {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
+    // Default-off phase timers (one forge-eb-phases line per reservation, via an async sink).
+    final ForgePhaseTimers.Phases phases =
+        ForgePhaseTimers.start(
+            ForgePhaseTimers.EB_TAG,
+            ForgePhaseTimers.EB_FIELDS,
+            slot,
+            ForgePhaseTimers.enabled() ? ForgePhaseTimers.asyncSink() : null);
+    try {
+      return prepareOverflowTimed(slot, overflow, phases);
+    } finally {
+      phases.finish();
+    }
+  }
+
+  private Optional<PreparedAnnouncement> prepareOverflowTimed(
+      long slot, List<Mempool.Tx> overflow, ForgePhaseTimers.Phases ph) {
     // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
     // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
     LeiosParams inForce = paramsAt(slot);
+    final long expirySlot = inForce.reservationExpirySlot(slot);
+    final long sizeEbTx = inForce.sizeEbTx();
+    final WireGeneration generation = forgeGeneration();
+    final long sizeEb = inForce.sizeEb();
+    final long exMem = ebExUnitsMemAt(slot);
+    final long exSteps = ebExUnitsStepsAt(slot);
+    ph.mark("ebPrep");
     Optional<LeiosProducerNotifier.UnpublishedEb> forged =
         notifier.forgeUnpublished(
-            slot,
-            overflow,
-            inForce.reservationExpirySlot(slot),
-            inForce.sizeEbTx(),
-            forgeGeneration(),
-            inForce.sizeEb(),
-            ebExUnitsMemAt(slot),
-            ebExUnitsStepsAt(slot));
+            slot, overflow, expirySlot, sizeEbTx, generation, sizeEb, exMem, exSteps);
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
@@ -3428,9 +3445,13 @@ public final class LeiosProducerService {
       // The DEMO wire hash IS the announced hash: Blake2b256 over the fixed-word32 EB-body bytes
       // (hashLeiosEb upstream); the EB + closure is mirrored into the demo store at publish time so
       // inbound peers can pull it the moment the announcing header lands.
+      ph.mark("ebTail"); // the Optional unwrap and eb accessor between notifier and demo block
       DemoLeiosFetch.Block demoBlock = toDemoBlock(eb);
+      ph.mark("ebDemoBlock");
       byte[] announcedHash = demoBlock.computeEbHash();
+      ph.mark("ebHash");
       long announcedSize = DemoLeiosFetch.announcedEbSize(demoBlock.references());
+      ph.mark("ebAnnouncedSize");
       byte[] announcement =
           new com.zw3rk.bean.cbor.CborWriter()
               .writeArrayHeader(2)

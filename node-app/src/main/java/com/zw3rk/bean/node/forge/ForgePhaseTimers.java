@@ -1,0 +1,254 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.forge;
+
+import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.LongSupplier;
+
+/**
+ * Default-off per-phase timers for the forge body build and the EB reservation (measure-first
+ * instrumentation, no behaviour change). Enabled with {@code -Dcardano.bean.forge.phaseTimers=true}.
+ *
+ * <p>Disabled, {@link #start} returns the shared {@link #NOOP}: {@code mark} does nothing and no
+ * clock is read. Enabled, a {@link Phases} is bound to the calling thread; each {@code mark(name)}
+ * charges the time since the previous mark to {@code name} (repeated names accumulate), so the
+ * fields partition the wall time of the run. {@link Phases#finish} emits ONE line through the given
+ * {@link ForgeTelemetrySink} (never inline logging on the forge thread) and unbinds. Every declared
+ * field is printed, 0.0 when its step did not run.
+ */
+public final class ForgePhaseTimers {
+
+  /** System property that switches the timers on. */
+  public static final String PROP = "cardano.bean.forge.phaseTimers";
+
+  /** Line tag and ordered fields of the RB body build. */
+  public static final String BODY_TAG = "forge-phases";
+
+  public static final String[] BODY_FIELDS = {
+    "snapshot",
+    "reservedFilter",
+    "poisonFilter",
+    "validAtSlot",
+    "descendants",
+    "forgeState",
+    "rejudge",
+    "refScriptBudget",
+    "packPre",
+    "pack",
+    "retainForgeable",
+    "repack",
+    "packTail",
+    "ebShare",
+    "ebRefScriptCap"
+  };
+
+  /** Line tag and ordered fields of the EB reservation. */
+  public static final String EB_TAG = "forge-eb-phases";
+
+  public static final String[] EB_FIELDS = {
+    "ebPrep",
+    "lockWait",
+    "releaseExpired",
+    "ebLoop",
+    "ebStandalone",
+    "ebClosure",
+    "ebRefHash",
+    "ebForge",
+    "ebCopyId",
+    "ebReserve",
+    "ebDemoBlock",
+    "ebHash",
+    "ebAnnouncedSize",
+    "ebTail"
+  };
+
+  private static final System.Logger LOG = System.getLogger(ForgePhaseTimers.class.getName());
+
+  private static volatile boolean enabled = Boolean.getBoolean(PROP);
+  private static volatile LongSupplier clock = System::nanoTime;
+  private static volatile LongSupplier gcMillis = ForgePhaseTimers::jvmGcMillis;
+  private static final ThreadLocal<Phases> CURRENT = new ThreadLocal<>();
+  private static volatile ExecutorService asyncExecutor;
+  private static volatile java.util.function.Consumer<String> lineTap;
+
+  /** The phases object of a disabled run: every method is a no-op and no clock is read. */
+  public static final Phases NOOP = new Phases(null, 0, null, new String[0]);
+
+  private ForgePhaseTimers() {}
+
+  /** Test seam: force the switch, the clock (ns) and the cumulative GC time (ms). */
+  public static void configureForTest(boolean on, LongSupplier nanoClock, LongSupplier gcMs) {
+    enabled = on;
+    clock = nanoClock == null ? System::nanoTime : nanoClock;
+    gcMillis = gcMs == null ? ForgePhaseTimers::jvmGcMillis : gcMs;
+  }
+
+  /** Test seam: also hand every emitted line to {@code tap} (runs on the sink's thread). */
+  public static void tapLinesForTest(java.util.function.Consumer<String> tap) {
+    lineTap = tap;
+  }
+
+  /** Test seam: restore the property-driven defaults. */
+  public static void resetForTest() {
+    enabled = Boolean.getBoolean(PROP);
+    clock = System::nanoTime;
+    gcMillis = ForgePhaseTimers::jvmGcMillis;
+    lineTap = null;
+    CURRENT.remove();
+  }
+
+  public static boolean enabled() {
+    return enabled;
+  }
+
+  /**
+   * Begin a measured run and bind it to this thread. Returns {@link #NOOP} when disabled (no clock
+   * read, nothing bound).
+   */
+  public static Phases start(String tag, String[] fields, long slot, ForgeTelemetrySink sink) {
+    if (!enabled) {
+      return NOOP;
+    }
+    Phases p = new Phases(tag, slot, sink, fields);
+    p.begin();
+    CURRENT.set(p);
+    return p;
+  }
+
+  /** The run bound to this thread, or {@link #NOOP}. */
+  public static Phases current() {
+    if (!enabled) {
+      return NOOP;
+    }
+    Phases p = CURRENT.get();
+    return p == null ? NOOP : p;
+  }
+
+  /** A single-consumer daemon sink for callers that have no telemetry sink of their own. */
+  public static ForgeTelemetrySink asyncSink() {
+    ExecutorService e = asyncExecutor;
+    if (e == null) {
+      synchronized (ForgePhaseTimers.class) {
+        e = asyncExecutor;
+        if (e == null) {
+          e =
+              Executors.newSingleThreadExecutor(
+                  r -> {
+                    Thread t = new Thread(r, "forge-phase-timers");
+                    t.setDaemon(true);
+                    return t;
+                  });
+          asyncExecutor = e;
+        }
+      }
+    }
+    final ExecutorService exec = e;
+    return task -> {
+      try {
+        exec.execute(task);
+      } catch (RuntimeException rejected) {
+        // telemetry must never break a forge
+      }
+    };
+  }
+
+  private static long jvmGcMillis() {
+    long total = 0;
+    for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
+      long t = b.getCollectionTime();
+      if (t > 0) {
+        total += t;
+      }
+    }
+    return total;
+  }
+
+  /** One measured run. */
+  public static final class Phases {
+    private final String tag;
+    private final long slot;
+    private final ForgeTelemetrySink sink;
+    private final Map<String, Long> nanos = new LinkedHashMap<>();
+    private long start;
+    private long last;
+    private long gcStart;
+
+    private Phases(String tag, long slot, ForgeTelemetrySink sink, String[] fields) {
+      this.tag = tag;
+      this.slot = slot;
+      this.sink = sink;
+      for (String f : fields) {
+        nanos.put(f, 0L);
+      }
+    }
+
+    private void begin() {
+      gcStart = gcMillis.getAsLong();
+      start = clock.getAsLong();
+      last = start;
+    }
+
+    /** Charge the time since the previous mark to {@code name}. */
+    public void mark(String name) {
+      if (this == NOOP) {
+        return;
+      }
+      long now = clock.getAsLong();
+      nanos.merge(name, now - last, Long::sum);
+      last = now;
+    }
+
+    /** Emit the one line (asynchronously) and unbind from the thread. */
+    public void finish() {
+      if (this == NOOP) {
+        return;
+      }
+      long end = clock.getAsLong();
+      long gc = gcMillis.getAsLong() - gcStart;
+      CURRENT.remove();
+      StringBuilder sb = new StringBuilder("⏱️  ").append(tag).append(" slot=").append(slot);
+      for (Map.Entry<String, Long> e : nanos.entrySet()) {
+        sb.append(' ').append(e.getKey()).append('=').append(ms(e.getValue()));
+      }
+      sb.append(" gc=").append(ms(gc * 1_000_000L));
+      sb.append(" total=").append(ms(end - start)).append(" ms");
+      final String line = sb.toString();
+      try {
+        sink.submit(
+            () -> {
+              LOG.log(System.Logger.Level.INFO, line);
+              java.util.function.Consumer<String> tap = lineTap;
+              if (tap != null) {
+                tap.accept(line);
+              }
+            });
+      } catch (RuntimeException ignored) {
+        // telemetry must never break a forge
+      }
+    }
+
+    private static String ms(long ns) {
+      return String.format(java.util.Locale.ROOT, "%.1f", ns / 1_000_000.0);
+    }
+  }
+}

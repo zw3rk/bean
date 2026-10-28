@@ -45,6 +45,7 @@ import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
+import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.node.forge.ForgeServeMain;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import com.zw3rk.bean.node.forge.PoolKeys;
@@ -594,10 +595,14 @@ final class ProducerWiring {
     if (probe != null) {
       probe.run();
     }
+    final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
+    ph.mark("packPre"); // the probe and argument setup
     BlockPacker.Packed<Mempool.Tx> packed =
         packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes, format);
+    ph.mark("pack");
     List<Mempool.Tx> forgeable =
         Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState);
+    ph.mark("retainForgeable");
     if (forgeable.size() == packed.selected().size()) {
       return new Rechecked(packed, java.util.Set.of());
     }
@@ -614,8 +619,10 @@ final class ProducerWiring {
         }
       }
     }
-    return new Rechecked(
-        packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes, format), dropped);
+    BlockPacker.Packed<Mempool.Tx> repacked =
+        packMempoolSnapshotForForge(forgeable, limits, extraBodyBytes, format);
+    ph.mark("repack");
+    return new Rechecked(repacked, dropped);
   }
 
   /**
@@ -1430,12 +1437,14 @@ final class ProducerWiring {
     // source with the tracker), so a hit is a wiring bug.
     final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknown =
         new java.util.concurrent.atomic.AtomicBoolean();
-    return (slot, ctx) -> {
+    final BodyBuilder core = (slot, ctx) -> {
+      final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
       // list was validated under the previous parameters — packing it would sign a stale tx.
       long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
+      ph.mark("snapshot");
       int held = heldSnapshot.size();
       ForgeTelemetrySink sink = ctx.sink();
       if (!armed) {
@@ -1475,6 +1484,7 @@ final class ProducerWiring {
                 .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
                 .toList();
       }
+      ph.mark("reservedFilter");
       // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
       // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
       // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
@@ -1497,15 +1507,18 @@ final class ProducerWiring {
         }
         forgeSnapshot = unbenched;
       }
+      ph.mark("poisonFilter");
       // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and the
       // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction
       // held
       // across a quiet window is otherwise signed into a block every stock node rejects.
       forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
+      ph.mark("validAtSlot");
       // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged against
       // the unfiltered held set, such a child is withheld too — before packing AND before the EB
       // overflow split, so it rides neither the RB body nor bean's own announced EB.
       forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
+      ph.mark("descendants");
       if (forgeSnapshot.isEmpty()) {
         ctx.defer(s -> lastBoundaryEmpty.set(-1L)); // every transaction filtered: not a repeated boundary body
         ctx.defer(s -> consecutiveEpochUnknown.set(0L));
@@ -1523,6 +1536,7 @@ final class ProducerWiring {
       if (!ctx.live() && parentState != null) {
         parentState = parentState.withRefusals(ctx.scratch); // counted at the slot, on a hit
       }
+      ph.mark("forgeState");
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
@@ -1650,6 +1664,7 @@ final class ProducerWiring {
           && parentState != null
           && (ticked.major() != parentState.protocolMajor()
               || !java.util.Objects.equals(ticked.params(), parentState.pparams()))) {
+        ph.mark("rejudge"); // the rules-for-slot lookup
         List<Mempool.Tx> rejudged =
             mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
         if (rejudged == null) {
@@ -1661,10 +1676,13 @@ final class ProducerWiring {
         forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
         parentState = parentState.under(ticked.params(), ticked.major());
         major = ticked.major();
+        ph.mark("rejudge");
       }
       List<Mempool.Tx> bodyCandidates =
           retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
+      ph.mark("refScriptBudget");
       bodyCandidates = withholdDescendantsOfWithheld(heldSnapshot, bodyCandidates, slot, sink);
+      ph.mark("descendants");
       // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
       // under the previous epoch; packing it would sign a stale body (WS23).
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -1685,12 +1703,14 @@ final class ProducerWiring {
       // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for size"
       // and must not ride bean's own EB (stock voters judge the EB against the same state that made
       // the re-check drop it), nor may anything that spends its outputs.
+      ph.mark("packTail"); // the gap between the pack call returning and the share
       List<Mempool.Tx> overflow =
           ebOverflowShare(
               excluding(forgeSnapshot, rechecked.droppedByRecheck()), packed.selected());
       overflow =
           withholdDescendantsOf(
               new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
+      ph.mark("ebShare");
       // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
       // that fits rides the EB; the rest waits for a later block or EB.
       if (ebRefScriptCap != null) {
@@ -1704,6 +1724,7 @@ final class ProducerWiring {
                 slot,
                 sink);
       }
+      ph.mark("ebRefScriptCap");
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -1742,6 +1763,18 @@ final class ProducerWiring {
                         packed.droppedForExUnits())));
       }
       return packed.rawTxs();
+    };
+    // Default-off phase timers: one line per body build (see ForgePhaseTimers); disabled, the
+    // wrapper adds no clock read.
+    return (slot, ctx) -> {
+      final ForgePhaseTimers.Phases phases =
+          ForgePhaseTimers.start(
+              ForgePhaseTimers.BODY_TAG, ForgePhaseTimers.BODY_FIELDS, slot, ctx.sink());
+      try {
+        return core.build(slot, ctx);
+      } finally {
+        phases.finish();
+      }
     };
   }
 

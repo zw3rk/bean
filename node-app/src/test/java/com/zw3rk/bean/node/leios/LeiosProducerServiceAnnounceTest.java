@@ -211,6 +211,62 @@ final class LeiosProducerServiceAnnounceTest {
         1, mempool.snapshot().size(), "publishing an announcement stays non-destructive");
   }
 
+  private LeiosProducerService phaseTimerService(Mempool mempool) {
+    byte[] p0 = pool(1);
+    return LeiosProducerService.build(
+            0,
+            LeiosTestStake.DEVNET_EPOCHS,
+            LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+            LeiosTestStake.operators(List.of(p0)),
+            List.of(p0),
+            PARAMS,
+            mempool,
+            new LeiosProducerStore())
+        .orElseThrow();
+  }
+
+  @Test
+  void phaseTimersEmitTheEbLineWithEveryFieldWhenEnabled() throws Exception {
+    Mempool mempool = armedMempool(filled(32, 0x0E));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    var lines = new java.util.concurrent.LinkedBlockingQueue<String>();
+    int[] reads = {0};
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        true, () -> ++reads[0] * 1_000_000L, () -> 0L);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(lines::add);
+    try {
+      svc.reserveOverflowAnnouncement(700, mempool.snapshot()).orElseThrow();
+      String line = lines.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertTrue(line != null && line.contains("forge-eb-phases slot=700 "), String.valueOf(line));
+      for (String f : com.zw3rk.bean.node.forge.ForgePhaseTimers.EB_FIELDS) {
+        assertTrue(line.contains(" " + f + "="), f + " missing in " + line);
+      }
+      assertTrue(line.contains(" gc=") && line.contains(" total="), line);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
+  @Test
+  void phaseTimersReadNoClockWhenDisabled() throws Exception {
+    Mempool mempool = armedMempool(filled(32, 0x0F));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    var lines = new java.util.concurrent.LinkedBlockingQueue<String>();
+    int[] reads = {0};
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        false, () -> ++reads[0], () -> ++reads[0]);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(lines::add);
+    try {
+      svc.reserveOverflowAnnouncement(701, mempool.snapshot()).orElseThrow();
+      assertEquals(0, reads[0], "disabled: no clock or GC read");
+      assertTrue(lines.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS) == null);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
   /** Reflectively reach the (private) commit/abort callbacks of a reservation. */
   private static void invoke(Object target, String method) {
     try {

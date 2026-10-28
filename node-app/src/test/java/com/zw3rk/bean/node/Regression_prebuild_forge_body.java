@@ -527,6 +527,46 @@ final class Regression_prebuild_forge_body {
       System.setErr(oldErr);
     }
     return java.util.Arrays.asList(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"));
+  // ── default-off per-phase timers ──────────────────────────────────────────────────────────────
+
+  @Test
+  void phaseTimersEmitOneLineWithEveryFieldWhenEnabled() {
+    AtomicInteger reads = new AtomicInteger();
+    List<String> out = new ArrayList<>();
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        true, () -> reads.incrementAndGet() * 1_000_000L, () -> 0L);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(out::add);
+    try {
+      Rig rig = new Rig(0L, 1 << 20, manyTxs(4, -1));
+      rig.body.supplier().apply(10L);
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+    assertEquals(1, out.size(), out.toString());
+    String line = out.get(0);
+    assertTrue(line.contains("forge-phases slot=10 "), line);
+    for (String f : com.zw3rk.bean.node.forge.ForgePhaseTimers.BODY_FIELDS) {
+      assertTrue(line.contains(" " + f + "="), f + " missing in " + line);
+    }
+    assertTrue(line.contains(" gc=") && line.contains(" total="), line);
+    assertTrue(line.contains(" pack=") && !line.contains(" pack=0.0 "), line);
+  }
+
+  @Test
+  void phaseTimersReadNoClockAndEmitNothingWhenDisabled() {
+    AtomicInteger reads = new AtomicInteger();
+    List<String> out = new ArrayList<>();
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        false, () -> reads.incrementAndGet() * 1L, () -> reads.incrementAndGet() * 1L);
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.tapLinesForTest(out::add);
+    try {
+      Rig rig = new Rig(0L, 1 << 20, manyTxs(4, -1));
+      assertFalse(rig.body.supplier().apply(10L).isEmpty());
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+    assertEquals(0, reads.get(), "disabled: no clock and no GC read");
+    assertTrue(out.isEmpty(), out.toString());
   }
 
   /** BeanLoggerFinder routes System.Logger to stdout/stderr: run {@code body}, return its lines. */
