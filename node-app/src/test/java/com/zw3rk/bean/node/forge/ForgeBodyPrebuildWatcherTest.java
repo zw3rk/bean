@@ -157,31 +157,38 @@ final class ForgeBodyPrebuildWatcherTest {
   // -------------------------------------------------------------
 
   @Test
-  void theWatcherThreadRebuildsOnAPublishThenLeavesAtTheBoundaryWithoutSpinning() throws Exception {
+  void theWatcherThreadRebuildsOnAPublishThenLeavesOnceTheBoundaryPassesWithoutSpinning()
+      throws Exception {
     Mempool mempool = mempool();
     CountingSignal signal = new CountingSignal(mempool);
     World w = new World();
     ForgeBodyPrebuild pb =
         new ForgeBodyPrebuild(400L, w::key, w::compute, w.stats, null); // real worker + watcher
     pb.armRearm(signal);
-    Instant start = Instant.now().plusMillis(700);
+    // The boundary is a fake clock's, an hour away: nothing here depends on real time passing.
+    Instant base = Instant.parse("2026-01-01T00:00:00Z");
+    Instant start = base.plus(Duration.ofHours(1));
+    AtomicReference<Instant> now = new AtomicReference<>(base);
 
-    pb.prebuild(SLOT, start, Instant::now);
+    pb.prebuild(SLOT, start, now::get);
     assertTrue(w.computed.tryAcquire(10, TimeUnit.SECONDS), "the first build ran");
     await(() -> pb.watchingForTest() == 1, "the watcher blocks on the reconcile signal");
 
     w.adopt(mempool, "B"); // wakes the blocked watcher, which requests the rebuild
     assertTrue(w.computed.tryAcquire(10, TimeUnit.SECONDS), "the publish triggered a rebuild");
     assertEquals(2, w.computes.get());
+    await(() -> pb.watchingForTest() == 1, "the watcher blocks again after the publish");
 
-    // The thread leaves watch() at the boundary on its own.
-    await(() -> pb.watchingForTest() == 0, "the watcher leaves at the boundary");
+    // The boundary passes (fake clock); one more publish wakes the watcher, which leaves.
+    now.set(start.plusSeconds(1));
+    mempool.publishRevalidatedAt(new LedgerPoint(9L, new byte[32]));
+    await(() -> pb.watchingForTest() == 0, "the watcher leaves once the boundary has passed");
     int awaitsAtExit = signal.awaits.get();
-    assertTrue(
-        awaitsAtExit <= 4, "woken by the publish and the deadline, not spinning: " + awaitsAtExit);
+    assertTrue(awaitsAtExit <= 4, "woken by the two publishes, not spinning: " + awaitsAtExit);
     Thread.sleep(50);
     assertEquals(awaitsAtExit, signal.awaits.get(), "no busy loop after the boundary");
 
+    now.set(base); // the slot is consulted: the rebuilt body is served
     ForgeBodyPrebuild.Take take = pb.take(SLOT);
     assertEquals("hit", take.status());
     assertEquals("B", take.built().preparedEb(), "the rebuilt body is on the new tip");
@@ -196,7 +203,7 @@ final class ForgeBodyPrebuildWatcherTest {
     ForgeBodyPrebuild pb = new ForgeBodyPrebuild(400L, w::key, w::compute, w.stats, null);
     pb.armRearm(signal);
 
-    pb.prebuild(SLOT, Instant.now().plus(Duration.ofSeconds(60)), Instant::now);
+    pb.prebuild(SLOT, Instant.now().plus(Duration.ofHours(1)), Instant::now);
     await(() -> pb.watchingForTest() == 1, "the watcher is blocked far from the boundary");
 
     pb.close(); // shutdownNow interrupts the blocked await
@@ -211,7 +218,7 @@ final class ForgeBodyPrebuildWatcherTest {
     World w = new World();
     ForgeBodyPrebuild pb = new ForgeBodyPrebuild(400L, w::key, w::compute, w.stats, null);
     pb.armRearm(new CountingSignal(mempool));
-    pb.prebuild(SLOT, Instant.now().plus(Duration.ofSeconds(60)), Instant::now);
+    pb.prebuild(SLOT, Instant.now().plus(Duration.ofHours(1)), Instant::now);
     assertTrue(w.computed.tryAcquire(10, TimeUnit.SECONDS));
     await(() -> pb.watchingForTest() == 1, "watching");
 
@@ -236,7 +243,7 @@ final class ForgeBodyPrebuildWatcherTest {
     pb.take(SLOT);
     pb.prebuild(SLOT);
     assertEquals(1, w.computes.get(), "master builds for a slot already consulted");
-    pb.prebuild(SLOT, Instant.now().plusSeconds(1), Instant::now);
+    pb.prebuild(SLOT, Instant.now().plus(Duration.ofHours(1)), Instant::now);
     assertEquals(2, w.computes.get());
     assertEquals("hit", pb.take(SLOT).status());
   }
@@ -266,7 +273,8 @@ final class ForgeBodyPrebuildWatcherTest {
     ForgeBodyPrebuild pb = new ForgeBodyPrebuild(400L, w::key, w::compute, w.stats, queued::add);
     pb.armRearm(new CountingSignal(mempool()));
 
-    pb.prebuild(SLOT, Instant.now().plusSeconds(1), Instant::now); // accepted, not yet running
+    pb.prebuild(
+        SLOT, Instant.now().plus(Duration.ofHours(1)), Instant::now); // accepted, not yet running
     assertEquals(1, queued.size());
     assertEquals("miss(inflight)", pb.take(SLOT).status()); // the slot fires first
     queued.get(0).run(); // the worker now starts: it must not publish for the consumed slot
@@ -278,7 +286,7 @@ final class ForgeBodyPrebuildWatcherTest {
   void aFollowUpThatCannotFinishInTimeIsCountedLateAndNeverRuns() {
     World w = new World();
     AtomicLong msLeft = new AtomicLong(400);
-    Instant start = Instant.now().plusSeconds(1);
+    Instant start = Instant.now().plus(Duration.ofHours(1));
     ForgeBodyPrebuild pb = new ForgeBodyPrebuild(400L, w::key, w::compute, w.stats, Runnable::run);
     Mempool mempool = mempool();
     pb.armRearm(new CountingSignal(mempool));
@@ -309,7 +317,7 @@ final class ForgeBodyPrebuildWatcherTest {
           pb.close();
         });
 
-    pb.prebuild(SLOT, Instant.now().plusSeconds(1), Instant::now);
+    pb.prebuild(SLOT, Instant.now().plus(Duration.ofHours(1)), Instant::now);
 
     assertEquals(1, w.computes.get());
     assertEquals(1L, w.stats.rearms("dropped"));

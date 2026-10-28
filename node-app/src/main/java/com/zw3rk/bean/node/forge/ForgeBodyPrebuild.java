@@ -180,7 +180,13 @@ public final class ForgeBodyPrebuild {
       rearms.computeIfAbsent(result, r -> new AtomicLong()).incrementAndGet();
     }
 
-    /** Re-arm decisions by result: {@code started} or {@code late} (not enough time left). */
+    /**
+     * Re-arm decisions by result: {@code started} (a rebuild was requested), {@code late} (not
+     * enough time left, either at the trigger or when the queued follow-up came up) and {@code
+     * dropped} (the follow-up's slot was consumed, or the pre-build closed). Follow-ups that did
+     * not run are counted on top of their {@code started}, so rebuilds = started - late(follow-up)
+     * - dropped.
+     */
     public long rearms(String result) {
       AtomicLong n = rearms.get(result);
       return n == null ? 0L : n.get();
@@ -217,7 +223,10 @@ public final class ForgeBodyPrebuild {
                       .append(e.getValue().get())
                       .append('\n'));
       if (!rearms.isEmpty()) {
-        sb.append("# HELP bean_forge_prebuild_rearm_total Pre-build re-arms, by result\n")
+        sb.append(
+                "# HELP bean_forge_prebuild_rearm_total Pre-build re-arms, by result: started"
+                    + " (requested), late (too little time), dropped (slot consumed or closed);"
+                    + " rebuilds = started - late(follow-up) - dropped\n")
             .append("# TYPE bean_forge_prebuild_rearm_total counter\n");
         rearms.entrySet().stream()
             .sorted(Map.Entry.comparingByKey())
