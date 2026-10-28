@@ -123,6 +123,7 @@ public final class ForgeBodyPrebuild {
   private final AtomicLong inflightSlot = new AtomicLong(Long.MIN_VALUE);
   private volatile String lastStatus = "off";
   private ExecutorService executor; // lazily created, guarded by this
+  private final java.util.concurrent.Executor runner; // null in production: the lazy worker
 
   /**
    * @param prebuildMs lead time before the boundary; {@code <= 0} disables everything
@@ -131,6 +132,20 @@ public final class ForgeBodyPrebuild {
    */
   public ForgeBodyPrebuild(
       long prebuildMs, LongFunction<ForgeBodyKey> keyAt, LongFunction<Built> compute, Stats stats) {
+    this(prebuildMs, keyAt, compute, stats, null);
+  }
+
+  /**
+   * As above, running the pre-build on {@code runner} instead of the worker thread (tests pass a
+   * same-thread executor to make the trigger instant deterministic); null keeps the worker.
+   */
+  ForgeBodyPrebuild(
+      long prebuildMs,
+      LongFunction<ForgeBodyKey> keyAt,
+      LongFunction<Built> compute,
+      Stats stats,
+      java.util.concurrent.Executor runner) {
+    this.runner = runner;
     this.prebuildMs = Math.max(0L, prebuildMs);
     this.keyAt = keyAt;
     this.compute = compute;
@@ -169,7 +184,7 @@ public final class ForgeBodyPrebuild {
       return;
     }
     try {
-      executor().execute(() -> prebuildNow(slot));
+      (runner != null ? runner : executor()).execute(() -> prebuildNow(slot));
     } catch (RuntimeException e) {
       inflightSlot.set(Long.MIN_VALUE);
     }
@@ -182,7 +197,8 @@ public final class ForgeBodyPrebuild {
               r -> {
                 Thread t = new Thread(r, "forge-prebuild");
                 t.setDaemon(true);
-                // WS78: node-wide: an unhandled failure halts (task failures are caught and logged).
+                // WS78: node-wide: an unhandled failure halts (task failures are caught and
+                // logged).
                 t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
                 return t;
               });
