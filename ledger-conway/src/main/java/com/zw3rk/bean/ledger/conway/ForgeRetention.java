@@ -223,21 +223,22 @@ final class ForgeRetention {
         continue;
       }
       if (parentStateValidator != null) {
-        // E26: a reference input must exist in the UTxO the transaction is applied to. The
-        // mempool's own check ran against the tip it had reconciled; this body is judged
-        // against the parent's base as the forge sees it now, so a reference input an adopted
-        // block spent since is gone here. forgeUtxo carries the outputs and spends of the kept
-        // predecessors (applyDeltaTo below), which resolves in-block chaining in packing order.
-        Transaction.Input lostReference = missingReferenceInput(tx, forgeUtxo);
-        if (lostReference != null) {
+        // E26: every spend, reference and collateral input must exist in the UTxO the
+        // transaction is applied to. The mempool's own check ran against the tip it had
+        // reconciled; this body is judged against the parent's base as the forge sees it now, so
+        // an input an adopted block spent since is gone here. forgeUtxo carries the outputs and
+        // spends of the kept predecessors (applyDeltaTo below), which resolves in-block chaining
+        // in packing order.
+        Transaction.Input lostInput = missingInput(tx, forgeUtxo);
+        if (lostInput != null) {
           LOG.log(
               System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
                   + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                  + " before signing: its reference input "
-                  + Mempool.shortId(HEX.formatHex(lostReference.txIdReadOnly()))
+                  + " before signing: its input "
+                  + Mempool.shortId(HEX.formatHex(lostInput.txIdReadOnly()))
                   + "#"
-                  + lostReference.index()
+                  + lostInput.index()
                   + " is not in the UTxO it is applied to (BadInputsUTxO, E26)");
           continue;
         }
@@ -732,39 +733,42 @@ final class ForgeRetention {
   }
 
   /**
-   * E26: the first reference input of {@code tx} that {@code utxo} cannot resolve, or null. Index
-   * only ({@code containsKey}), one probe per distinct input. Cardano-ledger {@code a8202cd7f3},
-   * {@code Babbage/Rules/Utxo.hs:388-390} (inherited by Conway and Dijkstra): {@code (spendInputs
-   * ∪ collInputs ∪ refInputs) ⊆ dom utxo}, with {@code utxo} the state after the block's earlier
-   * transactions. Overlap between spend and reference inputs is allowed from protocol 11 ({@code
-   * disjointRefInputs}, {@code Utxo.hs:222-224}, enforces it for 9 and 10 only), and this check
-   * runs before the transaction's own spends are applied, so a spend of its own reference input is
-   * not a miss. An input produced by an earlier level of the same transaction is skipped: the
-   * levels apply together.
+   * E26: the first spend, reference or top-level collateral input of {@code tx} that {@code utxo}
+   * cannot resolve, or null. Index only ({@code containsKey}), one probe per distinct input.
+   *
+   * <p>Cardano-ledger {@code a8202cd7f3}: {@code (spendInputs ∪ collInputs ∪ refInputs) ⊆ dom
+   * utxo} ({@code Babbage/Rules/Utxo.hs:388-390}, inherited by Conway). For a Dijkstra hierarchy
+   * both the parent ({@code Dijkstra/Rules/Utxo.hs:388-389}, {@code allInputs ⊆ dom utxo0}) and
+   * each sub-transaction ({@code SubUtxo.hs:247}, inputs ∪ refInputs ⊆ {@code dom originalUtxo})
+   * resolve against the UTxO <b>before the whole hierarchy</b>, so a level's input is never
+   * satisfied by an earlier level's output: no skip for intra-hierarchy producers. Overlap between
+   * spend and reference inputs is allowed from protocol 11 ({@code disjointRefInputs}, {@code
+   * Babbage/Rules/Utxo.hs:222-226}, covers 9 and 10 only), so one input in both lists is one probe.
+   * The shape mirrors {@code Mempool.adoptionInputs}.
    */
-  private static Transaction.Input missingReferenceInput(
-      Tx tx, Map<Transaction.Input, UtxoEntry> utxo) {
-    List<TxLevelProjection.TxLevel> levels = tx.levels();
-    Set<String> producedSoFar = levels.size() > 1 ? new java.util.HashSet<>() : null;
-    Set<Transaction.Input> seen = null;
-    for (TxLevelProjection.TxLevel level : levels) {
-      List<Transaction.Input> refs = level.referenceInputs();
-      if (refs.size() > 1 && seen == null) {
-        seen = new java.util.HashSet<>();
+  private static Transaction.Input missingInput(Tx tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    Set<Transaction.Input> seen = new java.util.HashSet<>();
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      Transaction levelTx = level.conway();
+      Transaction.Input missing = firstMissing(levelTx.inputs(), seen, utxo);
+      if (missing == null) {
+        missing = firstMissing(levelTx.referenceInputs(), seen, utxo);
       }
-      for (Transaction.Input in : refs) {
-        if (seen != null && !seen.add(in)) {
-          continue;
-        }
-        if (producedSoFar != null && producedSoFar.contains(HEX.formatHex(in.txIdReadOnly()))) {
-          continue;
-        }
-        if (!utxo.containsKey(in)) {
-          return in;
-        }
+      if (missing != null) {
+        return missing;
       }
-      if (producedSoFar != null) {
-        producedSoFar.add(HEX.formatHex(level.txId()));
+    }
+    Transaction.Collateral collateral = tx.transaction().collateral();
+    return collateral == null ? null : firstMissing(collateral.inputs(), seen, utxo);
+  }
+
+  private static Transaction.Input firstMissing(
+      List<Transaction.Input> inputs,
+      Set<Transaction.Input> seen,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    for (Transaction.Input in : inputs) {
+      if (seen.add(in) && !utxo.containsKey(in)) {
+        return in;
       }
     }
     return null;
