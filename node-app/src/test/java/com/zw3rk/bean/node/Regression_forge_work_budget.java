@@ -256,25 +256,40 @@ final class Regression_forge_work_budget {
     // Reads outside the two walks come from the pre-sign re-check of each PACKED tx
     // (ForgeRetention.retainForgeable -> requireParentStateRules: LedgerValidator.coinSides and
     // assetMismatch resolve each input through OverlayUtxoMap.get -> base.get). Counted separately
-    // and bounded at 3 base reads per packed input; the walks keep their own bounds above.
+    // and bounded at 3 base reads per packed input; the walks keep their own bounds above. E26 adds
+    // one existence probe per distinct spend, reference and collateral input of a packed tx
+    // (ForgeRetention.missingInput), so the bound is 4 per packed spend input plus one per
+    // reference and collateral input.
     java.util.Set<String> packed = new java.util.HashSet<>();
     for (RawTx r : body) {
       packed.add(HexFormat.of().formatHex(r.body()));
     }
     long packedInputs = 0;
+    long packedExtraProbes = 0;
     for (Mempool.Tx t : rig.fx.txs) {
       if (packed.contains(HexFormat.of().formatHex(t.rawBody()))) {
         packedInputs += t.transaction().inputs().size();
+        packedExtraProbes +=
+            t.transaction().inputs().size() + t.transaction().referenceInputs().size();
+        if (t.transaction().collateral() != null) {
+          packedExtraProbes += t.transaction().collateral().inputs().size();
+        }
       }
     }
     long recheckGets = totalGets - rbLookups - ebLookups;
     System.out.printf(
         "forge work budget: recheck reads=%d for %d packed inputs (bound %d)%n",
-        recheckGets, packedInputs, 3 * packedInputs);
+        recheckGets, packedInputs, 3 * packedInputs + packedExtraProbes);
     assertTrue(packedInputs > 0, "fixture: some txs are packed");
     assertTrue(
-        recheckGets <= 3 * packedInputs,
-        "re-check reads " + recheckGets + " > 3 per packed input (" + packedInputs + ")");
+        recheckGets <= 3 * packedInputs + packedExtraProbes,
+        "re-check reads "
+            + recheckGets
+            + " > 3 per packed input plus the E26 probes ("
+            + packedInputs
+            + ", "
+            + packedExtraProbes
+            + ")");
   }
 
   // ── (b) a pre-build hit does no slot-time work ────────────────────────────────────────────────

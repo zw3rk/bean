@@ -168,12 +168,16 @@ final class Regression_j4_w41_held_tx_levels_mempool_forge {
             filled(32, 0x31),
             List.of(new Transaction.Input(filled(32, 0x01), 0)),
             new Certificates(0, 0, false, 0L, 0L, List.of(new Cert.PoolRetire(poolId, 10L))));
+    // The parent spends a chain input of its own: a level never resolves against an earlier
+    // level's output (cardano-ledger a8202cd7f3 Dijkstra/Rules/Utxo.hs:388-389), and E26 now
+    // checks that, so a chained fixture would be dropped for the wrong reason.
     Transaction topPlain =
-        simpleTx(filled(32, 0x32), List.of(new Transaction.Input(filled(32, 0x31), 0)));
+        simpleTx(filled(32, 0x32), List.of(new Transaction.Input(filled(32, 0x02), 0)));
     Mempool.Tx hierarchyRetireAt10 = hierarchyTx(subWithRetireEpoch10, topPlain);
 
     Map<Transaction.Input, UtxoEntry> baseUtxo = new HashMap<>();
     baseUtxo.put(new Transaction.Input(filled(32, 0x01), 0), UtxoEntry.ofCoin(5_000_000L));
+    baseUtxo.put(new Transaction.Input(filled(32, 0x02), 0), UtxoEntry.ofCoin(5_000_000L));
     ProtocolParams pparams =
         new ProtocolParams(
             0L,
