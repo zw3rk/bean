@@ -125,8 +125,8 @@ final class SpeculativeShadow {
       StringBuilder sb =
           new StringBuilder(
               "# HELP bean_forge_speculative_total Shadow-mode speculative build on the pending"
-                  + " parent, by result (agree/disagree:<reason>/ineligible:<reason>/built/...)\\n"
-                  + "# TYPE bean_forge_speculative_total counter\\n");
+                  + " parent, by result (agree/disagree:<reason>/ineligible:<reason>/built/...)\n"
+                  + "# TYPE bean_forge_speculative_total counter\n");
       counts.entrySet().stream()
           .sorted(Map.Entry.comparingByKey())
           .forEach(
@@ -276,11 +276,19 @@ final class SpeculativeShadow {
     armedStart = slotStart;
     armedClock = clock;
     armedSlot = slot;
+    stats.inc("armed"); // silence is never ambiguous: every arm is counted, with what it found
     // Only a block that is STILL pending: in steady state the feed's latest is the last fetched
     // block, already adopted by now, and registering it would make almost every led slot look
     // eligible and disagree.
     PendingParent latest = feed == null ? null : feed.latest();
-    if (latest != null && latest.slot() < slot && stillPending(latest)) {
+    if (latest == null) {
+      stats.inc("arm:no-latest"); // the follow path has offered nothing since boot
+    } else if (latest.slot() >= slot) {
+      stats.inc("arm:latest-not-before-slot");
+    } else if (!stillPending(latest)) {
+      stats.inc("arm:latest-adopted"); // the steady state: the last offer is already our tip
+    } else {
+      stats.inc("arm:latest-pending");
       onOffer(latest);
     }
   }
@@ -310,7 +318,12 @@ final class SpeculativeShadow {
   /** A feed subscriber: H is a candidate iff it is from before the armed slot. */
   private void onOffer(PendingParent h) {
     long armed = armedSlot;
-    if (armed == NONE || h.slot() >= armed) {
+    if (armed == NONE) {
+      return; // this pool was never armed: not its offer (every pool subscribes)
+    }
+    stats.inc("offer:received-armed");
+    if (h.slot() >= armed) {
+      stats.inc("offer:not-before-armed-slot");
       return;
     }
     onPendingParent(armed, h);

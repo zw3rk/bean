@@ -51,14 +51,22 @@ final class PendingParentOffers {
    */
   static void offerFetched(ChainDb chainDb, BlockHeader header, BlockView view) {
     PendingParentFeed feed = PendingParentFeed.shared();
+    if (!feed.attached()) {
+      return; // shadow off: no work, no counters
+    }
+    SpeculativeShadow.Stats stats = ProducerWiring.SPECULATIVE_STATS;
+    stats.inc("follow:fetched");
     if (!feed.hasSubscribers()) {
+      stats.inc("follow:no-subscriber");
       return;
     }
     try {
       Optional<StoredBlock> tip = chainDb.tip();
       if (tip.isEmpty() || !Arrays.equals(tip.get().hash(), header.prevHash())) {
-        return; // not the pending block above our tip
+        stats.inc("follow:not-above-tip"); // a fork or a deeper run: not the pending block
+        return;
       }
+      stats.inc("follow:offered");
       feed.offer(
           new PendingParent(
               header.headerHash(),
@@ -70,6 +78,7 @@ final class PendingParentOffers {
               feed.isOwnIssuer(header.issuerVkeyHash()),
               lazyTxs(view)));
     } catch (RuntimeException e) {
+      stats.inc("follow:error");
       // the seam must never disturb the follow path
     }
   }

@@ -716,6 +716,8 @@ final class Regression_speculative_parent_scenarios {
     w.triggerPrebuild(); // the arm: latest is no longer pending
     w.atSlot(); // the slot forges on H
     spec.sweep(SLOT + 1);
+    assertEquals(1, dc("armed"));
+    assertEquals(1, dc("arm:latest-adopted"), "the arm says WHY nothing was registered");
     assertEquals(0, dc("eligible"), spec.stats().snapshot().toString());
     assertEquals(0, dc("built"));
     assertEquals(0, dc("ineligible:parent-not-tip"));
@@ -758,6 +760,34 @@ final class Regression_speculative_parent_scenarios {
     assertEquals(1, w.queue.size(), "the plain build is queued right behind it");
     w.body.prebuild().close();
     spec.close();
+  }
+
+  @Test
+  void anArmWithNothingOnTheFeedIsCountedAsSuch_silenceIsNeverAmbiguous() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World();
+    w.triggerPrebuild();
+    assertEquals(1, dc("armed"));
+    assertEquals(1, dc("arm:no-latest"));
+    // An offer after the arm is seen by the armed pool and counted.
+    w.makeH(Content.PLAIN_NO_CHILDREN);
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_NO_CHILDREN));
+    assertEquals(1, dc("offer:received-armed"));
+    w.body.prebuild().close();
+    w.body.speculative().close();
+  }
+
+  @Test
+  void theExpositionHasRealLineBreaks_helpAndTypeAreTheirOwnLines() {
+    SpeculativeShadow.Stats stats = new SpeculativeShadow.Stats();
+    stats.inc("armed");
+    String text = stats.prometheus();
+    assertFalse(text.contains("\\n"), "no literal backslash-n: " + text);
+    String[] lines = text.split("\n");
+    assertTrue(lines[0].startsWith("# HELP bean_forge_speculative_total "));
+    assertTrue(lines[1].startsWith("# TYPE bean_forge_speculative_total counter"));
+    assertEquals("bean_forge_speculative_total{result=\"armed\"} 1", lines[2]);
   }
 
   // ---- fixtures ------------------------------------------------------------------------------
