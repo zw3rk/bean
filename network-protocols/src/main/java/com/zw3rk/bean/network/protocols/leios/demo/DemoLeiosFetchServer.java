@@ -49,6 +49,14 @@ public final class DemoLeiosFetchServer {
 
     /** The raw transaction bodies of the EB at {@code point} selected by {@code bitmaps}. */
     List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps);
+
+    /**
+     * A W42 {@code MsgLeiosBlockTxs} layout this store fixes for every peer (a public listener
+     * never sees a reply to learn from). Empty, the default, keeps the per-host registry.
+     */
+    default Optional<DemoLeiosFetch.BlockTxsShape> fixedBlockTxsShape() {
+      return Optional.empty();
+    }
   }
 
   private final MuxChannel channel;
@@ -147,9 +155,11 @@ public final class DemoLeiosFetchServer {
             // reply shape this peer decodes. Answer in the shape its host has used, or the tag
             // pin until then. The node's LeiosRelayStore holds that registry.
             DemoLeiosFetch.BlockTxsShape shape =
-                wire == WireGeneration.W42
-                    ? replyShapes().answer(peer, channel.mux().peerLabel())
-                    : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
+                wire != WireGeneration.W42
+                    ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
+                    : store
+                        .fixedBlockTxsShape()
+                        .orElseGet(() -> replyShapes().answer(peer, channel.mux().peerLabel()));
             // Default-off EB phase timers: null (one volatile read) when the flag is off.
             final EbPhaseTimers phaseTimers = EbPhaseTimers.active();
             final long t0 = phaseTimers == null ? 0 : System.nanoTime();

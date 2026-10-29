@@ -156,6 +156,42 @@ public final class InboundN2nListener {
       /** Release this subscription's resources. Called at most once, on disconnect. */
       default void close() {}
     }
+
+    /**
+     * The EB body at ({@code slot}, {@code ebHash}), encoded as a {@code MsgLeiosBlock} on the
+     * listener's negotiated Leios wire ({@link Settings#leiosWire()}), or empty when this source
+     * holds none. The default (empty) keeps every existing implementor votes-only.
+     */
+    default Optional<byte[]> block(long slot, byte[] ebHash) {
+      return Optional.empty();
+    }
+
+    /**
+     * The raw transactions of the EB at ({@code slot}, {@code ebHash}) selected by {@code
+     * chunkBitmaps} (each entry {@code {chunk, bitmap}}, MSB-first as on the wire), in request
+     * order. The default (none) keeps every existing implementor votes-only.
+     */
+    default List<byte[]> txs(long slot, byte[] ebHash, long[][] chunkBitmaps) {
+      return List.of();
+    }
+
+    /**
+     * The {@code MsgLeiosBlockTxs} reply layout this source's peers decode on the W42 wire. The
+     * request does not say which one a peer speaks, so a source that knows (e.g. from the Leios
+     * build its testnet runs) states it here; the default is the tag pin, as for any store that
+     * has not observed a reply from the peer.
+     */
+    default BlockTxsShape blockTxsShape() {
+      return BlockTxsShape.TAG_PIN;
+    }
+
+    /** Mirror of the demo-wire reply layouts, kept here so no demo-wire type is public. */
+    enum BlockTxsShape {
+      /** {@code [4, [* #6.24(bytes)]]}: ouroboros-consensus 840e789b (the rc-2026w42 tag pin). */
+      TAG_PIN,
+      /** {@code [4, point, bitmaps, [* bytes]]}: consensus be822b1f (published binary). */
+      PUBLISHED
+    }
   }
 
   /**
@@ -184,7 +220,7 @@ public final class InboundN2nListener {
    *
    * @param leiosVoteSource PLAN-RELAY-leios-carriage.md §2.3/§A7: an OPTIONAL caller-supplied
    *     {@link LeiosVoteSource} to serve on mux 18 instead of the hard-coded empty {@link
-   *     LeiosRelayStore} (mux 19 stays the empty hold either way — this facade carries no bodies).
+   *     LeiosRelayStore} (mux 19 serves the source's block()/txs(), empty by default).
    *     Empty preserves today's {@code experimentalLeiosHold} semantics exactly: present ⇒ serve
    *     the caller's votes regardless of {@code experimentalLeiosHold}; empty ⇒ fall back to {@code
    *     experimentalLeiosHold} (a fresh empty {@link LeiosRelayStore}, or no Leios responders at
@@ -801,7 +837,7 @@ public final class InboundN2nListener {
       Optional<LeiosVoteSource> configuredVoteSource = settings.leiosVoteSource();
       if (configuredVoteSource.isPresent()) {
         server.leiosRelay(
-            votesOnlyServable(configuredVoteSource.get()), settings.leiosWire().limits());
+            votesOnlyServable(configuredVoteSource.get(), settings.leiosWire().limits()), settings.leiosWire().limits());
       } else if (settings.experimentalLeiosHold()) {
         // The working demo wire remains explicitly pre-freeze. This option only preserves the
         // current protocol-legal empty hold for peers that open ids 18/19. The public signature
@@ -960,7 +996,9 @@ public final class InboundN2nListener {
    * a public {@link InboundN2nListener} signature. The fetch half (mux 19) is always the empty
    * hold: this facade carries votes only.
    */
-  private static LeiosServable votesOnlyServable(LeiosVoteSource source) {
+  private static LeiosServable votesOnlyServable(
+      LeiosVoteSource source,
+      com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration wire) {
     return new LeiosServable() {
       @Override
       public DemoLeiosNotifyServer.Source notificationSource() {
@@ -969,12 +1007,37 @@ public final class InboundN2nListener {
 
       @Override
       public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
-        return Optional.empty();
+        // The source encodes on the listener's wire; a body it cannot encode or that does not
+        // decode as a MsgLeiosBlock is treated as absent (the serve loop skips a miss).
+        return source
+            .block(point.slot(), point.ebHash())
+            .flatMap(
+                bytes -> {
+                  try {
+                    return DemoLeiosFetch.decode(bytes, wire) instanceof DemoLeiosFetch.Block b
+                        ? Optional.of(b)
+                        : Optional.<DemoLeiosFetch.Block>empty();
+                  } catch (RuntimeException malformed) {
+                    return Optional.empty();
+                  }
+                });
       }
 
       @Override
       public List<byte[]> txs(DemoPoint point, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
-        return List.of();
+        long[][] raw = new long[bitmaps.size()][];
+        for (int i = 0; i < raw.length; i++) {
+          raw[i] = new long[] {bitmaps.get(i).chunk(), bitmaps.get(i).bitmap()};
+        }
+        return source.txs(point.slot(), point.ebHash(), raw);
+      }
+
+      @Override
+      public Optional<DemoLeiosFetch.BlockTxsShape> fixedBlockTxsShape() {
+        return Optional.of(
+            source.blockTxsShape() == LeiosVoteSource.BlockTxsShape.PUBLISHED
+                ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
+                : DemoLeiosFetch.BlockTxsShape.TAG_PIN);
       }
     };
   }
