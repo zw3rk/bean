@@ -451,11 +451,58 @@ final class Regression_forge_tx_facts {
     // The stale measure only ever cuts earlier: the facts build packs nothing the old build would
     // not have packed.
     assertTrue(off.containsAll(on), "the facts build packed a tx the old build did not");
-    // Whether the tx that lost its reference input is packed is NOT decided by the facts: the
-    // pre-sign re-check does not re-resolve reference inputs, so the old build packs it as well
-    // (the readiness gate, which refuses to forge from an unreconciled mempool, is what stands
-    // between this window and a block).
-    assertTrue(off.contains(lost), "documented: the old build packs it too in this window");
+    // E26: the pre-sign re-check resolves reference inputs against the parent's base, so the tx
+    // that lost its reference input is out of the body, with and without the facts, and every
+    // reference input of every packed tx resolves (the body is valid for BadInputsUTxO).
+    assertTrue(!off.contains(lost), "E26: the tx that lost its reference input is not packed");
+    assertTrue(!on.contains(lost), "E26: nor with the facts");
+    for (List<Mempool.Tx> body : List.of(on, off)) {
+      for (Mempool.Tx t : body) {
+        for (Transaction.Input ref : t.transaction().referenceInputs()) {
+          assertTrue(base.containsKey(ref), "a packed tx references a missing input");
+        }
+      }
+    }
+  }
+
+  /**
+   * E26, in-block chaining: a reference input is resolved against the UTxO <em>before</em> the
+   * transaction (cardano-ledger a8202cd7f3, Babbage/Rules/Utxo.hs:388-390), so a transaction that
+   * references an output an earlier transaction of the same body spends is a BadInputsUTxO block.
+   * The reverse order (read first, spend after) is valid, and so is spending your own reference
+   * input (the disjointness rule covers protocol 9 and 10 only).
+   */
+  @Test
+  void aReferenceInputSpentEarlierInTheSameBodyIsDroppedButReadThenSpendIsKept() {
+    CountingBase base = new CountingBase();
+    Transaction.Input shared = new Transaction.Input(filled(32, 0x91), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0x93), 0);
+    base.put(shared, UtxoEntry.ofCoin(5_000));
+    base.put(inB, UtxoEntry.ofCoin(5_000));
+    Mempool mempool = new Mempool(base, new ProtocolParams(0, 0), -1, 1 << 20);
+    Mempool.Tx reader =
+        decode(buildTx(List.of(inB), List.of(shared), List.of(), false, false, true, 1));
+    Mempool.Tx spender =
+        decode(buildTx(List.of(shared), List.of(), List.of(), false, false, true, 2));
+    assertTrue(mempool.add(reader), "fixture: reader admitted");
+    assertTrue(mempool.add(spender), "fixture: spender admitted after the reader");
+    List<Mempool.Tx> held = mempool.forgeSnapshot();
+    Mempool.ForgeValidationState state = mempool.forgeValidationState(SLOT);
+
+    List<Mempool.Tx> spendFirst =
+        Mempool.retainForgeable(held, List.of(spender, reader), null, state);
+    assertEquals(
+        List.of(spender), spendFirst, "the reader of an output spent earlier in the body is out");
+    List<Mempool.Tx> readFirst =
+        Mempool.retainForgeable(held, List.of(reader, spender), null, state);
+    assertEquals(List.of(reader, spender), readFirst, "read-then-spend is a valid order");
+
+    Mempool.Tx selfRef =
+        decode(buildTx(List.of(shared), List.of(shared), List.of(), false, false, true, 3));
+    assertEquals(
+        List.of(selfRef),
+        Mempool.retainForgeable(List.of(selfRef), List.of(selfRef), null, state),
+        "a tx may spend its own reference input (protocol >= 11)");
   }
 
   private static List<Mempool.Tx> packedOf(List<RawTx> body, List<Mempool.Tx> held) {
