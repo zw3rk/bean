@@ -738,38 +738,34 @@ public final class LeiosVoteTally {
    * #certificate(LeiosSeatEvidence)}.
    */
   public Optional<LeiosCert> certificate() {
-    if (!hasQuorum()) {
+    // ONE source of the quorum test and the own-seat drop: the snapshot. This method adds only the
+    // logging and the aggregation.
+    FullSnapshot snap = fullSnapshot();
+    if (!snap.quorum()) {
       return Optional.empty();
     }
-    java.util.NavigableMap<Integer, Accepted> bits = signatures;
     // L-VOTEID: the unrecoverable count no longer drops the own bit — any peer can raise it with
     // one re-stamped vote and so suppress this node's certification. With recovery retired,
-    // recoveredVotes stays 0 and this guard never fires: the own bit is safe only while this
+    // recoveredVotes stays 0 and the drop never fires: the own bit is safe only while this
     // node's seat order equals the network's (exact σ; WS60 §5, WS72).
-    if (ownSeat >= 0 && recoveredVotes > 0) {
+    if (snap.declined()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s)"
+                  + " show this node's committee ordering differs from the network's, so its OWN"
+                  + " seat %d is not a network seat; without that vote the remaining %d peer"
+                  + " vote(s) miss τ",
+              java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+              recoveredVotes,
+              unrecoverableVotes,
+              ownSeat,
+              snap.peerVotes()));
+      return Optional.empty();
+    }
+    if (snap.ownDropped()) {
       // This node's own seat is the ONE bit not in network space, and recovery firing is direct
-      // evidence that the two spaces differ here. Drop it and re-check quorum on what remains.
-      bits = new TreeMap<>(signatures);
-      bits.remove(ownSeat);
-      java.util.List<Integer> remaining = new ArrayList<>(bits.size());
-      for (Accepted a : bits.values()) {
-        remaining.add(a.signerSeat());
-      }
-      if (bits.isEmpty() || !committee.reachesQuorum(remaining, tauNum, tauDen)) {
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "🚫 [leios] declining to certify RB %s: %d recovered + %d unrecoverable vote(s)"
-                    + " show this node's committee ordering differs from the network's, so its OWN"
-                    + " seat %d is not a network seat; without that vote the remaining %d peer"
-                    + " vote(s) miss τ",
-                java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
-                recoveredVotes,
-                unrecoverableVotes,
-                ownSeat,
-                bits.size()));
-        return Optional.empty();
-      }
+      // evidence that the two spaces differ here.
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -779,9 +775,9 @@ public final class LeiosVoteTally {
               java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
               ownSeat,
               recoveredVotes,
-              bits.size()));
+              snap.peerVotes()));
     }
-    return assembleCertificate(bits);
+    return assemble(snap);
   }
 
   /**
@@ -792,28 +788,40 @@ public final class LeiosVoteTally {
    *     empty when there is no quorum or the own-seat drop leaves none
    */
   public record FullSnapshot(
-      int collected, boolean quorum, int committeeSize, java.util.TreeMap<Integer, byte[]> bits) {}
+      int collected,
+      boolean quorum,
+      int committeeSize,
+      java.util.TreeMap<Integer, byte[]> bits,
+      boolean declined,
+      boolean ownDropped,
+      int peerVotes) {}
 
   /**
-   * SHADOW accessor: copy the accepted entries {@link #certificate()} would aggregate (same quorum
-   * test, same own-seat drop after recovery), without aggregating and without logging. Cheap: stake
-   * arithmetic and a map copy. Call under the monitor that guards {@link #offer}; assemble with
-   * {@link #assemble} outside it.
+   * The accessor behind {@link #certificate()} and the shadow: copy the accepted entries the
+   * certificate aggregates, applying the quorum test and the own-seat drop after recovery.
+   * Aggregates nothing and logs nothing. {@code declined}: quorum was reached but the own-seat
+   * drop leaves the peers below tau (no bits). {@code ownDropped}: the own bit was dropped and the
+   * peers still reach tau. Call under the monitor that guards {@link #offer}; assemble with {@link
+   * #assemble} outside it.
    */
   public FullSnapshot fullSnapshot() {
     java.util.TreeMap<Integer, byte[]> out = new java.util.TreeMap<>();
     boolean quorum = hasQuorum();
+    boolean declined = false;
+    boolean dropped = false;
+    int peers = signatures.size();
     if (quorum) {
       java.util.NavigableMap<Integer, Accepted> bits = signatures;
-      boolean declined = false;
       if (ownSeat >= 0 && recoveredVotes > 0) {
         bits = new TreeMap<>(signatures);
         bits.remove(ownSeat);
+        peers = bits.size();
         java.util.List<Integer> remaining = new ArrayList<>(bits.size());
         for (Accepted a : bits.values()) {
           remaining.add(a.signerSeat());
         }
         declined = bits.isEmpty() || !committee.reachesQuorum(remaining, tauNum, tauDen);
+        dropped = !declined;
       }
       if (!declined) {
         for (java.util.Map.Entry<Integer, Accepted> e : bits.entrySet()) {
@@ -821,7 +829,8 @@ public final class LeiosVoteTally {
         }
       }
     }
-    return new FullSnapshot(signatures.size(), quorum, committee.size(), out);
+    return new FullSnapshot(
+        signatures.size(), quorum, committee.size(), out, declined, dropped, peers);
   }
 
   /** Assemble the certificate of a {@link FullSnapshot}; empty when it holds no bits (CRY33-1). */

@@ -4031,7 +4031,8 @@ public final class LeiosProducerService {
                           in.snapshot().committeeSize(),
                           sProven,
                           in.localSeats(),
-                          in.holdNanos()));
+                          in.holdNanos(),
+                          in.snapshot().declined()));
                 }
               } catch (RuntimeException e) {
                 LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: skipped: " + e);
