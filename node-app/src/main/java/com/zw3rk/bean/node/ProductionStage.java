@@ -235,6 +235,13 @@ final class ProductionStage {
       // node certifies nothing rather than embed a bean-local bitfield.
       leiosProducer.setSeatEvidenceSource(
           seatEvidenceSource(foldSinks.seatEvidenceBook(), chainDb));
+      // SHADOW (count only): judge the full-vote certificate like a network one, never embed it.
+      if (LeiosProducerService.CERT_SHADOW && foldSinks.ledgerCertVerifier() != null) {
+        final com.zw3rk.bean.node.leios.LeiosCertShadow certShadow =
+            new com.zw3rk.bean.node.leios.LeiosCertShadow(foldSinks.ledgerCertVerifier());
+        foldSinks.ledgerCertVerifier().setCertShadow(certShadow);
+        leiosProducer.setCertShadow(certShadow);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
