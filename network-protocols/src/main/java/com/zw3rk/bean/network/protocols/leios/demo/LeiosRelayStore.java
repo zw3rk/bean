@@ -416,6 +416,9 @@ public final class LeiosRelayStore implements LeiosServable {
     /** For an announcement, the point it announces; {@code null} for every other notification. */
     private final DemoPoint announced;
 
+    /** When the node was appended, for the default-off {@link #EB_LAG_TRACE} measurement. */
+    private final long appendedNanos = System.nanoTime();
+
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
       this(notification, delivery, null);
     }
@@ -1287,6 +1290,24 @@ public final class LeiosRelayStore implements LeiosServable {
     };
   }
 
+  /**
+   * Default-off measurement ({@code -Dcardano.bean.leios.notify.ebLagTrace=true}): how long an
+   * announcement or offer sat between being appended to the log and being handed to a subscriber's
+   * serving thread. It separates this node's queueing from the consumer's own round trips.
+   */
+  private static final boolean EB_LAG_TRACE =
+      Boolean.getBoolean("cardano.bean.leios.notify.ebLagTrace");
+
+  private static void traceEbLag(String kind, DemoPoint point, long appendedNanos) {
+    if (EB_LAG_TRACE) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "notify EB-class %s slot=%d lagMs=%d",
+              kind, point.slot(), (System.nanoTime() - appendedNanos) / 1_000_000L));
+    }
+  }
+
   /** A W41 offer part: the body ({@code MsgLeiosBlockOffer}). */
   private static final int OFFERED_BODY = 1;
 
@@ -1294,7 +1315,7 @@ public final class LeiosRelayStore implements LeiosServable {
   private static final int OFFERED_CLOSURE = 2;
 
   /** One part of one EB, to offer on a W41 connection. */
-  private record HeldPart(DemoPoint point, int part) {}
+  private record HeldPart(DemoPoint point, int part, long appendedNanos) {}
 
   /**
    * A downstream peer's notification subscription: the held-EB seed, then a cursor over the shared
@@ -1335,6 +1356,9 @@ public final class LeiosRelayStore implements LeiosServable {
      * announcement arrives, {@code writeEbPoint}, {@code LeiosDemoLogic.hs:1827-1832}).
      */
     private final ArrayDeque<HeldPart> heldOffers = new ArrayDeque<>();
+
+    /** W41+: vote batches passed over by {@link #nextEbClassOrDeferredVotes}, oldest first. */
+    private final ArrayDeque<NotificationNode> deferredVotes = new ArrayDeque<>();
 
     private Subscription(
         Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline, WireGeneration wire) {
@@ -1382,15 +1406,94 @@ public final class LeiosRelayStore implements LeiosServable {
         if (held != null) {
           DemoLeiosNotify offer = offer(held.point(), held.part());
           if (offer != null) {
+            traceEbLag(
+                held.part() == OFFERED_BODY ? "body offer (held)" : "closure offer (held)",
+                held.point(),
+                held.appendedNanos());
             return offer;
           }
           continue;
+        }
+        if (wire != WireGeneration.W36) {
+          DemoLeiosNotify ahead = nextEbClassOrDeferredVotes();
+          if (ahead != null) {
+            return ahead;
+          }
         }
         DemoLeiosNotify presented = present(take());
         if (presented != null) {
           return presented;
         }
       }
+    }
+
+    /**
+     * W41+: the next thing to send that is ALREADY in the log, with the EB-class messages (the
+     * announcement and the offers) ahead of the vote batches that sit before them.
+     *
+     * <p>The notify consumer asks for one message per round trip, and a relay's backhaul round
+     * trip is ~130-180 ms while vote batches reach the log at about the same rate per second. One
+     * FIFO therefore left the announcement and the two offers of a freshly forged EB queued
+     * behind however many vote batches (of other EBs) were pending, each costing a full round
+     * trip. Votes are not delayed overall: they are only sent after every EB-class message that
+     * is already linked. Order is kept within each class, and an announcement still precedes its
+     * offers ({@link #offer} drops an offer whose announcement did not go out first), so the
+     * discipline is untouched: this only moves announcements and offers EARLIER relative to
+     * votes, never later.
+     *
+     * <p>Only nodes that are already linked are looked at, so this never blocks. Scanned vote
+     * batches move to {@link #deferredVotes}, scanned once each; their backlog weight is counted
+     * when they are sent, so a subscriber that stops reading is still dropped for lag.
+     *
+     * @return the message to send, or {@code null} when nothing is ready (the caller blocks)
+     */
+    private DemoLeiosNotify nextEbClassOrDeferredVotes() {
+      while (true) {
+        if (dropped) {
+          deferredVotes.clear();
+          throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
+        }
+        NotificationNode current = cursor;
+        if (current == null) {
+          throw new IllegalStateException("notification source used after close");
+        }
+        NotificationNode node = current.next.getNow(null);
+        if (node == null) {
+          break;
+        }
+        cursor = node;
+        if (dropped) {
+          cursor = null; // an appender dropped us while we were scanning
+          deferredVotes.clear();
+          throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
+        }
+        if (node.notification instanceof DemoLeiosNotify.Votes) {
+          deferredVotes.add(node);
+          continue;
+        }
+        consumed += node.weight;
+        DemoLeiosNotify presented = present(node);
+        if (presented != null) {
+          return presented;
+        }
+      }
+      NotificationNode votes = deferredVotes.poll();
+      if (votes == null) {
+        return null;
+      }
+      consumed += votes.weight;
+      DemoLeiosNotify.Votes batch = (DemoLeiosNotify.Votes) votes.notification;
+      votesServed.addAndGet(batch.votes().size());
+      return batch;
+    }
+
+    /** {@code message}, after reporting an EB-class message that goes out (default off). */
+    private DemoLeiosNotify traced(
+        String kind, DemoPoint point, NotificationNode node, DemoLeiosNotify message) {
+      if (message != null) {
+        traceEbLag(kind, point, node.appendedNanos);
+      }
+      return message;
     }
 
     /** The next log entry, blocking until there is one. */
@@ -1437,9 +1540,11 @@ public final class LeiosRelayStore implements LeiosServable {
       }
       return switch (notification) {
         case DemoLeiosNotify.BlockAnnouncement announcement ->
-            announce(node.announced, announcement);
-        case DemoLeiosNotify.BlockOffer o -> offer(o.point(), OFFERED_BODY);
-        case DemoLeiosNotify.BlockTxsOffer t -> offer(t.point(), OFFERED_CLOSURE);
+            announce(node.announced, announcement, node.appendedNanos);
+        case DemoLeiosNotify.BlockOffer o ->
+            traced("body offer", o.point(), node, offer(o.point(), OFFERED_BODY));
+        case DemoLeiosNotify.BlockTxsOffer t ->
+            traced("closure offer", t.point(), node, offer(t.point(), OFFERED_CLOSURE));
         default -> notification;
       };
     }
@@ -1453,7 +1558,7 @@ public final class LeiosRelayStore implements LeiosServable {
      * no wall clock to apply upstream's 300 s send bound with.
      */
     private DemoLeiosNotify announce(
-        DemoPoint point, DemoLeiosNotify.BlockAnnouncement announcement) {
+        DemoPoint point, DemoLeiosNotify.BlockAnnouncement announcement, long appendedNanos) {
       prune();
       if (point == null || point.slot() < prunedTo || announcedHere.containsKey(point)) {
         return null;
@@ -1463,11 +1568,12 @@ public final class LeiosRelayStore implements LeiosServable {
         announcedHere.pollFirstEntry();
       }
       if (ebs.containsKey(point)) {
-        heldOffers.add(new HeldPart(point, OFFERED_BODY));
+        heldOffers.add(new HeldPart(point, OFFERED_BODY, appendedNanos));
       }
       if (haveTxs.contains(point)) {
-        heldOffers.add(new HeldPart(point, OFFERED_CLOSURE));
+        heldOffers.add(new HeldPart(point, OFFERED_CLOSURE, appendedNanos));
       }
+      traceEbLag("announcement", point, appendedNanos);
       return announcement;
     }
 
