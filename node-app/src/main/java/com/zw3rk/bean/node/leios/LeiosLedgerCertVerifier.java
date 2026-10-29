@@ -136,22 +136,43 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   @Override
   public EbFoldingBlockSink.CertVerdict verify(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, true);
+  }
+
+  /**
+   * SHADOW: judge a certificate this node WOULD embed, exactly as {@link #verify} judges a network
+   * one, but as a non-event: it reaches neither the WS72 journal, the seat-evidence book nor the
+   * network-certificate comparison.
+   */
+  public EbFoldingBlockSink.CertVerdict verifyShadow(
+      byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+    return check(certBytes, parentAnnounceHash, parentSlot, -1, false);
+  }
+
+  private EbFoldingBlockSink.CertVerdict check(
+      byte[] certBytes,
+      byte[] parentAnnounceHash,
+      long parentSlot,
+      long certifyingSlot,
+      boolean network) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
     }
     long epoch = slotToEpoch.applyAsLong(parentSlot);
     Optional<EpochCommittee> committee = committeeFor(epoch);
     if (committee.isEmpty()) {
-      return journaled(
-          epoch,
-          parentSlot,
-          parentAnnounceHash,
-          certBytes,
-          null,
-          EbFoldingBlockSink.CertVerdict.UNVERIFIABLE);
+      return network
+          ? journaled(
+              epoch,
+              parentSlot,
+              parentAnnounceHash,
+              certBytes,
+              null,
+              EbFoldingBlockSink.CertVerdict.UNVERIFIABLE)
+          : EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
     }
     EpochCommittee c = committee.get();
-    LeiosSeatEvidenceBook book = seatEvidence;
+    LeiosSeatEvidenceBook book = network ? seatEvidence : null;
     // A 0x82-leading cert is the arity-2 LeiosCert shape the evidence book records: decode it
     // once, expand the voter bitfield once, verify off the expansion, and hand the same expansion
     // to the book — no second decode, no second expansion. Anything else (arity-5 certificates,
@@ -199,23 +220,22 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         LOG.log(System.Logger.Level.WARNING, "🌿 Leios seat evidence not recorded: " + e);
       }
     }
+    EbFoldingBlockSink.CertVerdict verdict =
+        valid ? EbFoldingBlockSink.CertVerdict.VALID : EbFoldingBlockSink.CertVerdict.INVALID;
     LeiosCertShadow shadow = certShadow;
-    if (shadow != null) {
-      try { // SHADOW oracle: observation only, never alters the verdict
+    if (shadow != null && network && valid && certifyingSlot >= 0) {
+      try { // SHADOW oracle: a VERIFIED network certificate; never alters the verdict
         shadow.onNetworkCert(
             parentAnnounceHash,
-            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size()));
+            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size()),
+            certifyingSlot);
       } catch (RuntimeException ignored) {
         // undecodable: nothing to compare
       }
     }
-    return journaled(
-        epoch,
-        parentSlot,
-        parentAnnounceHash,
-        certBytes,
-        c,
-        valid ? EbFoldingBlockSink.CertVerdict.VALID : EbFoldingBlockSink.CertVerdict.INVALID);
+    return network
+        ? journaled(epoch, parentSlot, parentAnnounceHash, certBytes, c, verdict)
+        : verdict;
   }
 
   /**

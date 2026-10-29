@@ -237,8 +237,27 @@ final class ProductionStage {
           seatEvidenceSource(foldSinks.seatEvidenceBook(), chainDb));
       // SHADOW (count only): judge the full-vote certificate like a network one, never embed it.
       if (LeiosProducerService.CERT_SHADOW && foldSinks.ledgerCertVerifier() != null) {
+        final com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier shadowVerifier =
+            foldSinks.ledgerCertVerifier();
+        final EbFoldingBlockSink.CertVerifier quiet =
+            new EbFoldingBlockSink.CertVerifier() {
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(byte[] cert, byte[] parent) {
+                return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+              }
+
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] cert, byte[] parent, long parentSlot) {
+                return shadowVerifier.verifyShadow(cert, parent, parentSlot);
+              }
+            };
         final com.zw3rk.bean.node.leios.LeiosCertShadow certShadow =
-            new com.zw3rk.bean.node.leios.LeiosCertShadow(foldSinks.ledgerCertVerifier());
+            new com.zw3rk.bean.node.leios.LeiosCertShadow(
+                quiet,
+                MetricsCsvPath.fromProperty(
+                    "bean.leios.cert.shadow.csv", network, "cert-shadow.csv"),
+                50L * 1024 * 1024);
         foldSinks.ledgerCertVerifier().setCertShadow(certShadow);
         leiosProducer.setCertShadow(certShadow);
       }

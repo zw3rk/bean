@@ -785,6 +785,60 @@ public final class LeiosVoteTally {
   }
 
   /**
+   * What {@link #fullSnapshot()} copies out of the tally: enough to assemble the full certificate
+   * LATER and elsewhere, so the expensive BLS aggregation need not run under the owner's monitor.
+   *
+   * @param bits bit (voter id) to accepted signature, the bits {@link #certificate()} would use;
+   *     empty when there is no quorum or the own-seat drop leaves none
+   */
+  public record FullSnapshot(
+      int collected, boolean quorum, int committeeSize, java.util.TreeMap<Integer, byte[]> bits) {}
+
+  /**
+   * SHADOW accessor: copy the accepted entries {@link #certificate()} would aggregate (same quorum
+   * test, same own-seat drop after recovery), without aggregating and without logging. Cheap: stake
+   * arithmetic and a map copy. Call under the monitor that guards {@link #offer}; assemble with
+   * {@link #assemble} outside it.
+   */
+  public FullSnapshot fullSnapshot() {
+    java.util.TreeMap<Integer, byte[]> out = new java.util.TreeMap<>();
+    boolean quorum = hasQuorum();
+    if (quorum) {
+      java.util.NavigableMap<Integer, Accepted> bits = signatures;
+      boolean declined = false;
+      if (ownSeat >= 0 && recoveredVotes > 0) {
+        bits = new TreeMap<>(signatures);
+        bits.remove(ownSeat);
+        java.util.List<Integer> remaining = new ArrayList<>(bits.size());
+        for (Accepted a : bits.values()) {
+          remaining.add(a.signerSeat());
+        }
+        declined = bits.isEmpty() || !committee.reachesQuorum(remaining, tauNum, tauDen);
+      }
+      if (!declined) {
+        for (java.util.Map.Entry<Integer, Accepted> e : bits.entrySet()) {
+          out.put(e.getKey(), e.getValue().signature());
+        }
+      }
+    }
+    return new FullSnapshot(signatures.size(), quorum, committee.size(), out);
+  }
+
+  /** Assemble the certificate of a {@link FullSnapshot}; empty when it holds no bits (CRY33-1). */
+  public static Optional<LeiosCert> assemble(FullSnapshot snapshot) {
+    if (snapshot.bits().isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] aggSig = BlsVote.aggregateSignatures(new ArrayList<>(snapshot.bits().values()));
+    if (aggSig == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new LeiosCert(
+            LeiosCert.bitfield(snapshot.committeeSize(), snapshot.bits().keySet()), aggSig));
+  }
+
+  /**
    * DRY-D-1: the shared assembly tail — the bitfield over {@code bits}' keys plus the plain G1
    * point-sum of their signatures. Empty when the votes cancelled to the identity (CRY33-1).
    */
