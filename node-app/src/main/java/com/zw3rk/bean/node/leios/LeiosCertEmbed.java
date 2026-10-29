@@ -67,6 +67,8 @@ public final class LeiosCertEmbed {
 
   public static final long DEFAULT_BUDGET_MS = 50;
 
+  private static final System.Logger LOG = System.getLogger(LeiosCertEmbed.class.getName());
+
   private final Mode mode;
   private final boolean allPools;
   private final Set<String> pools;
@@ -96,8 +98,15 @@ public final class LeiosCertEmbed {
         }
         if (p.equals("*")) {
           all = true;
-        } else {
+        } else if (p.length() >= 8 && p.length() <= 56 && p.chars().allMatch(c -> Character.digit(c, 16) >= 0)) {
           parsed.add(p);
+        } else {
+          // A short prefix would match many pools; a non-hex entry (e.g. bech32 pool1...) can
+          // never match the hex pool id. Either is a silent no-op or over-match: drop and say so.
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🏅 cert-embed: certEmbedPools entry \"{0}\" dropped: need 8 to 56 hex chars or *",
+              p);
         }
       }
     }

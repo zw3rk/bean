@@ -4281,6 +4281,17 @@ public final class LeiosProducerService {
           } else {
             fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
             detail = String.valueOf(ee.getCause());
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🏅 cert-embed: slot="
+                    + slot
+                    + " pool="
+                    + pool
+                    + " full-vote assemble/verify threw "
+                    + ee.getCause().getClass().getName()
+                    + ": "
+                    + ee.getCause().getMessage(),
+                ee.getCause());
           }
         } catch (InterruptedException ie) {
           Thread.currentThread().interrupt();

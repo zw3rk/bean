@@ -246,6 +246,17 @@ final class LeiosCertEmbedTest {
     assertTrue(f.bootLine().contains(P0_HEX.substring(0, 8)), f.bootLine());
   }
 
+  @Test
+  void shortAndNonHexAllowlistEntriesAreDropped() {
+    LeiosCertEmbed e =
+        new LeiosCertEmbed(
+            Mode.FULL, "ab,pool1qqqqqqqqqqqqqqqqqqq," + P0_HEX.substring(0, 8) + ",zzzzzzzz", 50);
+    assertTrue(e.fullFor(P0_HEX));
+    assertEquals(P0_HEX.substring(0, 8), e.poolsLabel(), "only the valid entry survives");
+    assertFalse(new LeiosCertEmbed(Mode.FULL, "ab", 50).fullFor("ab" + P0_HEX.substring(2)));
+    assertEquals("(none)", new LeiosCertEmbed(Mode.FULL, "pool1abc", 50).poolsLabel());
+  }
+
   // ---- full mode ----
 
   @Test
