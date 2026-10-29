@@ -605,13 +605,18 @@ public final class LeiosRelayStore implements LeiosServable {
     // monitor, including the forge's own EB mirror (putEb): on 2026-10-29T03:33Z that was 8.157 s
     // and a 7-slot forge-loop leap. The in-memory deposit above is already complete and
     // servable, so the observation needs no atomicity with it; it still runs before
-    // driveDelivery, on the depositing thread, unless the caller supplied another runner.
+    // driveDelivery, on the depositing thread, unless the caller supplied another runner. Note a
+    // reader may now see the closure held before the observer's side effects (the vote-ledger
+    // stamp, the sidecar record) land; under fsync pressure that lag can be seconds, not the
+    // microseconds the monitor used to hide.
     final EbTxSlotObserver observer = ebTxObserver;
     observerRunner.execute(
         () -> {
           try {
             observer.onEbTxs(point.slot(), point.ebHash(), stored);
-          } catch (RuntimeException | Error observerFailed) {
+          } catch (RuntimeException observerFailed) {
+            // An Error (OOM, VirtualMachineError) is NOT caught: on a runner's thread it must
+            // reach that thread's uncaught-exception handler (NodeFatal.HANDLER).
             if (observerRunner == INLINE) {
               throw observerFailed; // the depositing thread keeps its historical contract
             }

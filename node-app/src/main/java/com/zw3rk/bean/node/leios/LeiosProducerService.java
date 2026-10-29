@@ -378,6 +378,82 @@ public final class LeiosProducerService {
               .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
               .factory());
 
+  /** Observations submitted to {@link #demoObserverExecutor} and not yet finished. */
+  private final java.util.concurrent.atomic.AtomicInteger demoObserverPending =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  /** Submissions that found earlier observations still queued (disk falling behind the forge). */
+  private final java.util.concurrent.atomic.AtomicLong demoObserverBacklogSeen =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * The runner handed to the demo store: queues onto {@link #demoObserverExecutor}, noting (and
+   * logging) a non-empty queue at submit. After {@link #drainDemoObserver} the executor refuses
+   * work; the observation then runs on the caller, so a late forge never loses its persist.
+   */
+  private final java.util.concurrent.Executor demoObserverRunner =
+      task -> {
+        if (demoObserverPending.get() > 0) {
+          long seen = demoObserverBacklogSeen.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 demo-mirror observer queue non-empty at submit (pending="
+                  + demoObserverPending.get()
+                  + ", times="
+                  + seen
+                  + "): the eb-txs sidecar is falling behind the forge");
+        }
+        demoObserverPending.incrementAndGet();
+        Runnable counted =
+            () -> {
+              try {
+                task.run();
+              } finally {
+                demoObserverPending.decrementAndGet();
+              }
+            };
+        try {
+          demoObserverExecutor.execute(counted);
+        } catch (java.util.concurrent.RejectedExecutionException drained) {
+          counted.run();
+        }
+      };
+
+  /** Times a mirror submission found the observer queue non-empty (diagnostics and tests). */
+  long demoObserverBacklogSeen() {
+    return demoObserverBacklogSeen.get();
+  }
+
+  /** The runner the forge mirror uses (tests). */
+  java.util.concurrent.Executor demoObserverRunnerForTest() {
+    return demoObserverRunner;
+  }
+
+  /**
+   * Shutdown step: stop accepting queued observations and wait up to {@code timeoutMillis} for
+   * those already queued (the forged EB's closure persist into the eb-txs sidecar). It must run
+   * BEFORE the sidecar closes, or a queued put would hit a closed store and be dropped.
+   *
+   * @return whether the queue drained within the timeout
+   */
+  public boolean drainDemoObserver(long timeoutMillis) {
+    demoObserverExecutor.shutdown();
+    try {
+      boolean drained =
+          demoObserverExecutor.awaitTermination(
+              timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS);
+      if (!drained) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 demo-mirror observer did not drain within " + timeoutMillis + " ms");
+      }
+      return drained;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
   /**
    * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
    * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
@@ -4550,7 +4626,7 @@ public final class LeiosProducerService {
           if (!held.txs().isEmpty()) {
             // The durable EB-tx observation (an fsync into the eb-txs sidecar) of our OWN closure
             // stays off the forge's critical path: the block never waits for the disk.
-            ds.putTxs(point, held.txs(), marks, demoObserverExecutor);
+            ds.putTxs(point, held.txs(), marks, demoObserverRunner);
           }
         });
   }

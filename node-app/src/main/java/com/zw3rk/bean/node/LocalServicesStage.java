@@ -80,7 +80,10 @@ final class LocalServicesStage {
       // seam is built (the committee is wired much later in the boot); null until then.
       java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
           committeeStatus,
-      SnapshotNodeQueryState snapshotQueryState) {}
+      SnapshotNodeQueryState snapshotQueryState,
+      // E33: set by ProductionStage when a Leios producer mirrors forged EBs into the demo store;
+      // ServeStage's shutdown drains it BEFORE the EB tx sidecar closes. Empty otherwise.
+      java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -259,6 +262,7 @@ final class LocalServicesStage {
         running,
         sigmaFoldReport,
         committeeStatus,
-        snapshotQueryState);
+        snapshotQueryState,
+        new java.util.concurrent.atomic.AtomicReference<>());
   }
 }

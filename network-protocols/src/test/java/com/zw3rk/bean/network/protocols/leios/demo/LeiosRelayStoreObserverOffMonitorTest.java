@@ -90,6 +90,56 @@ final class LeiosRelayStoreObserverOffMonitorTest {
   }
 
   /**
+   * An {@link Error} from an off-thread observer (OOM, VirtualMachineError) must reach the runner
+   * thread's uncaught-exception handler (NodeFatal.HANDLER in production), not be logged and
+   * swallowed; a RuntimeException is contained and logged.
+   */
+  @Test
+  void anErrorFromAnOffThreadObserverReachesTheThreadHandler() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore();
+    java.util.concurrent.atomic.AtomicReference<Throwable> handled =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    CountDownLatch handlerRan = new CountDownLatch(1);
+    ExecutorService runner =
+        Executors.newSingleThreadExecutor(
+            Thread.ofPlatform()
+                .daemon(true)
+                .uncaughtExceptionHandler(
+                    (t, e) -> {
+                      handled.set(e);
+                      handlerRan.countDown();
+                    })
+                .factory());
+    byte[] tx = new byte[67];
+    DemoLeiosFetch.Block eb = ebOf(tx);
+    DemoPoint point = new DemoPoint(103, eb.computeEbHash());
+    try {
+      store.setEbTxObserver(
+          (slot, ebHash, txs) -> {
+            throw new IllegalStateException("contained");
+          });
+      store.putEb(point, eb);
+      store.putTxs(point, List.of(tx), PhaseMarks.NONE, runner);
+      assertTrue(
+          handlerRan.getCount() == 1, "a RuntimeException must not reach the thread handler");
+
+      DemoLeiosFetch.Block eb2 = ebOf(new byte[68]);
+      DemoPoint point2 = new DemoPoint(104, eb2.computeEbHash());
+      Error vmError = new OutOfMemoryError("simulated");
+      store.setEbTxObserver(
+          (slot, ebHash, txs) -> {
+            throw vmError;
+          });
+      store.putEb(point2, eb2);
+      store.putTxs(point2, List.of(new byte[68]), PhaseMarks.NONE, runner);
+      assertTrue(handlerRan.await(BOUND_SECONDS, TimeUnit.SECONDS), "the handler saw the Error");
+      assertEquals(vmError, handled.get());
+    } finally {
+      runner.shutdownNow();
+    }
+  }
+
+  /**
    * The forge's own closure mirror hands its durable observation to an executor: the append returns
    * while the observer is still parked, and the observation still happens once released.
    */

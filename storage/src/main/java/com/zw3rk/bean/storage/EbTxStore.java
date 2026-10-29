@@ -269,6 +269,20 @@ public final class EbTxStore implements AutoCloseable {
   }
 
   /**
+   * {@link #put} unless {@code (slot, ebHash)} is already stored; the check and the append are one
+   * {@code synchronized} step, so two concurrent depositors of the same point append one record.
+   *
+   * @return whether a record was appended
+   */
+  public synchronized boolean putIfAbsent(long slot, byte[] ebHash, List<byte[]> txBodies) {
+    if (contains(slot, ebHash == null ? EMPTY_HASH : ebHash)) {
+      return false;
+    }
+    put(slot, ebHash, txBodies);
+    return true;
+  }
+
+  /**
    * Persist the transaction bodies of the Endorser Block {@code ebHash} announced at {@code slot}.
    * Appends one record and fsyncs it, then publishes the index entry (last-write-wins for a
    * repeated {@code (slot, ebHash)}). The bodies are copied into the record, so a later caller

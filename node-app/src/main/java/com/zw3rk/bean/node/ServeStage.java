@@ -56,6 +56,23 @@ final class ServeStage {
   record Serving(java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
 
   /**
+   * The store-closing shutdown steps, in order. The demo-mirror observer drains BEFORE the EB tx
+   * sidecar closes: the forge's own EB closure persist may still be queued, and a put against a
+   * closed sidecar would be dropped, though the settled fold and the next boot rely on it.
+   */
+  static List<ShutdownStep> storeCloseSteps(
+      Runnable drainDemoObserver,
+      Runnable closeRawUtxo,
+      Runnable closeEbTxSidecar,
+      Runnable closeChainDb) {
+    return List.of(
+        new ShutdownStep("close raw UTxO store", closeRawUtxo),
+        new ShutdownStep("drain demo-mirror observer", drainDemoObserver),
+        new ShutdownStep("close EB tx sidecar", closeEbTxSidecar),
+        new ShutdownStep("close chain db", closeChainDb));
+  }
+
+  /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
    * threads they start and the lines they log are unchanged.
    */
@@ -70,6 +87,8 @@ final class ServeStage {
     final ChainDb chainDb = bootStorage.chainDb();
     final ConsumerRegistry consumers = bootStorage.consumers();
     final EbTxStore ebTxStore = bootStorage.ebTxStore();
+    final java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain =
+        localServices.demoObserverDrain();
     final TxIngestActivity ingest = localServices.ingest();
     final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
         ledgerCheckpointerRef = localServices.ledgerCheckpointerRef();
@@ -268,22 +287,27 @@ final class ServeStage {
                                 if (finalLedgerCk != null) {
                                   finalLedgerCk.advanceAtShutdown(chainDb);
                                 }
-                              }),
-                          new ShutdownStep(
-                              "close raw UTxO store",
-                              () -> {
-                                if (rawUtxo != null) {
-                                  rawUtxo.close(); // release the mmap'd off-heap UTxO segments
-                                }
-                              }),
-                          new ShutdownStep(
-                              "close EB tx sidecar",
-                              () -> {
-                                if (ebTxStore != null) {
-                                  ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
-                                }
-                              }),
-                          new ShutdownStep("close chain db", chainDb::close)));
+                              })));
+                  // The store-closing steps run next, in storeCloseSteps' order.
+                  runIsolatedShutdownSteps(
+                      storeCloseSteps(
+                          () -> {
+                            Runnable drain = demoObserverDrain.get();
+                            if (drain != null) {
+                              drain.run();
+                            }
+                          },
+                          () -> {
+                            if (rawUtxo != null) {
+                              rawUtxo.close(); // release the mmap'd off-heap UTxO segments
+                            }
+                          },
+                          () -> {
+                            if (ebTxStore != null) {
+                              ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
+                            }
+                          },
+                          chainDb::close));
                 },
                 "node-shutdown"));
     LOG.log(

@@ -158,8 +158,9 @@ final class LeiosBootWiring {
             ? null
             : (slot, ebHash, txs) -> {
               try {
-                if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                  ebTxStore.put(slot, ebHash, txs);
+                if (!txs.isEmpty()) {
+                  // check + append in one synchronized step: depositors are concurrent now
+                  ebTxStore.putIfAbsent(slot, ebHash, txs);
                 }
               } catch (RuntimeException persistFailed) {
                 // WS81 item 3: a storage failure is node-wide wherever it occurs (upstream
