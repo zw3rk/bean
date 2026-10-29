@@ -143,7 +143,9 @@ final class ProducerProfileContractTest {
             // Item 3 + 4b: shadow on the live line to count agreement on real data (never forges).
             + " speculative=shadow"
             // E27: on at 600 ms in the live profile (Fable-approved).
-            + " reconcileWait=on(600ms)",
+            + " reconcileWait=on(600ms)"
+            // E32 A/B: EB capped at 2000 txs so Haskell voters can validate it inside the vote window.
+            + " ebMaxTxs=2000 ebMaxClosureBytes=off",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,

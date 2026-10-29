@@ -826,20 +826,33 @@ final class Regression_prebuild_forge_body {
   private static Mempool mempoolWith(int admit, byte[]... txs) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     List<Mempool.Tx> decoded = new ArrayList<>();
+    java.util.Set<java.nio.ByteBuffer> producers = new java.util.HashSet<>();
+    java.util.Set<Integer> chained = new java.util.HashSet<>();
     for (int i = 0; i < txs.length; i++) {
       Mempool.Tx tx = Mempool.Tx.decode(txs[i]);
       if (i < admit) {
         decoded.add(tx);
       }
       for (Transaction.Input in : tx.transaction().readInputs()) {
-        tip.put(in, UtxoEntry.ofCoin(5_000));
+        // An output of an earlier fixture tx is a chained input: not on the tip.
+        if (producers.contains(java.nio.ByteBuffer.wrap(in.txId()))) {
+          chained.add(i);
+        } else {
+          tip.put(in, UtxoEntry.ofCoin(5_000));
+        }
       }
+      producers.add(java.nio.ByteBuffer.wrap(tx.transaction().txId()));
     }
     // slot -1 ("unknown") so admission's own interval check is a no-op: the forge-time interval
     // check is what is under test.
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
-    for (Mempool.Tx tx : decoded) {
-      assertTrue(mempool.add(tx), "fixture: the mempool admits the candidate");
+    for (int i = 0; i < decoded.size(); i++) {
+      if (chained.contains(i)) {
+        assertTrue(
+            mempool.admit(txs[i]) instanceof Mempool.Accepted, "fixture: the chained child");
+      } else {
+        assertTrue(mempool.add(decoded.get(i)), "fixture: the mempool admits the candidate");
+      }
     }
     return mempool;
   }
@@ -884,5 +897,232 @@ final class Regression_prebuild_forge_body {
     byte[] a = new byte[n];
     java.util.Arrays.fill(a, (byte) b);
     return a;
+  }
+
+  // ── ebMaxTxs / ebMaxClosureBytes: the optional A/B cap on the EB ─────────────────────────────
+
+  private static final String CAP_TXS = "cardano.bean.forge.ebMaxTxs";
+  private static final String CAP_BYTES = "cardano.bean.forge.ebMaxClosureBytes";
+
+  private static void withCap(String property, String value, Runnable body) {
+    String before = System.getProperty(property);
+    if (value == null) {
+      System.clearProperty(property);
+    } else {
+      System.setProperty(property, value);
+    }
+    try {
+      body.run();
+    } finally {
+      if (before == null) {
+        System.clearProperty(property);
+      } else {
+        System.setProperty(property, before);
+      }
+    }
+  }
+
+  private static List<String> ids(List<Mempool.Tx> txs) {
+    List<String> ids = new ArrayList<>();
+    for (Mempool.Tx tx : txs) {
+      ids.add(hex(tx.transaction().txId()));
+    }
+    return ids;
+  }
+
+  /** a, b, P, C (spends P's output 0), d: the body takes a, the overflow is b, P, C, d. */
+  private static byte[][] chainedTxs() {
+    byte[] parent = keyedTx(filled(32, 3), false);
+    byte[] parentId = Mempool.Tx.decode(parent).transaction().txId();
+    return new byte[][] {
+      txWithInterval(filled(32, 1), -1, -1),
+      txWithInterval(filled(32, 2), -1, -1),
+      parent,
+      keyedTx(parentId, true),
+      txWithInterval(filled(32, 4), -1, -1)
+    };
+  }
+
+  private static final byte[] KEY_SECRET = filled(32, 0x07);
+
+  /**
+   * A one-in, one-out transaction whose output sits at a key address, so a child can spend it;
+   * {@code signed} adds the key witness the CHILD needs (the root input has no credential).
+   */
+  private static byte[] keyedTx(byte[] inputId, boolean signed) {
+    byte[] vkey = com.zw3rk.bean.crypto.Ed25519.derivePublicKey(KEY_SECRET);
+    byte[] address = new byte[29];
+    address[0] = 0x60;
+    System.arraycopy(com.zw3rk.bean.crypto.Blake2b.hash224(vkey), 0, address, 1, 28);
+    byte[] rawBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(address)
+            .writeUInt(1)
+            .writeUInt(5_000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] id = com.zw3rk.bean.crypto.Blake2b.hash256(rawBody);
+    byte[] wits =
+        signed
+            ? new CborWriter()
+                .writeMapHeader(1)
+                .writeUInt(0)
+                .writeArrayHeader(1)
+                .writeArrayHeader(2)
+                .writeBytes(vkey)
+                .writeBytes(com.zw3rk.bean.crypto.Ed25519.sign(KEY_SECRET, id))
+                .toByteArray()
+            : new CborWriter().writeMapHeader(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(rawBody)
+        .writeEncoded(wits)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  @Test
+  void capOffAndAGenerousCapGiveTheSameEbAsToday() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> off = ids(rig.overflow.get());
+    assertEquals(4, off.size(), "fixture: 2 in the body, 4 overflow");
+    withCap(
+        CAP_TXS,
+        "100",
+        () -> {
+          rig.fresh(10L);
+          assertEquals(off, ids(rig.overflow.get()));
+        });
+    withCap(
+        CAP_BYTES,
+        "100000000",
+        () -> {
+          rig.fresh(10L);
+          assertEquals(off, ids(rig.overflow.get()));
+        });
+    withCap(
+        CAP_TXS,
+        "0",
+        () -> {
+          rig.fresh(10L);
+          assertEquals(off, ids(rig.overflow.get()));
+        });
+  }
+
+  @Test
+  void aCapTruncatesTheEbToAPrefixAndTheCutTxsStayInTheMempoolForLater() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    int before = rig.mempool.size();
+    withCap(
+        CAP_TXS,
+        "3",
+        () -> {
+          rig.fresh(10L);
+          assertEquals(full.subList(0, 3), ids(rig.overflow.get()), "a prefix of the overflow");
+        });
+    assertEquals(before, rig.mempool.size(), "nothing leaves the mempool");
+    // The cap off again (the next EB): the cut tx is eligible and rides.
+    rig.fresh(10L);
+    assertEquals(full, ids(rig.overflow.get()));
+    assertTrue(ids(rig.overflow.get()).contains(full.get(3)), "the cut tx is packed later");
+  }
+
+  @Test
+  void theClosureByteCapIsAPrefixToo() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    int size = rig.mempool.forgeSnapshot().get(0).size();
+    withCap(
+        CAP_BYTES,
+        Long.toString(size * 2L + size / 2),
+        () -> {
+          rig.fresh(10L);
+          assertEquals(full.subList(0, 2), ids(rig.overflow.get()));
+        });
+  }
+
+  @Test
+  void aChildIsNeverKeptWithoutItsParentAtAnyBoundary() {
+    byte[][] txs = chainedTxs();
+    long limit = txs[0].length + 8; // the body takes `a` only
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    assertEquals(4, full.size(), "fixture: b, P, C, d");
+    String parent = full.get(1);
+    String child = full.get(2);
+    for (int cap = 1; cap <= 4; cap++) {
+      final int n = cap;
+      withCap(
+          CAP_TXS,
+          Integer.toString(n),
+          () -> {
+            rig.fresh(10L);
+            List<String> kept = ids(rig.overflow.get());
+            assertEquals(full.subList(0, n), kept);
+            assertTrue(!kept.contains(child) || kept.contains(parent), "cap " + n);
+          });
+    }
+  }
+
+  @Test
+  void theDescendantGuardDropsAChildWhoseParentWasCut() {
+    // A list that is NOT parents-first cannot come from the mempool, but the guard must hold.
+    byte[][] txs = chainedTxs();
+    Rig rig = new Rig(0L, Long.MAX_VALUE, txs);
+    List<Mempool.Tx> snap = rig.mempool.forgeSnapshot();
+    List<Mempool.Tx> childBeforeParent = List.of(snap.get(3), snap.get(2));
+    withCap(
+        CAP_TXS,
+        "1",
+        () ->
+            assertTrue(
+                ProducerWiring.capEbOverflow(childBeforeParent, 10L, ForgeTelemetrySink.DIRECT)
+                    .isEmpty(),
+                "the child of a cut parent is not kept"));
+  }
+
+  @Test
+  void thePreparedEbIsBuiltFromTheCappedOverflow() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+    withCap(
+        CAP_TXS,
+        "3",
+        () -> {
+          rig.body.prebuild().prebuildNow(10L);
+          assertEquals(3, eb.preparedFrom.size(), "the prepared EB is the capped one");
+          rig.body.supplier().apply(10L);
+          assertEquals("hit", rig.body.prebuild().lastStatus());
+          assertEquals(3, rig.overflow.get().size(), "the announced overflow is the capped one");
+        });
   }
 }
