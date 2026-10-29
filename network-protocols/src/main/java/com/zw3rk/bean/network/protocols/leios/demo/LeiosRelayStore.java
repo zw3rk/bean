@@ -417,7 +417,7 @@ public final class LeiosRelayStore implements LeiosServable {
     private final DemoPoint announced;
 
     /** When the node was appended, for the default-off {@link #EB_LAG_TRACE} measurement. */
-    private final long appendedNanos = System.nanoTime();
+    private final long appendedNanos = EB_LAG_TRACE ? System.nanoTime() : 0L;
 
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
       this(notification, delivery, null);
@@ -1295,6 +1295,9 @@ public final class LeiosRelayStore implements LeiosServable {
    * announcement or offer sat between being appended to the log and being handed to a subscriber's
    * serving thread. It separates this node's queueing from the consumer's own round trips.
    */
+  /** Most consecutive EB-class messages sent before one deferred vote batch is let through. */
+  static final int MAX_EB_RUN = 4;
+
   private static final boolean EB_LAG_TRACE =
       Boolean.getBoolean("cardano.bean.leios.notify.ebLagTrace");
 
@@ -1360,6 +1363,9 @@ public final class LeiosRelayStore implements LeiosServable {
     /** W41+: vote batches passed over by {@link #nextEbClassOrDeferredVotes}, oldest first. */
     private final ArrayDeque<NotificationNode> deferredVotes = new ArrayDeque<>();
 
+    /** W41+: EB-class messages sent since the last vote batch (see {@link #MAX_EB_RUN}). */
+    private int ebRun;
+
     private Subscription(
         Queue<DemoLeiosNotify> seed, NotificationNode cursor, long baseline, WireGeneration wire) {
       this.seed = seed;
@@ -1402,8 +1408,15 @@ public final class LeiosRelayStore implements LeiosServable {
         return seeded;
       }
       while (true) {
+        if (wire != WireGeneration.W36) {
+          DemoLeiosNotify starved = starvedVote();
+          if (starved != null) {
+            return starved;
+          }
+        }
         HeldPart held = heldOffers.poll();
         if (held != null) {
+          ebRun++;
           DemoLeiosNotify offer = offer(held.point(), held.part());
           if (offer != null) {
             traceEbLag(
@@ -1469,18 +1482,38 @@ public final class LeiosRelayStore implements LeiosServable {
         }
         if (node.notification instanceof DemoLeiosNotify.Votes) {
           deferredVotes.add(node);
+          DemoLeiosNotify starved = starvedVote();
+          if (starved != null) {
+            return starved;
+          }
           continue;
         }
         consumed += node.weight;
         DemoLeiosNotify presented = present(node);
         if (presented != null) {
+          ebRun++;
           return presented;
         }
       }
+      return pollDeferredVote();
+    }
+
+    /**
+     * The hard bound against vote starvation: after {@link #MAX_EB_RUN} consecutive EB-class
+     * messages, one deferred vote batch goes out if there is one. A relay catching up can link
+     * dozens of announcements at once; without this the live votes would wait behind all of them.
+     */
+    private DemoLeiosNotify starvedVote() {
+      return ebRun >= MAX_EB_RUN ? pollDeferredVote() : null;
+    }
+
+    /** The oldest deferred vote batch, or {@code null}; resets the EB-class run. */
+    private DemoLeiosNotify pollDeferredVote() {
       NotificationNode votes = deferredVotes.poll();
       if (votes == null) {
         return null;
       }
+      ebRun = 0;
       consumed += votes.weight;
       DemoLeiosNotify.Votes batch = (DemoLeiosNotify.Votes) votes.notification;
       votesServed.addAndGet(batch.votes().size());
