@@ -148,7 +148,10 @@ final class RelayClientWiring {
                             new N2nDuplex.TxSide(
                                 new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
                             () -> true,
-                            5_000,
+                            // Short base (jittered, doubling only over dials that never came up,
+                            // see RelayUpstreamClient.backoffMillis): the producer's only egress
+                            // path is this link, so every second down is a late block.
+                            500,
                             // A2: instrument the relay egress so a relay pulling our forged block
                             // records
                             // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).

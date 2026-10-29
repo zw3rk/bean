@@ -267,6 +267,16 @@ public final class MuxChannel {
    * frame a complete one, else return {@link #INCOMPLETE}. Both {@link #receive} forms are exactly
    * this step under their wait loop. Caller must hold {@link #lock}.
    */
+  /** True once this channel is closed (mux teardown or a framing error); lock-taking, cheap. */
+  public boolean isClosed() {
+    lock.lock();
+    try {
+      return closed;
+    } finally {
+      lock.unlock();
+    }
+  }
+
   private Object attemptDecode(CborDecoder<?> decoder) {
     // BEAN-AR-20260818-02: gate the decode on the incremental framer, so the decoder is entered
     // once
