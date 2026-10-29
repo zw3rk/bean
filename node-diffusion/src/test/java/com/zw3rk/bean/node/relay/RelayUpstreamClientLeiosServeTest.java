@@ -23,13 +23,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
+import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyConsumer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
@@ -307,6 +310,21 @@ final class RelayUpstreamClientLeiosServeTest {
   @Test
   @Timeout(30)
   void aLayerThatAppearsAfterTheDialIsServedOnTheAlreadyLiveBackhaul() throws Exception {
+    lateLayerIsServed(WireGeneration.W36);
+  }
+
+  /** The deployed magic-164 wire. */
+  @Test
+  @Timeout(30)
+  void aLayerThatAppearsAfterTheDialIsServedOnTheLiveBackhaulOnW42() throws Exception {
+    lateLayerIsServed(WireGeneration.W42);
+  }
+
+  /**
+   * The live ordering: the relay's RequestNext is already outstanding, and the park loop has seen
+   * a null supplier at least once, BEFORE the layer is built.
+   */
+  private void lateLayerIsServed(WireGeneration wire) throws Exception {
     System.setProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY, "true");
     try {
       relayListener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
@@ -314,22 +332,44 @@ final class RelayUpstreamClientLeiosServeTest {
       LeiosServable layer = store.votesOnlyLayer();
       java.util.concurrent.atomic.AtomicReference<LeiosServable> late =
           new java.util.concurrent.atomic.AtomicReference<>();
-      startProducer(spec(relayListener.getLocalPort(), late::get));
+      java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+      Thread.ofVirtual()
+          .start(
+              () ->
+                  RelayUpstreamClient.serve(
+                      spec(
+                          relayListener.getLocalPort(),
+                          () -> {
+                            reads.incrementAndGet();
+                            return late.get();
+                          }),
+                      wire));
 
       try (Mux relay = acceptAndAuthenticate()) {
-        // The store is built only now, AFTER the connection formed.
+        // Answer the producer's KeepAlive prober like the real relay does; this test waits past
+        // its response deadline, and an unanswered probe would close the mux (#92).
+        Thread.ofVirtual()
+            .start(
+                new com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer(
+                        relay.responderChannel(MiniProtocolId.KEEP_ALIVE))
+                    ::run);
+        MuxChannel notify = relay.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+        // The relay asks first, exactly as its drain does right after the producer dials in.
+        LeiosNotifyConsumer.requestNext(notify, wire);
+        // Wait until the park loop has re-read the (still null) supplier at least once past the
+        // connect-time read, i.e. past a full DROP_POLL_MILLIS tick.
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (reads.get() < 2 && System.nanoTime() < deadline) {
+          Thread.sleep(50);
+        }
+        assertTrue(reads.get() >= 2, "the park loop must have polled the null supplier");
+        // The store is built only now, AFTER the connection formed and the request is parked.
         late.set(layer);
         AtomicBoolean stop = new AtomicBoolean(false);
         Thread publisher = publishUntilStopped(store, stop, 120);
         try {
-          relay
-              .channel(DemoLeiosNotify.MINI_PROTOCOL_ID)
-              .send(new DemoLeiosNotify.RequestNext().encode());
           DemoLeiosNotify reply =
-              DemoLeiosNotify.decode(
-                  relay
-                      .channel(DemoLeiosNotify.MINI_PROTOCOL_ID)
-                      .receiveItem(Duration.ofSeconds(15).toNanos()));
+              LeiosNotifyConsumer.reply(notify.receiveItem(Duration.ofSeconds(15).toNanos()), wire);
           assertTrue(
               reply instanceof DemoLeiosNotify.Votes,
               "a layer built after the dial must be served on the live link, got " + reply);

@@ -224,7 +224,8 @@ public final class RelayUpstreamClient {
    *     LeiosServable} votes-only layer to serve (mux 18) on this authenticated duplex once
    *     connected. A {@link Supplier} (rather than the layer itself) because the producer's real
    *     Leios store is built well after the relay clients start; the serve loop re-reads it on
-   *     every (re)connection. {@code null}, or a supplier returning {@code null}, or {@link
+   *     every (re)connection AND, while a live link has no Leios responders yet, on every park-loop
+   *     tick (E29), so a link dialed before the store existed starts serving once it does. {@code null}, or a supplier returning {@code null}, or {@link
    *     #SERVE_LEIOS_VOTES_PROPERTY} being off, all keep this link byte-for-byte as before.
    */
   public record ServeSpec(

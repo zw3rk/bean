@@ -272,8 +272,9 @@ final class StorageStage {
     // forge-diffusion's relay_* columns.
     // PLAN-RELAY-leios-carriage.md §2.1.A/§A8: a supplier over a reference set MUCH later (once
     // the real demoLeiosStore is built, ~2000 lines below) — the relay clients above start well
-    // before that store exists, and each (re)connection re-reads the supplier, so it picks up the
-    // votes-only layer the moment it becomes available. null until then ⇒ every relay link is
+    // before that store exists. Each (re)connection re-reads the supplier, and so does the park loop
+    // of a live link that has no Leios responders yet (E29), so it picks up the votes-only layer
+    // the moment it becomes available, even on a link dialed before the store was built. null until then ⇒ every relay link is
     // byte-for-byte unchanged (no responder registered) until both this AND the property are set.
     final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
         new java.util.concurrent.atomic.AtomicReference<>();
