@@ -51,3 +51,9 @@ In HARDEN, configure the exact immutable artifact environment and run the full i
 Independently review consequential consensus, ledger, persistence and security changes.
 Rerun checks invalidated by later changes. Publication, release, deployment, and
 materialization targets remain fail-closed and require the authority stated above.
+
+## Next step
+
+After the open NDC, ledger phase-2, and plutus-uplc work is committed and the other worktrees are quiet, run the naming and history remediation in `lode/plan/2026-10-29-iohk-iog-naming-and-history-remediation.md`. Do not start it while those branches are still committing. Do not force-push or publish.
+
+When that work is verified, delete that plan file and delete this section. The finished tree must not name the plan.
