@@ -52,7 +52,7 @@ final class KeepAliveTolerantProbeTest {
       new KeepAliveClient.Tolerance(
           Duration.ofSeconds(1),
           Duration.ofSeconds(5),
-          Duration.ofSeconds(20),
+          Duration.ofSeconds(6),
           Duration.ofMillis(5));
 
   private Mux clientMux;
@@ -149,6 +149,54 @@ final class KeepAliveTolerantProbeTest {
     advanceUntil(probe, 60_000, true); // SDUs keep arriving
     var e = assertThrows(ExecutionException.class, () -> probe.get(10, TimeUnit.SECONDS));
     assertTrue(e.getCause().getMessage().contains("hard limit"), e.getCause().getMessage());
-    assertEquals(20, Duration.ofNanos(nowNanos.get()).toSeconds(), 1);
+    assertEquals(6, Duration.ofNanos(nowNanos.get()).toSeconds(), 1);
+  }
+
+  @Test
+  @Timeout(30)
+  void lateReplyWarningsAreRateLimitedPerMinuteWithACount() throws Exception {
+    java.io.PrintStream originalErr = System.err;
+    java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+    System.setErr(new java.io.PrintStream(captured, true));
+    try {
+      KeepAliveClient client = client();
+      // Responder: answer each probe only after the test releases it (so each reply is late).
+      java.util.concurrent.Semaphore release = new java.util.concurrent.Semaphore(0);
+      Thread.ofVirtual()
+          .start(
+              () -> {
+                while (true) {
+                  KeepAlive.Request req = serverChannel.receive(KeepAlive::decodeRequest);
+                  release.acquireUninterruptibly();
+                  serverChannel.send(KeepAlive.response(((KeepAlive.Request.Probe) req).cookie()));
+                }
+              });
+      // Three late replies at 0 s, ~2 s, ~4 s of simulated time: one WARNING only.
+      for (int i = 0; i < 3; i++) {
+        CompletableFuture<Duration> probe =
+            CompletableFuture.supplyAsync(
+                () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE));
+        advanceUntil(probe, 1_500, true);
+        release.release();
+        probe.get(10, TimeUnit.SECONDS);
+      }
+      assertEquals(1, count(captured), "one late-reply WARNING inside the 60 s window");
+      // 61 s later a further late reply warns again, carrying the suppressed count.
+      nowNanos.addAndGet(Duration.ofSeconds(61).toNanos());
+      CompletableFuture<Duration> probe =
+          CompletableFuture.supplyAsync(
+              () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE));
+      advanceUntil(probe, 1_500, true);
+      release.release();
+      probe.get(10, TimeUnit.SECONDS);
+      assertEquals(2, count(captured));
+      assertTrue(captured.toString().contains("(3 late replies since"), captured.toString());
+    } finally {
+      System.setErr(originalErr);
+    }
+  }
+
+  private static int count(java.io.ByteArrayOutputStream log) {
+    return log.toString().split("keep-alive response late", -1).length - 1;
   }
 }

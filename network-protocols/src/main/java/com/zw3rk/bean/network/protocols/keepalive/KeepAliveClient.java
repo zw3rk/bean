@@ -139,7 +139,10 @@ public final class KeepAliveClient {
         long elapsed = now - startNanos;
         if (elapsed >= tolerance.hardLimit().toNanos()) {
           throw new MuxException(
-              "keep-alive unanswered for " + millis(elapsed) + " ms (hard limit)", waiting);
+              "keep-alive unanswered for "
+                  + millis(elapsed)
+                  + " ms (hard limit; the peer's keep-alive responder stopped answering?)",
+              waiting);
         }
         if (elapsed >= tolerance.softDeadline().toNanos()) {
           long silence = now - lastLinkIngressNanos.getAsLong();
@@ -154,13 +157,7 @@ public final class KeepAliveClient {
           }
           if (!late) {
             late = true;
-            LOG.log(
-                System.Logger.Level.WARNING,
-                "keep-alive response late (>"
-                    + tolerance.softDeadline().toMillis()
-                    + " ms); link busy, last SDU "
-                    + millis(silence)
-                    + " ms ago - still waiting");
+            warnLate(now, tolerance, silence);
           }
         }
       }
@@ -171,10 +168,38 @@ public final class KeepAliveClient {
     }
     if (late) {
       LOG.log(
-          System.Logger.Level.WARNING,
+          System.Logger.Level.INFO,
           "keep-alive RTT " + millis(elapsedNanos) + " ms (late, link recovered)");
     }
     return Duration.ofNanos(elapsedNanos);
+  }
+
+  /** At most one late-reply WARNING per {@value #LATE_WARN_INTERVAL_MILLIS} ms per client. */
+  private static final long LATE_WARN_INTERVAL_MILLIS = 60_000;
+
+  private long lastLateWarnNanos;
+  private boolean warnedLate;
+  private int lateSinceWarn;
+
+  private void warnLate(long nowNanos, Tolerance tolerance, long silenceNanos) {
+    lateSinceWarn++;
+    if (warnedLate && nowNanos - lastLateWarnNanos < LATE_WARN_INTERVAL_MILLIS * 1_000_000L) {
+      return;
+    }
+    warnedLate = true;
+    lastLateWarnNanos = nowNanos;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "keep-alive response late (>"
+            + tolerance.softDeadline().toMillis()
+            + " ms); link busy, last SDU "
+            + millis(silenceNanos)
+            + " ms ago - still waiting ("
+            + lateSinceWarn
+            + " late repl"
+            + (lateSinceWarn == 1 ? "y" : "ies")
+            + " since the last warning)");
+    lateSinceWarn = 0;
   }
 
   private static long millis(long nanos) {
