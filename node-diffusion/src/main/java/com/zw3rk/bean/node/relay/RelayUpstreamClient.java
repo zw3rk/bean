@@ -320,7 +320,8 @@ public final class RelayUpstreamClient {
           // RelayUpstreamProtocols.PROTOCOLS as of the EB-carriage work; the older note here said
           // a fetch responder would be inert, which stopped being true then. Still off by default:
           // the property unset (or the supplier/layer null) keeps this link byte-for-byte.
-          if (leiosVotes != null && Boolean.getBoolean(SERVE_LEIOS_VOTES_PROPERTY)) {
+          boolean serveLeios = leiosVotes != null && Boolean.getBoolean(SERVE_LEIOS_VOTES_PROPERTY);
+          if (serveLeios) {
             LeiosServable layer = leiosVotes.get();
             if (layer != null) {
               leios = N2nResponders.startLeios(mux, layer, running, leiosWire);
@@ -370,6 +371,23 @@ public final class RelayUpstreamClient {
           // reaps a stall), then reconnect.
           while (running.getAsBoolean() && !mux.isClosed()) {
             Thread.sleep(DROP_POLL_MILLIS);
+            // E29: the producer dials this relay seconds after boot, but the Leios store is built
+            // a minute or more later (see ProductionStage's leiosVoteLayerRef). A link dialed
+            // before then saw a null layer above and, with no re-read, stayed Leios-silent for its
+            // whole life (9 h on 2026-10-28: the relays' vote counters froze). Re-read the supplier
+            // here and start the responders on this live link the moment the layer exists.
+            if (serveLeios && leios == null && !mux.isClosed()) {
+              LeiosServable late = leiosVotes.get();
+              if (late != null) {
+                leios = N2nResponders.startLeios(mux, late, running, leiosWire);
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "🌿 producer: Leios layer now built — serving votes on the live link to"
+                            + " relay %s:%d",
+                        relayHost, relayPort));
+              }
+            }
             markServed(status, chainToServe);
             lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
           }

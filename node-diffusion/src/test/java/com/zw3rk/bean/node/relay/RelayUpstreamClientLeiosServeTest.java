@@ -297,4 +297,49 @@ final class RelayUpstreamClientLeiosServeTest {
       System.clearProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY);
     }
   }
+
+  /**
+   * E29: the producer dials its relay seconds after boot, but the Leios store is built over a
+   * minute later. A connection made while the supplier still returns null must start serving the
+   * layer on that SAME live connection once the supplier turns non-null; before the fix it stayed
+   * Leios-silent for its whole life (observed 9 h, 2026-10-28), freezing the relays' vote counters.
+   */
+  @Test
+  @Timeout(30)
+  void aLayerThatAppearsAfterTheDialIsServedOnTheAlreadyLiveBackhaul() throws Exception {
+    System.setProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY, "true");
+    try {
+      relayListener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+      LeiosRelayStore store = new LeiosRelayStore();
+      LeiosServable layer = store.votesOnlyLayer();
+      java.util.concurrent.atomic.AtomicReference<LeiosServable> late =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      startProducer(spec(relayListener.getLocalPort(), late::get));
+
+      try (Mux relay = acceptAndAuthenticate()) {
+        // The store is built only now, AFTER the connection formed.
+        late.set(layer);
+        AtomicBoolean stop = new AtomicBoolean(false);
+        Thread publisher = publishUntilStopped(store, stop, 120);
+        try {
+          relay
+              .channel(DemoLeiosNotify.MINI_PROTOCOL_ID)
+              .send(new DemoLeiosNotify.RequestNext().encode());
+          DemoLeiosNotify reply =
+              DemoLeiosNotify.decode(
+                  relay
+                      .channel(DemoLeiosNotify.MINI_PROTOCOL_ID)
+                      .receiveItem(Duration.ofSeconds(15).toNanos()));
+          assertTrue(
+              reply instanceof DemoLeiosNotify.Votes,
+              "a layer built after the dial must be served on the live link, got " + reply);
+        } finally {
+          stop.set(true);
+          publisher.join(2_000);
+        }
+      }
+    } finally {
+      System.clearProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY);
+    }
+  }
 }
