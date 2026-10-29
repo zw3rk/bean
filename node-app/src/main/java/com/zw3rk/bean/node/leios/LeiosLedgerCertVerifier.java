@@ -226,7 +226,10 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       try { // SHADOW oracle: a VERIFIED network certificate; never alters the verdict
         shadow.onNetworkCert(
             parentAnnounceHash,
-            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size()),
+            signerIds != null
+                ? signerIds
+                : com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
+                    .voterIds(c.committee().size()),
             certifyingSlot);
       } catch (RuntimeException ignored) {
         // undecodable: nothing to compare
