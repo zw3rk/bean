@@ -268,4 +268,89 @@ final class LeiosVoteTallyTest {
     votes.put(seat1, accepted.newInstance(seat1, sig1));
     votes.put(seat2, accepted.newInstance(seat2, sig2));
   }
+
+  /** certificate() and assemble(fullSnapshot()) must be byte-identical (one source of the logic). */
+  private static Optional<byte[]> viaSnapshot(LeiosVoteTally t) {
+    return LeiosVoteTally.assemble(t.fullSnapshot()).map(LeiosCert::encode);
+  }
+
+  private static void assertSnapshotMatchesCertificate(LeiosVoteTally t) {
+    Optional<byte[]> expected = t.certificate().map(LeiosCert::encode);
+    Optional<byte[]> actual = viaSnapshot(t);
+    assertEquals(expected.isPresent(), actual.isPresent());
+    if (expected.isPresent()) {
+      assertArrayEquals(expected.get(), actual.get());
+    }
+  }
+
+  /** Pretend recovery fired: the only way to reach the own-seat drop in a unit test. */
+  private static void markRecovered(LeiosVoteTally t) throws Exception {
+    Field f = LeiosVoteTally.class.getDeclaredField("recoveredVotes");
+    f.setAccessible(true);
+    f.setInt(t, 1);
+  }
+
+  @Test
+  void snapshotAssemblyEqualsCertificateBelowTau() {
+    byte[] rb = rbHash(40);
+    LeiosCommittee c = committee();
+    LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
+    assertTrue(t.offer(vote(c, 0, rb))); // 100 of 600
+    LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
+    assertFalse(snap.quorum());
+    assertTrue(snap.bits().isEmpty());
+    assertSnapshotMatchesCertificate(t);
+    assertTrue(viaSnapshot(t).isEmpty());
+  }
+
+  @Test
+  void snapshotAssemblyEqualsCertificateAtQuorum() {
+    byte[] rb = rbHash(41);
+    LeiosCommittee c = committee();
+    LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
+    assertTrue(t.offer(vote(c, 1, rb)));
+    assertTrue(t.offer(vote(c, 2, rb))); // 500 of 600
+    LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
+    assertTrue(snap.quorum());
+    assertFalse(snap.declined() || snap.ownDropped());
+    assertSnapshotMatchesCertificate(t);
+    assertTrue(viaSnapshot(t).isPresent());
+  }
+
+  @Test
+  void snapshotAssemblyEqualsCertificateWhenTheOwnSeatIsDroppedAndPeersReachTau()
+      throws Exception {
+    byte[] rb = rbHash(42);
+    LeiosCommittee c = committee();
+    LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
+    assertTrue(t.offerOwn(vote(c, 0, rb))); // own seat 0 (100)
+    assertTrue(t.offer(vote(c, 1, rb)));
+    assertTrue(t.offer(vote(c, 2, rb))); // peers 500 >= 450
+    markRecovered(t);
+    LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
+    assertTrue(snap.ownDropped());
+    assertFalse(snap.declined());
+    assertEquals(2, snap.peerVotes());
+    assertFalse(snap.bits().containsKey(0));
+    assertSnapshotMatchesCertificate(t);
+    assertTrue(viaSnapshot(t).isPresent());
+  }
+
+  @Test
+  void snapshotAssemblyEqualsCertificateWhenTheOwnSeatIsDroppedAndPeersMissTau()
+      throws Exception {
+    byte[] rb = rbHash(43);
+    LeiosCommittee c = committee();
+    LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
+    assertTrue(t.offerOwn(vote(c, 2, rb))); // own seat 2 (300)
+    assertTrue(t.offer(vote(c, 0, rb)));
+    assertTrue(t.offer(vote(c, 1, rb))); // total 600 quorum, peers 300 < 450
+    markRecovered(t);
+    LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
+    assertTrue(snap.quorum());
+    assertTrue(snap.declined());
+    assertTrue(snap.bits().isEmpty());
+    assertSnapshotMatchesCertificate(t);
+    assertTrue(viaSnapshot(t).isEmpty());
+  }
 }
