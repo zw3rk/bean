@@ -272,13 +272,13 @@ public final class LeiosRelayStore implements LeiosServable {
    * <p><b>Why a dedicated monitor and not the store monitor.</b> {@link #publishOwnVotes} is called
    * by the vote caster from inside its committee-lifecycle READ lock, so whatever it acquires
    * becomes an edge {committee lifecycle} → {that lock}. The store monitor cannot be that edge: it
-   * is held across {@link #putTxs}'s {@link EbTxSlotObserver} callback, which in the live wiring
-   * durably persists an EB's whole tx closure to disk. Putting the caster behind it would park a
-   * lifecycle reader on an I/O-bounded hold, and a FAIR writer — the epoch committee refresh —
-   * cannot preempt an existing reader, so an epoch boundary would wait on a disk write. It would
-   * also contradict this class's standing rule that no store lock is taken under a lifecycle lock,
-   * which the three failed shapes in {@link #putVotes(List, OwnVoteDelivery)} were the cost of
-   * learning.
+   * was historically held across {@link #putTxs}'s {@link EbTxSlotObserver} callback, which in the
+   * live wiring durably persists an EB's whole tx closure to disk (it no longer is — see {@code
+   * depositTxs} — but the store monitor still guards the O(n) retention eviction, so it stays the
+   * wrong edge). Putting the caster behind it would park a lifecycle reader on a long hold, and a
+   * FAIR writer — the epoch committee refresh — cannot preempt an existing reader. It would also
+   * contradict this class's standing rule that no store lock is taken under a lifecycle lock, which
+   * the three failed shapes in {@link #putVotes(List, OwnVoteDelivery)} were the cost of learning.
    *
    * <p><b>It is a LEAF and must stay one.</b> Everything run under it is O(1) and lock-free: the
    * clock read, the deque append and trim, and the log's tail swap. It calls no observer, runs no
@@ -526,6 +526,20 @@ public final class LeiosRelayStore implements LeiosServable {
 
   /** As {@link #putTxs(DemoPoint, List)}, reporting its steps to {@code marks}. */
   public void putTxs(DemoPoint point, List<byte[]> txsInReferenceOrder, PhaseMarks marks) {
+    putTxs(point, txsInReferenceOrder, marks, INLINE);
+  }
+
+  /**
+   * As {@link #putTxs(DemoPoint, List, PhaseMarks)}, handing the durable {@link EbTxSlotObserver}
+   * call to {@code observerRunner} instead of running it on the calling thread. The forge's mirror
+   * of its own EB uses this so the forged block never waits for a disk write; {@code
+   * observerRunner} should preserve submission order.
+   */
+  public void putTxs(
+      DemoPoint point,
+      List<byte[]> txsInReferenceOrder,
+      PhaseMarks marks,
+      java.util.concurrent.Executor observerRunner) {
     List<byte[]> copy = new ArrayList<>(txsInReferenceOrder.size());
     // Weight the stored list while cloning it: the sum of the stored lengths, exactly what
     // weightOfTxs would rescan for below — without the second pass.
@@ -536,7 +550,7 @@ public final class LeiosRelayStore implements LeiosServable {
       copy.add(c);
     }
     marks.mark("demoTxsClone");
-    depositTxs(point, Collections.unmodifiableList(copy), storedWeight, marks);
+    depositTxs(point, Collections.unmodifiableList(copy), storedWeight, marks, observerRunner);
   }
 
   /**
@@ -549,12 +563,19 @@ public final class LeiosRelayStore implements LeiosServable {
     for (byte[] t : txsInReferenceOrder) {
       storedWeight += t.length;
     }
-    depositTxs(point, List.of(txsInReferenceOrder), storedWeight, PhaseMarks.NONE);
+    depositTxs(point, List.of(txsInReferenceOrder), storedWeight, PhaseMarks.NONE, INLINE);
   }
+
+  /** Run the observer on the depositing thread (the default). */
+  private static final java.util.concurrent.Executor INLINE = Runnable::run;
 
   /** The synchronized deposit core shared by {@link #putTxs} and {@link #putTxsOwned}. */
   private void depositTxs(
-      DemoPoint point, List<byte[]> stored, long storedWeight, PhaseMarks marks) {
+      DemoPoint point,
+      List<byte[]> stored,
+      long storedWeight,
+      PhaseMarks marks,
+      java.util.concurrent.Executor observerRunner) {
     synchronized (this) {
       marks.mark("demoTxsMonitor");
       List<byte[]> previous = ebTxs.put(point, stored);
@@ -573,13 +594,36 @@ public final class LeiosRelayStore implements LeiosServable {
         append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       }
       marks.mark("demoTxsInsert");
-      // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
-      // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
-      // though the EB arrived on the dedicated fetch connection, decoupled from RB-adoption fold
-      // timing.
-      ebTxObserver.onEbTxs(point.slot(), point.ebHash(), stored);
-      marks.mark("demoTxsObserver");
     }
+    // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
+    // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
+    // though the EB arrived on the dedicated fetch connection, decoupled from RB-adoption fold
+    // timing.
+    //
+    // OUTSIDE the store monitor. The live observer fsyncs the closure into the multi-GB eb-txs
+    // sidecar; held under the monitor, one slow disk write parked every other taker of the
+    // monitor, including the forge's own EB mirror (putEb): on 2026-10-29T03:33Z that was 8.157 s
+    // and a 7-slot forge-loop leap. The in-memory deposit above is already complete and
+    // servable, so the observation needs no atomicity with it; it still runs before
+    // driveDelivery, on the depositing thread, unless the caller supplied another runner.
+    final EbTxSlotObserver observer = ebTxObserver;
+    observerRunner.execute(
+        () -> {
+          try {
+            observer.onEbTxs(point.slot(), point.ebHash(), stored);
+          } catch (RuntimeException | Error observerFailed) {
+            if (observerRunner == INLINE) {
+              throw observerFailed; // the depositing thread keeps its historical contract
+            }
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "EB-tx observer failed at slot "
+                    + point.slot()
+                    + " (off-thread): "
+                    + observerFailed);
+          }
+        });
+    marks.mark("demoTxsObserver");
     driveDelivery();
     marks.mark("demoTxsDrive");
   }

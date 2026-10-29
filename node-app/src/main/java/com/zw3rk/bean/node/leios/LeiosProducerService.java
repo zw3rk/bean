@@ -367,6 +367,18 @@ public final class LeiosProducerService {
   private volatile LeiosRelayStore demoStore;
 
   /**
+   * Single daemon thread that runs the durable EB-tx observation of the forge's own demo-store
+   * mirror, in submission order, so the forge append never waits for that disk write.
+   */
+  private final java.util.concurrent.ExecutorService demoObserverExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          Thread.ofPlatform()
+              .name("leios-demo-mirror-observer")
+              .daemon(true)
+              .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
+              .factory());
+
+  /**
    * The LeiosNotify generation the demo wire speaks ({@link #setDemoWireGeneration}). Under {@link
    * WireGeneration#W41} this producer publishes its own announcing headers into {@link #demoStore}
    * ({@link #announceForgedBlock}), which a W41 subscriber must see before any offer. The EB
@@ -4536,7 +4548,9 @@ public final class LeiosProducerService {
     heldBlock.ifPresent(
         held -> {
           if (!held.txs().isEmpty()) {
-            ds.putTxs(point, held.txs(), marks);
+            // The durable EB-tx observation (an fsync into the eb-txs sidecar) of our OWN closure
+            // stays off the forge's critical path: the block never waits for the disk.
+            ds.putTxs(point, held.txs(), marks, demoObserverExecutor);
           }
         });
   }
