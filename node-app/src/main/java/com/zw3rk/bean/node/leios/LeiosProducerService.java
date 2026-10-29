@@ -505,6 +505,45 @@ public final class LeiosProducerService {
   /** The shadow, or {@code null} (unwired or {@link #CERT_SHADOW} off). */
   private volatile LeiosCertShadow certShadow;
 
+  /**
+   * The full-vote certificate opt-in (default {@code proven}: today's behaviour). See {@link
+   * LeiosCertEmbed}. Read from the system properties once; tests replace it.
+   */
+  private volatile LeiosCertEmbed certEmbed =
+      LeiosCertEmbed.fromProperties(System::getProperty);
+
+  /** The judge of a full-vote certificate (the ledger committee of the parent's epoch), or null. */
+  private volatile com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier fullCertVerifier;
+
+  /** Runs the full-vote assemble+verify under the forge budget; one thread, daemon. */
+  private final java.util.concurrent.ExecutorService fullEmbedExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "leios-cert-embed");
+            t.setDaemon(true);
+            t.setUncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER);
+            return t;
+          });
+
+  /** Replace the embed policy (boot wiring and tests). */
+  public void setCertEmbed(LeiosCertEmbed embed) {
+    this.certEmbed = embed == null ? LeiosCertEmbed.proven() : embed;
+    this.certEmbed.register();
+  }
+
+  public LeiosCertEmbed certEmbed() {
+    return certEmbed;
+  }
+
+  /**
+   * The verifier a full-vote certificate must pass before it is embedded: the SAME check a peer
+   * applies, against the ledger committee of the parent's epoch. {@code null} detaches it, and the
+   * full path then always falls back to a plain RB.
+   */
+  public void setFullCertVerifier(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v) {
+    this.fullCertVerifier = v;
+  }
+
   /** The last led slot the shadow evaluated; a re-forge of the same slot is not recounted. */
   private final AtomicLong lastShadowSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -1686,6 +1725,23 @@ public final class LeiosProducerService {
       return new ShadowInput(snap, local, System.nanoTime() - t0);
     }
 
+    /** The full-vote snapshot for an opt-in embed, plus the signed-stake fraction at that instant. */
+    record FullEmbedInput(LeiosVoteTally.FullSnapshot snapshot, double signedFraction) {}
+
+    /**
+     * The full-vote snapshot, only while this context still holds {@code currentGeneration}. A copy
+     * under the monitor; the BLS aggregation and the verification run later, outside it.
+     */
+    synchronized FullEmbedInput fullEmbedInput(long currentGeneration) {
+      GenerationTally held = this.gen;
+      if (held == null
+          || held.tally() == null
+          || held.state().generation() != currentGeneration) {
+        return null;
+      }
+      return new FullEmbedInput(held.tally().fullSnapshot(), held.tally().signedWeightFraction());
+    }
+
     /**
      * The certificate to embed at {@code currentGeneration}, or empty.
      *
@@ -1736,6 +1792,10 @@ public final class LeiosProducerService {
         "leios forge: cardano.bean.leios.certShadow={0} (default true: count the full-vote"
             + " certificate off the forge thread, never embed it)",
         CERT_SHADOW);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios forge: {0} (default certEmbed=proven: embed only the WS93-proven bits)",
+        certEmbed.bootLine());
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -3900,7 +3960,20 @@ public final class LeiosProducerService {
    * is what makes the operator aware of it.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
+    return certifyFor(slot, parentHash, parentSlot, null);
+  }
+
+  /**
+   * As {@link #certifyFor(long, byte[], long)}, for the forging pool {@code poolIdHex} (56 hex, or
+   * {@code null} when unknown). The pool matters only to the opt-in {@link LeiosCertEmbed} {@code
+   * full} mode: every gate below is unchanged, and the full-vote certificate is tried only when the
+   * proven path says {@code no-cert-ready} with the committee-epoch gate satisfied.
+   */
+  public Optional<byte[]> certifyFor(
+      long slot, byte[] parentHash, long parentSlot, String poolIdHex) {
     long gap = slot - parentSlot;
+    final boolean fullWanted = certEmbed.fullFor(poolIdHex);
+    RbContext.FullEmbedInput fullIn = null;
     // Checked directly, NOT through votingSuspendedReason: the committee-staleness cause of that
     // latch is deliberately scoped to casting (see the field's doc), and only the ledger-gap cause
     // reaches the τ weight this decision turns on. Computed BEFORE the lifecycle read lock: it is a
@@ -3993,6 +4066,12 @@ public final class LeiosProducerService {
         reason = "EMBED";
         result = cert;
       }
+      // Opt-in full-vote path: ONLY where the proven path declined for lack of a certificate and
+      // every other gate (announcer, closure, gap, same-epoch, committee epoch) passed. The
+      // snapshot is a copy under the context monitor and is generation-checked.
+      if (fullWanted && "no-cert-ready".equals(reason) && epochOk && ctx != null) {
+        fullIn = ctx.fullEmbedInput(generation);
+      }
     } finally {
       committeeLifecycle.readLock().unlock();
     }
@@ -4042,6 +4121,17 @@ public final class LeiosProducerService {
         // observation only
       }
     }
+    // Opt-in full-vote embed (default off): assemble + verify under a strict budget; on any doubt
+    // the decision stays a plain RB.
+    FullEmbedResult full = null;
+    final String proofReason = reason;
+    if (fullWanted && "no-cert-ready".equals(proofReason) && epochOk) {
+      full = embedFull(slot, poolIdHex, parentHash, parentSlot, fullIn);
+      if (full.cert().isPresent()) {
+        result = full.cert();
+        reason = "EMBED-FULL";
+      }
+    }
     // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining
     // (which of the four gates blocked, and the exact gap). The embed/skip counters ride the 🌿
     // status line. Certification is rare BY CONSTRUCTION (the parent must stay bean's un-extended
@@ -4054,6 +4144,19 @@ public final class LeiosProducerService {
       certifyDecisions.incrementAndGet();
       if (result.isPresent()) {
         certifyEmbeds.incrementAndGet();
+      }
+      LeiosCertEmbed embed = certEmbed;
+      if (result.isPresent()) {
+        if (full != null && full.cert().isPresent()) {
+          embed.countFull(full.verifyNanos());
+        } else {
+          embed.countProven();
+        }
+      } else {
+        embed.countPlain();
+        if (full != null && full.fallback() != null) {
+          embed.countFallback(full.fallback());
+        }
       }
     }
     if (result.isEmpty()) {
@@ -4084,6 +4187,150 @@ public final class LeiosProducerService {
             parentSlot,
             declineOpenEb(result.isPresent(), announcer, closure)));
     return result;
+  }
+
+  /**
+   * The outcome of one full-vote embed attempt.
+   *
+   * @param cert the verified full-vote certificate, or empty (a plain RB)
+   * @param fallback why it is empty; null when it is present
+   */
+  private record FullEmbedResult(
+      Optional<byte[]> cert, LeiosCertEmbed.Fallback fallback, long verifyNanos) {}
+
+  /**
+   * Assemble the full-vote certificate and judge it with the ledger-committee verifier, within
+   * {@link LeiosCertEmbed#budgetMs()}. The work runs on a helper thread the forge waits on, so a
+   * stuck pairing cannot hold the slot past the budget. Returns a certificate only when it was
+   * assembled, reached tau, and verified VALID in time; a full-INVALID certificate is never
+   * embedded (ERROR, counted).
+   */
+  private FullEmbedResult embedFull(
+      long slot,
+      String poolIdHex,
+      byte[] parentHash,
+      long parentSlot,
+      RbContext.FullEmbedInput in) {
+    final LeiosCertEmbed embed = certEmbed;
+    final String pool = poolIdHex == null ? "?" : shortHexString(poolIdHex);
+    final com.zw3rk.bean.node.forge.ForgePhaseTimers.Phases ph =
+        com.zw3rk.bean.node.forge.ForgePhaseTimers.start(
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.CERT_TAG,
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.CERT_FIELDS,
+            slot,
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.enabled()
+                ? com.zw3rk.bean.node.forge.ForgePhaseTimers.asyncSink()
+                : null);
+    final long t0 = System.nanoTime();
+    LeiosCertEmbed.Fallback fb = null;
+    String detail = "";
+    Optional<byte[]> out = Optional.empty();
+    int bits = 0;
+    int size = 0;
+    try {
+      final com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier verifier = fullCertVerifier;
+      if (in == null || !in.snapshot().quorum() || in.snapshot().bits().isEmpty()) {
+        fb = LeiosCertEmbed.Fallback.BELOW_TAU;
+        detail = in == null ? "no-tally-for-generation" : "collected=" + in.snapshot().collected();
+      } else if (verifier == null) {
+        fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+      } else {
+        final LeiosVoteTally.FullSnapshot snap = in.snapshot();
+        bits = snap.bits().size();
+        size = snap.committeeSize();
+        java.util.concurrent.Future<Optional<byte[]>> job =
+            fullEmbedExecutor.submit(
+                () -> {
+                  Optional<com.zw3rk.bean.network.protocols.leios.LeiosCert> cert =
+                      LeiosVoteTally.assemble(snap);
+                  if (cert.isEmpty()) {
+                    return Optional.<byte[]>empty(); // votes cancelled to the identity
+                  }
+                  byte[] enc = cert.get().encode();
+                  return switch (verifier.verify(enc, parentHash, parentSlot)) {
+                    case VALID -> Optional.of(enc);
+                    case INVALID -> throw new FullInvalid();
+                    case UNVERIFIABLE -> throw new FullUnverifiable();
+                  };
+                });
+        try {
+          out = job.get(embed.budgetMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+          if (out.isEmpty()) {
+            fb = LeiosCertEmbed.Fallback.BELOW_TAU;
+            detail = "aggregate-identity";
+          }
+        } catch (java.util.concurrent.TimeoutException te) {
+          job.cancel(true);
+          fb = LeiosCertEmbed.Fallback.BUDGET;
+          detail = "over " + embed.budgetMs() + "ms";
+        } catch (java.util.concurrent.ExecutionException ee) {
+          if (ee.getCause() instanceof FullInvalid) {
+            fb = LeiosCertEmbed.Fallback.INVALID;
+            LOG.log(
+                System.Logger.Level.ERROR,
+                "🏅 cert-embed: slot="
+                    + slot
+                    + " pool="
+                    + pool
+                    + " the full-vote certificate over RB "
+                    + shortHex(parentHash)
+                    + " is INVALID against the ledger committee; NOT embedding");
+          } else if (ee.getCause() instanceof FullUnverifiable) {
+            fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+            detail = "no committee for the parent epoch";
+          } else {
+            fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+            detail = String.valueOf(ee.getCause());
+          }
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          job.cancel(true);
+          fb = LeiosCertEmbed.Fallback.BUDGET;
+          detail = "interrupted";
+        }
+      }
+    } finally {
+      if (ph != com.zw3rk.bean.node.forge.ForgePhaseTimers.NOOP) {
+        ph.mark("certFull");
+        ph.finish();
+      }
+    }
+    final long nanos = System.nanoTime() - t0;
+    embed.noteVerify(nanos);
+    final String head = "🏅 cert-embed: slot=" + slot + " pool=" + pool + " mode=full ";
+    if (out.isPresent() && fb == null) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "%ssource=full-vote bits=%d/%d signed-stake=%.1f%% verifyMs=%.2f",
+              head, bits, size, in.signedFraction() * 100.0, nanos / 1e6));
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "%sfallback=%s%s verifyMs=%.2f",
+              head,
+              fb == null ? "unknown" : fb.label(),
+              detail.isEmpty() ? "" : " (" + detail + ")",
+              nanos / 1e6));
+    }
+    return new FullEmbedResult(fb == null ? out : Optional.empty(), fb, nanos);
+  }
+
+  private static final class FullInvalid extends RuntimeException {
+    FullInvalid() {
+      super(null, null, false, false);
+    }
+  }
+
+  private static final class FullUnverifiable extends RuntimeException {
+    FullUnverifiable() {
+      super(null, null, false, false);
+    }
+  }
+
+  private static String shortHexString(String hex) {
+    return hex.length() > 8 ? hex.substring(0, 8) : hex;
   }
 
   /**
@@ -4120,10 +4367,19 @@ public final class LeiosProducerService {
 
   /** The certify source installed on each pool's forge loop, including the plain-RB veto. */
   public com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource certifySource() {
+    return certifySource(null);
+  }
+
+  /**
+   * As {@link #certifySource()}, bound to the forging pool {@code poolIdHex} so the opt-in full
+   * embed ({@link LeiosCertEmbed}) can be allowlisted per pool.
+   */
+  public com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource certifySource(
+      String poolIdHex) {
     return new com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource() {
       @Override
       public Optional<byte[]> certFor(long slot, byte[] parentHash, long parentSlot) {
-        return certifyFor(slot, parentHash, parentSlot);
+        return certifyFor(slot, parentHash, parentSlot, poolIdHex);
       }
 
       @Override

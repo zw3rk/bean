@@ -113,6 +113,14 @@ public final class ForgePhaseTimers {
    */
   public static final String COMMIT_TAG = "forge-eb-commit";
 
+  /**
+   * Line tag and field of the opt-in full-vote certificate embed ({@code LeiosCertEmbed}): {@code
+   * certFull} is the forge-thread wall time of snapshot assembly plus synchronous verification.
+   */
+  public static final String CERT_TAG = "forge-cert-embed";
+
+  public static final String[] CERT_FIELDS = {"certFull"};
+
   public static final String[] COMMIT_FIELDS = {
     "storeEncode",
     "storeLockWait",

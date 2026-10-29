@@ -261,6 +261,34 @@ final class ProductionStage {
         foldSinks.ledgerCertVerifier().setCertShadow(certShadow);
         leiosProducer.setCertShadow(certShadow);
       }
+      // Opt-in full-vote certificate embed (default proven = off): the judge is the ledger
+      // committee of the parent's epoch, the same check a peer applies (verifyShadow records no
+      // network evidence).
+      final com.zw3rk.bean.node.leios.LeiosCertEmbed certEmbed =
+          com.zw3rk.bean.node.leios.LeiosCertEmbed.fromProperties(System::getProperty);
+      leiosProducer.setCertEmbed(certEmbed);
+      if (foldSinks.ledgerCertVerifier() != null) {
+        final com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier embedVerifier =
+            foldSinks.ledgerCertVerifier();
+        leiosProducer.setFullCertVerifier(
+            new EbFoldingBlockSink.CertVerifier() {
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(byte[] cert, byte[] parent) {
+                return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+              }
+
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] cert, byte[] parent, long parentSlot) {
+                return embedVerifier.verifyShadow(cert, parent, parentSlot);
+              }
+            });
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🏅 cert: certShadow={0} {1}",
+          com.zw3rk.bean.node.leios.LeiosProducerService.CERT_SHADOW,
+          certEmbed.bootLine());
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "

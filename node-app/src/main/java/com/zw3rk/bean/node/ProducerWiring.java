@@ -3967,7 +3967,11 @@ final class ProducerWiring {
         // embedded, so the plain child does not end the EB. Absent (no --leios-produce) the loop
         // keeps its never-certify default.
         if (leiosCertifySource != null) {
-          poolProducer.loop().setLeiosCertifySource(leiosCertifySource);
+          // Bound to this pool so the opt-in full-vote embed can be allowlisted per pool.
+          poolProducer
+              .loop()
+              .setLeiosCertifySource(
+                  leios != null ? leios.certifySource(beanPoolId) : leiosCertifySource);
         }
         // WP6 announce arm: a non-certifying v2 forge asks for this slot's EB announcement — the
         // service forges the EB from the tick's captured overflow (consumed once), persists it
