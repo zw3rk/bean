@@ -89,10 +89,13 @@ public final class RelayUpstreamClient {
   // bulk SDUs (and a 512 MB relay JVM pauses 1-2 s), so every late reply killed the mux ("ka.i
   // ...@1003ms,AWAIT" in all 9 producer-side LOCAL closes). The 1 s is now only the point at which
   // a reply counts as LATE (logged); the link is dropped only if it is also silent (no SDU on any
-  // mini-protocol for SILENCE) or the reply is never produced (HARD).
+  // mini-protocol for SILENCE) or the reply is never produced (HARD). HARD stays just above the
+  // observed 1.4-2.3 s late replies: the relay's KeepAliveServer stops answering after
+  // KeepAliveValidation.MAX_ROUNDS (~28-33 h at this 1 s cadence) while the mux stays up, and the
+  // producer must then close and redial promptly rather than wait out a long limit.
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_SILENCE_MILLIS = 5_000;
-  private static final long BACKHAUL_KEEPALIVE_HARD_MILLIS = 20_000;
+  private static final long BACKHAUL_KEEPALIVE_HARD_MILLIS = 6_000;
   private static final long BACKHAUL_KEEPALIVE_SLICE_MILLIS = 250;
   private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
   private static final KeepAliveClient.Tolerance BACKHAUL_TOLERANCE =
@@ -309,6 +312,7 @@ public final class RelayUpstreamClient {
       AtomicReference<String> dropReason = new AtomicReference<>();
       long sessionStartNanos = System.nanoTime();
       boolean wasUp = false;
+      boolean reasonRecorded = false;
       try {
         mux =
             Mux.connectTcp(
@@ -383,7 +387,8 @@ public final class RelayUpstreamClient {
                         new RelayBlockPushClient(
                                 pushMux.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
                                 pushSource,
-                                running)
+                                running,
+                                pushMux::close)
                             .run());
           }
           markUp(status, chainToServe);
@@ -424,6 +429,7 @@ public final class RelayUpstreamClient {
               why = "mux closed by the peer or the transport (see the mux terminated line)";
             }
             dropped(status, relayHost, relayPort, sessionStartNanos, why);
+            reasonRecorded = true;
           }
         }
       } catch (InterruptedException interrupted) {
@@ -433,13 +439,14 @@ public final class RelayUpstreamClient {
       } catch (RuntimeException dropped) {
         // connect failed or the connection dropped — fall through to the backoff + reconnect
         dropped(status, relayHost, relayPort, sessionStartNanos, dropped.toString());
+        reasonRecorded = true;
       } finally {
         closeLeiosQuietly(leios); // interrupt+join the Leios responders BEFORE the mux goes away
         closeQuietly(mux);
       }
       // The session ended (dropped, or the park loop exited): reflect DOWN and keep the heartbeat
       // beating through the downtime so a sustained-dead egress crosses into ALARM in the log.
-      markDown(status, "egress session ended");
+      markSessionEnded(status, reasonRecorded);
       lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
       failedDials = wasUp ? 0 : failedDials + 1;
       if (!sleep(running, backoffMillis(reconnectBackoffMillis, failedDials, jitter()))) {
@@ -460,6 +467,13 @@ public final class RelayUpstreamClient {
             "producer: relay %s:%d session dropped after %d ms: %s",
             host, port, (System.nanoTime() - sessionStartNanos) / 1_000_000L, reason));
     markDown(status, reason);
+  }
+
+  /** Fallback only: a drop reason already recorded on the status is not overwritten. */
+  static void markSessionEnded(RelayEgressStatus status, boolean reasonRecorded) {
+    if (!reasonRecorded) {
+      markDown(status, "egress session ended");
+    }
   }
 
   private static double jitter() {
@@ -624,9 +638,7 @@ public final class RelayUpstreamClient {
    */
   static void startBackhaulProber(Mux mux, BooleanSupplier running, Consumer<String> onDrop) {
     KeepAliveClient prober =
-        new KeepAliveClient(
-            mux.channel(MiniProtocolId.KEEP_ALIVE),
-            Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS));
+        new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
     Thread.ofVirtual()
         .name("producer-upstream-keepalive")
         // WS78: the finally closes the mux on any exit; an Error is also counted and logged.

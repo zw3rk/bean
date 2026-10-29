@@ -56,10 +56,23 @@ public final class RelayBlockPushClient {
   private final BlockSource source;
   private final BooleanSupplier running;
 
+  private final Runnable closeLink;
+
   public RelayBlockPushClient(MuxChannel channel, BlockSource source, BooleanSupplier running) {
+    this(channel, source, running, () -> {});
+  }
+
+  /**
+   * As above; {@code closeLink} closes the whole backhaul when a push's ack is late while the
+   * session is still up (otherwise the push thread would end silently and push would stay dead
+   * until the next unrelated drop). The serve loop then logs the drop and redials.
+   */
+  public RelayBlockPushClient(
+      MuxChannel channel, BlockSource source, BooleanSupplier running, Runnable closeLink) {
     this.channel = channel;
     this.source = source;
     this.running = running;
+    this.closeLink = closeLink;
   }
 
   /**
@@ -105,6 +118,15 @@ public final class RelayBlockPushClient {
         acked++;
       }
     } catch (MuxException dropped) {
+      if (!channel.isClosed() && running.getAsBoolean()) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "📤 relay block-push: no ack within %d ms while the session is up (%d pushed, %d"
+                    + " acked) - closing the backhaul to redial: %s",
+                ACK_DEADLINE_MILLIS, pushed, acked, dropped.getMessage()));
+        closeLink.run();
+      }
       // Connection dropped / ack timed out. Ending here is correct — RelayUpstreamClient re-dials —
       // but ending SILENTLY is not: a relay that never answers a single push is indistinguishable
       // from a healthy one, so a lockstep-deploy mismatch (the push flag flipped on THIS end only,

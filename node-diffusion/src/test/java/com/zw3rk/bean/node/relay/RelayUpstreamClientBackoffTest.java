@@ -47,4 +47,18 @@ final class RelayUpstreamClientBackoffTest {
   void aBaseAboveTheCapIsKept() {
     assertEquals(8000, RelayUpstreamClient.backoffMillis(8000, 4, 0.0));
   }
+
+  @Test
+  void theFallbackReasonDoesNotOverwriteARecordedDropReason() {
+    var status = new RelayEgressStatus("h", 1, 0L);
+    status.markUp(1L);
+    status.markDown("keep-alive prober closed the link: dead", 2L);
+    RelayUpstreamClient.markSessionEnded(status, true);
+    assertTrue(status.heartbeatLine(3L, 60_000).contains("keep-alive prober closed the link"));
+
+    var other = new RelayEgressStatus("h", 1, 0L);
+    other.markUp(1L);
+    RelayUpstreamClient.markSessionEnded(other, false);
+    assertTrue(other.heartbeatLine(3L, 60_000).contains("egress session ended"));
+  }
 }
