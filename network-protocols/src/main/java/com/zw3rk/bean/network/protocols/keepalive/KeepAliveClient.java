@@ -17,12 +17,15 @@
 package com.zw3rk.bean.network.protocols.keepalive;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.time.Duration;
 import java.util.function.LongSupplier;
 
 /** Initiator side of KeepAlive: send a cookie and expect it echoed back. */
 public final class KeepAliveClient {
+
+  private static final System.Logger LOG = System.getLogger(KeepAliveClient.class.getName());
 
   /**
    * Default per-probe response deadline: once we have sent {@code MsgKeepAlive} the peer holds
@@ -92,6 +95,90 @@ public final class KeepAliveClient {
    */
   public Duration probeRtt(int cookie) {
     return measure(cookie).rtt();
+  }
+
+  /**
+   * Busy-link tolerance for {@link #probeRttTolerant}.
+   *
+   * @param softDeadline the response time after which a probe counts as <em>late</em>; a late
+   *     probe is only fatal if the link is also silent
+   * @param silenceBound a late probe fails once the peer has sent no SDU at all (any mini-protocol)
+   *     for this long
+   * @param hardLimit a probe unanswered this long fails even while the peer keeps sending (its
+   *     KeepAlive responder is broken)
+   * @param slice how long each internal wait on the channel lasts before the policy is re-checked
+   */
+  public record Tolerance(
+      Duration softDeadline, Duration silenceBound, Duration hardLimit, Duration slice) {}
+
+  /**
+   * As {@link #probeRtt}, but tolerant of a busy link. A bulk transfer ahead of the response on the
+   * same bearer (an EB closure, a block batch) delays it; the strict deadline of {@link
+   * #probeRtt} then closes a healthy link. Here a response later than {@code
+   * tolerance.softDeadline()} is logged at WARNING (with its RTT) and the wait continues as long as
+   * the peer keeps delivering SDUs, i.e. {@code lastLinkIngressNanos} (a {@link System#nanoTime}
+   * reading, see {@code Mux.lastIngressNanos}) stays within {@code tolerance.silenceBound()}. A
+   * peer silent for that long, or one that never answers within {@code tolerance.hardLimit()}, is
+   * still dropped with a {@link MuxException}.
+   */
+  public Duration probeRttTolerant(
+      int cookie, LongSupplier lastLinkIngressNanos, Tolerance tolerance) {
+    long startNanos = nanoClock.getAsLong();
+    channel.send(KeepAlive.keepAlive(cookie));
+    boolean late = false;
+    int echoed;
+    while (true) {
+      try {
+        echoed = channel.receive(KeepAlive::decodeResponse, tolerance.slice().toNanos());
+        break;
+      } catch (MuxException waiting) {
+        if (channel.isClosed()) {
+          throw waiting;
+        }
+        long now = nanoClock.getAsLong();
+        long elapsed = now - startNanos;
+        if (elapsed >= tolerance.hardLimit().toNanos()) {
+          throw new MuxException(
+              "keep-alive unanswered for " + millis(elapsed) + " ms (hard limit)", waiting);
+        }
+        if (elapsed >= tolerance.softDeadline().toNanos()) {
+          long silence = now - lastLinkIngressNanos.getAsLong();
+          if (silence >= tolerance.silenceBound().toNanos()) {
+            throw new MuxException(
+                "keep-alive unanswered for "
+                    + millis(elapsed)
+                    + " ms and the peer has sent nothing for "
+                    + millis(silence)
+                    + " ms (dead link)",
+                waiting);
+          }
+          if (!late) {
+            late = true;
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "keep-alive response late (>"
+                    + tolerance.softDeadline().toMillis()
+                    + " ms); link busy, last SDU "
+                    + millis(silence)
+                    + " ms ago - still waiting");
+          }
+        }
+      }
+    }
+    long elapsedNanos = nanoClock.getAsLong() - startNanos;
+    if (echoed != (cookie & 0xFFFF)) {
+      throw new ProtocolException("keep-alive cookie mismatch: sent " + cookie + ", got " + echoed);
+    }
+    if (late) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "keep-alive RTT " + millis(elapsedNanos) + " ms (late, link recovered)");
+    }
+    return Duration.ofNanos(elapsedNanos);
+  }
+
+  private static long millis(long nanos) {
+    return nanos / 1_000_000L;
   }
 
   /** The internal outcome of one probe: the validated echoed cookie and the round-trip time. */

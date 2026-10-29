@@ -32,6 +32,9 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.time.Duration;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -81,8 +84,26 @@ public final class RelayUpstreamClient {
   // the
   // mux, which trips serve()'s park loop below into a re-dial. The cookie is arbitrary (its own
   // sub-flow).
+  // 2026-10-29 (live, magic-164): the strict 1 s deadline closed a HEALTHY link 11-19 times per 10
+  // min. Once the link also carried EB bodies and ~2 MB closures, the relay's reply queued behind
+  // bulk SDUs (and a 512 MB relay JVM pauses 1-2 s), so every late reply killed the mux ("ka.i
+  // ...@1003ms,AWAIT" in all 9 producer-side LOCAL closes). The 1 s is now only the point at which
+  // a reply counts as LATE (logged); the link is dropped only if it is also silent (no SDU on any
+  // mini-protocol for SILENCE) or the reply is never produced (HARD).
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
+  private static final long BACKHAUL_KEEPALIVE_SILENCE_MILLIS = 5_000;
+  private static final long BACKHAUL_KEEPALIVE_HARD_MILLIS = 20_000;
+  private static final long BACKHAUL_KEEPALIVE_SLICE_MILLIS = 250;
   private static final long BACKHAUL_KEEPALIVE_INTERVAL_MILLIS = 1_000;
+  private static final KeepAliveClient.Tolerance BACKHAUL_TOLERANCE =
+      new KeepAliveClient.Tolerance(
+          Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS),
+          Duration.ofMillis(BACKHAUL_KEEPALIVE_SILENCE_MILLIS),
+          Duration.ofMillis(BACKHAUL_KEEPALIVE_HARD_MILLIS),
+          Duration.ofMillis(BACKHAUL_KEEPALIVE_SLICE_MILLIS));
+  // Reconnect backoff grows from the configured base by doubling over consecutive sessions that
+  // never came up, capped here; a session that came up resets it to the (short) base.
+  private static final long MAX_RECONNECT_BACKOFF_MILLIS = 5_000;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   // P3.2 (6.3): cadence of the relay-egress health heartbeat (📤), and the downtime past which a
@@ -281,9 +302,13 @@ public final class RelayUpstreamClient {
     // byte-for-byte unchanged behaviour.
     ChainReader served = egressReader(chainToServe, relayHost, relayPort, diffusion);
     long lastBeatNanos = System.nanoTime();
+    int failedDials = 0;
     while (running.getAsBoolean()) {
       Mux mux = null;
       AutoCloseable leios = null;
+      AtomicReference<String> dropReason = new AtomicReference<>();
+      long sessionStartNanos = System.nanoTime();
+      boolean wasUp = false;
       try {
         mux =
             Mux.connectTcp(
@@ -339,7 +364,7 @@ public final class RelayUpstreamClient {
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
           // the
           // relay-side #90 prober; belt-and-suspenders with READ_TIMEOUT_MILLIS.
-          startBackhaulProber(mux, running);
+          startBackhaulProber(mux, running, dropReason::set);
           // SW-2 (#172): when a push source is wired AND the flag is on, PUSH each forged block
           // down
           // this authenticated duplex the instant it forges, so the relay ingests it without a pull
@@ -362,6 +387,7 @@ public final class RelayUpstreamClient {
                             .run());
           }
           markUp(status, chainToServe);
+          wasUp = true;
           LOG.log(
               System.Logger.Level.INFO,
               String.format(
@@ -392,6 +418,13 @@ public final class RelayUpstreamClient {
             markServed(status, chainToServe);
             lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
           }
+          if (running.getAsBoolean()) {
+            String why = dropReason.get();
+            if (why == null) {
+              why = "mux closed by the peer or the transport (see the mux terminated line)";
+            }
+            dropped(status, relayHost, relayPort, sessionStartNanos, why);
+          }
         }
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
@@ -399,7 +432,7 @@ public final class RelayUpstreamClient {
         return;
       } catch (RuntimeException dropped) {
         // connect failed or the connection dropped — fall through to the backoff + reconnect
-        markDown(status, dropped.toString());
+        dropped(status, relayHost, relayPort, sessionStartNanos, dropped.toString());
       } finally {
         closeLeiosQuietly(leios); // interrupt+join the Leios responders BEFORE the mux goes away
         closeQuietly(mux);
@@ -408,10 +441,43 @@ public final class RelayUpstreamClient {
       // beating through the downtime so a sustained-dead egress crosses into ALARM in the log.
       markDown(status, "egress session ended");
       lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
-      if (!sleep(running, reconnectBackoffMillis)) {
+      failedDials = wasUp ? 0 : failedDials + 1;
+      if (!sleep(running, backoffMillis(reconnectBackoffMillis, failedDials, jitter()))) {
         return; // interrupted during backoff
       }
     }
+  }
+
+  /**
+   * Log WARNING, at the moment of the drop, why the backhaul session ended, and record it on the
+   * egress status. (Before, a prober-initiated close left no reason in the producer log at all.)
+   */
+  private static void dropped(
+      RelayEgressStatus status, String host, int port, long sessionStartNanos, String reason) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "producer: relay %s:%d session dropped after %d ms: %s",
+            host, port, (System.nanoTime() - sessionStartNanos) / 1_000_000L, reason));
+    markDown(status, reason);
+  }
+
+  private static double jitter() {
+    return ThreadLocalRandom.current().nextDouble();
+  }
+
+  /**
+   * The wait before the next dial: {@code base} doubled per consecutive failed dial beyond the
+   * first (capped at {@value #MAX_RECONNECT_BACKOFF_MILLIS} ms, never below {@code base}), plus up
+   * to 50% jitter from {@code unit} in [0,1) so a fleet of producers does not redial in lockstep.
+   */
+  static long backoffMillis(long base, int failedDials, double unit) {
+    long grown = base;
+    for (int i = 1; i < failedDials && grown < MAX_RECONNECT_BACKOFF_MILLIS; i++) {
+      grown *= 2;
+    }
+    grown = Math.max(base, Math.min(grown, MAX_RECONNECT_BACKOFF_MILLIS));
+    return grown + (long) (grown * 0.5 * unit);
   }
 
   /**
@@ -548,6 +614,15 @@ public final class RelayUpstreamClient {
    * exactly.
    */
   static void startBackhaulProber(Mux mux, BooleanSupplier running) {
+    startBackhaulProber(mux, running, reason -> {});
+  }
+
+  /**
+   * As {@link #startBackhaulProber(Mux, BooleanSupplier)}; {@code onDrop} receives the reason when
+   * the prober decides the link is dead (also logged at WARNING). The probe is {@link
+   * KeepAliveClient#probeRttTolerant}: a reply that is merely late on a busy link does not drop it.
+   */
+  static void startBackhaulProber(Mux mux, BooleanSupplier running, Consumer<String> onDrop) {
     KeepAliveClient prober =
         new KeepAliveClient(
             mux.channel(MiniProtocolId.KEEP_ALIVE),
@@ -561,7 +636,23 @@ public final class RelayUpstreamClient {
             () -> {
               try {
                 KeepAliveRunner.runPeriodic(
-                    prober, KEEP_ALIVE_COOKIE, BACKHAUL_KEEPALIVE_INTERVAL_MILLIS, running);
+                    BACKHAUL_KEEPALIVE_INTERVAL_MILLIS,
+                    running,
+                    () -> {
+                      try {
+                        prober.probeRttTolerant(
+                            KEEP_ALIVE_COOKIE, mux::lastIngressNanos, BACKHAUL_TOLERANCE);
+                      } catch (RuntimeException failed) {
+                        if (!mux.isClosed()) { // else the closer already logged its own reason
+                          String why = "keep-alive prober closed the link: " + failed.getMessage();
+                          onDrop.accept(why);
+                          LOG.log(
+                              System.Logger.Level.WARNING, "producer-upstream-keepalive: " + why);
+                        }
+                        throw failed;
+                      }
+                    },
+                    null);
               } finally {
                 mux.close();
               }

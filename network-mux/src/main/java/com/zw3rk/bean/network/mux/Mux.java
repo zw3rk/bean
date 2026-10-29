@@ -321,6 +321,19 @@ public final class Mux implements AutoCloseable {
     return watch.seen();
   }
 
+  // System.nanoTime of the last SDU this bearer delivered on ANY mini-protocol (0 until the first).
+  // A link-wide liveness signal: a KeepAlive prober treats "the peer is still sending" as alive.
+  private volatile long lastIngressNanos = System.nanoTime();
+
+  /**
+   * {@link System#nanoTime} of the last SDU this bearer delivered on any mini-protocol (the mux
+   * creation time until the first one). Link-wide liveness evidence for a prober whose own protocol
+   * reply is queued behind bulk traffic on a busy link.
+   */
+  public long lastIngressNanos() {
+    return lastIngressNanos;
+  }
+
   /** Complete the pending watch if {@code protocolId} is outside its excluded set. */
   private void noteIngress(int protocolId) {
     if (ingressWatch == null) {
@@ -885,6 +898,7 @@ public final class Mux implements AutoCloseable {
         // continuing on a now-desynchronised stream (which a peer could re-seed into a zombie
         // channel and keep buffering into).
         target.deliver(payload, 0, payloadLength);
+        lastIngressNanos = System.nanoTime();
         noteIngress(protocolId);
         // N-SINK: the AGGREGATE backlog bound. Each channel's own cap is correct, but a peer simply
         // uses many: ten admitted ids in two directions came to ~119 MiB per inbound connection,
