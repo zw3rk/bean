@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier;
@@ -171,6 +172,8 @@ public final class LeiosCertShadow {
             new ArrayBlockingQueue<>(32),
             r -> {
               Thread t = new Thread(r, "leios-cert-shadow");
+              // WS78: node-wide. evaluate never lets a RuntimeException escape; this is a backstop.
+              t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
               t.setDaemon(true);
               return t;
             },
