@@ -273,6 +273,11 @@ final class ProductionStage {
         cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
             ? (leiosProducer != null ? leiosProducer.enableDemoWire() : new LeiosRelayStore())
             : null;
+    if (leiosProducer != null && demoLeiosStore != null) {
+      // E33: the forge's own closure persist is queued off the forge thread; drain it before the
+      // sidecar closes at shutdown (ServeStage.storeCloseSteps).
+      localServices.demoObserverDrain().set(() -> leiosProducer.drainDemoObserver(10_000));
+    }
     if (demoLeiosStore != null) {
       // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap

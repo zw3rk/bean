@@ -93,6 +93,20 @@ final class EbTxStoreTest {
   }
 
   @Test
+  void putIfAbsentAppendsOncePerPoint(@TempDir Path dir) {
+    try (EbTxStore w = new EbTxStore(dir.resolve("eb-txs"))) {
+      long before = w.dataFileLength();
+      assertTrue(w.putIfAbsent(7L, EB_A, List.of(filled(8, 1))), "first deposit appends");
+      long afterFirst = w.dataFileLength();
+      assertTrue(afterFirst > before);
+      assertFalse(w.putIfAbsent(7L, EB_A, List.of(filled(8, 1))), "same point is a no-op");
+      assertEquals(afterFirst, w.dataFileLength(), "no second record on disk");
+      assertTrue(w.putIfAbsent(7L, EB_B, List.of(filled(8, 2))), "another EB at the slot appends");
+      assertEquals(2L, w.size());
+    }
+  }
+
+  @Test
   void putIsDefensiveOnInputAndOutput(@TempDir Path dir) {
     Path store = dir.resolve("eb-txs");
     byte[] mutableInput = filled(16, 0x11);
