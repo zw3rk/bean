@@ -79,7 +79,8 @@ final class FoldSinkStage {
       MultiForkUtxoSink multiForkSink,
       java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
           parentAnnouncement,
-      com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook seatEvidenceBook) {}
+      com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook seatEvidenceBook,
+      com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier ledgerCertVerifier) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -329,6 +330,8 @@ final class FoldSinkStage {
     // WS93: the network evidence the producer's certificates are restricted to — every VALID
     // certificate the follow verifies, with its certifying slot. null without a cert verifier.
     com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook seatEvidenceBook = null;
+    // SHADOW: handed to the production stage so the cert shadow verifies like the follow does.
+    LeiosLedgerCertVerifier shadowCertVerifier = null;
     if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
       // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
       // into
@@ -452,6 +455,7 @@ final class FoldSinkStage {
         final LedgerStateTracker warmTracker = ledgerStateTracker;
         certCommitteeWarmer.set(() -> ledgerCertVerifier.warm(warmTracker.currentEpoch()));
       }
+      shadowCertVerifier = ledgerCertVerifier;
       if (ledgerCertVerifier != null) {
         seatEvidenceBook = new com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook();
         ledgerCertVerifier.setSeatEvidenceBook(seatEvidenceBook);
@@ -536,7 +540,8 @@ final class FoldSinkStage {
         leiosProducerRef,
         multiForkSink,
         parentAnnouncement,
-        seatEvidenceBook);
+        seatEvidenceBook,
+        shadowCertVerifier);
   }
 
   /**

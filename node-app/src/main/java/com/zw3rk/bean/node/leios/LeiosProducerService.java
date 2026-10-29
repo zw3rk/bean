@@ -495,6 +495,33 @@ public final class LeiosProducerService {
   private volatile SeatEvidenceSource seatEvidence;
 
   /**
+   * {@code -Dcardano.bean.leios.certShadow} (default true): count what a certificate over every
+   * collected vote would have been, verified like a network certificate, and never embed it. The
+   * work runs on {@link LeiosCertShadow}'s own thread; the forge pays one enqueue.
+   */
+  public static final boolean CERT_SHADOW =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.leios.certShadow"));
+
+  /** The shadow, or {@code null} (unwired or {@link #CERT_SHADOW} off). */
+  private volatile LeiosCertShadow certShadow;
+
+  /** The last led slot the shadow evaluated; a re-forge of the same slot is not recounted. */
+  private final AtomicLong lastShadowSlot = new AtomicLong(Long.MIN_VALUE);
+
+  /** The shadow's summary line cadence: every 5 minutes (it rides the pulse thread only). */
+  static final long SHADOW_LOG_EVERY_MILLIS = 300_000;
+
+  private long lastShadowLogMillis;
+
+  /** Attach the cert shadow ({@code null} detaches). Ignored when the property turns it off. */
+  public void setCertShadow(LeiosCertShadow shadow) {
+    this.certShadow = CERT_SHADOW ? shadow : null;
+    if (certShadow != null) {
+      certShadow.register();
+    }
+  }
+
+  /**
    * How many EBs the two retention maps below keep, newest-first. Both are fed by <b>remote</b>
    * input (peer announcements, peers' RB headers, fetched EB closures) and had no removal site at
    * all: honest traffic leaked one permanent entry per adopted RB, and on the CIP fetch path each
@@ -1631,6 +1658,29 @@ public final class LeiosProducerService {
       return true;
     }
 
+    /** What the cert shadow needs from one RB's tally, read under this monitor. */
+    record ShadowInput(
+        int collected, boolean quorum, Optional<LeiosCert> full, int committeeSize) {}
+
+    /**
+     * SHADOW: the certificate over ALL collected votes (no seat-evidence restriction), for {@link
+     * LeiosCertShadow}. Read only: {@link LeiosVoteTally#certificate()} mutates nothing. Runs on
+     * the shadow's thread, never the forge's. Null when the generation has no tally.
+     */
+    synchronized ShadowInput shadowInput() {
+      GenerationTally held = this.gen;
+      if (held == null || held.tally() == null) {
+        return null;
+      }
+      LeiosVoteTally t = held.tally();
+      boolean quorum = t.hasQuorum();
+      return new ShadowInput(
+          t.collectedCount(),
+          quorum,
+          quorum ? t.certificate() : Optional.<LeiosCert>empty(),
+          held.state().committee().size());
+    }
+
     /**
      * The certificate to embed at {@code currentGeneration}, or empty.
      *
@@ -1676,6 +1726,11 @@ public final class LeiosProducerService {
         "leios forge: cardano.bean.leios.forge.declinePlainRb={0} (default false: forge the plain"
             + " RB like upstream)",
         declinePlainRb);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios forge: cardano.bean.leios.certShadow={0} (default true: count the full-vote"
+            + " certificate off the forge thread, never embed it)",
+        CERT_SHADOW);
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -3189,6 +3244,12 @@ public final class LeiosProducerService {
                       if (!voteSummary.isEmpty()) {
                         LOG.log(System.Logger.Level.INFO, voteSummary);
                       }
+                      LeiosCertShadow shadowNow = certShadow;
+                      if (shadowNow != null
+                          && lastPulseTickMillis - lastShadowLogMillis >= SHADOW_LOG_EVERY_MILLIS) {
+                        lastShadowLogMillis = lastPulseTickMillis;
+                        LOG.log(System.Logger.Level.INFO, shadowNow.summaryLine());
+                      }
                     }
                   } catch (Throwable t) {
                     // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
@@ -3849,6 +3910,7 @@ public final class LeiosProducerService {
     boolean closure;
     boolean certReady;
     boolean epochOk;
+    RbContext shadowCtx = null;
     committeeLifecycle.readLock().lock();
     try {
       CommitteeState inForce = committeeState;
@@ -3862,6 +3924,7 @@ public final class LeiosProducerService {
       epochOk = inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot));
       RbContext ctx = byRbHash.get(HashKey.wrap(parentHash));
       announcer = ctx != null;
+      shadowCtx = ctx;
       // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
       // prototype-2026w36 (derived from the three period lengths and the era's slot length —
       // LeiosParams.fromDijkstraGenesis). Reading the constant where the network reads a parameter
@@ -3929,6 +3992,36 @@ public final class LeiosProducerService {
       committeeLifecycle.readLock().unlock();
     }
 
+    // SHADOW (count only): on a mature announcer whose closure we hold, evaluate the certificate
+    // over every collected vote OFF this thread. Nothing below depends on it.
+    LeiosCertShadow shadow = certShadow;
+    if (shadow != null
+        && shadowCtx != null
+        && announcer
+        && closure
+        && !closureGap
+        && lastShadowSlot.getAndSet(slot) != slot) {
+      final RbContext sctx = shadowCtx;
+      final byte[] sHash = parentHash.clone();
+      final boolean sProven = certReady;
+      try {
+        shadow.submit(
+            () -> {
+              try {
+                RbContext.ShadowInput in = sctx.shadowInput();
+                if (in != null) {
+                  shadow.evaluate(
+                      sHash, parentSlot, in.collected(), in.quorum(), in.full(),
+                      in.committeeSize(), sProven);
+                }
+              } catch (RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: skipped: " + e);
+              }
+            });
+      } catch (RuntimeException ignored) {
+        // observation only
+      }
+    }
     // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining
     // (which of the four gates blocked, and the exact gap). The embed/skip counters ride the 🌿
     // status line. Certification is rare BY CONSTRUCTION (the parent must stay bean's un-extended

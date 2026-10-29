@@ -501,6 +501,7 @@ final class Regression_p10_branch_judge_folds_certified_closures {
         null,
         null,
         hash -> Optional.empty(),
+        null,
         null);
   }
 

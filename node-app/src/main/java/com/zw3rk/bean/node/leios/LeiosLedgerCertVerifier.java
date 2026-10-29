@@ -198,6 +198,16 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         LOG.log(System.Logger.Level.WARNING, "🌿 Leios seat evidence not recorded: " + e);
       }
     }
+    LeiosCertShadow shadow = certShadow;
+    if (shadow != null) {
+      try { // SHADOW oracle: observation only, never alters the verdict
+        shadow.onNetworkCert(
+            parentAnnounceHash,
+            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size()));
+      } catch (RuntimeException ignored) {
+        // undecodable: nothing to compare
+      }
+    }
     return journaled(
         epoch,
         parentSlot,
@@ -222,6 +232,14 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    */
   public void setSeatEvidenceBook(LeiosSeatEvidenceBook book) {
     this.seatEvidence = book;
+  }
+
+  /** SHADOW: network certificates are compared with the ones the producer would embed. */
+  private volatile LeiosCertShadow certShadow;
+
+  /** Attach the cert shadow ({@code null} turns it off). Observation only. */
+  public void setCertShadow(LeiosCertShadow shadow) {
+    this.certShadow = shadow;
   }
 
   /** Attach a journal ({@code null} turns it off). Observation only: verdicts do not change. */
