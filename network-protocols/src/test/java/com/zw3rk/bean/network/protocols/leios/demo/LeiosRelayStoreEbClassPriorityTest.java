@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import static com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyLoopback.HEX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -155,5 +156,74 @@ final class LeiosRelayStoreEbClassPriorityTest {
     assertInstanceOf(DemoLeiosNotify.BlockAnnouncement.class, sub.next());
     assertInstanceOf(DemoLeiosNotify.BlockOffer.class, sub.next());
     assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), sub.next());
+  }
+
+  /** An announcement of a distinct EB at the fixture header's slot (same header, new EB hash). */
+  private static DemoLeiosNotify.BlockAnnouncement announcementOf(int n) throws IOException {
+    DemoLeiosNotify.BlockAnnouncement base = announcement();
+    byte[] hash = filled(32, n);
+    return new DemoLeiosNotify.BlockAnnouncement(
+        new DemoLeiosNotify.Announcement(hash, base.announcement().ebSize()), base.rbHeader());
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("(+) catching-up relay: a vote batch gets through after every 4 EB-class messages")
+  void votesAreNotStarvedByAnEbBurst() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosNotifyServer.Source sub = store.notificationSource(WireGeneration.W42);
+    for (int i = 0; i < 10; i++) {
+      store.putVotes(oneVote(i + 1));
+    }
+    for (int n = 1; n <= 6; n++) { // six announced EBs, each with body and closure: 18 messages
+      DemoPoint p = new DemoPoint(SLOT, filled(32, n));
+      store.putEb(p, EB);
+      store.putTxs(p, List.of(new byte[100]));
+      assertTrue(store.putAnnouncement(announcementOf(n)));
+    }
+    int run = 0;
+    int longest = 0;
+    int votes = 0;
+    for (int i = 0; i < 28; i++) {
+      if (sub.next() instanceof DemoLeiosNotify.Votes) {
+        votes++;
+        run = 0;
+      } else {
+        longest = Math.max(longest, ++run);
+      }
+    }
+    assertEquals(10, votes, "every vote batch is delivered");
+    assertTrue(longest <= LeiosRelayStore.MAX_EB_RUN, "longest EB-class run was " + longest);
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("(-) deferred vote batches count toward lag: the appender drops the subscriber")
+  void deferredVotesCountTowardLag() throws Exception {
+    LeiosRelayStore store =
+        new LeiosRelayStore(() -> 0L, LeiosRelayStore.MAX_RETAINED_EB_BYTES, 5);
+    DemoLeiosNotifyServer.Source sub = store.notificationSource(WireGeneration.W42);
+    for (int i = 0; i < 3; i++) {
+      store.putVotes(oneVote(i + 1));
+    }
+    assertTrue(store.putAnnouncement(announcement())); // no body: nothing held to offer
+    assertInstanceOf(DemoLeiosNotify.BlockAnnouncement.class, sub.next()); // defers the 3 votes
+    for (int i = 0; i < 3; i++) {
+      store.putVotes(oneVote(10 + i)); // 3 deferred + 3 new > 5 unconsumed
+    }
+    assertThrows(DemoLeiosNotifyServer.SubscriptionDroppedException.class, sub::next);
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("(-) a subscriber dropped before the next scan throws and sends nothing")
+  void droppedSubscriberSendsNothing() throws Exception {
+    LeiosRelayStore store =
+        new LeiosRelayStore(() -> 0L, LeiosRelayStore.MAX_RETAINED_EB_BYTES, 2);
+    DemoLeiosNotifyServer.Source sub = store.notificationSource(WireGeneration.W42);
+    for (int i = 0; i < 4; i++) {
+      store.putVotes(oneVote(i + 1)); // exceeds 2 unconsumed: dropped by the appender
+    }
+    assertThrows(DemoLeiosNotifyServer.SubscriptionDroppedException.class, sub::next);
   }
 }
