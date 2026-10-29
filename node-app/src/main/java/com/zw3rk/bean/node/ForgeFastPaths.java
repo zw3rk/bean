@@ -129,6 +129,12 @@ final class ForgeFastPaths {
         + " speculative="
         + speculative
         + " reconcileWait="
-        + ForgeReconcileWait.describe(reconcileWaitMs);
+        + ForgeReconcileWait.describe(reconcileWaitMs)
+        + " ebMaxTxs="
+        + com.zw3rk.bean.node.forge.ForgeEbCap.describe(
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs())
+        + " ebMaxClosureBytes="
+        + com.zw3rk.bean.node.forge.ForgeEbCap.describe(
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes());
   }
 }

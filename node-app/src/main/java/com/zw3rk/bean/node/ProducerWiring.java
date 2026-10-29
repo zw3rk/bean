@@ -95,6 +95,12 @@ final class ProducerWiring {
   private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats
       RECONCILE_WAIT_STATS = new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
 
+  private static final com.zw3rk.bean.node.forge.ForgeEbCap.Stats EB_CAP_STATS =
+      new com.zw3rk.bean.node.forge.ForgeEbCap.Stats();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean EB_CAP_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private static final java.util.concurrent.atomic.AtomicBoolean RECONCILE_WAIT_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -2206,6 +2212,7 @@ final class ProducerWiring {
                 refFacts);
       }
       ph.mark("ebRefScriptCap");
+      overflow = capEbOverflow(overflow, slot, sink);
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -2257,6 +2264,58 @@ final class ProducerWiring {
         phases.finish();
       }
     };
+  }
+
+  /**
+   * Optional A/B cap on the EB ({@code -Dcardano.bean.forge.ebMaxTxs}, {@code ebMaxClosureBytes};
+   * default off = the same list). Every EB path (fresh forge, prepared EB, speculative shadow)
+   * takes its overflow from this body build, so one call site covers them all. The kept list is a
+   * prefix; the descendant withholding is re-run on the cut ids as a guard in case a list is ever
+   * not parents-first. Cut txs are never placed in the EB, so they are not reserved.
+   */
+  static List<Mempool.Tx> capEbOverflow(
+      List<Mempool.Tx> overflow, long slot, ForgeTelemetrySink sink) {
+    final long maxTxs = com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs();
+    final long maxBytes = com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes();
+    List<Mempool.Tx> kept =
+        com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
+    if (kept == overflow) {
+      return overflow;
+    }
+    java.util.Set<BytesKey> cut = new java.util.HashSet<>();
+    for (int i = kept.size(); i < overflow.size(); i++) {
+      Mempool.Tx tx = overflow.get(i);
+      cut.add(BytesKey.of(tx.transaction().txId()));
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        cut.add(BytesKey.of(level.txId()));
+      }
+    }
+    kept = withholdDescendantsOf(cut, kept, slot, null);
+    EB_CAP_STATS.count(kept.size(), overflow.size());
+    if (EB_CAP_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-eb-cap", EB_CAP_STATS::prometheus);
+    }
+    final int keptN = kept.size();
+    final int totalN = overflow.size();
+    if (sink != null) {
+      sink.submit(
+          () ->
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  "✂️  EB truncated at slot "
+                      + slot
+                      + ": kept "
+                      + keptN
+                      + "/"
+                      + totalN
+                      + " txs (ebMaxTxs="
+                      + maxTxs
+                      + " ebMaxClosureBytes="
+                      + maxBytes
+                      + "); the rest stay in the mempool"));
+    }
+    return kept;
   }
 
   private static void submitForgeBodyTelemetry(

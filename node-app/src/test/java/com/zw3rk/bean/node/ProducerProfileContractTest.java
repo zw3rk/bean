@@ -143,7 +143,7 @@ final class ProducerProfileContractTest {
             // Item 3 + 4b: default off; shadow is a measured step, not part of the live profile.
             + " speculative=off"
             // E27: off in the live profile until a measured deploy turns it on.
-            + " reconcileWait=off",
+            + " reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
