@@ -1658,27 +1658,32 @@ public final class LeiosProducerService {
       return true;
     }
 
-    /** What the cert shadow needs from one RB's tally, read under this monitor. */
+    /**
+     * What the cert shadow takes from one RB's tally under this monitor: a small copy of the
+     * accepted entries, the committee's local seats, and how long the monitor was held. The BLS
+     * aggregation happens later, outside it.
+     */
     record ShadowInput(
-        int collected, boolean quorum, Optional<LeiosCert> full, int committeeSize) {}
+        LeiosVoteTally.FullSnapshot snapshot, java.util.Set<Integer> localSeats, long holdNanos) {}
 
     /**
-     * SHADOW: the certificate over ALL collected votes (no seat-evidence restriction), for {@link
-     * LeiosCertShadow}. Read only: {@link LeiosVoteTally#certificate()} mutates nothing. Runs on
-     * the shadow's thread, never the forge's. Null when the generation has no tally.
+     * SHADOW: snapshot the votes the unrestricted certificate would aggregate. Holds the monitor
+     * for stake arithmetic and a map copy only. Null when the generation has no tally.
      */
     synchronized ShadowInput shadowInput() {
+      long t0 = System.nanoTime();
       GenerationTally held = this.gen;
       if (held == null || held.tally() == null) {
         return null;
       }
-      LeiosVoteTally t = held.tally();
-      boolean quorum = t.hasQuorum();
-      return new ShadowInput(
-          t.collectedCount(),
-          quorum,
-          quorum ? t.certificate() : Optional.<LeiosCert>empty(),
-          held.state().committee().size());
+      LeiosVoteTally.FullSnapshot snap = held.tally().fullSnapshot();
+      java.util.Set<Integer> local = new java.util.TreeSet<>();
+      for (LeiosCommittee.Member m : held.state().committee().members()) {
+        if (held.state().localPool(m.poolId()).isPresent()) {
+          local.add(m.voterId());
+        }
+      }
+      return new ShadowInput(snap, local, System.nanoTime() - t0);
     }
 
     /**
@@ -3995,24 +4000,38 @@ public final class LeiosProducerService {
     // SHADOW (count only): on a mature announcer whose closure we hold, evaluate the certificate
     // over every collected vote OFF this thread. Nothing below depends on it.
     LeiosCertShadow shadow = certShadow;
+    if (shadow != null) {
+      shadow.noteOwnSlot(slot); // a certificate in the block we forge here is our own
+    }
+    // Only the two decisions the flip question is about: no certificate was ready, or one embedded.
+    // Gap, cross-epoch and committee-epoch skips say nothing about the full certificate.
     if (shadow != null
         && shadowCtx != null
-        && announcer
-        && closure
-        && !closureGap
+        && ("no-cert-ready".equals(reason) || "EMBED".equals(reason))
         && lastShadowSlot.getAndSet(slot) != slot) {
       final RbContext sctx = shadowCtx;
       final byte[] sHash = parentHash.clone();
       final boolean sProven = certReady;
+      final long sEpoch = slotToEpoch.applyAsLong(parentSlot);
       try {
         shadow.submit(
             () -> {
               try {
-                RbContext.ShadowInput in = sctx.shadowInput();
+                RbContext.ShadowInput in = sctx.shadowInput(); // brief monitor hold: a copy
                 if (in != null) {
+                  // The BLS aggregation runs here, outside the monitor.
                   shadow.evaluate(
-                      sHash, parentSlot, in.collected(), in.quorum(), in.full(),
-                      in.committeeSize(), sProven);
+                      new LeiosCertShadow.Eval(
+                          sHash,
+                          parentSlot,
+                          sEpoch,
+                          in.snapshot().collected(),
+                          in.snapshot().quorum(),
+                          LeiosVoteTally.assemble(in.snapshot()),
+                          in.snapshot().committeeSize(),
+                          sProven,
+                          in.localSeats(),
+                          in.holdNanos()));
                 }
               } catch (RuntimeException e) {
                 LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: skipped: " + e);

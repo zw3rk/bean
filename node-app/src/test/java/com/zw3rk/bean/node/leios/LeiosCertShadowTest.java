@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -34,6 +35,10 @@ import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier;
+import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier.EpochCommittee;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -156,6 +161,8 @@ final class LeiosCertShadowTest {
     assertEquals(1, shadow.fullVerifiedCount());
     assertEquals(0, shadow.fullInvalidCount());
     assertEquals(0, shadow.provenOkCount());
+    assertEquals(1, shadow.fullVerifiedUnprovenCount());
+    assertTrue(shadow.prometheus().contains("hold_max_ms"));
     assertTrue(shadow.summaryLine().contains("full-verified=1"), shadow.summaryLine());
     assertTrue(shadow.prometheus().contains("bean_leios_cert_shadow_full_verified_total 1"));
   }
@@ -247,9 +254,9 @@ final class LeiosCertShadowTest {
     svc.certifyFor(1015, rbHash, 1000);
     shadow.drain();
 
-    shadow.onNetworkCert(rbHash, List.of(0)); // ours: {0}
-    shadow.onNetworkCert(rbHash, List.of(1)); // already compared: ignored
-    shadow.onNetworkCert(rb(99), List.of(1)); // never evaluated: ignored
+    shadow.onNetworkCert(rbHash, List.of(0), 1020); // ours: {0}
+    shadow.onNetworkCert(rbHash, List.of(1), 1021); // already compared: ignored
+    shadow.onNetworkCert(rb(99), List.of(1), 1022); // never evaluated: ignored
 
     assertEquals(1, shadow.networkAgreeCount());
     assertEquals(0, shadow.networkDisagreeCount());
@@ -265,7 +272,7 @@ final class LeiosCertShadowTest {
     svc.certifyFor(1015, rbHash, 1000);
     shadow.drain();
 
-    shadow.onNetworkCert(rbHash, List.of(1)); // ours {0}, theirs {1}: each holds a seat the other lacks
+    shadow.onNetworkCert(rbHash, List.of(1), 1020); // ours {0}, theirs {1}: each holds a seat the other lacks
 
     assertEquals(0, shadow.networkAgreeCount());
     assertEquals(1, shadow.networkDisagreeCount());
@@ -338,5 +345,142 @@ final class LeiosCertShadowTest {
     assertTrue(ms < 400, "certifyFor returned in " + ms + " ms despite a 500 ms verifier");
     shadow.drain();
     assertEquals(1, shadow.fullVerifiedCount());
+  }
+
+  /** Both votes in: ours is {0,1}; seat 1 is our local pool p0. */
+  private LeiosCertShadow bothVotes(byte[] rbHash) throws Exception {
+    LeiosProducerService svc = service();
+    LeiosCertShadow shadow = attach(svc, sameCommittee());
+    announceWithClosure(svc, rbHash, 1000);
+    svc.onDemoVotes(List.of(vote(rbHash, p1, 0), vote(rbHash, p0, 1)));
+    svc.certifyFor(1015, rbHash, 1000);
+    shadow.drain();
+    assertEquals(1, shadow.fullVerifiedCount());
+    return shadow;
+  }
+
+  @Test
+  void networkCertOmittingOurLocalSeatIsFlaggedNotAgreed() throws Exception {
+    LeiosCertShadow shadow = bothVotes(rb(11));
+    shadow.onNetworkCert(rb(11), List.of(0), 1020); // network lacks seat 1 = our local pool
+    assertEquals(1, shadow.netNetSubsetLocalCount());
+    assertEquals(0, shadow.networkAgreeCount());
+    assertEquals(0, shadow.networkDisagreeCount());
+  }
+
+  @Test
+  void networkCertWithMoreSeatsThanOursIsInnocent() throws Exception {
+    byte[] rbHash = rb(12);
+    LeiosProducerService svc = service();
+    LeiosCertShadow shadow = attach(svc, sameCommittee());
+    announceWithClosure(svc, rbHash, 1000);
+    svc.onDemoVotes(List.of(vote(rbHash, p1, 0)));
+    svc.certifyFor(1015, rbHash, 1000);
+    shadow.drain();
+    shadow.onNetworkCert(rbHash, List.of(0, 1), 1020); // ours {0}
+    assertEquals(1, shadow.networkAgreeCount());
+    assertEquals(0, shadow.netNetSubsetLocalCount());
+  }
+
+  @Test
+  void gapAndOtherSkipsAreNotEvaluated() throws Exception {
+    LeiosProducerService svc = service();
+    LeiosCertShadow shadow = attach(svc, sameCommittee());
+    byte[] rbHash = rb(13);
+    announceWithClosure(svc, rbHash, 1000);
+    svc.onDemoVotes(List.of(vote(rbHash, p1, 0)));
+    svc.certifyFor(1005, rbHash, 1000); // gap<=10
+    svc.certifyFor(1020, rb(98), 1000); // not an announcer
+    shadow.drain();
+    assertEquals(0, shadow.evaluatedCount());
+  }
+
+  @Test
+  void theRealVerifierWiringComparesOnlyVerifiedNetworkCertsAndKeepsTheShadowOutOfTheJournal(
+      @TempDir Path dir) throws Exception {
+    LeiosProducerService.CommitteeState st = state();
+    LeiosLedgerCertVerifier real =
+        new LeiosLedgerCertVerifier(
+            slot -> 0L,
+            epoch -> Optional.of(new EpochCommittee(st.committee(), st.committeeKeys(), 3, 4)));
+    Path journalFile = dir.resolve("journal.jsonl");
+    real.setJournal(LeiosCertJournal.forPath(journalFile));
+    CertVerifier quiet =
+        new CertVerifier() {
+          @Override
+          public CertVerdict verify(byte[] cert, byte[] parent) {
+            return CertVerdict.UNVERIFIABLE;
+          }
+
+          @Override
+          public CertVerdict verify(byte[] cert, byte[] parent, long parentSlot) {
+            return real.verifyShadow(cert, parent, parentSlot);
+          }
+        };
+    LeiosProducerService svc = service();
+    declineProven(svc);
+    LeiosCertShadow shadow = new LeiosCertShadow(quiet);
+    svc.setCertShadow(shadow);
+    real.setCertShadow(shadow);
+    byte[] rbHash = rb(14);
+    announceWithClosure(svc, rbHash, 1000);
+    svc.onDemoVotes(List.of(vote(rbHash, p1, 0)));
+    svc.certifyFor(1015, rbHash, 1000);
+    shadow.drain();
+
+    // The shadow's own verification: verified, but not a network event and not journaled.
+    assertEquals(1, shadow.fullVerifiedCount());
+    assertEquals(0, shadow.networkAgreeCount() + shadow.networkDisagreeCount());
+    assertEquals(0, certJournalLines(journalFile), "shadow verification not journaled");
+
+    LeiosCert cert =
+        new LeiosCert(
+            LeiosCert.bitfield(2, List.of(0)),
+            BlsVote.aggregateSignatures(List.of(vote(rbHash, p1, 0).signature())));
+    byte[] bytes = cert.encode();
+    // Not a block (no certifying slot): no comparison.
+    real.verify(bytes, rbHash, 1000);
+    assertEquals(0, shadow.networkAgreeCount());
+    // A slot we led: our own block, skipped.
+    shadow.noteOwnSlot(1030);
+    real.verify(bytes, rbHash, 1000, 1030);
+    assertEquals(0, shadow.networkAgreeCount());
+    // An INVALID certificate (wrong rb preimage): not compared.
+    real.verify(bytes, rb(77), 1000, 1040);
+    assertEquals(0, shadow.networkAgreeCount() + shadow.networkDisagreeCount());
+    // A verified network certificate at a foreign slot: compared, equal.
+    real.verify(bytes, rbHash, 1000, 1050);
+    assertEquals(1, shadow.networkAgreeCount());
+    assertTrue(certJournalLines(journalFile) >= 1, "network verification IS journaled");
+  }
+
+  private static long certJournalLines(Path file) throws java.io.IOException {
+    return Files.exists(file)
+        ? Files.readAllLines(file).stream().filter(l -> l.contains("\"kind\":\"cert\"")).count()
+        : 0;
+  }
+
+  @Test
+  void everyEvaluatedCertificateIsAppendedToTheRotatingCsv(@TempDir Path dir) throws Exception {
+    Path csv = dir.resolve("cert-shadow-leios.csv");
+    LeiosProducerService svc = service();
+    LeiosCertShadow shadow = new LeiosCertShadow(sameCommittee(), csv, 1);
+    svc.setCertShadow(shadow);
+    for (int i = 0; i < 2; i++) {
+      byte[] rbHash = rb(20 + i);
+      announceWithClosure(svc, rbHash, 1000 + 100 * i);
+      svc.onDemoVotes(List.of(vote(rbHash, p1, 0), vote(rbHash, p0, 1)));
+      svc.certifyFor(1015 + 100 * i, rbHash, 1000 + 100 * i);
+      shadow.drain();
+    }
+    assertTrue(Files.exists(dir.resolve("cert-shadow-leios.csv.1")), "rotated");
+    List<String> lines = Files.readAllLines(csv);
+    assertEquals(2, lines.size(), "header + one row after rotation: " + lines);
+    String[] f = lines.get(1).split(",");
+    assertEquals("1100", f[1]);
+    assertEquals("FULL_VERIFIED", f[4]);
+    assertEquals("0 1", f[5]);
+    assertEquals("1", f[6]);
+    assertNotEquals("", f[7]);
   }
 }

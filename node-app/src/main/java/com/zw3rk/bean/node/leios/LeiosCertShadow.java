@@ -20,7 +20,15 @@ import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict;
 import com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier;
 import com.zw3rk.bean.node.perf.MetricsSections;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.stream.Collectors;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,11 +53,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * counts the verdict. It changes no decision and no block byte.
  *
  * <p>The second half is the zero-disagreement oracle: when a network RB arrives with a certificate
- * for an RB we evaluated, its signer seats are compared with ours ({@link #onNetworkCert}). Equal
- * seat sets, or one set containing the other (the two sides saw different vote subsets), are
- * <em>agree</em>. Each side holding a seat the other lacks is <em>disagree</em>. That can also
- * happen innocently with different vote subsets, so the decisive evidence is {@code
- * full-invalid=0}; the seat comparison is the cross-check.
+ * for an RB we evaluated, its signer seats are compared with ours ({@link #onNetworkCert}), once,
+ * into five classes: <em>equal</em>; <em>ours-subset</em> (the network saw more votes: innocent);
+ * <em>net-subset</em> (the network omitted votes we hold; <em>net-subset-local</em> when an
+ * omitted seat is one of OUR local pools, the number that answers whether the full certificate
+ * is safe to embed); and <em>cross</em> (each side holds a seat the other lacks). {@code
+ * network-agree} is equal + ours-subset + net-subset without a local seat. The decisive evidence
+ * stays {@code full-invalid=0}, and {@code full-verified-unproven} counts the cases where the
+ * proven-bit path had nothing to embed but the full certificate verified.
  *
  * <p>All work runs on a private single-thread executor with a bounded queue (overflow drops the
  * evaluation and counts it); the forge thread pays only the enqueue.
@@ -69,11 +80,40 @@ public final class LeiosCertShadow {
     NO_COMMITTEE
   }
 
-  private record Evaluated(Set<Integer> seats, boolean[] compared) {}
+  private record Evaluated(Set<Integer> seats, Set<Integer> localSeats, boolean[] compared) {}
+
+  /**
+   * One evaluation's inputs.
+   *
+   * @param epoch epoch of the announcing parent (the committee's epoch)
+   * @param localSeats seats held by OUR local pools in the committee
+   * @param holdNanos how long the tally monitor was held to take the snapshot
+   */
+  public record Eval(
+      byte[] rbHash,
+      long parentSlot,
+      long epoch,
+      int collected,
+      boolean quorum,
+      Optional<LeiosCert> full,
+      int committeeSize,
+      boolean provenOk,
+      Set<Integer> localSeats,
+      long holdNanos) {}
+
+  private static final String CSV_HEADER =
+      "utc,parentSlot,parentHash,epoch,result,signerSeats,localSeats,certCborHex\n";
+
+  /** Rotate the CSV at about this size; one previous file is kept. */
+  static final long CSV_MAX_BYTES = 50L * 1024 * 1024;
 
   private static MetricsSections.Registration registration;
 
   private final CertVerifier verifier;
+  private final Path csv;
+  private final long csvMaxBytes;
+  private boolean csvFailed;
+  private final Set<Long> ownSlots = new LinkedHashSet<>();
   private final ThreadPoolExecutor executor;
   private final Map<String, Evaluated> byRb =
       new LinkedHashMap<>(64, 0.75f, false) {
@@ -92,6 +132,12 @@ public final class LeiosCertShadow {
   private final AtomicLong provenOk = new AtomicLong();
   private final AtomicLong networkAgree = new AtomicLong();
   private final AtomicLong networkDisagree = new AtomicLong();
+  private final AtomicLong netEqual = new AtomicLong();
+  private final AtomicLong netOursSubset = new AtomicLong();
+  private final AtomicLong netNetSubset = new AtomicLong();
+  private final AtomicLong netNetSubsetLocal = new AtomicLong();
+  private final AtomicLong fullVerifiedUnproven = new AtomicLong();
+  private final AtomicLong holdMaxNanos = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicLong evalNanos = new AtomicLong();
   private final AtomicLong evalMaxNanos = new AtomicLong();
@@ -102,7 +148,17 @@ public final class LeiosCertShadow {
    *     same object that judges network certificates
    */
   public LeiosCertShadow(CertVerifier verifier) {
+    this(verifier, null, CSV_MAX_BYTES);
+  }
+
+  /**
+   * @param csv where every evaluated certificate is appended for offline verification, or null
+   * @param csvMaxBytes rotation size
+   */
+  public LeiosCertShadow(CertVerifier verifier, Path csv, long csvMaxBytes) {
     this.verifier = java.util.Objects.requireNonNull(verifier, "verifier");
+    this.csv = csv;
+    this.csvMaxBytes = csvMaxBytes;
     this.executor =
         new ThreadPoolExecutor(
             1,
@@ -138,24 +194,29 @@ public final class LeiosCertShadow {
     }
   }
 
+  /** Remember a slot this node led: a certificate in the block at that slot is our own. */
+  public void noteOwnSlot(long slot) {
+    synchronized (ownSlots) {
+      ownSlots.add(slot);
+      if (ownSlots.size() > REMEMBERED) {
+        ownSlots.remove(ownSlots.iterator().next());
+      }
+    }
+  }
+
   /**
-   * Judge the certificate over all collected votes of {@code rbHash}.
-   *
-   * @param parentSlot slot of the announcing RB (selects the committee epoch)
-   * @param collected votes the tally accepted
-   * @param quorum whether those votes reach tau under the tally's committee
-   * @param full the unrestricted certificate, empty when there is no quorum or the votes cancelled
-   * @param committeeSize seats of the committee, to expand the bitfield
-   * @param provenOk whether the proven-bit path produced a certificate for embedding
+   * Judge the certificate over all collected votes of {@code e.rbHash()}. Runs on the shadow
+   * thread, never the forge's.
    */
-  public Outcome evaluate(
-      byte[] rbHash,
-      long parentSlot,
-      int collected,
-      boolean quorum,
-      Optional<LeiosCert> full,
-      int committeeSize,
-      boolean provenOk) {
+  public Outcome evaluate(Eval e) {
+    byte[] rbHash = e.rbHash();
+    long parentSlot = e.parentSlot();
+    int collected = e.collected();
+    boolean quorum = e.quorum();
+    Optional<LeiosCert> full = e.full();
+    int committeeSize = e.committeeSize();
+    boolean provenOk = e.provenOk();
+    holdMaxNanos.accumulateAndGet(e.holdNanos(), Math::max);
     long t0 = System.nanoTime();
     Outcome outcome;
     Set<Integer> seats = Set.of();
@@ -175,9 +236,9 @@ public final class LeiosCertShadow {
               case UNVERIFIABLE -> Outcome.NO_COMMITTEE;
             };
       }
-    } catch (RuntimeException e) {
+    } catch (RuntimeException ex) {
       errors.incrementAndGet();
-      LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: evaluation failed: " + e);
+      LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: evaluation failed: " + ex);
       return Outcome.NO_COMMITTEE;
     }
     long dt = System.nanoTime() - t0;
@@ -193,24 +254,44 @@ public final class LeiosCertShadow {
     if (provenOk) {
       this.provenOk.incrementAndGet();
     }
+    if (outcome == Outcome.FULL_VERIFIED && !provenOk) {
+      fullVerifiedUnproven.incrementAndGet();
+    }
     if (!seats.isEmpty()) {
       synchronized (byRb) {
-        byRb.put(HexFormat.of().formatHex(rbHash), new Evaluated(seats, new boolean[1]));
+        byRb.put(
+            HexFormat.of().formatHex(rbHash),
+            new Evaluated(seats, Set.copyOf(e.localSeats()), new boolean[1]));
       }
+      appendCsv(e, outcome, seats, full.get());
     }
     LOG.log(
         System.Logger.Level.DEBUG,
         String.format(
-            "🏅 cert-shadow: rb=%s outcome=%s collected=%d full-bits=%d proven-ok=%s eval=%.2fms",
-            shortHex(rbHash), outcome, collected, seats.size(), provenOk, dt / 1e6));
+            "🏅 cert-shadow: rb=%s outcome=%s collected=%d full-bits=%d proven-ok=%s eval=%.2fms"
+                + " hold=%.3fms",
+            shortHex(rbHash),
+            outcome,
+            collected,
+            seats.size(),
+            provenOk,
+            dt / 1e6,
+            e.holdNanos() / 1e6));
     return outcome;
   }
 
   /**
-   * A network RB carries a certificate for {@code parentHash}: compare its signer seats with the
-   * ones we would have embedded. Counted once per evaluated RB; unknown RBs are ignored.
+   * A network block at {@code certifyingSlot} carries a VERIFIED certificate for {@code
+   * parentHash}: compare its signer seats with the ones we would have embedded. Counted once per
+   * evaluated RB; unknown RBs and blocks at a slot this node led are ignored.
    */
-  public void onNetworkCert(byte[] parentHash, Collection<Integer> networkSeats) {
+  public void onNetworkCert(
+      byte[] parentHash, Collection<Integer> networkSeats, long certifyingSlot) {
+    synchronized (ownSlots) {
+      if (ownSlots.contains(certifyingSlot)) {
+        return;
+      }
+    }
     Evaluated ours;
     synchronized (byRb) {
       ours = byRb.get(HexFormat.of().formatHex(parentHash));
@@ -220,18 +301,104 @@ public final class LeiosCertShadow {
       ours.compared()[0] = true;
     }
     Set<Integer> net = new TreeSet<>(networkSeats);
-    boolean agree = net.containsAll(ours.seats()) || ours.seats().containsAll(net);
-    (agree ? networkAgree : networkDisagree).incrementAndGet();
+    Set<Integer> mine = ours.seats();
+    boolean netHasAll = net.containsAll(mine);
+    boolean mineHasAll = mine.containsAll(net);
+    String kind;
+    Set<Integer> extras = new TreeSet<>();
+    boolean local = false;
+    if (netHasAll && mineHasAll) {
+      kind = "equal";
+      netEqual.incrementAndGet();
+      networkAgree.incrementAndGet();
+    } else if (netHasAll) {
+      kind = "ours-subset";
+      netOursSubset.incrementAndGet();
+      networkAgree.incrementAndGet();
+    } else if (mineHasAll) {
+      kind = "net-subset";
+      netNetSubset.incrementAndGet();
+      for (int seat : mine) {
+        if (!net.contains(seat)) {
+          extras.add(seat);
+        }
+      }
+      local = extras.stream().anyMatch(ours.localSeats()::contains);
+      if (local) {
+        netNetSubsetLocal.incrementAndGet();
+        kind = "net-subset-LOCAL";
+      } else {
+        networkAgree.incrementAndGet();
+      }
+    } else {
+      kind = "cross";
+      networkDisagree.incrementAndGet();
+    }
     LOG.log(
-        agree ? System.Logger.Level.DEBUG : System.Logger.Level.WARNING,
+        local
+            ? System.Logger.Level.INFO
+            : "cross".equals(kind) ? System.Logger.Level.WARNING : System.Logger.Level.DEBUG,
         String.format(
             "🏅 cert-shadow: network cert for rb=%s %s: ours=%d bit(s) network=%d bit(s)"
-                + " common=%d",
+                + " common=%d%s",
             shortHex(parentHash),
-            agree ? "agrees" : "DISAGREES on seats",
-            ours.seats().size(),
+            kind,
+            mine.size(),
             net.size(),
-            ours.seats().stream().filter(net::contains).count()));
+            mine.stream().filter(net::contains).count(),
+            extras.isEmpty()
+                ? ""
+                : " network-omits-seats=" + extras + " local=" + ours.localSeats()));
+  }
+
+  /** Append one evaluated certificate to the offline-verification CSV; never throws. */
+  private void appendCsv(Eval e, Outcome outcome, Set<Integer> seats, LeiosCert cert) {
+    if (csv == null || csvFailed) {
+      return;
+    }
+    try {
+      synchronized (this) {
+        if (Files.exists(csv) && Files.size(csv) >= csvMaxBytes) {
+          Files.move(
+              csv,
+              csv.resolveSibling(csv.getFileName() + ".1"),
+              StandardCopyOption.REPLACE_EXISTING);
+        }
+        boolean fresh = !Files.exists(csv) || Files.size(csv) == 0;
+        Path parent = csv.toAbsolutePath().getParent();
+        if (parent != null) {
+          Files.createDirectories(parent);
+        }
+        StringBuilder row = new StringBuilder();
+        if (fresh) {
+          row.append(CSV_HEADER);
+        }
+        row.append(Instant.now())
+            .append(',')
+            .append(e.parentSlot())
+            .append(',')
+            .append(HexFormat.of().formatHex(e.rbHash()))
+            .append(',')
+            .append(e.epoch())
+            .append(',')
+            .append(outcome)
+            .append(',')
+            .append(join(seats))
+            .append(',')
+            .append(join(e.localSeats()))
+            .append(',')
+            .append(HexFormat.of().formatHex(cert.encode()))
+            .append('\n');
+        Files.writeString(csv, row, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      }
+    } catch (IOException | RuntimeException ex) {
+      csvFailed = true;
+      LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: CSV " + csv + " disabled: " + ex);
+    }
+  }
+
+  private static String join(Collection<Integer> seats) {
+    return new TreeSet<>(seats).stream().map(String::valueOf).collect(Collectors.joining(" "));
   }
 
   public long evaluatedCount() {
@@ -256,6 +423,14 @@ public final class LeiosCertShadow {
 
   public long provenOkCount() {
     return provenOk.get();
+  }
+
+  public long netNetSubsetLocalCount() {
+    return netNetSubsetLocal.get();
+  }
+
+  public long fullVerifiedUnprovenCount() {
+    return fullVerifiedUnproven.get();
   }
 
   public long networkAgreeCount() {
@@ -293,6 +468,16 @@ public final class LeiosCertShadow {
         + networkAgree.get()
         + " network-disagree="
         + networkDisagree.get()
+        + " net-equal="
+        + netEqual.get()
+        + " net-ours-subset="
+        + netOursSubset.get()
+        + " net-net-subset="
+        + netNetSubset.get()
+        + " net-net-subset-local="
+        + netNetSubsetLocal.get()
+        + " full-verified-unproven="
+        + fullVerifiedUnproven.get()
         + " no-committee="
         + noCommittee.get()
         + " errors="
@@ -300,10 +485,11 @@ public final class LeiosCertShadow {
         + " dropped="
         + dropped.get()
         + String.format(
-            " eval-avg-ms=%.2f eval-max-ms=%.2f submit-max-us=%.1f",
+            " eval-avg-ms=%.2f eval-max-ms=%.2f submit-max-us=%.1f hold-max-ms=%.3f",
             n == 0 ? 0.0 : evalNanos.get() / 1e6 / n,
             evalMaxNanos.get() / 1e6,
-            submitMaxNanos.get() / 1e3);
+            submitMaxNanos.get() / 1e3,
+            holdMaxNanos.get() / 1e6);
   }
 
   /** The Prometheus lines. */
@@ -318,7 +504,32 @@ public final class LeiosCertShadow {
     counter(b, "network_agree", "Network certs whose seats agree with ours.", networkAgree.get());
     counter(
         b, "network_disagree", "Network certs whose seats cross ours.", networkDisagree.get());
+    counter(b, "net_equal", "Network certs with exactly our seats.", netEqual.get());
+    counter(b, "net_ours_subset", "Network certs holding more seats than ours.", netOursSubset.get());
+    counter(b, "net_net_subset", "Network certs omitting seats we hold.", netNetSubset.get());
+    counter(
+        b,
+        "net_net_subset_local",
+        "Network certs omitting a seat of OUR local pool.",
+        netNetSubsetLocal.get());
+    counter(
+        b,
+        "full_verified_unproven",
+        "Full certs that verified where the proven-bit path had none.",
+        fullVerifiedUnproven.get());
+    counter(b, "errors", "Shadow evaluations that threw.", errors.get());
+    counter(b, "dropped", "Shadow evaluations dropped on a full queue.", dropped.get());
+    gauge(b, "eval_max_ms", "Worst build+verify time.", evalMaxNanos.get() / 1e6);
+    gauge(b, "submit_max_ms", "Worst forge-thread enqueue time.", submitMaxNanos.get() / 1e6);
+    gauge(b, "hold_max_ms", "Worst tally-monitor hold for the snapshot.", holdMaxNanos.get() / 1e6);
     return b.toString();
+  }
+
+  private static void gauge(StringBuilder b, String name, String help, double v) {
+    String metric = "bean_leios_cert_shadow_" + name;
+    b.append("# HELP ").append(metric).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(metric).append(" gauge\n");
+    b.append(metric).append(' ').append(v).append('\n');
   }
 
   private static void counter(StringBuilder b, String name, String help, long v) {
