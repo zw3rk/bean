@@ -63,7 +63,8 @@ public final class ForgePhaseTimers {
     "repack",
     "packTail",
     "ebShare",
-    "ebRefScriptCap"
+    "ebRefScriptCap",
+    "ebCompose"
   };
 
   /**

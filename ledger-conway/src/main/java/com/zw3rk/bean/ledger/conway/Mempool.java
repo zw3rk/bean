@@ -4520,7 +4520,12 @@ public final class Mempool {
     return true;
   }
 
-  private static boolean touchesPassState(Tx tx) {
+  /**
+   * Whether any level of {@code tx} contributes non-UTxO pass state (certificates, withdrawals,
+   * direct deposits, proposals or votes): such transactions are only valid in the order the
+   * admission pass folded them, so a forge that reorders an EB must keep their relative order.
+   */
+  public static boolean touchesPassState(Tx tx) {
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       if (touchesPassState(level.conway())) {
         return true;

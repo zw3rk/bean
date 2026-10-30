@@ -32,6 +32,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongUnaryOperator;
+import java.util.function.Predicate;
 import java.util.function.ToLongFunction;
 
 /**
@@ -43,15 +44,20 @@ import java.util.function.ToLongFunction;
  * <ul>
  *   <li>{@code -Dcardano.bean.forge.ebTxCountRange=<min>-<max>}: per EB, a TARGET TX COUNT drawn
  *       log-uniformly in {@code [min, max]}. It replaces the fixed/adaptive {@code ebMaxTxs} cap
- *       for that EB, so it may exceed that cap (up to {@code max}). It never exceeds {@code
- *       LeiosResourceLimits.MAX_TXS_PER_EB} (the draw range is clamped to it) nor the live
- *       references capacity ({@code maxEndorserBlockReferencesSize}); when a limit binds the EB log
- *       says which.
+ *       for that EB, so it may exceed that cap (up to {@code max}). The draw range is clamped to
+ *       {@code LeiosResourceLimits.MAX_TXS_PER_EB} and to {@link #maxTxsFor the most minimum-size
+ *       references} the live {@code maxEndorserBlockReferencesSize} can hold; the exact bytes and
+ *       references limits are enforced when the EB is filled, and the EB log says which one
+ *       bound.
  *   <li>{@code -Dcardano.bean.forge.ebSelection=mixed|fifo} (default fifo = today's mempool order):
  *       with {@code mixed} each EB draws a policy uniformly from {fifo, largest-first,
  *       smallest-first}. The two size policies reorder the candidates by size but keep every
- *       transaction's in-list ancestors before it, and a transaction whose parent was not taken is
- *       never taken, so the EB stays ancestor-closed and validates in order.
+ *       transaction's in-list UTxO ancestors before it, and a transaction whose parent was not
+ *       taken is never taken. Transactions that touch non-UTxO pass state (certificates,
+ *       withdrawals, direct deposits, proposals, votes) are chained in mempool order: their
+ *       validity depends on the order the admission pass folded them, so their relative order is
+ *       kept and skipping one drops every later one. The EB is NOT re-validated in its new order;
+ *       these two rules are what make the reorder safe.
  * </ul>
  *
  * <p>The draws are keyed by slot (one per slot, shared by the prebuild, the forge and any
@@ -158,6 +164,16 @@ public final class ForgeEbComposition {
   /** The EB transaction-bytes ceiling (live sizeEbTx, else the fallback) at {@code slot}. */
   public static long bytesCeilingAt(long slot) {
     return ForgeEbSizeRange.protocolMaxAt(slot);
+  }
+
+  /** The smallest reference an EB can hold: a 32-byte hash (34) plus a one-byte size. */
+  static final long MIN_REFERENCE_BYTES = 35;
+
+  /** The tx-count ceiling for a draw: {@code hardMax}, lowered to what {@code refsCapacity} holds. */
+  public static long maxTxsFor(long hardMax, long refsCapacity) {
+    return refsCapacity > 0
+        ? Math.max(1L, Math.min(hardMax, refsCapacity / MIN_REFERENCE_BYTES))
+        : hardMax;
   }
 
   ForgeEbComposition(long min, long max, boolean mixed, Random rng) {
@@ -314,8 +330,10 @@ public final class ForgeEbComposition {
 
   /** Record what the cap applied to {@code slot}'s EB. */
   public synchronized void noteApplied(long slot, Applied applied) {
-    appliedBySlot.put(slot, applied);
-    boundCounts[applied.bound().ordinal()]++;
+    // Once per slot: a re-forge of the slot replaces the record but is not another EB drawn.
+    if (appliedBySlot.put(slot, applied) == null) {
+      boundCounts[applied.bound().ordinal()]++;
+    }
   }
 
   /** What the cap applied to {@code slot}'s EB, or null when unknown. */
@@ -407,6 +425,8 @@ public final class ForgeEbComposition {
    * @param produces the keys a candidate creates (its tx id and its sub-level ids)
    * @param consumes the keys of the transactions a candidate spends from, references or pledges
    *     collateral from
+   * @param passState whether a candidate touches non-UTxO pass state; those are chained in mempool
+   *     order (each needs the previous one taken)
    */
   public static <T> Selection<T> select(
       List<T> candidates,
@@ -416,7 +436,8 @@ public final class ForgeEbComposition {
       long refsCapacity,
       ToLongFunction<T> size,
       Function<T, ? extends Collection<?>> produces,
-      Function<T, ? extends Collection<?>> consumes) {
+      Function<T, ? extends Collection<?>> consumes,
+      Predicate<T> passState) {
     final int n = candidates.size();
     if (policy == Policy.FIFO) {
       return fifo(candidates, maxTxs, maxBytes, refsCapacity, size);
@@ -433,8 +454,15 @@ public final class ForgeEbComposition {
     for (int i = 0; i < n; i++) {
       children.add(null);
     }
+    int previousPassState = -1;
     for (int i = 0; i < n; i++) {
       Set<Integer> parents = new HashSet<>();
+      if (passState.test(candidates.get(i))) {
+        if (previousPassState >= 0) {
+          parents.add(previousPassState);
+        }
+        previousPassState = i;
+      }
       for (Object k : consumes.apply(candidates.get(i))) {
         Integer p = producer.get(k);
         if (p != null && p != i) {
@@ -450,8 +478,10 @@ public final class ForgeEbComposition {
       }
     }
     long[] sizes = new long[n];
+    long smallest = Long.MAX_VALUE;
     for (int i = 0; i < n; i++) {
       sizes[i] = size.applyAsLong(candidates.get(i));
+      smallest = Math.min(smallest, sizes[i]);
     }
     Comparator<Integer> order =
         policy == Policy.LARGEST_FIRST
@@ -471,6 +501,15 @@ public final class ForgeEbComposition {
     while (!ready.isEmpty()) {
       if (maxTxs > 0 && chosen.size() >= maxTxs) {
         bound = Bound.TXS;
+        break;
+      }
+      // Nothing left can fit: stop rather than drain the queue.
+      if (maxBytes > 0 && maxBytes - bytes < smallest) {
+        bound = Bound.BYTES;
+        break;
+      }
+      if (refsCapacity > 0 && refsCapacity - refs < MIN_REFERENCE_BYTES) {
+        bound = Bound.REFS;
         break;
       }
       int i = ready.poll();

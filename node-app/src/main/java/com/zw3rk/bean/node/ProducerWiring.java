@@ -954,7 +954,7 @@ final class ProducerWiring {
    * before collateral inputs), formatted once so fixpoint passes probe the withheld set without
    * re-encoding hex.
    */
-  private static java.util.List<BytesKey> dependencyInputKeys(Mempool.Tx tx) {
+  static java.util.List<BytesKey> dependencyInputKeys(Mempool.Tx tx) {
     java.util.List<BytesKey> keys = new java.util.ArrayList<>();
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       collectInputKeys(level.conway(), keys);
@@ -964,7 +964,7 @@ final class ProducerWiring {
   }
 
   /** The ids a candidate creates: its top-level tx id and its sub-level ids. */
-  private static java.util.List<BytesKey> producedKeys(Mempool.Tx tx) {
+  static java.util.List<BytesKey> producedKeys(Mempool.Tx tx) {
     java.util.List<BytesKey> keys = new java.util.ArrayList<>(1 + tx.levels().size());
     keys.add(BytesKey.of(tx.transaction().txId()));
     for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -2227,6 +2227,7 @@ final class ProducerWiring {
       }
       ph.mark("ebRefScriptCap");
       overflow = capEbOverflow(overflow, slot, sink);
+      ph.mark("ebCompose");
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -2327,8 +2328,14 @@ final class ProducerWiring {
     com.zw3rk.bean.node.forge.ForgeEbComposition.Selection<Mempool.Tx> selection = null;
     List<Mempool.Tx> kept;
     if (composing) {
+      // The draw range stops at the tx-count ceiling and at the most minimum-size references the
+      // live references capacity can hold; the exact bound is still enforced by the selection.
+      final long refsAtDraw =
+          com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot);
       final long hardMaxTxs =
-          com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.MAX_TXS_PER_EB;
+          com.zw3rk.bean.node.forge.ForgeEbComposition.maxTxsFor(
+              com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.MAX_TXS_PER_EB,
+              refsAtDraw);
       final boolean freshComp = !comp.hasDraw(slot);
       compDraw = comp.drawFor(slot, hardMaxTxs);
       if (freshComp && EB_COMPOSITION_METRICS.compareAndSet(false, true)) {
@@ -2351,7 +2358,8 @@ final class ProducerWiring {
               com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot),
               Mempool.Tx::size,
               ProducerWiring::producedKeys,
-              ProducerWiring::dependencyInputKeys);
+              ProducerWiring::dependencyInputKeys,
+              Mempool::touchesPassState);
       kept = selection.items();
       comp.noteApplied(
           slot,

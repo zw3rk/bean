@@ -1560,14 +1560,14 @@ final class Regression_prebuild_forge_body {
     List<String> full = ids(rig.overflow.get());
     long perRef = com.zw3rk.bean.consensus.leios.EbForge.referenceBytes(txSize(txs));
     com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
-        slot -> perRef * 2 + 1);
+        slot -> perRef * 4 - 1); // the draw ceiling (cap / 35) stays at 4, three refs fit
     try {
       withCap(
           COUNT,
           "4-4",
           () -> {
             rig.fresh(11L);
-            assertEquals(full.subList(0, 2), ids(rig.overflow.get()), "refs capacity: 2 fit");
+            assertEquals(full.subList(0, 3), ids(rig.overflow.get()), "refs capacity: 3 fit");
             assertEquals(
                 com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.REFS,
                 comp().appliedAt(11L).bound());

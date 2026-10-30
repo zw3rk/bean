@@ -34,16 +34,28 @@ import org.junit.jupiter.api.Test;
 class ForgeEbCompositionTest {
 
   /** A candidate: it creates {@code id}, spends from {@code deps}. */
-  private record Item(String id, long size, List<String> deps) {
+  private record Item(String id, long size, List<String> deps, boolean passState) {
     Item(String id, long size) {
-      this(id, size, List.of());
+      this(id, size, List.of(), false);
+    }
+
+    Item(String id, long size, List<String> deps) {
+      this(id, size, deps, false);
     }
   }
 
   private static Selection<Item> select(
       List<Item> items, Policy p, long maxTxs, long maxBytes, long refs) {
     return ForgeEbComposition.select(
-        items, p, maxTxs, maxBytes, refs, Item::size, i -> List.of(i.id()), Item::deps);
+        items,
+        p,
+        maxTxs,
+        maxBytes,
+        refs,
+        Item::size,
+        i -> List.of(i.id()),
+        Item::deps,
+        Item::passState);
   }
 
   private static List<String> ids(Selection<Item> s) {
@@ -288,6 +300,64 @@ class ForgeEbCompositionTest {
         }
       }
     }
+  }
+
+  @Test
+  void passStateTxsKeepTheirMempoolOrderUnderBothSizePolicies() {
+    // proposal -> vote: the vote refers to the proposal by GovActionId, not by an input.
+    List<Item> items =
+        List.of(
+            new Item("proposal", 100, List.of(), true),
+            new Item("vote", 900, List.of(), true),
+            new Item("free", 500));
+    assertEquals(
+        List.of("free", "proposal", "vote"), ids(select(items, Policy.LARGEST_FIRST, 0, 0, 0)));
+    assertEquals(
+        List.of("proposal", "free", "vote"), ids(select(items, Policy.SMALLEST_FIRST, 0, 0, 0)));
+  }
+
+  @Test
+  void skippingAPassStateTxDropsEveryLaterOne() {
+    List<Item> items =
+        List.of(
+            new Item("a", 800, List.of(), true),
+            new Item("b", 50, List.of(), true),
+            new Item("c", 60, List.of(), true),
+            new Item("plain", 70));
+    for (Policy p : new Policy[] {Policy.LARGEST_FIRST, Policy.SMALLEST_FIRST}) {
+      Selection<Item> s = select(items, p, 0, 500, 0);
+      assertEquals(List.of("plain"), ids(s), p.toString());
+    }
+  }
+
+  @Test
+  void theFillStopsOnceNothingCanFit() {
+    List<Item> items = new ArrayList<>();
+    for (int i = 0; i < 1000; i++) {
+      items.add(new Item("t" + i, 100));
+    }
+    Selection<Item> s = select(items, Policy.SMALLEST_FIRST, 0, 250, 0);
+    assertEquals(2, s.items().size());
+    assertEquals(Bound.BYTES, s.bound());
+    s = select(items, Policy.LARGEST_FIRST, 0, 0, 36 * 3 + 20);
+    assertEquals(3, s.items().size());
+    assertEquals(Bound.REFS, s.bound());
+  }
+
+  @Test
+  void theDrawCeilingFollowsTheReferencesCapacity() {
+    assertEquals(13_888L, ForgeEbComposition.maxTxsFor(13_888, 0));
+    assertEquals(2_857L, ForgeEbComposition.maxTxsFor(13_888, 100_000));
+    assertEquals(13_888L, ForgeEbComposition.maxTxsFor(13_888, 600_000));
+    assertEquals(1L, ForgeEbComposition.maxTxsFor(13_888, 10));
+  }
+
+  @Test
+  void boundIsCountedOncePerSlot() {
+    ForgeEbComposition c = ForgeEbComposition.parse("64-8500", null, "1");
+    c.noteApplied(1, new ForgeEbComposition.Applied(100, 90, 9000, Bound.BYTES));
+    c.noteApplied(1, new ForgeEbComposition.Applied(100, 90, 9000, Bound.BYTES));
+    assertEquals(1L, c.boundCount(Bound.BYTES));
   }
 
   @Test
