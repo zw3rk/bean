@@ -1025,6 +1025,83 @@ final class Regression_prebuild_forge_body {
         });
   }
 
+  /** A controller whose learned cap is {@code would}, in {@code mode}, installed for {@code body}. */
+  private static void withAdaptive(
+      com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode mode, long would, Runnable body) {
+    var props = new java.util.HashMap<String, String>();
+    props.put(com.zw3rk.bean.node.forge.ForgeEbAdaptive.MODE_PROPERTY, mode.name());
+    props.put(com.zw3rk.bean.node.forge.ForgeEbAdaptive.MODE_PROPERTY + ".floorTxs", "1");
+    props.put(com.zw3rk.bean.node.forge.ForgeEbAdaptive.MODE_PROPERTY + ".startTxs",
+        Long.toString(would));
+    var config =
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.Config.fromProperties(props::get, 0, 0);
+    var controller =
+        new com.zw3rk.bean.node.forge.ForgeEbAdaptive(
+            config, null, com.zw3rk.bean.node.forge.ForgeEbCap::configuredMaxTxs);
+    com.zw3rk.bean.node.forge.ForgeEbAdaptive.install(controller);
+    try {
+      body.run();
+    } finally {
+      com.zw3rk.bean.node.forge.ForgeEbAdaptive.install(null);
+    }
+  }
+
+  @Test
+  void shadowAdaptiveLeavesTheForgedEbByteIdenticalToTheFixedCap() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    // Fixed cap 3 without a controller, then with a shadow controller that would use 1.
+    withCap(
+        CAP_TXS,
+        "3",
+        () -> {
+          rig.fresh(10L);
+          List<String> fixed = ids(rig.overflow.get());
+          assertEquals(3, fixed.size());
+          withAdaptive(
+              com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode.SHADOW,
+              1,
+              () -> {
+                rig.fresh(10L);
+                assertEquals(fixed, ids(rig.overflow.get()), "shadow applies nothing");
+              });
+        });
+    // No fixed cap and a shadow controller: still the uncapped EB.
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    withAdaptive(
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode.SHADOW,
+        1,
+        () -> {
+          rig.fresh(10L);
+          assertEquals(full, ids(rig.overflow.get()));
+        });
+  }
+
+  @Test
+  void applyAdaptiveChangesTheCapTheForgeUses() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    withCap(
+        CAP_TXS,
+        "3",
+        () ->
+            withAdaptive(
+                com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode.APPLY,
+                2,
+                () -> {
+                  rig.fresh(10L);
+                  assertEquals(
+                      full.subList(0, 2), ids(rig.overflow.get()), "the learned cap 2 wins over 3");
+                }));
+  }
+
   @Test
   void aCapTruncatesTheEbToAPrefixAndTheCutTxsStayInTheMempoolForLater() {
     byte[][] txs = manyTxs(6, -1);

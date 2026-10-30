@@ -561,6 +561,41 @@ public final class LeiosProducerService {
     }
   }
 
+  /** E35: the adaptive EB cap's input tracker, or {@code null} (off). Observation only. */
+  private volatile LeiosEbAdaptiveTracker ebAdaptive;
+
+  /** Attach the E35 tracker ({@code null} detaches). It never changes a decision or a byte. */
+  public void setEbAdaptive(LeiosEbAdaptiveTracker tracker) {
+    this.ebAdaptive = tracker;
+  }
+
+  /** The E35 window arithmetic: the vote deadline and certification gap in force per slot. */
+  public LeiosEbAdaptiveTracker.Window ebAdaptiveWindow() {
+    return new LeiosEbAdaptiveTracker.Window() {
+      @Override
+      public long deadlineSlot(long announceSlot) {
+        return paramsAt(announceSlot).fixedVoteDeadlineSlot(announceSlot);
+      }
+
+      @Override
+      public long certificationGap(long announceSlot) {
+        return paramsAt(announceSlot).minCertificationGap();
+      }
+    };
+  }
+
+  /** The E35 tally probe: the announcing RB's signed-weight fraction and tau. */
+  public Optional<LeiosEbAdaptiveTracker.Tally> ebAdaptiveTally(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    if (ctx == null) {
+      return Optional.empty();
+    }
+    TallyStat s = ctx.tallyStat();
+    return Optional.of(
+        new LeiosEbAdaptiveTracker.Tally(
+            s.signers(), s.fraction(), (double) ctx.tauNum / (double) ctx.tauDen));
+  }
+
   /**
    * How many EBs the two retention maps below keep, newest-first. Both are fed by <b>remote</b>
    * input (peer announcements, peers' RB headers, fetched EB closures) and had no removal site at
@@ -3194,6 +3229,10 @@ public final class LeiosProducerService {
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
     announceSlotByEbHash.put(announcedEbHash, rbSlot);
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteAnnounced(rbHash, rbSlot, announcedEbHash);
+    }
     // Registration is a READ-side lifecycle operation: under the lock, the state this context is
     // born under is the state a concurrent refresh would have to replace, so the refresh either
     // runs first (and this context is born on the new generation) or second (and finds this context
@@ -3351,6 +3390,10 @@ public final class LeiosProducerService {
     // Vote-ledger: the slot tick AFTER the sweep, so a same-tick miss classification (the sweep
     // fires at window close, exactly when the ledger finalizes) reaches the row before its write.
     voteAccounting.onSlot(now);
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.tick(now);
+    }
   }
 
   /**
@@ -3406,6 +3449,11 @@ public final class LeiosProducerService {
                       String voteSummary = voteAccounting.summaryLine();
                       if (!voteSummary.isEmpty()) {
                         LOG.log(System.Logger.Level.INFO, voteSummary);
+                      }
+                      LeiosEbAdaptiveTracker adaptiveNow = ebAdaptive;
+                      if (adaptiveNow != null) {
+                        adaptiveNow.summaryDue(lastPulseTickMillis)
+                            .ifPresent(line -> LOG.log(System.Logger.Level.INFO, line));
                       }
                       LeiosCertShadow shadowNow = certShadow;
                       if (shadowNow != null
@@ -3668,11 +3716,20 @@ public final class LeiosProducerService {
       // and a whole MsgLeiosVotes batch behind one read lock would hold an epoch boundary off for
       // the length of the batch. WP8: verify against the committee in force at THIS vote.
       boolean quorum;
+      // E35: for a vote on one of OUR announcing RBs, note the arrival when the tally accepted it
+      // (the signer count grew). Read-only on the tally; other RBs pay one map scan.
+      LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+      boolean ownRb = adaptive != null && adaptive.follows(vote.rbHash());
+      int signersBefore = ownRb ? ctx.tallyStat().signers() : 0;
+      long arrivalMillis = ownRb ? System.currentTimeMillis() : 0L;
       committeeLifecycle.readLock().lock();
       try {
         quorum = ctx.offer(vote, committeeState);
       } finally {
         committeeLifecycle.readLock().unlock();
+      }
+      if (ownRb && ctx.tallyStat().signers() > signersBefore) {
+        adaptive.noteVote(vote.rbHash(), arrivalMillis);
       }
       if (quorum) {
         long n = certsFinalized.incrementAndGet();
@@ -4050,6 +4107,10 @@ public final class LeiosProducerService {
           notifier.publish(slot, unpublished, marks);
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(announcedHash, slot);
+          LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+          if (adaptive != null) {
+            adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes());
+          }
           marks.mark("ebBookkeeping");
           mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
         };

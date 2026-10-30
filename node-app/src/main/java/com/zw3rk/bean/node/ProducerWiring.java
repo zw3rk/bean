@@ -2275,8 +2275,14 @@ final class ProducerWiring {
    */
   static List<Mempool.Tx> capEbOverflow(
       List<Mempool.Tx> overflow, long slot, ForgeTelemetrySink sink) {
-    final long maxTxs = com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs();
-    final long maxBytes = com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes();
+    // E35: the adaptive controller changes the caps only in apply mode; in shadow (the default) and
+    // when it is not installed these are exactly the fixed caps, so the forge is unchanged.
+    final long maxTxs =
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.effectiveMaxTxs(
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs());
+    final long maxBytes =
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.effectiveMaxBytes(
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes());
     List<Mempool.Tx> kept =
         com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
     if (kept == overflow) {
@@ -2316,6 +2322,61 @@ final class ProducerWiring {
                       + "); the rest stay in the mempool"));
     }
     return kept;
+  }
+
+  /**
+   * E35: install the adaptive EB cap controller and feed it our own EBs' outcomes. Shadow by
+   * default (logs the cap it would use, applies nothing); {@code -Dcardano.bean.forge.ebAdaptive=off}
+   * installs nothing. Once per process: a second producer reuses the first controller.
+   */
+  static void installEbAdaptive(
+      com.zw3rk.bean.node.leios.LeiosProducerService leios,
+      ChainDb chainDb,
+      String network,
+      SlotClock slotClock) {
+    com.zw3rk.bean.node.forge.ForgeEbAdaptive.Config config =
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.Config.fromProperties(
+            System::getProperty,
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs(),
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes());
+    if (config.mode() == com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode.OFF) {
+      return;
+    }
+    com.zw3rk.bean.node.forge.ForgeEbAdaptive controller =
+        com.zw3rk.bean.node.forge.ForgeEbAdaptive.installed();
+    if (controller == null) {
+      controller =
+          new com.zw3rk.bean.node.forge.ForgeEbAdaptive(
+              config,
+              MetricsCsvPath.fromProperty(
+                  "bean.leios.eb.adaptive.state", network, "eb-adaptive-state.properties"),
+              com.zw3rk.bean.node.forge.ForgeEbCap::configuredMaxTxs);
+      com.zw3rk.bean.node.forge.ForgeEbAdaptive.install(controller);
+      final com.zw3rk.bean.node.forge.ForgeEbAdaptive registered = controller;
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-eb-adaptive", registered::prometheus);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "📐 eb-adaptive: mode="
+              + config.mode().name().toLowerCase(java.util.Locale.ROOT)
+              + " start="
+              + config.startTxs()
+              + " floor="
+              + config.floorTxs()
+              + " ceiling="
+              + config.ceilingTxs()
+              + " would="
+              + controller.wouldTxs());
+    }
+    final com.zw3rk.bean.node.forge.ForgeEbAdaptive c = controller;
+    leios.setEbAdaptive(
+        new com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker(
+            c,
+            leios::ebAdaptiveTally,
+            leios.ebAdaptiveWindow(),
+            slot -> slotClock.startOf(slot).toEpochMilli(),
+            chainDb::contains,
+            c::appliedTxs));
   }
 
   private static void submitForgeBodyTelemetry(
@@ -3696,6 +3757,7 @@ final class ProducerWiring {
               return 0L; // diagnostic only: the window-open stamp reads n/a
             }
           });
+      installEbAdaptive(leios, chainDb, network, forgeSlotClock);
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,
