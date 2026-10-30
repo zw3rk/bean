@@ -359,6 +359,7 @@ class ForgeEbNetworkStatsTest {
         2000,
         apply.onNetworkReview(NetTarget.goal(5000, 0), System.currentTimeMillis()),
         "the cooldown has just started: no network raise yet");
+    apply.flush(); // quiescent @TempDir at teardown
   }
 
   @Test
@@ -439,6 +440,8 @@ class ForgeEbNetworkStatsTest {
         2500,
         broken.onNetworkReview(NetTarget.goal(5000, 0), before + HOUR + 1000),
         "after the cooldown the network may raise");
+    // The raise queued an async state write into @TempDir: let it land before JUnit deletes it.
+    broken.flush();
   }
 
   @Test
