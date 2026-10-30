@@ -72,6 +72,16 @@ public final class LeiosEbAdaptiveTracker {
     Optional<Tally> at(byte[] rbHash);
   }
 
+  /** What our chain says about the RBs after an announcing RB. */
+  @FunctionalInterface
+  public interface ChainProbe {
+    /**
+     * The slot of the first block after {@code rbHash} on our chain whose slot is at least {@code
+     * minSlot}, the first RB that could carry the certificate; empty while there is none yet.
+     */
+    java.util.OptionalLong firstAtOrAfter(byte[] rbHash, long minSlot);
+  }
+
   /** Slot arithmetic of the vote window, from the parameters in force at the announce slot. */
   public interface Window {
     /** The last slot a vote is in time. */
@@ -92,6 +102,7 @@ public final class LeiosEbAdaptiveTracker {
     long lastSeenSlot;
     final List<Long> offsetsMs = new ArrayList<>();
     Tally atDeadline;
+    double maxFraction;
 
     Pending(String ebKey, int txs, long bytes, long capAtForge) {
       this.ebKey = ebKey;
@@ -106,6 +117,14 @@ public final class LeiosEbAdaptiveTracker {
   private final Window window;
   private final LongUnaryOperator slotStartMillis;
   private final Predicate<byte[]> onChain;
+  private final ChainProbe chain;
+  private final Map<String, Long> certified =
+      new LinkedHashMap<>(64, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+          return size() > 512;
+        }
+      };
   private final LongSupplier appliedCap;
   private final Map<String, Pending> byEb = new LinkedHashMap<>();
   private long lastSummaryMillis;
@@ -113,6 +132,7 @@ public final class LeiosEbAdaptiveTracker {
   private final AtomicLong orphaned = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicLong expired = new AtomicLong();
+  private final AtomicLong unknown = new AtomicLong();
 
   /**
    * @param slotStartMillis the wall-clock epoch milliseconds a slot starts at (the onset)
@@ -125,7 +145,9 @@ public final class LeiosEbAdaptiveTracker {
       Window window,
       LongUnaryOperator slotStartMillis,
       Predicate<byte[]> onChain,
+      ChainProbe chain,
       LongSupplier appliedCap) {
+    this.chain = chain;
     this.controller = controller;
     this.tallies = tallies;
     this.window = window;
@@ -183,6 +205,11 @@ public final class LeiosEbAdaptiveTracker {
     return false;
   }
 
+  /** A VALID certificate for {@code announcerHash} was observed in the RB at {@code slot}. */
+  public synchronized void noteCertified(byte[] announcerHash, long slot) {
+    certified.putIfAbsent(key(announcerHash), slot);
+  }
+
   /** A peer vote on {@code rbHash} was ACCEPTED by the tally at {@code arrivalMillis}. */
   public synchronized void noteVote(byte[] rbHash, long arrivalMillis) {
     String k = key(rbHash);
@@ -197,8 +224,16 @@ public final class LeiosEbAdaptiveTracker {
   }
 
   /**
-   * Advance to {@code nowSlot}: snapshot tallies past their deadline and evaluate the EBs whose
+   * Advance to {@code nowSlot}: snapshot tallies past their deadline and decide the EBs whose
    * window and certification gap have both passed.
+   *
+   * <p>The verdict is the network's (see {@link ForgeEbAdaptive}): CERTIFIED when a certificate
+   * for the RB was observed in a later RB; NOT certified when the first RB that could certify it
+   * (slot at least announce + gap + 1, one slot more than the bound so a strict-versus-inclusive
+   * gap rule can never turn a ruled-out RB into a miss) was adopted, two slots have passed so its
+   * fold has run, no certificate was seen and bean's own tally never reached tau; UNKNOWN
+   * otherwise: no such RB yet (the EB stays pending until it expires), or bean's tally reached tau
+   * yet no certificate formed (ambiguous: ignored, counted).
    */
   public void tick(long nowSlot) {
     List<ForgeEbAdaptive.Outcome> ready = new ArrayList<>();
@@ -215,8 +250,12 @@ public final class LeiosEbAdaptiveTracker {
         }
         if (p.atDeadline == null) {
           p.atDeadline = tallies.at(p.rbHash).orElse(null);
+          if (p.atDeadline != null) {
+            p.maxFraction = p.atDeadline.fraction();
+          }
         }
-        long evalSlot = deadline + window.certificationGap(p.announceSlot);
+        long gap = window.certificationGap(p.announceSlot);
+        long evalSlot = deadline + gap;
         if (nowSlot < evalSlot) {
           continue;
         }
@@ -227,14 +266,38 @@ public final class LeiosEbAdaptiveTracker {
           }
           continue;
         }
-        it.remove();
+        tallies.at(p.rbHash).ifPresent(t -> p.maxFraction = Math.max(p.maxFraction, t.fraction()));
         if (!onChain.test(p.rbHash)) {
+          it.remove();
           orphaned.incrementAndGet();
           LOG.log(
               System.Logger.Level.INFO,
               "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(p.rbHash) + " (not on our chain)");
           continue;
         }
+        boolean isCertified = certified.containsKey(p.rbKey);
+        if (!isCertified) {
+          java.util.OptionalLong certifier =
+              chain.firstAtOrAfter(p.rbHash, p.announceSlot + gap + 1);
+          if (certifier.isEmpty() || nowSlot < certifier.getAsLong() + 2) {
+            if (nowSlot > evalSlot + EXPIRE_SLOTS) {
+              it.remove();
+              unknown.incrementAndGet();
+            }
+            continue; // no RB could have certified it yet: UNKNOWN, do not count either way
+          }
+          if (p.maxFraction >= p.atDeadline.tau()) {
+            it.remove();
+            unknown.incrementAndGet();
+            LOG.log(
+                System.Logger.Level.INFO,
+                "📐 eb-adaptive: ignoring rb="
+                    + shortHex(p.rbHash)
+                    + ": bean's tally reached tau but no certificate was seen (ambiguous)");
+            continue;
+          }
+        }
+        it.remove();
         long lateAfter = controller.config().lateAfterMs();
         long[] offsets = p.offsetsMs.stream().mapToLong(Long::longValue).toArray();
         int late = (int) java.util.Arrays.stream(offsets).filter(o -> o > lateAfter).count();
@@ -244,7 +307,8 @@ public final class LeiosEbAdaptiveTracker {
                 p.txs,
                 p.bytes,
                 p.capAtForge,
-                p.atDeadline.fraction(),
+                isCertified,
+                p.maxFraction,
                 p.atDeadline.tau(),
                 p.atDeadline.signers(),
                 ForgeEbAdaptive.p90(offsets),
@@ -270,6 +334,8 @@ public final class LeiosEbAdaptiveTracker {
             + orphaned.get()
             + " expired="
             + expired.get()
+            + " unknown="
+            + unknown.get()
             + " dropped="
             + dropped.get());
   }

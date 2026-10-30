@@ -43,6 +43,14 @@ class LeiosEbAdaptiveTrackerTest {
   private final AtomicBoolean chain = new AtomicBoolean(true);
   private final AtomicBoolean tallyRead = new AtomicBoolean();
 
+  /** The first RB at or after a slot, as the chain would say; null = none yet. */
+  private java.util.function.LongFunction<java.util.OptionalLong> nextRb;
+
+  /** A chain whose first eligible RB is at the earliest slot that can certify. */
+  private void chainHasCertifier() {
+    nextRb = minSlot -> java.util.OptionalLong.of(minSlot + 1);
+  }
+
   private ForgeEbAdaptive controller(Path state) {
     Map<String, String> props = new HashMap<>();
     props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
@@ -70,6 +78,7 @@ class LeiosEbAdaptiveTrackerTest {
         },
         slot -> slot * 1000,
         rb -> chain.get(),
+        (rb, minSlot) -> nextRb == null ? java.util.OptionalLong.empty() : nextRb.apply(minSlot),
         () -> CAP);
   }
 
@@ -90,6 +99,7 @@ class LeiosEbAdaptiveTrackerTest {
 
   @Test
   void noReadBeforeTheWindowAndGapHavePassed() {
+    chainHasCertifier();
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     ownEb(t, 1, 4000, 60);
@@ -99,6 +109,7 @@ class LeiosEbAdaptiveTrackerTest {
     assertEquals(0, c.evaluated(), "not evaluated before deadline + certification gap");
     t.tick(DEADLINE + GAP - 1);
     assertEquals(0, c.evaluated());
+    t.noteCertified(h(1), ANNOUNCE + GAP + 8);
     t.tick(DEADLINE + GAP);
     assertEquals(1, c.evaluated());
     t.tick(DEADLINE + GAP + 5);
@@ -110,6 +121,7 @@ class LeiosEbAdaptiveTrackerTest {
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     ownEb(t, 1, 4000, 60);
+    t.noteCertified(h(1), ANNOUNCE + GAP + 8);
     chain.set(false);
     t.tick(DEADLINE + GAP);
     assertEquals(0, c.evaluated());
@@ -123,6 +135,7 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     for (int i = 1; i <= 5; i++) {
       ownEb(t, i, 4000, 60);
+      t.noteCertified(h(i), ANNOUNCE + GAP + 8);
     }
     t.tick(DEADLINE + GAP);
     assertEquals(5, c.evaluated());
@@ -135,6 +148,7 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     t.noteOwnEb(h(101), (int) CAP, CAP * 800);
     t.noteAnnounced(h(1), ANNOUNCE, h(101));
+    t.noteCertified(h(1), ANNOUNCE + GAP + 8);
     for (int v = 0; v < 50; v++) {
       t.noteVote(h(1), ONSET_MS + 4000);
     }
@@ -147,25 +161,74 @@ class LeiosEbAdaptiveTrackerTest {
   }
 
   @Test
-  void aMissedTauCutsTheWouldCap() {
+  void aCertificateInALaterRbCountsAsGoodEvenWhenBeanTallyWas070() {
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    tally.set(new LeiosEbAdaptiveTracker.Tally(20, 0.70, 0.75));
+    for (int i = 1; i <= 5; i++) {
+      ownEb(t, i, 4000, 20);
+      t.noteCertified(h(i), ANNOUNCE + GAP + 8);
+    }
+    t.tick(DEADLINE + GAP);
+    assertEquals(5, c.evaluated());
+    assertEquals(CAP + 250, c.wouldTxs(), "bean under-counts: the network certified");
+  }
+
+  @Test
+  void uncertifiedWithANextRbThatCouldHaveCertifiedIsAMiss() {
+    nextRb = minSlot -> java.util.OptionalLong.of(DEADLINE + GAP);
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     tally.set(new LeiosEbAdaptiveTracker.Tally(5, 0.10, 0.75));
     ownEb(t, 1, 4000, 5);
     t.tick(DEADLINE + GAP);
+    assertEquals(0, c.evaluated(), "the eligible RB's fold has not run yet");
+    t.tick(DEADLINE + GAP + 2);
+    assertEquals(1, c.evaluated());
     assertEquals(1000, c.wouldTxs());
+    assertTrue(c.lastOutcomes().get(0).startsWith("N"), c.lastOutcomes().toString());
   }
 
   @Test
-  void theTallyIsTheOneAtTheDeadlineNotALaterOne() {
+  void noRbThatCouldCertifyYetIsUnknownAndCountedNeitherWay() {
+    nextRb = null; // the gap rule has blocked every RB so far
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    tally.set(new LeiosEbAdaptiveTracker.Tally(5, 0.10, 0.75));
+    ownEb(t, 1, 4000, 5);
+    t.tick(DEADLINE + GAP + 50);
+    assertEquals(0, c.evaluated());
+    assertEquals(1, t.pendingCount(), "still waiting for an RB that could certify it");
+    chainHasCertifier();
+    t.tick(DEADLINE + GAP + 60);
+    assertEquals(1, c.evaluated(), "decided once an RB could have certified");
+  }
+
+  @Test
+  void beanReachingTauWithoutAnyCertificateIsAmbiguousAndIgnored() {
+    chainHasCertifier();
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    tally.set(new LeiosEbAdaptiveTracker.Tally(60, 0.80, 0.75));
+    ownEb(t, 1, 4000, 60);
+    t.tick(DEADLINE + GAP + 50);
+    assertEquals(0, c.evaluated());
+    assertEquals(0, t.pendingCount());
+    assertEquals(CAP, c.wouldTxs());
+  }
+
+  @Test
+  void aLaterTallyThatReachesTauAlsoMakesAnUncertifiedEbAmbiguous() {
+    chainHasCertifier();
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     tally.set(new LeiosEbAdaptiveTracker.Tally(10, 0.30, 0.75));
     ownEb(t, 1, 4000, 10);
     t.tick(DEADLINE + 1);
-    tally.set(new LeiosEbAdaptiveTracker.Tally(60, 0.95, 0.75)); // late votes pile on afterwards
-    t.tick(DEADLINE + GAP);
-    assertEquals(1000, c.wouldTxs(), "judged on what was in by the deadline");
+    tally.set(new LeiosEbAdaptiveTracker.Tally(60, 0.95, 0.75));
+    t.tick(DEADLINE + GAP + 50);
+    assertEquals(0, c.evaluated());
+    assertEquals(CAP, c.wouldTxs());
   }
 
   @Test
@@ -194,6 +257,7 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     for (int i = 1; i <= 5; i++) {
       ownEb(t, i, 4000, 60);
+      t.noteCertified(h(i), ANNOUNCE + GAP + 8);
     }
     t.tick(DEADLINE + GAP);
     assertEquals(CAP + 250, c.wouldTxs());

@@ -289,6 +289,10 @@ final class ProductionStage {
           "🏅 cert: certShadow={0} {1}",
           com.zw3rk.bean.node.leios.LeiosProducerService.CERT_SHADOW,
           certEmbed.bootLine());
+      // E35: the network's certificates are the adaptive EB cap's primary signal.
+      if (foldSinks.ledgerCertVerifier() != null) {
+        foldSinks.ledgerCertVerifier().setCertifiedListener(leiosProducer::onNetworkCertificate);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "

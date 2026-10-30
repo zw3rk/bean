@@ -235,6 +235,14 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         // undecodable: nothing to compare
       }
     }
+    java.util.function.BiConsumer<byte[], Long> certified = certifiedListener;
+    if (certified != null && network && valid && certifyingSlot >= 0) {
+      try { // E35: the network's verdict on the announcing RB; never alters the verdict
+        certified.accept(parentAnnounceHash, certifyingSlot);
+      } catch (RuntimeException ignored) {
+        // observation only
+      }
+    }
     return network
         ? journaled(epoch, parentSlot, parentAnnounceHash, certBytes, c, verdict)
         : verdict;
@@ -259,6 +267,14 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
 
   /** SHADOW: network certificates are compared with the ones the producer would embed. */
   private volatile LeiosCertShadow certShadow;
+
+  /** E35: told of every VALID network certificate (announcing RB hash, certifying slot). */
+  private volatile java.util.function.BiConsumer<byte[], Long> certifiedListener;
+
+  /** Attach the listener ({@code null} turns it off). Observation only. */
+  public void setCertifiedListener(java.util.function.BiConsumer<byte[], Long> listener) {
+    this.certifiedListener = listener;
+  }
 
   /** Attach the cert shadow ({@code null} turns it off). Observation only. */
   public void setCertShadow(LeiosCertShadow shadow) {

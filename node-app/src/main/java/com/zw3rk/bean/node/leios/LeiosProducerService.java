@@ -569,6 +569,14 @@ public final class LeiosProducerService {
     this.ebAdaptive = tracker;
   }
 
+  /** E35: a VALID certificate for {@code announcerHash} was seen in the RB at {@code slot}. */
+  public void onNetworkCertificate(byte[] announcerHash, long certifyingSlot) {
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteCertified(announcerHash, certifyingSlot);
+    }
+  }
+
   /** The E35 window arithmetic: the vote deadline and certification gap in force per slot. */
   public LeiosEbAdaptiveTracker.Window ebAdaptiveWindow() {
     return new LeiosEbAdaptiveTracker.Window() {

@@ -49,15 +49,22 @@ import java.util.function.Function;
  *
  * <ul>
  *   <li>start at the current fixed cap ({@code ebMaxTxs}, else {@code startTxs});
- *   <li>an outcome is <em>good</em> when its final tally is at least {@link Config#goodTally}
- *       (0.80, a margin over tau 0.75) and the p90 of its vote arrival is at most {@link
- *       Config#goodP90Ms} after the slot onset (6 s). After {@link Config#goodRun} (5) consecutive
- *       good outcomes the cap rises by {@link Config#raiseTxs} (250);
- *   <li>an outcome that misses tau, ends below {@link Config#nearMissTally} (0.78), or whose votes
- *       later than {@link Config#lateAfterMs} (7 s) exceed {@link Config#lateFraction} (10 %) of the
- *       signers cuts the cap to {@code max(floor, cap / 2)};
- *   <li>any other outcome (between the near-miss and the good bar, or a slow p90) resets the run
- *       and changes nothing;
+ *   <li>the NETWORK's verdict is primary: bean receives votes from only ~13 peers, so its own tally
+ *       under-counts (median 0.749 of stake against 0.870 at the Haskell reference), and "tally
+ *       >= 0.80 in bean's view" would call most good EBs near misses. An outcome therefore arrives
+ *       only when the tracker could decide it: <em>certified</em> (a certificate for the
+ *       announcing RB was observed in a later RB) or <em>not certified</em> (the next RB that
+ *       could certify it was adopted without one and bean's own tally never reached tau).
+ *       Anything else is unknown and is not counted either way. Bean's tally is only a lower
+ *       bound: a certified EB is good even at 0.70, and {@code tally >= goodTally} merely marks it
+ *       comfortable in the log;
+ *   <li>an outcome is <em>good</em> when it is certified and the p90 of the vote arrival bean saw is
+ *       at most {@link Config#goodP90Ms} after the slot onset (6 s). After {@link Config#goodRun}
+ *       (5) consecutive good outcomes the cap rises by {@link Config#raiseTxs} (250);
+ *   <li>an outcome that is not certified, or whose votes later than {@link Config#lateAfterMs}
+ *       (7 s) exceed {@link Config#lateFraction} (10 %) of the signers bean received, cuts the
+ *       cap to {@code max(floor, cap / 2)};
+ *   <li>any other outcome (a slow p90, or no vote timing) resets the run and changes nothing;
  *   <li>the cap stays within {@code [floorTxs, min(ceilingTxs, protocolMaxTxs)]} (1000, 8000);
  *   <li>an outcome whose EB filled less than {@link Config#fill} of the cap it was forged under says
  *       nothing about a larger EB: it can cut but neither counts toward a raise nor resets the run.
@@ -109,7 +116,6 @@ public final class ForgeEbAdaptive {
       int goodRun,
       long raiseTxs,
       double goodTally,
-      double nearMissTally,
       long goodP90Ms,
       long lateAfterMs,
       double lateFraction,
@@ -146,7 +152,6 @@ public final class ForgeEbAdaptive {
           (int) Math.max(1, num(props, "goodRun", 5)),
           Math.max(1, num(props, "raiseTxs", 250)),
           dbl(props, "goodTally", 0.80),
-          dbl(props, "nearMiss", 0.78),
           num(props, "goodP90Ms", 6000),
           num(props, "lateAfterMs", 7000),
           dbl(props, "lateFraction", 0.10),
@@ -183,9 +188,11 @@ public final class ForgeEbAdaptive {
    * @param txs transactions in the EB
    * @param bytes summed transaction bytes of the EB
    * @param capAtForge the tx cap in force when it was forged (0 = none)
-   * @param tally final signed-weight fraction of the announcing RB
+   * @param certified the network's verdict: a certificate for the announcing RB was observed
+   * @param tally bean's own signed-weight fraction of the announcing RB: a LOWER BOUND on the
+   *     network's (bean hears from few peers)
    * @param tau the certification threshold in force
-   * @param signers votes counted
+   * @param signers votes bean counted
    * @param p90Ms p90 of vote arrival after the slot onset, -1 when no vote arrived
    * @param lateVotes votes that arrived later than {@link Config#lateAfterMs}
    */
@@ -194,6 +201,7 @@ public final class ForgeEbAdaptive {
       int txs,
       long bytes,
       long capAtForge,
+      boolean certified,
       double tally,
       double tau,
       int signers,
@@ -310,12 +318,11 @@ public final class ForgeEbAdaptive {
     long before = wouldTxs;
     String action;
     String reason;
-    boolean miss = o.tally() < o.tau();
-    boolean near = o.tally() < config.nearMissTally();
+    boolean miss = !o.certified();
     boolean late = o.signers() > 0 && o.lateVotes() > config.lateFraction() * o.signers();
     long forgedUnder = o.capAtForge() > 0 ? o.capAtForge() : before;
     boolean informative = o.txs() >= config.fill() * forgedUnder;
-    if (miss || near || late) {
+    if (miss || late) {
       wouldTxs = Math.max(config.floorTxs(), before / 2);
       if (wouldBytes > 0) {
         wouldBytes = Math.max(config.bytesFloor(), wouldBytes / 2);
@@ -323,17 +330,13 @@ public final class ForgeEbAdaptive {
       run = 0;
       action = "cut";
       reason =
-          miss
-              ? "miss-tau"
-              : near ? "near-miss" : "late-votes(" + o.lateVotes() + "/" + o.signers() + ")";
+          miss ? "not-certified" : "late-votes(" + o.lateVotes() + "/" + o.signers() + ")";
       cuts.incrementAndGet();
     } else if (!informative) {
       uninformative.incrementAndGet();
       action = "hold";
       reason = "small-eb(" + o.txs() + " txs under cap " + forgedUnder + ")";
-    } else if (o.tally() >= config.goodTally()
-        && o.p90Ms() >= 0
-        && o.p90Ms() <= config.goodP90Ms()) {
+    } else if (o.p90Ms() >= 0 && o.p90Ms() <= config.goodP90Ms()) {
       run++;
       if (run >= config.goodRun()) {
         long raised = Math.min(config.ceilingTxs(), before + config.raiseTxs());
@@ -345,7 +348,7 @@ public final class ForgeEbAdaptive {
           }
           raises.incrementAndGet();
           action = "raise";
-          reason = "good-run(" + run + ")";
+          reason = "good-run(" + run + ")" + comfort(o);
         } else {
           holds.incrementAndGet();
           action = "hold";
@@ -355,15 +358,17 @@ public final class ForgeEbAdaptive {
       } else {
         holds.incrementAndGet();
         action = "hold";
-        reason = "good(" + run + "/" + config.goodRun() + ")";
+        reason = "good(" + run + "/" + config.goodRun() + ")" + comfort(o);
       }
     } else {
       run = 0;
       holds.incrementAndGet();
       action = "hold";
-      reason = o.tally() < config.goodTally() ? "tally-below-good" : "slow-p90";
+      reason = o.p90Ms() < 0 ? "no-vote-timing" : "slow-p90";
     }
-    lastN.addLast(String.format(Locale.ROOT, "%.3f/%s", o.tally(), seconds(o.p90Ms())));
+    lastN.addLast(
+        String.format(
+            Locale.ROOT, "%s%.3f/%s", o.certified() ? "C" : "N", o.tally(), seconds(o.p90Ms())));
     while (lastN.size() > config.goodRun()) {
       lastN.removeFirst();
     }
@@ -389,6 +394,11 @@ public final class ForgeEbAdaptive {
             + String.join(" ", lastN)
             + "]");
     return d;
+  }
+
+  /** How far bean's own tally agrees with a certified EB: a lower bound, never a reason to cut. */
+  private String comfort(Outcome o) {
+    return o.tally() >= config.goodTally() ? ":comfortable" : ":bean-undercount";
   }
 
   private String capText() {

@@ -43,9 +43,15 @@ class ForgeEbAdaptiveTest {
     return new ForgeEbAdaptive(config(mode, fixed, 0, Map.of()), null, () -> fixed);
   }
 
-  /** An EB that filled the cap of {@code cap} txs. */
+  /** An EB that filled the cap of {@code cap} txs; the network certified it iff tally >= 0.75. */
   private static Outcome eb(long cap, double tally, long p90Ms, int signers, int late) {
-    return new Outcome("rb", (int) cap, cap * 800, cap, tally, 0.75, signers, p90Ms, late);
+    return ebNet(cap, tally >= 0.75, tally, p90Ms, signers, late);
+  }
+
+  /** As {@link #eb} with the network's verdict given separately from bean's (lower-bound) tally. */
+  private static Outcome ebNet(
+      long cap, boolean certified, double tally, long p90Ms, int signers, int late) {
+    return new Outcome("rb", (int) cap, cap * 800, cap, certified, tally, 0.75, signers, p90Ms, late);
   }
 
   private static Outcome good(long cap) {
@@ -67,13 +73,15 @@ class ForgeEbAdaptiveTest {
   }
 
   @Test
-  void cutsToHalfOnAMissOrNearMissOrLateVotes() {
+  void cutsToHalfWhenTheNetworkDidNotCertifyOrOnLateVotes() {
     ForgeEbAdaptive miss = controller(Mode.SHADOW, 4000);
-    assertEquals("miss-tau", miss.onOutcome(eb(4000, 0.60, 5000, 50, 0)).reason());
+    assertEquals("not-certified", miss.onOutcome(eb(4000, 0.60, 5000, 50, 0)).reason());
     assertEquals(2000, miss.wouldTxs());
 
+    // Not certified is a miss whatever bean's own (lower-bound) tally says.
     ForgeEbAdaptive near = controller(Mode.SHADOW, 4000);
-    assertEquals("near-miss", near.onOutcome(eb(4000, 0.77, 5000, 50, 0)).reason());
+    assertEquals(
+        "not-certified", near.onOutcome(ebNet(4000, false, 0.77, 5000, 50, 0)).reason());
     assertEquals(2000, near.wouldTxs());
 
     ForgeEbAdaptive late = controller(Mode.SHADOW, 4000);
@@ -104,16 +112,26 @@ class ForgeEbAdaptiveTest {
   }
 
   @Test
-  void middlingOutcomesResetTheRunAndChangeNothing() {
+  void aCertifiedEbIsGoodEvenWhenBeanTallyWasBelowTau() {
+    // Bean hears ~13 peers: it under-counts the network, so 0.70 here is a lower bound.
+    ForgeEbAdaptive c = controller(Mode.SHADOW, 2000);
+    for (int i = 0; i < 5; i++) {
+      c.onOutcome(ebNet(2000, true, 0.70, 5000, 20, 0));
+    }
+    assertEquals(2250, c.wouldTxs());
+    assertTrue(c.lastOutcomes().get(0).startsWith("C0.700"), c.lastOutcomes().toString());
+  }
+
+  @Test
+  void aSlowOrUntimedCertifiedEbResetsTheRunAndChangesNothing() {
     ForgeEbAdaptive c = controller(Mode.SHADOW, 2000);
     for (int i = 0; i < 4; i++) {
       c.onOutcome(good(2000));
     }
-    // 0.79: above the near-miss line, below the good bar.
-    assertEquals("tally-below-good", c.onOutcome(eb(2000, 0.79, 5000, 50, 0)).reason());
-    // A slow p90 is not good either.
-    c.onOutcome(good(2000));
     assertEquals("slow-p90", c.onOutcome(eb(2000, 0.90, 6500, 50, 0)).reason());
+    assertEquals(0, c.run());
+    c.onOutcome(good(2000));
+    assertEquals("no-vote-timing", c.onOutcome(ebNet(2000, true, 0.0, -1, 0, 0)).reason());
     assertEquals(2000, c.wouldTxs());
     assertEquals(0, c.run());
   }
@@ -152,7 +170,7 @@ class ForgeEbAdaptiveTest {
     for (int i = 0; i < 4; i++) {
       c.onOutcome(good(2000));
     }
-    Outcome small = new Outcome("rb", 300, 240_000, 2000, 0.95, 0.75, 50, 3000, 0);
+    Outcome small = new Outcome("rb", 300, 240_000, 2000, true, 0.95, 0.75, 50, 3000, 0);
     assertTrue(c.onOutcome(small).reason().startsWith("small-eb"));
     assertEquals(4, c.run());
     assertEquals("raise", c.onOutcome(good(2000)).action());
