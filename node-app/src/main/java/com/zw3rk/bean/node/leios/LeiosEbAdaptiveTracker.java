@@ -121,7 +121,14 @@ public final class LeiosEbAdaptiveTracker {
     boolean mayCertify(long announceSlot, long childSlot);
   }
 
+  /** The blocks that carried a certificate for one RB; a reorg can show several. */
+  private static final class Carriers {
+    final java.util.Set<String> hashes = ConcurrentHashMap.newKeySet();
+    volatile long slot;
+  }
+
   private static final class Pending {
+    final String ebKey;
     final int txs;
     final long bytes;
     final long capAtForge;
@@ -135,7 +142,8 @@ public final class LeiosEbAdaptiveTracker {
     Tally atDeadline;
     double maxFraction;
 
-    Pending(int txs, long bytes, long capAtForge) {
+    Pending(String ebKey, int txs, long bytes, long capAtForge) {
+      this.ebKey = ebKey;
       this.txs = txs;
       this.bytes = bytes;
       this.capAtForge = capAtForge;
@@ -152,8 +160,8 @@ public final class LeiosEbAdaptiveTracker {
 
   private final Map<String, Pending> byEb = new ConcurrentHashMap<>();
   private final Map<String, Pending> byRb = new ConcurrentHashMap<>();
-  /** Announcing-RB hash to the slot of the block that carried its certificate. */
-  private final Map<String, Long> certified = new ConcurrentHashMap<>();
+  /** Announcing-RB hash to the blocks (by hash) seen carrying a valid certificate for it. */
+  private final Map<String, Carriers> certified = new ConcurrentHashMap<>();
   /** Hashes of blocks this node forged, to the slot. */
   private final Map<String, Long> forged = new ConcurrentHashMap<>();
 
@@ -207,7 +215,11 @@ public final class LeiosEbAdaptiveTracker {
     if (txs <= 0) {
       return;
     }
-    byEb.put(key(ebHash), new Pending(txs, bytes, appliedCap.getAsLong()));
+    String k = key(ebHash);
+    Pending old = byEb.put(k, new Pending(k, txs, bytes, appliedCap.getAsLong()));
+    if (old != null && old.rbKey != null) {
+      byRb.remove(old.rbKey, old); // do not leak the replaced entry's RB index
+    }
   }
 
   /** An announcing RB was observed; a no-op unless its EB is one of ours. Lock-free. */
@@ -219,6 +231,9 @@ public final class LeiosEbAdaptiveTracker {
       p.rbKey = k;
       p.rbHash = rbHash.clone();
       byRb.put(k, p);
+      if (byEb.get(p.ebKey) != p) {
+        byRb.remove(k, p); // dropped or replaced meanwhile: undo the index entry
+      }
     }
   }
 
@@ -232,9 +247,15 @@ public final class LeiosEbAdaptiveTracker {
     return byRb.containsKey(key(rbHash));
   }
 
-  /** A VALID certificate for {@code announcerHash} was observed in the RB at {@code slot}. */
-  public void noteCertified(byte[] announcerHash, long slot) {
-    certified.putIfAbsent(key(announcerHash), slot);
+  /**
+   * A VALID certificate for {@code announcerHash} was observed in the block {@code carrierHash} at
+   * {@code slot}. Every carrier is kept: after a reorg the current child may be a different block
+   * than the first one seen, and the verdict matches by hash against the current child.
+   */
+  public void noteCertified(byte[] announcerHash, long slot, byte[] carrierHash) {
+    Carriers c = certified.computeIfAbsent(key(announcerHash), k -> new Carriers());
+    c.hashes.add(key(carrierHash));
+    c.slot = Math.max(c.slot, slot);
   }
 
   /** A peer vote on {@code rbHash} was ACCEPTED by the tally at {@code arrivalMillis}. */
@@ -251,12 +272,12 @@ public final class LeiosEbAdaptiveTracker {
     }
   }
 
-  private void trim(Map<String, Long> map) {
+  private <V> void trim(Map<String, V> map, java.util.function.ToLongFunction<V> slotOf) {
     if (map.size() <= MAX_REMEMBERED) {
       return;
     }
-    List<Map.Entry<String, Long>> all = new ArrayList<>(map.entrySet());
-    all.sort(Map.Entry.comparingByValue());
+    List<Map.Entry<String, V>> all = new ArrayList<>(map.entrySet());
+    all.sort(java.util.Comparator.comparingLong(e -> slotOf.applyAsLong(e.getValue())));
     for (int i = 0; i < all.size() - MAX_REMEMBERED * 3 / 4; i++) {
       map.remove(all.get(i).getKey());
     }
@@ -289,8 +310,10 @@ public final class LeiosEbAdaptiveTracker {
   }
 
   private void tickOnce(long nowSlot) {
-    trim(certified);
-    trim(forged);
+    trim(certified, c -> c.slot);
+    trim(forged, slot -> slot);
+    // Index entries whose EB was dropped or replaced (a race with noteAnnounced) are unreachable.
+    byRb.entrySet().removeIf(e -> byEb.get(e.getValue().ebKey) != e.getValue());
     // Bound the pending set: the oldest (by announce slot, unannounced last) go first.
     if (byEb.size() > MAX_PENDING) {
       List<Map.Entry<String, Pending>> all = new ArrayList<>(byEb.entrySet());
@@ -361,11 +384,10 @@ public final class LeiosEbAdaptiveTracker {
         continue; // no child yet, or its fold has not run: UNKNOWN for now
       }
       Child c = child.get();
-      Long certSlot = certified.get(p.rbKey);
-      boolean isCertified = certSlot != null && certSlot == c.slot();
-      if (certSlot != null && !isCertified) {
-        certified.remove(p.rbKey, certSlot); // seen in a block that is no longer the child
-      }
+      // By HASH: the current child must be one of the blocks seen carrying the certificate. A
+      // slot would confuse two forks' blocks at one slot (a slot battle, a reorg to a sibling).
+      Carriers carriers = certified.get(p.rbKey);
+      boolean isCertified = carriers != null && carriers.hashes.contains(key(c.hash()));
       if (!isCertified) {
         String why = null;
         if (!window.mayCertify(p.announceSlot, c.slot())) {

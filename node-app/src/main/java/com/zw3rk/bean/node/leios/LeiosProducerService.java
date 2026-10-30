@@ -578,10 +578,11 @@ public final class LeiosProducerService {
   }
 
   /** E35: a VALID certificate for {@code announcerHash} was seen in the RB at {@code slot}. */
-  public void onNetworkCertificate(byte[] announcerHash, long certifyingSlot) {
+  public void onNetworkCertificate(
+      byte[] announcerHash, long certifyingSlot, byte[] certifyingHash) {
     LeiosEbAdaptiveTracker adaptive = ebAdaptive;
     if (adaptive != null) {
-      adaptive.noteCertified(announcerHash, certifyingSlot);
+      adaptive.noteCertified(announcerHash, certifyingSlot, certifyingHash);
     }
   }
 
@@ -3527,6 +3528,10 @@ public final class LeiosProducerService {
                 // The pulse is the last voting driver — once it exits (stop OR interrupt), no
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
                 voteAccounting.onShutdown();
+                LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
+                if (adaptiveStop != null) {
+                  adaptiveStop.controller().flush(); // the last queued state write reaches disk
+                }
               }
             });
   }

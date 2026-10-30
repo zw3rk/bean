@@ -508,7 +508,12 @@ public final class ForgeEbAdaptive {
         return;
       }
       long w = Long.parseLong(p.getProperty("would", "").trim());
-      wouldTxs = Math.max(config.floorTxs(), Math.min(config.ceilingTxs(), w));
+      long upper = config.ceilingTxs();
+      long fixed = configuredTxs.getAsLong();
+      if (config.mode() == Mode.SHADOW && fixed > 0) {
+        upper = Math.min(upper, fixed + config.raiseTxs()); // shadow never learns past this
+      }
+      wouldTxs = Math.max(config.floorTxs(), Math.min(upper, w));
       if (config.startBytes() > 0) {
         long b = Long.parseLong(p.getProperty("wouldBytes", "0").trim());
         if (b > 0) {

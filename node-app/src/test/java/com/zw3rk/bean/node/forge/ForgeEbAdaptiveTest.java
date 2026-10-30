@@ -321,6 +321,14 @@ class ForgeEbAdaptiveTest {
   }
 
   @Test
+  void aRestoredShadowCapIsClampedToTheFixedCapPlusOneStep(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("state.properties");
+    Files.writeString(file, "mode=shadow\nwould=7000\nrun=0\n");
+    ForgeEbAdaptive c = new ForgeEbAdaptive(config(Mode.SHADOW, 2000, 0, Map.of()), file, () -> 2000);
+    assertEquals(2250, c.wouldTxs());
+  }
+
+  @Test
   void aCorruptStateFileFallsBackToTheStart(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("state.properties");
     Files.writeString(file, "would=not-a-number\n");
@@ -331,8 +339,8 @@ class ForgeEbAdaptiveTest {
   @Test
   void restoredStateIsClampedToTheBounds(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("state.properties");
-    Files.writeString(file, "would=99999\nrun=0\n");
-    ForgeEbAdaptive c = new ForgeEbAdaptive(config(Mode.SHADOW, 2000, 0, Map.of()), file, () -> 2000);
+    Files.writeString(file, "mode=apply\nwould=99999\nrun=0\n");
+    ForgeEbAdaptive c = new ForgeEbAdaptive(config(Mode.APPLY, 2000, 0, Map.of()), file, () -> 2000);
     assertEquals(8000, c.wouldTxs());
   }
 }

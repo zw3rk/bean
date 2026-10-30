@@ -134,7 +134,18 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   @Override
   public EbFoldingBlockSink.CertVerdict verify(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, true);
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, null, true);
+  }
+
+  /** As above, naming the certifying block, so a {@link CertifiedListener} can match by hash. */
+  @Override
+  public EbFoldingBlockSink.CertVerdict verify(
+      byte[] certBytes,
+      byte[] parentAnnounceHash,
+      long parentSlot,
+      long certifyingSlot,
+      byte[] certifyingHash) {
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, certifyingHash, true);
   }
 
   /**
@@ -144,7 +155,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    */
   public EbFoldingBlockSink.CertVerdict verifyShadow(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, -1, false);
+    return check(certBytes, parentAnnounceHash, parentSlot, -1, null, false);
   }
 
   private EbFoldingBlockSink.CertVerdict check(
@@ -152,6 +163,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       byte[] parentAnnounceHash,
       long parentSlot,
       long certifyingSlot,
+      byte[] certifyingHash,
       boolean network) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
@@ -235,10 +247,10 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         // undecodable: nothing to compare
       }
     }
-    java.util.function.BiConsumer<byte[], Long> certified = certifiedListener;
-    if (certified != null && network && valid && certifyingSlot >= 0) {
+    CertifiedListener certified = certifiedListener;
+    if (certified != null && network && valid && certifyingSlot >= 0 && certifyingHash != null) {
       try { // E35: the network's verdict on the announcing RB; never alters the verdict
-        certified.accept(parentAnnounceHash, certifyingSlot);
+        certified.certified(parentAnnounceHash, certifyingSlot, certifyingHash);
       } catch (RuntimeException ignored) {
         // observation only
       }
@@ -269,10 +281,16 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   private volatile LeiosCertShadow certShadow;
 
   /** E35: told of every VALID network certificate (announcing RB hash, certifying slot). */
-  private volatile java.util.function.BiConsumer<byte[], Long> certifiedListener;
+  private volatile CertifiedListener certifiedListener;
+
+  /** Told of a VALID network certificate: the announcing RB and the block that carried it. */
+  @FunctionalInterface
+  public interface CertifiedListener {
+    void certified(byte[] announcerHash, long certifyingSlot, byte[] certifyingHash);
+  }
 
   /** Attach the listener ({@code null} turns it off). Observation only. */
-  public void setCertifiedListener(java.util.function.BiConsumer<byte[], Long> listener) {
+  public void setCertifiedListener(CertifiedListener listener) {
     this.certifiedListener = listener;
   }
 

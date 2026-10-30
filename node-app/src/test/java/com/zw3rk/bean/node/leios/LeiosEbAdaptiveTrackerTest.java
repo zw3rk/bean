@@ -124,7 +124,7 @@ class LeiosEbAdaptiveTrackerTest {
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     ownEb(t, 1, 4000, 60);
-    t.noteCertified(h(1), CHILD);
+    t.noteCertified(h(1), CHILD, h(200 + 1));
     t.tick(DEADLINE); // the deadline slot itself is still in the window
     assertTrue(!tallyRead.get(), "no tally read inside the window");
     t.tick(DEADLINE + 1); // snapshot only
@@ -142,7 +142,7 @@ class LeiosEbAdaptiveTrackerTest {
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     ownEb(t, 1, 4000, 60);
-    t.noteCertified(h(1), CHILD);
+    t.noteCertified(h(1), CHILD, h(200 + 1));
     chain.set(false);
     t.tick(EVAL);
     assertEquals(0, c.evaluated());
@@ -156,7 +156,7 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     for (int i = 1; i <= 5; i++) {
       ownEb(t, i, 4000, 60);
-      t.noteCertified(h(i), CHILD);
+      t.noteCertified(h(i), CHILD, h(200 + i));
     }
     t.tick(EVAL);
     assertEquals(5, c.evaluated());
@@ -168,7 +168,7 @@ class LeiosEbAdaptiveTrackerTest {
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c);
     ownEb(t, 1, 4000, 50);
-    t.noteCertified(h(1), CHILD);
+    t.noteCertified(h(1), CHILD, h(200 + 1));
     for (int v = 0; v < 10; v++) { // 10 of the 60 timed votes after onset+7 s
       t.noteVote(h(1), ONSET_MS + 7500);
     }
@@ -182,7 +182,7 @@ class LeiosEbAdaptiveTrackerTest {
     ForgeEbAdaptive c = controller(null);
     LeiosEbAdaptiveTracker t = tracker(c); // the tally says 60 signers
     ownEb(t, 1, 4000, 8);
-    t.noteCertified(h(1), CHILD);
+    t.noteCertified(h(1), CHILD, h(200 + 1));
     t.noteVote(h(1), ONSET_MS + 7500); // 1 late of 9 timed = 11% > 10%
     t.tick(EVAL);
     assertEquals(1000, c.wouldTxs(), "1/9 is over 10%; 1/60 would not have been");
@@ -195,7 +195,7 @@ class LeiosEbAdaptiveTrackerTest {
     tally.set(new LeiosEbAdaptiveTracker.Tally(20, 0.70, 0.75));
     for (int i = 1; i <= 5; i++) {
       ownEb(t, i, 4000, 20);
-      t.noteCertified(h(i), CHILD);
+      t.noteCertified(h(i), CHILD, h(200 + i));
     }
     t.tick(EVAL);
     assertEquals(5, c.evaluated());
@@ -263,10 +263,54 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     tally.set(new LeiosEbAdaptiveTracker.Tally(5, 0.10, 0.75));
     ownEb(t, 1, 4000, 5);
-    t.noteCertified(h(1), CHILD + 3); // from a fork that was rolled back
+    t.noteCertified(h(1), CHILD, h(299)); // a block that is not the current child
     t.tick(EVAL);
     assertEquals(1, c.evaluated());
     assertTrue(c.lastOutcomes().get(0).startsWith("N"), c.lastOutcomes().toString());
+  }
+
+  @Test
+  void aReorgToASiblingChildWithItsOwnCertificateIsStillCertified() {
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    tally.set(new LeiosEbAdaptiveTracker.Tally(5, 0.10, 0.75));
+    ownEb(t, 1, 4000, 5);
+    t.noteCertified(h(1), CHILD, h(201)); // child A carried a certificate, first
+    child(h(1), CHILD + 1, h(301)); // reorg: child B, a different slot and hash
+    t.noteCertified(h(1), CHILD + 1, h(301)); // B carries one too
+    t.tick(EVAL);
+    assertEquals(1, c.evaluated());
+    assertTrue(c.lastOutcomes().get(0).startsWith("C"), c.lastOutcomes().toString());
+  }
+
+  @Test
+  void aSlotBattleSiblingWithoutACertificateIsNotCertified() {
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    tally.set(new LeiosEbAdaptiveTracker.Tally(5, 0.10, 0.75));
+    ownEb(t, 1, 4000, 5);
+    t.noteCertified(h(1), CHILD, h(201)); // A, at the same slot as B, certified
+    child(h(1), CHILD, h(301)); // we switched to B: same slot, no certificate
+    t.tick(EVAL);
+    assertEquals(1, c.evaluated());
+    assertTrue(c.lastOutcomes().get(0).startsWith("N"), c.lastOutcomes().toString());
+  }
+
+  @Test
+  void replacingAnAnnouncedEbOrDroppingAnUnannouncedOneLeaksNoRbIndex() {
+    ForgeEbAdaptive c = controller(null);
+    LeiosEbAdaptiveTracker t = tracker(c);
+    ownEb(t, 1, 4000, 1);
+    assertTrue(t.follows(h(1)));
+    t.noteOwnEb(h(101), (int) CAP, CAP * 800); // replaces the announced Pending for EB 101
+    assertTrue(!t.follows(h(1)), "the replaced entry's RB index is removed");
+    // An unannounced entry that tick drops, then a late announcement: no stale index entry.
+    t.noteOwnEb(h(105), (int) CAP, CAP * 800);
+    t.tick(5000);
+    t.tick(5000 + LeiosEbAdaptiveTracker.EXPIRE_SLOTS + 1); // expires 105 (and 101)
+    t.noteAnnounced(h(5), ANNOUNCE, h(105));
+    assertTrue(!t.follows(h(5)), "an announcement for a dropped EB indexes nothing");
+    assertEquals(0, t.pendingCount());
   }
 
   @Test
@@ -368,7 +412,7 @@ class LeiosEbAdaptiveTrackerTest {
             t.noteOwnEb(h(150), (int) CAP, CAP * 800);
             t.noteAnnounced(h(50), ANNOUNCE, h(150));
             t.noteVote(h(1), ONSET_MS + 4000);
-            t.noteCertified(h(1), CHILD);
+            t.noteCertified(h(1), CHILD, h(200 + 1));
             t.noteForged(h(250), CHILD);
             t.follows(h(1));
           });
@@ -384,7 +428,7 @@ class LeiosEbAdaptiveTrackerTest {
     LeiosEbAdaptiveTracker t = tracker(c);
     for (int i = 1; i <= 5; i++) {
       ownEb(t, i, 4000, 60);
-      t.noteCertified(h(i), CHILD);
+      t.noteCertified(h(i), CHILD, h(200 + i));
     }
     t.tick(EVAL);
     assertEquals(CAP + 250, c.wouldTxs());

@@ -295,6 +295,20 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
 
     /**
+     * As above, also naming the certifying block by hash: a slot does not identify a block (two
+     * forks can both have one at the slot), so an observer of which block carried a certificate
+     * needs the hash. The sink calls this form.
+     */
+    default CertVerdict verify(
+        byte[] certBytes,
+        byte[] parentAnnounceHash,
+        long parentSlot,
+        long certifyingSlot,
+        byte[] certifyingHash) {
+      return verify(certBytes, parentAnnounceHash, parentSlot, certifyingSlot);
+    }
+
+    /**
      * The sink rolled back to {@code slot}: certificates in blocks after it are no longer on the
      * chain (WS93: they stop being network evidence). Stateless verifiers ignore it.
      */
@@ -1000,7 +1014,8 @@ public final class EbFoldingBlockSink implements BlockSink {
               if (certJournal != null) {
                 certJournal.certBlock(point.hash(), point.slot(), parentHash);
               }
-              return certVerifier.verify(certBytes, parentHash, parentSlot, point.slot());
+              return certVerifier.verify(
+                  certBytes, parentHash, parentSlot, point.slot(), point.hash());
             });
     if (certEnforce && verdict != CertVerdict.VALID) {
       throw new LeiosCertValidationException(
