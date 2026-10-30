@@ -194,6 +194,8 @@ public final class ForgeEbAdaptive {
    * @param txs transactions in the EB
    * @param bytes summed transaction bytes of the EB
    * @param capAtForge the tx cap in force when it was forged (0 = none)
+   * @param capBytesAtForge the closure byte cap in force for it (the drawn ebClosureBytesRange
+   *     limit combined with any fixed/apply cap; 0 = none)
    * @param certified the network's verdict: a certificate for the announcing RB was observed
    * @param tally bean's own signed-weight fraction of the announcing RB: a LOWER BOUND on the
    *     network's (bean hears from few peers)
@@ -207,12 +209,28 @@ public final class ForgeEbAdaptive {
       int txs,
       long bytes,
       long capAtForge,
+      long capBytesAtForge,
       boolean certified,
       double tally,
       double tau,
       int signers,
       long p90Ms,
-      int lateVotes) {}
+      int lateVotes) {
+    /** No byte cap: the form used before the size range existed. */
+    public Outcome(
+        String rb,
+        int txs,
+        long bytes,
+        long capAtForge,
+        boolean certified,
+        double tally,
+        double tau,
+        int signers,
+        long p90Ms,
+        int lateVotes) {
+      this(rb, txs, bytes, capAtForge, 0L, certified, tally, tau, signers, p90Ms, lateVotes);
+    }
+  }
 
   /** The verdict on one outcome. */
   public record Decision(String action, String reason, long wouldBefore, long wouldAfter) {}
@@ -406,7 +424,10 @@ public final class ForgeEbAdaptive {
         shadowCapped
             ? Math.min(config.ceilingTxs(), o.capAtForge() + config.raiseTxs())
             : config.ceilingTxs();
-    boolean informative = o.txs() >= config.fill() * forgedUnder;
+    // An EB that filled its (drawn) byte cap tested that size even when the tx cap was far off.
+    boolean informative =
+        o.txs() >= config.fill() * forgedUnder
+            || (o.capBytesAtForge() > 0 && o.bytes() >= config.fill() * o.capBytesAtForge());
     if (miss || late) {
       wouldTxs = Math.max(config.floorTxs(), before / 2);
       if (wouldBytes > 0) {

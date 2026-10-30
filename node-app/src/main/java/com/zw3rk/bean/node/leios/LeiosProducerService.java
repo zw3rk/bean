@@ -2827,6 +2827,11 @@ public final class LeiosProducerService {
     return paramsForEpoch.apply(slotToEpoch.applyAsLong(slot));
   }
 
+  /** The EB transaction-bytes limit (sizeEbTx) in force at {@code slot}'s epoch. */
+  public long sizeEbTxAt(long slot) {
+    return paramsAt(slot).sizeEbTx();
+  }
+
   /**
    * DIJKSTRA-REFSCRIPT-CAPS: the governed {@code maxRefScriptSizePerEndorserBlock} (update key 48)
    * per EPOCH; {@link Long#MAX_VALUE} (no cap) until a source is installed, which is the case
@@ -4176,7 +4181,7 @@ public final class LeiosProducerService {
           announceSlotByEbHash.put(announcedHash, slot);
           LeiosEbAdaptiveTracker adaptive = ebAdaptive;
           if (adaptive != null) {
-            adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes());
+            adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes(), slot);
           }
           marks.mark("ebBookkeeping");
           mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);

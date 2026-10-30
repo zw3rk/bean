@@ -95,6 +95,8 @@ final class ProducerWiring {
   private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats
       RECONCILE_WAIT_STATS = new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
 
+  private static final java.util.concurrent.atomic.AtomicBoolean EB_SIZE_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
   private static final com.zw3rk.bean.node.forge.ForgeEbCap.Stats EB_CAP_STATS =
       new com.zw3rk.bean.node.forge.ForgeEbCap.Stats();
 
@@ -2280,11 +2282,53 @@ final class ProducerWiring {
     final long maxTxs =
         com.zw3rk.bean.node.forge.ForgeEbAdaptive.effectiveMaxTxs(
             com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs());
-    final long maxBytes =
+    final long fixedBytes =
         com.zw3rk.bean.node.forge.ForgeEbAdaptive.effectiveMaxBytes(
             com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes());
+    // ebClosureBytesRange: a per-EB limit drawn once per slot (the prebuild, the forge and any
+    // re-forge of the same slot share it), combined by minimum with the fixed/apply byte cap.
+    // Unset = fixedBytes exactly.
+    final com.zw3rk.bean.node.forge.ForgeEbSizeRange range =
+        com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+    long drawn = 0L;
+    boolean freshDraw = false;
+    if (range != null && overflow != null && !overflow.isEmpty()) {
+      freshDraw = !range.hasDraw(slot);
+      drawn = range.drawFor(slot);
+      if (freshDraw && EB_SIZE_METRICS.compareAndSet(false, true)) {
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register("forge-eb-size", range::prometheus);
+      }
+    }
+    final long maxBytes =
+        com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(fixedBytes, drawn);
+    if (drawn > 0) {
+      range.noteApplied(slot, maxBytes);
+    }
+    final String drawnLimitText = drawn > 0 ? Long.toString(drawn) : "off";
     List<Mempool.Tx> kept =
         com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
+    if (freshDraw && sink != null) {
+      long keptBytes = 0;
+      for (Mempool.Tx tx : kept) {
+        keptBytes += tx.size();
+      }
+      final long drawnLimit = drawn;
+      final long closureBytes = keptBytes;
+      final int keptTxs = kept.size();
+      sink.submit(
+          () ->
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  "📏 eb-size: slot="
+                      + slot
+                      + " drawnLimit="
+                      + drawnLimit
+                      + " closureBytes="
+                      + closureBytes
+                      + " txs="
+                      + keptTxs));
+    }
     if (kept == overflow) {
       return overflow;
     }
@@ -2319,6 +2363,8 @@ final class ProducerWiring {
                       + maxTxs
                       + " ebMaxClosureBytes="
                       + maxBytes
+                      + " drawnLimit="
+                      + drawnLimitText
                       + "); the rest stay in the mempool"));
     }
     return kept;
@@ -2399,7 +2445,7 @@ final class ProducerWiring {
                 + netConfig.steer().mode());
       }
     }
-    leios.setEbAdaptive(
+    final com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker tracker =
         new com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker(
             c,
             leios::ebAdaptiveTally,
@@ -2416,7 +2462,15 @@ final class ProducerWiring {
             c::appliedTxs,
             netStats,
             leios::ebAdaptiveSize,
-            System::currentTimeMillis));
+            System::currentTimeMillis);
+    // The byte cap an own EB was forged under (the drawn size limit), by announce slot.
+    tracker.setAppliedBytesAtSlot(
+        slot -> {
+          com.zw3rk.bean.node.forge.ForgeEbSizeRange r =
+              com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+          return r == null ? 0L : r.appliedAt(slot);
+        });
+    leios.setEbAdaptive(tracker);
   }
 
   private static void submitForgeBodyTelemetry(
@@ -3798,6 +3852,8 @@ final class ProducerWiring {
             }
           });
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
+      // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch.
+      com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(leios::sizeEbTxAt);
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

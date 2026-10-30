@@ -1238,4 +1238,128 @@ final class Regression_prebuild_forge_body {
           assertEquals(3, rig.overflow.get().size(), "the announced overflow is the capped one");
         });
   }
+
+  // ── ebClosureBytesRange: the per-EB drawn closure byte limit ─────────────────────────────────
+
+  private static final String RANGE = "cardano.bean.forge.ebClosureBytesRange";
+  private static final String SEED = "cardano.bean.forge.ebClosureBytesSeed";
+
+  /** Size of one overflow tx, the same for all of {@code manyTxs}. */
+  private static long txSize(byte[][] txs) {
+    return Mempool.Tx.decode(txs[0]).size();
+  }
+
+  /** A range [b,b] is a deterministic draw. */
+  private static String exact(long bytes) {
+    return bytes + "-" + bytes;
+  }
+
+  @Test
+  void rangeUnsetIsByteIdenticalToToday() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    withCap(
+        RANGE,
+        null,
+        () -> {
+          rig.fresh(10L);
+          assertEquals(4, ids(rig.overflow.get()).size());
+        });
+    // a malformed range is off, not an error
+    withCap(
+        RANGE,
+        "2000000-1000000",
+        () -> {
+          rig.fresh(10L);
+          assertEquals(4, ids(rig.overflow.get()).size());
+        });
+  }
+
+  @Test
+  void aDrawnByteLimitCapsTheEbAndBindsWithTheTxCap() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    long s = txSize(txs);
+    withCap(
+        RANGE,
+        exact(2 * s + 1),
+        () -> {
+          rig.fresh(11L);
+          assertEquals(full.subList(0, 2), ids(rig.overflow.get()), "bytes bind: 2 txs fit");
+          withCap(
+              CAP_TXS,
+              "1",
+              () -> {
+                rig.fresh(12L);
+                assertEquals(full.subList(0, 1), ids(rig.overflow.get()), "tx cap binds first");
+              });
+          withCap(
+              CAP_BYTES,
+              Long.toString(s + 1),
+              () -> {
+                rig.fresh(13L);
+                assertEquals(full.subList(0, 1), ids(rig.overflow.get()), "fixed byte cap lower");
+              });
+          withCap(
+              CAP_BYTES,
+              Long.toString(10 * s),
+              () -> {
+                rig.fresh(14L);
+                assertEquals(full.subList(0, 2), ids(rig.overflow.get()), "drawn limit lower");
+              });
+        });
+  }
+
+  @Test
+  void theDrawIsOncePerSlotAndReforgesReuseIt() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    long s = txSize(txs);
+    withCap(
+        SEED,
+        "7",
+        () ->
+            withCap(
+                RANGE,
+                s + "-" + (4 * s),
+                () -> {
+                  var range = com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+                  rig.fresh(20L);
+                  long first = range.appliedAt(20L);
+                  rig.fresh(20L);
+                  rig.fresh(20L);
+                  assertEquals(1L, range.draws(), "one draw for three forges of the slot");
+                  assertEquals(first, range.appliedAt(20L));
+                  assertTrue(first >= s && first <= 4 * s);
+                  rig.fresh(21L);
+                  assertEquals(2L, range.draws(), "a new slot draws again");
+                }));
+  }
+
+  @Test
+  void thePreparedEbIsBuiltUnderTheDrawnLimit() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+    long s = txSize(txs);
+    withCap(
+        RANGE,
+        exact(3 * s + 1),
+        () -> {
+          rig.body.prebuild().prebuildNow(10L);
+          assertEquals(3, eb.preparedFrom.size(), "the prepared EB respects the drawn limit");
+          rig.body.supplier().apply(10L);
+          assertEquals("hit", rig.body.prebuild().lastStatus());
+          assertEquals(3, rig.overflow.get().size(), "the announced overflow is the same EB");
+        });
+  }
 }

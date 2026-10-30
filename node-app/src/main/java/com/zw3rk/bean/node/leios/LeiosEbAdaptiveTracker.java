@@ -145,6 +145,8 @@ public final class LeiosEbAdaptiveTracker {
     int txs;
     long bytes;
     final long capAtForge;
+    /** The byte cap in force for this EB (the drawn size limit), 0 = none; set before publication. */
+    long capBytesAtForge;
     volatile byte[] rbHash;
     volatile String rbKey;
     volatile long announceSlot = -1;
@@ -171,6 +173,8 @@ public final class LeiosEbAdaptiveTracker {
   private final Predicate<byte[]> onChain;
   private final ChainProbe chain;
   private final LongSupplier appliedCap;
+  /** The closure byte cap an own EB was forged under, by announce slot (0 = none). */
+  private volatile LongUnaryOperator appliedBytesAtSlot = slot -> 0L;
   /** The all-EBs estimator, or null (off): statistics only, never feeds the forge. */
   private final ForgeEbNetworkStats network;
 
@@ -273,13 +277,24 @@ public final class LeiosEbAdaptiveTracker {
     return h.length() > 8 ? h.substring(0, 8) : h;
   }
 
+  /** Where the byte cap an own EB was forged under comes from (the drawn size limit). */
+  public void setAppliedBytesAtSlot(LongUnaryOperator appliedBytesAtSlot) {
+    this.appliedBytesAtSlot = appliedBytesAtSlot;
+  }
+
   /** An EB of ours was appended (the announcing RB is in the chain). Lock-free. */
   public void noteOwnEb(byte[] ebHash, int txs, long bytes) {
+    noteOwnEb(ebHash, txs, bytes, -1L);
+  }
+
+  /** As above, with the announce slot, which keys the byte cap the EB was forged under. */
+  public void noteOwnEb(byte[] ebHash, int txs, long bytes, long slot) {
     if (txs <= 0) {
       return;
     }
     String k = key(ebHash);
     Pending fresh = new Pending(k, true, txs, bytes, appliedCap.getAsLong());
+    fresh.capBytesAtForge = slot < 0 ? 0L : appliedBytesAtSlot.applyAsLong(slot);
     Pending old = byEb.put(k, fresh);
     if (old != null && old.rbKey != null) {
       byRb.remove(old.rbKey, old); // do not leak the replaced entry's RB index
@@ -621,6 +636,7 @@ public final class LeiosEbAdaptiveTracker {
               p.txs,
               p.bytes,
               p.capAtForge,
+              p.capBytesAtForge,
               isCertified,
               p.maxFraction,
               p.atDeadline.tau(),
