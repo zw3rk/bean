@@ -577,6 +577,8 @@ public final class ForgeEbAdaptive {
           java.util.concurrent.Executors.newSingleThreadExecutor(
               r -> {
                 Thread t = new Thread(r, "eb-adaptive-state");
+                // WS78: node-wide. The writer catches its own I/O errors; this is a backstop.
+                t.setUncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER);
                 t.setDaemon(true);
                 return t;
               });
