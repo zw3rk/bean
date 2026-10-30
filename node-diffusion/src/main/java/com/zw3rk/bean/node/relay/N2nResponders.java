@@ -144,6 +144,19 @@ public final class N2nResponders {
   /** As {@link #startLeios(Mux, LeiosServable, BooleanSupplier)}, speaking {@code wire}. */
   public static AutoCloseable startLeios(
       Mux mux, LeiosServable layer, BooleanSupplier running, WireGeneration wire) {
+    return startLeios(mux, layer, running, wire, false);
+  }
+
+  /**
+   * As above; with {@code replayOwn} (the producer's backhaul) the notify stream starts with a
+   * replay of what this node originated and the previous session may have lost.
+   */
+  public static AutoCloseable startLeios(
+      Mux mux,
+      LeiosServable layer,
+      BooleanSupplier running,
+      WireGeneration wire,
+      boolean replayOwn) {
     String peer = mux.peerLabel();
     ProtocolViolationLog violations = ProtocolViolationLog.shared();
     Thread fetch =
@@ -169,7 +182,7 @@ public final class N2nResponders {
                 () ->
                     new DemoLeiosNotifyServer(
                             mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                            layer.notificationSource(wire),
+                            layer.notificationSource(wire, replayOwn),
                             peer,
                             violations,
                             wire)

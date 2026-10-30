@@ -2551,6 +2551,15 @@ public final class LeiosProducerService {
    * @return whether an announcement was published
    */
   public boolean announceForgedBlock(byte[] rawBlock) {
+    return announceForgedBlock(rawBlock, null);
+  }
+
+  /**
+   * As {@link #announceForgedBlock(byte[])}, with the forged RB's header hash: the announcement is
+   * also remembered for replay on a backhaul reconnect, and only while that RB is still on our
+   * chain ({@link LeiosRelayStore#setReplayRbOnChain}).
+   */
+  public boolean announceForgedBlock(byte[] rawBlock, byte[] rbHash) {
     LeiosRelayStore ds = this.demoStore;
     if (ds == null || !demoWire.atLeast(WireGeneration.W41)) {
       return false;
@@ -2580,9 +2589,10 @@ public final class LeiosProducerService {
               .writeTag(24)
               .writeBytes(header)
               .toByteArray();
-      return ds.putAnnouncement(
+      return ds.putOwnAnnouncement(
           new DemoLeiosNotify.BlockAnnouncement(
-              new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged));
+              new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged),
+          rbHash);
     } catch (RuntimeException failed) {
       LOG.log(
           System.Logger.Level.WARNING,

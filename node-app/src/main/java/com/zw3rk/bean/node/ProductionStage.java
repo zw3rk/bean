@@ -366,6 +366,11 @@ final class ProductionStage {
         demoLeiosStore == null
             ? null
             : (serveFull ? demoLeiosStore : demoLeiosStore.votesOnlyLayer()));
+    if (demoLeiosStore != null) {
+      // Backhaul replay: an own announcement is re-offered on a reconnect only while its RB is
+      // still in our chain (not an orphan).
+      demoLeiosStore.setReplayRbOnChain(chainDb::contains);
+    }
     if (demoLeiosStore != null && serveFull) {
       LOG.log(
           System.Logger.Level.INFO,
