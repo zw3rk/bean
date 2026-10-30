@@ -136,11 +136,17 @@ public final class ForgeEbAdaptive {
         Function<String, String> props, long configuredTxs, long configuredBytes) {
       Mode mode = Mode.parse(props.apply(MODE_PROPERTY));
       long floor = Math.max(1, num(props, "floorTxs", 1000));
+      if (configuredTxs > 0) {
+        floor = Math.min(floor, configuredTxs); // the floor never lies above the fixed cap
+      }
       long protocolMax = Math.max(floor, num(props, "protocolMaxTxs", PROTOCOL_MAX_TXS));
       long ceiling = Math.max(floor, Math.min(num(props, "ceilingTxs", 8000), protocolMax));
       long start = configuredTxs > 0 ? configuredTxs : num(props, "startTxs", 2000);
       start = Math.max(floor, Math.min(ceiling, start));
       long bytesFloor = Math.max(1, num(props, "bytesFloor", 256L * 1024));
+      if (configuredBytes > 0) {
+        bytesFloor = Math.min(bytesFloor, configuredBytes);
+      }
       long bytesCeiling = Math.max(bytesFloor, num(props, "bytesCeiling", 4L * 1024 * 1024));
       long startBytes =
           configuredBytes > 0 ? Math.max(bytesFloor, Math.min(bytesCeiling, configuredBytes)) : 0;
@@ -218,7 +224,8 @@ public final class ForgeEbAdaptive {
   private volatile long wouldTxs;
   private volatile long wouldBytes;
   private int run;
-  private boolean persistFailureLogged;
+  private volatile boolean persistFailureLogged;
+  private volatile java.util.concurrent.ExecutorService writer;
 
   private final AtomicLong evaluated = new AtomicLong();
   private final AtomicLong raises = new AtomicLong();
@@ -320,7 +327,18 @@ public final class ForgeEbAdaptive {
     String reason;
     boolean miss = !o.certified();
     boolean late = o.signers() > 0 && o.lateVotes() > config.lateFraction() * o.signers();
+    // The cap an EB actually tested. In shadow the forge runs the FIXED cap, so a would-cap above
+    // it is never tested: judge the fill against the lower of the two, and let a raise pass the
+    // fixed cap by one step at most.
+    boolean shadowCapped = config.mode() == Mode.SHADOW && o.capAtForge() > 0;
     long forgedUnder = o.capAtForge() > 0 ? o.capAtForge() : before;
+    if (shadowCapped) {
+      forgedUnder = Math.min(forgedUnder, before);
+    }
+    long raiseCeiling =
+        shadowCapped
+            ? Math.min(config.ceilingTxs(), o.capAtForge() + config.raiseTxs())
+            : config.ceilingTxs();
     boolean informative = o.txs() >= config.fill() * forgedUnder;
     if (miss || late) {
       wouldTxs = Math.max(config.floorTxs(), before / 2);
@@ -339,7 +357,7 @@ public final class ForgeEbAdaptive {
     } else if (o.p90Ms() >= 0 && o.p90Ms() <= config.goodP90Ms()) {
       run++;
       if (run >= config.goodRun()) {
-        long raised = Math.min(config.ceilingTxs(), before + config.raiseTxs());
+        long raised = Math.min(raiseCeiling, before + config.raiseTxs());
         if (raised > before) {
           wouldTxs = raised;
           if (wouldBytes > 0) {
@@ -352,7 +370,7 @@ public final class ForgeEbAdaptive {
         } else {
           holds.incrementAndGet();
           action = "hold";
-          reason = "at-ceiling";
+          reason = shadowCapped ? "shadow-untested-above-fixed-cap" : "at-ceiling";
         }
         run = 0;
       } else {
@@ -478,6 +496,17 @@ public final class ForgeEbAdaptive {
     Properties p = new Properties();
     try (InputStream in = Files.newInputStream(stateFile)) {
       p.load(in);
+      if (config.mode() == Mode.APPLY && !"apply".equals(p.getProperty("mode"))) {
+        // A cap learned in shadow was never applied, so it never governed a real forge: apply
+        // starts at the fixed cap instead.
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📐 eb-adaptive: state in "
+                + stateFile
+                + " came from shadow; apply starts at the fixed cap "
+                + config.startTxs());
+        return;
+      }
       long w = Long.parseLong(p.getProperty("would", "").trim());
       wouldTxs = Math.max(config.floorTxs(), Math.min(config.ceilingTxs(), w));
       if (config.startBytes() > 0) {
@@ -511,15 +540,51 @@ public final class ForgeEbAdaptive {
     }
   }
 
+  /** Wait for queued state writes (tests, shutdown). */
+  public void flush() {
+    java.util.concurrent.ExecutorService w = writer;
+    if (w == null) {
+      return;
+    }
+    try {
+      w.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+      LOG.log(System.Logger.Level.WARNING, "📐 eb-adaptive: state flush failed: " + e);
+    }
+  }
+
+  /** Snapshot the state under the caller's lock; write it on a private thread (off the pulse). */
   private void persist() {
     if (stateFile == null) {
       return;
     }
     Properties p = new Properties();
+    p.setProperty("mode", config.mode().label());
     p.setProperty("would", Long.toString(wouldTxs));
     p.setProperty("wouldBytes", Long.toString(wouldBytes));
     p.setProperty("run", Integer.toString(run));
     p.setProperty("lastN", String.join(" ", lastN));
+    java.util.concurrent.ExecutorService w = writer;
+    if (w == null) {
+      w =
+          java.util.concurrent.Executors.newSingleThreadExecutor(
+              r -> {
+                Thread t = new Thread(r, "eb-adaptive-state");
+                t.setDaemon(true);
+                return t;
+              });
+      writer = w;
+    }
+    try {
+      w.execute(() -> write(p));
+    } catch (java.util.concurrent.RejectedExecutionException ignored) {
+      // shutting down
+    }
+  }
+
+  private void write(Properties p) {
     try {
       Path parent = stateFile.toAbsolutePath().getParent();
       if (parent != null) {

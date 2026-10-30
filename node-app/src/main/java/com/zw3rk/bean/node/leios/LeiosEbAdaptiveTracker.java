@@ -19,10 +19,11 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.LongUnaryOperator;
@@ -31,7 +32,7 @@ import java.util.function.Predicate;
 /**
  * E35 inputs: collects what happened to the EBs WE announced and feeds {@link ForgeEbAdaptive}.
  *
- * <p>Per own EB it joins four facts, each from the place that already knows it:
+ * <p>Per own EB it joins these facts, each from the place that already knows it:
  *
  * <ul>
  *   <li>the EB's size and the cap it was forged under: {@link #noteOwnEb}, called when the
@@ -39,16 +40,33 @@ import java.util.function.Predicate;
  *   <li>the announcing RB's hash and slot: {@link #noteAnnounced}, called from {@code
  *       onRbAnnouncement} (a self-forged RB is observed at forge time);
  *   <li>the arrival time of every ACCEPTED peer vote on that RB, measured from the announce slot's
- *       onset: {@link #noteVote}, called from {@code onDemoVotes} (the relay store's vote
- *       observer). Arrival at this node is a proxy for arrival at a Haskell voter;
- *   <li>the tally: {@link TallyProbe}, the signed-weight fraction of the announcing RB's {@code
- *       RbContext} (the figure the 🌿 status line prints as {@code best-tally}).
+ *       onset: {@link #noteVote}. Arrival at this node is a proxy for arrival at a Haskell voter;
+ *   <li>the network's certificate: {@link #noteCertified}, from the verifier of incoming RBs;
+ *   <li>the blocks this node forged: {@link #noteForged};
+ *   <li>bean's own tally ({@link TallyProbe}), a LOWER BOUND on the network's.
  * </ul>
  *
- * <p>{@link #tick} runs from the vote pulse. It snapshots the tally the first time the vote
- * deadline has passed, and evaluates an EB only once {@code deadline + certification gap} has
- * passed too, so a read is never premature. An EB whose RB is no longer on the chain at that point
- * is orphaned and ignored (it says nothing about voters). Pending state is bounded.
+ * <p><b>Concurrency.</b> Every {@code note*} method is lock-free (concurrent maps; a per-EB monitor
+ * only around its own vote list): the forge commit callback and the vote path never wait on a
+ * tracker monitor. {@link #tick} runs on the vote pulse at most once per slot; it copies its
+ * candidates, calls the probes (chain, tally) with no lock held, then decides.
+ *
+ * <p><b>Verdict (H1).</b> Only the announcing RB's DIRECT CHILD can carry its certificate. Once the
+ * vote deadline plus the certification gap has passed, an EB is decided from that one block:
+ *
+ * <ul>
+ *   <li>a certificate for the RB was observed, in the block currently on our chain as its child:
+ *       CERTIFIED;
+ *   <li>no child yet, or the child is not folded yet: wait (UNKNOWN while pending);
+ *   <li>the child is too early to certify (gap rule) or, under W42, in another epoch: UNKNOWN,
+ *       dropped, never a miss;
+ *   <li>the child is a block WE forged without a certificate: UNKNOWN (bean heard too few votes,
+ *       which says nothing about the voters);
+ *   <li>bean's own tally reached tau yet no certificate formed: ambiguous, ignored;
+ *   <li>otherwise NOT certified.
+ * </ul>
+ *
+ * An EB whose RB is no longer on the chain is orphaned and ignored.
  */
 public final class LeiosEbAdaptiveTracker {
 
@@ -60,8 +78,14 @@ public final class LeiosEbAdaptiveTracker {
   /** Most vote arrivals kept per EB (a committee has far fewer seats). */
   static final int MAX_VOTES = 1024;
 
-  /** Slots after the evaluation point before an EB still without an RB is given up. */
+  /** Slots a pending EB may wait for its announcement or its child before it is given up. */
   static final long EXPIRE_SLOTS = 600;
+
+  /** Slots after the child's slot before its fold is assumed to have run. */
+  static final long FOLD_SLOTS = 2;
+
+  /** Entries kept in the certified / forged maps before the oldest are trimmed. */
+  static final int MAX_REMEMBERED = 1024;
 
   /** The tally of one announcing RB. */
   public record Tally(int signers, double fraction, double tau) {}
@@ -72,14 +96,14 @@ public final class LeiosEbAdaptiveTracker {
     Optional<Tally> at(byte[] rbHash);
   }
 
-  /** What our chain says about the RBs after an announcing RB. */
+  /** The block after an announcing RB on our chain. */
+  public record Child(long slot, byte[] hash) {}
+
+  /** What our chain says about the RB after an announcing RB. */
   @FunctionalInterface
   public interface ChainProbe {
-    /**
-     * The slot of the first block after {@code rbHash} on our chain whose slot is at least {@code
-     * minSlot}, the first RB that could carry the certificate; empty while there is none yet.
-     */
-    java.util.OptionalLong firstAtOrAfter(byte[] rbHash, long minSlot);
+    /** The direct child of {@code rbHash} on our chain; empty while it has none. */
+    Optional<Child> childOf(byte[] rbHash);
   }
 
   /** Slot arithmetic of the vote window, from the parameters in force at the announce slot. */
@@ -89,23 +113,29 @@ public final class LeiosEbAdaptiveTracker {
 
     /** Slots from the announcement to the earliest certifying block. */
     long certificationGap(long announceSlot);
+
+    /**
+     * Whether a block at {@code childSlot} may certify the EB announced at {@code announceSlot}:
+     * the gap rule (inclusive under W42, strict before) and, under W42, the same epoch.
+     */
+    boolean mayCertify(long announceSlot, long childSlot);
   }
 
   private static final class Pending {
-    final String ebKey;
     final int txs;
     final long bytes;
     final long capAtForge;
-    byte[] rbHash;
-    String rbKey;
-    long announceSlot = -1;
-    long lastSeenSlot;
+    volatile byte[] rbHash;
+    volatile String rbKey;
+    volatile long announceSlot = -1;
+    /** Guarded by {@code this}: vote arrival offsets (ms after the announce slot's onset). */
     final List<Long> offsetsMs = new ArrayList<>();
+    // The fields below are touched only by tick (one at a time).
+    long firstSeenTick = -1;
     Tally atDeadline;
     double maxFraction;
 
-    Pending(String ebKey, int txs, long bytes, long capAtForge) {
-      this.ebKey = ebKey;
+    Pending(int txs, long bytes, long capAtForge) {
       this.txs = txs;
       this.bytes = bytes;
       this.capAtForge = capAtForge;
@@ -118,16 +148,18 @@ public final class LeiosEbAdaptiveTracker {
   private final LongUnaryOperator slotStartMillis;
   private final Predicate<byte[]> onChain;
   private final ChainProbe chain;
-  private final Map<String, Long> certified =
-      new LinkedHashMap<>(64, 0.75f, false) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-          return size() > 512;
-        }
-      };
   private final LongSupplier appliedCap;
-  private final Map<String, Pending> byEb = new LinkedHashMap<>();
-  private long lastSummaryMillis;
+
+  private final Map<String, Pending> byEb = new ConcurrentHashMap<>();
+  private final Map<String, Pending> byRb = new ConcurrentHashMap<>();
+  /** Announcing-RB hash to the slot of the block that carried its certificate. */
+  private final Map<String, Long> certified = new ConcurrentHashMap<>();
+  /** Hashes of blocks this node forged, to the slot. */
+  private final Map<String, Long> forged = new ConcurrentHashMap<>();
+
+  private final AtomicLong lastTickSlot = new AtomicLong(Long.MIN_VALUE);
+  private final AtomicBoolean ticking = new AtomicBoolean();
+  private final AtomicLong lastSummaryMillis = new AtomicLong();
 
   private final AtomicLong orphaned = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
@@ -137,6 +169,7 @@ public final class LeiosEbAdaptiveTracker {
   /**
    * @param slotStartMillis the wall-clock epoch milliseconds a slot starts at (the onset)
    * @param onChain whether the announcing RB is still on our chain; false = orphaned
+   * @param chain the direct child of an RB on our chain
    * @param appliedCap the tx cap the forge applies right now (0 = none)
    */
   public LeiosEbAdaptiveTracker(
@@ -147,12 +180,12 @@ public final class LeiosEbAdaptiveTracker {
       Predicate<byte[]> onChain,
       ChainProbe chain,
       LongSupplier appliedCap) {
-    this.chain = chain;
     this.controller = controller;
     this.tallies = tallies;
     this.window = window;
     this.slotStartMillis = slotStartMillis;
     this.onChain = onChain;
+    this.chain = chain;
     this.appliedCap = appliedCap;
   }
 
@@ -169,163 +202,220 @@ public final class LeiosEbAdaptiveTracker {
     return h.length() > 8 ? h.substring(0, 8) : h;
   }
 
-  /** An EB of ours was appended (the announcing RB is in the chain). */
-  public synchronized void noteOwnEb(byte[] ebHash, int txs, long bytes) {
+  /** An EB of ours was appended (the announcing RB is in the chain). Lock-free. */
+  public void noteOwnEb(byte[] ebHash, int txs, long bytes) {
     if (txs <= 0) {
       return;
     }
-    byEb.put(key(ebHash), new Pending(key(ebHash), txs, bytes, appliedCap.getAsLong()));
-    while (byEb.size() > MAX_PENDING) {
-      var it = byEb.entrySet().iterator();
-      it.next();
-      it.remove();
-      dropped.incrementAndGet();
+    byEb.put(key(ebHash), new Pending(txs, bytes, appliedCap.getAsLong()));
+  }
+
+  /** An announcing RB was observed; a no-op unless its EB is one of ours. Lock-free. */
+  public void noteAnnounced(byte[] rbHash, long announceSlot, byte[] ebHash) {
+    Pending p = byEb.get(key(ebHash));
+    if (p != null && p.rbHash == null) {
+      String k = key(rbHash);
+      p.announceSlot = announceSlot;
+      p.rbKey = k;
+      p.rbHash = rbHash.clone();
+      byRb.put(k, p);
     }
   }
 
-  /** An announcing RB was observed; a no-op unless its EB is one of ours. */
-  public synchronized void noteAnnounced(byte[] rbHash, long announceSlot, byte[] ebHash) {
-    Pending p = byEb.get(key(ebHash));
-    if (p != null && p.rbHash == null) {
-      p.rbHash = rbHash.clone();
-      p.rbKey = key(rbHash);
-      p.announceSlot = announceSlot;
-      p.lastSeenSlot = announceSlot;
-    }
+  /** A block this node forged (any RB): a child of ours is no evidence about the voters. */
+  public void noteForged(byte[] blockHash, long slot) {
+    forged.put(key(blockHash), slot);
   }
 
   /** Whether {@code rbHash} announces an EB of ours that is still being followed. */
-  public synchronized boolean follows(byte[] rbHash) {
-    String k = key(rbHash);
-    for (Pending p : byEb.values()) {
-      if (k.equals(p.rbKey)) {
-        return true;
-      }
-    }
-    return false;
+  public boolean follows(byte[] rbHash) {
+    return byRb.containsKey(key(rbHash));
   }
 
   /** A VALID certificate for {@code announcerHash} was observed in the RB at {@code slot}. */
-  public synchronized void noteCertified(byte[] announcerHash, long slot) {
+  public void noteCertified(byte[] announcerHash, long slot) {
     certified.putIfAbsent(key(announcerHash), slot);
   }
 
   /** A peer vote on {@code rbHash} was ACCEPTED by the tally at {@code arrivalMillis}. */
-  public synchronized void noteVote(byte[] rbHash, long arrivalMillis) {
-    String k = key(rbHash);
-    for (Pending p : byEb.values()) {
-      if (k.equals(p.rbKey)) {
-        if (p.offsetsMs.size() < MAX_VOTES) {
-          p.offsetsMs.add(arrivalMillis - slotStartMillis.applyAsLong(p.announceSlot));
-        }
-        return;
+  public void noteVote(byte[] rbHash, long arrivalMillis) {
+    Pending p = byRb.get(key(rbHash));
+    if (p == null) {
+      return;
+    }
+    long offset = arrivalMillis - slotStartMillis.applyAsLong(p.announceSlot);
+    synchronized (p) {
+      if (p.offsetsMs.size() < MAX_VOTES) {
+        p.offsetsMs.add(offset);
       }
+    }
+  }
+
+  private void trim(Map<String, Long> map) {
+    if (map.size() <= MAX_REMEMBERED) {
+      return;
+    }
+    List<Map.Entry<String, Long>> all = new ArrayList<>(map.entrySet());
+    all.sort(Map.Entry.comparingByValue());
+    for (int i = 0; i < all.size() - MAX_REMEMBERED * 3 / 4; i++) {
+      map.remove(all.get(i).getKey());
+    }
+  }
+
+  private void drop(String ebKey, Pending p) {
+    byEb.remove(ebKey);
+    if (p.rbKey != null) {
+      byRb.remove(p.rbKey);
     }
   }
 
   /**
-   * Advance to {@code nowSlot}: snapshot tallies past their deadline and decide the EBs whose
-   * window and certification gap have both passed.
-   *
-   * <p>The verdict is the network's (see {@link ForgeEbAdaptive}): CERTIFIED when a certificate
-   * for the RB was observed in a later RB; NOT certified when the first RB that could certify it
-   * (slot at least announce + gap + 1, one slot more than the bound so a strict-versus-inclusive
-   * gap rule can never turn a ruled-out RB into a miss) was adopted, two slots have passed so its
-   * fold has run, no certificate was seen and bean's own tally never reached tau; UNKNOWN
-   * otherwise: no such RB yet (the EB stays pending until it expires), or bean's tally reached tau
-   * yet no certificate formed (ambiguous: ignored, counted).
+   * Advance to {@code nowSlot}, at most once per slot and never re-entrantly: snapshot tallies past
+   * their deadline and decide the EBs whose window and certification gap have both passed.
    */
   public void tick(long nowSlot) {
-    List<ForgeEbAdaptive.Outcome> ready = new ArrayList<>();
-    synchronized (this) {
-      var it = byEb.entrySet().iterator();
-      while (it.hasNext()) {
-        Pending p = it.next().getValue();
-        if (p.rbHash == null) {
-          continue; // the announcement is not observed yet; the cap on pending bounds this
-        }
-        long deadline = window.deadlineSlot(p.announceSlot);
-        if (nowSlot <= deadline) {
-          continue;
-        }
-        if (p.atDeadline == null) {
-          p.atDeadline = tallies.at(p.rbHash).orElse(null);
-          if (p.atDeadline != null) {
-            p.maxFraction = p.atDeadline.fraction();
-          }
-        }
-        long gap = window.certificationGap(p.announceSlot);
-        long evalSlot = deadline + gap;
-        if (nowSlot < evalSlot) {
-          continue;
-        }
-        if (p.atDeadline == null) {
-          if (nowSlot > evalSlot + EXPIRE_SLOTS) {
-            it.remove();
-            expired.incrementAndGet();
-          }
-          continue;
-        }
-        tallies.at(p.rbHash).ifPresent(t -> p.maxFraction = Math.max(p.maxFraction, t.fraction()));
-        if (!onChain.test(p.rbHash)) {
-          it.remove();
-          orphaned.incrementAndGet();
-          LOG.log(
-              System.Logger.Level.INFO,
-              "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(p.rbHash) + " (not on our chain)");
-          continue;
-        }
-        boolean isCertified = certified.containsKey(p.rbKey);
-        if (!isCertified) {
-          java.util.OptionalLong certifier =
-              chain.firstAtOrAfter(p.rbHash, p.announceSlot + gap + 1);
-          if (certifier.isEmpty() || nowSlot < certifier.getAsLong() + 2) {
-            if (nowSlot > evalSlot + EXPIRE_SLOTS) {
-              it.remove();
-              unknown.incrementAndGet();
-            }
-            continue; // no RB could have certified it yet: UNKNOWN, do not count either way
-          }
-          if (p.maxFraction >= p.atDeadline.tau()) {
-            it.remove();
-            unknown.incrementAndGet();
-            LOG.log(
-                System.Logger.Level.INFO,
-                "📐 eb-adaptive: ignoring rb="
-                    + shortHex(p.rbHash)
-                    + ": bean's tally reached tau but no certificate was seen (ambiguous)");
-            continue;
-          }
-        }
-        it.remove();
-        long lateAfter = controller.config().lateAfterMs();
-        long[] offsets = p.offsetsMs.stream().mapToLong(Long::longValue).toArray();
-        int late = (int) java.util.Arrays.stream(offsets).filter(o -> o > lateAfter).count();
-        ready.add(
-            new ForgeEbAdaptive.Outcome(
-                shortHex(p.rbHash),
-                p.txs,
-                p.bytes,
-                p.capAtForge,
-                isCertified,
-                p.maxFraction,
-                p.atDeadline.tau(),
-                p.atDeadline.signers(),
-                ForgeEbAdaptive.p90(offsets),
-                late));
+    long last = lastTickSlot.get();
+    if (nowSlot <= last || !lastTickSlot.compareAndSet(last, nowSlot)) {
+      return;
+    }
+    if (!ticking.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      tickOnce(nowSlot);
+    } finally {
+      ticking.set(false);
+    }
+  }
+
+  private void tickOnce(long nowSlot) {
+    trim(certified);
+    trim(forged);
+    // Bound the pending set: the oldest (by announce slot, unannounced last) go first.
+    if (byEb.size() > MAX_PENDING) {
+      List<Map.Entry<String, Pending>> all = new ArrayList<>(byEb.entrySet());
+      all.sort(
+          java.util.Comparator.comparingLong(
+              (Map.Entry<String, Pending> e) ->
+                  e.getValue().announceSlot < 0 ? Long.MAX_VALUE : e.getValue().announceSlot));
+      for (int i = 0; i < all.size() - MAX_PENDING; i++) {
+        drop(all.get(i).getKey(), all.get(i).getValue());
+        dropped.incrementAndGet();
       }
     }
+    List<Map.Entry<String, Pending>> candidates = new ArrayList<>(byEb.entrySet());
+    List<ForgeEbAdaptive.Outcome> ready = new ArrayList<>();
+    for (Map.Entry<String, Pending> entry : candidates) {
+      Pending p = entry.getValue();
+      if (p.firstSeenTick < 0) {
+        p.firstSeenTick = nowSlot;
+      }
+      byte[] rb = p.rbHash;
+      if (rb == null) {
+        if (nowSlot - p.firstSeenTick > EXPIRE_SLOTS) {
+          drop(entry.getKey(), p); // its announcement never arrived
+          expired.incrementAndGet();
+        }
+        continue;
+      }
+      long deadline = window.deadlineSlot(p.announceSlot);
+      if (nowSlot <= deadline) {
+        continue;
+      }
+      if (p.atDeadline == null) {
+        p.atDeadline = tallies.at(rb).orElse(null);
+        if (p.atDeadline != null) {
+          p.maxFraction = p.atDeadline.fraction();
+        }
+      }
+      long evalSlot = deadline + window.certificationGap(p.announceSlot);
+      if (nowSlot < evalSlot) {
+        continue;
+      }
+      boolean giveUp = nowSlot > evalSlot + EXPIRE_SLOTS;
+      if (p.atDeadline == null) {
+        if (giveUp) {
+          drop(entry.getKey(), p);
+          expired.incrementAndGet();
+        }
+        continue;
+      }
+      Tally now = tallies.at(rb).orElse(null);
+      if (now != null) {
+        p.maxFraction = Math.max(p.maxFraction, now.fraction());
+      }
+      if (!onChain.test(rb)) {
+        drop(entry.getKey(), p);
+        orphaned.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(rb) + " (not on our chain)");
+        continue;
+      }
+      Optional<Child> child = chain.childOf(rb);
+      if (child.isEmpty() || nowSlot < child.get().slot() + FOLD_SLOTS) {
+        if (giveUp) {
+          drop(entry.getKey(), p);
+          unknown.incrementAndGet();
+        }
+        continue; // no child yet, or its fold has not run: UNKNOWN for now
+      }
+      Child c = child.get();
+      Long certSlot = certified.get(p.rbKey);
+      boolean isCertified = certSlot != null && certSlot == c.slot();
+      if (certSlot != null && !isCertified) {
+        certified.remove(p.rbKey, certSlot); // seen in a block that is no longer the child
+      }
+      if (!isCertified) {
+        String why = null;
+        if (!window.mayCertify(p.announceSlot, c.slot())) {
+          why = "its child at slot " + c.slot() + " could not certify (gap or epoch rule)";
+        } else if (forged.containsKey(key(c.hash()))) {
+          why = "its child is a block we forged without a certificate";
+        } else if (p.maxFraction >= p.atDeadline.tau()) {
+          why = "bean's tally reached tau but no certificate was seen";
+        }
+        if (why != null) {
+          drop(entry.getKey(), p);
+          unknown.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.INFO,
+              "📐 eb-adaptive: ignoring rb=" + shortHex(rb) + ": " + why);
+          continue;
+        }
+      }
+      drop(entry.getKey(), p);
+      long lateAfter = controller.config().lateAfterMs();
+      long[] offsets;
+      synchronized (p) {
+        offsets = p.offsetsMs.stream().mapToLong(Long::longValue).toArray();
+      }
+      int late = (int) java.util.Arrays.stream(offsets).filter(o -> o > lateAfter).count();
+      ready.add(
+          new ForgeEbAdaptive.Outcome(
+              shortHex(rb),
+              p.txs,
+              p.bytes,
+              p.capAtForge,
+              isCertified,
+              p.maxFraction,
+              p.atDeadline.tau(),
+              offsets.length, // the late fraction is of the votes bean timed
+              ForgeEbAdaptive.p90(offsets),
+              late));
+    }
     for (ForgeEbAdaptive.Outcome o : ready) {
-      controller.onOutcome(o); // outside the tracker monitor: it logs and writes a file
+      controller.onOutcome(o);
     }
   }
 
   /** The 5-minute summary, when due at {@code nowMillis}; empty otherwise. */
-  public synchronized Optional<String> summaryDue(long nowMillis) {
-    if (nowMillis - lastSummaryMillis < controller.config().summaryMillis()) {
+  public Optional<String> summaryDue(long nowMillis) {
+    long last = lastSummaryMillis.get();
+    if (nowMillis - last < controller.config().summaryMillis()
+        || !lastSummaryMillis.compareAndSet(last, nowMillis)) {
       return Optional.empty();
     }
-    lastSummaryMillis = nowMillis;
     return Optional.of(
         controller.summaryLine()
             + " pending="
@@ -344,7 +434,11 @@ public final class LeiosEbAdaptiveTracker {
     return orphaned.get();
   }
 
-  public synchronized int pendingCount() {
+  public long unknownCount() {
+    return unknown.get();
+  }
+
+  public int pendingCount() {
     return byEb.size();
   }
 }

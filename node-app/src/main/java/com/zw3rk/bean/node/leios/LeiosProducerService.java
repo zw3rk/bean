@@ -569,6 +569,14 @@ public final class LeiosProducerService {
     this.ebAdaptive = tracker;
   }
 
+  /** E35: this node forged the block {@code hash} (any RB); a child of ours proves nothing. */
+  public void noteForgedBlock(byte[] hash, long slot) {
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteForged(hash, slot);
+    }
+  }
+
   /** E35: a VALID certificate for {@code announcerHash} was seen in the RB at {@code slot}. */
   public void onNetworkCertificate(byte[] announcerHash, long certifyingSlot) {
     LeiosEbAdaptiveTracker adaptive = ebAdaptive;
@@ -588,6 +596,19 @@ public final class LeiosProducerService {
       @Override
       public long certificationGap(long announceSlot) {
         return paramsAt(announceSlot).minCertificationGap();
+      }
+
+      @Override
+      public boolean mayCertify(long announceSlot, long childSlot) {
+        long gap = childSlot - announceSlot;
+        long min = paramsAt(announceSlot).minCertificationGap();
+        // The same rule as certifyFor: inclusive under W42, strict before; W42 also keeps the
+        // certifying block in the announcing RB's epoch.
+        if (w42CertRules()) {
+          return gap >= min
+              && slotToEpoch.applyAsLong(childSlot) == slotToEpoch.applyAsLong(announceSlot);
+        }
+        return gap > min;
       }
     };
   }
@@ -3400,7 +3421,11 @@ public final class LeiosProducerService {
     voteAccounting.onSlot(now);
     LeiosEbAdaptiveTracker adaptive = ebAdaptive;
     if (adaptive != null) {
-      adaptive.tick(now);
+      try { // observation only: it must never stop the status, tally or summary lines after it
+        adaptive.tick(now);
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "📐 eb-adaptive: tick failed (continuing): " + e);
+      }
     }
   }
 

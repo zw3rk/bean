@@ -213,6 +213,79 @@ class ForgeEbAdaptiveTest {
   }
 
   @Test
+  void shadowNeverLearnsPastTheFixedCapPlusOneStep() {
+    // With a fixed cap of 2000 the forge never builds a bigger EB, so nothing above 2000 is tested.
+    ForgeEbAdaptive c = controller(Mode.SHADOW, 2000);
+    for (int i = 0; i < 5; i++) {
+      c.onOutcome(good(2000));
+    }
+    assertEquals(2250, c.wouldTxs());
+    for (int i = 0; i < 20; i++) {
+      c.onOutcome(good(2000)); // EBs of 2000 txs cannot vouch for 2250 or more
+    }
+    assertEquals(2250, c.wouldTxs(), "no rise beyond fixed cap + one step");
+  }
+
+  @Test
+  void shadowStillLearnsCutsBelowTheFixedCap() {
+    ForgeEbAdaptive c = controller(Mode.SHADOW, 4000);
+    c.onOutcome(eb(4000, 0.1, 5000, 50, 0));
+    assertEquals(2000, c.wouldTxs());
+    // An EB of 4000 certifying shows 2250 would have done: a raise is judged against the lower
+    // cap, so the run counts.
+    for (int i = 0; i < 5; i++) {
+      c.onOutcome(good(4000));
+    }
+    assertEquals(2250, c.wouldTxs());
+  }
+
+  @Test
+  void applyJudgesTheFillAgainstTheCapItForged() {
+    ForgeEbAdaptive c = controller(Mode.APPLY, 2000);
+    for (int i = 0; i < 5; i++) {
+      c.onOutcome(good(2000));
+    }
+    assertEquals(2250, c.wouldTxs());
+    for (int i = 0; i < 5; i++) {
+      c.onOutcome(good(2250));
+    }
+    assertEquals(2500, c.wouldTxs(), "apply tests what it applies, so it keeps climbing");
+  }
+
+  @Test
+  void applyStartsAtTheFixedCapWhenTheSavedStateCameFromShadow(@TempDir Path dir) {
+    Path file = dir.resolve("state.properties");
+    ForgeEbAdaptive shadow = new ForgeEbAdaptive(config(Mode.SHADOW, 2000, 0, Map.of()), file, () -> 2000);
+    for (int i = 0; i < 5; i++) {
+      shadow.onOutcome(good(2000));
+    }
+    assertEquals(2250, shadow.wouldTxs());
+    shadow.flush();
+    ForgeEbAdaptive apply = new ForgeEbAdaptive(config(Mode.APPLY, 2000, 0, Map.of()), file, () -> 2000);
+    assertEquals(2000, apply.wouldTxs(), "a shadow-learned cap was never applied");
+    // Apply's own state does restore.
+    for (int i = 0; i < 5; i++) {
+      apply.onOutcome(good(2000));
+    }
+    apply.flush();
+    ForgeEbAdaptive again = new ForgeEbAdaptive(config(Mode.APPLY, 2000, 0, Map.of()), file, () -> 2000);
+    assertEquals(2250, again.wouldTxs());
+  }
+
+  @Test
+  void theFloorAndStartNeverLieAboveTheConfiguredCap() {
+    Config c = config(Mode.APPLY, 500, 100_000, Map.of());
+    assertEquals(500, c.startTxs(), "start <= the fixed cap");
+    assertEquals(500, c.floorTxs(), "floor <= the fixed cap");
+    assertEquals(100_000, c.startBytes());
+    assertEquals(100_000, c.bytesFloor());
+    ForgeEbAdaptive a = new ForgeEbAdaptive(c, null, () -> 500);
+    a.onOutcome(eb(500, 0.1, 5000, 50, 0));
+    assertEquals(500, a.wouldTxs(), "a cut cannot go below the floor, which is the fixed cap");
+    assertEquals(100_000, a.wouldBytes());
+  }
+
+  @Test
   void modeParsingDefaultsToShadow() {
     assertEquals(Mode.SHADOW, Mode.parse(null));
     assertEquals(Mode.SHADOW, Mode.parse("garbage"));
@@ -238,6 +311,7 @@ class ForgeEbAdaptiveTest {
     first.onOutcome(good(2250));
     first.onOutcome(good(2250));
     assertEquals(2250, first.wouldTxs());
+    first.flush();
     assertTrue(Files.isRegularFile(file));
 
     ForgeEbAdaptive second = new ForgeEbAdaptive(cfg, file, () -> 2000);

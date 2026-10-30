@@ -2325,27 +2325,6 @@ final class ProducerWiring {
   }
 
   /**
-   * E35: the slot of the first block after {@code rbHash} on our chain whose slot is at least
-   * {@code minSlot}, i.e. the first RB that could carry its certificate; empty while there is none
-   * yet. Bounded walk over headers.
-   */
-  static java.util.OptionalLong firstChainSlotAtOrAfter(
-      ChainDb chainDb, byte[] rbHash, long minSlot) {
-    byte[] at = rbHash;
-    for (int i = 0; i < 400; i++) {
-      var next = chainDb.nextHeader(at);
-      if (next.isEmpty()) {
-        return java.util.OptionalLong.empty();
-      }
-      if (next.get().slotNo() >= minSlot) {
-        return java.util.OptionalLong.of(next.get().slotNo());
-      }
-      at = next.get().hash();
-    }
-    return java.util.OptionalLong.empty();
-  }
-
-  /**
    * E35: install the adaptive EB cap controller and feed it our own EBs' outcomes. Shadow by
    * default (logs the cap it would use, applies nothing); {@code -Dcardano.bean.forge.ebAdaptive=off}
    * installs nothing. Once per process: a second producer reuses the first controller.
@@ -2397,7 +2376,13 @@ final class ProducerWiring {
             leios.ebAdaptiveWindow(),
             slot -> slotClock.startOf(slot).toEpochMilli(),
             chainDb::contains,
-            (rb, minSlot) -> firstChainSlotAtOrAfter(chainDb, rb, minSlot),
+            rb ->
+                chainDb
+                    .nextHeader(rb)
+                    .map(
+                        h ->
+                            new com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker.Child(
+                                h.slotNo(), h.hash())),
             c::appliedTxs));
   }
 
@@ -4019,6 +4004,7 @@ final class ProducerWiring {
               if (leios != null) {
                 LeiosAnnouncementBlockSink.observeForged(
                     leios, forged.slot(), forged.hash(), forged.block());
+                leios.noteForgedBlock(forged.hash(), forged.slot());
               }
             };
         // #104 consolidated driver with the T1.5 (#51) from-genesis-aware consensus seed: on the
