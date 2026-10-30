@@ -3687,6 +3687,8 @@ final class ProducerWiring {
       // is evaluated at an arbitrary phase and ~125ms is given away on every vote (measured p50 was
       // 149ms), which is a large fraction of a race that certificates settle in well under a
       // second.
+      // Vote-path timers (default off) date the vote-window open from the slot clock.
+      leios.setSlotStartMillis(slot -> forgeSlotClock.startOf(slot).toEpochMilli());
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

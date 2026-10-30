@@ -40,6 +40,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -1796,6 +1797,15 @@ public final class LeiosProducerService {
         System.Logger.Level.INFO,
         "leios forge: {0} (default certEmbed=proven: embed only the WS93-proven bits)",
         certEmbed.bootLine());
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios vote path: {0}={1} (default false: split announce-to-vote time into fetch,"
+            + " validate, window wait, sign and emit; one vote-path line per EB)",
+        VotePathTimers.PROPERTY,
+        VotePathTimers.propertyOn());
+    if (VotePathTimers.propertyOn()) {
+      setVotePathTimers(new VotePathTimers());
+    }
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -2624,6 +2634,57 @@ public final class LeiosProducerService {
     closureLatency.register();
   }
 
+  /** Vote-path timers (see {@link VotePathTimers}); {@code null} = off, the default. */
+  private volatile VotePathTimers votePathTimers;
+
+  /** Slot to wall-clock start in epoch milliseconds, for the window-open stamp; null = unknown. */
+  private volatile java.util.function.LongUnaryOperator slotStartMillis;
+
+  /** Install (or, with {@code null}, remove) the vote-path timers, also process-wide for fetch. */
+  void setVotePathTimers(VotePathTimers timers) {
+    this.votePathTimers = timers;
+    VotePathTimers.install(timers);
+  }
+
+  /** Wire the slot-start clock the vote-path timers use to date the vote-window open. */
+  public void setSlotStartMillis(java.util.function.LongUnaryOperator slotStart) {
+    this.slotStartMillis = slotStart;
+  }
+
+  /** The wall-clock instant the fixed vote window opens for {@code announceSlot}; 0 = unknown. */
+  private long windowOpenWall(long announceSlot) {
+    java.util.function.LongUnaryOperator clock = slotStartMillis;
+    return clock == null
+        ? 0L
+        : clock.applyAsLong(paramsAt(announceSlot).fixedVotingOpensAt(announceSlot));
+  }
+
+  /**
+   * Vote-path timers: the vote batch was handed to the relay store. ENFORCE (or no check) has
+   * validated before this point, so the line is final; under MONITOR the validation runs after the
+   * window and the sweep finishes the line.
+   */
+  private void votePathVoted(RbContext ctx, long emitStartNanos) {
+    VotePathTimers t = votePathTimers;
+    if (t == null) {
+      return;
+    }
+    t.emitted(ctx.rbHash, System.nanoTime() - emitStartNanos);
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null || check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+      t.finish(ctx.rbHash, "voted");
+    }
+  }
+
+  /** Vote-path timers: a window ended without our vote, for {@code reason}. */
+  private void votePathDeclined(RbContext ctx, String reason) {
+    VotePathTimers t = votePathTimers;
+    if (t != null) {
+      t.declined(
+          ctx.rbHash, ctx.ebHash, ctx.announceSeenMillis, windowOpenWall(ctx.announceSlot), reason);
+    }
+  }
+
   /** W43-2: default-off closure-latency timers (see {@link LeiosClosureLatency}). */
   private final LeiosClosureLatency closureLatency = new LeiosClosureLatency();
 
@@ -3376,7 +3437,11 @@ public final class LeiosProducerService {
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
                   && now > deadline
                   && ctx.votedLocally) {
-                closureCheckOnce(ctx);
+                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
+                VotePathTimers t = votePathTimers;
+                if (t != null && checked != null && t.pending(ctx.rbHash)) {
+                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
+                }
               }
               if (now > deadline
                   && !ctx.votedLocally
@@ -3396,9 +3461,11 @@ public final class LeiosProducerService {
                   // tip miss.
                   skipNoLocalSeat.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "no-local-seat");
+                  votePathDeclined(ctx, "no-local-seat");
                 } else if (!ctx.sawTipMatchInWindow) {
                   long n = skipTipNotAnnouncer.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "tip-not-announcer");
+                  votePathDeclined(ctx, "tip-not-announcer");
                   if (n <= 3) {
                     // WP8 diagnostics: the first few FRESH misses carry enough to pinpoint a live
                     // freeze (which RB, when, and what the tip was at classification).
@@ -3418,6 +3485,7 @@ public final class LeiosProducerService {
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "no-closure");
+                  votePathDeclined(ctx, "no-closure");
                 } else if (!ctx.sawClosureInWindow && tipMovedOffAnnouncer(ctx)) {
                   // Observability-only label refinement (the 🌿 counter is IDENTICAL): the tip
                   // matched in-window but the chain moved past the announcer before closure+tip
@@ -3425,9 +3493,11 @@ public final class LeiosProducerService {
                   // legitimate enumerated non-vote the ledger accounts as CHAIN_MOVED_PAST.
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed-tip-moved");
+                  votePathDeclined(ctx, "window-missed-tip-moved");
                 } else {
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed");
+                  votePathDeclined(ctx, "window-missed");
                 }
                 // Vote-ledger: this rb's network tally at deadline passage — rides NO_CLOSURE
                 // rows so a network-wide diffusion failure self-documents (observability only).
@@ -4485,6 +4555,17 @@ public final class LeiosProducerService {
           ctx.announceSeenMillis == 0 ? -1 : ctx.closureHeldMillis - ctx.announceSeenMillis,
           txs,
           bytes);
+      VotePathTimers seenTimers = votePathTimers;
+      if (seenTimers != null) {
+        seenTimers.closureSeen(
+            ctx.rbHash,
+            ctx.ebHash,
+            txs,
+            bytes,
+            ctx.announceSeenMillis,
+            windowOpenWall(ctx.announceSlot),
+            ctx.closureHeldMillis);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           closureHeldRecord(
@@ -4508,6 +4589,7 @@ public final class LeiosProducerService {
         // Fail closed: not casting is recoverable (another honest seat still votes), helping
         // certify an invalid EB is not.
         ctx.closureInvalidObserved = true;
+        votePathDeclined(ctx, "closure-invalid");
         return;
       }
       // A later re-check (a new protocol-major parity under W42) can be VALID. Leaving the flag
@@ -4525,6 +4607,7 @@ public final class LeiosProducerService {
                 "🗳 vote window elapsed during the closure check, not casting: rb=%s"
                     + " announceSlot=%d",
                 shortHex(ctx.rbHash), ctx.announceSlot));
+        votePathDeclined(ctx, "window-elapsed-during-check");
         return;
       }
     }
@@ -4571,6 +4654,8 @@ public final class LeiosProducerService {
     // — bounded by this bean's own pools, the bound this contract already claims — and hands back
     // the remainder, which is drained below, after the hold is released.
     List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
+    final VotePathTimers pathTimers = votePathTimers;
+    final long[] signNanos = pathTimers == null ? null : new long[1]; // timers on only
     long reservedGeneration = -1L;
     LeiosRelayStore drainOwed = null;
     committeeLifecycle.readLock().lock();
@@ -4609,11 +4694,18 @@ public final class LeiosProducerService {
             ctx.reserveOwnIfFirst(
                 current,
                 poolHex,
-                () ->
-                    new DemoLeiosNotify.Vote(
-                        ctx.rbHash,
-                        voterId,
-                        BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
+                () -> {
+                  long signStart = signNanos == null ? 0L : System.nanoTime();
+                  DemoLeiosNotify.Vote signed =
+                      new DemoLeiosNotify.Vote(
+                          ctx.rbHash,
+                          voterId,
+                          BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash)));
+                  if (signNanos != null) {
+                    signNanos[0] += System.nanoTime() - signStart;
+                  }
+                  return signed;
+                });
         if (outcome.cast() == null) {
           continue; // already cast under this generation
         }
@@ -4648,11 +4740,16 @@ public final class LeiosProducerService {
       if (reserved.isEmpty()) {
         return;
       }
+      if (pathTimers != null) {
+        pathTimers.signed(ctx.rbHash, signNanos[0]);
+      }
+      final long emitStartNanos = pathTimers == null ? 0L : System.nanoTime();
       LeiosRelayStore ds = this.demoStore;
       if (ds == null) {
         // No demo wire: nothing is published, so there is no publication sequence for the tally to
         // agree with. Apply here, still inside the hold that chose the seats.
         applyOwnVotes(ctx, reserved, reservedGeneration, () -> {});
+        votePathVoted(ctx, emitStartNanos);
         return;
       }
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
@@ -4675,6 +4772,7 @@ public final class LeiosProducerService {
           reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver))) {
         drainOwed = ds; // we are the log's drainer; the rest of it is drained below, unlocked
       }
+      votePathVoted(ctx, emitStartNanos);
     } finally {
       committeeLifecycle.readLock().unlock();
       if (drainOwed != null) {
@@ -4818,6 +4916,8 @@ public final class LeiosProducerService {
         }
       }
       long startNanos = System.nanoTime();
+      final VotePathTimers pathTimers = votePathTimers;
+      VotePathTimers.TxSink txSink = null;
       List<byte[]> closure = heldClosureBytes(ctx);
       LeiosVoteClosureCheck.Outcome outcome;
       if (closure == null) {
@@ -4830,12 +4930,24 @@ public final class LeiosProducerService {
             LeiosVoteClosureCheck.Outcome.unavailable("not judged: announcer ledger not captured");
       } else {
         try {
+          if (pathTimers != null) {
+            txSink = pathTimers.openTxSink(); // per-tx apply nanos, reduced once below
+          }
           outcome = check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
         } catch (RuntimeException e) {
           outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+        } finally {
+          if (pathTimers != null) {
+            pathTimers.closeTxSink();
+          }
         }
       }
-      long micros = (System.nanoTime() - startNanos) / 1_000;
+      long elapsedNanos = System.nanoTime() - startNanos;
+      long micros = elapsedNanos / 1_000;
+      if (pathTimers != null && closure != null) {
+        pathTimers.validated(
+            ctx.rbHash, elapsedNanos, txSink, check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE);
+      }
       closureLatency.closureValidated(micros);
       voteChecksRun.incrementAndGet();
       voteCheckMicrosTotal.addAndGet(micros);

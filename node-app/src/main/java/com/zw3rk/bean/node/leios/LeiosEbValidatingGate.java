@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -603,8 +604,13 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       DijkstraTx.DecodedTransaction[] decodedTxs,
       RuntimeException[] decodeErrors) {
     LedgerHandle work = base;
+    // Vote-path timers (default off): null unless a vote-time check opened a per-tx sink on THIS
+    // thread, so the fold path pays one volatile read and a ThreadLocal miss per closure.
+    VotePathTimers pathTimers = VotePathTimers.active();
+    VotePathTimers.TxSink txSink = pathTimers == null ? null : pathTimers.currentTxSink();
     for (int index = 0; index < closure.size(); index++) {
       byte[] txBytes = closure.get(index);
+      long txStartNanos = txSink == null ? 0L : System.nanoTime();
       try {
         if (applier instanceof LedgerHandleTxApplier lha) {
           RuntimeException decodeError = decodeErrors[index];
@@ -614,6 +620,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
           work = lha.applyDecoded(work, decodedTxs[index]);
         } else {
           work = applier.apply(work, txBytes);
+        }
+        if (txSink != null) {
+          txSink.add(System.nanoTime() - txStartNanos);
         }
       } catch (ValidationException invalid) {
         // The threat: a decodable tx that violates a phase-1 rule (double-spend / bad witness / …).

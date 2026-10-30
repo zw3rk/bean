@@ -2283,6 +2283,7 @@ public final class LeiosEbFollower {
           replyItem = fetch.receiveItem(Math.min(replyTimeoutNanos, budgetLeftNanos));
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
+          traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, false);
           logCloseShape(
               fetch,
               point,
@@ -2303,6 +2304,7 @@ public final class LeiosEbFollower {
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
+        traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, true);
         // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
         if (!(checkBody(point, () -> decodeFetchReply(replyItem, wire))
             instanceof DemoLeiosFetch.BlockTxs reply)) {
@@ -2406,6 +2408,10 @@ public final class LeiosEbFollower {
       // `bodies` is freshly filled here from this pull's decoded replies, which nothing else
       // retains — hand it over without re-cloning every body.
       store.putTxsOwned(point, bodies);
+      VotePathTimers held = VotePathTimers.active();
+      if (held != null) {
+        held.fetchHeld(point.ebHash()); // the last byte is held: the end of the fetch phase
+      }
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
@@ -2699,6 +2705,22 @@ public final class LeiosEbFollower {
             + fetch.isOpen()
             + " cause="
             + cause.getMessage());
+  }
+
+  /** Vote-path timers (default off): one sub-request of a closure pull finished. */
+  private static void traceRequest(
+      MuxChannel fetch, DemoPoint point, int txs, long bytes, long startNanos, boolean ok) {
+    VotePathTimers t = VotePathTimers.active();
+    if (t == null) {
+      return;
+    }
+    String peer;
+    try {
+      peer = fetch.mux().peerLabel();
+    } catch (RuntimeException unavailable) {
+      peer = "?"; // a diagnostic never throws into the fetch path
+    }
+    t.fetchRequest(point.ebHash(), peer, txs, bytes, startNanos, ok);
   }
 
   /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */
