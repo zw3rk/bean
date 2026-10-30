@@ -2654,9 +2654,14 @@ public final class LeiosProducerService {
   /** The wall-clock instant the fixed vote window opens for {@code announceSlot}; 0 = unknown. */
   private long windowOpenWall(long announceSlot) {
     java.util.function.LongUnaryOperator clock = slotStartMillis;
-    return clock == null
-        ? 0L
-        : clock.applyAsLong(paramsAt(announceSlot).fixedVotingOpensAt(announceSlot));
+    if (clock == null) {
+      return 0L;
+    }
+    try {
+      return clock.applyAsLong(paramsAt(announceSlot).fixedVotingOpensAt(announceSlot));
+    } catch (RuntimeException unknown) {
+      return 0L; // a diagnostic never throws into the vote path: readyBeforeWindow reads n/a
+    }
   }
 
   /**

@@ -106,8 +106,12 @@ public final class VotePathTimers {
     long pulseHeldWall; // first pulse that saw the closure (fallback for "held")
     boolean validated;
     long validateNanos;
-    long[] perTxNanos;
+    // Reduced at validated() time so a retained record holds three longs, not the whole array.
+    long perTxP50;
+    long perTxP99;
+    long perTxMax;
     int perTxCount;
+    long emitWall; // when the batch was handed over; the end of announce-to-vote
     boolean validateOnPath;
     long signNanos = -1;
     long emitNanos = -1;
@@ -280,8 +284,12 @@ public final class VotePathTimers {
       v.validateNanos = nanos;
       v.validateOnPath = onPath;
       if (perTx != null && perTx.n > 0) {
-        v.perTxNanos = Arrays.copyOf(perTx.ns, perTx.n);
-        v.perTxCount = perTx.n;
+        long[] t = Arrays.copyOf(perTx.ns, perTx.n);
+        Arrays.sort(t);
+        v.perTxP50 = pct(t, 50);
+        v.perTxP99 = pct(t, 99);
+        v.perTxMax = t[t.length - 1];
+        v.perTxCount = t.length;
       }
     }
   }
@@ -296,7 +304,9 @@ public final class VotePathTimers {
   /** The vote batch was handed to the relay store / backhaul in {@code nanos}. */
   public void emitted(byte[] rbHash, long nanos) {
     synchronized (lock) {
-      voteFor(rbHash).emitNanos = nanos;
+      Vote v = voteFor(rbHash);
+      v.emitNanos = nanos;
+      v.emitWall = wallMillis.getAsLong();
     }
   }
 
@@ -442,16 +452,14 @@ public final class VotePathTimers {
       validateMs = v.validateNanos / 1_000_000L;
       sb.append(" validate=").append(validateMs);
       if (v.perTxCount > 0) {
-        long[] t = v.perTxNanos.clone();
-        Arrays.sort(t);
         sb.append(" (perTx p50=")
-            .append(pct(t, 50) / 1_000)
+            .append(v.perTxP50 / 1_000)
             .append(" p99=")
-            .append(pct(t, 99) / 1_000)
+            .append(v.perTxP99 / 1_000)
             .append(" max=")
-            .append(t[t.length - 1] / 1_000)
+            .append(v.perTxMax / 1_000)
             .append("µs n=")
-            .append(t.length);
+            .append(v.perTxCount);
       } else {
         sb.append(" (perTx n/a");
       }
@@ -477,8 +485,9 @@ public final class VotePathTimers {
     sb.append(" outcome=").append(outcome);
 
     long total = -1;
-    if (v.announceSeenWall != 0 && v.emitNanos >= 0) {
-      total = Math.max(0, wallMillis.getAsLong() - v.announceSeenWall);
+    if (v.announceSeenWall != 0 && v.emitWall != 0 && outcome.equals("voted")) {
+      // Stamped at emit, not at finish: under MONITOR the line is finished after the deadline.
+      total = Math.max(0, v.emitWall - v.announceSeenWall);
     }
     // Fold into the summary.
     add(0, a2f);

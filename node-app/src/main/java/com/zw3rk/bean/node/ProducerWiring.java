@@ -3688,7 +3688,14 @@ final class ProducerWiring {
       // 149ms), which is a large fraction of a race that certificates settle in well under a
       // second.
       // Vote-path timers (default off) date the vote-window open from the slot clock.
-      leios.setSlotStartMillis(slot -> forgeSlotClock.startOf(slot).toEpochMilli());
+      leios.setSlotStartMillis(
+          slot -> {
+            try {
+              return forgeSlotClock.startOf(slot).toEpochMilli();
+            } catch (RuntimeException outOfRange) {
+              return 0L; // diagnostic only: the window-open stamp reads n/a
+            }
+          });
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

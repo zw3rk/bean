@@ -277,8 +277,17 @@ final class LeiosVotePathTimersTest {
     h.svc.onVoteTick(1004);
     assertFalse(h.diffused.isEmpty());
     assertTrue(h.lines.isEmpty(), "MONITOR validates after the window: " + h.lines);
+    try {
+      Thread.sleep(400); // the sweep finishes the line well after the vote left
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
     h.svc.onVoteTick(1009); // window closed: the sweep runs the monitor check
     assertEquals(1, h.lines.size(), h.lines.toString());
+    // total is announce->emit, not announce->finish: it must not include the 400 ms sweep delay.
+    String summary = VotePathTimers.active().summaryNow();
+    long total = Long.parseLong(summary.replaceAll(".* total\\(ms\\)=p50:(\\d+)/.*", "$1"));
+    assertTrue(total < 300, summary);
     assertTrue(h.lines.get(0).contains("validateOnPath=no(post-vote monitor)"), h.lines.get(0));
     assertTrue(h.lines.get(0).contains("outcome=voted"), h.lines.get(0));
   }
