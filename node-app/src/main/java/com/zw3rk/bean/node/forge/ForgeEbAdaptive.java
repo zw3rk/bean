@@ -218,25 +218,65 @@ public final class ForgeEbAdaptive {
   public record Decision(String action, String reason, long wouldBefore, long wouldAfter) {}
 
   /**
-   * What the network estimator ({@link ForgeEbNetworkStats}) says the network certifies in time: an
-   * EB of up to {@code txs} transactions / {@code bytes} closure bytes. 0 = no target; {@link
-   * Long#MAX_VALUE} = no upper edge (the controller clamps to its ceiling).
+   * What the network estimator ({@link ForgeEbNetworkStats}) says, per dimension, in two parts:
+   *
+   * <ul>
+   *   <li>the RAISE GOAL: the upper edge of the largest bucket that passes (0 = none; {@link
+   *       Long#MAX_VALUE} = the open top bucket, the controller clamps it): the most the would-cap
+   *       may be raised toward;
+   *   <li>the CEILING: the lower edge of the first bucket that fails ({@link Long#MAX_VALUE} =
+   *       none; 0 = even the smallest bucket fails, which the controller floors). Only a bucket that
+   *       failed with enough samples is a ceiling: sizes nobody has produced are untested, not
+   *       unsafe.
+   * </ul>
    */
-  public record NetTarget(long txs, long bytes) {
-    public static final NetTarget NONE = new NetTarget(0, 0);
+  public record NetTarget(long raiseTxs, long ceilTxs, long raiseBytes, long ceilBytes) {
+    public static final NetTarget NONE =
+        new NetTarget(0, Long.MAX_VALUE, 0, Long.MAX_VALUE);
 
-    /** {@code txs/bytes} for the log, {@code none} / {@code max} for the ends. */
+    /** A raise goal with no ceiling (tests, and the common no-failure case). */
+    public static NetTarget goal(long txs, long bytes) {
+      return new NetTarget(txs, Long.MAX_VALUE, bytes, Long.MAX_VALUE);
+    }
+
+    /** {@code goal/ceiling} per dimension for the log. */
     public String text() {
-      return edge(txs) + "txs/" + edge(bytes) + "B";
+      return edge(raiseTxs)
+          + "/"
+          + edge(ceilTxs)
+          + "txs "
+          + edge(raiseBytes)
+          + "/"
+          + edge(ceilBytes)
+          + "B";
     }
 
     private static String edge(long v) {
-      return v == 0 ? "none" : v == Long.MAX_VALUE ? "max" : Long.toString(v);
+      return v == 0 ? "-" : v == Long.MAX_VALUE ? "max" : Long.toString(v);
+    }
+  }
+
+  /** Whether the network target moves the would-cap: {@code off}, {@code shadow}, {@code apply}. */
+  public enum Steer {
+    OFF,
+    SHADOW,
+    APPLY;
+
+    /** Absent or unknown is the safe default off (count first, then flip). */
+    public static Steer parse(String text) {
+      if (text == null) {
+        return OFF;
+      }
+      return switch (text.trim().toLowerCase(Locale.ROOT)) {
+        case "shadow" -> SHADOW;
+        case "apply" -> APPLY;
+        default -> OFF;
+      };
     }
   }
 
   /** How the would-cap follows the network target. */
-  public record NetSteer(boolean enabled, long stepTxs, long stepBytes, long cooldownMs) {}
+  public record NetSteer(Steer mode, long stepTxs, long stepBytes, long cooldownMs) {}
 
   private final Config config;
   private final Path stateFile;
@@ -246,7 +286,7 @@ public final class ForgeEbAdaptive {
   private volatile long wouldBytes;
   private int run;
   private volatile NetTarget netTarget = NetTarget.NONE;
-  private volatile NetSteer netSteer = new NetSteer(false, 500, 512L * 1024, 3_600_000);
+  private volatile NetSteer netSteer = new NetSteer(Steer.OFF, 500, 512L * 1024, 3_600_000);
   private java.util.function.LongSupplier clock = System::currentTimeMillis;
   /** Guarded by {@code this}: when our own EB last cut the cap (network raises wait after it). */
   private long lastCutMillis = Long.MIN_VALUE / 2;
@@ -465,58 +505,92 @@ public final class ForgeEbAdaptive {
   }
 
   /**
-   * Never above the network target: when steering is on and a target exists, a would-cap above it
-   * (an own raise, or a target that fell) comes down to it, at most to the floor. Returns the
-   * reason suffix. Called with the monitor held.
+   * Whether the network target may move the would-cap: never when steering is off; with steering
+   * {@code shadow} only while this controller is itself shadow (nothing reaches the forge);
+   * {@code apply} is the explicit opt-in that lets it move an applied cap.
+   */
+  private boolean steerActive() {
+    return switch (netSteer.mode()) {
+      case OFF -> false;
+      case SHADOW -> config.mode() != Mode.APPLY;
+      case APPLY -> true;
+    };
+  }
+
+  /** The highest tx would-cap a network raise may reach: shadow mode never learns past fixed+step. */
+  private long raiseLimitTxs() {
+    long fixed = configuredTxs.getAsLong();
+    return config.mode() == Mode.SHADOW && fixed > 0
+        ? Math.min(config.ceilingTxs(), fixed + config.raiseTxs())
+        : config.ceilingTxs();
+  }
+
+  /** As {@link #raiseLimitTxs} for the byte cap. */
+  private long raiseLimitBytes() {
+    return config.mode() == Mode.SHADOW && config.startBytes() > 0
+        ? Math.min(config.bytesCeiling(), config.startBytes() + netSteer.stepBytes())
+        : config.bytesCeiling();
+  }
+
+  /**
+   * The network's CEILING: the lower edge of the first bucket that fails, so a would-cap above it
+   * comes down to it (at most to the floor). Absence of data above a size is no ceiling. Applied
+   * after every own decision; an own raise is held at the ceiling, not at the raise goal. Returns
+   * the reason suffix. Called with the monitor held.
    */
   private String clampToNetwork() {
-    NetSteer steer = netSteer;
     NetTarget t = netTarget;
-    if (!steer.enabled()) {
+    if (!steerActive()) {
       return "";
     }
     String note = "";
-    if (t.txs() > 0 && wouldTxs > Math.max(config.floorTxs(), t.txs())) {
-      wouldTxs = Math.max(config.floorTxs(), t.txs());
+    if (wouldTxs > Math.max(config.floorTxs(), t.ceilTxs())) {
+      wouldTxs = Math.max(config.floorTxs(), t.ceilTxs());
       note = ":net-capped";
     }
-    if (t.bytes() > 0 && wouldBytes > Math.max(config.bytesFloor(), t.bytes())) {
-      wouldBytes = Math.max(config.bytesFloor(), t.bytes());
+    if (wouldBytes > 0 && wouldBytes > Math.max(config.bytesFloor(), t.ceilBytes())) {
+      wouldBytes = Math.max(config.bytesFloor(), t.ceilBytes());
       note = ":net-capped";
     }
     return note;
   }
 
   /**
-   * The network estimator's periodic review: remember the target and move the would-cap toward it.
-   * Down is immediate (never above the target); up is bounded to one step per review and waits out
-   * {@link NetSteer#cooldownMs} after one of OUR EBs cut the cap, so a network that looks roomy
-   * cannot undo what our own miss just taught. Our own AIMD is untouched: it still cuts at once on
-   * any own miss. Returns the would-cap after.
+   * The network estimator's periodic review: remember the target and, when steering is active, move
+   * the would-cap. Down to the ceiling is immediate. Up toward the raise goal (the upper edge of
+   * the largest passing bucket) is bounded to one step per review, never past the raise goal, the
+   * ceiling or (in shadow) the fixed cap plus one own step, and waits out {@link
+   * NetSteer#cooldownMs} after one of OUR EBs cut the cap, so a network that looks roomy cannot
+   * undo what our own miss just taught. Our own AIMD is untouched: it still cuts at once on any
+   * own miss. Returns the would-cap after.
    */
   public synchronized long onNetworkReview(NetTarget target, long nowMillis) {
     netTarget = target;
-    NetSteer steer = netSteer;
-    if (!steer.enabled()) {
+    if (!steerActive()) {
       return wouldTxs;
     }
+    NetSteer steer = netSteer;
     long beforeTxs = wouldTxs;
     long beforeBytes = wouldBytes;
     boolean cooled = nowMillis - lastCutMillis >= steer.cooldownMs();
-    if (target.txs() > 0) {
-      long goal = Math.max(config.floorTxs(), Math.min(config.ceilingTxs(), target.txs()));
-      if (wouldTxs > goal) {
-        wouldTxs = goal;
-      } else if (wouldTxs < goal && cooled) {
+    long ceilTxs = Math.max(config.floorTxs(), target.ceilTxs());
+    if (wouldTxs > ceilTxs) {
+      wouldTxs = ceilTxs;
+    } else if (target.raiseTxs() > 0 && cooled) {
+      long goal = Math.min(Math.min(target.raiseTxs(), ceilTxs), raiseLimitTxs());
+      if (wouldTxs < goal) {
         wouldTxs = Math.min(goal, wouldTxs + steer.stepTxs());
       }
     }
-    if (target.bytes() > 0 && wouldBytes > 0) {
-      long goal = Math.max(config.bytesFloor(), Math.min(config.bytesCeiling(), target.bytes()));
-      if (wouldBytes > goal) {
-        wouldBytes = goal;
-      } else if (wouldBytes < goal && cooled) {
-        wouldBytes = Math.min(goal, wouldBytes + steer.stepBytes());
+    if (wouldBytes > 0) {
+      long ceilBytes = Math.max(config.bytesFloor(), target.ceilBytes());
+      if (wouldBytes > ceilBytes) {
+        wouldBytes = ceilBytes;
+      } else if (target.raiseBytes() > 0 && cooled) {
+        long goal = Math.min(Math.min(target.raiseBytes(), ceilBytes), raiseLimitBytes());
+        if (wouldBytes < goal) {
+          wouldBytes = Math.min(goal, wouldBytes + steer.stepBytes());
+        }
       }
     }
     if (wouldTxs != beforeTxs || wouldBytes != beforeBytes) {
@@ -631,6 +705,8 @@ public final class ForgeEbAdaptive {
                 + stateFile
                 + " came from shadow; apply starts at the fixed cap "
                 + config.startTxs());
+        // A fresh apply start must not let the network raise at once: the cooldown starts now.
+        lastCutMillis = clock.getAsLong();
         return;
       }
       long w = Long.parseLong(p.getProperty("would", "").trim());

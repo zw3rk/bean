@@ -1182,6 +1182,26 @@ public final class LeiosRelayStore implements LeiosServable {
     return Optional.of(txs);
   }
 
+  /**
+   * The size of the held closure as {@code {txCount, totalBytes}}, without {@link #txsFor}'s
+   * reference check (no hashing): for statistics that only need how big the closure is, never to
+   * fold or serve it. Empty when no closure is held.
+   */
+  public Optional<long[]> closureSize(long slot, byte[] ebHash) {
+    if (ebHash == null) {
+      return Optional.empty();
+    }
+    List<byte[]> txs = ebTxs.get(new DemoPoint(slot, ebHash));
+    if (txs == null || txs.isEmpty()) {
+      return Optional.empty();
+    }
+    long bytes = 0;
+    for (byte[] tx : txs) {
+      bytes += tx.length;
+    }
+    return Optional.of(new long[] {txs.size(), bytes});
+  }
+
   /** Whether {@code txs} are exactly the EB's ordered references, by hash and position. */
   private static boolean referencesMatch(DemoLeiosFetch.Block eb, List<byte[]> txs) {
     List<DemoLeiosFetch.TxRef> refs = eb.references();

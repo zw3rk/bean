@@ -55,6 +55,8 @@ class LeiosEbNetworkTrackerTest {
   LeiosEbNetworkTrackerTest() {
     Map<String, String> props = new HashMap<>();
     props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
+    props.put("cardano.bean.forge.ebNetwork.calibMin", "5");
+    props.put("cardano.bean.forge.ebNetwork.steer", "shadow");
     controller =
         new ForgeEbAdaptive(
             ForgeEbAdaptive.Config.fromProperties(props::get, CAP, 0), null, () -> CAP);
@@ -133,11 +135,12 @@ class LeiosEbNetworkTrackerTest {
     assertEquals(4000, bucket().p90Ms());
     assertEquals(0, controller.evaluated(), "only our own EBs teach the controller");
     assertEquals(0, tracker.pendingCount());
-    assertTrue(stats.summaryLine().contains(" certified=1 "), stats.summaryLine());
+    assertTrue(stats.summaryLine().contains("all=[cert=1 "), stats.summaryLine());
   }
 
   /** Five certified EBs at bean's tally 0.60 of tau 0.75: calibration 0.80 (bean undercounts). */
   private void calibrate() {
+    tally.set(new LeiosEbAdaptiveTracker.Tally(40, 0.60, 0.75));
     for (int i = 1; i <= 5; i++) {
       otherEb(i, 3000, 30, true);
     }
@@ -154,6 +157,7 @@ class LeiosEbNetworkTrackerTest {
     ForgeEbNetworkStats.BucketStat b = bucket();
     assertEquals(1, b.tallyBelowTau(), 1e-9);
     assertEquals(5.0 / 6.0, b.certRate(), 1e-9);
+    assertEquals(5.0 / 6.0, b.steerRate(), 1e-9);
   }
 
   @Test
@@ -165,9 +169,10 @@ class LeiosEbNetworkTrackerTest {
     otherEb(10, 3000, 30, false);
     decide();
     ForgeEbNetworkStats.BucketStat b = bucket();
-    assertEquals(1, b.notEmbedded(), 1e-9);
+    assertEquals(1, b.notEmbeddedCalibrated(), 1e-9, "suggested by the calibration only");
     assertEquals(0, b.tallyBelowTau(), 1e-9);
-    assertEquals(1.0, b.certRate(), 1e-9);
+    assertEquals(1.0, b.certRate(), 1e-9, "the diagnostic rate leaves it out");
+    assertEquals(5.0 / 6.0, b.steerRate(), 1e-9, "steering counts an unproven one as a miss");
   }
 
   @Test
@@ -176,17 +181,34 @@ class LeiosEbNetworkTrackerTest {
     otherEb(1, 3000, 30, false);
     decide();
     assertEquals(0, bucket().count(), 1e-9);
-    assertTrue(stats.summaryLine().contains("uncalibrated=1"), stats.summaryLine());
+    assertTrue(stats.summaryLine().contains("all=[cert=0 below-tau=0 not-embedded=0 not-embedded-cal=0 uncal=1]"), stats.summaryLine());
   }
 
   @Test
-  void aChildWeForgedWithoutACertificateIsNotEmbeddedNotAMiss() {
+  void aChildWeForgedIsNotEmbeddedOnlyWhenOurTallyReachedTau() {
+    // Bean's tally 0.20: bean heard too few votes to say anything. Uncalibrated: counted only.
     tally.set(new LeiosEbAdaptiveTracker.Tally(40, 0.20, 0.75));
-    otherEb(1, 3000, 30, false);
-    tracker.noteForged(h(201), CHILD);
+    otherEb(30, 3000, 30, false);
+    tracker.noteForged(h(230), CHILD);
+    decide();
+    assertEquals(0, bucket().notEmbedded(), 1e-9);
+    assertEquals(0, bucket().count(), 1e-9);
+
+    // Calibrated, a forged child with a tally far below tau is a tally miss, not a decline.
+    calibrate();
+    tally.set(new LeiosEbAdaptiveTracker.Tally(40, 0.30, 0.75));
+    otherEb(21, 3000, 30, false);
+    tracker.noteForged(h(221), CHILD);
+    decide();
+    assertEquals(1, bucket().tallyBelowTau(), 1e-9);
+    assertEquals(0, bucket().notEmbedded(), 1e-9);
+
+    // Our tally reached tau and we still embedded nothing: proven not-embedded.
+    tally.set(new LeiosEbAdaptiveTracker.Tally(70, 0.80, 0.75));
+    otherEb(22, 3000, 30, false);
+    tracker.noteForged(h(222), CHILD);
     decide();
     assertEquals(1, bucket().notEmbedded(), 1e-9);
-    assertEquals(0, bucket().tallyBelowTau(), 1e-9);
   }
 
   @Test
@@ -214,7 +236,17 @@ class LeiosEbNetworkTrackerTest {
     for (int i = 0; i < 17; i++) {
       assertEquals(0, stats.txStats().get(i).count(), 1e-9);
     }
-    assertTrue(stats.summaryLine().contains("unsized=1"), stats.summaryLine());
+    assertTrue(stats.summaryLine().contains("unsized=[cert=1 "), stats.summaryLine());
+  }
+
+  @Test
+  void aClosureThatArrivesJustBeforeTheDecisionStillSizesTheEb() {
+    otherEb(1, 3000, 30, true);
+    sizes.clear();
+    tracker.tick(DEADLINE + 1); // snapshot; no closure yet
+    sizes.put(hex(h(1)), new LeiosEbAdaptiveTracker.Size(1200, 1_000_000));
+    tracker.tick(EVAL + 1); // the decision tick asks once more
+    assertEquals(1, bucket().certified(), 1e-9);
   }
 
   @Test
@@ -250,7 +282,9 @@ class LeiosEbNetworkTrackerTest {
     assertEquals(1, controller.evaluated());
     assertEquals(1000, controller.wouldTxs(), "an own miss still cuts at once");
     assertEquals(0, stats.txStats().get(4).count(), 1e-9, "uncalibrated: counted, not sampled");
-    assertTrue(stats.summaryLine().contains("uncalibrated=1"), stats.summaryLine());
+    assertTrue(
+        stats.summaryLine().contains("own=[cert=0 below-tau=0 not-embedded=0 not-embedded-cal=0 uncal=1]"),
+        stats.summaryLine());
   }
 
   @Test
@@ -281,16 +315,71 @@ class LeiosEbNetworkTrackerTest {
   }
 
   @Test
-  void theReviewSteersTheControllerOnTheTick() {
-    // Enough certified 1000-1500 EBs for a target of 1500; the would-cap (2000) comes down to it.
+  void aRaiseGoalAloneNeverLowersTheWouldCapOnTheTick() {
+    // 1000-1500 passes: the raise goal is 1500, but nothing has failed, so no ceiling. The
+    // would-cap (2000) is NOT pulled down to the goal: sizes above it are untested, not unsafe.
     for (int i = 1; i <= 25; i++) {
       stats.record(ForgeEbNetworkStats.Kind.CERTIFIED, 1200, 1_000_000, 0.8, 2000, 3000);
     }
     otherEb(1, 3000, 30, true);
     decide();
-    assertEquals(1500, controller.netTarget().txs());
-    assertEquals(1_048_576, controller.netTarget().bytes());
-    assertEquals(1500, controller.wouldTxs(), "never above the target");
+    assertEquals(1500, controller.netTarget().raiseTxs());
+    assertEquals(Long.MAX_VALUE, controller.netTarget().ceilTxs());
+    assertEquals(1_048_576, controller.netTarget().raiseBytes());
+    assertEquals(CAP, controller.wouldTxs());
     assertEquals(CAP, controller.appliedTxs(), "shadow: the forge still uses the fixed cap");
+  }
+
+  @Test
+  void aFailingBucketBecomesACeilingTheWouldCapComesDownTo() {
+    for (int i = 1; i <= 25; i++) {
+      stats.record(ForgeEbNetworkStats.Kind.CERTIFIED, 1200, 1_000_000, 0.8, 2000, 3000);
+    }
+    for (int i = 1; i <= 10; i++) {
+      stats.record(ForgeEbNetworkStats.Kind.CERTIFIED, 1700, 1_400_000, 0.8, 2000, 3000);
+    }
+    for (int i = 1; i <= 15; i++) {
+      stats.record(ForgeEbNetworkStats.Kind.TALLY_BELOW_TAU, 1700, 1_400_000, 0.1, 2000, 3000);
+    }
+    otherEb(1, 3000, 30, true);
+    decide();
+    assertEquals(1500, controller.netTarget().raiseTxs());
+    assertEquals(1500, controller.netTarget().ceilTxs());
+    assertEquals(1500, controller.wouldTxs(), "never above the failing bucket's lower edge");
+    assertEquals(CAP, controller.appliedTxs(), "shadow: the forge still uses the fixed cap");
+  }
+
+  @Test
+  void steeringDefaultsToOffSoTheTargetOnlyReports() {
+    Map<String, String> props = new HashMap<>();
+    props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
+    ForgeEbAdaptive off =
+        new ForgeEbAdaptive(
+            ForgeEbAdaptive.Config.fromProperties(props::get, CAP, 0), null, () -> CAP);
+    new LeiosEbAdaptiveTracker(
+        off,
+        rb -> Optional.of(tally.get()),
+        new LeiosEbAdaptiveTracker.Window() {
+          public long deadlineSlot(long a) {
+            return a + 7;
+          }
+
+          public long certificationGap(long a) {
+            return GAP;
+          }
+
+          public boolean mayCertify(long a, long c) {
+            return true;
+          }
+        },
+        slot -> slot * 1000,
+        rb -> true,
+        rb -> Optional.empty(),
+        () -> CAP,
+        new ForgeEbNetworkStats(ForgeEbNetworkStats.Config.fromProperties(props::get), null, wall::get),
+        rb -> Optional.empty(),
+        wall::get);
+    off.onNetworkReview(new ForgeEbAdaptive.NetTarget(0, 1000, 0, Long.MAX_VALUE), wall.get());
+    assertEquals(CAP, off.wouldTxs(), "steer defaults to off");
   }
 }

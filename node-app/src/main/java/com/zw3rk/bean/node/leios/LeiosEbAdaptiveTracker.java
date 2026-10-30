@@ -82,9 +82,6 @@ public final class LeiosEbAdaptiveTracker {
   /** Slots a pending EB may wait for its announcement or its child before it is given up. */
   static final long EXPIRE_SLOTS = 600;
 
-  /** Times the size of another pool's EB is asked for before it is given up as unsized. */
-  static final int MAX_SIZE_TRIES = 8;
-
   /** Slots after the child's slot before its fold is assumed to have run. */
   static final long FOLD_SLOTS = 2;
 
@@ -155,7 +152,6 @@ public final class LeiosEbAdaptiveTracker {
     final List<Long> offsetsMs = new ArrayList<>();
     // The fields below are touched only by tick (one at a time).
     long firstSeenTick = -1;
-    int sizeTries;
     Tally atDeadline;
     double maxFraction;
 
@@ -423,6 +419,12 @@ public final class LeiosEbAdaptiveTracker {
     }
   }
 
+  private ForgeEbNetworkStats.Kind classifyForNetwork(Pending p, double tau) {
+    return network == null
+        ? null
+        : network.classifyMiss(tau > 0 ? p.maxFraction / tau : Double.NaN);
+  }
+
   /** Feed the network estimator one decided EB. {@code kind} null = nothing to say. */
   private void recordNetwork(
       Pending p, ForgeEbNetworkStats.Kind kind, long[] offsets, double tau) {
@@ -432,7 +434,7 @@ public final class LeiosEbAdaptiveTracker {
     long p50 = ForgeEbNetworkStats.percentile(offsets, 0.5);
     long p90 = ForgeEbNetworkStats.percentile(offsets, 0.9);
     double tallyOverTau = tau > 0 ? p.maxFraction / tau : Double.NaN;
-    network.record(kind, p.txs, p.bytes, tallyOverTau, p50, p90);
+    network.record(kind, p.txs, p.bytes, tallyOverTau, p50, p90, p.own);
     LOG.log(
         System.Logger.Level.DEBUG,
         "📐 eb-network: eb="
@@ -518,9 +520,10 @@ public final class LeiosEbAdaptiveTracker {
         }
       }
       long evalSlot = deadline + window.certificationGap(p.announceSlot);
-      if (!p.own && p.txs < 0 && sizes != null && p.sizeTries++ < MAX_SIZE_TRIES) {
-        // Another pool's EB: its size is whatever closure this node holds for it. Asked a few
-        // times only, so a closure that never arrives costs a few probes, not one a slot.
+      if (!p.own && p.txs < 0 && sizes != null) {
+        // Another pool's EB: its size is whatever closure this node holds for it. Asked on every
+        // tick until the decision (the closure can arrive any time before it) and at the decision
+        // itself; the probe is a plain size read.
         sizes
             .at(rb)
             .ifPresent(
@@ -581,12 +584,17 @@ public final class LeiosEbAdaptiveTracker {
           why = "its child at slot " + c.slot() + " could not certify (gap or epoch rule)";
         } else if (forged.containsKey(key(c.hash()))) {
           why = "its child is a block we forged without a certificate";
-          netKind = ForgeEbNetworkStats.Kind.NOT_EMBEDDED;
+          // Bean declining to embed proves nothing about the votes unless bean's own tally
+          // reached tau; otherwise judge it like any miss (bean may simply have heard too few).
+          netKind =
+              p.maxFraction >= tau
+                  ? ForgeEbNetworkStats.Kind.NOT_EMBEDDED
+                  : classifyForNetwork(p, tau);
         } else if (p.maxFraction >= tau) {
           why = "bean's tally reached tau but no certificate was seen";
           netKind = ForgeEbNetworkStats.Kind.NOT_EMBEDDED;
-        } else if (network != null) {
-          netKind = network.classifyMiss(tau > 0 ? p.maxFraction / tau : Double.NaN);
+        } else {
+          netKind = classifyForNetwork(p, tau);
         }
         if (why != null) {
           drop(entry.getKey(), p);

@@ -2396,7 +2396,7 @@ final class ProducerWiring {
                 + " maxP90Ms="
                 + netConfig.maxP90Ms()
                 + " steer="
-                + netConfig.steer().enabled());
+                + netConfig.steer().mode());
       }
     }
     leios.setEbAdaptive(

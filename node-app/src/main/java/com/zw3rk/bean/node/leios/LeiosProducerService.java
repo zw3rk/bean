@@ -623,9 +623,13 @@ public final class LeiosProducerService {
     if (ctx == null) {
       return Optional.empty();
     }
-    List<byte[]> closure = heldClosureBytes(ctx);
+    // Size only: the demo store's closureSize does no reference hashing (txsFor does), so this is
+    // cheap enough for the vote pulse.
+    List<byte[]> closure = ebTxsByHash.get(ctx.ebHash);
     if (closure == null) {
-      return Optional.empty();
+      LeiosRelayStore ds = this.demoStore;
+      Optional<long[]> sized = ds == null ? Optional.empty() : ds.closureSize(ctx.announceSlot, ctx.ebHash);
+      return sized.map(s -> new LeiosEbAdaptiveTracker.Size((int) s[0], s[1]));
     }
     long bytes = 0;
     for (byte[] tx : closure) {

@@ -45,26 +45,28 @@ import java.util.function.LongSupplier;
  * closure bytes), a bounded ring of decayed samples and derives from them:
  *
  * <ul>
- *   <li><b>certified rate</b> = certified / (certified + tally-below-tau). A not-embedded outcome
- *       (the votes sufficed but the next forger did not include the certificate: bean's own
- *       proven-rule decline, or another implementation) is a forger's choice, not the EB's size,
- *       so it is NOT a miss and stays out of this rate;
- *   <li><b>embed rate</b> = certified / (certified + not-embedded);
- *   <li><b>p90 arrival</b>: the decayed median, over the bucket's EBs, of each EB's own p90 vote
- *       arrival (milliseconds after the slot onset);
+ *   <li><b>certified rate</b> (diagnostic) = certified / (certified + tally-below-tau);
+ *   <li><b>steer rate</b> = certified / (certified + tally-below-tau + calibration-split
+ *       not-embedded). A not-embedded outcome PROVEN by bean's own tally (it reached tau) is a
+ *       forger's choice and stays out; one that is only SUGGESTED by the calibration is uncertain
+ *       and counts as a miss for steering;
+ *   <li><b>embed rate</b> = certified / (certified + every not-embedded);
+ *   <li><b>p90 arrival</b>: the decayed 90th percentile, over the bucket's EBs, of each EB's own
+ *       p90 vote arrival (milliseconds after the slot onset);
  *   <li><b>calibration</b>: bean hears from few peers, so its tally under-counts the network (median
  *       0.749 against 0.870 at the Haskell node). The decayed median of {@code tally / tau} over
  *       the EBs the network DID certify is what bean sees of a quorum; a non-certified EB with at
- *       least that much is "votes sufficed" (not-embedded), one with less is "tally below tau".
- *       With too few certified samples the split is not known and the outcome is only counted
- *       ({@link Kind#UNCALIBRATED}); bean's raw tally is never a verdict on its own.
+ *       least that much is {@link Kind#NOT_EMBEDDED_CALIBRATED}, one with less is "tally below
+ *       tau". With too few certified samples ({@code calibMin}) the split is not known and the
+ *       outcome is only counted ({@link Kind#UNCALIBRATED}); bean's raw tally is never a verdict
+ *       on its own.
  * </ul>
  *
- * <p><b>Target.</b> Per dimension, scanning the buckets by ascending size: the first bucket with
- * enough decayed samples ({@link Config#minSamples}) that is under {@link Config#minCertRate} or
- * whose p90 arrival is over {@link Config#maxP90Ms} caps the target; the target is the upper edge of
- * the largest bucket before that one that has enough samples and passes. No such bucket, no
- * target (0). The top bucket has no upper edge ({@link Long#MAX_VALUE}); the controller clamps it.
+ * <p><b>Target</b>, per dimension, in two parts (see {@link ForgeEbAdaptive.NetTarget}). Scanning
+ * the buckets by ascending size, a bucket with enough decayed samples passes or fails (see {@link
+ * #edgesOf}). The RAISE GOAL is the upper edge of the largest passing bucket before the first
+ * failing one; the CEILING is the lower edge of that first failing bucket. A size nobody produced
+ * has no data and is no ceiling.
  *
  * <p>Memory is bounded ({@link #MAX_SAMPLES} per bucket, {@link #MAX_CALIB} calibration samples).
  * All methods are thread safe and none runs on the forge thread. State is written to a small
@@ -103,6 +105,12 @@ public final class ForgeEbNetworkStats {
     TALLY_BELOW_TAU('T'),
     /** No certificate although the votes sufficed: the forger did not embed. Not a size signal. */
     NOT_EMBEDDED('E'),
+    /**
+     * No certificate; bean's tally was below tau but at least a typical certified EB's share of
+     * it, so the calibration SUGGESTS the votes sufficed. Uncertain, so steering counts it as a
+     * miss ({@link BucketStat#steerRate}); the split stays a diagnostic.
+     */
+    NOT_EMBEDDED_CALIBRATED('K'),
     /** No certificate and no calibration yet to say why. Counted, not sampled. */
     UNCALIBRATED('U');
 
@@ -148,11 +156,11 @@ public final class ForgeEbNetworkStats {
           dbl(props, "minSamples", 20),
           dbl(props, "minCertRate", 0.90),
           num(props, "maxP90Ms", 6000),
-          (int) Math.max(1, num(props, "calibMin", 5)),
+          (int) Math.max(1, num(props, "calibMin", 20)),
           Math.max(1, num(props, "reviewMs", 300_000)),
           Math.max(1, num(props, "freshMs", 600_000)),
           new ForgeEbAdaptive.NetSteer(
-              !"false".equalsIgnoreCase(String.valueOf(props.apply(PREFIX + "steer"))),
+              ForgeEbAdaptive.Steer.parse(props.apply(PREFIX + "steer")),
               Math.max(1, num(props, "stepTxs", 500)),
               Math.max(1, num(props, "stepBytes", 512L * 1024)),
               Math.max(0, num(props, "cooldownMs", 3_600_000))));
@@ -189,13 +197,15 @@ public final class ForgeEbNetworkStats {
       double certified,
       double tallyBelowTau,
       double notEmbedded,
+      double notEmbeddedCalibrated,
       double certRate,
+      double steerRate,
       double embedRate,
       long p90Ms) {
 
-    /** Samples behind the certified rate. */
+    /** Samples behind the steering rate (certified, below tau and calibration-split misses). */
     public double rateSamples() {
-      return certified + tallyBelowTau;
+      return certified + tallyBelowTau + notEmbeddedCalibrated;
     }
   }
 
@@ -216,10 +226,17 @@ public final class ForgeEbNetworkStats {
   private volatile java.util.concurrent.ExecutorService writer;
 
   private final AtomicLong observed = new AtomicLong();
-  private final AtomicLong unsized = new AtomicLong();
-  private final AtomicLong[] byKind = {
-    new AtomicLong(), new AtomicLong(), new AtomicLong(), new AtomicLong()
-  };
+  private final AtomicLong[] unsizedByKind = counters();
+  private final AtomicLong[] byKind = counters();
+  private final AtomicLong[] ownByKind = counters();
+
+  private static AtomicLong[] counters() {
+    AtomicLong[] a = new AtomicLong[Kind.values().length];
+    for (int i = 0; i < a.length; i++) {
+      a[i] = new AtomicLong();
+    }
+    return a;
+  }
 
   private static volatile ForgeEbNetworkStats installed;
 
@@ -287,14 +304,23 @@ public final class ForgeEbNetworkStats {
    */
   public void record(
       Kind kind, long txs, long bytes, double tallyOverTau, long p50Ms, long p90Ms) {
+    record(kind, txs, bytes, tallyOverTau, p50Ms, p90Ms, false);
+  }
+
+  /** As above; {@code own} marks an EB we forged (reported apart in the summary). */
+  public void record(
+      Kind kind, long txs, long bytes, double tallyOverTau, long p50Ms, long p90Ms, boolean own) {
     long now = clock.getAsLong();
     observed.incrementAndGet();
     byKind[kind.ordinal()].incrementAndGet();
+    if (own) {
+      ownByKind[kind.ordinal()].incrementAndGet();
+    }
     if (kind == Kind.UNCALIBRATED) {
       return;
     }
     if (txs <= 0 && bytes <= 0) {
-      unsized.incrementAndGet();
+      unsizedByKind[kind.ordinal()].incrementAndGet();
     }
     synchronized (this) {
       Sample s = new Sample(now, kind, p50Ms, p90Ms);
@@ -353,10 +379,14 @@ public final class ForgeEbNetworkStats {
   }
 
   private static double weightedMedian(List<double[]> sortedPairs, double total) {
+    return weightedQuantile(sortedPairs, total, 0.5);
+  }
+
+  private static double weightedQuantile(List<double[]> sortedPairs, double total, double q) {
     double acc = 0;
     for (double[] p : sortedPairs) {
       acc += p[1];
-      if (acc >= total / 2) {
+      if (acc >= total * q - 1e-12) {
         return p[0];
       }
     }
@@ -365,8 +395,9 @@ public final class ForgeEbNetworkStats {
 
   /**
    * Split a non-certified outcome (the child could certify and carried no certificate; bean's own
-   * tally did not reach tau and the child is not ours): at least a typical certified EB's share
-   * of tau means the votes sufficed, so the forger did not embed; less is a real shortfall.
+   * tally did not reach tau): at least a typical certified EB's share of tau suggests the votes
+   * sufficed and the forger did not embed ({@link Kind#NOT_EMBEDDED_CALIBRATED}); less is a real
+   * shortfall.
    * {@link Kind#UNCALIBRATED} while there are too few certified samples to know.
    */
   public Kind classifyMiss(double tallyOverTau) {
@@ -375,7 +406,7 @@ public final class ForgeEbNetworkStats {
     if (Double.isNaN(c) || Double.isNaN(tallyOverTau)) {
       return Kind.UNCALIBRATED;
     }
-    return tallyOverTau >= c ? Kind.NOT_EMBEDDED : Kind.TALLY_BELOW_TAU;
+    return tallyOverTau >= c ? Kind.NOT_EMBEDDED_CALIBRATED : Kind.TALLY_BELOW_TAU;
   }
 
   // ---- derived statistics ---------------------------------------------------------------
@@ -384,6 +415,7 @@ public final class ForgeEbNetworkStats {
     double c = 0;
     double t = 0;
     double e = 0;
+    double k = 0;
     List<double[]> p90s = new ArrayList<>();
     double p90Total = 0;
     for (Sample s : ring) {
@@ -391,6 +423,7 @@ public final class ForgeEbNetworkStats {
       switch (s.kind()) {
         case CERTIFIED -> c += w;
         case TALLY_BELOW_TAU -> t += w;
+        case NOT_EMBEDDED_CALIBRATED -> k += w;
         default -> e += w;
       }
       if (s.p90Ms() >= 0) {
@@ -399,16 +432,20 @@ public final class ForgeEbNetworkStats {
       }
     }
     p90s.sort(Comparator.comparingDouble(a -> a[0]));
-    long p90 = p90s.isEmpty() ? -1 : Math.round(weightedMedian(p90s, p90Total));
+    // The 90th percentile, over the bucket's EBs, of each EB's own p90 arrival: "9 in 10 EBs here
+    // had 90 % of their votes in by this offset".
+    long p90 = p90s.isEmpty() ? -1 : Math.round(weightedQuantile(p90s, p90Total, 0.9));
     return new BucketStat(
         i,
         label(i, width, bytes),
-        c + t + e,
+        c + t + e + k,
         c,
         t,
         e,
+        k,
         c + t > 0 ? c / (c + t) : Double.NaN,
-        c + e > 0 ? c / (c + e) : Double.NaN,
+        c + t + k > 0 ? c / (c + t + k) : Double.NaN,
+        c + e + k > 0 ? c / (c + e + k) : Double.NaN,
         p90);
   }
 
@@ -430,30 +467,45 @@ public final class ForgeEbNetworkStats {
     return out;
   }
 
-  /** The target upper edge for one dimension; 0 for none. See the class comment. */
-  long targetOf(List<BucketStat> stats, long width) {
-    int best = -1;
+  /**
+   * The raise goal and the ceiling of one dimension, as {@code {raise, ceiling}}. Scanning buckets
+   * by ascending size, a bucket with enough decayed samples PASSES (steer rate at or over {@link
+   * Config#minCertRate} and a known p90 arrival within {@link Config#maxP90Ms}), FAILS (steer rate
+   * under the threshold, or p90 over the limit) or is indeterminate. A sparse bucket (under twice
+   * {@link Config#minSamples}) fails only under {@code minCertRate - 0.05}: between the two it is
+   * indeterminate, so one unlucky EB does not flip a ceiling. The raise goal is the upper edge of
+   * the largest passing bucket before the first failing one (0 = none); the ceiling is the lower
+   * edge of that first failing bucket ({@link Long#MAX_VALUE} = none, 0 = bucket 0 fails). Sizes
+   * with no data are neither: absence of evidence is not a ceiling.
+   */
+  long[] edgesOf(List<BucketStat> stats, long width) {
+    long raise = 0;
+    long ceiling = Long.MAX_VALUE;
     for (BucketStat s : stats) {
       if (s.rateSamples() < config.minSamples()) {
         continue; // not enough evidence either way
       }
-      boolean fast = s.p90Ms() >= 0 && s.p90Ms() <= config.maxP90Ms();
-      if (s.certRate() >= config.minCertRate() && fast) {
-        best = s.index();
-      } else {
-        break; // the first failing bucket caps the target
+      boolean sparse = s.rateSamples() < 2 * config.minSamples();
+      double failBelow = sparse ? config.minCertRate() - 0.05 : config.minCertRate();
+      boolean known = s.p90Ms() >= 0;
+      boolean slow = known && s.p90Ms() > config.maxP90Ms();
+      if (s.steerRate() < failBelow || slow) {
+        ceiling = s.index() * width;
+        break;
+      }
+      if (s.steerRate() >= config.minCertRate() && known) {
+        raise = upperEdge(s.index(), width);
       }
     }
-    return best < 0 ? 0 : upperEdge(best, width);
+    return new long[] {raise, ceiling};
   }
 
   /** The target now (and remembered for the metrics). */
   public synchronized ForgeEbAdaptive.NetTarget computeTarget() {
     long now = clock.getAsLong();
-    ForgeEbAdaptive.NetTarget t =
-        new ForgeEbAdaptive.NetTarget(
-            targetOf(stats(txBuckets, TX_WIDTH, false, now), TX_WIDTH),
-            targetOf(stats(byteBuckets, BYTE_WIDTH, true, now), BYTE_WIDTH));
+    long[] tx = edgesOf(stats(txBuckets, TX_WIDTH, false, now), TX_WIDTH);
+    long[] by = edgesOf(stats(byteBuckets, BYTE_WIDTH, true, now), BYTE_WIDTH);
+    ForgeEbAdaptive.NetTarget t = new ForgeEbAdaptive.NetTarget(tx[0], tx[1], by[0], by[1]);
     target = t;
     calibration = calibrationAt(now);
     return t;
@@ -485,7 +537,7 @@ public final class ForgeEbNetworkStats {
     return Optional.of(summaryLine());
   }
 
-  /** {@code 📐 eb-network: buckets=[0-500:n/cert%/p90s/embed% ...] bytes=[...] calib= target=}. */
+  /** {@code 📐 eb-network: buckets=[0-500:n/cert%/steer%/p90s/embed% ...] bytes=[...] calib= target=}. */
   public synchronized String summaryLine() {
     ForgeEbAdaptive.NetTarget t = computeTarget();
     long now = clock.getAsLong();
@@ -499,16 +551,36 @@ public final class ForgeEbNetworkStats {
         + t.text()
         + " observed="
         + observed.get()
-        + " certified="
-        + byKind[Kind.CERTIFIED.ordinal()].get()
+        + " own=["
+        + kinds(ownByKind)
+        + "] all=["
+        + kinds(byKind)
+        + "] unsized=["
+        + kinds(unsizedByKind)
+        + "] unsized-cert-rate="
+        + unsizedRate();
+  }
+
+  private static String kinds(AtomicLong[] a) {
+    return "cert="
+        + a[Kind.CERTIFIED.ordinal()].get()
         + " below-tau="
-        + byKind[Kind.TALLY_BELOW_TAU.ordinal()].get()
+        + a[Kind.TALLY_BELOW_TAU.ordinal()].get()
         + " not-embedded="
-        + byKind[Kind.NOT_EMBEDDED.ordinal()].get()
-        + " uncalibrated="
-        + byKind[Kind.UNCALIBRATED.ordinal()].get()
-        + " unsized="
-        + unsized.get();
+        + a[Kind.NOT_EMBEDDED.ordinal()].get()
+        + " not-embedded-cal="
+        + a[Kind.NOT_EMBEDDED_CALIBRATED.ordinal()].get()
+        + " uncal="
+        + a[Kind.UNCALIBRATED.ordinal()].get();
+  }
+
+  /** Certified rate of the EBs whose size was unknown (they are in no bucket). */
+  private String unsizedRate() {
+    long c = unsizedByKind[Kind.CERTIFIED.ordinal()].get();
+    long m =
+        unsizedByKind[Kind.TALLY_BELOW_TAU.ordinal()].get()
+            + unsizedByKind[Kind.NOT_EMBEDDED_CALIBRATED.ordinal()].get();
+    return c + m == 0 ? "--" : String.format(Locale.ROOT, "%.0f%%", 100.0 * c / (c + m));
   }
 
   private static String render(List<BucketStat> stats) {
@@ -523,6 +595,8 @@ public final class ForgeEbNetworkStats {
       sb.append(s.label())
           .append(String.format(Locale.ROOT, ":%.0f/", s.count()))
           .append(pct(s.certRate()))
+          .append('/')
+          .append(pct(s.steerRate()))
           .append('/')
           .append(s.p90Ms() < 0 ? "--" : String.format(Locale.ROOT, "%.1fs", s.p90Ms() / 1000.0))
           .append('/')
@@ -543,12 +617,20 @@ public final class ForgeEbNetworkStats {
         + " (0 = no target yet, -1 = unbounded)\n"
         + "# TYPE bean_forge_eb_network_target_txs gauge\n"
         + "bean_forge_eb_network_target_txs "
-        + gauge(t.txs())
+        + gauge(t.raiseTxs())
         + "\n# HELP bean_forge_eb_network_target_bytes EB closure bytes the network certifies in"
         + " time (0 = no target yet, -1 = unbounded)\n"
         + "# TYPE bean_forge_eb_network_target_bytes gauge\n"
         + "bean_forge_eb_network_target_bytes "
-        + gauge(t.bytes())
+        + gauge(t.raiseBytes())
+        + "\n# HELP bean_forge_eb_network_ceiling_txs Lower edge of the first failing tx bucket"
+        + " (-1 = none)\n# TYPE bean_forge_eb_network_ceiling_txs gauge\n"
+        + "bean_forge_eb_network_ceiling_txs "
+        + gauge(t.ceilTxs())
+        + "\n# HELP bean_forge_eb_network_ceiling_bytes Lower edge of the first failing byte"
+        + " bucket (-1 = none)\n# TYPE bean_forge_eb_network_ceiling_bytes gauge\n"
+        + "bean_forge_eb_network_ceiling_bytes "
+        + gauge(t.ceilBytes())
         + "\n# HELP bean_forge_eb_network_calibration Median bean tally over tau of certified EBs"
         + " (0 = not calibrated)\n# TYPE bean_forge_eb_network_calibration gauge\n"
         + "bean_forge_eb_network_calibration "
@@ -561,6 +643,8 @@ public final class ForgeEbNetworkStats {
         + byKind[Kind.TALLY_BELOW_TAU.ordinal()].get()
         + "\nbean_forge_eb_network_ebs_total{outcome=\"not_embedded\"} "
         + byKind[Kind.NOT_EMBEDDED.ordinal()].get()
+        + "\nbean_forge_eb_network_ebs_total{outcome=\"not_embedded_calibrated\"} "
+        + byKind[Kind.NOT_EMBEDDED_CALIBRATED.ordinal()].get()
         + "\nbean_forge_eb_network_ebs_total{outcome=\"uncalibrated\"} "
         + byKind[Kind.UNCALIBRATED.ordinal()].get()
         + "\n";

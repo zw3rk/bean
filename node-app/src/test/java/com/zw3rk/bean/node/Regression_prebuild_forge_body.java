@@ -1101,9 +1101,13 @@ final class Regression_prebuild_forge_body {
                 var c = com.zw3rk.bean.node.forge.ForgeEbAdaptive.installed();
                 c.setNetSteer(
                     new com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetSteer(
-                        true, 500, 512 * 1024, 0));
+                        com.zw3rk.bean.node.forge.ForgeEbAdaptive.Steer.SHADOW,
+                        500,
+                        512 * 1024,
+                        0));
                 c.onNetworkReview(
-                    new com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetTarget(1, 0),
+                    new com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetTarget(
+                        0, 1, 0, Long.MAX_VALUE),
                     System.currentTimeMillis());
                 assertEquals(1, c.wouldTxs());
                 rig.fresh(10L);

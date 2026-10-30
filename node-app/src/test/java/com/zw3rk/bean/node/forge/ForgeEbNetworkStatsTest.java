@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode;
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetSteer;
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetTarget;
+import com.zw3rk.bean.node.forge.ForgeEbAdaptive.Steer;
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive.Outcome;
 import com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Kind;
 import java.nio.file.Path;
@@ -40,6 +41,7 @@ class ForgeEbNetworkStatsTest {
 
   private ForgeEbNetworkStats stats(Path state) {
     Map<String, String> props = new HashMap<>();
+    props.put("cardano.bean.forge.ebNetwork.calibMin", "5");
     return new ForgeEbNetworkStats(
         ForgeEbNetworkStats.Config.fromProperties(props::get), state, clock::get);
   }
@@ -91,7 +93,7 @@ class ForgeEbNetworkStatsTest {
     add(s, Kind.CERTIFIED, 3, 600, 3000, 0.7);
     assertEquals(0.9, s.calibration(), 1e-9, "weighted median of 4 x 0.9 and 3 x 0.7");
     // A non-certified EB with at least a typical certified share of tau: the votes sufficed.
-    assertEquals(Kind.NOT_EMBEDDED, s.classifyMiss(0.95));
+    assertEquals(Kind.NOT_EMBEDDED_CALIBRATED, s.classifyMiss(0.95));
     assertEquals(Kind.TALLY_BELOW_TAU, s.classifyMiss(0.5));
     // Old samples decay; fresh low ones take the median down.
     clock.addAndGet(12 * HOUR);
@@ -104,7 +106,13 @@ class ForgeEbNetworkStatsTest {
     ForgeEbNetworkStats s = stats(null);
     s.record(Kind.UNCALIBRATED, 600, 600_000, 0.2, 1000, 2000);
     assertEquals(0, s.txStats().get(1).count(), 1e-9);
-    assertTrue(s.summaryLine().contains("uncalibrated=1"), s.summaryLine());
+    assertTrue(s.summaryLine().contains("uncal=1"), s.summaryLine());
+  }
+
+  @Test
+  void calibrationNeedsTwentySamplesByDefault() {
+    assertEquals(20, ForgeEbNetworkStats.Config.fromProperties(k -> null).calibMin());
+    assertEquals(Steer.OFF, ForgeEbNetworkStats.Config.fromProperties(k -> null).steer().mode());
   }
 
   @Test
@@ -113,21 +121,37 @@ class ForgeEbNetworkStatsTest {
     add(s, Kind.CERTIFIED, 19, 600, 3000, 1.0); // 19 < minSamples 20
     assertEquals(NetTarget.NONE, s.computeTarget());
     add(s, Kind.CERTIFIED, 1, 600, 3000, 1.0);
-    assertEquals(1000, s.computeTarget().txs(), "the upper edge of the largest passing bucket");
+    NetTarget t = s.computeTarget();
+    assertEquals(1000, t.raiseTxs(), "the upper edge of the largest passing bucket");
+    assertEquals(Long.MAX_VALUE, t.ceilTxs(), "nothing failed, so no ceiling");
     // 600 txs of 1000 B are 600,000 B: the third 256 KiB bucket, upper edge 3 x 262,144.
-    assertEquals(786_432, s.computeTarget().bytes());
+    assertEquals(786_432, t.raiseBytes());
   }
 
   @Test
-  void aFailingBucketCapsTheTargetEvenWhenALargerOneLooksGood() {
+  void aFailingBucketIsTheCeilingAndBucketsAboveItAreNotRaised() {
     ForgeEbNetworkStats s = stats(null);
     add(s, Kind.CERTIFIED, 25, 300, 2000, 1.0); // 0-500 passes
     add(s, Kind.CERTIFIED, 25, 700, 3000, 1.0); // 500-1000 passes
-    assertEquals(1000, s.computeTarget().txs());
+    NetTarget t = s.computeTarget();
+    assertEquals(1000, t.raiseTxs());
+    assertEquals(Long.MAX_VALUE, t.ceilTxs());
     add(s, Kind.CERTIFIED, 20, 1200, 3000, 1.0);
-    add(s, Kind.TALLY_BELOW_TAU, 5, 1200, 3000, 0.1); // 1000-1500: 20/25 = 0.80 < 0.90
+    add(s, Kind.TALLY_BELOW_TAU, 5, 1200, 3000, 0.1); // 1000-1500: 20/25 = 0.80 < 0.85 (sparse)
     add(s, Kind.CERTIFIED, 30, 2200, 3000, 1.0); // 2000-2500 looks good but is behind a fail
-    assertEquals(1000, s.computeTarget().txs(), "the failing bucket caps the target");
+    t = s.computeTarget();
+    assertEquals(1000, t.raiseTxs(), "raise goal: the largest passing bucket below the failure");
+    assertEquals(1000, t.ceilTxs(), "ceiling: the failing bucket's lower edge");
+  }
+
+  @Test
+  void aFailingFirstBucketIsACeilingAtZeroNotNoTarget() {
+    ForgeEbNetworkStats s = stats(null);
+    add(s, Kind.CERTIFIED, 10, 300, 2000, 1.0);
+    add(s, Kind.TALLY_BELOW_TAU, 15, 300, 2000, 0.1);
+    NetTarget t = s.computeTarget();
+    assertEquals(0, t.ceilTxs(), "the controller floors a ceiling of zero");
+    assertEquals(0, t.raiseTxs());
   }
 
   @Test
@@ -135,17 +159,59 @@ class ForgeEbNetworkStatsTest {
     ForgeEbNetworkStats s = stats(null);
     add(s, Kind.CERTIFIED, 25, 300, 2000, 1.0);
     add(s, Kind.CERTIFIED, 25, 700, 6500, 1.0); // p90 6.5 s > onset+6 s
-    assertEquals(500, s.computeTarget().txs());
+    NetTarget t = s.computeTarget();
+    assertEquals(500, t.raiseTxs());
+    assertEquals(500, t.ceilTxs());
   }
 
   @Test
-  void anUnsampledGapDoesNotCapAndTheOpenTopBucketHasNoEdge() {
+  void aSparseBucketBetweenTheThresholdsIsIndeterminate() {
+    ForgeEbNetworkStats s = stats(null);
+    add(s, Kind.CERTIFIED, 25, 300, 2000, 1.0);
+    add(s, Kind.CERTIFIED, 22, 700, 2000, 1.0);
+    add(s, Kind.TALLY_BELOW_TAU, 3, 700, 2000, 0.1); // 22/25 = 0.88: under 0.90, over 0.85
+    NetTarget t = s.computeTarget();
+    assertEquals(500, t.raiseTxs(), "not passing, so not raised to");
+    assertEquals(Long.MAX_VALUE, t.ceilTxs(), "not failing either: no ceiling on one unlucky EB");
+    // A dense bucket at 0.88 does fail.
+    add(s, Kind.CERTIFIED, 66, 700, 2000, 1.0);
+    add(s, Kind.TALLY_BELOW_TAU, 9, 700, 2000, 0.1); // 88/100 = 0.88 with 100 samples
+    assertEquals(500, s.computeTarget().ceilTxs());
+  }
+
+  @Test
+  void aCalibrationSplitNotEmbeddedCountsAsAMissForSteering() {
+    ForgeEbNetworkStats s = stats(null);
+    add(s, Kind.CERTIFIED, 20, 300, 2000, 1.0);
+    add(s, Kind.NOT_EMBEDDED_CALIBRATED, 6, 300, 2000, 1.0);
+    ForgeEbNetworkStats.BucketStat b = s.txStats().get(0);
+    assertEquals(1.0, b.certRate(), 1e-9, "the diagnostic rate leaves it out");
+    assertEquals(20.0 / 26.0, b.steerRate(), 1e-9, "the steering rate counts it");
+    assertEquals(0, s.computeTarget().raiseTxs(), "0.77 does not pass");
+    assertEquals(0, s.computeTarget().ceilTxs(), "and fails the first bucket");
+  }
+
+  @Test
+  void anUnlikelyHighBucketWithNoDataIsNoCeiling() {
     ForgeEbNetworkStats s = stats(null);
     add(s, Kind.CERTIFIED, 25, 300, 2000, 1.0);
     add(s, Kind.CERTIFIED, 3, 800, 2000, 1.0); // too few: neither pass nor fail
     add(s, Kind.CERTIFIED, 25, 8500, 2000, 1.0);
-    assertEquals(Long.MAX_VALUE, s.computeTarget().txs());
-    assertEquals("max", s.computeTarget().text().split("txs")[0]);
+    NetTarget t = s.computeTarget();
+    assertEquals(Long.MAX_VALUE, t.raiseTxs());
+    assertEquals(Long.MAX_VALUE, t.ceilTxs());
+  }
+
+  @Test
+  void unsizedEbsAreReportedByKindWithTheirCertRate() {
+    ForgeEbNetworkStats s = stats(null);
+    s.record(Kind.CERTIFIED, -1, 0, 0.8, 1000, 2000, false);
+    s.record(Kind.CERTIFIED, -1, 0, 0.8, 1000, 2000, false);
+    s.record(Kind.TALLY_BELOW_TAU, -1, 0, 0.1, 1000, 2000, true);
+    String line = s.summaryLine();
+    assertTrue(line.contains("unsized=[cert=2 below-tau=1"), line);
+    assertTrue(line.contains("unsized-cert-rate=67%"), line);
+    assertTrue(line.contains("own=[cert=0 below-tau=1"), line);
   }
 
   @Test
@@ -170,13 +236,13 @@ class ForgeEbNetworkStatsTest {
 
   // ---- the controller follows the target ------------------------------------------------
 
-  private static ForgeEbAdaptive controller(long fixed, AtomicLong clock) {
+  private static ForgeEbAdaptive controller(Mode mode, Steer steer, long fixed, AtomicLong clock) {
     Map<String, String> props = new HashMap<>();
-    props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
+    props.put(ForgeEbAdaptive.MODE_PROPERTY, mode.name());
     ForgeEbAdaptive c =
         new ForgeEbAdaptive(
             ForgeEbAdaptive.Config.fromProperties(props::get, fixed, 0), null, () -> fixed);
-    c.setNetSteer(new NetSteer(true, 500, 512 * 1024, HOUR));
+    c.setNetSteer(new NetSteer(steer, 500, 512 * 1024, HOUR));
     c.setClock(clock::get);
     return c;
   }
@@ -186,48 +252,66 @@ class ForgeEbNetworkStatsTest {
   }
 
   @Test
-  void theWouldCapMovesTowardTheTargetInBoundedStepsAndNeverAboveIt() {
-    ForgeEbAdaptive c = controller(2000, clock);
-    NetTarget t = new NetTarget(3200, 0);
+  void theWouldCapRisesTowardTheRaiseGoalInBoundedStepsAndNeverPastIt() {
+    ForgeEbAdaptive c = controller(Mode.APPLY, Steer.APPLY, 2000, clock);
+    NetTarget t = NetTarget.goal(3200, 0);
     assertEquals(2500, c.onNetworkReview(t, clock.get()));
     assertEquals(3000, c.onNetworkReview(t, clock.get()));
-    assertEquals(3200, c.onNetworkReview(t, clock.get()), "the last step stops at the target");
+    assertEquals(3200, c.onNetworkReview(t, clock.get()), "the last step stops at the goal");
     assertEquals(3200, c.onNetworkReview(t, clock.get()));
-    // A target that falls takes the cap down at once.
-    assertEquals(1500, c.onNetworkReview(new NetTarget(1500, 0), clock.get()));
+    // A goal below the cap never lowers it: only a ceiling does.
+    assertEquals(3200, c.onNetworkReview(NetTarget.goal(1500, 0), clock.get()));
+    // A ceiling takes the cap down at once, to the floor at most.
+    assertEquals(
+        1500, c.onNetworkReview(new NetTarget(0, 1500, 0, Long.MAX_VALUE), clock.get()));
+    assertEquals(
+        1000, c.onNetworkReview(new NetTarget(0, 0, 0, Long.MAX_VALUE), clock.get()), "floor");
     // No target: no movement.
-    assertEquals(1500, c.onNetworkReview(NetTarget.NONE, clock.get()));
-    // The ceiling bounds an unbounded top-bucket target.
-    ForgeEbAdaptive top = controller(7900, clock);
-    assertEquals(8000, top.onNetworkReview(new NetTarget(Long.MAX_VALUE, 0), clock.get()));
-    assertEquals(8000, top.onNetworkReview(new NetTarget(Long.MAX_VALUE, 0), clock.get()));
+    assertEquals(1000, c.onNetworkReview(NetTarget.NONE, clock.get()));
+    // The ceiling bounds an unbounded top-bucket goal.
+    ForgeEbAdaptive top = controller(Mode.APPLY, Steer.APPLY, 7900, clock);
+    assertEquals(8000, top.onNetworkReview(NetTarget.goal(Long.MAX_VALUE, 0), clock.get()));
   }
 
   @Test
-  void anOwnRaiseNeverGoesAboveTheTarget() {
-    ForgeEbAdaptive c = controller(2000, clock);
-    c.onNetworkReview(new NetTarget(2100, 0), clock.get()); // 2000 -> 2100
-    assertEquals(2100, c.wouldTxs());
-    ForgeEbAdaptive d = controller(2000, clock);
-    d.onNetworkReview(new NetTarget(2000, 0), clock.get()); // at the target already
+  void shadowRaisesStayWithinTheFixedCapPlusOneOwnStep() {
+    ForgeEbAdaptive c = controller(Mode.SHADOW, Steer.SHADOW, 2000, clock);
+    for (int i = 0; i < 6; i++) {
+      c.onNetworkReview(NetTarget.goal(5000, 0), clock.get());
+    }
+    assertEquals(2250, c.wouldTxs(), "untested sizes above fixed + raiseTxs are not learned");
+    assertEquals(2000, c.appliedTxs());
+  }
+
+  @Test
+  void anOwnRaiseIsHeldAtTheCeilingButNotAtTheRaiseGoal() {
+    ForgeEbAdaptive c = controller(Mode.SHADOW, Steer.SHADOW, 2000, clock);
+    c.onNetworkReview(new NetTarget(0, 2100, 0, Long.MAX_VALUE), clock.get());
     ForgeEbAdaptive.Decision last = null;
+    for (int i = 0; i < 5; i++) {
+      last = c.onOutcome(good(2000));
+    }
+    assertEquals("raise", last.action());
+    assertEquals(2100, c.wouldTxs(), "the own raise to 2250 is held at the ceiling");
+    assertTrue(last.reason().endsWith(":net-capped"), last.reason());
+
+    ForgeEbAdaptive d = controller(Mode.SHADOW, Steer.SHADOW, 2000, clock);
+    d.onNetworkReview(NetTarget.goal(2000, 0), clock.get()); // the goal is where the net stops
     for (int i = 0; i < 5; i++) {
       last = d.onOutcome(good(2000));
     }
-    assertEquals("raise", last.action());
-    assertEquals(2000, d.wouldTxs(), "the own raise to 2250 is held at the target");
-    assertTrue(last.reason().endsWith(":net-capped"), last.reason());
+    assertEquals(2250, d.wouldTxs(), "our own evidence may go past the network's raise goal");
   }
 
   @Test
-  void anOwnMissStillCutsBelowTheTargetAndTheNetworkWaitsOutTheCooldown() {
-    ForgeEbAdaptive c = controller(4000, clock);
-    NetTarget t = new NetTarget(4000, 0);
+  void anOwnMissStillCutsBelowTheGoalAndTheNetworkWaitsOutTheCooldown() {
+    ForgeEbAdaptive c = controller(Mode.APPLY, Steer.APPLY, 4000, clock);
+    NetTarget t = NetTarget.goal(4000, 0);
     c.onNetworkReview(t, clock.get());
     assertEquals(4000, c.wouldTxs());
     Outcome miss = new Outcome("rb", 4000, 3_200_000, 4000, false, 0.5, 0.75, 50, 5000, 0);
     assertEquals("cut", c.onOutcome(miss).action());
-    assertEquals(2000, c.wouldTxs(), "the own cut goes below the network target");
+    assertEquals(2000, c.wouldTxs(), "the own cut goes below the network goal");
     clock.addAndGet(HOUR / 2);
     assertEquals(2000, c.onNetworkReview(t, clock.get()), "still inside the cooldown");
     clock.addAndGet(HOUR / 2);
@@ -235,15 +319,48 @@ class ForgeEbNetworkStatsTest {
   }
 
   @Test
-  void steeringOffMovesNothing() {
-    ForgeEbAdaptive c = controller(2000, clock);
-    c.setNetSteer(new NetSteer(false, 500, 512 * 1024, HOUR));
-    assertEquals(2000, c.onNetworkReview(new NetTarget(5000, 0), clock.get()));
-    assertEquals(new NetTarget(5000, 0), c.netTarget(), "the target is still reported");
+  void steeringIsOffByDefaultAndStillReportsTheTarget() {
+    ForgeEbAdaptive c = controller(Mode.SHADOW, Steer.OFF, 2000, clock);
+    assertEquals(2000, c.onNetworkReview(NetTarget.goal(5000, 0), clock.get()));
+    assertEquals(NetTarget.goal(5000, 0), c.netTarget(), "the target is still reported");
+    assertEquals(
+        2000, c.onNetworkReview(new NetTarget(0, 1200, 0, Long.MAX_VALUE), clock.get()));
   }
 
   @Test
-  void theByteCapFollowsItsOwnTarget() {
+  void shadowSteeringDoesNothingToAnApplyingController() {
+    ForgeEbAdaptive c = controller(Mode.APPLY, Steer.SHADOW, 2000, clock);
+    assertEquals(2000, c.onNetworkReview(NetTarget.goal(5000, 0), clock.get()));
+    assertEquals(
+        2000, c.onNetworkReview(new NetTarget(0, 1200, 0, Long.MAX_VALUE), clock.get()));
+  }
+
+  @Test
+  void applyStartedFromShadowStateBeginsItsCooldown(@TempDir Path dir) {
+    Path file = dir.resolve("adaptive.properties");
+    Map<String, String> props = new HashMap<>();
+    props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
+    ForgeEbAdaptive shadow =
+        new ForgeEbAdaptive(
+            ForgeEbAdaptive.Config.fromProperties(props::get, 2000, 0), file, () -> 2000);
+    for (int i = 0; i < 5; i++) {
+      shadow.onOutcome(good(2000));
+    }
+    shadow.flush();
+    props.put(ForgeEbAdaptive.MODE_PROPERTY, "apply");
+    ForgeEbAdaptive apply =
+        new ForgeEbAdaptive(
+            ForgeEbAdaptive.Config.fromProperties(props::get, 2000, 0), file, () -> 2000);
+    apply.setNetSteer(new NetSteer(Steer.APPLY, 500, 512 * 1024, HOUR));
+    assertEquals(2000, apply.wouldTxs(), "apply starts at the fixed cap");
+    assertEquals(
+        2000,
+        apply.onNetworkReview(NetTarget.goal(5000, 0), System.currentTimeMillis()),
+        "the cooldown has just started: no network raise yet");
+  }
+
+  @Test
+  void theByteCapFollowsItsOwnGoalAndCeiling() {
     Map<String, String> props = new HashMap<>();
     props.put(ForgeEbAdaptive.MODE_PROPERTY, "shadow");
     ForgeEbAdaptive c =
@@ -251,21 +368,21 @@ class ForgeEbNetworkStatsTest {
             ForgeEbAdaptive.Config.fromProperties(props::get, 2000, 1_000_000),
             null,
             () -> 2000);
-    c.setNetSteer(new NetSteer(true, 500, 256 * 1024, HOUR));
+    c.setNetSteer(new NetSteer(Steer.SHADOW, 500, 256 * 1024, HOUR));
     c.setClock(clock::get);
-    c.onNetworkReview(new NetTarget(2000, 1_200_000), clock.get());
-    assertEquals(1_200_000, c.wouldBytes(), "one 256 KiB step would pass the target: stops at it");
-    c.onNetworkReview(new NetTarget(2000, 600_000), clock.get());
+    c.onNetworkReview(new NetTarget(0, Long.MAX_VALUE, 1_200_000, Long.MAX_VALUE), clock.get());
+    assertEquals(1_200_000, c.wouldBytes(), "one step would pass the goal: stops at it");
+    c.onNetworkReview(new NetTarget(0, Long.MAX_VALUE, 0, 600_000), clock.get());
     assertEquals(600_000, c.wouldBytes());
   }
 
   @Test
   void shadowSteeringLeavesTheAppliedCapAtTheFixedCap() {
-    ForgeEbAdaptive c = controller(2000, clock);
+    ForgeEbAdaptive c = controller(Mode.SHADOW, Steer.SHADOW, 2000, clock);
     ForgeEbAdaptive.install(c);
     try {
-      c.onNetworkReview(new NetTarget(5000, 0), clock.get());
-      assertEquals(2500, c.wouldTxs());
+      c.onNetworkReview(NetTarget.goal(5000, 0), clock.get());
+      assertEquals(2250, c.wouldTxs());
       assertEquals(Mode.SHADOW, c.mode());
       assertEquals(2000, ForgeEbAdaptive.effectiveMaxTxs(2000), "shadow applies nothing");
       assertEquals(0, ForgeEbAdaptive.effectiveMaxBytes(0));
@@ -283,8 +400,9 @@ class ForgeEbNetworkStatsTest {
     String text = s.prometheus();
     assertTrue(text.contains("bean_forge_eb_network_target_txs 1000"), text);
     assertTrue(text.contains("bean_forge_eb_network_target_bytes "), text);
+    assertTrue(text.contains("bean_forge_eb_network_ceiling_txs -1"), text);
     String line = s.summaryLine();
-    assertTrue(line.startsWith("📐 eb-network: buckets=[500-1000:25/100%/3.0s/100%]"), line);
-    assertTrue(line.contains("target=1000txs/"), line);
+    assertTrue(line.startsWith("📐 eb-network: buckets=[500-1000:25/100%/100%/3.0s/100%]"), line);
+    assertTrue(line.contains("target=1000/maxtxs"), line);
   }
 }
