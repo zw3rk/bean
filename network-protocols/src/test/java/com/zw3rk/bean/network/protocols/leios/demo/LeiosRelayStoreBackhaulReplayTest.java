@@ -151,7 +151,7 @@ final class LeiosRelayStoreBackhaulReplayTest {
 
   @Test
   @Timeout(30)
-  @DisplayName("(-) an announcement older than 600 s, or whose RB left our chain, is not replayed")
+  @DisplayName("(-) an announcement older than the 120 s horizon, or whose RB left our chain, is not replayed")
   void nothingOlderThanTheBoundOrOffChainIsReplayed() throws Exception {
     Fixture f = forgedEb();
     f.store().setReplayRbOnChain(hash -> false); // orphaned
@@ -285,16 +285,44 @@ final class LeiosRelayStoreBackhaulReplayTest {
 
   @Test
   @Timeout(30)
-  @DisplayName("(+) a fresh vote precedes a replayed announcement, and replay still completes")
-  void liveVoteBeatsReplayedAnnouncementThenReplayRuns() throws Exception {
+  @DisplayName("(+) a replayed announcement is EB-class: ahead of a deferred live vote")
+  void replayedAnnouncementRanksAsEbClass() throws Exception {
     Fixture f = forgedEb();
     DemoLeiosNotifyServer.Source sub = f.store().notificationSource(WireGeneration.W42, true);
     f.store().putVotes(oneVote(201));
-    DemoLeiosNotify first = sub.next();
-    assertEquals(201, ((DemoLeiosNotify.Votes) first).votes().get(0).voterId());
     assertInstanceOf(DemoLeiosNotify.BlockAnnouncement.class, sub.next());
     assertInstanceOf(DemoLeiosNotify.BlockOffer.class, sub.next());
     assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), sub.next());
+    assertEquals(201, ((DemoLeiosNotify.Votes) sub.next()).votes().get(0).voterId());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) steady live peer votes cannot postpone the replay")
+  void steadyLiveVotesDoNotPostponeTheReplay() throws Exception {
+    Fixture f = forgedEb();
+    DemoLeiosNotifyServer.Source sub = f.store().notificationSource(WireGeneration.W42, true);
+    List<DemoLeiosNotify> sent = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      f.store().putVotes(oneVote(100 + i)); // a fresh peer vote linked before every next()
+      sent.add(sub.next());
+    }
+    assertEquals(1, count(sent, DemoLeiosNotify.BlockAnnouncement.class), sent.toString());
+    assertEquals(1, count(sent, DemoLeiosNotify.BlockOffer.class), sent.toString());
+    assertEquals(1, count(sent, DemoLeiosNotify.BlockTxsOffer.class), sent.toString());
+    assertInstanceOf(DemoLeiosNotify.BlockAnnouncement.class, sent.get(0));
+    assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), sent.get(2));
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) an announcement that aged out between subscribe and send is not announced")
+  void ageIsCheckedAtSendTime() throws Exception {
+    Fixture f = forgedEb();
+    DemoLeiosNotifyServer.Source sub = f.store().notificationSource(WireGeneration.W42, true);
+    f.now()[0] = LeiosRelayStore.OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS + 1;
+    f.store().putVotes(oneVote(77));
+    assertEquals(77, ((DemoLeiosNotify.Votes) sub.next()).votes().get(0).voterId());
   }
 
   @Test

@@ -252,8 +252,9 @@ public final class LeiosRelayStore implements LeiosServable {
    *
    * <ul>
    *   <li>An announcement is replayed while it is younger than {@link
-   *       #OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS}, measured from the RB's slot onset (an own block
-   *       is announced at its forge, inside its own slot). This is the USEFUL horizon (the vote
+   *       #OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS}, measured from the local time {@link
+   *       #putOwnAnnouncement} recorded it (an own block is announced at its forge, inside its own
+   *       slot, so this approximates the slot onset), and checked again when it is sent. This is the USEFUL horizon (the vote
    *       window plus the certifying-RB gap), NOT Haskell's receive bound: {@code
    *       maxAnnouncementAgeRecv} (600 s) is the line past which a receiver raises ErrTooOld and
    *       drops the whole connection, and senders upstream stop at {@code
@@ -740,6 +741,9 @@ public final class LeiosRelayStore implements LeiosServable {
   public boolean putAnnouncement(DemoLeiosNotify.BlockAnnouncement announcement) {
     return putAnnouncement(announcement, LeiosOfferDiscipline.announcedPoint(announcement));
   }
+
+  /** A replay step: the announcement node and when this node recorded it (for the send-time age). */
+  private record ReplayEntry(NotificationNode node, long publishedAtMillis) {}
 
   /** An announcement this node forged, kept for the backhaul replay. */
   private record OwnAnnouncement(
@@ -1283,8 +1287,9 @@ public final class LeiosRelayStore implements LeiosServable {
    * <ul>
    *   <li>W41 and later: the own announcements younger than {@link
    *       #OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS} whose RB is still on our chain, each followed by
-   *       its held body / closure offers, ahead of the vote seed (a seeded vote batch is let
-   *       through after {@link #MAX_EB_RUN} EB-class messages, as on the live path). A repeat on a
+   *       its held body / closure offers, newest first. They rank as EB-class: behind live EB-class
+   *       messages, ahead of deferred live votes and the vote seed, with one vote batch let through
+   *       after {@link #MAX_EB_RUN} EB-class messages, as on the live path. A repeat on a
    *       NEW connection is not a repeat to the receiver: its discipline state is per connection,
    *       and the relay's offer book and vote gate dedup across connections.
    *   <li>every wire: own vote batches younger than {@link #OWN_VOTE_REPLAY_MAX_AGE_MILLIS} (all
@@ -1297,12 +1302,12 @@ public final class LeiosRelayStore implements LeiosServable {
       WireGeneration wire, boolean replayOwn) {
     subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
-    ArrayDeque<NotificationNode> replay = new ArrayDeque<>();
+    ArrayDeque<ReplayEntry> replay = new ArrayDeque<>();
     if (replayOwn && wire != WireGeneration.W36) {
       long now = clock.getAsLong();
       java.util.function.Predicate<byte[]> onChain = replayRbOnChain;
       int bytes = 0;
-      java.util.ArrayList<NotificationNode> newestFirst = new java.util.ArrayList<>();
+      java.util.ArrayList<ReplayEntry> newestFirst = new java.util.ArrayList<>();
       java.util.Iterator<OwnAnnouncement> it = ownAnnouncements.descendingIterator();
       while (it.hasNext() && newestFirst.size() < MAX_REPLAY_ANNOUNCEMENTS) {
         OwnAnnouncement o = it.next();
@@ -1318,7 +1323,9 @@ public final class LeiosRelayStore implements LeiosServable {
         if (bytes > MAX_REPLAY_ANNOUNCEMENT_BYTES) {
           break;
         }
-        newestFirst.add(new NotificationNode(o.announcement(), null, o.point()));
+        newestFirst.add(
+            new ReplayEntry(
+                new NotificationNode(o.announcement(), null, o.point()), o.publishedAtMillis()));
       }
       replay.addAll(newestFirst); // newest first: the freshest EB is the one still certifiable
     }
@@ -1573,17 +1580,17 @@ public final class LeiosRelayStore implements LeiosServable {
     private int ebRun;
 
     /**
-     * Own announcements to send first on this connection (backhaul replay), oldest first; each goes
+     * Own announcements to send first on this connection (backhaul replay), newest first; each goes
      * through {@link #announce}, so its held offers follow and a repeat of one is dropped.
      */
-    private final ArrayDeque<NotificationNode> replay;
+    private final ArrayDeque<ReplayEntry> replay;
 
     private Subscription(
         Queue<DemoLeiosNotify> seed,
         NotificationNode cursor,
         long baseline,
         WireGeneration wire,
-        ArrayDeque<NotificationNode> replay,
+        ArrayDeque<ReplayEntry> replay,
         boolean replaying) {
       this.replay = replay;
       this.replaying = replaying;
@@ -1666,11 +1673,12 @@ public final class LeiosRelayStore implements LeiosServable {
     }
 
     /**
-     * The backhaul replay, LOWEST priority: fresh traffic goes first. Per call, in order: a held
-     * offer (of a live or a replayed announcement); one vote batch if {@link #MAX_EB_RUN}
-     * EB-class messages went out in a row; whatever is already linked in the live log (the
-     * non-blocking scan, so it never waits); and only then one step of the replay — the next own
-     * announcement, newest first, or a seeded vote batch. {@code null} when the replay is spent,
+     * The backhaul replay. A replayed own announcement is EB-class. Per call, in order: one vote
+     * batch if {@link #MAX_EB_RUN} EB-class messages went out in a row; a held offer (of a live or
+     * a replayed announcement); a LIVE EB-class message already linked in the log (non-blocking);
+     * the next replayed announcement, newest first (dropped if it has aged out by now); a deferred
+     * live vote batch; a seeded vote batch. So the replay is behind fresh EB-class traffic but
+     * cannot be postponed forever by steady live votes. {@code null} when the replay is spent,
      * which hands over to the ordinary path.
      */
     private DemoLeiosNotify nextReplaying() {
@@ -1694,18 +1702,31 @@ public final class LeiosRelayStore implements LeiosServable {
           }
           continue;
         }
-        DemoLeiosNotify live = nextEbClassOrDeferredVotes();
+        // Live EB-class messages first. Deliberately NOT the deferred live votes: under steady peer
+        // votes one is always linked, which would postpone the replay forever.
+        DemoLeiosNotify live = scanLog(false);
         if (live != null) {
           return live;
         }
-        NotificationNode announced = replay.poll();
-        if (announced != null) {
-          DemoLeiosNotify announcement = present(announced);
+        // A replayed announcement is EB-class: behind live EB-class, ahead of deferred votes.
+        ReplayEntry entry = replay.poll();
+        if (entry != null) {
+          // Age at SEND time too: the first next() can come long after the subscribe.
+          if (clock.getAsLong() - entry.publishedAtMillis()
+              > Math.min(
+                  OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS, MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS)) {
+            continue;
+          }
+          DemoLeiosNotify announcement = present(entry.node());
           if (announcement != null) {
             ebRun++;
             return announcement;
           }
           continue;
+        }
+        live = pollDeferredVote();
+        if (live != null) {
+          return live;
         }
         DemoLeiosNotify vote = pollSeed();
         if (vote != null) {
@@ -1748,6 +1769,16 @@ public final class LeiosRelayStore implements LeiosServable {
      * @return the message to send, or {@code null} when nothing is ready (the caller blocks)
      */
     private DemoLeiosNotify nextEbClassOrDeferredVotes() {
+      return scanLog(true);
+    }
+
+    /**
+     * The non-blocking log scan behind {@link #nextEbClassOrDeferredVotes}. With {@code
+     * takeDeferredVote} false it stops at the end of the linked log WITHOUT releasing a deferred
+     * vote batch (a vote still goes out when the K rule demands one), so the caller can place
+     * something between the EB-class messages and the votes.
+     */
+    private DemoLeiosNotify scanLog(boolean takeDeferredVote) {
       while (true) {
         if (dropped) {
           deferredVotes.clear();
@@ -1782,7 +1813,7 @@ public final class LeiosRelayStore implements LeiosServable {
           return presented;
         }
       }
-      return pollDeferredVote();
+      return takeDeferredVote ? pollDeferredVote() : null;
     }
 
     /**
