@@ -211,9 +211,9 @@ final class LeiosVoteAnnouncerStateTest {
   }
 
   @Test
-  void certRbSpendingTheCertifiedParentEbOutputsWaitsThenVotes() {
-    // A CertRB's own EB spends outputs of the parent EB it certifies; those exist only after the
-    // CertRB fold. Same model, a CertRB-shaped announcement a few slots later.
+  void aSecondAnnouncementKeepsItsOwnWaitStateAndVotes() {
+    // The CertRB-specific case (outputs of the certified parent EB) runs through the real sink in
+    // MultiForkUtxoSinkTest; this one only pins that wait state is per announcement.
     ModelCheck check = new ModelCheck();
     Harness h = new Harness(check);
     byte[] rbHash = rb(2);
@@ -283,6 +283,23 @@ final class LeiosVoteAnnouncerStateTest {
     String status = h.svc.status();
     assertTrue(status.contains("invalid=0"), status);
     assertTrue(status.contains("neverReady=1"), status);
+  }
+
+  @Test
+  void tipMovedPastBeforeTheAnnouncerFoldedIsChainMovedPastNotNoAnnouncerState() {
+    ModelCheck check = new ModelCheck();
+    Harness h = new Harness(check);
+    byte[] rbHash = rb(8);
+    h.announceWithClosure(rbHash, 7000);
+    h.tip = Optional.of(rbHash);
+    h.svc.onVoteTick(7003); // waits: nothing folded
+    h.tip = Optional.of(rb(9)); // the chain moved past the announcer
+    h.svc.onVoteTick(7008);
+    assertEquals(0, h.diffused.size());
+    assertTrue(
+        h.recorder.missReasons.contains("window-missed-tip-moved"), "" + h.recorder.missReasons);
+    assertEquals(
+        false, h.recorder.missReasons.contains("no-announcer-state"), "" + h.recorder.missReasons);
   }
 
   @Test

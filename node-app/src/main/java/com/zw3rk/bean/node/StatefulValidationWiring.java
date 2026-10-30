@@ -489,6 +489,16 @@ public final class StatefulValidationWiring {
               governanceTracker != null ? governanceTracker::govState : () -> null);
       if (liveForkSink != null) {
         gate.setExactBase(liveForkSink::handleAt); // vote-time check reads the exact RB point
+        // ...and only once σ and governance have folded that same block (they fold after the UTxO).
+        java.util.List<java.util.function.Supplier<Optional<com.zw3rk.bean.ledger.conway.LedgerPoint>>>
+            trackers = new java.util.ArrayList<>();
+        if (ledgerStateTracker != null) {
+          trackers.add(ledgerStateTracker::appliedPoint);
+        }
+        if (governanceTracker != null) {
+          trackers.add(governanceTracker::lastFoldedPoint);
+        }
+        gate.setAppliedTrackers(trackers);
       }
       return gate;
     } else {

@@ -423,6 +423,17 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    */
   private volatile java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> exactBase;
 
+  /**
+   * Trackers whose applied point must equal the announcer before {@link #exactBaseForVote} offers a
+   * handle (σ, governance). Production wires both; an empty list adds no readiness condition.
+   */
+  private volatile List<Supplier<Optional<LedgerPoint>>> appliedTrackers = List.of();
+
+  /** Wire the trackers that must have applied the announcer point (copied). */
+  public void setAppliedTrackers(List<Supplier<Optional<LedgerPoint>>> trackers) {
+    this.appliedTrackers = trackers == null ? List.of() : List.copyOf(trackers);
+  }
+
   /** Wire the exact-point ledger source (production: {@code MultiForkUtxoSink::handleAt}). */
   public void setExactBase(
       java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> exactBase) {
@@ -439,6 +450,22 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> source = exactBase;
     if (source == null || rbHash == null) {
       return null;
+    }
+    // The follow fan-out folds the UTxO first and governance and the σ tracker later, so the exact
+    // UTxO handle can exist while protocol parameters, governance and certificate/reward state are
+    // still the PARENT's (live reads). Pairing them would judge post-RB UTxO under pre-RB rules.
+    // Not ready until every wired tracker has applied exactly this point.
+    LedgerPoint announcer = new LedgerPoint(announceSlot, rbHash);
+    for (Supplier<Optional<LedgerPoint>> tracker : appliedTrackers) {
+      Optional<LedgerPoint> applied;
+      try {
+        applied = tracker.get();
+      } catch (RuntimeException unreadable) {
+        return null;
+      }
+      if (applied == null || applied.isEmpty() || !applied.get().equals(announcer)) {
+        return null;
+      }
     }
     LedgerHandle handle = source.apply(new LedgerPoint(announceSlot, rbHash)).orElse(null);
     if (handle != null) {

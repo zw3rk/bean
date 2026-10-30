@@ -3478,14 +3478,22 @@ public final class LeiosProducerService {
                   && ctx.announcerWaitStartMillis != 0
                   && ctx.announcerNeverReadyCounted.compareAndSet(false, true)) {
                 announcerNeverReady.incrementAndGet();
+                // MONITOR casts without the state, so "no vote" would be false for a voted context.
+                boolean noVote =
+                    ctx.voteLedger == null
+                        && (!ctx.votedLocally
+                            || (check != null
+                                && check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE));
                 LOG.log(
-                    System.Logger.Level.WARNING,
+                    noVote ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
                     String.format(
                         "🗳 no-announcer-state: the ledger state at the announcing RB never became"
-                            + " available in the vote window, no closure check, no vote: rb=%s"
-                            + " announceSlot=%d waitMs=%d",
+                            + " available in the vote window, no closure check%s: rb=%s"
+                            + " announceSlot=%d voted=%b waitMs=%d",
+                        noVote ? ", no vote" : "",
                         shortHex(ctx.rbHash),
                         ctx.announceSlot,
+                        ctx.votedLocally,
                         System.currentTimeMillis() - ctx.announcerWaitStartMillis));
               }
               if (now > deadline
@@ -3497,9 +3505,18 @@ public final class LeiosProducerService {
                   // counters (which they drowned live) and off the first-3 diagnostics budget.
                   skipExpiredBacklog.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "expired-backlog");
-                } else if (ctx.voteLedger == null && ctx.announcerWaitStartMillis != 0) {
-                  // The exact announcer state never arrived: not a refusal, not an INVALID.
-                  voteAccounting.onMissClassified(ctx.rbHash, "no-announcer-state");
+                } else if (ctx.voteLedger == null
+                    && ctx.announcerWaitStartMillis != 0
+                    && !ctx.noLocalSeatObserved) {
+                  if (tipMovedOffAnnouncer(ctx)) {
+                    // The chain moved past before the announcer folded: a legitimate non-vote
+                    // (ChainTipDoesNotAnnounce), not a state fault and not votable.
+                    skipWindowMissed.incrementAndGet();
+                    voteAccounting.onMissClassified(ctx.rbHash, "window-missed-tip-moved");
+                  } else {
+                    // The exact announcer state never arrived: not a refusal, not an INVALID.
+                    voteAccounting.onMissClassified(ctx.rbHash, "no-announcer-state");
+                  }
                 } else if (ctx.closureInvalidObserved) {
                   // ENFORCE refused this window before the seat gate ever ran — name that gate,
                   // never mislabel it as no-local-seat.

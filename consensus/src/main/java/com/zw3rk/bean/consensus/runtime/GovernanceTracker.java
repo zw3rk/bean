@@ -2133,6 +2133,15 @@ public final class GovernanceTracker implements BlockSink {
     this.snapshotRatify = java.util.Objects.requireNonNull(state, "state");
   }
 
+  /**
+   * The point of the last folded block, empty before the first fold. Deliberately not {@link
+   * BlockSink#appliedPoint()}: that one is the follow loop's resume point and this tracker has
+   * never taken part in it.
+   */
+  public synchronized java.util.Optional<LedgerPoint> lastFoldedPoint() {
+    return java.util.Optional.ofNullable(currentPoint);
+  }
+
   /** The governance state (tabled proposals + votes) as of the last applied block. */
   public synchronized GovState govState() {
     return govState;
