@@ -157,8 +157,17 @@ class ForgeEbCompositionSynthTest {
         size);
   }
 
+  /** Tx ids from this value up model a level whose raw body carries key 26 (balance intervals). */
+  private static final int INTERVAL_IDS_FROM = 0x60;
+
   private static byte[] body(Transaction t) {
-    return new CborWriter().writeMapHeader(1).writeUInt(0).writeBytes(t.txId()).toByteArray();
+    boolean intervals = (t.txId()[0] & 0xff) >= INTERVAL_IDS_FROM;
+    CborWriter w = new CborWriter().writeMapHeader(intervals ? 2 : 1);
+    w.writeUInt(0).writeBytes(t.txId());
+    if (intervals) {
+      w.writeUInt(26).writeMapHeader(0);
+    }
+    return w.toByteArray();
   }
 
   private static Mempool.Tx wrap(
@@ -259,6 +268,23 @@ class ForgeEbCompositionSynthTest {
     for (Policy p : SIZE_POLICIES) {
       assertEquals(
           List.of(4), select(List.of(parent, a, b, plain), p, 300), "policy " + p);
+    }
+  }
+
+  @Test
+  void anAccountBalanceIntervalTxFollowsTheDepositItReliesOn() {
+    // The deposit is large, the interval tx small: smallest-first would otherwise put it first.
+    Mempool.Tx deposit = tx(new B(1).deposit().build(), 900);
+    Mempool.Tx intervals = tx(new B(0x61).build(), 50); // key 26 in the raw body, nothing else
+    assertTrue(Mempool.touchesPassState(intervals));
+    for (Policy p : SIZE_POLICIES) {
+      assertEquals(List.of(1, 0x61), select(List.of(deposit, intervals), p, 0), p.toString());
+    }
+    // On a sub-level too.
+    Mempool.Tx subIntervals = hierarchy(new B(0x6B).build(), new B(2).build(), 50);
+    assertTrue(Mempool.touchesPassState(subIntervals));
+    for (Policy p : SIZE_POLICIES) {
+      assertEquals(List.of(1, 2), select(List.of(deposit, subIntervals), p, 0), p.toString());
     }
   }
 

@@ -4527,11 +4527,50 @@ public final class Mempool {
    */
   public static boolean touchesPassState(Tx tx) {
     for (TxLevelProjection.TxLevel level : tx.levels()) {
-      if (touchesPassState(level.conway())) {
+      if (touchesPassState(level.conway()) || carriesAccountBalanceIntervals(level.rawBody())) {
         return true;
       }
     }
     return false;
+  }
+
+  /** Dijkstra body key 26 {@code account_balance_intervals}. */
+  private static final long KEY_ACCOUNT_BALANCE_INTERVALS = 26;
+
+  /** Dijkstra body key 27 {@code starting_account_balance_intervals}. */
+  private static final long KEY_STARTING_ACCOUNT_BALANCE_INTERVALS = 27;
+
+  /**
+   * Whether {@code rawBody}'s top-level map has key 26 or 27. Those intervals are judged against
+   * the reward-account overlay as of the transaction's place in the pass (it already includes the
+   * earlier direct deposits and withdrawals), so such a transaction is order-sensitive pass state
+   * though it has no certificate, withdrawal or deposit of its own. A key scan, never throws: a
+   * missing or malformed body has no such key (the same contract as {@code
+   * TxLevelProjection.foldsAsLevels}).
+   */
+  static boolean carriesAccountBalanceIntervals(byte[] rawBody) {
+    if (rawBody == null) {
+      return false;
+    }
+    try {
+      com.zw3rk.bean.cbor.CborReader r =
+          new com.zw3rk.bean.cbor.CborReader(
+              java.lang.foreign.MemorySegment.ofArray(
+                  com.zw3rk.bean.cbor.TxPartGrammar.normalize(
+                      rawBody, com.zw3rk.bean.cbor.TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indefinite = n < 0;
+      for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+        long key = r.readUInt();
+        if (key == KEY_ACCOUNT_BALANCE_INTERVALS || key == KEY_STARTING_ACCOUNT_BALANCE_INTERVALS) {
+          return true;
+        }
+        r.skipValue();
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
   }
 
   /**
