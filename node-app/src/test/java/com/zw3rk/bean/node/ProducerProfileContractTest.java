@@ -147,7 +147,9 @@ final class ProducerProfileContractTest {
             // E32 A/B: EB capped at 2000 txs so Haskell voters can validate it inside the vote window.
             + " ebMaxTxs=2000 ebMaxClosureBytes=off"
             // OWNER 2026-10-30: size sweep, each EB draws its closure limit from [1 MB, 2 MB].
-            + " ebClosureBytesRange=1000000-2000000",
+            + " ebClosureBytesRange=1000000-2000000"
+            // OWNER 2026-10-30: composition sweep, per-EB tx count 64-8500 and a mixed selection policy.
+            + " ebTxCountRange=64-8500 ebSelection=mixed",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
