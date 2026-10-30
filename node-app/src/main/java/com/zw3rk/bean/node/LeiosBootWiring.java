@@ -100,6 +100,11 @@ final class LeiosBootWiring {
             }
 
             @Override
+            public LedgerHandle announcerLedgerAt(long announceSlot, byte[] rbHash) {
+              return voteGate.exactBaseForVote(announceSlot, rbHash);
+            }
+
+            @Override
             public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
               return check(announceSlot, ebHash, closure, null);
             }

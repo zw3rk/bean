@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -38,6 +39,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -409,6 +411,36 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    */
   public LedgerHandle liveBaseForVote() {
     LedgerHandle handle = liveBase == null ? null : liveBase.get();
+    if (handle != null) {
+      pinAnnouncerViews(handle);
+    }
+    return handle;
+  }
+
+  /**
+   * The exact-point source for {@link #exactBaseForVote}: the sink's {@code handleAt}. Null until
+   * wired; an unwired gate offers no exact base (the vote-time check then does not run).
+   */
+  private volatile java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> exactBase;
+
+  /** Wire the exact-point ledger source (production: {@code MultiForkUtxoSink::handleAt}). */
+  public void setExactBase(
+      java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> exactBase) {
+    this.exactBase = exactBase;
+  }
+
+  /**
+   * The ledger state AT the announcing RB ({@code announceSlot}, {@code rbHash}), or null while the
+   * sink has not folded that exact block (or is on another fork). Never falls back to the selected
+   * tip: that fallback is what made the vote-time check judge against the PARENT state. Pins the
+   * announcer's parameter views beside the handle, as {@link #liveBaseForVote()} does.
+   */
+  public LedgerHandle exactBaseForVote(long announceSlot, byte[] rbHash) {
+    java.util.function.Function<LedgerPoint, Optional<LedgerHandle>> source = exactBase;
+    if (source == null || rbHash == null) {
+      return null;
+    }
+    LedgerHandle handle = source.apply(new LedgerPoint(announceSlot, rbHash)).orElse(null);
     if (handle != null) {
       pinAnnouncerViews(handle);
     }

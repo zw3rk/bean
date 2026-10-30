@@ -442,22 +442,20 @@ final class LeiosProducerServiceVoteClosureCheckTest {
   }
 
   @Test
-  void enforceWithoutACapturedAnnouncerLedgerStillRunsTheCheck() {
+  void enforceWithoutAnAnnouncerLedgerFailsClosedAndNeverFallsThroughToTheLiveTip() {
     Harness h = new Harness();
     FixedCheck check =
         new FixedCheck(
-            LeiosVoteClosureCheck.Mode.ENFORCE,
-            LeiosVoteClosureCheck.Outcome.invalid("bad-witness"),
-            false);
+            LeiosVoteClosureCheck.Mode.ENFORCE, LeiosVoteClosureCheck.Outcome.VALID_OUTCOME, false);
     h.svc.setVoteClosureCheck(check);
     byte[] rbHash = rb(10);
     h.announceWithClosure(rbHash, 2000);
     h.tip = Optional.of(rbHash);
 
     h.svc.onVoteTick(2003);
-    assertEquals(1, check.calls.get(), "ENFORCE still checks inside the window");
-    assertEquals(0, h.diffused.size(), "ENFORCE + INVALID still withholds the vote");
-    assertTrue(h.svc.status().contains("invalid=1"), h.svc.status());
+    assertEquals(0, check.calls.get(), "no exact announcer state: the check is not run");
+    assertEquals(0, h.diffused.size(), "ENFORCE without the announcer state casts no vote");
+    assertTrue(h.svc.status().contains("invalid=0"), h.svc.status());
   }
 
   @Test

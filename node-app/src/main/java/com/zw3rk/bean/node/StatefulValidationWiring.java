@@ -478,21 +478,31 @@ public final class StatefulValidationWiring {
                   .orElse(() -> null);
       // H-09 / #204: ledger-bearing CIP construction. Every live dependency is wired before
       // missing-state/undecodable paths fail the closure. MONITOR remains default.
-      return new LeiosEbValidatingGate(
-          liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-          ebMode,
-          liveEbProtocolParams,
-          networkId,
-          ledgerStateTracker,
-          ledgerStateTracker::certStateForValidation,
-          governanceTracker != null ? governanceTracker::govState : () -> null);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+              ebMode,
+              liveEbProtocolParams,
+              networkId,
+              ledgerStateTracker,
+              ledgerStateTracker::certStateForValidation,
+              governanceTracker != null ? governanceTracker::govState : () -> null);
+      if (liveForkSink != null) {
+        gate.setExactBase(liveForkSink::handleAt); // vote-time check reads the exact RB point
+      }
+      return gate;
     } else {
       // The DEMO wire carries synthetic load entries that are not standalone transactions.
       // Name that capability explicitly; it retains #204 reward wiring for any decodable tx.
-      return new LeiosEbValidatingGate(
-          liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-          ebMode,
-          ledgerStateTracker);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+              ebMode,
+              ledgerStateTracker);
+      if (liveForkSink != null) {
+        gate.setExactBase(liveForkSink::handleAt);
+      }
+      return gate;
     }
   }
 }

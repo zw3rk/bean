@@ -923,6 +923,14 @@ public final class LeiosProducerService {
 
   /** How many vote-time closure checks have run (across all RBs, all outcomes). */
   private final AtomicLong voteChecksRun = new AtomicLong();
+  // Announcer-state readiness (the exact point the announcing RB was folded at). A pulse that finds
+  // the state not yet there does not check and caches nothing; these say how often that happens.
+  private final AtomicLong announcerNotReadyRbs = new AtomicLong(); // RBs that needed >= 1 retry
+  private final AtomicLong announcerNotReadyPulses = new AtomicLong(); // pulses that found no state
+  private final AtomicLong announcerReadyAfterWait = new AtomicLong(); // waited, then obtained
+  private final AtomicLong announcerWaitMillisTotal = new AtomicLong();
+  private final AtomicLong announcerWaitMillisMax = new AtomicLong();
+  private final AtomicLong announcerNeverReady = new AtomicLong(); // window closed without it
 
   /** How many vote-time closure checks found the closure INVALID. */
   private final AtomicLong voteChecksInvalid = new AtomicLong();
@@ -1446,6 +1454,13 @@ public final class LeiosProducerService {
      * fall back to the live suppliers.
      */
     volatile LedgerHandle voteLedger;
+
+    /** Wall-clock millis of the first in-window pulse that found no announcer state; 0 if none. */
+    volatile long announcerWaitStartMillis;
+
+    /** Set once the window closed with the announcer state never available (counted once). */
+    final java.util.concurrent.atomic.AtomicBoolean announcerNeverReadyCounted =
+        new java.util.concurrent.atomic.AtomicBoolean();
 
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
     // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
@@ -3459,6 +3474,21 @@ public final class LeiosProducerService {
                 }
               }
               if (now > deadline
+                  && ctx.voteLedger == null
+                  && ctx.announcerWaitStartMillis != 0
+                  && ctx.announcerNeverReadyCounted.compareAndSet(false, true)) {
+                announcerNeverReady.incrementAndGet();
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "🗳 no-announcer-state: the ledger state at the announcing RB never became"
+                            + " available in the vote window, no closure check, no vote: rb=%s"
+                            + " announceSlot=%d waitMs=%d",
+                        shortHex(ctx.rbHash),
+                        ctx.announceSlot,
+                        System.currentTimeMillis() - ctx.announcerWaitStartMillis));
+              }
+              if (now > deadline
                   && !ctx.votedLocally
                   && ctx.classified.compareAndSet(false, true)) {
                 if (now - deadline > FRESH_SKIP_HORIZON_SLOTS) {
@@ -3467,6 +3497,9 @@ public final class LeiosProducerService {
                   // counters (which they drowned live) and off the first-3 diagnostics budget.
                   skipExpiredBacklog.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "expired-backlog");
+                } else if (ctx.voteLedger == null && ctx.announcerWaitStartMillis != 0) {
+                  // The exact announcer state never arrived: not a refusal, not an INVALID.
+                  voteAccounting.onMissClassified(ctx.rbHash, "no-announcer-state");
                 } else if (ctx.closureInvalidObserved) {
                   // ENFORCE refused this window before the seat gate ever ran — name that gate,
                   // never mislabel it as no-local-seat.
@@ -4491,9 +4524,13 @@ public final class LeiosProducerService {
   }
 
   /**
-   * First non-null announcer ledger wins. Called only after the tip gate and the vote window have
-   * both passed, so the supplier's handle is this announcing RB. A snapshot failure must not
-   * suppress the vote.
+   * Pin the announcer ledger by the EXACT point (announce slot, announcing RB hash). The chain tip
+   * moves when the RB is stored, before the ledger folds it, so "the tip is the announcer" says
+   * nothing about the selected ledger handle: pinning that handle judged closures against the
+   * PARENT state and refused valid EBs that spend outputs the announcing RB (or, for a CertRB, the
+   * certified parent EB) created. When the exact state is not folded yet this returns without a
+   * handle: nothing is checked, nothing is cached, and the next pulse asks again while the vote
+   * window is open. First non-null handle wins. A failing supplier counts as not ready.
    */
   private void captureAnnouncerLedger(RbContext ctx) {
     if (ctx.voteLedger != null) {
@@ -4505,17 +4542,41 @@ public final class LeiosProducerService {
     }
     LedgerHandle captured;
     try {
-      captured = check.announcerLedger();
-    } catch (RuntimeException ignored) {
-      return;
+      captured = check.announcerLedgerAt(ctx.announceSlot, ctx.rbHash);
+    } catch (RuntimeException e) {
+      captured = null;
     }
+    long nowMillis = System.currentTimeMillis();
     if (captured == null) {
+      announcerNotReadyPulses.incrementAndGet();
+      synchronized (ctx) {
+        if (ctx.announcerWaitStartMillis == 0) {
+          ctx.announcerWaitStartMillis = nowMillis;
+          announcerNotReadyRbs.incrementAndGet();
+        }
+      }
       return;
     }
+    long waited = 0;
+    boolean waitedBefore = false;
+    boolean won = false;
     synchronized (ctx) {
       if (ctx.voteLedger == null) {
         ctx.voteLedger = captured;
+        won = true;
+        waitedBefore = ctx.announcerWaitStartMillis != 0;
+        waited = waitedBefore ? nowMillis - ctx.announcerWaitStartMillis : 0;
       }
+    }
+    if (won && waitedBefore) {
+      announcerReadyAfterWait.incrementAndGet();
+      announcerWaitMillisTotal.addAndGet(waited);
+      announcerWaitMillisMax.accumulateAndGet(waited, Math::max);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🗳 announcer state ready after wait: rb=%s announceSlot=%d waitMs=%d",
+              shortHex(ctx.rbHash), ctx.announceSlot, waited));
     }
   }
 
@@ -4596,6 +4657,13 @@ public final class LeiosProducerService {
     // this refuses must never be mislabelled no-local-seat by the sweep.
     LeiosVoteClosureCheck enforceCheck = voteClosureCheck;
     if (enforceCheck != null && enforceCheck.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+      if (ctx.voteLedger == null) {
+        // Fail closed and do not judge: without the exact announcer state any verdict would be
+        // against another state (the parent, or the moved live tip). Nothing is cached; the next
+        // pulse retries while the window is open, and the sweep classifies no-announcer-state if
+        // it closes first.
+        return;
+      }
       LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx);
       if (outcome == null) {
         return; // another thread's check is in flight — decide again next tick
@@ -4937,6 +5005,10 @@ public final class LeiosProducerService {
       LeiosVoteClosureCheck.Outcome outcome;
       if (closure == null) {
         outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+      } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+        // Defensive: tryVoteRespin never gets here without a ledger. A null handle would fall
+        // through to the moved live tip, so refuse to judge, and do not cache or account.
+        return LeiosVoteClosureCheck.Outcome.unavailable("no-announcer-state");
       } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR) {
         // No announcer snapshot: the EB was seen only after the tip moved. Do not call the
         // check. A null handle would fall through to liveBase, which is that moved tip, and
@@ -5080,8 +5152,20 @@ public final class LeiosProducerService {
     long run = voteChecksRun.get();
     double avgMs = run == 0 ? 0.0 : (voteCheckMicrosTotal.get() / 1_000.0) / run;
     return String.format(
-        " | vote-validate: mode=%s checked=%d invalid=%d unavailable=%d avg-ms=%.2f",
-        check.mode(), run, voteChecksInvalid.get(), voteChecksUnavailable.get(), avgMs);
+        " | vote-validate: mode=%s checked=%d invalid=%d unavailable=%d avg-ms=%.2f"
+            + " announcer-state: notReadyRbs=%d notReadyPulses=%d readyAfterWait=%d"
+            + " waitMsTotal=%d waitMsMax=%d neverReady=%d",
+        check.mode(),
+        run,
+        voteChecksInvalid.get(),
+        voteChecksUnavailable.get(),
+        avgMs,
+        announcerNotReadyRbs.get(),
+        announcerNotReadyPulses.get(),
+        announcerReadyAfterWait.get(),
+        announcerWaitMillisTotal.get(),
+        announcerWaitMillisMax.get(),
+        announcerNeverReady.get());
   }
 
   /**

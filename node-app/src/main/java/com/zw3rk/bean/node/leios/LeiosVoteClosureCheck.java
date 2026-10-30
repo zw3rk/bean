@@ -109,6 +109,18 @@ public interface LeiosVoteClosureCheck {
   }
 
   /**
+   * The ledger state AT the announcing RB itself ({@code announceSlot}, {@code rbHash}): the state
+   * after that RB's own body, and for a CertRB after the certified parent EB's closure, was folded.
+   * Returns null while that exact state is not yet available (the chain tip moves when the block is
+   * stored, before the ledger fold); the producer then does not check, does not cache any verdict,
+   * and asks again on its next pulse. Production implementations MUST read the exact point; this
+   * default only serves test doubles that predate the exact-point capture.
+   */
+  default LedgerHandle announcerLedgerAt(long announceSlot, byte[] rbHash) {
+    return announcerLedger();
+  }
+
+  /**
    * Phase-1-validate {@code closure} against {@code announcerLedger} when that handle is non-null.
    * A null handle delegates to {@link #check(long, byte[], List)}.
    */

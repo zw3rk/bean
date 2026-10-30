@@ -132,6 +132,11 @@ final class W42VoteClosureParityTest {
     }
 
     @Override
+    public com.zw3rk.bean.storage.LedgerHandle announcerLedger() {
+      return LeiosTestLedgers.MARKER;
+    }
+
+    @Override
     public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
       calls.incrementAndGet();
       return outcome.get();

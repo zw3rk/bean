@@ -67,6 +67,11 @@ final class Regression_con7_2_vote_window_rechecked_after_closure {
     }
 
     @Override
+    public com.zw3rk.bean.storage.LedgerHandle announcerLedger() {
+      return LeiosTestLedgers.MARKER;
+    }
+
+    @Override
     public Outcome check(long announceSlot, byte[] ebHash, java.util.List<byte[]> closure) {
       clock.set(jumpTo); // the slow check: the clock moves while it runs
       return Outcome.VALID_OUTCOME;
