@@ -37,7 +37,9 @@ class ForgeEbNetworkStatsTest {
 
   private static final long HOUR = 3_600_000L;
 
-  private final AtomicLong clock = new AtomicLong(1_000_000_000L);
+  // Two hours past the wall clock, so an apply controller built now (its cooldown starts at the
+  // real time) is already cooled down when the tests read this clock.
+  private final AtomicLong clock = new AtomicLong(System.currentTimeMillis() + 2 * HOUR);
 
   private ForgeEbNetworkStats stats(Path state) {
     Map<String, String> props = new HashMap<>();
@@ -390,6 +392,53 @@ class ForgeEbNetworkStatsTest {
     } finally {
       ForgeEbAdaptive.install(null);
     }
+  }
+
+  @Test
+  void bucketEdgesAreInclusiveSoACapAtAnEdgeStaysInsideItsBucket() {
+    assertEquals(0, ForgeEbNetworkStats.bucketOf(500, 500));
+    assertEquals(1, ForgeEbNetworkStats.bucketOf(501, 500));
+    assertEquals(1, ForgeEbNetworkStats.bucketOf(1000, 500));
+    assertEquals(2, ForgeEbNetworkStats.bucketOf(1001, 500));
+    assertEquals(16, ForgeEbNetworkStats.bucketOf(8001, 500));
+    ForgeEbNetworkStats s = stats(null);
+    // Full EBs under a cap of exactly 1000 sit in the bucket whose upper edge is 1000: a failing
+    // bucket above it (ceiling 1000) is never fed by them, and a raise goal of 1000 is exactly
+    // what they have shown.
+    add(s, Kind.CERTIFIED, 25, 1000, 3000, 1.0);
+    add(s, Kind.TALLY_BELOW_TAU, 25, 1001, 3000, 0.1);
+    NetTarget t = s.computeTarget();
+    assertEquals(1000, t.raiseTxs());
+    assertEquals(1000, t.ceilTxs());
+    // Bytes the same: 262,144 B is bucket 0, one more byte is bucket 1.
+    assertEquals(0, ForgeEbNetworkStats.bucketOf(262_144, ForgeEbNetworkStats.BYTE_WIDTH));
+    assertEquals(1, ForgeEbNetworkStats.bucketOf(262_145, ForgeEbNetworkStats.BYTE_WIDTH));
+  }
+
+  @Test
+  void anApplyControllerWithNoOrUnreadableStateStartsItsCooldown(@TempDir Path dir)
+      throws Exception {
+    Map<String, String> props = new HashMap<>();
+    props.put(ForgeEbAdaptive.MODE_PROPERTY, "apply");
+    long before = System.currentTimeMillis();
+    ForgeEbAdaptive none =
+        new ForgeEbAdaptive(
+            ForgeEbAdaptive.Config.fromProperties(props::get, 2000, 0), null, () -> 2000);
+    none.setNetSteer(new NetSteer(Steer.APPLY, 500, 512 * 1024, HOUR));
+    assertEquals(2000, none.onNetworkReview(NetTarget.goal(5000, 0), before + 1000));
+
+    Path bad = dir.resolve("bad.properties");
+    // A malformed unicode escape makes Properties.load throw.
+    java.nio.file.Files.writeString(bad, "would=\\uzzzz\n");
+    ForgeEbAdaptive broken =
+        new ForgeEbAdaptive(
+            ForgeEbAdaptive.Config.fromProperties(props::get, 2000, 0), bad, () -> 2000);
+    broken.setNetSteer(new NetSteer(Steer.APPLY, 500, 512 * 1024, HOUR));
+    assertEquals(2000, broken.onNetworkReview(NetTarget.goal(5000, 0), before + 1000));
+    assertEquals(
+        2500,
+        broken.onNetworkReview(NetTarget.goal(5000, 0), before + HOUR + 1000),
+        "after the cooldown the network may raise");
   }
 
   @Test

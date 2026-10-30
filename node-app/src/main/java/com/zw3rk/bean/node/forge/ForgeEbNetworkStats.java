@@ -273,7 +273,9 @@ public final class ForgeEbNetworkStats {
 
   /** Bucket index of {@code value} for buckets {@code width} wide: the last one is open. */
   static int bucketOf(long value, long width) {
-    return (int) Math.min(BUCKETS - 1, Math.max(0, value) / width);
+    // Inclusive upper edges: a value equal to an edge belongs to the bucket that ends there, so a
+    // cap AT a ceiling or raise goal never lands full EBs in the bucket above it.
+    return (int) Math.min(BUCKETS - 1, (Math.max(1, value) - 1) / width);
   }
 
   /** The upper edge of bucket {@code i}; {@link Long#MAX_VALUE} for the open top bucket. */

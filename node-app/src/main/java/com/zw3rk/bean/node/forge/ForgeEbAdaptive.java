@@ -691,6 +691,7 @@ public final class ForgeEbAdaptive {
 
   private void restore() {
     if (stateFile == null || !Files.isRegularFile(stateFile)) {
+      startCooldownIfApply();
       return;
     }
     Properties p = new Properties();
@@ -745,6 +746,14 @@ public final class ForgeEbAdaptive {
       wouldBytes = config.startBytes();
       run = 0;
       lastN.clear();
+      startCooldownIfApply();
+    }
+  }
+
+  /** A fresh apply start (no, or unusable, state) must not let the network raise at once. */
+  private void startCooldownIfApply() {
+    if (config.mode() == Mode.APPLY) {
+      lastCutMillis = clock.getAsLong();
     }
   }
 
