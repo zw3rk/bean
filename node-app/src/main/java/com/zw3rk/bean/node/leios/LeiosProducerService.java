@@ -614,6 +614,26 @@ public final class LeiosProducerService {
     };
   }
 
+  /**
+   * The E35 size probe for an EB that is not ours: the transactions and closure bytes of the
+   * closure this node holds for the announcing RB's EB. Empty while it is not held.
+   */
+  public Optional<LeiosEbAdaptiveTracker.Size> ebAdaptiveSize(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    if (ctx == null) {
+      return Optional.empty();
+    }
+    List<byte[]> closure = heldClosureBytes(ctx);
+    if (closure == null) {
+      return Optional.empty();
+    }
+    long bytes = 0;
+    for (byte[] tx : closure) {
+      bytes += tx.length;
+    }
+    return Optional.of(new LeiosEbAdaptiveTracker.Size(closure.size(), bytes));
+  }
+
   /** The E35 tally probe: the announcing RB's signed-weight fraction and tau. */
   public Optional<LeiosEbAdaptiveTracker.Tally> ebAdaptiveTally(byte[] rbHash) {
     RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
@@ -3488,6 +3508,9 @@ public final class LeiosProducerService {
                       if (adaptiveNow != null) {
                         adaptiveNow.summaryDue(lastPulseTickMillis)
                             .ifPresent(line -> LOG.log(System.Logger.Level.INFO, line));
+                        adaptiveNow
+                            .networkSummaryDue(lastPulseTickMillis)
+                            .ifPresent(line -> LOG.log(System.Logger.Level.INFO, line));
                       }
                       LeiosCertShadow shadowNow = certShadow;
                       if (shadowNow != null
@@ -3531,6 +3554,7 @@ public final class LeiosProducerService {
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
+                  adaptiveStop.flushNetwork();
                 }
               }
             });
@@ -3754,8 +3778,9 @@ public final class LeiosProducerService {
       // and a whole MsgLeiosVotes batch behind one read lock would hold an epoch boundary off for
       // the length of the batch. WP8: verify against the committee in force at THIS vote.
       boolean quorum;
-      // E35: for a vote on one of OUR announcing RBs, note the arrival when the tally accepted it
-      // (the signer count grew). Read-only on the tally; other RBs pay one map scan.
+      // E35: for a vote on an announcing RB the tracker follows (ours, and with the network
+      // estimator on any fresh one), note the arrival when the tally accepted it (the signer
+      // count grew). Read-only on the tally; other RBs pay one map lookup.
       LeiosEbAdaptiveTracker adaptive = ebAdaptive;
       boolean ownRb = adaptive != null && adaptive.follows(vote.rbHash());
       int signersBefore = ownRb ? ctx.tallyStat().signers() : 0;

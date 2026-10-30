@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.node.forge.ForgeEbAdaptive;
+import com.zw3rk.bean.node.forge.ForgeEbNetworkStats;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -73,13 +74,16 @@ public final class LeiosEbAdaptiveTracker {
   private static final System.Logger LOG = System.getLogger(LeiosEbAdaptiveTracker.class.getName());
 
   /** Most own EBs followed at once; the oldest is dropped (counted) beyond this. */
-  static final int MAX_PENDING = 64;
+  static final int MAX_PENDING = 256;
 
   /** Most vote arrivals kept per EB (a committee has far fewer seats). */
   static final int MAX_VOTES = 1024;
 
   /** Slots a pending EB may wait for its announcement or its child before it is given up. */
   static final long EXPIRE_SLOTS = 600;
+
+  /** Times the size of another pool's EB is asked for before it is given up as unsized. */
+  static final int MAX_SIZE_TRIES = 8;
 
   /** Slots after the child's slot before its fold is assumed to have run. */
   static final long FOLD_SLOTS = 2;
@@ -127,10 +131,22 @@ public final class LeiosEbAdaptiveTracker {
     volatile long slot;
   }
 
+  /** The size of an announced EB's transaction closure, when this node holds it. */
+  public record Size(int txs, long bytes) {}
+
+  /** Where the size of ANOTHER pool's EB comes from. */
+  @FunctionalInterface
+  public interface SizeProbe {
+    Optional<Size> at(byte[] rbHash);
+  }
+
   private static final class Pending {
     final String ebKey;
-    final int txs;
-    final long bytes;
+    /** Ours (feeds the controller) or another pool's (feeds only the network estimator). */
+    final boolean own;
+    // Not final: an EB of another pool is sized at the tick (tick-only writes).
+    int txs;
+    long bytes;
     final long capAtForge;
     volatile byte[] rbHash;
     volatile String rbKey;
@@ -139,11 +155,13 @@ public final class LeiosEbAdaptiveTracker {
     final List<Long> offsetsMs = new ArrayList<>();
     // The fields below are touched only by tick (one at a time).
     long firstSeenTick = -1;
+    int sizeTries;
     Tally atDeadline;
     double maxFraction;
 
-    Pending(String ebKey, int txs, long bytes, long capAtForge) {
+    Pending(String ebKey, boolean own, int txs, long bytes, long capAtForge) {
       this.ebKey = ebKey;
+      this.own = own;
       this.txs = txs;
       this.bytes = bytes;
       this.capAtForge = capAtForge;
@@ -157,6 +175,11 @@ public final class LeiosEbAdaptiveTracker {
   private final Predicate<byte[]> onChain;
   private final ChainProbe chain;
   private final LongSupplier appliedCap;
+  /** The all-EBs estimator, or null (off): statistics only, never feeds the forge. */
+  private final ForgeEbNetworkStats network;
+
+  private final SizeProbe sizes;
+  private final LongSupplier nowMillis;
 
   private final Map<String, Pending> byEb = new ConcurrentHashMap<>();
   private final Map<String, Pending> byRb = new ConcurrentHashMap<>();
@@ -164,6 +187,8 @@ public final class LeiosEbAdaptiveTracker {
   private final Map<String, Carriers> certified = new ConcurrentHashMap<>();
   /** Hashes of blocks this node forged, to the slot. */
   private final Map<String, Long> forged = new ConcurrentHashMap<>();
+  /** EBs of other pools already decided or dropped (a re-delivered announcement is not new). */
+  private final Map<String, Long> decided = new ConcurrentHashMap<>();
 
   private final AtomicLong lastTickSlot = new AtomicLong(Long.MIN_VALUE);
   private final AtomicBoolean ticking = new AtomicBoolean();
@@ -173,6 +198,8 @@ public final class LeiosEbAdaptiveTracker {
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicLong expired = new AtomicLong();
   private final AtomicLong unknown = new AtomicLong();
+  /** Other pools' EBs not decided (orphaned, uncertifiable child, no child, no tally). */
+  private final AtomicLong netSkipped = new AtomicLong();
 
   /**
    * @param slotStartMillis the wall-clock epoch milliseconds a slot starts at (the onset)
@@ -188,6 +215,35 @@ public final class LeiosEbAdaptiveTracker {
       Predicate<byte[]> onChain,
       ChainProbe chain,
       LongSupplier appliedCap) {
+    this(
+        controller,
+        tallies,
+        window,
+        slotStartMillis,
+        onChain,
+        chain,
+        appliedCap,
+        null,
+        null,
+        System::currentTimeMillis);
+  }
+
+  /**
+   * As above, plus the network estimator: every EB announced to us (ours and other pools') is
+   * followed the same way and recorded in {@code network}; {@code sizes} gives the size of an EB
+   * that is not ours, {@code nowMillis} the wall clock (freshness gate, review cadence).
+   */
+  public LeiosEbAdaptiveTracker(
+      ForgeEbAdaptive controller,
+      TallyProbe tallies,
+      Window window,
+      LongUnaryOperator slotStartMillis,
+      Predicate<byte[]> onChain,
+      ChainProbe chain,
+      LongSupplier appliedCap,
+      ForgeEbNetworkStats network,
+      SizeProbe sizes,
+      LongSupplier nowMillis) {
     this.controller = controller;
     this.tallies = tallies;
     this.window = window;
@@ -195,10 +251,21 @@ public final class LeiosEbAdaptiveTracker {
     this.onChain = onChain;
     this.chain = chain;
     this.appliedCap = appliedCap;
+    this.network = network != null && network.config().enabled() ? network : null;
+    this.sizes = sizes;
+    this.nowMillis = nowMillis;
+    if (this.network != null) {
+      controller.setNetSteer(this.network.config().steer());
+    }
   }
 
   public ForgeEbAdaptive controller() {
     return controller;
+  }
+
+  /** The network estimator, or null. */
+  public ForgeEbNetworkStats network() {
+    return network;
   }
 
   private static String key(byte[] hash) {
@@ -216,16 +283,44 @@ public final class LeiosEbAdaptiveTracker {
       return;
     }
     String k = key(ebHash);
-    Pending old = byEb.put(k, new Pending(k, txs, bytes, appliedCap.getAsLong()));
+    Pending fresh = new Pending(k, true, txs, bytes, appliedCap.getAsLong());
+    Pending old = byEb.put(k, fresh);
     if (old != null && old.rbKey != null) {
       byRb.remove(old.rbKey, old); // do not leak the replaced entry's RB index
+      if (!old.own && old.rbHash != null) {
+        // The announcement was observed before the append callback ran: it was followed as
+        // another pool's EB. Carry the observation (and the votes seen so far) over to ours.
+        fresh.announceSlot = old.announceSlot;
+        fresh.rbKey = old.rbKey;
+        fresh.rbHash = old.rbHash;
+        synchronized (old) {
+          synchronized (fresh) {
+            fresh.offsetsMs.addAll(old.offsetsMs);
+          }
+        }
+        byRb.put(fresh.rbKey, fresh);
+        if (byEb.get(k) != fresh) {
+          byRb.remove(fresh.rbKey, fresh);
+        }
+      }
     }
   }
 
-  /** An announcing RB was observed; a no-op unless its EB is one of ours. Lock-free. */
+  /**
+   * An announcing RB was observed. For an EB of ours this binds the announcement to it; for any
+   * other EB, when the network estimator is on and the announcement is fresh, it is followed as
+   * another pool's. Lock-free.
+   */
   public void noteAnnounced(byte[] rbHash, long announceSlot, byte[] ebHash) {
-    Pending p = byEb.get(key(ebHash));
-    if (p != null && p.rbHash == null) {
+    String ebKey = key(ebHash);
+    Pending p = byEb.get(ebKey);
+    if (p == null) {
+      if (network != null) {
+        followNetworkEb(ebKey, rbHash, announceSlot);
+      }
+      return;
+    }
+    if (p.rbHash == null) {
       String k = key(rbHash);
       p.announceSlot = announceSlot;
       p.rbKey = k;
@@ -237,12 +332,36 @@ public final class LeiosEbAdaptiveTracker {
     }
   }
 
+  /** Follow another pool's EB: bounded, fresh announcements only (a catch-up replay is not). */
+  private void followNetworkEb(String ebKey, byte[] rbHash, long announceSlot) {
+    if (decided.containsKey(ebKey)
+        || byEb.size() >= MAX_PENDING
+        || nowMillis.getAsLong() - slotStartMillis.applyAsLong(announceSlot)
+            > network.config().freshMs()) {
+      return;
+    }
+    Pending p = new Pending(ebKey, false, -1, 0, 0);
+    p.announceSlot = announceSlot;
+    p.rbKey = key(rbHash);
+    p.rbHash = rbHash.clone();
+    if (byEb.putIfAbsent(ebKey, p) != null) {
+      return;
+    }
+    byRb.put(p.rbKey, p);
+    if (byEb.get(ebKey) != p) {
+      byRb.remove(p.rbKey, p);
+    }
+  }
+
   /** A block this node forged (any RB): a child of ours is no evidence about the voters. */
   public void noteForged(byte[] blockHash, long slot) {
     forged.put(key(blockHash), slot);
   }
 
-  /** Whether {@code rbHash} announces an EB of ours that is still being followed. */
+  /**
+   * Whether {@code rbHash} announces an EB still being followed: one of ours, or (with the network
+   * estimator on) another pool's.
+   */
   public boolean follows(byte[] rbHash) {
     return byRb.containsKey(key(rbHash));
   }
@@ -288,6 +407,52 @@ public final class LeiosEbAdaptiveTracker {
     if (p.rbKey != null) {
       byRb.remove(p.rbKey);
     }
+    if (!p.own) {
+      decided.put(ebKey, p.announceSlot); // a re-delivered announcement must not follow it again
+    }
+  }
+
+  /** Count one dropped EB: ours in the named counter, another pool's in {@code netSkipped}. */
+  private void skip(Pending p, AtomicLong ownCounter) {
+    (p.own ? ownCounter : netSkipped).incrementAndGet();
+  }
+
+  private static long[] offsetsOf(Pending p) {
+    synchronized (p) {
+      return p.offsetsMs.stream().mapToLong(Long::longValue).toArray();
+    }
+  }
+
+  /** Feed the network estimator one decided EB. {@code kind} null = nothing to say. */
+  private void recordNetwork(
+      Pending p, ForgeEbNetworkStats.Kind kind, long[] offsets, double tau) {
+    if (network == null || kind == null) {
+      return;
+    }
+    long p50 = ForgeEbNetworkStats.percentile(offsets, 0.5);
+    long p90 = ForgeEbNetworkStats.percentile(offsets, 0.9);
+    double tallyOverTau = tau > 0 ? p.maxFraction / tau : Double.NaN;
+    network.record(kind, p.txs, p.bytes, tallyOverTau, p50, p90);
+    LOG.log(
+        System.Logger.Level.DEBUG,
+        "📐 eb-network: eb="
+            + (p.own ? "own" : "other")
+            + " rb="
+            + shortHex(p.rbHash)
+            + " kind="
+            + kind
+            + " txs="
+            + p.txs
+            + " bytes="
+            + p.bytes
+            + " tally="
+            + String.format(java.util.Locale.ROOT, "%.3f", p.maxFraction)
+            + " signers="
+            + (p.atDeadline == null ? 0 : p.atDeadline.signers())
+            + " p50Ms="
+            + p50
+            + " p90Ms="
+            + p90);
   }
 
   /**
@@ -312,6 +477,7 @@ public final class LeiosEbAdaptiveTracker {
   private void tickOnce(long nowSlot) {
     trim(certified, c -> c.slot);
     trim(forged, slot -> slot);
+    trim(decided, slot -> slot);
     // Index entries whose EB was dropped or replaced (a race with noteAnnounced) are unreachable.
     byRb.entrySet().removeIf(e -> byEb.get(e.getValue().ebKey) != e.getValue());
     // Bound the pending set: the oldest (by announce slot, unannounced last) go first.
@@ -352,6 +518,17 @@ public final class LeiosEbAdaptiveTracker {
         }
       }
       long evalSlot = deadline + window.certificationGap(p.announceSlot);
+      if (!p.own && p.txs < 0 && sizes != null && p.sizeTries++ < MAX_SIZE_TRIES) {
+        // Another pool's EB: its size is whatever closure this node holds for it. Asked a few
+        // times only, so a closure that never arrives costs a few probes, not one a slot.
+        sizes
+            .at(rb)
+            .ifPresent(
+                sz -> {
+                  p.txs = sz.txs();
+                  p.bytes = sz.bytes();
+                });
+      }
       if (nowSlot < evalSlot) {
         continue;
       }
@@ -359,7 +536,7 @@ public final class LeiosEbAdaptiveTracker {
       if (p.atDeadline == null) {
         if (giveUp) {
           drop(entry.getKey(), p);
-          expired.incrementAndGet();
+          skip(p, expired);
         }
         continue;
       }
@@ -369,17 +546,19 @@ public final class LeiosEbAdaptiveTracker {
       }
       if (!onChain.test(rb)) {
         drop(entry.getKey(), p);
-        orphaned.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.INFO,
-            "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(rb) + " (not on our chain)");
+        skip(p, orphaned);
+        if (p.own) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(rb) + " (not on our chain)");
+        }
         continue;
       }
       Optional<Child> child = chain.childOf(rb);
       if (child.isEmpty() || nowSlot < child.get().slot() + FOLD_SLOTS) {
         if (giveUp) {
           drop(entry.getKey(), p);
-          unknown.incrementAndGet();
+          skip(p, unknown);
         }
         continue; // no child yet, or its fold has not run: UNKNOWN for now
       }
@@ -388,30 +567,45 @@ public final class LeiosEbAdaptiveTracker {
       // slot would confuse two forks' blocks at one slot (a slot battle, a reorg to a sibling).
       Carriers carriers = certified.get(p.rbKey);
       boolean isCertified = carriers != null && carriers.hashes.contains(key(c.hash()));
+      double tau = p.atDeadline.tau();
+      long[] offsets = offsetsOf(p);
+      // What the network estimator learns from this EB (null = nothing: the child could not have
+      // certified it). A miss with no certificate is split into "the votes sufficed but nobody
+      // embedded" and "the calibrated tally was below tau"; only the latter says anything about
+      // the EB's size.
+      ForgeEbNetworkStats.Kind netKind =
+          isCertified ? ForgeEbNetworkStats.Kind.CERTIFIED : null;
       if (!isCertified) {
         String why = null;
         if (!window.mayCertify(p.announceSlot, c.slot())) {
           why = "its child at slot " + c.slot() + " could not certify (gap or epoch rule)";
         } else if (forged.containsKey(key(c.hash()))) {
           why = "its child is a block we forged without a certificate";
-        } else if (p.maxFraction >= p.atDeadline.tau()) {
+          netKind = ForgeEbNetworkStats.Kind.NOT_EMBEDDED;
+        } else if (p.maxFraction >= tau) {
           why = "bean's tally reached tau but no certificate was seen";
+          netKind = ForgeEbNetworkStats.Kind.NOT_EMBEDDED;
+        } else if (network != null) {
+          netKind = network.classifyMiss(tau > 0 ? p.maxFraction / tau : Double.NaN);
         }
         if (why != null) {
           drop(entry.getKey(), p);
-          unknown.incrementAndGet();
-          LOG.log(
-              System.Logger.Level.INFO,
-              "📐 eb-adaptive: ignoring rb=" + shortHex(rb) + ": " + why);
+          skip(p, unknown);
+          if (p.own) {
+            LOG.log(
+                System.Logger.Level.INFO,
+                "📐 eb-adaptive: ignoring rb=" + shortHex(rb) + ": " + why);
+          }
+          recordNetwork(p, netKind, offsets, tau);
           continue;
         }
       }
       drop(entry.getKey(), p);
-      long lateAfter = controller.config().lateAfterMs();
-      long[] offsets;
-      synchronized (p) {
-        offsets = p.offsetsMs.stream().mapToLong(Long::longValue).toArray();
+      recordNetwork(p, netKind, offsets, tau);
+      if (!p.own) {
+        continue; // another pool's EB teaches the estimator only, never the controller
       }
+      long lateAfter = controller.config().lateAfterMs();
       int late = (int) java.util.Arrays.stream(offsets).filter(o -> o > lateAfter).count();
       ready.add(
           new ForgeEbAdaptive.Outcome(
@@ -429,6 +623,42 @@ public final class LeiosEbAdaptiveTracker {
     for (ForgeEbAdaptive.Outcome o : ready) {
       controller.onOutcome(o);
     }
+    reviewNetwork();
+  }
+
+  /**
+   * Once per review period: derive the target from the estimator, steer the controller's would-cap
+   * toward it (bounded steps, never above it) and write the estimator state. Runs on the tick, off
+   * the forge thread.
+   */
+  private void reviewNetwork() {
+    if (network == null) {
+      return;
+    }
+    long now = nowMillis.getAsLong();
+    if (!network.reviewDue(now)) {
+      return;
+    }
+    controller.setNetSteer(network.config().steer());
+    controller.onNetworkReview(network.computeTarget(), now);
+    network.persistIfDirty();
+  }
+
+  /** Write the estimator state now (shutdown). */
+  public void flushNetwork() {
+    if (network != null) {
+      network.flush();
+    }
+  }
+
+  /** The {@code 📐 eb-network} line, when due at {@code nowMillis}; empty otherwise or when off. */
+  public Optional<String> networkSummaryDue(long nowMillis) {
+    return network == null ? Optional.empty() : network.summaryDue(nowMillis);
+  }
+
+  /** Other pools' EBs followed to a decision that said nothing (see {@link #netSkippedCount}). */
+  public long netSkippedCount() {
+    return netSkipped.get();
   }
 
   /** The 5-minute summary, when due at {@code nowMillis}; empty otherwise. */

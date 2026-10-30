@@ -217,6 +217,27 @@ public final class ForgeEbAdaptive {
   /** The verdict on one outcome. */
   public record Decision(String action, String reason, long wouldBefore, long wouldAfter) {}
 
+  /**
+   * What the network estimator ({@link ForgeEbNetworkStats}) says the network certifies in time: an
+   * EB of up to {@code txs} transactions / {@code bytes} closure bytes. 0 = no target; {@link
+   * Long#MAX_VALUE} = no upper edge (the controller clamps to its ceiling).
+   */
+  public record NetTarget(long txs, long bytes) {
+    public static final NetTarget NONE = new NetTarget(0, 0);
+
+    /** {@code txs/bytes} for the log, {@code none} / {@code max} for the ends. */
+    public String text() {
+      return edge(txs) + "txs/" + edge(bytes) + "B";
+    }
+
+    private static String edge(long v) {
+      return v == 0 ? "none" : v == Long.MAX_VALUE ? "max" : Long.toString(v);
+    }
+  }
+
+  /** How the would-cap follows the network target. */
+  public record NetSteer(boolean enabled, long stepTxs, long stepBytes, long cooldownMs) {}
+
   private final Config config;
   private final Path stateFile;
   private final java.util.function.LongSupplier configuredTxs;
@@ -224,6 +245,12 @@ public final class ForgeEbAdaptive {
   private volatile long wouldTxs;
   private volatile long wouldBytes;
   private int run;
+  private volatile NetTarget netTarget = NetTarget.NONE;
+  private volatile NetSteer netSteer = new NetSteer(false, 500, 512L * 1024, 3_600_000);
+  private java.util.function.LongSupplier clock = System::currentTimeMillis;
+  /** Guarded by {@code this}: when our own EB last cut the cap (network raises wait after it). */
+  private long lastCutMillis = Long.MIN_VALUE / 2;
+  private final AtomicLong netSteps = new AtomicLong();
   private volatile boolean persistFailureLogged;
   private volatile java.util.concurrent.ExecutorService writer;
 
@@ -346,6 +373,7 @@ public final class ForgeEbAdaptive {
         wouldBytes = Math.max(config.bytesFloor(), wouldBytes / 2);
       }
       run = 0;
+      lastCutMillis = clock.getAsLong();
       action = "cut";
       reason =
           miss ? "not-certified" : "late-votes(" + o.lateVotes() + "/" + o.signers() + ")";
@@ -390,6 +418,7 @@ public final class ForgeEbAdaptive {
     while (lastN.size() > config.goodRun()) {
       lastN.removeFirst();
     }
+    reason += clampToNetwork();
     Decision d = new Decision(action, reason, before, wouldTxs);
     persist();
     LOG.log(
@@ -404,6 +433,8 @@ public final class ForgeEbAdaptive {
             + action
             + ":"
             + reason
+            + " netTarget="
+            + netTarget.text()
             + " rb="
             + o.rb()
             + " txs="
@@ -412,6 +443,101 @@ public final class ForgeEbAdaptive {
             + String.join(" ", lastN)
             + "]");
     return d;
+  }
+
+  /** Install the network steering constants (the estimator's config). */
+  public void setNetSteer(NetSteer steer) {
+    this.netSteer = steer;
+  }
+
+  /** The clock the cut cooldown reads (tests). */
+  public void setClock(java.util.function.LongSupplier clock) {
+    this.clock = clock;
+  }
+
+  /** The last network target the estimator gave. */
+  public NetTarget netTarget() {
+    return netTarget;
+  }
+
+  public long netSteps() {
+    return netSteps.get();
+  }
+
+  /**
+   * Never above the network target: when steering is on and a target exists, a would-cap above it
+   * (an own raise, or a target that fell) comes down to it, at most to the floor. Returns the
+   * reason suffix. Called with the monitor held.
+   */
+  private String clampToNetwork() {
+    NetSteer steer = netSteer;
+    NetTarget t = netTarget;
+    if (!steer.enabled()) {
+      return "";
+    }
+    String note = "";
+    if (t.txs() > 0 && wouldTxs > Math.max(config.floorTxs(), t.txs())) {
+      wouldTxs = Math.max(config.floorTxs(), t.txs());
+      note = ":net-capped";
+    }
+    if (t.bytes() > 0 && wouldBytes > Math.max(config.bytesFloor(), t.bytes())) {
+      wouldBytes = Math.max(config.bytesFloor(), t.bytes());
+      note = ":net-capped";
+    }
+    return note;
+  }
+
+  /**
+   * The network estimator's periodic review: remember the target and move the would-cap toward it.
+   * Down is immediate (never above the target); up is bounded to one step per review and waits out
+   * {@link NetSteer#cooldownMs} after one of OUR EBs cut the cap, so a network that looks roomy
+   * cannot undo what our own miss just taught. Our own AIMD is untouched: it still cuts at once on
+   * any own miss. Returns the would-cap after.
+   */
+  public synchronized long onNetworkReview(NetTarget target, long nowMillis) {
+    netTarget = target;
+    NetSteer steer = netSteer;
+    if (!steer.enabled()) {
+      return wouldTxs;
+    }
+    long beforeTxs = wouldTxs;
+    long beforeBytes = wouldBytes;
+    boolean cooled = nowMillis - lastCutMillis >= steer.cooldownMs();
+    if (target.txs() > 0) {
+      long goal = Math.max(config.floorTxs(), Math.min(config.ceilingTxs(), target.txs()));
+      if (wouldTxs > goal) {
+        wouldTxs = goal;
+      } else if (wouldTxs < goal && cooled) {
+        wouldTxs = Math.min(goal, wouldTxs + steer.stepTxs());
+      }
+    }
+    if (target.bytes() > 0 && wouldBytes > 0) {
+      long goal = Math.max(config.bytesFloor(), Math.min(config.bytesCeiling(), target.bytes()));
+      if (wouldBytes > goal) {
+        wouldBytes = goal;
+      } else if (wouldBytes < goal && cooled) {
+        wouldBytes = Math.min(goal, wouldBytes + steer.stepBytes());
+      }
+    }
+    if (wouldTxs != beforeTxs || wouldBytes != beforeBytes) {
+      netSteps.incrementAndGet();
+      persist();
+      LOG.log(
+          System.Logger.Level.INFO,
+          "📐 eb-adaptive: mode="
+              + config.mode().label()
+              + " cap="
+              + capText()
+              + " would="
+              + wouldTxs
+              + " reason=net-step:"
+              + beforeTxs
+              + "->"
+              + wouldTxs
+              + " netTarget="
+              + target.text());
+    }
+    return wouldTxs;
   }
 
   /** How far bean's own tally agrees with a certified EB: a lower bound, never a reason to cut. */
@@ -522,6 +648,7 @@ public final class ForgeEbAdaptive {
       }
       run =
           Math.max(0, Math.min(config.goodRun() - 1, Integer.parseInt(p.getProperty("run", "0"))));
+      lastCutMillis = Long.parseLong(p.getProperty("lastCut", Long.toString(lastCutMillis)).trim());
       for (String s : p.getProperty("lastN", "").split(" ")) {
         if (!s.isBlank()) {
           lastN.addLast(s);
@@ -570,6 +697,7 @@ public final class ForgeEbAdaptive {
     p.setProperty("would", Long.toString(wouldTxs));
     p.setProperty("wouldBytes", Long.toString(wouldBytes));
     p.setProperty("run", Integer.toString(run));
+    p.setProperty("lastCut", Long.toString(lastCutMillis));
     p.setProperty("lastN", String.join(" ", lastN));
     java.util.concurrent.ExecutorService w = writer;
     if (w == null) {

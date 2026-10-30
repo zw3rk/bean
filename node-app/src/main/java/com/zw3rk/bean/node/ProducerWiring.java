@@ -2369,6 +2369,36 @@ final class ProducerWiring {
               + controller.wouldTxs());
     }
     final com.zw3rk.bean.node.forge.ForgeEbAdaptive c = controller;
+    // The all-EBs network estimator (statistics + the would-cap's target; ebNetwork=off drops it).
+    com.zw3rk.bean.node.forge.ForgeEbNetworkStats netStats =
+        com.zw3rk.bean.node.forge.ForgeEbNetworkStats.installed();
+    if (netStats == null) {
+      com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Config netConfig =
+          com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Config.fromProperties(
+              System::getProperty);
+      if (netConfig.enabled()) {
+        netStats =
+            new com.zw3rk.bean.node.forge.ForgeEbNetworkStats(
+                netConfig,
+                MetricsCsvPath.fromProperty(
+                    "bean.leios.eb.network.state", network, "eb-network-state.properties"));
+        com.zw3rk.bean.node.forge.ForgeEbNetworkStats.install(netStats);
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register("forge-eb-network", netStats::prometheus);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📐 eb-network: estimator on (shadow) halfLifeMs="
+                + netConfig.halfLifeMs()
+                + " minSamples="
+                + netConfig.minSamples()
+                + " minCertRate="
+                + netConfig.minCertRate()
+                + " maxP90Ms="
+                + netConfig.maxP90Ms()
+                + " steer="
+                + netConfig.steer().enabled());
+      }
+    }
     leios.setEbAdaptive(
         new com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker(
             c,
@@ -2383,7 +2413,10 @@ final class ProducerWiring {
                         h ->
                             new com.zw3rk.bean.node.leios.LeiosEbAdaptiveTracker.Child(
                                 h.slotNo(), h.hash())),
-            c::appliedTxs));
+            c::appliedTxs,
+            netStats,
+            leios::ebAdaptiveSize,
+            System::currentTimeMillis));
   }
 
   private static void submitForgeBodyTelemetry(

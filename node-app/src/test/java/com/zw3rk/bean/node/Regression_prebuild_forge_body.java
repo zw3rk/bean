@@ -1081,6 +1081,38 @@ final class Regression_prebuild_forge_body {
   }
 
   @Test
+  void shadowNetworkSteeringLeavesTheForgedEbByteIdenticalToTheFixedCap() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    withCap(
+        CAP_TXS,
+        "3",
+        () -> {
+          rig.fresh(10L);
+          List<String> fixed = ids(rig.overflow.get());
+          assertEquals(3, fixed.size());
+          withAdaptive(
+              com.zw3rk.bean.node.forge.ForgeEbAdaptive.Mode.SHADOW,
+              3,
+              () -> {
+                // The network estimator says 1 tx and the would-cap follows it: still shadow.
+                var c = com.zw3rk.bean.node.forge.ForgeEbAdaptive.installed();
+                c.setNetSteer(
+                    new com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetSteer(
+                        true, 500, 512 * 1024, 0));
+                c.onNetworkReview(
+                    new com.zw3rk.bean.node.forge.ForgeEbAdaptive.NetTarget(1, 0),
+                    System.currentTimeMillis());
+                assertEquals(1, c.wouldTxs());
+                rig.fresh(10L);
+                assertEquals(fixed, ids(rig.overflow.get()), "shadow applies nothing");
+              });
+        });
+  }
+
+  @Test
   void applyAdaptiveChangesTheCapTheForgeUses() {
     byte[][] txs = manyTxs(6, -1);
     long limit = txs[0].length * 2L + 8;
