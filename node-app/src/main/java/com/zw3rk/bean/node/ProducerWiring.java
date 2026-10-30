@@ -95,6 +95,8 @@ final class ProducerWiring {
   private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats
       RECONCILE_WAIT_STATS = new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
 
+  private static final java.util.concurrent.atomic.AtomicBoolean EB_COMPOSITION_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
   private static final java.util.concurrent.atomic.AtomicBoolean EB_SIZE_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
   private static final com.zw3rk.bean.node.forge.ForgeEbCap.Stats EB_CAP_STATS =
@@ -958,6 +960,16 @@ final class ProducerWiring {
       collectInputKeys(level.conway(), keys);
     }
     collectInputKeys(tx.transaction(), keys);
+    return keys;
+  }
+
+  /** The ids a candidate creates: its top-level tx id and its sub-level ids. */
+  private static java.util.List<BytesKey> producedKeys(Mempool.Tx tx) {
+    java.util.List<BytesKey> keys = new java.util.ArrayList<>(1 + tx.levels().size());
+    keys.add(BytesKey.of(tx.transaction().txId()));
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      keys.add(BytesKey.of(level.txId()));
+    }
     return keys;
   }
 
@@ -2306,9 +2318,49 @@ final class ProducerWiring {
       range.noteApplied(slot, maxBytes);
     }
     final String drawnLimitText = drawn > 0 ? " drawnLimit=" + drawn : "";
-    List<Mempool.Tx> kept =
-        com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
-    if (drawn > 0 && sink != null) {
+    // ebTxCountRange / ebSelection: the per-EB composition (target tx count, selection policy).
+    // Unset = comp is null and the prefix cut below is exactly today's.
+    final com.zw3rk.bean.node.forge.ForgeEbComposition comp =
+        com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+    final boolean composing = comp != null && overflow != null && !overflow.isEmpty();
+    com.zw3rk.bean.node.forge.ForgeEbComposition.Draw compDraw = null;
+    com.zw3rk.bean.node.forge.ForgeEbComposition.Selection<Mempool.Tx> selection = null;
+    List<Mempool.Tx> kept;
+    if (composing) {
+      final long hardMaxTxs =
+          com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.MAX_TXS_PER_EB;
+      final boolean freshComp = !comp.hasDraw(slot);
+      compDraw = comp.drawFor(slot, hardMaxTxs);
+      if (freshComp && EB_COMPOSITION_METRICS.compareAndSet(false, true)) {
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register("forge-eb-composition", comp::prometheus);
+      }
+      // The drawn target REPLACES the fixed/adaptive tx cap for this EB; the protocol ceilings
+      // (tx count per EB, S_EB-tx bytes, the references capacity) still bind and are reported.
+      long txCap = compDraw.targetTxs() > 0 ? compDraw.targetTxs() : maxTxs;
+      txCap = txCap <= 0 ? hardMaxTxs : Math.min(txCap, hardMaxTxs);
+      final long byteCap =
+          com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(
+              maxBytes, com.zw3rk.bean.node.forge.ForgeEbComposition.bytesCeilingAt(slot));
+      selection =
+          com.zw3rk.bean.node.forge.ForgeEbComposition.select(
+              overflow,
+              compDraw.policy(),
+              txCap,
+              byteCap,
+              com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot),
+              Mempool.Tx::size,
+              ProducerWiring::producedKeys,
+              ProducerWiring::dependencyInputKeys);
+      kept = selection.items();
+      comp.noteApplied(
+          slot,
+          new com.zw3rk.bean.node.forge.ForgeEbComposition.Applied(
+              txCap, kept.size(), selection.bytes(), selection.bound()));
+    } else {
+      kept = com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
+    }
+    if ((drawn > 0 || composing) && sink != null) {
       long keptBytes = 0;
       for (Mempool.Tx tx : kept) {
         keptBytes += tx.size();
@@ -2316,6 +2368,15 @@ final class ProducerWiring {
       final long drawnLimit = drawn;
       final long closureBytes = keptBytes;
       final int keptTxs = kept.size();
+      final String compositionText =
+          composing
+              ? com.zw3rk.bean.node.forge.ForgeEbComposition.logFields(
+                  compDraw.targetTxs(),
+                  compDraw.policy().label(),
+                  keptTxs,
+                  closureBytes,
+                  selection.bound().label())
+              : "";
       sink.submit(
           () ->
               LOG.log(
@@ -2327,17 +2388,28 @@ final class ProducerWiring {
                       + " closureBytes="
                       + closureBytes
                       + " txs="
-                      + keptTxs));
+                      + keptTxs
+                      + compositionText));
     }
     if (kept == overflow) {
       return overflow;
     }
+    if (composing && kept.size() == overflow.size()) {
+      return kept; // reordered, nothing cut: no truncation to report
+    }
     java.util.Set<BytesKey> cut = new java.util.HashSet<>();
-    for (int i = kept.size(); i < overflow.size(); i++) {
-      Mempool.Tx tx = overflow.get(i);
-      cut.add(BytesKey.of(tx.transaction().txId()));
-      for (TxLevelProjection.TxLevel level : tx.levels()) {
-        cut.add(BytesKey.of(level.txId()));
+    if (composing) {
+      java.util.Set<Mempool.Tx> keptSet =
+          java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+      keptSet.addAll(kept);
+      for (Mempool.Tx tx : overflow) {
+        if (!keptSet.contains(tx)) {
+          cut.addAll(producedKeys(tx));
+        }
+      }
+    } else {
+      for (int i = kept.size(); i < overflow.size(); i++) {
+        cut.addAll(producedKeys(overflow.get(i)));
       }
     }
     kept = withholdDescendantsOf(cut, kept, slot, null);
@@ -2468,6 +2540,13 @@ final class ProducerWiring {
           com.zw3rk.bean.node.forge.ForgeEbSizeRange r =
               com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
           return r == null ? 0L : r.appliedAt(slot);
+        });
+    // The tx cap an own EB was forged under when a tx-count range drew it (0 = the controller's).
+    tracker.setAppliedTxsAtSlot(
+        slot -> {
+          com.zw3rk.bean.node.forge.ForgeEbComposition composition =
+              com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+          return composition == null ? 0L : composition.appliedTxsAt(slot);
         });
     leios.setEbAdaptive(tracker);
   }
@@ -3853,6 +3932,8 @@ final class ProducerWiring {
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
       // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch.
       com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(leios::sizeEbTxAt);
+      com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
+          leios::ebReferencesCapacityAt);
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

@@ -2827,6 +2827,17 @@ public final class LeiosProducerService {
     return paramsForEpoch.apply(slotToEpoch.applyAsLong(slot));
   }
 
+  /**
+   * The bytes the EB reference list may take at {@code slot} (the W41+ references capacity of the
+   * {@code maxEndorserBlockReferencesSize} in force, clamped to the wire ceiling), or 0 when the
+   * forge generation reads no such bound (W36).
+   */
+  public long ebReferencesCapacityAt(long slot) {
+    return forgeGeneration().atLeast(WireGeneration.W41)
+        ? com.zw3rk.bean.consensus.leios.EbForge.w41ReferencesCapacity(paramsAt(slot).sizeEb())
+        : 0L;
+  }
+
   /** The EB transaction-bytes limit (sizeEbTx) in force at {@code slot}'s epoch. */
   public long sizeEbTxAt(long slot) {
     return paramsAt(slot).sizeEbTx();
@@ -4181,20 +4192,43 @@ public final class LeiosProducerService {
           announceSlotByEbHash.put(announcedHash, slot);
           com.zw3rk.bean.node.forge.ForgeEbSizeRange sizeRange =
               com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
-          if (sizeRange != null) {
-            // What was really announced (after select/forge skips and the EB caps): the size
-            // sweep's analysis joins the drawn limit to this, not to the pre-select sum.
+          com.zw3rk.bean.node.forge.ForgeEbComposition composition =
+              com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+          if (sizeRange != null || composition != null) {
+            // What was really announced (after select/forge skips and the EB caps): the sweep's
+            // analysis joins the drawn limit to this, not to the pre-select sum.
+            String compositionText = "";
+            if (composition != null) {
+              var applied = composition.appliedAt(slot);
+              var policy = composition.policyAt(slot);
+              int announcedTxs = eb.referenceCount();
+              // The cap's bound, unless select/forge kept fewer than the cap let through.
+              String bound =
+                  applied == null
+                      ? "unknown"
+                      : (announcedTxs < applied.keptTxs()
+                          ? com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.SELECT.label()
+                          : applied.bound().label());
+              compositionText =
+                  com.zw3rk.bean.node.forge.ForgeEbComposition.logFields(
+                      composition.targetAt(slot),
+                      policy == null ? "n/a" : policy.label(),
+                      announcedTxs,
+                      eb.totalTxBytes(),
+                      bound);
+            }
             LOG.log(
                 System.Logger.Level.INFO,
                 String.format(
                     "📏 eb-announced: slot=%d eb=%s drawnLimit=%d txs=%d closureBytes=%d"
-                        + " announcedSize=%d",
+                        + " announcedSize=%d%s",
                     slot,
                     shortHex(announcedHash),
-                    sizeRange.drawnAt(slot),
+                    sizeRange == null ? 0L : sizeRange.drawnAt(slot),
                     eb.referenceCount(),
                     eb.totalTxBytes(),
-                    announcedSize));
+                    announcedSize,
+                    compositionText));
           }
           LeiosEbAdaptiveTracker adaptive = ebAdaptive;
           if (adaptive != null) {

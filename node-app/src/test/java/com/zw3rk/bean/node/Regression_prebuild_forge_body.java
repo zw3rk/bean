@@ -1396,4 +1396,229 @@ final class Regression_prebuild_forge_body {
           assertEquals(3, rig.overflow.get().size(), "the announced overflow is the same EB");
         });
   }
+
+  // ── ebTxCountRange / ebSelection: the per-EB composition ─────────────────────────────────────
+
+  private static final String COUNT = "cardano.bean.forge.ebTxCountRange";
+  private static final String SELECTION = "cardano.bean.forge.ebSelection";
+  private static final String COMP_SEED = "cardano.bean.forge.ebCompositionSeed";
+
+  private static com.zw3rk.bean.node.forge.ForgeEbComposition comp() {
+    return com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+  }
+
+  @Test
+  void compositionUnsetOrMalformedIsByteIdenticalToToday() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    for (String bad : new String[] {null, "5-1", "x-y", "0-4", "3"}) {
+      withCap(
+          COUNT,
+          bad,
+          () ->
+              withCap(
+                  SELECTION,
+                  "fifo",
+                  () -> {
+                    rig.fresh(11L);
+                    assertEquals(full, ids(rig.overflow.get()), "range=" + bad);
+                  }));
+    }
+    withCap(
+        CAP_TXS,
+        "2",
+        () ->
+            withCap(
+                COUNT,
+                null,
+                () -> {
+                  rig.fresh(12L);
+                  assertEquals(full.subList(0, 2), ids(rig.overflow.get()));
+                }));
+  }
+
+  @Test
+  void theDrawnTargetReplacesTheFixedTxCapAndTheMempoolBoundsIt() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    assertEquals(4, full.size());
+    withCap(
+        CAP_TXS,
+        "1",
+        () ->
+            withCap(
+                COUNT,
+                "3-3",
+                () -> {
+                  rig.fresh(11L);
+                  assertEquals(full.subList(0, 3), ids(rig.overflow.get()), "3 replaces 1");
+                  var applied = comp().appliedAt(11L);
+                  assertEquals(
+                      com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.TXS,
+                      applied.bound());
+                  assertEquals(3L, comp().appliedTxsAt(11L));
+                  withCap(
+                      COUNT,
+                      "100-100",
+                      () -> {
+                        rig.fresh(12L);
+                        assertEquals(full, ids(rig.overflow.get()), "target above the overflow");
+                        assertEquals(
+                            com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.MEMPOOL,
+                            comp().appliedAt(12L).bound());
+                      });
+                }));
+  }
+
+  @Test
+  void theCompositionDrawIsOncePerSlotAndSharedByReforges() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    withCap(
+        COMP_SEED,
+        "5",
+        () ->
+            withCap(
+                COUNT,
+                "1-4",
+                () ->
+                    withCap(
+                        SELECTION,
+                        "mixed",
+                        () -> {
+                          rig.fresh(20L);
+                          var first = comp().appliedAt(20L);
+                          var policy = comp().policyAt(20L);
+                          rig.fresh(20L);
+                          rig.fresh(20L);
+                          assertEquals(1L, comp().countDraws(), "one draw for three forges");
+                          assertEquals(first, comp().appliedAt(20L));
+                          assertEquals(policy, comp().policyAt(20L));
+                          rig.fresh(21L);
+                          assertEquals(2L, comp().countDraws());
+                        })));
+  }
+
+  @Test
+  void aSelectionPolicyNeverPlacesAChildWithoutItsParentFirst() {
+    byte[][] txs = chainedTxs();
+    long limit = txs[0].length + 8; // the body takes `a`; the overflow is b, P, C, d
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    String parent = full.get(1);
+    String child = full.get(2);
+    java.util.Set<com.zw3rk.bean.node.forge.ForgeEbComposition.Policy> seen =
+        java.util.EnumSet.noneOf(com.zw3rk.bean.node.forge.ForgeEbComposition.Policy.class);
+    withCap(
+        COMP_SEED,
+        "11",
+        () ->
+            withCap(
+                SELECTION,
+                "mixed",
+                () ->
+                    withCap(
+                        COUNT,
+                        "1-4",
+                        () -> {
+                          for (long slot = 100; slot < 160; slot++) {
+                            rig.fresh(slot);
+                            List<String> kept = ids(rig.overflow.get());
+                            seen.add(comp().policyAt(slot));
+                            assertTrue(
+                                !kept.contains(child)
+                                    || (kept.contains(parent)
+                                        && kept.indexOf(parent) < kept.indexOf(child)),
+                                "slot " + slot + ": " + kept);
+                            assertEquals(
+                                kept.size(), new java.util.HashSet<>(kept).size(), "no duplicates");
+                            assertTrue(full.containsAll(kept));
+                          }
+                        })));
+    assertEquals(3, seen.size(), "all three policies were exercised");
+  }
+
+  @Test
+  void theReferencesCapacityBindsAndIsReported() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    long perRef = com.zw3rk.bean.consensus.leios.EbForge.referenceBytes(txSize(txs));
+    com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
+        slot -> perRef * 2 + 1);
+    try {
+      withCap(
+          COUNT,
+          "4-4",
+          () -> {
+            rig.fresh(11L);
+            assertEquals(full.subList(0, 2), ids(rig.overflow.get()), "refs capacity: 2 fit");
+            assertEquals(
+                com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.REFS,
+                comp().appliedAt(11L).bound());
+          });
+    } finally {
+      com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(null);
+    }
+  }
+
+  @Test
+  void theDrawnByteLimitAndTargetCombine() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<String> full = ids(rig.overflow.get());
+    long s = txSize(txs);
+    withCap(
+        RANGE,
+        exact(2 * s + 1),
+        () ->
+            withCap(
+                COUNT,
+                "3-3",
+                () -> {
+                  rig.fresh(11L);
+                  assertEquals(full.subList(0, 2), ids(rig.overflow.get()), "bytes bind first");
+                  assertEquals(
+                      com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.BYTES,
+                      comp().appliedAt(11L).bound());
+                }));
+  }
+
+  @Test
+  void thePreparedEbIsBuiltUnderTheDrawnTarget() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    RecordingEb eb = new RecordingEb();
+    Rig rig = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, eb, txs);
+    withCap(
+        COUNT,
+        "3-3",
+        () -> {
+          rig.body.prebuild().prebuildNow(10L);
+          assertEquals(3, eb.preparedFrom.size(), "the prepared EB respects the drawn target");
+          assertEquals(1L, comp().countDraws());
+          rig.body.supplier().apply(10L);
+          assertEquals("hit", rig.body.prebuild().lastStatus());
+          assertEquals(3, rig.overflow.get().size(), "the announced overflow is the same EB");
+          assertEquals(1L, comp().countDraws(), "the slot reused the prebuild's draw");
+        });
+  }
 }

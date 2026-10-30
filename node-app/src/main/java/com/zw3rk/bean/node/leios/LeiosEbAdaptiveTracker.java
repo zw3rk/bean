@@ -175,6 +175,8 @@ public final class LeiosEbAdaptiveTracker {
   private final LongSupplier appliedCap;
   /** The closure byte cap an own EB was forged under, by announce slot (0 = none). */
   private volatile LongUnaryOperator appliedBytesAtSlot = slot -> 0L;
+  /** The tx cap an own EB was forged under when a tx-count range drew it, by slot (0 = none). */
+  private volatile LongUnaryOperator appliedTxsAtSlot = slot -> 0L;
   /** The all-EBs estimator, or null (off): statistics only, never feeds the forge. */
   private final ForgeEbNetworkStats network;
 
@@ -282,6 +284,11 @@ public final class LeiosEbAdaptiveTracker {
     this.appliedBytesAtSlot = appliedBytesAtSlot;
   }
 
+  /** Where the tx cap an own EB was forged under comes from when a tx-count range drew it. */
+  public void setAppliedTxsAtSlot(LongUnaryOperator appliedTxsAtSlot) {
+    this.appliedTxsAtSlot = appliedTxsAtSlot;
+  }
+
   /** An EB of ours was appended (the announcing RB is in the chain). Lock-free. */
   public void noteOwnEb(byte[] ebHash, int txs, long bytes) {
     noteOwnEb(ebHash, txs, bytes, -1L);
@@ -293,7 +300,9 @@ public final class LeiosEbAdaptiveTracker {
       return;
     }
     String k = key(ebHash);
-    Pending fresh = new Pending(k, true, txs, bytes, appliedCap.getAsLong());
+    long drawnTxCap = slot < 0 ? 0L : appliedTxsAtSlot.applyAsLong(slot);
+    Pending fresh =
+        new Pending(k, true, txs, bytes, drawnTxCap > 0 ? drawnTxCap : appliedCap.getAsLong());
     fresh.capBytesAtForge = slot < 0 ? 0L : appliedBytesAtSlot.applyAsLong(slot);
     Pending old = byEb.put(k, fresh);
     if (old != null && old.rbKey != null) {

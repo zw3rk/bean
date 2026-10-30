@@ -143,7 +143,7 @@ public final class EbForge {
    * a byte string (34) and the size as a minimal CBOR unsigned integer ({@code
    * Leios/Types.hs:222-226}, {@code cborIntBytesSize}, {@code :276-281}).
    */
-  static long referenceBytes(long txSize) {
+  public static long referenceBytes(long txSize) {
     return 34 + cborIntBytesSize(txSize);
   }
 
