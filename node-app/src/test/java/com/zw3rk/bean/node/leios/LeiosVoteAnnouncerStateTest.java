@@ -293,13 +293,28 @@ final class LeiosVoteAnnouncerStateTest {
     h.announceWithClosure(rbHash, 7000);
     h.tip = Optional.of(rbHash);
     h.svc.onVoteTick(7003); // waits: nothing folded
-    h.tip = Optional.of(rb(9)); // the chain moved past the announcer
+    h.tip = Optional.of(rb(9)); // the chain moved past the announcer, inside the window
+    h.svc.onVoteTick(7005);
     h.svc.onVoteTick(7008);
     assertEquals(0, h.diffused.size());
     assertTrue(
         h.recorder.missReasons.contains("window-missed-tip-moved"), "" + h.recorder.missReasons);
     assertEquals(
         false, h.recorder.missReasons.contains("no-announcer-state"), "" + h.recorder.missReasons);
+  }
+
+  @Test
+  void aTipMoveAfterTheWindowClosedDoesNotRelabelAStateThatNeverArrived() {
+    ModelCheck check = new ModelCheck();
+    Harness h = new Harness(check);
+    byte[] rbHash = rb(10);
+    h.announceWithClosure(rbHash, 8000);
+    h.tip = Optional.of(rbHash);
+    h.svc.onVoteTick(8003);
+    h.svc.onVoteTick(8006); // still the tip through the whole wait
+    h.tip = Optional.of(rb(11)); // moves only after the deadline (8007)
+    h.svc.onVoteTick(8008);
+    assertTrue(h.recorder.missReasons.contains("no-announcer-state"), "" + h.recorder.missReasons);
   }
 
   @Test

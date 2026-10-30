@@ -1459,6 +1459,13 @@ public final class LeiosProducerService {
     volatile long announcerWaitStartMillis;
 
     /** Set once the window closed with the announcer state never available (counted once). */
+    /**
+     * Sticky: the selected tip left this announcer while the exact state was still awaited. Taken
+     * during the wait (each sweep tick), not at classification time, when the tip may have moved
+     * for unrelated reasons long after.
+     */
+    volatile boolean tipMovedWhileAwaitingState;
+
     final java.util.concurrent.atomic.AtomicBoolean announcerNeverReadyCounted =
         new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -3456,6 +3463,13 @@ public final class LeiosProducerService {
         .forEach(
             ctx -> {
               long deadline = paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot);
+              if (now <= deadline
+                  && ctx.voteLedger == null
+                  && ctx.announcerWaitStartMillis != 0
+                  && !ctx.tipMovedWhileAwaitingState
+                  && tipMovedOffAnnouncer(ctx)) {
+                ctx.tipMovedWhileAwaitingState = true;
+              }
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
               // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. A
@@ -3508,7 +3522,7 @@ public final class LeiosProducerService {
                 } else if (ctx.voteLedger == null
                     && ctx.announcerWaitStartMillis != 0
                     && !ctx.noLocalSeatObserved) {
-                  if (tipMovedOffAnnouncer(ctx)) {
+                  if (ctx.tipMovedWhileAwaitingState) {
                     // The chain moved past before the announcer folded: a legitimate non-vote
                     // (ChainTipDoesNotAnnounce), not a state fault and not votable.
                     skipWindowMissed.incrementAndGet();

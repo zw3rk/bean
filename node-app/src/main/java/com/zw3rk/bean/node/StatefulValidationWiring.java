@@ -493,7 +493,7 @@ public final class StatefulValidationWiring {
         java.util.List<java.util.function.Supplier<Optional<com.zw3rk.bean.ledger.conway.LedgerPoint>>>
             trackers = new java.util.ArrayList<>();
         if (ledgerStateTracker != null) {
-          trackers.add(ledgerStateTracker::appliedPoint);
+          trackers.add(ledgerStateTracker::appliedPointLockFree);
         }
         if (governanceTracker != null) {
           trackers.add(governanceTracker::lastFoldedPoint);
