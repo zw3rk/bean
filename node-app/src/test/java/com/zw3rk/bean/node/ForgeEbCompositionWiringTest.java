@@ -143,6 +143,8 @@ class ForgeEbCompositionWiringTest {
             Mempool.Tx::size,
             ProducerWiring::producedKeys,
             ProducerWiring::dependencyInputKeys,
+            ProducerWiring::spentInputRefs,
+            ProducerWiring::readOnlyInputRefs,
             Mempool::touchesPassState)
         .items()
         .stream()

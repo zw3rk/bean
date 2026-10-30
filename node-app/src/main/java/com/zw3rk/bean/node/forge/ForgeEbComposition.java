@@ -425,6 +425,9 @@ public final class ForgeEbComposition {
    * @param produces the keys a candidate creates (its tx id and its sub-level ids)
    * @param consumes the keys of the transactions a candidate spends from, references or pledges
    *     collateral from
+   * @param spends the exact inputs (tx id and index, at every level) a candidate spends
+   * @param reads the exact inputs a candidate only reads (reference inputs, collateral): each must
+   *     precede a later candidate that spends the same input
    * @param passState whether a candidate touches non-UTxO pass state; those are chained in mempool
    *     order (each needs the previous one taken)
    */
@@ -437,6 +440,8 @@ public final class ForgeEbComposition {
       ToLongFunction<T> size,
       Function<T, ? extends Collection<?>> produces,
       Function<T, ? extends Collection<?>> consumes,
+      Function<T, ? extends Collection<?>> spends,
+      Function<T, ? extends Collection<?>> reads,
       Predicate<T> passState) {
     final int n = candidates.size();
     if (policy == Policy.FIFO) {
@@ -449,14 +454,21 @@ public final class ForgeEbComposition {
         producer.putIfAbsent(k, i);
       }
     }
-    int[] pending = new int[n];
-    List<List<Integer>> children = new ArrayList<>(n);
+    // Who spends each exact input: a reader of it (reference input, collateral) must precede the
+    // spender, or it would read an input already consumed (BadInputs / collateral failure).
+    Map<Object, Integer> spender = new HashMap<>(n * 2);
     for (int i = 0; i < n; i++) {
-      children.add(null);
+      for (Object k : spends.apply(candidates.get(i))) {
+        spender.putIfAbsent(k, i);
+      }
+    }
+    List<Set<Integer>> parentSets = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      parentSets.add(new HashSet<>());
     }
     int previousPassState = -1;
     for (int i = 0; i < n; i++) {
-      Set<Integer> parents = new HashSet<>();
+      Set<Integer> parents = parentSets.get(i);
       if (passState.test(candidates.get(i))) {
         if (previousPassState >= 0) {
           parents.add(previousPassState);
@@ -469,6 +481,20 @@ public final class ForgeEbComposition {
           parents.add(p);
         }
       }
+      for (Object k : reads.apply(candidates.get(i))) {
+        Integer j = spender.get(k);
+        if (j != null && j > i) {
+          parentSets.get(j).add(i); // reader first; skipping it drops the spender (conservative)
+        }
+      }
+    }
+    int[] pending = new int[n];
+    List<List<Integer>> children = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      children.add(null);
+    }
+    for (int i = 0; i < n; i++) {
+      Set<Integer> parents = parentSets.get(i);
       pending[i] = parents.size();
       for (int p : parents) {
         if (children.get(p) == null) {

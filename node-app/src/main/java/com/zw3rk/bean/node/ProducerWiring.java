@@ -963,6 +963,46 @@ final class ProducerWiring {
     return keys;
   }
 
+  private static String inputRef(Transaction.Input in) {
+    return java.util.HexFormat.of().formatHex(in.txIdReadOnly()) + "#" + in.index();
+  }
+
+  /** The exact inputs {@code tx} spends at every level (txid#index). */
+  static java.util.List<String> spentInputRefs(Mempool.Tx tx) {
+    java.util.List<String> refs = new java.util.ArrayList<>();
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      for (Transaction.Input in : level.conway().inputs()) {
+        refs.add(inputRef(in));
+      }
+    }
+    for (Transaction.Input in : tx.transaction().inputs()) {
+      refs.add(inputRef(in));
+    }
+    return refs;
+  }
+
+  /** The exact inputs {@code tx} only reads at every level: reference inputs and collateral. */
+  static java.util.List<String> readOnlyInputRefs(Mempool.Tx tx) {
+    java.util.List<String> refs = new java.util.ArrayList<>();
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      collectReadOnlyRefs(level.conway(), refs);
+    }
+    collectReadOnlyRefs(tx.transaction(), refs);
+    return refs;
+  }
+
+  private static void collectReadOnlyRefs(Transaction t, java.util.List<String> refs) {
+    for (Transaction.Input in : t.referenceInputs()) {
+      refs.add(inputRef(in));
+    }
+    Transaction.Collateral collateral = t.collateral();
+    if (collateral != null) {
+      for (Transaction.Input in : collateral.inputs()) {
+        refs.add(inputRef(in));
+      }
+    }
+  }
+
   /** The ids a candidate creates: its top-level tx id and its sub-level ids. */
   static java.util.List<BytesKey> producedKeys(Mempool.Tx tx) {
     java.util.List<BytesKey> keys = new java.util.ArrayList<>(1 + tx.levels().size());
@@ -2359,6 +2399,8 @@ final class ProducerWiring {
               Mempool.Tx::size,
               ProducerWiring::producedKeys,
               ProducerWiring::dependencyInputKeys,
+              ProducerWiring::spentInputRefs,
+              ProducerWiring::readOnlyInputRefs,
               Mempool::touchesPassState);
       kept = selection.items();
       comp.noteApplied(

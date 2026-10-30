@@ -34,13 +34,23 @@ import org.junit.jupiter.api.Test;
 class ForgeEbCompositionTest {
 
   /** A candidate: it creates {@code id}, spends from {@code deps}. */
-  private record Item(String id, long size, List<String> deps, boolean passState) {
+  private record Item(
+      String id,
+      long size,
+      List<String> deps,
+      boolean passState,
+      List<String> spends,
+      List<String> reads) {
     Item(String id, long size) {
-      this(id, size, List.of(), false);
+      this(id, size, List.of(), false, List.of(), List.of());
     }
 
     Item(String id, long size, List<String> deps) {
-      this(id, size, deps, false);
+      this(id, size, deps, false, List.of(), List.of());
+    }
+
+    Item(String id, long size, List<String> deps, boolean passState) {
+      this(id, size, deps, passState, List.of(), List.of());
     }
   }
 
@@ -55,6 +65,8 @@ class ForgeEbCompositionTest {
         Item::size,
         i -> List.of(i.id()),
         Item::deps,
+        i -> i.spends(),
+        i -> i.reads(),
         Item::passState);
   }
 
@@ -358,6 +370,21 @@ class ForgeEbCompositionTest {
     c.noteApplied(1, new ForgeEbComposition.Applied(100, 90, 9000, Bound.BYTES));
     c.noteApplied(1, new ForgeEbComposition.Applied(100, 90, 9000, Bound.BYTES));
     assertEquals(1L, c.boundCount(Bound.BYTES));
+  }
+
+  @Test
+  void aReaderPrecedesALaterSpenderOfTheSameInputAndSkippingItDropsTheSpender() {
+    Item reader = new Item("reader", 100, List.of(), false, List.of(), List.of("O#0"));
+    Item spender = new Item("spender", 900, List.of(), false, List.of("O#0"), List.of());
+    Item other = new Item("other", 300);
+    for (Policy p : new Policy[] {Policy.LARGEST_FIRST, Policy.SMALLEST_FIRST}) {
+      List<String> order = ids(select(List.of(reader, spender, other), p, 0, 0, 0));
+      assertTrue(order.indexOf("reader") < order.indexOf("spender"), p + " " + order);
+      // The reader does not fit: the spender goes with it.
+      Item bigReader = new Item("reader", 800, List.of(), false, List.of(), List.of("O#0"));
+      assertEquals(
+          List.of("other"), ids(select(List.of(bigReader, spender, other), p, 0, 500, 0)), "" + p);
+    }
   }
 
   @Test
