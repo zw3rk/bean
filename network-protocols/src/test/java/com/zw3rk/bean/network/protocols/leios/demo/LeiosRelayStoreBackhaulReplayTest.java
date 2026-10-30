@@ -83,19 +83,33 @@ final class LeiosRelayStoreBackhaulReplayTest {
     return new Fixture(store, now);
   }
 
-  /** Everything the source yields up to a sentinel vote batch published after it opened. */
+  /**
+   * Everything the source yields until it has been quiet for 300 ms. Live traffic goes ahead of a
+   * replay, so "up to a sentinel" no longer marks the end of one.
+   */
   private static List<DemoLeiosNotify> drain(
       LeiosRelayStore store, DemoLeiosNotifyServer.Source sub) throws Exception {
-    int sentinel = 250;
-    store.putVotes(oneVote(sentinel));
-    List<DemoLeiosNotify> out = new ArrayList<>();
-    while (true) {
-      DemoLeiosNotify n = sub.next();
-      if (n instanceof DemoLeiosNotify.Votes v && v.votes().get(0).voterId() == sentinel) {
-        return out;
-      }
-      out.add(n);
+    List<DemoLeiosNotify> out = java.util.Collections.synchronizedList(new ArrayList<>());
+    Thread reader =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    while (true) {
+                      out.add(sub.next());
+                    }
+                  } catch (InterruptedException | RuntimeException done) {
+                    // quiet, or closed
+                  }
+                });
+    int seen = -1;
+    while (seen != out.size()) {
+      seen = out.size();
+      Thread.sleep(300);
     }
+    reader.interrupt();
+    reader.join(2_000);
+    return new ArrayList<>(out);
   }
 
   private static long count(List<DemoLeiosNotify> messages, Class<?> type) {
@@ -229,5 +243,78 @@ final class LeiosRelayStoreBackhaulReplayTest {
         drain(store, store.notificationSource(WireGeneration.W42, true));
     assertEquals(LeiosRelayStore.MAX_REPLAY_VOTE_BATCHES, sent.size());
     assertEquals(50, ((DemoLeiosNotify.Votes) sent.get(sent.size() - 1)).votes().get(0).voterId());
+  }
+
+  @Test
+  @DisplayName("(+) the horizon is the useful one, below Haskell's 300 s send bound and its 600 s drop")
+  void horizonIsBelowTheHaskellBounds() {
+    assertTrue(LeiosRelayStore.OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS <= 120_000L);
+    assertTrue(
+        LeiosRelayStore.OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS
+            <= LeiosRelayStore.MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS);
+    assertTrue(LeiosRelayStore.MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS < 300_000L);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) fresh traffic goes first: a fresh announcement and vote beat 20 pending replays")
+  void freshTrafficOvertakesThePendingReplay() throws Exception {
+    long[] now = {0L};
+    LeiosRelayStore store = new LeiosRelayStore(() -> now[0]);
+    for (int i = 1; i <= 20; i++) {
+      store.publishOwnVotes(oneVote(i), null); // 20 pending replay batches
+      store.drainRemainder();
+    }
+    now[0] = 1_000L;
+    DemoLeiosNotifyServer.Source sub = store.notificationSource(WireGeneration.W42, true);
+    store.putVotes(oneVote(200)); // fresh vote
+    store.putAnnouncement(announcement()); // fresh announcement
+    List<DemoLeiosNotify> firstFour = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      firstFour.add(sub.next());
+    }
+    assertEquals(
+        1, count(firstFour, DemoLeiosNotify.BlockAnnouncement.class), firstFour.toString());
+    assertTrue(
+        firstFour.stream()
+            .anyMatch(
+                n ->
+                    n instanceof DemoLeiosNotify.Votes v && v.votes().get(0).voterId() == 200),
+        "the fresh vote is within the first K messages: " + firstFour);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a fresh vote precedes a replayed announcement, and replay still completes")
+  void liveVoteBeatsReplayedAnnouncementThenReplayRuns() throws Exception {
+    Fixture f = forgedEb();
+    DemoLeiosNotifyServer.Source sub = f.store().notificationSource(WireGeneration.W42, true);
+    f.store().putVotes(oneVote(201));
+    DemoLeiosNotify first = sub.next();
+    assertEquals(201, ((DemoLeiosNotify.Votes) first).votes().get(0).voterId());
+    assertInstanceOf(DemoLeiosNotify.BlockAnnouncement.class, sub.next());
+    assertInstanceOf(DemoLeiosNotify.BlockOffer.class, sub.next());
+    assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), sub.next());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) peers' single-vote churn cannot evict our own batch from the replay")
+  void peerVoteChurnDoesNotEvictOwnBatches() throws Exception {
+    long[] now = {0L};
+    LeiosRelayStore store = new LeiosRelayStore(() -> now[0]);
+    store.publishOwnVotes(oneVote(1), null);
+    store.drainRemainder();
+    for (int i = 0; i < 100; i++) {
+      store.putVotes(oneVote(100 + i)); // a vote window's worth of one-vote peer batches
+    }
+    now[0] = 2_000L;
+    List<DemoLeiosNotify> sent =
+        drain(store, store.notificationSource(WireGeneration.W42, true));
+    assertTrue(
+        sent.stream()
+            .anyMatch(
+                n -> n instanceof DemoLeiosNotify.Votes v && v.votes().get(0).voterId() == 1),
+        "our own batch is still replayed");
   }
 }

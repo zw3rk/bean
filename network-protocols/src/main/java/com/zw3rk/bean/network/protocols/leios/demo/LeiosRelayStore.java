@@ -251,8 +251,14 @@ public final class LeiosRelayStore implements LeiosServable {
    * The bounds are the receivers', not round numbers:
    *
    * <ul>
-   *   <li>An announcement is replayed while it is younger than Haskell's receive bound for one
-   *       ({@code maxAnnouncementAgeRecv}, 600 s); an older one is TooOld there.
+   *   <li>An announcement is replayed while it is younger than {@link
+   *       #OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS}, measured from the RB's slot onset (an own block
+   *       is announced at its forge, inside its own slot). This is the USEFUL horizon (the vote
+   *       window plus the certifying-RB gap), NOT Haskell's receive bound: {@code
+   *       maxAnnouncementAgeRecv} (600 s) is the line past which a receiver raises ErrTooOld and
+   *       drops the whole connection, and senders upstream stop at {@code
+   *       maxAnnouncementAgeSend} (300 s). The horizon is clamped to {@link
+   *       #MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS}, 300 s less a margin.
    *   <li>An own vote batch is replayed for {@link #OWN_VOTE_REPLAY_MAX_AGE_MILLIS}. Receivers apply
    *       no time gate to a vote (ouroboros-consensus-leios {@code LeiosVoteState.addVote} returns
    *       only NoCommittee / VoteInvalid / AlreadyKnown / Added), so a late vote still counts toward
@@ -261,7 +267,10 @@ public final class LeiosRelayStore implements LeiosServable {
    *       protocol constant.
    * </ul>
    */
-  public static final long OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS = 600_000L;
+  public static final long OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS = 120_000L;
+
+  /** Hard ceiling for the horizon: {@code maxAnnouncementAgeSend} (300 s) less a 60 s margin. */
+  public static final long MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS = 240_000L;
 
   /** See {@link #OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS}. */
   public static final long OWN_VOTE_REPLAY_MAX_AGE_MILLIS = 30_000L;
@@ -272,7 +281,11 @@ public final class LeiosRelayStore implements LeiosServable {
   /** Most announcement-header bytes one reconnect replays. */
   static final int MAX_REPLAY_ANNOUNCEMENT_BYTES = 64 * 1024;
 
-  /** Most vote batches retained for seeding / replay, and most votes one reconnect replays. */
+  /**
+   * Most OWN vote batches kept for replay (their own deque, so a peer's single-vote batches, which
+   * arrive by the dozen inside a vote window, cannot evict them), and most votes one reconnect
+   * replays.
+   */
   static final int MAX_REPLAY_VOTE_BATCHES = 32;
 
   static final int MAX_REPLAY_VOTES = 2048;
@@ -291,6 +304,9 @@ public final class LeiosRelayStore implements LeiosServable {
    * <p>Guarded by {@link #votePublication}, NOT by the store monitor.
    */
   private final ArrayDeque<SeededVotes> recentVotes = new ArrayDeque<>();
+
+  /** Own batches only, for the backhaul replay; guarded by {@link #votePublication}. */
+  private final ArrayDeque<SeededVotes> ownVotes = new ArrayDeque<>();
 
   /** A published batch with the time it was published, for {@link #VOTE_SEED_MAX_AGE_MILLIS}. */
   private record SeededVotes(
@@ -337,9 +353,16 @@ public final class LeiosRelayStore implements LeiosServable {
       // neither half separately — which is exactly the property the two split critical sections
       // this replaces did not have.
       NotificationNode node = append(votes, delivery);
-      recentVotes.addLast(new SeededVotes(clock.getAsLong(), votes, own));
-      while (recentVotes.size() > MAX_REPLAY_VOTE_BATCHES) {
+      SeededVotes seeded = new SeededVotes(clock.getAsLong(), votes, own);
+      recentVotes.addLast(seeded);
+      while (recentVotes.size() > SEED_VOTE_BATCHES) {
         recentVotes.removeFirst();
+      }
+      if (own) {
+        ownVotes.addLast(seeded);
+        while (ownVotes.size() > MAX_REPLAY_VOTE_BATCHES) {
+          ownVotes.removeFirst();
+        }
       }
       return node;
     }
@@ -1283,7 +1306,9 @@ public final class LeiosRelayStore implements LeiosServable {
       java.util.Iterator<OwnAnnouncement> it = ownAnnouncements.descendingIterator();
       while (it.hasNext() && newestFirst.size() < MAX_REPLAY_ANNOUNCEMENTS) {
         OwnAnnouncement o = it.next();
-        if (now - o.publishedAtMillis() > OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS) {
+        if (now - o.publishedAtMillis()
+            > Math.min(
+                OWN_ANNOUNCEMENT_REPLAY_MAX_AGE_MILLIS, MAX_ANNOUNCEMENT_REPLAY_AGE_MILLIS)) {
           break; // oldest first in the deque, so everything further back is older still
         }
         if (onChain != null && o.rbHash() != null && !onChain.test(o.rbHash())) {
@@ -1295,9 +1320,7 @@ public final class LeiosRelayStore implements LeiosServable {
         }
         newestFirst.add(new NotificationNode(o.announcement(), null, o.point()));
       }
-      for (NotificationNode n : newestFirst.reversed()) {
-        replay.add(n);
-      }
+      replay.addAll(newestFirst); // newest first: the freshest EB is the one still certifiable
     }
     if (wire == WireGeneration.W36) {
       // R3-S3-013: newest-first walk over the arrival-ordered set, then seed oldest-first —
@@ -1332,12 +1355,25 @@ public final class LeiosRelayStore implements LeiosServable {
       // one side of it — see publishVotes.
       long now = clock.getAsLong();
       long cutoff = now - VOTE_SEED_MAX_AGE_MILLIS;
-      long ownCutoff = replayOwn ? now - OWN_VOTE_REPLAY_MAX_AGE_MILLIS : cutoff;
-      java.util.ArrayList<DemoLeiosNotify.Votes> eligible = new java.util.ArrayList<>();
+      java.util.ArrayList<SeededVotes> candidates = new java.util.ArrayList<>();
       for (SeededVotes v : recentVotes) { // oldest first
-        if (v.publishedAtMillis() >= (v.own() ? ownCutoff : cutoff)) {
-          eligible.add(v.notification());
+        // Replay: own batches come from their own deque below, so peer churn cannot evict them.
+        if (v.publishedAtMillis() >= cutoff && !(replayOwn && v.own())) {
+          candidates.add(v);
         }
+      }
+      if (replayOwn) {
+        long ownCutoff = now - OWN_VOTE_REPLAY_MAX_AGE_MILLIS;
+        for (SeededVotes v : ownVotes) {
+          if (v.publishedAtMillis() >= ownCutoff) {
+            candidates.add(v);
+          }
+        }
+        candidates.sort(java.util.Comparator.comparingLong(SeededVotes::publishedAtMillis));
+      }
+      java.util.ArrayList<DemoLeiosNotify.Votes> eligible = new java.util.ArrayList<>();
+      for (SeededVotes v : candidates) {
+        eligible.add(v.notification());
       }
       // The newest batches win the cap: the plain seed keeps its 16, a replay up to 2048 votes.
       int votes = 0;
@@ -1364,7 +1400,13 @@ public final class LeiosRelayStore implements LeiosServable {
                 "🔁 backhaul reconnect: re-offered %d EB(s), %d vote(s)", replay.size(), votes));
       }
       Subscription sub =
-          new Subscription(seed, logTail.get(), appendedWeight.get(), wire, replay);
+          new Subscription(
+              seed,
+              logTail.get(),
+              appendedWeight.get(),
+              wire,
+              replay,
+              replayOwn && wire != WireGeneration.W36);
       subscriptions.add(new java.lang.ref.WeakReference<>(sub));
       return sub;
     }
@@ -1541,8 +1583,10 @@ public final class LeiosRelayStore implements LeiosServable {
         NotificationNode cursor,
         long baseline,
         WireGeneration wire,
-        ArrayDeque<NotificationNode> replay) {
+        ArrayDeque<NotificationNode> replay,
+        boolean replaying) {
       this.replay = replay;
+      this.replaying = replaying;
       this.seed = seed;
       this.cursor = cursor;
       this.consumed = baseline;
@@ -1573,9 +1617,11 @@ public final class LeiosRelayStore implements LeiosServable {
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
-      DemoLeiosNotify replayed = nextReplay();
-      if (replayed != null) {
-        return replayed;
+      if (replaying) {
+        DemoLeiosNotify replayed = nextReplaying();
+        if (replayed != null) {
+          return replayed;
+        }
       }
       DemoLeiosNotify seeded = seed.poll();
       if (seeded != null) {
@@ -1620,19 +1666,22 @@ public final class LeiosRelayStore implements LeiosServable {
     }
 
     /**
-     * The backhaul replay: each own announcement and then its held offers, ahead of the vote seed,
-     * except that after {@link #MAX_EB_RUN} EB-class messages one seeded vote batch goes first.
-     * {@code null} when the replay is spent (or there was none).
+     * The backhaul replay, LOWEST priority: fresh traffic goes first. Per call, in order: a held
+     * offer (of a live or a replayed announcement); one vote batch if {@link #MAX_EB_RUN}
+     * EB-class messages went out in a row; whatever is already linked in the live log (the
+     * non-blocking scan, so it never waits); and only then one step of the replay — the next own
+     * announcement, newest first, or a seeded vote batch. {@code null} when the replay is spent,
+     * which hands over to the ordinary path.
      */
-    private DemoLeiosNotify nextReplay() {
-      while (!replay.isEmpty() || (replayedSome && !heldOffers.isEmpty())) {
+    private DemoLeiosNotify nextReplaying() {
+      while (!replay.isEmpty() || !seed.isEmpty()) {
         if (ebRun >= MAX_EB_RUN) {
-          DemoLeiosNotify vote = seed.poll();
+          DemoLeiosNotify vote = starvedVote();
+          if (vote == null) {
+            vote = pollSeed();
+          }
           if (vote != null) {
             ebRun = 0;
-            if (vote instanceof DemoLeiosNotify.Votes votes) {
-              votesServed.addAndGet(votes.votes().size());
-            }
             return vote;
           }
         }
@@ -1645,18 +1694,38 @@ public final class LeiosRelayStore implements LeiosServable {
           }
           continue;
         }
-        replayedSome = true;
-        DemoLeiosNotify announcement = present(replay.poll());
-        if (announcement != null) {
-          ebRun++;
-          return announcement;
+        DemoLeiosNotify live = nextEbClassOrDeferredVotes();
+        if (live != null) {
+          return live;
+        }
+        NotificationNode announced = replay.poll();
+        if (announced != null) {
+          DemoLeiosNotify announcement = present(announced);
+          if (announcement != null) {
+            ebRun++;
+            return announcement;
+          }
+          continue;
+        }
+        DemoLeiosNotify vote = pollSeed();
+        if (vote != null) {
+          return vote;
         }
       }
       return null;
     }
 
-    /** Whether {@link #nextReplay} has announced anything, so its held offers are still its own. */
-    private boolean replayedSome;
+    /** The next seeded notification, counted as a delivery when it is a vote batch. */
+    private DemoLeiosNotify pollSeed() {
+      DemoLeiosNotify seeded = seed.poll();
+      if (seeded instanceof DemoLeiosNotify.Votes votes) {
+        votesServed.addAndGet(votes.votes().size());
+      }
+      return seeded;
+    }
+
+    /** True when this subscription is a W41+ backhaul replay. */
+    private final boolean replaying;
 
     /**
      * W41+: the next thing to send that is ALREADY in the log, with the EB-class messages (the
