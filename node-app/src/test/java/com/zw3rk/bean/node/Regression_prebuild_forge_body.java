@@ -1345,6 +1345,40 @@ final class Regression_prebuild_forge_body {
   }
 
   @Test
+  void theSizeLineIsLoggedForEveryBodyThatAppliedALimit() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 2L + 8;
+    Rig rig = new Rig(0L, limit, txs);
+    rig.limit = limit;
+    rig.fresh(10L);
+    List<Mempool.Tx> overflow = new ArrayList<>(rig.overflow.get());
+    long s = txSize(txs);
+    List<Runnable> submitted = new ArrayList<>();
+    ForgeTelemetrySink sink = submitted::add;
+    withCap(
+        RANGE,
+        null,
+        () -> {
+          ProducerWiring.capEbOverflow(overflow, 29L, sink);
+          assertEquals(0, submitted.size(), "range unset: no size line, no truncation line");
+        });
+    withCap(
+        RANGE,
+        exact(2 * s + 1),
+        () -> {
+          // A miss and a re-forge of the same slot: each is a body that may be forged, so each
+          // logs its size line (plus the truncation line); the draw itself is reused.
+          var range = com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+          ProducerWiring.capEbOverflow(overflow, 30L, sink);
+          assertEquals(2, submitted.size(), "size line + truncation line");
+          ProducerWiring.capEbOverflow(overflow, 30L, sink);
+          assertEquals(4, submitted.size(), "the re-forge logs again, not only a fresh draw");
+          assertEquals(1L, range.draws());
+          assertEquals(2 * s + 1, range.appliedAt(30L));
+        });
+  }
+
+  @Test
   void thePreparedEbIsBuiltUnderTheDrawnLimit() {
     byte[][] txs = manyTxs(6, -1);
     long limit = txs[0].length * 2L + 8;

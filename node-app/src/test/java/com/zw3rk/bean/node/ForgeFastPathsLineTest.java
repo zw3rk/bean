@@ -75,7 +75,7 @@ final class ForgeFastPathsLineTest {
             + " poisonBench=on phaseTimers=on spinToBoundary=on(25ms)"
             + " prebuildEb=off(prebuildEb=false) prebuildRearm=off(prebuildRearm=false)"
             + " txFacts=off(txFacts=false)"
-            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
+            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off ebClosureBytesRange=off",
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L));
   }
 
@@ -87,7 +87,7 @@ final class ForgeFastPathsLineTest {
             + " poisonBench=off(no bench) phaseTimers=off spinToBoundary=off"
             + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)"
             + " txFacts=off(txFacts=false)"
-            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
+            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off ebClosureBytesRange=off",
         ForgeFastPaths.line(body(0L, true), 0L, true, true, 0L, false, false, false, 0L, 0L));
   }
 
@@ -99,7 +99,7 @@ final class ForgeFastPathsLineTest {
             + " poisonBench=off(monitor only) phaseTimers=on spinToBoundary=off"
             + " prebuildEb=off(no prebuild) prebuildRearm=off(no prebuild)"
             + " txFacts=off(txFacts=false)"
-            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
+            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off ebClosureBytesRange=off",
         ForgeFastPaths.line(body(400L, false), 400L, false, true, 250L, true, false, false, 25L, 0L));
   }
 
@@ -122,7 +122,7 @@ final class ForgeFastPathsLineTest {
             + " prebuildRearm=off(prebuildRearm=false)"
             + ""
             + " txFacts=off(txFacts=false)"
-            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
+            + " speculative=off reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off ebClosureBytesRange=off",
         ForgeFastPaths.line(body(400L, true, eb), 400L, true, true, 400L, true, true, true, 25L, 0L));
   }
 
@@ -217,6 +217,6 @@ final class ForgeFastPathsLineTest {
             .contains(" reconcileWait=on(600ms) ebMaxTxs=off"));
     assertTrue(
         ForgeFastPaths.line(body(400L, true), 400L, true, true, 400L, true, true, true, 25L, 0L)
-            .endsWith(" reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off"));
+            .endsWith(" reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off ebClosureBytesRange=off"));
   }
 }

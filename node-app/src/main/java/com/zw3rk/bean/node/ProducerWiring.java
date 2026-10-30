@@ -2305,10 +2305,10 @@ final class ProducerWiring {
     if (drawn > 0) {
       range.noteApplied(slot, maxBytes);
     }
-    final String drawnLimitText = drawn > 0 ? Long.toString(drawn) : "off";
+    final String drawnLimitText = drawn > 0 ? " drawnLimit=" + drawn : "";
     List<Mempool.Tx> kept =
         com.zw3rk.bean.node.forge.ForgeEbCap.prefix(overflow, maxTxs, maxBytes);
-    if (freshDraw && sink != null) {
+    if (drawn > 0 && sink != null) {
       long keptBytes = 0;
       for (Mempool.Tx tx : kept) {
         keptBytes += tx.size();
@@ -2363,7 +2363,6 @@ final class ProducerWiring {
                       + maxTxs
                       + " ebMaxClosureBytes="
                       + maxBytes
-                      + " drawnLimit="
                       + drawnLimitText
                       + "); the rest stay in the mempool"));
     }

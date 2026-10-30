@@ -177,6 +177,16 @@ class ForgeEbAdaptiveTest {
   }
 
   @Test
+  void anEbThatFilledItsByteCapIsInformativeUnderTheTxCap() {
+    ForgeEbAdaptive c = controller(Mode.SHADOW, 2000);
+    Outcome filled = new Outcome("rb", 300, 950_000, 2000, 1_000_000, true, 0.95, 0.75, 50, 3000, 0);
+    assertTrue(!c.onOutcome(filled).reason().startsWith("small-eb"));
+    assertEquals(1, c.run());
+    Outcome notFilled = new Outcome("rb", 300, 400_000, 2000, 1_000_000, true, 0.95, 0.75, 50, 3000, 0);
+    assertTrue(c.onOutcome(notFilled).reason().startsWith("small-eb"));
+  }
+
+  @Test
   void theByteCapFollowsWhenConfigured() {
     ForgeEbAdaptive c =
         new ForgeEbAdaptive(config(Mode.SHADOW, 2000, 1_000_000, Map.of()), null, () -> 2000);

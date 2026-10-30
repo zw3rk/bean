@@ -150,6 +150,35 @@ class LeiosEbAdaptiveTrackerTest {
     assertEquals(0, t.pendingCount());
   }
 
+  /** A small own EB (300 txs, 900 kB) announced at ANNOUNCE with 60 timely votes, certified. */
+  private void smallEb(LeiosEbAdaptiveTracker t, long bytesCapAtAnnounce) {
+    t.setAppliedBytesAtSlot(slot -> slot == ANNOUNCE ? bytesCapAtAnnounce : 0L);
+    t.noteOwnEb(h(101), 300, 900_000, ANNOUNCE);
+    t.noteAnnounced(h(1), ANNOUNCE, h(101));
+    for (int v = 0; v < 60; v++) {
+      t.noteVote(h(1), ONSET_MS + 4000);
+    }
+    child(h(1), CHILD, h(201));
+    t.noteCertified(h(1), CHILD, h(201));
+    t.tick(EVAL);
+  }
+
+  @Test
+  void anEbThatFilledItsDrawnByteCapIsInformativeEvenFarUnderTheTxCap() {
+    ForgeEbAdaptive c = controller(null);
+    smallEb(tracker(c), 1_000_000L); // 900 kB >= fill * 1 MB
+    assertEquals(1, c.evaluated());
+    assertEquals(1, c.run(), "counted as a good, informative EB");
+  }
+
+  @Test
+  void withoutADrawnByteCapASmallEbIsUninformative() {
+    ForgeEbAdaptive c = controller(null);
+    smallEb(tracker(c), 0L);
+    assertEquals(1, c.evaluated());
+    assertEquals(0, c.run(), "small-eb: neither raises nor counts");
+  }
+
   @Test
   void goodOutcomesFromTheTrackerRaiseTheWouldCap() {
     ForgeEbAdaptive c = controller(null);

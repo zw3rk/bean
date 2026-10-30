@@ -86,6 +86,21 @@ public final class ForgeEbSizeRange {
     return PROTOCOL_MAX_BYTES;
   }
 
+  private static final java.util.concurrent.atomic.AtomicBoolean CLAMP_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** The boot-line spelling of the configured range: {@code off} or {@code min-max}. */
+  public static String describeConfigured() {
+    ForgeEbSizeRange r = shared();
+    return r == null ? "off" : r.min + "-" + r.max;
+  }
+
+  /** The limit drawn for {@code slot} (before any other cap), or 0 when none. */
+  public synchronized long drawnAt(long slot) {
+    long[] e = bySlot.get(slot);
+    return e == null ? 0L : e[0];
+  }
+
   private volatile long lastDrawn;
   private volatile long draws;
 
@@ -110,8 +125,6 @@ public final class ForgeEbSizeRange {
       if (lo < 1 || hi < lo) {
         return null;
       }
-      lo = Math.min(lo, PROTOCOL_MAX_BYTES);
-      hi = Math.min(hi, PROTOCOL_MAX_BYTES);
       Random r =
           seed != null && !seed.isBlank()
               ? new Random(Long.parseLong(seed.trim()))
@@ -152,10 +165,27 @@ public final class ForgeEbSizeRange {
   }
 
   /** The limit for {@code slot}: drawn on first use, the same value afterwards. */
-  public synchronized long drawFor(long slot) {
+  public long drawFor(long slot) {
+    final long cap = protocolMaxAt(slot); // before the lock: it calls into the producer's params
+    return drawFor(slot, cap);
+  }
+
+  private synchronized long drawFor(long slot, long cap) {
     long[] e = bySlot.get(slot);
     if (e == null) {
-      long cap = protocolMaxAt(slot);
+      if (cap < max && CLAMP_WARNED.compareAndSet(false, true)) {
+        System.getLogger(ForgeEbSizeRange.class.getName())
+            .log(
+                System.Logger.Level.WARNING,
+                "📏 eb-size: ebClosureBytesRange "
+                    + min
+                    + "-"
+                    + max
+                    + " is clamped to the live sizeEbTx="
+                    + cap
+                    + " at slot "
+                    + slot);
+      }
       long hi = Math.min(max, cap);
       long lo = Math.min(min, hi);
       long drawn = rng.nextLong(lo, hi + 1);

@@ -195,7 +195,7 @@ public final class ForgeEbAdaptive {
    * @param bytes summed transaction bytes of the EB
    * @param capAtForge the tx cap in force when it was forged (0 = none)
    * @param capBytesAtForge the closure byte cap in force for it (the drawn ebClosureBytesRange
-   *     limit combined with any fixed/apply cap; 0 = none)
+   *     limit combined with any fixed/apply cap; 0 when no range is set)
    * @param certified the network's verdict: a certificate for the announcing RB was observed
    * @param tally bean's own signed-weight fraction of the announcing RB: a LOWER BOUND on the
    *     network's (bean hears from few peers)

@@ -70,7 +70,8 @@ class ForgeEbSizeRangeTest {
   }
 
   @Test
-  void theRangeNeverExceedsTheProtocolLimit() {
+  void withoutLiveParamsTheFallbackProtocolLimitClamps() {
+    ForgeEbSizeRange.setProtocolMaxSource(null);
     ForgeEbSizeRange r = ForgeEbSizeRange.parse("11000000-90000000", "1");
     for (long slot = 0; slot < 200; slot++) {
       assertTrue(r.drawFor(slot) <= ForgeEbSizeRange.PROTOCOL_MAX_BYTES);

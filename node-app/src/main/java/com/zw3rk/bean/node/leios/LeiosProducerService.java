@@ -4179,6 +4179,23 @@ public final class LeiosProducerService {
           notifier.publish(slot, unpublished, marks);
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(announcedHash, slot);
+          com.zw3rk.bean.node.forge.ForgeEbSizeRange sizeRange =
+              com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+          if (sizeRange != null) {
+            // What was really announced (after select/forge skips and the EB caps): the size
+            // sweep's analysis joins the drawn limit to this, not to the pre-select sum.
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "📏 eb-announced: slot=%d eb=%s drawnLimit=%d txs=%d closureBytes=%d"
+                        + " announcedSize=%d",
+                    slot,
+                    shortHex(announcedHash),
+                    sizeRange.drawnAt(slot),
+                    eb.referenceCount(),
+                    eb.totalTxBytes(),
+                    announcedSize));
+          }
           LeiosEbAdaptiveTracker adaptive = ebAdaptive;
           if (adaptive != null) {
             adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes(), slot);

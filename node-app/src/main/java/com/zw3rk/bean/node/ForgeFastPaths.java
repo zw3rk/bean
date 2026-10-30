@@ -135,6 +135,8 @@ final class ForgeFastPaths {
             com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxTxs())
         + " ebMaxClosureBytes="
         + com.zw3rk.bean.node.forge.ForgeEbCap.describe(
-            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes());
+            com.zw3rk.bean.node.forge.ForgeEbCap.configuredMaxClosureBytes())
+        + " ebClosureBytesRange="
+        + com.zw3rk.bean.node.forge.ForgeEbSizeRange.describeConfigured();
   }
 }

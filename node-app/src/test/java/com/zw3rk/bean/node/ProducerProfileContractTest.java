@@ -145,7 +145,9 @@ final class ProducerProfileContractTest {
             // E27: on at 600 ms in the live profile (Fable-approved).
             + " reconcileWait=on(600ms)"
             // E32 A/B: EB capped at 2000 txs so Haskell voters can validate it inside the vote window.
-            + " ebMaxTxs=2000 ebMaxClosureBytes=off",
+            + " ebMaxTxs=2000 ebMaxClosureBytes=off"
+            // OWNER 2026-10-30: size sweep, each EB draws its closure limit from [1 MB, 2 MB].
+            + " ebClosureBytesRange=1000000-2000000",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
