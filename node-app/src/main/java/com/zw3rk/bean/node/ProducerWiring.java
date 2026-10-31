@@ -368,7 +368,9 @@ final class ProducerWiring {
    * <p>When the chain is settled, forfeiting the slot is the wrong trade. An empty body is valid
    * against any tip, so the block is taken and only its fees are lost — and skipping loses those
    * too. When a reorg bracket IS open the chain itself is mid-change and the branch may be about to
-   * lose, so there we still skip.
+   * lose, so there we still skip — unless the bracket is a forward-only adoption ({@link
+   * Mempool#forwardAdoptionInFlight()}): every multi-peer adoption opens the bracket, a pure
+   * extension included, and there the selected tip is the branch the store already switched to.
    */
   static ForgeLoop.ForgeableGate composeMempoolReadiness(
       ForgeLoop.ForgeableGate inner, Mempool mempool, boolean emptyOnUnreconciled) {
@@ -458,9 +460,14 @@ final class ProducerWiring {
           // empty-body / skip logic.
           reconcileWait.stats().countNotApplicable();
         }
-        if (emptyOnUnreconciled && !mempool.reorgInFlight()) {
-          // The chain is settled; only the mempool lags. Take the block with an empty body rather
-          // than forfeit a won slot — see the class of windows this was measured against.
+        // A forward-only adoption is not a reorg for this decision: every adoption opens the same
+        // bracket, but one whose rollback was a no-op at the reconciled point only extends the
+        // chain, and the selected tip is already the branch the store switched to.
+        if (emptyOnUnreconciled
+            && (!mempool.reorgInFlight() || mempool.forwardAdoptionInFlight())) {
+          // The chain is settled (or only moving forward); only the mempool lags. Take the block
+          // with an empty body rather than forfeit a won slot — see the class of windows this was
+          // measured against.
           if (warned.compareAndSet(false, true)) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -3817,7 +3824,8 @@ final class ProducerWiring {
           "⚒️  forge: -D"
               + EMPTY_ON_UNRECONCILED
               + "=true — a led slot whose mempool is behind"
-              + " will be taken with an EMPTY body rather than skipped (outside a reorg).");
+              + " will be taken with an EMPTY body rather than skipped (outside a reorg, or in a"
+              + " forward-only adoption).");
     }
     // The longest recent build+append, fed by every pool's ForgeLoop: sizes the wait's build reserve.
     final java.util.concurrent.atomic.AtomicLong lastBuildNanos =

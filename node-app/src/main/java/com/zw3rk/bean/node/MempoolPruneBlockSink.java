@@ -106,6 +106,14 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   private LedgerPoint pendingTip;
 
+  /**
+   * True from {@link #adoptionScope()} until that scope closes. Only a rollback inside an open
+   * adoption can establish that the adoption is a forward extension ({@link
+   * Mempool#forwardAdoptionInFlight()}); a rollback outside one (a single-peer follow) leaves the
+   * flag alone. Same single-writer thread as the batch state.
+   */
+  private volatile boolean adoptionOpen;
+
   public MempoolPruneBlockSink(Mempool mempool) {
     this(mempool, null, null);
   }
@@ -586,13 +594,21 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   @Override
   public AdoptionScope adoptionScope() {
+    // Pessimistic until the rollback below proves otherwise: whether this adoption rolls anything
+    // back is known only once the store has switched and the coordinator rolls the sinks to the
+    // common ancestor.
+    mempool.publishForwardAdoptionInFlight(false);
     mempool.publishReorgInFlight(true);
+    adoptionOpen = true;
     final long openedNanos = System.nanoTime();
     return () -> {
+      adoptionOpen = false;
+      mempool.publishForwardAdoptionInFlight(false);
       mempool.publishReorgInFlight(false);
       if (RECONCILE_TIMERS) {
         // E27 measurement: how long the adoption bracket (the window in which the #204 gate cannot
-        // take the empty-body escape) stayed open, and whether readiness was back at close.
+        // take the empty-body escape unless the adoption is forward-only) stayed open, and whether
+        // readiness was back at close.
         System.getLogger(MempoolPruneBlockSink.class.getName())
             .log(
                 System.Logger.Level.INFO,
@@ -657,6 +673,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     try {
       flushBatch();
     } finally {
+      mempool.publishForwardAdoptionInFlight(false);
       mempool.publishReorgInFlight(false);
     }
   }
@@ -700,6 +717,17 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   @Override
   public void rollbackTo(LedgerPoint point) {
+    if (adoptionOpen) {
+      // The coordinator rolls the sinks to the common ancestor after the store switch, even for a
+      // forward extension. A rollback to exactly the point the held set is reconciled with, before
+      // the batch opens, rolls nothing back: the adoption only extends the chain, and the forge may
+      // take a led slot with an empty body while the mempool catches up. Anything else (a real
+      // rollback, an unreconciled mempool, the per-block failure rollback inside the batch) closes
+      // that escape for the rest of the adoption. Read before readiness is withdrawn below.
+      LedgerPoint reconciled = mempool.revalidatedAt();
+      mempool.publishForwardAdoptionInFlight(
+          !batching && point != null && reconciled != null && reconciled.equals(point));
+    }
     // Fix A guard #1: discard any accumulation from a mid-batch chunk that a rollback abandons, so
     // a
     // stale confirmed id can never leak into a later endReorgBatch flush. Does NOT close the batch

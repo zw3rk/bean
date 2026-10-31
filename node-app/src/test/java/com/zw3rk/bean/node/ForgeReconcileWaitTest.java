@@ -396,6 +396,69 @@ final class ForgeReconcileWaitTest {
     assertEquals(1, stats.timeout(), "counted once per slot");
   }
 
+  /** A forward-only adoption bracket: open, readiness withdrawn, known not to roll back. */
+  private static void forwardAdoptionInFlight(Mempool mempool) {
+    mempool.publishReorgInFlight(true);
+    mempool.publishForwardAdoptionInFlight(true);
+    mempool.publishRevalidatedAt(null);
+  }
+
+  @Test
+  void aForwardAdoptionStillWaitsForTheFullBody(@TempDir Path dir) throws Exception {
+    // The forward-only escape must not cut the E27 wait short: inside the budget a reconcile still
+    // wins over an empty body.
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = new SimClock();
+    forwardAdoptionInFlight(mempool);
+    clock.schedule(150 * MS, () -> publish(mempool, 0xB0, NEW_TIP_SLOT));
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+
+    ForgeLoop.Verdict v =
+        ProducerWiring.composeMempoolReadiness(
+                null, mempool, true, config(db, mempool, clock, 600, stats))
+            .decide(LED_SLOT, db.tip());
+
+    assertTrue(v.forge());
+    assertFalse(v.emptyBody(), "the reconcile landed in the budget: the full body");
+    assertEquals(150 * MS, clock.now, "it waited, as before");
+    assertEquals(1, stats.passed());
+  }
+
+  @Test
+  void aForwardAdoptionTimedOutForgesEmptyWhereARollbackSkips(@TempDir Path dir) throws Exception {
+    // The live 2026-10-31 shape: the wait times out inside a forward adopted run.
+    ChainDb db = chainWithNewTip(dir);
+    Mempool mempool = armed();
+    SimClock clock = new SimClock();
+    forwardAdoptionInFlight(mempool);
+    ForgeReconcileWait.Stats stats = new ForgeReconcileWait.Stats();
+
+    ForgeLoop.Verdict v =
+        ProducerWiring.composeMempoolReadiness(
+                null, mempool, true, config(db, mempool, clock, 600, stats))
+            .decide(LED_SLOT, db.tip());
+
+    assertTrue(v.forge(), "the slot is taken, not skipped");
+    assertTrue(v.emptyBody(), "never a body from state that predates the tip");
+    assertEquals(600 * MS, clock.now);
+    assertEquals(1, stats.timeout());
+
+    // The same, but the bracket rolls back: still the skip.
+    Mempool rolling = armed();
+    SimClock clock2 = new SimClock();
+    rolling.publishReorgInFlight(true);
+    rolling.publishRevalidatedAt(null);
+    ForgeLoop.Verdict r =
+        ProducerWiring.composeMempoolReadiness(
+                null,
+                rolling,
+                true,
+                config(db, rolling, clock2, 600, new ForgeReconcileWait.Stats()))
+            .decide(LED_SLOT, db.tip());
+    assertFalse(r.forge(), "a reorg bracket that is not forward-only still skips");
+  }
+
   /**
    * Real threads: the wait must hold no lock the reconcile path needs. While the gate waits, the
    * mempool's monitor (what a validating writer takes) and the publish path stay available, and

@@ -2755,6 +2755,25 @@ public final class Mempool {
   }
 
   /**
+   * True while the open adoption bracket is known to be a pure forward extension: the chain store
+   * has already switched to the branch, and the bracket's rollback was a no-op at exactly the point
+   * this mempool was reconciled with, so no derived state is being rolled back. Qualifies {@link
+   * #reorgInFlight()} for the forge's empty-body decision only: the chain is moving forward and
+   * only the mempool lags, which is the case the empty body exists for. It does not mean readiness
+   * will come back sooner, so the E27 wait still keys on {@link #reorgInFlight()}. Published by the
+   * prune sink, cleared on any real rollback, at the end of the batch and when the scope closes.
+   */
+  private volatile boolean forwardAdoptionInFlight;
+
+  public void publishForwardAdoptionInFlight(boolean forward) {
+    this.forwardAdoptionInFlight = forward;
+  }
+
+  public boolean forwardAdoptionInFlight() {
+    return forwardAdoptionInFlight;
+  }
+
+  /**
    * Record that the held set and its overlays have been fully reconciled with {@code point}. Called
    * by the adopt path <b>after</b> its prune/revalidate completes, and with {@code null} the moment
    * reconciliation starts to lag (a reorg batch in flight, a mid-rewind rollback, a failed fold),
