@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTestSeam;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -598,5 +599,183 @@ final class Regression_e42_forward_rollback_skips_revalidate {
     Mempool mempool = heldMempool(base());
     MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
     assertEquals(1, passesAtRollback(sink, mempool, pointOf(P)));
+  }
+
+  // ── N1: the pparams and major-drift conjuncts of rollbackRevalidateDeferrable() ────────────────
+
+  @Test
+  @DisplayName("(N1) clean: deferrable, and the forward rollback skips its revalidate")
+  void cleanMempoolIsDeferrableAndSkips() {
+    Mempool mempool = heldMempool(base());
+    assertTrue(mempool.rollbackRevalidateDeferrable(), "no pparams change, no drift, R1/R7 off");
+    MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
+    try (BlockSink.AdoptionScope scope = sink.adoptionScope()) {
+      assertEquals(0, passesAtRollback(sink, mempool, pointOf(P)), "skipped");
+    }
+  }
+
+  @Test
+  @DisplayName("(N1) a pparams change no rebuild has cleared keeps the rollback-time revalidate")
+  void anUnclearedPparamsChangeKeepsTheRollbackRevalidate() {
+    Mempool mempool = heldMempool(base());
+    List<String> before = ids(mempool);
+    // setProtocolParams arms the full-rebuild flag; the failing rebuild leaves it armed.
+    MempoolTestSeam.failNextRebuild(mempool, new IllegalStateException("injected"));
+    try {
+      mempool.setProtocolParams(new ProtocolParams(0, 0));
+    } catch (IllegalStateException expected) {
+      // the injected rebuild failure; the pparams change stays owed
+    }
+    assertFalse(mempool.rollbackRevalidateDeferrable(), "pparams changed since the last rebuild");
+
+    MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
+    long atClose;
+    try (BlockSink.AdoptionScope scope = sink.adoptionScope()) {
+      assertEquals(1, passesAtRollback(sink, mempool, pointOf(P)), "full revalidate runs");
+      assertTrue(mempool.rollbackRevalidateDeferrable(), "the full rebuild cleared the change");
+      assertEquals(pointOf(P), mempool.revalidatedAt());
+      atClose = mempool.revalidationPasses();
+    }
+    assertEquals(atClose, mempool.revalidationPasses(), "nothing owed: no extra pass at close");
+    assertEquals(before, ids(mempool), "the rebuild kept the (still valid) held set");
+  }
+
+  @Test
+  @DisplayName("(N1) a major-protocol drift since the held set was judged keeps the revalidate")
+  void aMajorDriftKeepsTheRollbackRevalidate() {
+    Mempool mempool = heldMempool(base());
+    boolean[] dijkstra = {false};
+    mempool.setDijkstraTip(() -> dijkstra[0]); // unchanged effective major: no rebuild
+    mempool.revalidate(); // judged (and published) under the Conway major
+    assertTrue(mempool.rollbackRevalidateDeferrable(), "judged under the current major");
+
+    dijkstra[0] = true; // the followed tip crosses the fork; nothing calls the mempool
+    assertFalse(mempool.rollbackRevalidateDeferrable(), "major drifted since last judged");
+
+    MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
+    try (BlockSink.AdoptionScope scope = sink.adoptionScope()) {
+      assertEquals(1, passesAtRollback(sink, mempool, pointOf(P)), "full revalidate runs");
+      assertEquals(pointOf(P), mempool.revalidatedAt());
+      assertTrue(mempool.rollbackRevalidateDeferrable(), "re-judged under the new major");
+    }
+  }
+
+  // ── N3: expiry plus a bracket conflict, skip on versus kill switch ─────────────────────────────
+
+  /** Admits {@code txs} on every step, after the prune sink, and records each verdict. */
+  private static final class BracketAdmitter implements BlockSink {
+    final Mempool mempool;
+    final Map<String, List<Mempool.Tx>> at;
+    final List<String> verdicts = new ArrayList<>();
+
+    BracketAdmitter(Mempool mempool, Map<String, List<Mempool.Tx>> at) {
+      this.mempool = mempool;
+      this.at = at;
+    }
+
+    private void admit(String step) {
+      for (Mempool.Tx t : at.getOrDefault(step, List.of())) {
+        verdicts.add(
+            step
+                + ":"
+                + HEX.formatHex(t.transaction().txId()).substring(0, 8)
+                + "="
+                + mempool.add(t));
+      }
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      admit("apply");
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      admit("rollback");
+    }
+  }
+
+  private record Bracketed(
+      List<String> verdicts,
+      List<String> heldAfterFlush,
+      long bytesAfterFlush,
+      LedgerPoint readiness,
+      long passes) {}
+
+  /**
+   * One forward adoption P to T where the wall clock is already past D's {@code invalid_hereafter}
+   * when the rollback runs, and {@code conflicts} are admitted inside the bracket (after the
+   * rollback, after the apply).
+   */
+  private static Bracketed bracketedAdoption(
+      Path dir, boolean skip, Map<String, List<Mempool.Tx>> conflicts) throws IOException {
+    Map<Transaction.Input, UtxoEntry> base = base();
+    Mempool mempool = heldMempool(base);
+    mempool.setWallClockSlot(() -> T_SLOT + 5); // D has expired by the wall clock alone
+    MempoolPruneBlockSink prune = new MempoolPruneBlockSink(mempool);
+    prune.setForwardRollbackSkipRevalidate(skip);
+    BracketAdmitter admitter = new BracketAdmitter(mempool, conflicts);
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      assertTrue(db.addBlock(P), "fixture: P");
+      ReorgCoordinator coordinator =
+          new ReorgCoordinator(
+              db,
+              new AdoptionSinkCoordinator(
+                  new CompositeBlockSink(List.of(new UtxoFold(base), prune, admitter))));
+      long passes0 = mempool.revalidationPasses();
+      ReorgCoordinator.GuardedSwitch g =
+          coordinator.reorgReportingGuarded(
+              P.hash(),
+              pointOf(P),
+              List.of(new ReorgCoordinator.ForkBlock(T, pointOf(T), confirmingBlock())),
+              false,
+              () -> true,
+              List::of);
+      assertTrue(g.result().switched(), "fixture: the adoption switched");
+      return new Bracketed(
+          List.copyOf(admitter.verdicts),
+          ids(mempool),
+          mempool.byteSize(),
+          mempool.revalidatedAt(),
+          mempool.revalidationPasses() - passes0);
+    }
+  }
+
+  private static void assertBracketDifferential(Path dir, Map<String, List<Mempool.Tx>> conflicts)
+      throws IOException {
+    Bracketed fast = bracketedAdoption(dir.resolve("skip"), true, conflicts);
+    Bracketed slow = bracketedAdoption(dir.resolve("full"), false, conflicts);
+    assertEquals(slow.verdicts(), fast.verdicts(), "same in-bracket admission verdicts");
+    assertEquals(slow.heldAfterFlush(), fast.heldAfterFlush(), "same txs, same order");
+    assertEquals(slow.bytesAfterFlush(), fast.bytesAfterFlush());
+    assertEquals(slow.readiness(), fast.readiness());
+    assertEquals(1, fast.passes(), "the skip engaged: only the flush revalidates");
+    assertEquals(2, slow.passes(), "the kill switch runs both passes");
+    assertEquals(pointOf(T), fast.readiness());
+    assertFalse(
+        fast.heldAfterFlush().contains(HEX.formatHex(D)), "D expired by the wall clock, flushed");
+    assertFalse(fast.heldAfterFlush().contains(HEX.formatHex(A)), "A drained by the block");
+  }
+
+  @Test
+  @DisplayName("(N3) expired D plus a double-spend of resident B inside the bracket: skip == full")
+  void expiryAndLiveConflictInTheBracketMatchTheKillSwitch(@TempDir Path dir) throws IOException {
+    Map<String, List<Mempool.Tx>> conflicts =
+        Map.of(
+            "rollback", List.of(tx(id(21), List.of(input(0x0B)))), // double-spends held B
+            "apply", List.of(tx(id(22), List.of(input(0x0B))))); // and again after the apply
+    assertBracketDifferential(dir, conflicts);
+  }
+
+  @Test
+  @DisplayName("(N3) a spend of the expired D's input inside the bracket: skip == full")
+  void expiredResidentInputSpentInTheBracketMatchesTheKillSwitch(@TempDir Path dir)
+      throws IOException {
+    // D is still resident at the rollback on the skip path, already dropped on the full path.
+    Map<String, List<Mempool.Tx>> conflicts =
+        Map.of(
+            "rollback", List.of(tx(id(23), List.of(input(0x0C)))),
+            "apply", List.of(tx(id(24), List.of(input(0x0C)))));
+    assertBracketDifferential(dir, conflicts);
   }
 }
