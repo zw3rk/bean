@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.node.NodeConfig;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -100,10 +101,12 @@ final class Regression_leios_abandon_own_fork_at_equal_height {
         new MultiPeerSelection(
             ChainOrder.conway(), leiosProducerWithRelayAndFlag().abandonOwnForkAtEqualHeight());
     SelectView ourForge = tip(4_410_509L, 115_555_946L, 0xBE, 0x11);
-    Map<String, SelectView> networkFork =
-        Map.of(
-            "peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90),
-            "peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
+    // Insertion-ordered (peerA first): the abandon race ranks same-height peers with the
+    // unrestricted order, which ties on identical issuer+VRF, and a tie keeps the first entry
+    // iterated. Map.of randomises iteration per JVM, which made the winner flip between runs.
+    Map<String, SelectView> networkFork = new LinkedHashMap<>();
+    networkFork.put("peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90));
+    networkFork.put("peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
     assertEquals(
         Optional.of("peerA"),
         selection.bestPeer(ourForge, networkFork),
@@ -124,10 +127,12 @@ final class Regression_leios_abandon_own_fork_at_equal_height {
         new MultiPeerSelection(
             ChainOrder.conway(), relayedProducerNoFlag().abandonOwnForkAtEqualHeight());
     SelectView ourForge = tip(4_410_509L, 115_555_946L, 0xBE, 0x11);
-    Map<String, SelectView> networkFork =
-        Map.of(
-            "peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90),
-            "peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
+    // Insertion-ordered (peerA first): the abandon race ranks same-height peers with the
+    // unrestricted order, which ties on identical issuer+VRF, and a tie keeps the first entry
+    // iterated. Map.of randomises iteration per JVM, which made the winner flip between runs.
+    Map<String, SelectView> networkFork = new LinkedHashMap<>();
+    networkFork.put("peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90));
+    networkFork.put("peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
     assertTrue(
         selection.bestPeer(ourForge, networkFork).isEmpty(),
         "a relayed producer keeps its equal-height fork (wins the strict VRF tiebreak)");
