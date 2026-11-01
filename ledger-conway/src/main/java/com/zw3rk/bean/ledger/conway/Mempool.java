@@ -2761,7 +2761,13 @@ public final class Mempool {
    * #reorgInFlight()} for the forge's empty-body decision only: the chain is moving forward and
    * only the mempool lags, which is the case the empty body exists for. It does not mean readiness
    * will come back sooner, so the E27 wait still keys on {@link #reorgInFlight()}. Published by the
-   * prune sink, cleared on any real rollback, at the end of the batch and when the scope closes.
+   * prune sink, cleared on any rollback of derived state, at the end of the batch and when the scope
+   * closes.
+   *
+   * <p>"Forward" is judged against this mempool's reconciled point, not the chain store: when the
+   * store displaces a block bean forged but had not yet self-adopted (the sinks still sit at its
+   * parent), the switch rolls the store back yet counts as forward here. That is safe — the
+   * selected branch is the store's, and the derived state only moves forward.
    */
   private volatile boolean forwardAdoptionInFlight;
 
