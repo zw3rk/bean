@@ -212,22 +212,20 @@ final class AdoptionPhaseTimersTest {
 
   // ── tests ─────────────────────────────────────────────────────────────────────────────────────
 
-  @Test
-  @DisplayName("flag ON: one phase line per bracket; the phases plus other add up to the total")
-  void flagOnEmitsTheSplit(@TempDir Path dir) throws Exception {
+  /** Run the forward adoption in a child JVM with the flag on (plus {@code extra}); the line. */
+  private static String childPhaseLine(Path dir, String... extra) throws Exception {
     Path out = dir.resolve("child.out");
+    List<String> cmd = new ArrayList<>();
+    cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+    cmd.add("-cp");
+    cmd.add(System.getProperty("java.class.path"));
+    cmd.add("--enable-native-access=ALL-UNNAMED");
+    cmd.add("-D" + AdoptionPhaseTimers.PROP + "=true");
+    cmd.addAll(List.of(extra));
+    cmd.add(Driver.class.getName());
+    cmd.add(dir.resolve("db").toString());
     Process child =
-        new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-cp",
-                System.getProperty("java.class.path"),
-                "--enable-native-access=ALL-UNNAMED",
-                "-D" + AdoptionPhaseTimers.PROP + "=true",
-                Driver.class.getName(),
-                dir.resolve("db").toString())
-            .redirectErrorStream(true)
-            .redirectOutput(out.toFile())
-            .start();
+        new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(out.toFile()).start();
     boolean exited = child.waitFor(120, TimeUnit.SECONDS);
     if (!exited) {
       child.destroyForcibly();
@@ -244,7 +242,11 @@ final class AdoptionPhaseTimersTest {
     assertTrue(lines.get(0).startsWith("[reconcile-timer] adoption bracket open "), lines.get(0));
     String line = lines.get(1);
     assertTrue(line.startsWith("[reconcile-timer] phases total="), line);
+    return line;
+  }
 
+  /** The phases plus {@code other} add up to {@code total}, and the phases cover the bracket. */
+  private static void assertSumInvariant(String line) {
     double total = field(line, "total");
     double sum = 0;
     for (String p : PHASES) {
@@ -256,6 +258,14 @@ final class AdoptionPhaseTimersTest {
     // Each value is rounded to 0.1 ms; nine of them bound the rounding error well below 1 ms.
     assertEquals(total, sum + other, 1.0, "phases + other = total: " + line);
     assertTrue(other >= -1.0 && other < 0.25 * total, "the phases cover the bracket: " + line);
+  }
+
+  @Test
+  @DisplayName("flag ON: one phase line per bracket; the phases plus other add up to the total")
+  void flagOnEmitsTheSplit(@TempDir Path dir) throws Exception {
+    String line = childPhaseLine(dir);
+
+    assertSumInvariant(line);
 
     // The two slow phases carry their known cost.
     assertTrue(field(line, "rollbackTo") >= HOLD_MS * 0.5, "the held monitor: " + line);
@@ -275,6 +285,21 @@ final class AdoptionPhaseTimersTest {
     for (String k : new String[] {"mempoolBefore", "mempoolAfter", "gc", "scopeWait", "cpu"}) {
       field(line, k);
     }
+    // E42 Fix 2 (default on): the forward rollback left its revalidate to the flush.
+    assertTrue(line.contains(" skippedRevalidate=true)"), line);
+    assertEquals(0.0, field(line, "revalidate"), "no revalidate ran at the rollback: " + line);
+    assertEquals(-1.0, field(line, "revalidatedTxs"), "-1: no revalidate was measured: " + line);
+  }
+
+  @Test
+  @DisplayName("flag ON, kill switch off: the rollback revalidates and the line says so")
+  void killSwitchOffShowsTheRollbackRevalidate(@TempDir Path dir) throws Exception {
+    String line =
+        childPhaseLine(dir, "-D" + MempoolPruneBlockSink.FORWARD_ROLLBACK_SKIP_PROP + "=false");
+    assertSumInvariant(line);
+    assertTrue(line.contains(" skippedRevalidate=false)"), line);
+    assertEquals(1.0, field(line, "rollbacks"), line);
+    assertTrue(line.contains(" forward=true"), line);
   }
 
   @Test

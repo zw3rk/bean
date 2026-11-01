@@ -59,7 +59,8 @@ import java.util.function.Consumer;
  * <pre>
  * [reconcile-timer] phases total=234.2 storeSwitch=0.9 heal=0.0 (sink=0.0)
  *   rollbackTo=127.6 (sink=121.8 reAdmit=121.5 revalidate=0.2 revalidatedTxs=0 dropped=0
- *   readmitted=0 rollbacks=1) beginBatch=0.4 apply=88.4 (blocks=1 perBlockPrune=2.6) commit=0.0
+ *   readmitted=0 rollbacks=1 skippedRevalidate=false) beginBatch=0.4 apply=88.4 (blocks=1
+ *   perBlockPrune=2.6) commit=0.0
  *   endBatch=1.0 (flush=0.6) other=16.0 (sinkOutside=0.0) lockWait=119 (blocked=119 waited=0
  *   byPhase rollbackTo:119/0) scopeWait=0.4 cpu=100.9 gc=0 mempoolBefore=0 mempoolAfter=0
  *   depthSlots=0 branch=1 forward=true
@@ -70,7 +71,10 @@ import java.util.function.Consumer;
  * lock-free depth before and after {@code revalidate()} and are approximate under concurrent
  * admission; {@code scopeWait} is from the coordinator asking for the scope to the bracket opening
  * (the ordering-lock wait; outside {@code total}); {@code depthSlots} is the rollback depth in
- * slots; {@code forward} is the first rollback's forward-only verdict.
+ * slots; {@code forward} is the first rollback's forward-only verdict; {@code skippedRevalidate} is
+ * whether a forward rollback left its revalidate to the batch flush (E42 Fix 2), in which case that
+ * rollback adds nothing to {@code revalidate}/{@code revalidatedTxs}/{@code dropped} and the pass
+ * is paid inside {@code flush}.
  */
 final class AdoptionPhaseTimers {
 
@@ -169,6 +173,7 @@ final class AdoptionPhaseTimers {
   private int revalidatedTxs = -1;
   private int dropped;
   private String forward = "unknown";
+  private boolean skippedRevalidate;
 
   private AdoptionPhaseTimers(long openedNanos, int mempoolBefore, AdoptionPhaseTimers previous) {
     this.previous = previous;
@@ -244,6 +249,17 @@ final class AdoptionPhaseTimers {
     dropped += before - after;
   }
 
+  /**
+   * The mempool sink's forward rollback that re-admitted nothing and left the revalidate to the
+   * batch flush (E42 Fix 2): the re-admit is timed, the revalidate is not run here at all.
+   */
+  void rollbackSkippedRevalidate(long reAdmitNs, int readmittedTxs) {
+    rollbacks++;
+    reAdmitNanos += reAdmitNs;
+    readmitted += readmittedTxs;
+    skippedRevalidate = true;
+  }
+
   /** The first rollback inside the bracket decides whether the adoption is forward-only. */
   void forward(boolean isForward) {
     if ("unknown".equals(forward)) {
@@ -283,7 +299,8 @@ final class AdoptionPhaseTimers {
     sb.append(" revalidatedTxs=").append(revalidatedTxs);
     sb.append(" dropped=").append(dropped);
     sb.append(" readmitted=").append(readmitted);
-    sb.append(" rollbacks=").append(rollbacks).append(')');
+    sb.append(" rollbacks=").append(rollbacks);
+    sb.append(" skippedRevalidate=").append(skippedRevalidate).append(')');
     sb.append(" beginBatch=").append(ms(phaseNanos[Phase.BEGIN_BATCH.ordinal()]));
     sb.append(" apply=").append(ms(phaseNanos[Phase.APPLY.ordinal()]));
     sb.append(" (blocks=").append(blocksApplied);

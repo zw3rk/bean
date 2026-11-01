@@ -6591,6 +6591,21 @@ public final class Mempool {
     this.reconcileConfirmedSet = enabled;
   }
 
+  /**
+   * E42 Fix 2: whether a forward adoption's rollback may leave the held set's {@link #revalidate()}
+   * to the batch flush. True only when that revalidate would be the incremental pass ({@link
+   * #incrementalRevalidationSafe()}, no unseen major drift) <em>and</em> the flush's {@link
+   * #pruneConfirmed(Collection, Collection, long)} is certain to run the full pass: R1 ({@link
+   * #revalNoopDetector}) and R7 ({@link #reconcileConfirmedSet}) are both off, so neither can
+   * short-circuit it. Anything else keeps the rollback-time revalidate.
+   */
+  public synchronized boolean rollbackRevalidateDeferrable() {
+    return incrementalRevalidationSafe()
+        && !majorDriftedSinceLastJudged()
+        && !revalNoopDetector
+        && !reconcileConfirmedSet;
+  }
+
   /** Monotone count of R7 bounded (confirmed-set) reconciliations. */
   public synchronized long revalBoundedVerdicts() {
     return revalBoundedVerdicts;
@@ -6689,9 +6704,11 @@ public final class Mempool {
    *       mode; relaxed mode keeps the full pass and its incidental rebuild unchanged. The rebuild
    *       was also never a guarantee anyone could rely on: an empty buffer has always returned
    *       without it. The one production caller, {@code MempoolPruneBlockSink.rollbackToUntimed},
-   *       calls {@link #revalidate()} next, and both of its branches replace {@code working} and
-   *       {@code validator} before reading them ({@link #revalidateIncremental} and {@link
-   *       #rebuild}).
+   *       usually calls {@link #revalidate()} next, and both of its branches replace {@code
+   *       working} and {@code validator} before reading them ({@link #revalidateIncremental} and
+   *       {@link #rebuild}). On a forward adoption that re-admitted nothing it may leave that pass
+   *       to the batch flush (E42 Fix 2, {@link #rollbackRevalidateDeferrable()}); that needs full
+   *       validation over a live base, where the kept overlay already satisfies POOL-01.
    * </ul>
    */
   private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
