@@ -335,6 +335,17 @@ public final class EbTxStore implements AutoCloseable {
         task -> {
           Thread t = new Thread(task, name + "-" + seq.incrementAndGet());
           t.setDaemon(true);
+          // WS78: every store task goes through submit(), so FutureTask captures any Throwable and
+          // the waiting caller rethrows it under its own failure policy (a StorageException stays
+          // node-wide there). Only an executor-internal failure could reach this handler; log it
+          // loudly rather than let the worker die silently.
+          t.setUncaughtExceptionHandler(
+              (thread, e) ->
+                  System.getLogger(EbTxStore.class.getName())
+                      .log(
+                          System.Logger.Level.ERROR,
+                          "EbTxStore worker " + thread.getName() + " died outside a store task",
+                          e));
           return t;
         };
     ThreadPoolExecutor pool =
