@@ -644,9 +644,15 @@ public final class MempoolPruneBlockSink implements BlockSink {
         System.Logger log = System.getLogger(MempoolPruneBlockSink.class.getName());
         log.log(System.Logger.Level.INFO, bracket);
         AdoptionPhaseTimers.tap(bracket);
-        String split = phases.close(closedNanos, mempool.sizeLockFree());
-        log.log(System.Logger.Level.INFO, split);
-        AdoptionPhaseTimers.tap(split);
+        // Measurement must never fail an adoption that already succeeded: the scope's close would
+        // rethrow into ReorgCoordinator after the store and sinks are on the new branch.
+        try {
+          String split = phases.close(closedNanos, mempool.sizeLockFree());
+          log.log(System.Logger.Level.INFO, split);
+          AdoptionPhaseTimers.tap(split);
+        } catch (RuntimeException timerFailed) {
+          log.log(System.Logger.Level.WARNING, "[reconcile-timer] phase split failed", timerFailed);
+        }
       }
     };
   }
