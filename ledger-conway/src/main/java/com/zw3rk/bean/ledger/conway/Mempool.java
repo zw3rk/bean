@@ -6617,6 +6617,14 @@ public final class Mempool {
    * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees
    * the restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
    * #remove(Collection, long)}.
+   *
+   * <p><b>Nothing above the slot (the forward-adoption case).</b> When no buffered entry's
+   * confirming block sits above {@code rolledBackToSlot}, the pass returns 0 without the phase-2
+   * capture, the overlay rebuild, the held-set replay or the accounts pass — each {@code
+   * O(mempool)}, together p50 475 ms on a 10,000-tx live producer, and every one of them with
+   * nothing to judge. A forward adoption's rollback names the tip the held set is reconciled with,
+   * so this is every such adoption. See {@link #reAdmitDrainedAboveLocked} for which side effects
+   * that return keeps and why dropping the rest changes nothing.
    */
   public int reAdmitDrainedAbove(long rolledBackToSlot) {
     // M-GOD2-RESIDUE: evaluate the candidates' scripts off the monitor, against the restored base
@@ -6629,13 +6637,22 @@ public final class Mempool {
           candidates.add(e.getValue().tx());
         }
       }
-      jobs =
-          capturePass(
-              fullValidation ? validationBase : null,
-              pparams,
-              slotTime,
-              accepted.values(),
-              candidates);
+      // capturePass captures jobs only for `candidates`, so with none it returns nothing — but
+      // only after replaying every held tx onto a scratch overlay. Skip it. This is a hint, not a
+      // decision: the locked pass below recomputes the candidates under its own monitor, and a
+      // candidate that appeared in between is evaluated there, under the monitor, as today.
+      if (candidates.isEmpty()) {
+        jobs = List.of();
+      } else {
+        reAdmitCapturePasses++;
+        jobs =
+            capturePass(
+                fullValidation ? validationBase : null,
+                pparams,
+                slotTime,
+                accepted.values(),
+                candidates);
+      }
     }
     Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
     synchronized (this) {
@@ -6648,13 +6665,49 @@ public final class Mempool {
     }
   }
 
-  /** {@link #reAdmitDrainedAbove}'s pass, under the monitor. */
+  /**
+   * {@link #reAdmitDrainedAbove}'s pass, under the monitor.
+   *
+   * <p><b>Nothing above the slot.</b> The candidate test is repeated here, under this monitor
+   * section, so an entry drained between the two sections is never missed. When no entry sits above
+   * {@code rolledBackToSlot} the pass keeps exactly the side effects that do not depend on there
+   * being a candidate, and skips the rest:
+   *
+   * <ul>
+   *   <li><b>Kept:</b> {@link #invalidateForgeFacts()} (a rollback restored outputs, whatever the
+   *       buffer holds) and {@link #evictSettledDrained()} (buffer housekeeping), both before the
+   *       test, exactly as before; and {@link #refreshForgeSnapshot()}, which the old no-candidate
+   *       path also ran (guarded, so a no-op unless an earlier mutation left it owed).
+   *   <li><b>Not needed:</b> the buffer cleanup of entries above the slot that are already held.
+   *       There are none: such an entry sits above the slot, so it takes the full pass below.
+   *   <li><b>Skipped:</b> replacing {@link #working} and {@link #validator} and replaying the held
+   *       set, and the accounts pass. With no candidate the replay rebuilt {@code working ==
+   *       replay(accepted over validationBase)}, the POOL-01 invariant every held-set mutation
+   *       already maintains over the same live base, and the accounts pass judged nothing. That
+   *       invariant is kept only in full validation over a live base ({@link
+   *       #rebuildWorkingOverlay} is a no-op in relaxed mode), so the skip is confined to that
+   *       mode; relaxed mode keeps the full pass and its incidental rebuild unchanged. The rebuild
+   *       was also never a guarantee anyone could rely on: an empty buffer has always returned
+   *       without it. The one production caller, {@code MempoolPruneBlockSink.rollbackToUntimed},
+   *       calls {@link #revalidate()} next, and both of its branches replace {@code working} and
+   *       {@code validator} before reading them ({@link #revalidateIncremental} and {@link
+   *       #rebuild}).
+   * </ul>
+   */
   private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
     invalidateForgeFacts(); // a rollback restored outputs the held set may now produce itself
     evictSettledDrained();
     if (drainedAtTip.isEmpty()) {
       return 0;
     }
+    if (reAdmitSkipWhenNothingAbove
+        && fullValidation
+        && validationBase != null
+        && !anyDrainedAbove(rolledBackToSlot)) {
+      refreshForgeSnapshot(); // as the full pass's tail; guarded, so normally a no-op
+      return 0;
+    }
+    reAdmitPasses++; // instrumentation: one O(mempool) overlay rebuild + held-set replay
     // Rebuild the working overlay over the current (rolled-back) live base and replay the
     // still-held
     // txs, so a re-admitted (possibly chained) tx validates against the restored UTxO plus held
@@ -6725,6 +6778,53 @@ public final class Mempool {
     }
     refreshForgeSnapshot(); // T22: publish any re-admitted txs to the lock-free forge reader
     return readmitted;
+  }
+
+  /** Whether any {@link #drainedAtTip} entry's confirming block sits above {@code slot}. */
+  private boolean anyDrainedAbove(long slot) {
+    for (Drained d : drainedAtTip.values()) {
+      if (d.confirmingSlot() > slot) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Off only for the differential test, which drives the full re-admit pass where the skip in
+   * {@link #reAdmitDrainedAboveLocked} would apply, to show both leave the same state. Guarded by
+   * the monitor.
+   */
+  private boolean reAdmitSkipWhenNothingAbove = true;
+
+  synchronized void setReAdmitSkipWhenNothingAbove(boolean skip) {
+    this.reAdmitSkipWhenNothingAbove = skip;
+  }
+
+  /**
+   * Instrumentation: monotone counts of {@link #reAdmitDrainedAbove}'s two {@code O(mempool)}
+   * replays — the off-monitor phase-2 capture and the locked overlay rebuild. Guarded by the
+   * monitor.
+   */
+  private long reAdmitCapturePasses;
+
+  private long reAdmitPasses;
+
+  synchronized long reAdmitCapturePasses() {
+    return reAdmitCapturePasses;
+  }
+
+  synchronized long reAdmitPasses() {
+    return reAdmitPasses;
+  }
+
+  /** The re-admit buffer as {@code txid-hex@confirming-slot}, oldest first. For tests. */
+  synchronized List<String> drainedBufferForTest() {
+    List<String> out = new ArrayList<>(drainedAtTip.size());
+    for (Map.Entry<String, Drained> e : drainedAtTip.entrySet()) {
+      out.add(e.getKey() + "@" + e.getValue().confirmingSlot());
+    }
+    return out;
   }
 
   /**
