@@ -328,15 +328,39 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   @Override
   public void applyDecoded(com.zw3rk.bean.consensus.runtime.PreDecodedBlock pre) {
-    if (pre.decoded() && pre.view() != null) {
-      applyDecodedBlock(pre.point(), pre.view(), pre.body());
-      return;
+    AdoptionPhaseTimers t = RECONCILE_TIMERS ? AdoptionPhaseTimers.current() : null;
+    if (t != null) {
+      t.sinkEnter();
     }
-    applyBlock(pre.point(), pre.rawBlock());
+    try {
+      if (pre.decoded() && pre.view() != null) {
+        applyDecodedBlock(pre.point(), pre.view(), pre.body());
+        return;
+      }
+      applyBlock(pre.point(), pre.rawBlock());
+    } finally {
+      if (t != null) {
+        t.sinkExit();
+      }
+    }
   }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    AdoptionPhaseTimers t = RECONCILE_TIMERS ? AdoptionPhaseTimers.current() : null;
+    if (t == null) {
+      applyBlockUntimed(point, rawBlock);
+      return;
+    }
+    t.sinkEnter();
+    try {
+      applyBlockUntimed(point, rawBlock);
+    } finally {
+      t.sinkExit();
+    }
+  }
+
+  private void applyBlockUntimed(LedgerPoint point, byte[] rawBlock) {
     // Re-delivery guard (E21 review): a late self-adopt of a block the reorg heal already applied
     // arrives after later blocks. Re-running the prune at that older slot would move the validity
     // clock backwards and publish readiness at a point below the tip. The held set is already
@@ -601,6 +625,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
     mempool.publishReorgInFlight(true);
     adoptionOpen = true;
     final long openedNanos = System.nanoTime();
+    // Per-phase split of the same bracket (AdoptionPhaseTimers); null, and never touched, when off.
+    final AdoptionPhaseTimers phases =
+        RECONCILE_TIMERS ? AdoptionPhaseTimers.open(openedNanos, mempool.sizeLockFree()) : null;
     return () -> {
       adoptionOpen = false;
       mempool.publishForwardAdoptionInFlight(false);
@@ -609,22 +636,27 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // E27 measurement: how long the adoption bracket (the window in which the #204 gate cannot
         // take the empty-body escape unless the adoption is forward-only) stayed open, and whether
         // readiness was back at close.
-        System.getLogger(MempoolPruneBlockSink.class.getName())
-            .log(
-                System.Logger.Level.INFO,
-                String.format(
-                    "[reconcile-timer] adoption bracket open %.1f ms, reconciledAt=%s",
-                    (System.nanoTime() - openedNanos) / 1e6, mempool.revalidatedAt()));
+        long closedNanos = System.nanoTime();
+        String bracket =
+            String.format(
+                "[reconcile-timer] adoption bracket open %.1f ms, reconciledAt=%s",
+                (closedNanos - openedNanos) / 1e6, mempool.revalidatedAt());
+        System.Logger log = System.getLogger(MempoolPruneBlockSink.class.getName());
+        log.log(System.Logger.Level.INFO, bracket);
+        AdoptionPhaseTimers.tap(bracket);
+        String split = phases.close(closedNanos, mempool.sizeLockFree());
+        log.log(System.Logger.Level.INFO, split);
+        AdoptionPhaseTimers.tap(split);
       }
     };
   }
 
   /**
    * {@code -Dcardano.bean.mempool.reconcileTimers=true} (default off): log the length of every
-   * adoption bracket. Measurement aid for E27; no behaviour change.
+   * adoption bracket, and its per-phase split ({@link AdoptionPhaseTimers}). Measurement aid for
+   * E27; no behaviour change.
    */
-  private static final boolean RECONCILE_TIMERS =
-      Boolean.getBoolean("cardano.bean.mempool.reconcileTimers");
+  private static final boolean RECONCILE_TIMERS = AdoptionPhaseTimers.ENABLED;
 
   /**
    * Fix A: open a reorg-apply batch — subsequent {@link #applyBlock} calls accumulate confirmed ids
@@ -667,6 +699,10 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return;
     }
     batching = false;
+    AdoptionPhaseTimers t = RECONCILE_TIMERS ? AdoptionPhaseTimers.current() : null;
+    if (t != null) {
+      t.sinkEnter();
+    }
     // Reorg-in-flight stays published through the whole O(mempool) flush and the readiness
     // publish: until readiness is back the forge gate must not take the empty-body escape (E21).
     // Cleared last, on every exit path.
@@ -675,6 +711,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
     } finally {
       mempool.publishForwardAdoptionInFlight(false);
       mempool.publishReorgInFlight(false);
+      if (t != null) {
+        t.sinkExit();
+      }
     }
   }
 
@@ -717,6 +756,21 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   @Override
   public void rollbackTo(LedgerPoint point) {
+    AdoptionPhaseTimers t = RECONCILE_TIMERS ? AdoptionPhaseTimers.current() : null;
+    if (t == null) {
+      rollbackToUntimed(point, null);
+      return;
+    }
+    t.sinkEnter();
+    try {
+      rollbackToUntimed(point, t);
+    } finally {
+      t.sinkExit();
+    }
+  }
+
+  /** {@link #rollbackTo}; {@code t} is the bracket's phase timer, {@code null} when off. */
+  private void rollbackToUntimed(LedgerPoint point, AdoptionPhaseTimers t) {
     if (adoptionOpen) {
       // The coordinator rolls the sinks to the common ancestor after the store switch, even for a
       // forward extension. A rollback to exactly the point the held set is reconciled with, before
@@ -725,8 +779,12 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // rollback, an unreconciled mempool, the per-block failure rollback inside the batch) closes
       // that escape for the rest of the adoption. Read before readiness is withdrawn below.
       LedgerPoint reconciled = mempool.revalidatedAt();
-      mempool.publishForwardAdoptionInFlight(
-          !batching && point != null && reconciled != null && reconciled.equals(point));
+      boolean forward =
+          !batching && point != null && reconciled != null && reconciled.equals(point);
+      mempool.publishForwardAdoptionInFlight(forward);
+      if (t != null) {
+        t.forward(forward);
+      }
     }
     // Fix A guard #1: discard any accumulation from a mid-batch chunk that a rollback abandons, so
     // a
@@ -750,8 +808,18 @@ public final class MempoolPruneBlockSink implements BlockSink {
       // block) permanently strands its txs (the cycling local pool txs). Restore every drained tx
       // whose confirming block sat above the rolled-back-to point, BEFORE revalidate re-checks the
       // held set against the (already restored by the UTxO sink) live base.
-      mempool.reAdmitDrainedAbove(point.slot());
-      mempool.revalidate();
+      if (t == null) {
+        mempool.reAdmitDrainedAbove(point.slot());
+        mempool.revalidate();
+      } else {
+        long t0 = System.nanoTime();
+        int readmitted = mempool.reAdmitDrainedAbove(point.slot());
+        long t1 = System.nanoTime();
+        int before = mempool.sizeLockFree();
+        mempool.revalidate();
+        long t2 = System.nanoTime();
+        t.rollback(t1 - t0, readmitted, t2 - t1, before, mempool.sizeLockFree());
+      }
       // Rewound and re-checked: the held set now describes the chain as of the rollback point.
       // Outside a batch, publish immediately. Inside one, only RECORD it — readiness must stay
       // withdrawn for the whole bracket, but endReorgBatch needs the point so a bracket that

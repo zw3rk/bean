@@ -297,8 +297,17 @@ public final class ReorgCoordinator {
       Runnable restoreConsensusState,
       boolean reportRejectedBlock,
       SwitchStep step) {
+    // Phase timers (default off): when the scope opens, hand the bracket the moment this adoption
+    // asked for it, so the wait for the ordering lock is visible as scopeWait.
+    long enteredNanos = AdoptionPhaseTimers.ENABLED ? System.nanoTime() : 0L;
     try (BlockSink.AdoptionScope scope =
         sink == null ? BlockSink.AdoptionScope.NONE : sink.adoptionScope()) {
+      if (AdoptionPhaseTimers.ENABLED) {
+        AdoptionPhaseTimers t = AdoptionPhaseTimers.current();
+        if (t != null) {
+          t.entered(enteredNanos);
+        }
+      }
       return reorgUnguarded(
           commonAncestorHash,
           commonAncestorPoint,
@@ -326,7 +335,21 @@ public final class ReorgCoordinator {
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
     long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
-    if (!step.switchStore(stored)) {
+    // Phase timers (default off; instrumentation only): null unless the flag is on and this
+    // thread holds an open bracket. Every mark below is guarded by that null check.
+    AdoptionPhaseTimers t = AdoptionPhaseTimers.ENABLED ? AdoptionPhaseTimers.current() : null;
+    if (t != null) {
+      t.shape(
+          priorTipSlot,
+          commonAncestorPoint != null ? commonAncestorPoint.slot() : -1L,
+          newBranch.size());
+      t.begin(AdoptionPhaseTimers.Phase.STORE_SWITCH);
+    }
+    boolean switched = step.switchStore(stored);
+    if (t != null) {
+      t.end(AdoptionPhaseTimers.Phase.STORE_SWITCH);
+    }
+    if (!switched) {
       return false; // refused: chain (and therefore derived state) untouched
     }
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
@@ -358,9 +381,21 @@ public final class ReorgCoordinator {
       // already in place and NEITHER rollback run, leaving the store leading the sinks (the silent
       // gap-skip). Restore both to the common ancestor, loudly, then rethrow.
       try {
+        if (t != null) {
+          t.begin(AdoptionPhaseTimers.Phase.HEAL);
+        }
         healUnappliedLocalBlocks(commonAncestorPoint);
+        if (t != null) {
+          t.end(AdoptionPhaseTimers.Phase.HEAL);
+        }
         if (commonAncestorPoint != null) {
+          if (t != null) {
+            t.begin(AdoptionPhaseTimers.Phase.ROLLBACK);
+          }
           sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
+          if (t != null) {
+            t.end(AdoptionPhaseTimers.Phase.ROLLBACK);
+          }
         }
       } catch (RuntimeException healOrRollbackFailed) {
         LOG.log(
@@ -382,13 +417,23 @@ public final class ReorgCoordinator {
       // the single pruneConfirmed against the fully-folded live UTxO on the success path, and is a
       // no-op on the failure path (the per-block catch below already rolled the sink back, clearing
       // the accumulation — so a partially-applied chunk never flushes a stale drain).
+      if (t != null) {
+        t.begin(AdoptionPhaseTimers.Phase.BEGIN_BATCH);
+      }
       sink.beginReorgBatch();
+      if (t != null) {
+        t.end(AdoptionPhaseTimers.Phase.BEGIN_BATCH);
+        t.begin(AdoptionPhaseTimers.Phase.APPLY);
+      }
       boolean consensusCommitAttempted = false;
       try {
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
           try {
             sink.applyBlock(fb.point(), fb.rawBlock());
+            if (t != null) {
+              t.blockApplied();
+            }
           } catch (RuntimeException applyFailed) {
             // INVARIANT (matching NodeFollower#persistFollowedBlock): the chain store must never
             // lead
@@ -462,7 +507,14 @@ public final class ReorgCoordinator {
         // sinks. Commit it while the batch is still closed to readers; MempoolPruneBlockSink's
         // endReorgBatch may publish forge readiness immediately after it returns.
         consensusCommitAttempted = true;
+        if (t != null) {
+          t.end(AdoptionPhaseTimers.Phase.APPLY);
+          t.begin(AdoptionPhaseTimers.Phase.COMMIT);
+        }
         beforeReadinessPublish.run();
+        if (t != null) {
+          t.end(AdoptionPhaseTimers.Phase.COMMIT);
+        }
       } catch (RuntimeException switchFailed) {
         if (consensusCommitAttempted) {
           try {
@@ -478,10 +530,17 @@ public final class ReorgCoordinator {
         // already on the new branch, so the committed header state must remain there too; rolling
         // only headers back would create an old-header/new-ledger split. A real readiness sink
         // withholds or clears readiness on its own failed close.
+        // A throw above leaves APPLY or COMMIT open; begin() charges it up to here.
+        if (t != null) {
+          t.begin(AdoptionPhaseTimers.Phase.END_BATCH);
+        }
         try {
           sink.endReorgBatch();
         } catch (RuntimeException closeFailed) {
           throw closeFailed;
+        }
+        if (t != null) {
+          t.end(AdoptionPhaseTimers.Phase.END_BATCH);
         }
       }
     } else {

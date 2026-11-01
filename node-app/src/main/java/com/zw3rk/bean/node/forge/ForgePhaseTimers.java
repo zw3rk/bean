@@ -246,7 +246,11 @@ public final class ForgePhaseTimers {
     };
   }
 
-  private static long jvmGcMillis() {
+  /**
+   * Cumulative JVM collection time in ms over every collector. Also the {@code gc=} source of the
+   * adoption-bracket phase line ({@code AdoptionPhaseTimers}), so both lines count GC alike.
+   */
+  public static long jvmGcMillis() {
     long total = 0;
     for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
       long t = b.getCollectionTime();
