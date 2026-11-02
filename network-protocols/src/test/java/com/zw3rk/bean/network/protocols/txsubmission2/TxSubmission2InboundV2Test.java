@@ -678,4 +678,57 @@ final class TxSubmission2InboundV2Test {
     assertEquals(1, last.ackNo());
     assertEquals(List.of(hex(a)), hexes(pool.admitted));
   }
+
+  // ----- the per-peer in-flight bounds -------------------------------------------------------
+
+  /** A tx of about {@code bytes} bytes: the body carries a byte string under a spare key. */
+  private static byte[] bigTx(int n, int bytes) {
+    byte[] pad = new byte[bytes];
+    pad[0] = (byte) n;
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeUInt(n)
+            .writeUInt(7)
+            .writeBytes(pad)
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  private static void expectSilence(MuxChannel provider, long nanos) {
+    try {
+      TxSubmission2Message early = provider.receive(TxSubmission2::decode, nanos);
+      throw new AssertionError("expected nothing, got " + early);
+    } catch (com.zw3rk.bean.network.mux.MuxException expected) {
+      // nothing was sent
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) the in-flight byte budget (6 × 65540) bounds body requests, soft by one tx")
+  void theInFlightByteBudgetBoundsBodyRequests() throws Exception {
+    Session s = start(v2(fast(), l -> false), new Pool(), "big");
+    expectTxIds(s.provider());
+    List<TxSubmission2Message.TxIdAndSize> ids = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      ids.add(ad(bigTx(i, 45_000)));
+    }
+    assertTrue(8 * ids.get(0).size() <= TxInboundV2Policy.defaults().txsSizeInflightPerPeer());
+    assertTrue(9 * ids.get(0).size() > TxInboundV2Policy.defaults().txsSizeInflightPerPeer());
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(ids)));
+    assertEquals(8, expectTxs(s.provider()).txIds().size(), "8 × 45 kB fit the 393 kB budget");
+    assertEquals(
+        1,
+        expectTxs(s.provider()).txIds().size(),
+        "the 33 kB left take one more, soft (State.hs:554-557); the 10th waits");
+    expectSilence(s.provider(), 300 * MS); // in flight ≥ the limit: nothing until bodies arrive
+  }
 }

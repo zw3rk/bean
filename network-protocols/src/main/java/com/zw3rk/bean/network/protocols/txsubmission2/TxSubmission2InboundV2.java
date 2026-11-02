@@ -77,7 +77,15 @@ final class TxSubmission2InboundV2 {
   /** {@code const_MAX_TX_SIZE_DISCREPANCY} ({@code Inbound/V2/Types.hs:128-129}). */
   static final long MAX_TX_SIZE_DISCREPANCY = 32;
 
-  /** {@code maxOutstandingTxBatchesPerPeer} ({@code Policy.hs:55-56, 117}). */
+  /**
+   * {@code maxOutstandingTxBatchesPerPeer} ({@code Policy.hs:55-56, 117}). A cap kept for parity,
+   * not one this loop reaches: replies are collected oldest first and the loop blocks on each, as
+   * upstream's {@code CollectPipelined Nothing} does ({@code V2.hs:386-387}), so new body requests
+   * come only in a burst of decisions between two collections. One burst takes every claimable txid
+   * in one batch, plus at most one soft batch past the byte budget, after which bytes in flight are
+   * at the limit. The byte budget binds first; {@code theInFlightByteBudgetBoundsBodyRequests} pins
+   * it.
+   */
   static final int MAX_OUTSTANDING_BATCHES = 4;
 
   /** The slice a wait is re-armed in, so a closed channel ends the session promptly. */

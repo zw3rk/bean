@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -40,14 +41,20 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
- * Intake rate of one inbound session pulling {@link #TXS} novel txs from bean's own provider over a
- * loopback bearer with a {@link #ONE_WAY_MS} ms one-way delay, for the four inbound loops: V1
- * serial, V1 pipelined, V2 without and V2 with {@code -Dcardano.bean.txsub2.ingest.pipeline}.
+ * Round trips per batch for the four inbound loops: V1 serial, V1 pipelined, V2 without and V2 with
+ * {@code -Dcardano.bean.txsub2.ingest.pipeline}.
  *
- * <p>It pins the M1 property: with the flag, V2 is not slower than V1 pipelined (both one round
- * trip per 10-txid batch), and prints the four rates.
+ * <p>The default test is deterministic: a scripted provider holds each body request unanswered
+ * until it sees whether the acknowledging txid request arrives without the bodies. A pipelined loop
+ * sends it in the same flight (one round trip per batch); a serial one cannot, since it waits for
+ * the bodies (two). That pins the property that V2 with the flag is not a throughput regression
+ * against V1 pipelined, without a wall-clock ratio.
+ *
+ * <p>The wall-clock intake rates over a loopback bearer with a {@link #ONE_WAY_MS} ms one-way delay
+ * are a measurement, run only with {@code BEAN_PERF=1} in the environment.
  */
 final class TxSubmission2InboundThroughputTest {
 
@@ -188,9 +195,127 @@ final class TxSubmission2InboundThroughputTest {
         0);
   }
 
+  /** What the scripted provider saw: body requests, and those the next txid request overtook. */
+  private record Flights(int bodyRequests, int overtaken) {}
+
+  /**
+   * Pull {@code n} novel txs through a provider that, on each body request, waits up to 300 ms for
+   * another request before answering it.
+   */
+  private Flights flights(TxInboundLogic logic, boolean pipeline, int n) throws Exception {
+    List<byte[]> txs = new ArrayList<>();
+    java.util.Map<String, byte[]> byId = new java.util.HashMap<>();
+    for (int i = 0; i < n; i++) {
+      byte[] tx = tx(i);
+      txs.add(tx);
+      byId.put(java.util.HexFormat.of().formatHex(txId(tx)), tx);
+    }
+    CountDownLatch all = new CountDownLatch(n);
+    TxConsumer consumer =
+        new TxConsumer() {
+          @Override
+          public boolean hasTx(byte[] txId) {
+            return false;
+          }
+
+          @Override
+          public void receive(byte[] tx) {
+            all.countDown();
+          }
+
+          @Override
+          public Verdict admit(byte[] tx) {
+            all.countDown();
+            return Verdict.ACCEPTED;
+          }
+        };
+    PipedInputStream clientIn = new PipedInputStream(1 << 20);
+    PipedInputStream serverIn = new PipedInputStream(1 << 20);
+    Mux client = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    Mux server = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+    muxes.add(client);
+    muxes.add(server);
+    client.start();
+    server.start();
+    Thread.ofVirtual()
+        .start(
+            new TxSubmission2Server(
+                    server.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                    consumer,
+                    "flights",
+                    ProtocolViolationLog.counting(v -> {}),
+                    new TxIngestActivity(System::nanoTime),
+                    TxSubmission2Server.IdlePolicy.defaults(),
+                    () -> {},
+                    pipeline,
+                    logic)
+                ::run);
+    var provider = client.channel(MiniProtocolId.TX_SUBMISSION2);
+    provider.send(TxSubmission2.encode(new TxSubmission2Message.Init()));
+    int cursor = 0;
+    int bodyRequests = 0;
+    int overtaken = 0;
+    TxSubmission2Message pending = null;
+    while (all.getCount() > 0) {
+      TxSubmission2Message m =
+          pending != null ? pending : provider.receive(TxSubmission2::decode, 10_000_000_000L);
+      pending = null;
+      if (m instanceof TxSubmission2Message.RequestTxIds r) {
+        int k = Math.min(r.reqNo(), n - cursor);
+        if (k == 0 && r.blocking()) {
+          break; // nothing left: hold the blocking request, as a quiet provider does
+        }
+        List<TxSubmission2Message.TxIdAndSize> ids = new ArrayList<>();
+        for (int i = 0; i < k; i++) {
+          byte[] tx = txs.get(cursor++);
+          ids.add(
+              new TxSubmission2Message.TxIdAndSize(
+                  txId(tx), TxSubmission2.advertisedTxSize(tx.length)));
+        }
+        provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(ids)));
+      } else if (m instanceof TxSubmission2Message.RequestTxs r) {
+        bodyRequests++;
+        try {
+          pending = provider.receive(TxSubmission2::decode, 300_000_000L);
+          if (pending instanceof TxSubmission2Message.RequestTxIds) {
+            overtaken++; // the acknowledging request came without waiting for the bodies
+          }
+        } catch (com.zw3rk.bean.network.mux.MuxException waitedForTheBodies) {
+          // nothing more: the loop waits for this reply first
+        }
+        List<byte[]> bodies = new ArrayList<>();
+        for (byte[] id : r.txIds()) {
+          bodies.add(byId.get(java.util.HexFormat.of().formatHex(id)));
+        }
+        provider.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(bodies)));
+      }
+    }
+    assertTrue(all.await(10, TimeUnit.SECONDS), "all txs pulled");
+    return new Flights(bodyRequests, overtaken);
+  }
+
+  @Test
+  @Timeout(120)
+  void pipelinedLoopsSendTheAcknowledgementWithTheBodyRequestSerialLoopsDoNot() throws Exception {
+    int n = 50; // five 10-txid batches
+    Flights v1Pipelined = flights(TxInboundLogic.v1(), true, n);
+    Flights v2Pipelined = flights(v2(), true, n);
+    Flights v1Serial = flights(TxInboundLogic.v1(), false, n);
+    Flights v2Serial = flights(v2(), false, n);
+    System.out.printf(
+        "[txsub-flights] body requests / overtaken by the next txid request: V1 pipelined %s,"
+            + " V2 pipelined %s, V1 serial %s, V2 %s%n",
+        v1Pipelined, v2Pipelined, v1Serial, v2Serial);
+    assertEquals(new Flights(5, 5), v1Pipelined, "one round trip per batch");
+    assertEquals(v1Pipelined, v2Pipelined, "V2 with the flag pipelines exactly as V1 does");
+    assertEquals(new Flights(5, 0), v1Serial, "two round trips per batch");
+    assertEquals(new Flights(5, 0), v2Serial, "upstream's rule: acknowledge once resolved");
+  }
+
   @Test
   @Timeout(240)
-  void v2WithThePipelineFlagIsNotSlowerThanV1Pipelined() throws Exception {
+  @EnabledIfEnvironmentVariable(named = "BEAN_PERF", matches = "1")
+  void intakeRatesOverADelayedLoopback() throws Exception {
     double v1Serial = rate(TxInboundLogic.v1(), false);
     double v1Pipelined = rate(TxInboundLogic.v1(), true);
     double v2 = rate(v2(), false);
@@ -199,9 +324,5 @@ final class TxSubmission2InboundThroughputTest {
         "[txsub-intake] %d txs, %d ms one-way: V1 serial %.0f tx/s, V1 pipelined %.0f tx/s,"
             + " V2 %.0f tx/s, V2 pipelined %.0f tx/s%n",
         TXS, ONE_WAY_MS, v1Serial, v1Pipelined, v2, v2Pipelined);
-    assertTrue(
-        v2Pipelined >= 0.8 * v1Pipelined,
-        "V2 pipelined " + v2Pipelined + " vs V1 pipelined " + v1Pipelined);
-    assertTrue(v1Pipelined > 1.4 * v1Serial, "the delay makes round trips dominate");
   }
 }
