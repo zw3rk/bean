@@ -589,6 +589,87 @@ separate owner decision taken on these counts.
 - Local A/B: `B4_BENCH=1 nix develop -c gradle :node-app:test --tests '*B4AdmissionBenchTest*'`
   (about 8 minutes, prints and writes the table to `B4_BENCH_OUT`); it self-skips without `B4_BENCH`.
 
+## RATIFY-enact shadow (count, then flip)
+
+On a snapshot boot (mainnet, preview, preprod) without `-Dcardano.bean.ratify.enact=true`, the
+RATIFY monitor's enacted parameters reach the served pparams (N2C `GetCurrentPParams`), the block
+validator, the mempool and the forge only for the protocol major. The other parameters stay at the
+snapshot's values. With the flag the whole array is applied (and σ takes the reward parameters).
+The flag is to become the default only after this shadow shows zero disagreements with the chain
+over at least 3 epoch boundaries.
+
+At each boundary the shadow records the array the flag would apply (the array the monitor hands its
+enact consumer), whether it decodes as the flag's sink decodes it, the positions where it differs
+from the served array (`flip_changes`: what the flip changes today), the enacted and expired ids, the
+enacted roots, the committee, the constitution's guardrails and the treasury of the boundary's
+freeze. It then judges every adopted Conway block of that epoch against that array. Nothing reads its
+result: the enactment is unchanged (major only unless the flag is set).
+
+- `-Dcardano.bean.ratify.shadow=false` switches it off (default on). Boot line:
+  `RATIFY-ENACT-SHADOW armed: ratify.enact=<flag> served=n2c evidence=... csv=<path>`, or
+  `RATIFY-ENACT-SHADOW not armed: <reason>`.
+- `-Dcardano.bean.ratify.shadow.csv=<path>` sets the CSV path (default `<db>/ratify-enact-shadow.csv`).
+- Chain evidence, per transaction of an adopted block (each block passed the network's own rules):
+  - `cost_models` (exact): the shadow's cost models reproduce the transaction's `script_data_hash`
+    for some language set. `mismatch` counts only when the served cost models reproduce it and the
+    shadow's do not. `unresolved` is neither reproducing it.
+  - `deposits` (exact): Conway stake registrations, DRep registrations and proposals (valid
+    transactions) declare exactly `keyDeposit`, `dRepDeposit` and `govActionDeposit`.
+  - `bounds` (one-sided): fee at least `minFeeA * size + minFeeB` plus the execution-unit price; size,
+    execution units and collateral inputs within their caps. A violation that the served array shares
+    is counted as `control` (a probe artefact), not a disagreement. A too-loose shadow is not seen.
+- Log at each boundary: `RATIFY-ENACT-SHADOW boundary epoch=<e> slot=<s> pparams=<hash> pv=<m.n>
+  enacted=<n> expired=<n> flip_changes=<keys|none> offline_only=<keys|none> treasury=<t>
+  committee=<hash> constitution=<guardrails|none|unknown> decode=ok`. `offline_only` lists the
+  changed keys no in-node evidence can test (reward parameters, thresholds, committee and governance
+  terms, `eMax`, `poolDeposit`, `minPoolCost`, `coinsPerUTxOByte`, ...).
+- Log when an epoch closes (at the next boundary): `RATIFY-ENACT-SHADOW epoch=<e> verdict=<v>
+  cost_models=<v>(match/mismatch/unresolved) deposits=<v>(agree/disagree) bounds=<v>(ok/violation/control)
+  decode=ok blocks=<n> txs=<n> undecoded_blocks=<n> dropped=<n> flip_changes=<keys> pparams=<hash>
+  clean_epochs=<n>`, WARNING with up to 5 `[ratify-enact-shadow]` examples when it disagrees. A
+  boundary the monitor did not tally logs `RATIFY-ENACT-SHADOW epoch=<e> SKIPPED` and resets the
+  streak.
+- Epoch verdict: `disagree` if any component disagrees or the array does not decode; else
+  `unresolved` if a cost model was unresolved or a block was dropped or undecodable; else `agree`
+  only on exact evidence (cost models or deposits); else `unobserved`. `clean_epochs` counts
+  consecutive `agree` epochs; `disagree` or a skipped boundary resets it; `unresolved` and
+  `unobserved` leave it.
+- Metrics (`bean_ratify_enact_shadow_`): `enabled`, `ratify_enact`, `boundaries_total`,
+  `skipped_boundaries_total`, `rolled_back_epochs_total`, `decode_failures_total`,
+  `epochs_total{verdict}`, `component_epochs_total{component,verdict}`,
+  `evidence_total{check,result}`, `clean_epochs`, `last_disagree_epoch`, `last_closed_epoch`,
+  `flip_changes_keys`, `flip_change_epochs_total`, `flip_offline_only_epochs_total`,
+  `blocks_judged_total`, `blocks_skipped_total{reason}`, `dropped_total`, `errors_total`,
+  `queue_depth`, and the cost counters `tap_nanos_total` and `boundary_tap_nanos_total` (follow
+  thread), `worker_block_nanos_total` and `worker_boundary_nanos_total` (worker). Counters are
+  cumulative: read marginal rates between scrapes.
+- The worker holds at most 256 blocks; a drop leaves the epoch `unresolved`. A rollback inside an
+  epoch keeps the evidence of the rolled-back blocks (each passed the rules of the node that made
+  it); a rollback below the open epoch discards that epoch, and the re-crossing records it again.
+- CSV: one row per closed epoch with the verdicts, the evidence counts, the hashes, the enacted ids,
+  the treasury, every parameter in its Koios `epoch_params` column (rationals as `n/d`, cost models
+  as space-separated coefficients) and the full array as `pparams_cbor`.
+- Offline check against Koios (run by an operator, never by the node):
+  `python3 scripts/ratify-shadow-check.py --csv <db>/ratify-enact-shadow.csv --network <net>`
+  (`--koios-dir <dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and
+  `proposal_list.json` instead). It prints `AGREE` or `DISAGREE` per epoch with the differing and
+  unchecked columns and exits 1 on any disagreement. The treasury compare is a lead, not a blocker:
+  the CSV's treasury is the boundary freeze's.
+- Truth source per network. Mainnet, preview, preprod: no Haskell node is wired for an automatic
+  comparison; the in-node chain evidence above plus the offline Koios check. magic-164 (Leios):
+  Dijkstra blocks are not judged (`blocks_skipped_total{reason="not_conway"}`) and `cardano-cli`
+  cannot query a Dijkstra ledger, so only the CSV is checked there; the flag does not apply to a
+  from-genesis boot (no served state; boot line `served=none`).
+- Cost, measured locally (laptop; `RatifyEnactShadowTest`, mainnet block 12760446, 29 txs, 11
+  Plutus, 50 runs, both cost-model sides unresolved, so every language subset was tried): follow
+  thread about 7 us per block (copy and enqueue), worker about 5.8 ms per block, about 0.7 ms per
+  boundary. Not measured on a live node yet: read the cost counters from the first scrapes.
+- **Flip criterion.** `clean_epochs >= 3` over consecutive boundaries with traffic; in those
+  epochs `dropped_total`, `decode_failures_total`, `skipped_boundaries_total` unchanged and every
+  `evidence_total{result=~"mismatch|disagree|violation"}` unchanged; and `scripts/ratify-shadow-check.py`
+  `AGREE` for the same epochs. An epoch whose `offline_only` is not `none` counts only once the offline
+  check agrees with it. The flip itself is an owner decision.
+
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 
 Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before

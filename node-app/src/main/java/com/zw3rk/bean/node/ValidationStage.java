@@ -188,6 +188,14 @@ final class ValidationStage {
         bootStorage.fromGenesisMempoolBase(),
         bootStorage.networkId(),
         bootConfig.shelleyGenesis().map(g -> g.epochLength()).orElse(0L));
+    // Count, then flip (owner 2026-11-02): the full enactment -Dcardano.bean.ratify.enact would
+    // apply, recorded each boundary and checked against the chain. Shadow only.
+    var shadowEpochs = govWiring == null ? null : govWiring.govEpochs();
+    RatifyEnactShadow.attach(
+        ratifyMonitor,
+        snapshotQueryState == null ? null : snapshotQueryState::protocolParametersCbor,
+        shadowEpochs == null ? null : shadowEpochs::epochOf,
+        bootConfig.dbDir());
     return new ArmedValidation(ratifyMonitor);
   }
 
