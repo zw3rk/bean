@@ -569,12 +569,20 @@ dropped. A boundary that changes no mempool parameter does not touch the mempool
   `-Dcardano.bean.phase2.oracle.magic=<magic>` submits every script-bearing tx the mempool judged to
   that Haskell node over LocalTxSubmission (a real submission: an accepted tx enters its mempool) and
   crosses its verdict with bean's: `bean_phase2_oracle_total{cross="agree_valid|agree_invalid|
-  bean_admits_node_refuses|bean_refuses_node_admits"}`, `_dropped_total`, `_failures_total`,
+  bean_admits_node_refuses|bean_refuses_node_admits|node_lacks_inputs"}`, `_dropped_total`, `_failures_total`,
   `_timeouts_total` (no reply within `-Dcardano.bean.phase2.oracle.timeoutMs`, default 10000; the
   connection is closed and reopened), `_connect_failures_total`, `_backoff_skipped_total` (1 s..60 s
   backoff after either; failure logs rate limited to one per 60 s); the
   first 20 disagreements are logged with the node's reason (hex CBOR; an already-held or spent-input
-  tx is refused too, so triage the reason). For magic 164 the darwin-5 reference node is the
+  tx is refused too, so triage the reason). `node_lacks_inputs` is a refusal that says only that the
+  node lacks the tx's inputs (its parent was not carried there yet under congestion): the era-7
+  reason is `AllInputsAreSpent` (`818207818103`), or a `BadInputsUTxO` whose other failures are all
+  consequences of the missing input (value-not-conserved, insufficient collateral, incorrect total
+  collateral, scripts-not-paid); anything else, or any decode doubt, stays a disagreement. Such a tx
+  is re-submitted once after `-Dcardano.bean.phase2.oracle.retryDelayMs` (default 20 min, 0 = off;
+  256 queued at most; `_retries_scheduled_total`, `_retries_dropped_total`,
+  `_retries_still_lacking_total`) and the retry's verdict is counted as its own cross. The
+  differential counts each txid `admitted_never_carried` at most once. For magic 164 the darwin-5 reference node is the
   candidate (reach its socket by an operator tunnel; nothing here wires a host).
 - Flip criterion for `rbPlutus`: over at least 3 consecutive epoch boundaries, a large `agree` from
   network blocks and certified closures, `dangerous` = 0 and `safe_direction` = 0, AND
