@@ -546,6 +546,15 @@ public final class FullNodeMain {
       hooks.onStage("ledger-state");
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
+      // w44 egress: the pool tier's address index follows the ledger's big-ledger pools.
+      if (ledgerContext.ledgerStateTracker() != null) {
+        final var egressTracker = ledgerContext.ledgerStateTracker();
+        egress.startPoolRelays(
+            () ->
+                com.zw3rk.bean.node.p2p.LedgerPeerSource.poolRelays(
+                    egressTracker.ledgerState()),
+            new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver());
+      }
       hooks.onStage("peer-selection");
       PeerSelectionStage.PeerSelection peerSelection =
           PeerSelectionStage.select(bootConfig, ledgerContext, relay);

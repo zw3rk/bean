@@ -630,6 +630,18 @@ public final class LeiosRelayStore implements LeiosServable {
   /** Run the observer on the depositing thread (the default). */
   private static final java.util.concurrent.Executor INLINE = Runnable::run;
 
+  /** Told when an EB's closure is first held: its point and its bytes (null: nobody). */
+  private volatile java.util.function.ObjLongConsumer<DemoPoint> closureFirstHeld;
+
+  /**
+   * Be told, outside the store's monitor, each time an EB's closure is first held (a deposit that
+   * replaced nothing): its point and the sum of its tx sizes. The w44 egress credit's closure half
+   * ({@code LeiosFreshBytes.addFresh}). A listener failure is swallowed: it never fails a deposit.
+   */
+  public void onClosureFirstHeld(java.util.function.ObjLongConsumer<DemoPoint> listener) {
+    this.closureFirstHeld = listener;
+  }
+
   /** The synchronized deposit core shared by {@link #putTxs} and {@link #putTxsOwned}. */
   private void depositTxs(
       DemoPoint point,
@@ -637,9 +649,11 @@ public final class LeiosRelayStore implements LeiosServable {
       long storedWeight,
       PhaseMarks marks,
       java.util.concurrent.Executor observerRunner) {
+    boolean firstHeld;
     synchronized (this) {
       marks.mark("demoTxsMonitor");
       List<byte[]> previous = ebTxs.put(point, stored);
+      firstHeld = previous == null;
       haveTxs.add(point);
       verifiedClosures.remove(point);
       // L-EBMEM: the closure is the dominant retained term and the one the peer sizes. A repeat
@@ -655,6 +669,14 @@ public final class LeiosRelayStore implements LeiosServable {
         append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       }
       marks.mark("demoTxsInsert");
+    }
+    java.util.function.ObjLongConsumer<DemoPoint> heldListener = closureFirstHeld;
+    if (firstHeld && heldListener != null) {
+      try {
+        heldListener.accept(point, storedWeight);
+      } catch (RuntimeException ignored) {
+        // observability of the egress credit must never fail a deposit
+      }
     }
     // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
     // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even

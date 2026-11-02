@@ -43,6 +43,56 @@ final class FollowSinkStage {
 
   private FollowSinkStage() {}
 
+  /**
+   * A slot's wall-clock onset in POSIX ms for the egress freshness window: the network's (virtual)
+   * system start plus the slot at the Shelley slot length; -1 for every slot when unknown.
+   */
+  static java.util.function.LongUnaryOperator egressOnsetMillis(
+      BootConfigStage.BootConfig bootConfig) {
+    Optional<java.time.Instant> start =
+        FullNodeMain.networkSystemStart(bootConfig.target().magic(), bootConfig.shelleyGenesis());
+    long slotMs =
+        bootConfig
+            .shelleyGenesis()
+            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::slotLengthMillis)
+            .orElse(1_000L);
+    if (start.isEmpty()) {
+      return slot -> -1L;
+    }
+    long s0 = start.get().toEpochMilli();
+    return slot -> s0 + slot * slotMs;
+  }
+
+  /**
+   * upstream's {@code praosFreshMaxBytes} ({@code
+   * ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Leios.hs:144-148} at
+   * {@code 2416493b}): the block body plus, with Leios, the EB and its closure at their maxima,
+   * here from the governed Leios parameters of the slot's epoch. Without Leios, the genesis {@code
+   * maxBlockBodySize} (bean does not track a governed change of it here).
+   */
+  static java.util.function.LongUnaryOperator egressFreshMax(
+      BootConfigStage.BootConfig bootConfig, StorageStage.BootStorage bootStorage) {
+    if (!bootConfig.cfg().leios()) {
+      long rb =
+          bootConfig
+              .shelleyGenesis()
+              .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", 90_112L))
+              .orElse(90_112L);
+      return slot -> rb;
+    }
+    com.zw3rk.bean.consensus.runtime.EpochSchedule epochs =
+        FullNodeMain.followEpochSchedule(
+            bootStorage.snapshotStateBytes() == null && bootConfig.shelleyGenesis().isPresent(),
+            bootConfig.shelleyGenesis(),
+            bootConfig.network());
+    java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams> params =
+        bootConfig.leiosParamsForEpoch();
+    return slot -> {
+      com.zw3rk.bean.consensus.leios.LeiosParams p = params.apply(epochs.epochOf(slot));
+      return p.sizeRb() + p.sizeEb() + p.sizeEbTx();
+    };
+  }
+
   /** The context this stage hands to the stages after it. */
   record FollowSinks(
       BlockSink followSink,
@@ -160,6 +210,12 @@ final class FollowSinkStage {
     if (fromGenesisEpochNonce != null && followSink != null) {
       followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
     }
+    // w44 egress: every adopted block, followed or self-forged (the local-adoption coordinator
+    // below wraps this), refills the egress credit by its size and its announced EB's, once and
+    // while fresh. Identity unless a scheduled egress policy is installed.
+    followSink =
+        com.zw3rk.bean.node.egress.EgressFreshBlockSink.wrapIfScheduled(
+            followSink, egressOnsetMillis(bootConfig), egressFreshMax(bootConfig, bootStorage));
     // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
     // before the network-only forge-adoption observer below: a local apply must advance ledger
     // state/readiness, but must not pretend the network has observed our forge.

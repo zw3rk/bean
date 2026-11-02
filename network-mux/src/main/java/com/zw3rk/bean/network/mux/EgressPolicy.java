@@ -23,8 +23,15 @@ import java.util.function.LongSupplier;
 
 /**
  * The node-wide N2N egress policy every {@link Mux} is handed to as it is built ({@link
- * Mux#attachEgress}): the instrumentation meter and the classification of each connection by the
- * standing upstream's rank rule reads (local root, partner, other).
+ * Mux#attachEgress}): the instrumentation meter, the node budget ({@link EgressBudget}, null when
+ * egress is unscheduled) with its credit buckets ({@link EgressCredit}), and the standing
+ * upstream's rank rule reads (local root, partner, other).
+ *
+ * <p>Each attached connection gets a rule from {@link EgressCredit#rule}: its standing (a local
+ * root by IP or dialled name, else a partner by {@link Mux#partnerAt}, else other), its pools'
+ * buckets by IP (port ignored, as upstream's {@code sockAddrWithoutPort}), and its own bucket,
+ * locked for the stranger lock from now. Keep-alive and LeiosNotify bytes are never charged ({@code
+ * cardano-node/src/Cardano/Node/Run.hs:1083-1086} at {@code b004fe0c}).
  *
  * <p><b>Why process-global.</b> Upstream's budget is node-global (one bucket shared by every N2N
  * mux, {@code ouroboros-network/lib/Ouroboros/Network/Diffusion.hs:265-281}); bean builds N2N muxes
@@ -57,7 +64,17 @@ public final class EgressPolicy {
   public static final long DEFAULT_TENURE_NANOS =
       java.util.concurrent.TimeUnit.SECONDS.toNanos(2 * (3300 + 600) + 300);
 
+  /**
+   * The scheduled-lane protocols whose bytes never count against a credit bucket: keep-alive (8)
+   * and LeiosNotify (18), "what a client cannot drive to volume" (Run.hs:1083-1086). They still
+   * wait for the budget at their connection's tier.
+   */
+  public static final Set<Integer> UNCHARGED_PROTOCOLS =
+      Set.of(MiniProtocolId.KEEP_ALIVE.number(), 18);
+
   private final EgressMeter meter;
+  private final EgressBudget budget;
+  private final EgressCredit credit;
   private final long tenureNanos;
   private final LongSupplier clock;
   private volatile Set<InetAddress> localRootAddresses;
@@ -74,7 +91,27 @@ public final class EgressPolicy {
       Set<String> localRootHosts,
       long tenureNanos,
       LongSupplier clock) {
+    this(meter, null, null, localRootAddresses, localRootHosts, tenureNanos, clock);
+  }
+
+  /**
+   * @param budget the node budget, or null for unscheduled egress (meter only)
+   * @param credit the credit buckets the rules read; required with a budget
+   */
+  public EgressPolicy(
+      EgressMeter meter,
+      EgressBudget budget,
+      EgressCredit credit,
+      Set<InetAddress> localRootAddresses,
+      Set<String> localRootHosts,
+      long tenureNanos,
+      LongSupplier clock) {
+    if (budget != null && credit == null) {
+      throw new IllegalArgumentException("a scheduled policy needs its credit buckets");
+    }
     this.meter = meter;
+    this.budget = budget;
+    this.credit = credit;
     this.tenureNanos = tenureNanos;
     this.clock = clock;
     this.localRootAddresses = Set.copyOf(localRootAddresses);
@@ -89,6 +126,16 @@ public final class EgressPolicy {
 
   public EgressMeter meter() {
     return meter;
+  }
+
+  /** The node budget, or null when egress is unscheduled. */
+  public EgressBudget budget() {
+    return budget;
+  }
+
+  /** The credit buckets, or null when egress is unscheduled. */
+  public EgressCredit credit() {
+    return credit;
   }
 
   /** Replace the local roots' resolved addresses (a periodic re-resolution). */
@@ -120,8 +167,33 @@ public final class EgressPolicy {
     return mux.partnerAt(now, tenureNanos) ? EgressTier.PARTNER : null;
   }
 
+  /** The standing upstream's rank rule reads (Diffusion.hs:521-532). */
+  EgressCredit.Standing standing(Mux mux, InetAddress remote, String dialedHost, long now) {
+    if (isLocalRoot(remote, dialedHost)) {
+      return EgressCredit.Standing.LOCAL_ROOT;
+    }
+    return mux.partnerAt(now, tenureNanos)
+        ? EgressCredit.Standing.PARTNER
+        : EgressCredit.Standing.OTHER;
+  }
+
   /** Configure {@code mux} for this policy. */
   void attach(Mux mux, InetAddress remote, String dialedHost) {
+    if (budget != null) {
+      EgressRule rule =
+          credit.rule(
+              remote,
+              now -> standing(mux, remote, dialedHost, now),
+              clock.getAsLong(),
+              UNCHARGED_PROTOCOLS);
+      EgressBudget.Connection conn = budget.register(rule);
+      mux.egressConnection(conn);
+      if (meter != null) {
+        mux.egressMeter(meter);
+        mux.egressTier(conn::lastTierNumber);
+      }
+      return;
+    }
     if (meter == null) {
       return;
     }

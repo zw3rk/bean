@@ -241,6 +241,9 @@ public final class Mux implements AutoCloseable {
   // connection's tier as its classifier answers it (unranked without one). Null = not metered.
   private volatile EgressMeter egressMeter;
   private volatile IntSupplier egressTier;
+  // Scheduled egress (EgressPolicy): this connection's handle on the node budget; null leaves the
+  // mux unscheduled, every write as before.
+  private volatile EgressBudget.Connection egressConnection;
   // Partner standing (EgressPolicy): when our ChainSync client started sending on this connection
   // without a gap over HOT_GAP_NANOS (0 = never), when it last sent, and when the peer's ChainSync
   // client last sent to our responder. Written by the one sending / the one ingress thread.
@@ -616,6 +619,22 @@ public final class Mux implements AutoCloseable {
       policy.attach(this, remote, dialedHost);
     }
     return this;
+  }
+
+  /**
+   * Schedule this connection's egress on a node budget (null: unscheduled). Responder writes and
+   * the tx bodies peers pull wait for their grant; our own requests are taken on credit. Fluent.
+   */
+  public Mux egressConnection(EgressBudget.Connection connection) {
+    this.egressConnection = connection;
+    return this;
+  }
+
+  private void closeEgressConnection() {
+    EgressBudget.Connection c = egressConnection;
+    if (c != null) {
+      c.close();
+    }
   }
 
   /** The tier number the classifier answers now, or unranked without one. */
@@ -1086,6 +1105,7 @@ public final class Mux implements AutoCloseable {
       running = false;
       closed = true;
       cancelIdleTimeout();
+      closeEgressConnection(); // a writer queued at the node budget fails fast too
       // Wake any egress writer parked on the priority gate so it fails fast — the bearer is dead,
       // so
       // a LOW writer waiting behind HIGH (or any writer waiting for the slot) must not hang.
@@ -1403,11 +1423,45 @@ public final class Mux implements AutoCloseable {
       noteUpstreamSend(System.nanoTime());
     }
     EgressPriority priority = EgressPriority.of(protocolId);
+    EgressBudget.Connection budget = egressConnection;
+    if (budget != null) {
+      EgressLane lane = EgressLane.of(protocolId, responder);
+      if (lane == EgressLane.SCHEDULED || lane == EgressLane.SLICE) {
+        // Scheduled egress: every chunk waits for its grant from the node budget BEFORE taking
+        // this mux's priority gate, so a waiting grant never holds the gate against our own
+        // requests (upstream runs one muxer per lane for the same reason, Egress.hs:136-153).
+        writeChunksYielding(protocolId, responder, payload, off, len, priority, budget, lane);
+        return;
+      }
+      if (lane == EgressLane.DIRECT) {
+        // the node's own request: written at once, then taken on credit (Egress.hs:305-307)
+        if (priority == EgressPriority.LOW) {
+          writeChunksYielding(protocolId, responder, payload, off, len, priority, null, lane);
+        } else {
+          writeChunksAtomic(protocolId, responder, payload, off, len);
+        }
+        budget.chargeDirect(len + sduCount(len) * SduHeader.SIZE);
+        return;
+      }
+    }
     if (priority == EgressPriority.LOW) {
-      writeChunksYielding(protocolId, responder, payload, off, len);
+      writeChunksYielding(
+          protocolId,
+          responder,
+          payload,
+          off,
+          len,
+          priority,
+          null,
+          EgressLane.of(protocolId, responder));
     } else {
       writeChunksAtomic(protocolId, responder, payload, off, len);
     }
+  }
+
+  /** How many SDUs a message of {@code len} payload bytes takes (an empty message is one). */
+  private static int sduCount(int len) {
+    return Math.max(1, (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD);
   }
 
   /**
@@ -1484,7 +1538,14 @@ public final class Mux implements AutoCloseable {
    * expiry); a HIGH writer still jumps in between chunks.
    */
   private void writeChunksYielding(
-      int protocolId, boolean responder, byte[] payload, int off, int len) {
+      int protocolId,
+      boolean responder,
+      byte[] payload,
+      int off,
+      int len,
+      EgressPriority gatePriority,
+      EgressBudget.Connection nodeBudget,
+      EgressLane lane) {
     int chunks = (len + MAX_SDU_PAYLOAD - 1) / MAX_SDU_PAYLOAD;
     // As above: no watchdog, no flag.
     AtomicBoolean messageSettled =
@@ -1539,7 +1600,17 @@ public final class Mux implements AutoCloseable {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
         long parkAt = System.nanoTime();
         gateCredit.updateAndGet(cur -> new GateParkCredit(cur.waitNanos(), parkAt));
-        egress.begin(EgressPriority.LOW);
+        // A wait for the node budget is scheduling, not a peer stall: it sits inside the parked
+        // window the drain watchdog credits, like the wait at our own gate (T19).
+        long budgetWait = 0L;
+        if (nodeBudget != null) {
+          budgetWait =
+              lane == EgressLane.SLICE
+                  ? nodeBudget.awaitSlice(protocolId, chunk + SduHeader.SIZE)
+                  : nodeBudget.awaitScheduled(protocolId, chunk + SduHeader.SIZE);
+        }
+        long gateAt = nodeBudget == null ? parkAt : System.nanoTime();
+        egress.begin(gatePriority);
         long unparkAt = System.nanoTime();
         gateCredit.updateAndGet(
             cur -> {
@@ -1555,12 +1626,12 @@ public final class Mux implements AutoCloseable {
         EgressMeter meter = egressMeter;
         if (meter != null) {
           meter.record(
-              egressTierNow(),
-              EgressLane.of(protocolId, responder),
+              nodeBudget != null ? nodeBudget.lastTierNumber() : egressTierNow(),
+              lane,
               protocolId,
               chunk + SduHeader.SIZE,
-              unparkAt - parkAt,
-              0L);
+              unparkAt - gateAt,
+              budgetWait);
         }
         pos += chunk;
         remaining -= chunk;
@@ -1636,6 +1707,7 @@ public final class Mux implements AutoCloseable {
     // Wake any egress writer parked on the priority gate so it fails fast rather than hanging on a
     // bearer we are tearing down.
     egress.shutdown();
+    closeEgressConnection();
     try {
       bearer.close();
     } catch (RuntimeException ignored) {

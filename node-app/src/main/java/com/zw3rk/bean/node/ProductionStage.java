@@ -343,6 +343,18 @@ final class ProductionStage {
       // subscriber reads neither.
       demoLeiosStore.setOfferLead(
           () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+      // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
+      // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
+      com.zw3rk.bean.network.mux.EgressFresh egressFresh =
+          com.zw3rk.bean.node.egress.EgressWiring.installedFresh();
+      if (egressFresh != null) {
+        java.util.function.LongUnaryOperator onset = FollowSinkStage.egressOnsetMillis(bootConfig);
+        demoLeiosStore.onClosureFirstHeld(
+            (point, bytes) -> {
+              long at = onset.applyAsLong(point.slot());
+              egressFresh.addClosure(bytes, at < 0 ? 0 : System.currentTimeMillis() - at, false);
+            });
+      }
     }
     // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below)
     // deposits

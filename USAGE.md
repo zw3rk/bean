@@ -380,6 +380,43 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 ## N2N egress scheduling (rc-2026w44)
 
+bean serves its N2N peers the way a w44 cardano-node does (ouroboros-network `2f1c154f`
+scheduled egress, cardano-node `b004fe0c`): one node-wide budget shared by every N2N connection,
+dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > rest`.
+
+- **Budget.** `EgressBudgetMbps` from the `config.json` beside `--shelley-genesis` (the network's
+  published node config). Without the key: 250 Mb/s, upstream's node default. A value `<= 0` turns
+  scheduling off. `-Dcardano.bean.egress.budgetMbps=<Mb/s>` overrides; `=off` (or `0`) is
+  unscheduled egress, the behaviour before this change. The boot log names the effective setting:
+
+  ```
+  egress scheduling ON (budget 250.0 Mb/s from upstream default (.../config.json has no EgressBudgetMbps); localRootExpress=true; meter=off) [budget=250.0Mb/s capacity=262144B slice=15% floor=10% rotation=599s localRootExpress=true]; local roots [...]
+  ```
+- **Lanes.** What we serve (responder side) is ranked. Our own requests (initiator side, including
+  the forged-block push) are written at once and charged to the budget afterwards. The tx bodies
+  peers pull from us use a 15% slice. The handshake is never scheduled.
+- **Tiers.** `localRoot`: the configured peers (see the meter section below). `partner`: a peer
+  on a connection where our ChainSync client has run for 8100 s (upstream's tenure) and the peer's
+  ChainSync client follows us too. `pool`: the peer's IP (port ignored) is a resolved relay of a
+  big-ledger pool (top 90% of stake, re-read every 1871 s). `stranger`: anyone else, once its own
+  credit bucket opens 887 s after the connection started. `rest`: no credit; served only from
+  what the tiers above leave.
+- **Credit.** Partner, pool and stranger standing need credit. It refills at 1.5 × the bytes the
+  chain freshly announces (each adopted block and its announced EB, and each EB closure, within
+  300 s of the slot's onset) and holds at most 3 × the most one announcement can carry (the RB
+  body plus the EB and its closure at the governed maxima). Keep-alive and LeiosNotify bytes are
+  never charged; everything else served is.
+- **The floor.** 10% of the budget is shared fairly in bytes between partners, pools and
+  strangers that have credit, so the strict order cannot starve them completely. Peers at rest get
+  nothing from it.
+- **Local-root express (bean only).** `-Dcardano.bean.egress.localRootExpress` (default `true`):
+  what we serve to a local root never waits for the budget, so our own blocks and EBs reach our
+  relays and `--target` without delay. It still counts against the budget. `false` queues local
+  roots at the head of the cascade, exactly as upstream.
+- Without the meter, the node still logs one `egress-budget` line a minute while scheduling is on:
+  utilisation, per tier the bytes, floor bytes, grants, mean wait and queue, then express, direct
+  and slice bytes. Every number covers the interval only.
+
 ### Egress meter (`-Dcardano.bean.egress.meter=true`)
 
 Default off. Every N2N connection, dialled or accepted, reports its writes to one node-wide meter,
@@ -396,16 +433,11 @@ egress interval=60s bytes=48211230 rate=6.43Mb/s util=2.6% localRoot={b=40112003
 - Per tier: bytes, mean queueing delay per written unit at the mux's own priority gate (`gate`)
   and at the node budget (`budget`), and how many units waited longer than each bound. A unit is
   a whole message on the mux's atomic (consensus) path and one SDU on its yielding path.
-- Tiers are upstream's (`localRoot`, `partner`, `pool`, `stranger`, `rest`). Without the
-  scheduler only the standing is known, so a connection is `localRoot`, `partner` or `unranked`.
+- Tiers are upstream's (`localRoot`, `partner`, `pool`, `stranger`, `rest`), as the schedule
+  ranked the connection at its last grant. With scheduling off only the standing is known, so a
+  connection is `localRoot`, `partner` or `unranked`.
 - Lanes are upstream's: `direct` (our own requests, initiator side), `slice` (the tx bodies peers
   pull from us), `scheduled` (everything we serve, responder side).
-
-The boot log names the reference budget and where it came from, and the local roots:
-
-```
-egress meter=every 60 s, reference budget 250.0 Mb/s from upstream default (... has no EgressBudgetMbps) (measured against, not enforced); local roots [leios-node.play.dev.cardano.org, ...]
-```
 
 Local roots are the configured peers: `--target`, `--peers`, `--relay`, `--relay-health` and
 `-Dcardano.bean.leios.closure.peers`. A connection is a local root when its IP is one of theirs

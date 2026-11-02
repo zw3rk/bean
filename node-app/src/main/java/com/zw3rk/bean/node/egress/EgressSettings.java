@@ -91,16 +91,6 @@ public record EgressSettings(
         meter ? "every " + meterIntervalSeconds + " s" : "off");
   }
 
-  /** One line for the boot log while the budget is only the meter's reference (not enforced). */
-  public String describeReference() {
-    return String.format(
-        Locale.ROOT,
-        "egress meter=%s, reference budget %.1f Mb/s from %s (measured against, not enforced)",
-        meter ? "every " + meterIntervalSeconds + " s" : "off",
-        budgetMbps,
-        source);
-  }
-
   /** Resolve from the live system properties. */
   public static EgressSettings resolve(Path shelleyGenesisFile) {
     return resolve(shelleyGenesisFile, System::getProperty);
