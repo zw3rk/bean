@@ -230,6 +230,14 @@ final class ProductionStage {
       // announcing RB — wire the ChainDb tip hash as the selected-tip source.
       leiosProducer.setSelectedTipSupplier(
           () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
+      // rc-2026w44: the vote timing (keys 40/41) is read from the tip's parameters when an EB's
+      // closure arrives, as upstream reads ChainDB.getCurrentLedger on AcquiredEbTxs.
+      leiosProducer.setSelectedTipSlotSupplier(
+          () ->
+              chainDb
+                  .tip()
+                  .map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::slotNo)
+                  .orElse(-1L));
       // WS93: certify only bits that network-adopted certificates in IMMUTABLE blocks prove (the
       // own-bit fix of L-VOTEID). Without a certificate verifier there is no evidence, so this
       // node certifies nothing rather than embed a bean-local bitfield.
@@ -309,6 +317,7 @@ final class ProductionStage {
             ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, leiosParams)
             : null;
     if (voteLedger != null) {
+      voteLedger.setDeadlineSource(leiosProducer::voteDeadlineSlot); // the gate's governed window
       leiosProducer.setVoteAccounting(voteLedger);
       LOG.log(System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
     }

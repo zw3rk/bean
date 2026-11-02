@@ -39,13 +39,17 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
  *   <li>{@code minCertificationGap} — slots from an EB's announcement to the earliest block that
  *       may certify it. A compiled upstream constant under w35; derived from the governed period
  *       lengths under w36 (see {@link #fromDijkstraGenesis}).
+ *   <li>{@code announcementPeriodMs} / {@code votePeriodMs} — the governed update keys 40 and 41 as
+ *       enacted, in milliseconds. The vote window is read from these ({@link #voteTiming()}), never
+ *       from the rounded slot counts, so a period that is not a whole number of slots (key 41 =
+ *       3800 ms) keeps its exact deadline.
  * </ul>
  *
- * <p>Timing is measured in slots from the RB that announced an EB: voting may not begin until the
- * {@code 3·L_hdr} equivocation window elapses. {@code 3·L_hdr + L_vote + L_diff} is the EB
- * transaction-reservation TTL ({@link #reservationTtl()}), not a certificate deadline: upstream
- * bounds certification only from below ({@link #minCertificationGap}). See {@code
- * lode/research/leios/cip-0164.md} §6.
+ * <p>The vote window is measured in wall-clock milliseconds from the onset of the slot that
+ * announced an EB ({@link LeiosVoteTiming}): voting may not begin until the {@code 3·L_hdr}
+ * equivocation wait elapses. {@code 3·L_hdr + L_vote + L_diff} is the EB transaction-reservation
+ * TTL ({@link #reservationTtl()}), not a certificate deadline: upstream bounds certification only
+ * from below ({@link #minCertificationGap}). See {@code lode/research/leios/cip-0164.md} §6.
  */
 public record LeiosParams(
     long lHdr,
@@ -61,7 +65,9 @@ public record LeiosParams(
     long committeeSize,
     long minCertificationGap,
     long slotLengthMs,
-    long enactedSizeEb) {
+    long enactedSizeEb,
+    long announcementPeriodMs,
+    long votePeriodMs) {
 
   public LeiosParams {
     requirePositive(lHdr, "lHdr");
@@ -78,6 +84,54 @@ public record LeiosParams(
     requirePositive(minCertificationGap, "minCertificationGap");
     requirePositive(slotLengthMs, "slotLengthMs");
     requirePositive(enactedSizeEb, "enactedSizeEb");
+    if (announcementPeriodMs < 0 || votePeriodMs < 0) {
+      throw new IllegalArgumentException(
+          "a Leios period must not be negative: announcement="
+              + announcementPeriodMs
+              + " ms, vote="
+              + votePeriodMs
+              + " ms");
+    }
+  }
+
+  /**
+   * As the canonical constructor, with the two governed periods in milliseconds taken as the slot
+   * counts times the slot length ({@code lHdr · slotLengthMs}, {@code lVote · slotLengthMs}): the
+   * shape of parameters stated in slots, for which the slot window and the millisecond window are
+   * the same.
+   */
+  public LeiosParams(
+      long lHdr,
+      long lVote,
+      long lDiff,
+      long sizeRb,
+      long sizeEb,
+      long sizeEbTx,
+      long sigmaCNum,
+      long sigmaCDen,
+      long tauNum,
+      long tauDen,
+      long committeeSize,
+      long minCertificationGap,
+      long slotLengthMs,
+      long enactedSizeEb) {
+    this(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        slotLengthMs,
+        enactedSizeEb,
+        Math.multiplyExact(lHdr, slotLengthMs),
+        Math.multiplyExact(lVote, slotLengthMs));
   }
 
   /**
@@ -138,7 +192,9 @@ public record LeiosParams(
         committeeSize,
         minCertificationGap,
         slotLengthMs,
-        enactedSizeEb);
+        enactedSizeEb,
+        announcementPeriodMs,
+        votePeriodMs);
   }
 
   /** The slot length the Leios nets run at (1 s) when a caller does not state one. */
@@ -146,7 +202,7 @@ public record LeiosParams(
 
   /**
    * As the canonical constructor, with the default slot length ({@value #DEFAULT_SLOT_LENGTH_MS}
-   * ms). The slot length only feeds the fixed vote window ({@link #fixedVoteWaitSlots()}).
+   * ms). The slot length converts the millisecond vote window to slots ({@link #voteDeadlineSlot}).
    */
   public LeiosParams(
       long lHdr,
@@ -290,7 +346,10 @@ public record LeiosParams(
         quorumDen,
         committeeSize,
         ceilDiv(totalMs, slotLengthMs),
-        slotLengthMs);
+        slotLengthMs,
+        maxEndorserBlockReferencesSize,
+        announcementPeriodMs,
+        votePeriodMs);
   }
 
   /**
@@ -368,111 +427,62 @@ public record LeiosParams(
    */
   public static final long MIN_CERTIFICATION_GAP = 10;
 
-  /** The equivocation-detection window in slots: voting must not start before {@code 3·L_hdr}. */
+  /**
+   * The equivocation-detection window in slots, {@code 3·L_hdr} with {@code L_hdr} rounded up per
+   * period. Feeds the reservation TTL ({@link #reservationTtl()}); the vote window is {@link
+   * #voteTiming()}, in milliseconds.
+   */
   public long equivocationWindow() {
     return 3 * lHdr;
   }
 
-  /** The earliest slot at which voting may begin for an EB announced at {@code announceSlot}. */
-  public long votingOpensAt(long announceSlot) {
-    return announceSlot + equivocationWindow();
+  /**
+   * The vote timing these parameters set ({@code LeiosDemoTypes.hs leiosVoteTiming}): the window
+   * opens {@code 3 ·} key 40 after the announcing slot's onset and closes key 41 later, both in
+   * milliseconds and compared as wall-clock instants ({@link LeiosVoteTiming}). On the live
+   * parameters (1000 ms, 4000 ms) that is {@code [onset + 3 s, onset + 7 s]}.
+   */
+  public LeiosVoteTiming voteTiming() {
+    return LeiosVoteTiming.ofPeriods(announcementPeriodMs, votePeriodMs);
   }
 
-  /** Whether voting is open at {@code now} for an EB announced at {@code announceSlot}. */
+  /**
+   * The first slot whose onset is inside the vote window for an EB announced at {@code
+   * announceSlot}: {@code announceSlot + ⌈3·key40 / slotLength⌉} ({@link
+   * LeiosVoteTiming#firstOpenSlot}). A slot-granular view of {@link #voteTiming()}.
+   */
+  public long votingOpensAt(long announceSlot) {
+    return voteTiming().firstOpenSlot(announceSlot, slotLengthMs);
+  }
+
+  /**
+   * Whether voting is open at the onset of slot {@code now} for an EB announced at {@code
+   * announceSlot}.
+   */
   public boolean votingOpen(long announceSlot, long now) {
     return now >= votingOpensAt(announceSlot);
   }
 
   /**
-   * The LAST slot at which a vote may still be cast for an EB announced at {@code announceSlot}:
-   * {@code announceSlot + 3·L_hdr + L_vote} (inclusive) — the upstream {@code LeiosVoting.hs}
-   * {@code deadlineSlot = aw + lHdrWaitSlots + lVoteWindowSlots}, past which a pending vote is
-   * dropped as {@code TooLate}. On the respin net ({@code L_hdr=1, L_vote=4}) the window is {@code
-   * [announce+3, announce+7]}.
+   * The LAST slot whose onset is not past the vote deadline for an EB announced at {@code
+   * announceSlot}: {@code announceSlot + ⌊(3·key40 + key41) / slotLength⌋} ({@link
+   * LeiosVoteTiming#deadlineSlot}). Upstream's {@code TooLate} is {@code now > deadline} on the
+   * instant ({@code LeiosVoting.hs:321, :377}), so a slot {@code s} is wholly past the deadline
+   * exactly when {@code s > voteDeadlineSlot}. On the live net (1000/4000 ms, 1 s slots) the window
+   * is {@code [announce+3, announce+7]} in slots, with the deadline AT the onset of {@code
+   * announce+7}; with key 41 = 3800 ms it is {@code announce+6}.
    */
   public long voteDeadlineSlot(long announceSlot) {
-    return votingOpensAt(announceSlot) + lVote;
-  }
-
-  // ---- The fixed vote window (rc-2026w43 mirror; owner decision 2026-10-26, Q3) ----------------
-
-  /**
-   * Upstream's equivocation wait, {@code lHdrWait = 3 s}. {@code LeiosVoting.hs} (ouroboros-
-   * consensus {@code 7ff142d5}, and {@code 840e789b} for rc-2026w42) hard-codes it as a stub for
-   * {@code 3·L_hdr} with a TODO to read the ledger, so it ignores the governed key 40.
-   */
-  public static final long UPSTREAM_L_HDR_WAIT_MS = 3000;
-
-  /**
-   * Upstream's vote window, {@code lVoteWindow = 4 s}, a stub for {@code L_vote} that ignores the
-   * governed key 41 (the same file and TODO as {@link #UPSTREAM_L_HDR_WAIT_MS}).
-   */
-  public static final long UPSTREAM_L_VOTE_WINDOW_MS = 4000;
-
-  /**
-   * The slots from the announcement to the opening of the vote window the network actually uses:
-   * upstream's 3 s over this net's slot length, rounded up. Equals {@link #equivocationWindow()}
-   * while the governed L_hdr is the 1 s the stub assumes. On a net whose slot length does not
-   * divide 3 s the rounding is bean's approximation: upstream compares wall-clock instants, bean
-   * compares slots, so the window is up to one slot longer than upstream's there.
-   */
-  public long fixedVoteWaitSlots() {
-    return ceilDiv(UPSTREAM_L_HDR_WAIT_MS, slotLengthMs);
+    return voteTiming().deadlineSlot(announceSlot, slotLengthMs);
   }
 
   /**
-   * Upstream's 4 s vote window in slots, rounded up like {@link #fixedVoteWaitSlots()}; equals
-   * {@link #lVote()} while key 41 is 4000 ms.
-   */
-  public long fixedVoteWindowSlots() {
-    return ceilDiv(UPSTREAM_L_VOTE_WINDOW_MS, slotLengthMs);
-  }
-
-  /** The earliest slot at which voting may begin under the fixed window. */
-  public long fixedVotingOpensAt(long announceSlot) {
-    return announceSlot + fixedVoteWaitSlots();
-  }
-
-  /** Whether voting is open at {@code now} under the fixed window. */
-  public boolean fixedVotingOpen(long announceSlot, long now) {
-    return now >= fixedVotingOpensAt(announceSlot);
-  }
-
-  /**
-   * The deadline slot of the fixed window: {@code announceSlot + 3 s + 4 s} in slots. Bean's window
-   * includes this slot ({@link #withinFixedVoteWindow}); upstream's {@code now > deadline} compares
-   * wall-clock instants, so it is already past the instant at the start of this slot (queue item
-   * E1, reported and not changed here).
-   */
-  public long fixedVoteDeadlineSlot(long announceSlot) {
-    return fixedVotingOpensAt(announceSlot) + fixedVoteWindowSlots();
-  }
-
-  /**
-   * Whether {@code now} is inside the fixed window, both ends inclusive (as {@link
-   * #withinVoteWindow}).
-   */
-  public boolean withinFixedVoteWindow(long announceSlot, long now) {
-    return fixedVotingOpen(announceSlot, now) && now <= fixedVoteDeadlineSlot(announceSlot);
-  }
-
-  /**
-   * Whether the window the governed parameters (keys 40 and 41) imply differs from the fixed one
-   * bean votes by: the opening slot or the deadline slot is not the same. False on the live
-   * parameters (1000 ms and 4000 ms).
-   */
-  public boolean voteWindowParamDiffers() {
-    return equivocationWindow() != fixedVoteWaitSlots() || lVote != fixedVoteWindowSlots();
-  }
-
-  /**
-   * Whether {@code now} lies inside the vote window {@code [announceSlot + 3·L_hdr, announceSlot +
-   * 3·L_hdr + L_vote]} (both ends inclusive) for an EB announced at {@code announceSlot}. This is
-   * the window the GOVERNED parameters imply; the node votes by the fixed one ({@link
-   * #withinFixedVoteWindow}), which mirrors upstream.
+   * Whether a decision taken at the onset of slot {@code now} is inside the vote window ({@link
+   * LeiosVoteTiming#withinAtSlotOnset}). The node's cast gate compares wall-clock instants where a
+   * clock is wired; this is the slot-onset form of the same rule.
    */
   public boolean withinVoteWindow(long announceSlot, long now) {
-    return votingOpen(announceSlot, now) && now <= voteDeadlineSlot(announceSlot);
+    return voteTiming().withinAtSlotOnset(announceSlot, now, slotLengthMs);
   }
 
   /**

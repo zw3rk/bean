@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
  *       first moment the whole closure was held;
  *   <li>the closure-validation time: microseconds the vote-time closure check took;
  *   <li>the margin to the vote deadline: slots between the cast and {@link
- *       com.zw3rk.bean.consensus.leios.LeiosParams#fixedVoteDeadlineSlot};
+ *       com.zw3rk.bean.consensus.leios.LeiosParams#voteDeadlineSlot};
  *   <li>the closure size: transactions and bytes, as histograms.
  * </ul>
  *
