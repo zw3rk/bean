@@ -42,11 +42,17 @@ import java.util.function.BooleanSupplier;
  * upstream peer; bean ran it against one. This class closes that gap at the cheapest possible
  * price: a socket and two virtual threads per peer, carrying ~60-byte offers.
  *
- * <p><b>Notify-only, deliberately.</b> These links never fetch and never serve. They negotiate
- * {@code initiatorOnly=true}, they open no mux 19 channel, and they answer an offer with nothing at
- * all — the acquisition decision stays with the one owner of the schedule, {@link
- * LeiosClosurePuller}, which reacts to the book (a directed dial) or to its own rungs. Thirteen
- * links that each fetched on offer would be thirteen copies of every EB.
+ * <p><b>Notify-only, deliberately.</b> This loop never fetches and never serves. It negotiates
+ * {@code initiatorOnly=true} and answers an offer with nothing at all — the acquisition decision
+ * stays with the one owner of the schedule, {@link LeiosClosurePuller}, which reacts to the book (a
+ * directed dial) or to its own rungs. Thirteen links that each fetched on offer would be thirteen
+ * copies of every EB.
+ *
+ * <p><b>Lent for closure pulls (rc-2026w44).</b> With {@link LeiosFetchLinks} armed (the default,
+ * {@code -Dcardano.bean.leios.closure.reuseLinks}), each connection registers its LeiosFetch
+ * channel (mux 19) there, and the puller's pull for a closure THIS peer offered runs on it instead
+ * of a fresh dial: a connection kept alive for hours is past upstream's 887 s stranger lock, a
+ * fresh one never is. The puller still decides every fetch; this loop still never makes one.
  *
  * <p><b>Votes pass through a dedup gate, and that is not optional.</b> The same network vote
  * arrives on every intake link. {@link LeiosRelayStore#putVotes} re-broadcasts each batch to every
@@ -173,9 +179,34 @@ public final class LeiosOfferIntake {
   }
 
   /**
-   * As above, speaking {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}). This link is
-   * notify-only, so the generation covers all of it. Under {@link WireGeneration#W41} a stopped
-   * intake ends the protocol with {@code MsgQuit} → {@code MsgDone} before it closes the bearer.
+   * As {@link #run(LeiosClosureSource, LeiosRelayStore, LeiosOfferBook, LeiosVoteDedupGate,
+   * BooleanSupplier, WireGeneration)}, additionally lending each connection's LeiosFetch channel to
+   * {@code links} for closure pulls ({@link LeiosFetchLinks}); {@code null} is the method above.
+   */
+  public static void run(
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      BooleanSupplier running,
+      WireGeneration wire,
+      LeiosFetchLinks links) {
+    run(
+        source,
+        store,
+        book,
+        voteGate,
+        running,
+        Tuning.production(),
+        productionVoteHop(),
+        java.util.Objects.requireNonNull(wire, "wire"),
+        links);
+  }
+
+  /**
+   * As above, speaking {@code wire}'s LeiosNotify ({@link LeiosNotifyConsumer}). Under {@link
+   * WireGeneration#W41} a stopped intake ends the protocol with {@code MsgQuit} → {@code MsgDone}
+   * before it closes the bearer.
    */
   static void run(
       LeiosClosureSource source,
@@ -186,9 +217,28 @@ public final class LeiosOfferIntake {
       Tuning tuning,
       LeiosVoteTrace.Hop voteHop,
       WireGeneration wire) {
+    run(source, store, book, voteGate, running, tuning, voteHop, wire, null);
+  }
+
+  /**
+   * The implementation. With {@code links} non-null, each accepted connection registers its
+   * LeiosFetch channel there for its whole life and unregisters it when it ends; this loop itself
+   * still never fetches.
+   */
+  static void run(
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      BooleanSupplier running,
+      Tuning tuning,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosFetchLinks links) {
     String peerLabel = source.host() + ":" + source.port();
     while (running.getAsBoolean()) {
       LeiosEbFollower.NotifyActivity activity = new LeiosEbFollower.NotifyActivity(peerLabel);
+      LeiosFetchLinks.Link link = null;
       try (Mux mux = Mux.connectTcp(source.host(), source.port(), CONNECT_TIMEOUT_MILLIS)) {
         // initiatorOnly=true: this link never serves. It exists to HEAR offers, and adding a
         // responder bundle to thirteen links would mean thirteen store subscriptions to leak.
@@ -211,6 +261,13 @@ public final class LeiosOfferIntake {
                           running,
                           mux::close));
           startInactivityWatchdog(mux, activity, running, tuning, peerLabel);
+          if (links != null) {
+            // The connection's age counts from the dial: that is when upstream's 887 s
+            // stranger lock started (mkEgressRule t0).
+            link =
+                links.register(
+                    source, mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID), activity.createdNanos);
+          }
           MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
           // Once per dial, never per vote; unarmed this rebinds to Hop.OFF itself.
           LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
@@ -236,6 +293,10 @@ public final class LeiosOfferIntake {
         // connection ended (MuxException is a RuntimeException) — back off and redial. An intake
         // that is down costs offer breadth, never correctness: the ladder's blind fallback and the
         // other twelve intakes are still there.
+      } finally {
+        if (links != null) {
+          links.unregister(link); // the next connection starts a new link, and a new lock
+        }
       }
       if (running.getAsBoolean()) {
         try {

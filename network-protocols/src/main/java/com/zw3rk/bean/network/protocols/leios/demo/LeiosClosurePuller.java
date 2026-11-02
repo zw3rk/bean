@@ -44,7 +44,10 @@ import java.util.function.BooleanSupplier;
  *       arrives in time, no throwaway connection is dialed at all.
  *   <li><b>Throwaway connections.</b> A proactive pull for a never-offered closure runs on its own
  *       short-lived connection to the same upstream, so an upstream error-kill costs one throwaway
- *       socket — never the standing notify stream.
+ *       socket — never the standing notify stream. Since rc-2026w44 a pull from a peer that OFFERED
+ *       the closure (so cannot error-kill) may reuse that peer's long-lived intake link instead,
+ *       which upstream's egress scheduler ranks above a fresh connection ({@link LeiosFetchLinks});
+ *       the throwaway dial stays the fallback.
  *   <li><b>Front-loaded retry ladder.</b> Rung offsets are shaped by the vote window (upstream
  *       {@code LeiosVoting.hs:84-91,170}: {@code lHdrWaitSlots=3}, {@code lVoteWindowSlots=4},
  *       TooLate iff {@code now > announce+7}; Leios-testnet slots are 1 s): the early rungs can

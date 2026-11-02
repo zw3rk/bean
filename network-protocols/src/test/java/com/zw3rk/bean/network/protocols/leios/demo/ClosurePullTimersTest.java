@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -227,7 +228,7 @@ final class ClosurePullTimersTest {
   void summaryAggregates() {
     AtomicLong clock = new AtomicLong(1_000_000);
     ClosurePullTimers timers = installCapturing(clock, 60_000);
-    DemoPoint point = new DemoPoint(7, new byte[32]);
+    timers.setStatus(() -> "fetch-links: n=13");
     record(
         ClosurePullTimers.PATH_RACE,
         0,
@@ -265,10 +266,10 @@ final class ClosurePullTimersTest {
     assertTrue(summary.contains("EB_ABSENT:1"), summary);
     assertTrue(summary.contains("RACE0=1") && summary.contains("RACE1=1"), summary);
     assertTrue(summary.contains("DIRECTED=1"), summary);
+    assertTrue(summary.endsWith(" | fetch-links: n=13"), "the link status rides the summary");
     assertEquals(4, timers.totalPulls());
     String next = timers.summaryNow();
-    assertTrue(!next.contains("FRESH/locked"), "the window was reset: " + next);
-    assertTrue(point.slot() > 0);
+    assertFalse(next.contains("FRESH/locked"), "the window was reset: " + next);
   }
 
   private static void record(

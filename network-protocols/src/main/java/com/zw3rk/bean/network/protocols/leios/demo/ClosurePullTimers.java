@@ -63,7 +63,9 @@ import java.util.function.Supplier;
  *   <li>{@code setup_ms}: connect and handshake time ({@code 0} for a reused connection);
  *   <li>{@code ms}: the whole pull, wall clock; {@code outcome}: the {@link ClosureFetchOutcome};
  *   <li>{@code bytes}: LeiosFetch reply bytes received (body and txs); {@code txs}: bodies
- *       verified.
+ *       verified;
+ *   <li>{@code fallback}: {@code LINK} when a link pull fell short and the pull went on over a
+ *       fresh dial, {@code -} otherwise.
  * </ul>
  *
  * <p>The summary line gives counts, held counts, p50/p90/max and outcomes per {@code conn} and lock
@@ -164,6 +166,7 @@ public final class ClosurePullTimers {
     long bytes;
     int txs;
     ClosureFetchOutcome reported;
+    String fellBackFrom;
 
     Pull(String path, int rung, String source, DemoPoint point, long startNanos) {
       this.path = path;
@@ -188,6 +191,14 @@ public final class ClosurePullTimers {
     /** {@code n} more tx bodies verified. */
     public void verified(int n) {
       txs += n;
+    }
+
+    /**
+     * A {@code conn} pull fell short and the pull continues on another connection: the line keeps
+     * the connection it ended on and records this one as {@code fallback}.
+     */
+    public void fellBack(Conn from) {
+      this.fellBackFrom = from.name();
     }
 
     /** The outcome the fetch itself reported (used when the asker only sees a boolean). */
@@ -270,6 +281,9 @@ public final class ClosurePullTimers {
   private long lastSummaryWall;
   private long totalPulls;
 
+  /** Appended to each summary (the fetch-link status); {@code null} = nothing. */
+  private volatile Supplier<String> status;
+
   /** Production timers logging at INFO. */
   public ClosurePullTimers() {
     this(
@@ -316,7 +330,9 @@ public final class ClosurePullTimers {
             + " bytes="
             + p.bytes
             + " txs="
-            + p.txs;
+            + p.txs
+            + " fallback="
+            + (p.fellBackFrom == null ? "-" : p.fellBackFrom);
     String summary = null;
     long now = wallMillis.getAsLong();
     synchronized (lock) {
@@ -344,6 +360,11 @@ public final class ClosurePullTimers {
     }
     sink.accept(summary);
     return summary;
+  }
+
+  /** Append {@code status} (for example {@code LeiosFetchLinks::status}) to every summary. */
+  public void setStatus(Supplier<String> status) {
+    this.status = status;
   }
 
   /** Pulls recorded since construction (tests/ops). */
@@ -383,6 +404,10 @@ public final class ClosurePullTimers {
       }
     }
     sb.append(" | held_by_rung=").append(heldByRung.isEmpty() ? "-" : heldByRung.toString());
+    Supplier<String> extra = status;
+    if (extra != null) {
+      sb.append(" | ").append(extra.get());
+    }
     buckets.clear();
     heldByRung.clear();
     lastSummaryWall = now;

@@ -388,7 +388,7 @@ the setting (`🌿 closure pulls: cardano.bean.leios.closurePullTimers=...`).
 One line per pull, for example:
 
 ```
-⏱️ closure-pull path=RACE rung=0 src=host:3001:164 eb=0123456789ab slot=1581003 conn=FRESH age_ms=84 locked=yes setup_ms=84 ms=412 outcome=SERVED bytes=183422 txs=120
+⏱️ closure-pull path=RACE rung=0 src=host:3001:164 eb=0123456789ab slot=1581003 conn=FRESH age_ms=84 locked=yes setup_ms=84 ms=412 outcome=SERVED bytes=183422 txs=120 fallback=-
 ```
 
 - `path`: `RACE`/`ROTATE` (ladder rungs), `DIRECTED` (the offer-directed dial), `OFFER` (the
@@ -398,6 +398,8 @@ One line per pull, for example:
 - `age_ms`: the connection's age at its first request. `locked=yes` means it is under 887,000 ms,
   inside upstream's stranger lock. `setup_ms` is the dial and handshake time (0 when reused).
 - `ms`: the whole pull. `bytes`: LeiosFetch reply bytes. `txs`: bodies verified.
+- `fallback`: `LINK` when a link pull fell short and the pull went on over a fresh dial (`conn`
+  then names the fresh dial and `ms` covers both); `-` otherwise.
 
 Every 5 minutes a `⏱️ closure-pull-summary` line gives, per `conn/locked|aged`, the count, held
 count, p50/p90/max ms, bytes and outcomes, and the held pulls per path and rung. To aggregate a
@@ -406,6 +408,33 @@ bounded log tail offline:
 ```
 tail -n 2000000 node.log | grep '⏱️ closure-pull ' | awk '{for(i=1;i<=NF;i++){split($i,kv,"=");f[kv[1]]=kv[2]} k=f["path"]"/"f["conn"]"/"f["locked"]"/"f["outcome"]; n[k]++; s[k]+=f["ms"]} END{for(k in n) printf "%s n=%d mean_ms=%.0f\n", k, n[k], s[k]/n[k]}' | sort
 ```
+
+With fetch links armed, the summary ends with `fetch-links: n=<links> aged=<past 887 s>
+pulls=<link pulls> held=<served> busy=<busy misses> fallbacks=<link fell short, dialled fresh>
+out-of-step=<reply timeouts>`.
+
+### Closure pulls over long-lived links (`-Dcardano.bean.leios.closure.reuseLinks`, default on)
+
+With the offer intake on (`-Dcardano.bean.leios.offer.intake=true`), each intake connection to a
+ring peer lends its LeiosFetch channel (mux 19) for closure pulls. A pull (directed, racing or
+rotating rung) whose peer OFFERED the complete closure (`BlockTxsOffer`) runs on that connection
+instead of a fresh dial. The intake connections live for hours, so they are past upstream's 887 s
+stranger lock; a fresh dial never is. The boot log says which mode runs
+(`🌿 closure pulls: cardano.bean.leios.closure.reuseLinks=...`).
+
+- Only closure offerers: upstream ends the whole connection on a request for an EB or tx it does
+  not hold (`ExnLeiosUnknownBlockRequested`/`ExnLeiosUnknownTxsRequested`), and a closure offer
+  means it holds both. Blind and body-only pulls dial fresh as before.
+- One pull at a time per link; a busy link is not waited for (fresh dial). The notify stream runs
+  on its own mini-protocol and thread, so a pull does not hold it up.
+- A link pull that does not complete the closure (unless another source already won) is followed at
+  once by the fresh dial. A reply timeout puts the link out of step for 30 s; then late replies are
+  drained and it is lent again. A body that fails its check closes that intake connection (WS81),
+  which redials.
+- The intake still handshakes `initiatorOnly=true`: such a link can reach the stranger tier with
+  credit, not partner (partner needs a duplex connection that upstream holds hot for about 2 h).
+- `-Dcardano.bean.leios.closure.reuseLinks=false` restores the old behaviour: no link is
+  registered and every closure pull dials fresh.
 
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 

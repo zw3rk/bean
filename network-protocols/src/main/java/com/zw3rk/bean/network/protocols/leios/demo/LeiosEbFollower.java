@@ -238,9 +238,18 @@ public final class LeiosEbFollower {
    * the relay's echo of votes bean itself cast, and re-broadcasting those to every downstream
    * subscriber is the same amplification the intake links would cause.
    */
-  public record OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+  public record OfferGraph(
+      LeiosOfferBook book, LeiosVoteDedupGate voteGate, LeiosFetchLinks links) {
     public OfferGraph {
       voteGate = voteGate == null ? LeiosVoteDedupGate.DISABLED : voteGate;
+    }
+
+    /**
+     * No long-lived fetch links: every closure pull dials fresh (the pre-rc-2026w44 behaviour, and
+     * {@code -Dcardano.bean.leios.closure.reuseLinks=false}).
+     */
+    public OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+      this(book, voteGate, null);
     }
 
     /** The unarmed default — no book, no gate. */
@@ -565,20 +574,18 @@ public final class LeiosEbFollower {
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
     // a defer/ladder in flight survives a standing-link drop.
     //
+    // rc-2026w44: every closure fetch below goes through ONE fetcher. With links armed
+    // (offerGraph.links(), see LeiosFetchLinks) it uses the peer's long-lived intake link when that
+    // peer offered the complete closure, so the upstream egress scheduler serves it at the tier an
+    // aged connection has earned instead of a fresh connection's 887 s stranger lock; any other
+    // pull, and any link pull that falls short, dials fresh exactly as before.
+    LeiosClosureSources.RacingSourceFetcher closureFetcher =
+        closureFetcher(store, wire, maxEbTxsSizeAt, offerGraph);
     // Salvage rungs (past the vote window) keep the cheap one-source-per-rung rotation.
     LeiosClosurePuller.Dialer salvageDialer =
         sources.rotatingDialer(
             (source, point, replyTimeoutNanos) ->
-                fetchClosureOutcome(
-                    source.host(),
-                    source.port(),
-                    source.magic(),
-                    point,
-                    store,
-                    replyTimeoutNanos,
-                    connection -> {},
-                    wire,
-                    maxEbTxsSizeAt),
+                closureFetcher.fetch(source, point, replyTimeoutNanos, connection -> {}),
             attemptObserver);
     // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
     // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
@@ -589,17 +596,7 @@ public final class LeiosEbFollower {
     LeiosClosurePuller.Dialer inWindowDialer =
         raceWidth > 1 && sources.size() > 1
             ? sources.racingDialer(
-                (source, point, replyTimeoutNanos, connection) ->
-                    fetchClosureOutcome(
-                        source.host(),
-                        source.port(),
-                        source.magic(),
-                        point,
-                        store,
-                        replyTimeoutNanos,
-                        connection,
-                        wire,
-                        maxEbTxsSizeAt),
+                closureFetcher,
                 attemptObserver,
                 raceWidth,
                 // Offer terms lead the wave when the book is armed; null/empty = today's wave.
@@ -629,22 +626,12 @@ public final class LeiosEbFollower {
       if (offerGraph.book() != null) {
         // The offer graph's two live edges, both owned by the puller so there is still exactly ONE
         // component deciding when a closure is dialled:
-        //   1. a directed dialer — the same throwaway fetch every rung uses, aimed at ONE peer;
+        //   1. a directed dialer — the same fetch every rung uses, aimed at ONE peer;
         //   2. the book, read only to split a rung's label (OFFERED_<n> vs LADDER_<n>).
         puller.armOfferGraph(
             offerGraph.book(),
             (point, source, replyTimeoutNanos) ->
-                fetchClosureOutcome(
-                        source.host(),
-                        source.port(),
-                        source.magic(),
-                        point,
-                        store,
-                        replyTimeoutNanos,
-                        connection -> {},
-                        wire,
-                        maxEbTxsSizeAt)
-                    .held());
+                closureFetcher.fetch(source, point, replyTimeoutNanos, connection -> {}).held());
         // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
         // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
         // simply records offers until the follow loop is up.
@@ -851,6 +838,44 @@ public final class LeiosEbFollower {
         }
       }
     }
+  }
+
+  /**
+   * The one closure fetcher a follow's puller uses: the fresh dial ({@link #fetchClosureOutcome}),
+   * or, with {@link OfferGraph#links()} armed, {@link LeiosFetchLinks#fetch} in front of it.
+   */
+  static LeiosClosureSources.RacingSourceFetcher closureFetcher(
+      LeiosRelayStore store,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferGraph offerGraph) {
+    LeiosFetchLinks.FreshFetch fresh =
+        (source, point, replyTimeoutNanos, connection) ->
+            fetchClosureOutcome(
+                source.host(),
+                source.port(),
+                source.magic(),
+                point,
+                store,
+                replyTimeoutNanos,
+                connection,
+                wire,
+                maxEbTxsSizeAt);
+    LeiosFetchLinks links = offerGraph.links();
+    if (links == null) {
+      return fresh::fetch;
+    }
+    return (source, point, replyTimeoutNanos, connection) ->
+        links.fetch(
+            source,
+            point,
+            store,
+            replyTimeoutNanos,
+            connection,
+            wire,
+            maxEbTxsSizeAt,
+            offerGraph.book(),
+            fresh);
   }
 
   /**
@@ -1314,72 +1339,102 @@ public final class LeiosEbFollower {
         long setupNanos = System.nanoTime() - dialStartNanos;
         pull.connection(ClosurePullTimers.Conn.FRESH, setupNanos / 1_000_000L, setupNanos);
       }
-      MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-      DemoLeiosFetch.Block eb =
-          store
-              .block(point)
-              .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire));
-      if (eb == null) {
-        // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
-        // wire from an unresponsive peer, so the outcome says both.
-        return ClosureFetchOutcome.NO_EB_REPLY;
-      }
-      byte[] served = ebHashOf(point, eb);
-      if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
-        // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
-        // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
-        // asked for and never reach here, so an empty body under a non-matching hash is always the
-        // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
-        return ClosureFetchOutcome.EB_ABSENT;
-      }
-      if (!Arrays.equals(served, point.ebHash())) {
-        // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
-        // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
-        // means they agree on some other EB for this slot, one that differs per peer means each
-        // served its own, and either would be a protocol finding rather than a timing one.
-        LOG.log(
-            System.Logger.Level.INFO,
-            () ->
-                "🔍 eb-mismatch want="
-                    + hex12(point.ebHash())
-                    + " got="
-                    + hex12(served)
-                    + " slot="
-                    + point.slot()
-                    + " refs="
-                    + eb.references().size()
-                    + " bytes="
-                    + eb.ebBytes().length
-                    + " peer="
-                    + host
-                    + ":"
-                    + port);
-        return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
-      }
-      if (wire.atLeast(WireGeneration.W41)) {
-        if (maxEbTxsSizeAt == null) {
-          skipWithoutClosureBound(point);
-          return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
-        }
-        // A dial states no offer size. The closure bound is the check upstream makes on every
-        // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
-        checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
-      }
-      if (store.block(point).isEmpty()) {
-        store.putEb(point, eb);
-      }
-      int pulled =
-          pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
-      if (pull != null) {
-        pull.verified(pulled);
-      }
-      return store.hasTxs(point)
-          ? ClosureFetchOutcome.SERVED
-          : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+      return fetchClosureOnChannel(
+          mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+          host + ":" + port,
+          point,
+          store,
+          replyTimeoutNanos,
+          wire,
+          maxEbTxsSizeAt,
+          null);
     } catch (RuntimeException failed) {
       countRejected(host + ":" + port, failed); // WS81: a body that failed its check, counted
       return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
+  }
+
+  /**
+   * One closure fetch over an already-open LeiosFetch channel: the EB body (unless the store holds
+   * it), its hash and size checks, then the full closure pull. The fresh dial ({@link
+   * #fetchClosureOutcome}) and a reused intake link ({@link LeiosFetchLinks}) both run exactly
+   * this, so a reused connection verifies a closure the same way a fresh one does.
+   *
+   * <p>{@code control} (nullable) lets the caller stop between requests and learn whether a request
+   * was left unanswered; the fresh dial passes {@code null}, because it closes the connection
+   * afterwards. A body that fails its check throws {@link EbBodyRejected}; the caller ends the
+   * connection, as WS81 requires.
+   */
+  static ClosureFetchOutcome fetchClosureOnChannel(
+      MuxChannel fetch,
+      String peerLabel,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      PullControl control) {
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    DemoLeiosFetch.Block eb =
+        store
+            .block(point)
+            .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, control));
+    if (eb == null) {
+      // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
+      // wire from an unresponsive peer, so the outcome says both.
+      return ClosureFetchOutcome.NO_EB_REPLY;
+    }
+    byte[] served = ebHashOf(point, eb);
+    if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
+      // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
+      // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
+      // asked for and never reach here, so an empty body under a non-matching hash is always the
+      // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
+      return ClosureFetchOutcome.EB_ABSENT;
+    }
+    if (!Arrays.equals(served, point.ebHash())) {
+      // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
+      // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
+      // means they agree on some other EB for this slot, one that differs per peer means each
+      // served its own, and either would be a protocol finding rather than a timing one.
+      LOG.log(
+          System.Logger.Level.INFO,
+          () ->
+              "🔍 eb-mismatch want="
+                  + hex12(point.ebHash())
+                  + " got="
+                  + hex12(served)
+                  + " slot="
+                  + point.slot()
+                  + " refs="
+                  + eb.references().size()
+                  + " bytes="
+                  + eb.ebBytes().length
+                  + " peer="
+                  + peerLabel);
+      return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
+    }
+    if (wire.atLeast(WireGeneration.W41)) {
+      if (maxEbTxsSizeAt == null) {
+        skipWithoutClosureBound(point);
+        return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+      }
+      // A dial states no offer size. The closure bound is the check upstream makes on every
+      // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
+      checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
+    }
+    if (store.block(point).isEmpty()) {
+      store.putEb(point, eb);
+    }
+    int pulled =
+        pullClosure(
+            fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire, control);
+    if (pull != null) {
+      pull.verified(pulled);
+    }
+    return store.hasTxs(point)
+        ? ClosureFetchOutcome.SERVED
+        : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
   }
 
   /** First 12 hex chars of a hash — enough to join records, short enough to grep. */
@@ -1583,7 +1638,7 @@ public final class LeiosEbFollower {
   }
 
   /** Count and log a per-connection body-check failure; the connection is already closed. */
-  private static void countRejected(String peer, RuntimeException failed) {
+  static void countRejected(String peer, RuntimeException failed) {
     if (failed instanceof EbBodyRejected rejected) {
       PeerThreadFailures.connectionFailed(EB_BODY_CHECK_ROLE, peer, rejected.getCause(), () -> {});
     }
@@ -1623,11 +1678,27 @@ public final class LeiosEbFollower {
 
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos, WireGeneration wire) {
+    return fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, null);
+  }
+
+  private static DemoLeiosFetch.Block fetchBlockOrNull(
+      MuxChannel fetch,
+      DemoPoint point,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      PullControl control) {
     byte[] reply;
     try {
       fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
+    } catch (RuntimeException e) {
+      return null;
+    }
+    try {
       reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
+      if (control != null) {
+        control.replyOwed = true; // the request went out; its reply may still come
+      }
       return null;
     }
     ClosurePullTimers.Pull pull = ClosurePullTimers.current();
@@ -2282,6 +2353,39 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       long budgetNanos,
       WireGeneration wire) {
+    return pullClosure(fetch, point, eb, store, replyTimeoutNanos, budgetNanos, wire, null);
+  }
+
+  /**
+   * Lets a caller that keeps the channel after the pull (a reused intake link, {@link
+   * LeiosFetchLinks}) stop between requests and learn whether a request was left unanswered.
+   * Confined to the pulling thread; {@code stop} may be read from it at any time.
+   */
+  static final class PullControl {
+    /** Checked before each request goes out; true ends the pull there, channel in sync. */
+    final java.util.function.BooleanSupplier stop;
+
+    /** A request went out whose reply was not read: the channel is out of step. */
+    boolean replyOwed;
+
+    /** The pull ended because {@link #stop} said so. */
+    boolean stopped;
+
+    PullControl(java.util.function.BooleanSupplier stop) {
+      this.stop = java.util.Objects.requireNonNull(stop, "stop");
+    }
+  }
+
+  /** As above; {@code control} (nullable) is {@link PullControl}. Null is the method above. */
+  static int pullClosure(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos,
+      WireGeneration wire,
+      PullControl control) {
     int n = eb.references().size();
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
@@ -2333,6 +2437,13 @@ public final class LeiosEbFollower {
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the vote drain resumes at once
         }
+        if (control != null && control.stop.getAsBoolean()) {
+          // The caller no longer needs this closure (another source won, or it landed). No
+          // request is outstanding here, so a kept channel stays in step.
+          control.stopped = true;
+          logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
+          return verified;
+        }
         requested += batch.length;
         batchSeq++;
         long batchBytes = 0;
@@ -2351,6 +2462,9 @@ public final class LeiosEbFollower {
           replyItem = fetch.receiveItem(Math.min(replyTimeoutNanos, budgetLeftNanos));
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
+          if (control != null) {
+            control.replyOwed = true; // the reply may still arrive on a kept channel
+          }
           traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, false);
           logCloseShape(
               fetch,

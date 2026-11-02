@@ -204,6 +204,18 @@ public final class LeiosOfferBook {
         && (offerers.closure.contains(offerer) || offerers.body.contains(offerer));
   }
 
+  /**
+   * Whether {@code offerer} offered the COMPLETE closure of {@code point}. Under the upstream
+   * contract a {@code BlockTxsOffer} follows the peer's own closure completion, so it holds the
+   * body and every tx: a request for them cannot hit {@code ExnLeiosUnknownBlockRequested} or
+   * {@code ExnLeiosUnknownTxsRequested} ({@code OC@2416493b LeiosDemoLogic.hs:1950-1956}), which
+   * end the whole connection. {@link LeiosFetchLinks} reuses a long-lived link only on this answer.
+   */
+  public synchronized boolean hasOfferedClosure(DemoPoint point, LeiosClosureSource offerer) {
+    Offerers offerers = point == null || offerer == null ? null : byPoint.get(point);
+    return offerers != null && offerers.closure.contains(offerer);
+  }
+
   /** Drop everything remembered about {@code point} (its ladder is done). */
   public synchronized void forget(DemoPoint point) {
     byPoint.remove(point);

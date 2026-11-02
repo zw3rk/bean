@@ -341,6 +341,30 @@ final class LeiosBootWiring {
                       com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
                           .DEFAULT_CAPACITY))
               : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
+      // rc-2026w44 egress tiers: closure pulls for a closure a ring peer OFFERED reuse that peer's
+      // long-lived intake connection (past upstream's 887 s stranger lock) instead of a fresh
+      // dial. Needs the intake (the links ARE its connections); reuseLinks=false is the override.
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks fetchLinks =
+          offerIntakeArmed
+                  && com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.reuseEnabled()
+              ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks()
+              : null;
+      com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers pullTimers =
+          com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers.active();
+      if (pullTimers != null && fetchLinks != null) {
+        pullTimers.setStatus(fetchLinks::status); // the link counters ride the 5-min summary
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 closure pulls: "
+              + com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.REUSE_PROPERTY
+              + "="
+              + com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.reuseEnabled()
+              + (fetchLinks != null
+                  ? " — a closure a ring peer offered is pulled over that peer's intake link"
+                  : offerIntakeArmed
+                      ? " — every closure pull dials fresh (override)"
+                      : " — every closure pull dials fresh (needs the offer intake)"));
       final long announceClosureDeferMillis =
           announceClosureDeferMillis(
               System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
@@ -402,7 +426,7 @@ final class LeiosBootWiring {
                       // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
                       // DISABLED) — byte-identical to the pre-offer-graph follow.
                       new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                          .OfferGraph(offerBook, voteDedupGate),
+                          .OfferGraph(offerBook, voteDedupGate, fetchLinks),
                       wire,
                       maxEbTxBytesAt));
       LOG.log(
@@ -438,7 +462,8 @@ final class LeiosBootWiring {
                           offerBook,
                           voteDedupGate,
                           running::get,
-                          wire));
+                          wire,
+                          fetchLinks));
           intakes++;
         }
         LOG.log(
