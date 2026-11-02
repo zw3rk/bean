@@ -128,6 +128,17 @@ public final class CertRbInline {
      */
     Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb);
 
+    /**
+     * As above, for a source that waits: {@code clientPresent} says whether the client is still
+     * connected. While waiting a source may also throw {@link ClientLeft} (the client went: end
+     * quietly), {@link CertRbWithdrawn} (the CertRB left the chain: answer again) or {@link
+     * CertRbWithoutEbTxs} with a bean-only reason ({@code TIMED_OUT}, {@code INTERRUPTED}).
+     */
+    default Optional<List<byte[]>> closure(
+        long slot, byte[] ebHash, Point certRb, java.util.function.BooleanSupplier clientPresent) {
+      return closure(slot, ebHash, certRb);
+    }
+
     /** Knows no announcement: every CertRB ends the connection. */
     ClosureSource NONE =
         new ClosureSource() {
@@ -173,12 +184,19 @@ public final class CertRbInline {
    * @throws CertRbWithoutEbTxs when the block is a CertRB and its EB's transactions cannot be added
    */
   public static byte[] forServe(byte[] storedBlock, Point point, ClosureSource source) {
-    return forServe(storedBlock, point, source, ServeObserver.NONE);
+    return forServe(storedBlock, point, source, ServeObserver.NONE, () -> true);
   }
 
-  /** As above, telling {@code observer} about each CertRB sent inlined. */
+  /**
+   * As above, telling {@code observer} about each CertRB sent inlined; {@code clientPresent} is
+   * handed to a waiting source.
+   */
   public static byte[] forServe(
-      byte[] storedBlock, Point point, ClosureSource source, ServeObserver observer) {
+      byte[] storedBlock,
+      Point point,
+      ClosureSource source,
+      ServeObserver observer,
+      java.util.function.BooleanSupplier clientPresent) {
     long startNanos = System.nanoTime();
     Parsed parsed = parseHeader(storedBlock);
     if (parsed == null || !parsed.header().leiosCertified()) {
@@ -205,7 +223,7 @@ public final class CertRbInline {
     }
     List<byte[]> closure =
         source
-            .closure(announced.slot(), announced.ebHash(), point)
+            .closure(announced.slot(), announced.ebHash(), point, clientPresent)
             .orElseThrow(
                 () ->
                     new CertRbWithoutEbTxs(

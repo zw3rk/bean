@@ -274,62 +274,110 @@ public final class ChainSyncResponder {
       channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
       return true;
     }
-    ChainReader.ServedHeader header = owner(() -> reader.nextHeader(cursor)).orElse(null);
-    if (header == null) {
-      // DIFF-1: an empty nextHeader is either AT OUR TIP (serveable — park) or UN-SERVEABLE (the
-      // cursor is off our chain and rollbackPoint above gave us nothing to roll it back to: an
-      // origin cursor on a non-archival window, or a cursor that fell off the back / was
-      // re-anchored past). A ChainSync client never re-intersects mid-stream, so parking on an
-      // un-serveable cursor wedges it forever. End instead — the mux collapse forces a reconnect.
-      if (!owner(() -> reader.servesCursor(cursor))) {
-        if (initialTipProbe && answerInitialTipProbe && cursor.isOrigin()) {
-          // cardano-api's getLocalChainTip intentionally skips FindIntersect and accepts either a
-          // RollForward or RollBackward solely to read the response's Tip. A strict,
-          // snapshot-bootstrapped N2C reader cannot honestly stream the snapshot base as an origin
-          // successor; position this local tip-only client at the real tip instead of ending the
-          // responder (which previously left cardano-cli parked forever).
-          var tip = owner(reader::tip);
-          cursor = tip.point();
-          channel.send(ChainSync.rollBackward(cursor, tip));
-          return true;
+    // Looped only when a payload reports its header withdrawn (HeaderWithdrawn): the header was
+    // never sent, so this same request is answered again from the chain as it now is. After an
+    // AwaitReply the server is in MustReply and must not send a second one (awaitSent).
+    boolean awaitSent = false;
+    while (true) {
+      ChainReader.ServedHeader header = owner(() -> reader.nextHeader(cursor)).orElse(null);
+      if (header == null && awaitSent) {
+        header = awaitNextHeader();
+        if (header == null) {
+          Optional<Point> parkedReorg =
+              channel.isOpen() ? owner(() -> reader.rollbackPoint(cursor)) : Optional.empty();
+          if (parkedReorg.isPresent()) {
+            cursor = parkedReorg.get();
+            channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
+            return true;
+          }
+          if (channel.isOpen() && !owner(() -> reader.servesCursor(cursor))) {
+            owner(() -> reader.onUnserveableCursor(cursor));
+          }
+          return false;
         }
-        owner(() -> reader.onUnserveableCursor(cursor));
-        return false;
       }
-      // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
-      // open until our chain grows and roll forward. We keep agency here and must NOT loop back to
-      // receive — the client is already blocked waiting for our roll, so receiving would deadlock
-      // both sides (review H-3). awaitNextHeader returns null on peer disconnect OR a reorg / a
-      // re-anchor that dropped our cursor while we were parked.
-      channel.send(ChainSync.awaitReply());
-      header = awaitNextHeader();
       if (header == null) {
-        // The wait ended without a header. Distinguish a reorg-while-parked (roll the peer back and
-        // keep serving) from an un-serveable cursor or a real disconnect (END — DIFF-1: the peer is
-        // now off our chain with no rollback we can offer, and cannot re-intersect mid-stream).
-        Optional<Point> parkedReorg =
-            channel.isOpen() ? owner(() -> reader.rollbackPoint(cursor)) : Optional.empty();
-        if (parkedReorg.isPresent()) {
-          cursor = parkedReorg.get();
+        // DIFF-1: an empty nextHeader is either AT OUR TIP (serveable — park) or UN-SERVEABLE (the
+        // cursor is off our chain and rollbackPoint above gave us nothing to roll it back to: an
+        // origin cursor on a non-archival window, or a cursor that fell off the back / was
+        // re-anchored past). A ChainSync client never re-intersects mid-stream, so parking on an
+        // un-serveable cursor wedges it forever. End instead — the mux collapse forces a reconnect.
+        if (!owner(() -> reader.servesCursor(cursor))) {
+          if (initialTipProbe && answerInitialTipProbe && cursor.isOrigin()) {
+            // cardano-api's getLocalChainTip intentionally skips FindIntersect and accepts either a
+            // RollForward or RollBackward solely to read the response's Tip. A strict,
+            // snapshot-bootstrapped N2C reader cannot honestly stream the snapshot base as an
+            // origin
+            // successor; position this local tip-only client at the real tip instead of ending the
+            // responder (which previously left cardano-cli parked forever).
+            var tip = owner(reader::tip);
+            cursor = tip.point();
+            channel.send(ChainSync.rollBackward(cursor, tip));
+            return true;
+          }
+          owner(() -> reader.onUnserveableCursor(cursor));
+          return false;
+        }
+        // The peer has caught up to our tip. Enter MustReply: send AwaitReply, then hold the reply
+        // open until our chain grows and roll forward. We keep agency here and must NOT loop back
+        // to
+        // receive — the client is already blocked waiting for our roll, so receiving would deadlock
+        // both sides (review H-3). awaitNextHeader returns null on peer disconnect OR a reorg / a
+        // re-anchor that dropped our cursor while we were parked.
+        channel.send(ChainSync.awaitReply());
+        awaitSent = true;
+        header = awaitNextHeader();
+        if (header == null) {
+          // The wait ended without a header. Distinguish a reorg-while-parked (roll the peer back
+          // and
+          // keep serving) from an un-serveable cursor or a real disconnect (END — DIFF-1: the peer
+          // is
+          // now off our chain with no rollback we can offer, and cannot re-intersect mid-stream).
+          Optional<Point> parkedReorg =
+              channel.isOpen() ? owner(() -> reader.rollbackPoint(cursor)) : Optional.empty();
+          if (parkedReorg.isPresent()) {
+            cursor = parkedReorg.get();
+            channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
+            return true;
+          }
+          if (channel.isOpen() && !owner(() -> reader.servesCursor(cursor))) {
+            owner(() -> reader.onUnserveableCursor(cursor));
+            // parked, then the tail dropped past our cursor
+          }
+          return false;
+        }
+      }
+      ChainReader.ServedHeader servedHeader = header;
+      Point previous = cursor;
+      cursor = servedHeader.point();
+      byte[] payloadBytes;
+      try {
+        payloadBytes = owner(() -> payload.encode(servedHeader));
+      } catch (OwnerCallbackFailure failure) {
+        if (!(failure.getCause()
+            instanceof com.zw3rk.bean.network.protocols.HeaderWithdrawn)) {
+          throw failure;
+        }
+        // The header left our chain while its payload was built, and was never sent. Answer the
+        // request again: roll the peer back if its cursor left the chain too, else the next header.
+        cursor = previous;
+        Optional<Point> moved = owner(() -> reader.rollbackPoint(cursor));
+        if (moved.isPresent()) {
+          cursor = moved.get();
           channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
           return true;
         }
-        if (channel.isOpen() && !owner(() -> reader.servesCursor(cursor))) {
-          owner(() -> reader.onUnserveableCursor(cursor));
-          // parked, then the tail dropped past our cursor
-        }
-        return false;
+        continue;
       }
+      channel.send(ChainSync.rollForward(payloadBytes, owner(reader::tip)));
+      // Announce (#59): we just rolled this header forward to the peer — a diffusion-observing
+      // reader
+      // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both
+      // the
+      // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
+      owner(() -> reader.onServedForward(servedHeader.point()));
+      return true;
     }
-    ChainReader.ServedHeader servedHeader = header;
-    cursor = servedHeader.point();
-    channel.send(
-        ChainSync.rollForward(owner(() -> payload.encode(servedHeader)), owner(reader::tip)));
-    // Announce (#59): we just rolled this header forward to the peer — a diffusion-observing reader
-    // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both the
-    // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
-    owner(() -> reader.onServedForward(servedHeader.point()));
-    return true;
   }
 
   /**

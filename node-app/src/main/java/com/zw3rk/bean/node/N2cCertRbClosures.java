@@ -16,14 +16,19 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localchainsync.CertRbInline;
+import com.zw3rk.bean.network.protocols.localchainsync.CertRbWithdrawn;
+import com.zw3rk.bean.network.protocols.localchainsync.CertRbWithoutEbTxs;
+import com.zw3rk.bean.network.protocols.localchainsync.ClientLeft;
 import com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -76,13 +81,27 @@ final class N2cCertRbClosures {
    * connection.
    */
   static CertRbInline.ClosureSource of(
-      ChainDb chainDb, EbTxStore ebTxStore, CertRbFoldProgress progress, N2cCertRbStats stats) {
+      ChainDb chainDb,
+      ChainReader reader,
+      EbTxStore ebTxStore,
+      CertRbFoldProgress progress,
+      N2cCertRbStats stats) {
     return of(
-        chainDb, ebTxStore, progress, stats, Long.getLong(WAIT_PROPERTY, DEFAULT_WAIT_MILLIS));
+        chainDb,
+        reader,
+        ebTxStore,
+        progress,
+        stats,
+        Long.getLong(WAIT_PROPERTY, DEFAULT_WAIT_MILLIS));
   }
 
+  /**
+   * As above with the wait cap given. {@code reader} (may be null) is the chain the server serves:
+   * a CertRB it no longer serves has left the chain; with no reader the ChainDb alone says so.
+   */
   static CertRbInline.ClosureSource of(
       ChainDb chainDb,
+      ChainReader reader,
       EbTxStore ebTxStore,
       CertRbFoldProgress progress,
       N2cCertRbStats stats,
@@ -115,15 +134,23 @@ final class N2cCertRbClosures {
 
       @Override
       public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
+        return closure(slot, ebHash, certRb, () -> true);
+      }
+
+      @Override
+      public Optional<List<byte[]>> closure(
+          long slot, byte[] ebHash, Point certRb, BooleanSupplier clientPresent) {
         long start = System.nanoTime();
         try {
           return lookup(
               ebTxStore,
               progress,
               chainDb::contains,
+              () -> served(chainDb, reader, certRb),
+              clientPresent,
               slot,
               ebHash,
-              certRb.slotNo(),
+              certRb,
               start + waitNanos);
         } finally {
           stats.lookedUp(System.nanoTime() - start);
@@ -133,29 +160,61 @@ final class N2cCertRbClosures {
   }
 
   /**
-   * The closure once held; empty once the fold has finished the CertRB without it (its last block
-   * at or above the CertRB's slot and on the chain {@code onChain} accepts), or at the deadline.
+   * Whether {@code point} is still served: in the ChainDb, or the reader's #169 announce buffer.
+   */
+  private static boolean served(ChainDb chainDb, ChainReader reader, Point point) {
+    return chainDb.contains(point.hash())
+        || (reader != null && reader.peekBlock(point).isPresent());
+  }
+
+  /**
+   * The closure once held; empty once the fold has finished the CertRB without it (the fold's last
+   * block at or above the CertRB's slot and on the chain {@code onChain} accepts, or the CertRB at
+   * or below the point the fold resumed at).
+   *
+   * @throws ClientLeft the client went while waiting (end quietly)
+   * @throws CertRbWithdrawn the CertRB is no longer served (the responder answers again)
+   * @throws CertRbWithoutEbTxs {@code INTERRUPTED}, or {@code TIMED_OUT} at the deadline
    */
   static Optional<List<byte[]>> lookup(
       EbTxStore store,
       CertRbFoldProgress progress,
       java.util.function.Predicate<byte[]> onChain,
+      BooleanSupplier stillServed,
+      BooleanSupplier clientPresent,
       long slot,
       byte[] ebHash,
-      long certRbSlot,
+      Point certRb,
       long deadlineNanos) {
     while (true) {
       // Read before the fold check: a fold that folded the closure persisted it first.
-      boolean finished = progress.foldedThrough(certRbSlot, onChain);
+      boolean finished = progress.foldedThrough(certRb.slotNo(), onChain);
       if (store.contains(slot, ebHash)) {
         return store.get(slot, ebHash);
       }
       if (finished) {
         return Optional.empty(); // the fold is done with this block and the closure is not held
       }
+      if (!clientPresent.getAsBoolean()) {
+        throw new ClientLeft(); // nobody to answer, nothing to count
+      }
+      if (!stillServed.getAsBoolean()) {
+        throw new CertRbWithdrawn(certRb); // e.g. the fold parked it and the follower dropped it
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        throw new CertRbWithoutEbTxs(
+            certRb, CertRbWithoutEbTxs.Reason.INTERRUPTED, "the wait for the fold was interrupted");
+      }
       long left = deadlineNanos - System.nanoTime();
-      if (left <= 0 || Thread.currentThread().isInterrupted()) {
-        return Optional.empty();
+      if (left <= 0) {
+        throw new CertRbWithoutEbTxs(
+            certRb,
+            CertRbWithoutEbTxs.Reason.TIMED_OUT,
+            "the fold did not finish this block within "
+                + WAIT_PROPERTY
+                + " ("
+                + (progress.tracking() ? "a fold reports progress" : "no fold reports progress")
+                + ")");
       }
       progress.awaitMove(Math.min(left, RECHECK_NANOS));
     }

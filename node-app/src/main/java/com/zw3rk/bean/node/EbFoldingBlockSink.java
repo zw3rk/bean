@@ -1363,7 +1363,11 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   @Override
   public boolean realignTo(LedgerPoint resumePoint) {
-    return delegate.realignTo(resumePoint);
+    boolean rewound = delegate.realignTo(resumePoint);
+    if (rewound) {
+      foldObserver.rolledBack(resumePoint); // the blocks above it will be folded again
+    }
+    return rewound;
   }
 
   // Fix A: forward the reorg-batch bracket to the wrapped sink (harmless — the mempool prune sits

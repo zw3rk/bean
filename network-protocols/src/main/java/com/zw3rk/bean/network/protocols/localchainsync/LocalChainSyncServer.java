@@ -62,6 +62,13 @@ public final class LocalChainSyncServer {
   /** The CertRB failure that stopped the responder, handled by {@link #run}. */
   private volatile CertRbWithoutEbTxs ended;
 
+  /** How often the same CertRB may leave the chain mid-wait before the connection ends. */
+  static final int MAX_WITHDRAWALS = 3;
+
+  private final MuxChannel channel;
+  private Point lastWithdrawn; // the responder thread only
+  private int withdrawals;
+
   /** With no EB source: a CertRB ends the connection (unless {@value #INLINE_PROPERTY} is off). */
   public LocalChainSyncServer(MuxChannel channel, ChainReader reader) {
     this(channel, reader, CertRbInline.ClosureSource.NONE);
@@ -102,6 +109,7 @@ public final class LocalChainSyncServer {
       CertRbInline.ServeObserver observer,
       Runnable endConnection,
       boolean inline) {
+    this.channel = channel;
     this.reader = reader;
     this.closures = closures;
     this.observer = observer;
@@ -156,10 +164,27 @@ public final class LocalChainSyncServer {
     byte[] served;
     if (inline) {
       try {
-        served = CertRbInline.forServe(block, point, closures, observer);
+        served = CertRbInline.forServe(block, point, closures, observer, channel::isOpen);
+        withdrawals = 0;
       } catch (CertRbWithoutEbTxs failure) {
         ended = failure; // the responder stops on it quietly; run() ends the connection
         throw failure;
+      } catch (CertRbWithdrawn withdrawn) {
+        // The CertRB left the chain while we waited: the responder answers again from the chain
+        // as it is now. Bound it: a block that keeps coming back and leaving again ends the
+        // connection instead of spinning.
+        withdrawals = point.equals(lastWithdrawn) ? withdrawals + 1 : 1;
+        lastWithdrawn = point;
+        if (withdrawals > MAX_WITHDRAWALS) {
+          CertRbWithoutEbTxs failure =
+              new CertRbWithoutEbTxs(
+                  point,
+                  CertRbWithoutEbTxs.Reason.LEFT_CHAIN,
+                  "left the chain " + withdrawals + " times while awaited");
+          ended = failure;
+          throw failure;
+        }
+        throw withdrawn;
       }
     } else {
       served = BlockView.canonicalBareBlock(block);

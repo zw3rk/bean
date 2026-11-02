@@ -171,13 +171,32 @@ final class N2cCertRbStats implements CertRbInline.ServeObserver {
     }
     if (log) {
       LOG.log(
-          System.Logger.Level.WARNING,
+          failure.reason() == CertRbWithoutEbTxs.Reason.INTERRUPTED
+              ? System.Logger.Level.INFO
+              : System.Logger.Level.WARNING,
           "n2c LocalChainSync: ended a client's connection rather than send a CertRB without its"
               + " EB's transactions: "
               + failure.getMessage()
-              + ". Upstream does the same (CertRbWithoutEbTxs). Repeats for this block are counted"
-              + " in bean_n2c_certrb_without_eb_txs_total, not logged, for 10 min.");
+              + ". "
+              + why(failure.reason())
+              + " Repeats for this block are counted in bean_n2c_certrb_without_eb_txs_total, not"
+              + " logged, for 10 min.");
     }
+  }
+
+  /** What the reason means for an operator, and whether upstream would do the same. */
+  static String why(CertRbWithoutEbTxs.Reason reason) {
+    return switch (reason) {
+      case NO_ANNOUNCEMENT, UNDECODABLE, EB_TXS_UNAVAILABLE ->
+          "Upstream does the same (CertRbWithoutEbTxs).";
+      case TIMED_OUT ->
+          "bean only: the fold did not finish this block within -D"
+              + N2cCertRbClosures.WAIT_PROPERTY
+              + ", so it is not known whether the closure is coming (a stuck or parked fold?).";
+      case INTERRUPTED -> "bean only: the wait was interrupted (shutdown).";
+      case LEFT_CHAIN ->
+          "bean only: the block kept leaving the chain while its closure was awaited.";
+    };
   }
 
   long endedCount(CertRbWithoutEbTxs.Reason reason) {

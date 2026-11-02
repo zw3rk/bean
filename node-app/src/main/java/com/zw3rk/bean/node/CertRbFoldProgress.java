@@ -41,6 +41,10 @@ final class CertRbFoldProgress implements EbFoldingBlockSink.FoldObserver {
   private final Condition moved = lock.newCondition();
   private long foldedSlot = Long.MIN_VALUE; // guarded by lock
   private byte[] foldedHash; // the block foldedSlot came from; guarded by lock
+  // Every block at or below this slot was finished before this process folded anything (the point
+  // the fold resumed at). Slot-only on purpose: the resume point need not be a stored block (an
+  // overlay ahead of the chain store, a snapshot anchor). Lowered by a rollback or a realign.
+  private long resumedSlot = Long.MIN_VALUE; // guarded by lock
   private volatile boolean tracking;
 
   @Override
@@ -53,6 +57,18 @@ final class CertRbFoldProgress implements EbFoldingBlockSink.FoldObserver {
     update(point, false);
   }
 
+  /** The fold resumes at {@code slot}: the blocks at or below it are history to it. */
+  void resumedAt(long slot) {
+    lock.lock();
+    try {
+      tracking = true;
+      resumedSlot = Math.max(resumedSlot, slot);
+      moved.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
   private void update(LedgerPoint point, boolean forward) {
     lock.lock();
     try {
@@ -60,6 +76,9 @@ final class CertRbFoldProgress implements EbFoldingBlockSink.FoldObserver {
       if (!forward || point.slot() >= foldedSlot) {
         foldedSlot = point.slot();
         foldedHash = point.hash() == null ? null : point.hash().clone();
+      }
+      if (!forward) {
+        resumedSlot = Math.min(resumedSlot, point.slot()); // what is above it will be refolded
       }
       moved.signalAll();
     } finally {
@@ -87,6 +106,9 @@ final class CertRbFoldProgress implements EbFoldingBlockSink.FoldObserver {
     byte[] hash;
     lock.lock();
     try {
+      if (slot <= resumedSlot) {
+        return true; // history: finished before this process folded anything
+      }
       if (foldedSlot < slot) {
         return false;
       }

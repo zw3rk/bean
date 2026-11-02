@@ -40,7 +40,27 @@ public final class CertRbWithoutEbTxs extends RuntimeException
     /** The stored CertRB does not decode as a Dijkstra block ({@code Undecodable}). */
     UNDECODABLE,
     /** The EB's transactions are not held, or one does not decode ({@code EbTxsUnavailable}). */
-    EB_TXS_UNAVAILABLE
+    EB_TXS_UNAVAILABLE,
+    /**
+     * bean only: the node did not finish adopting the CertRB (its fold) within the wait, so it
+     * cannot tell whether the closure is coming. Upstream never meets this (it serves only adopted
+     * blocks).
+     */
+    TIMED_OUT,
+    /** bean only: the wait for the fold was interrupted (the node is shutting down). */
+    INTERRUPTED,
+    /**
+     * bean only: the CertRB kept leaving the chain while its payload was built (normally the
+     * responder just answers again from the new chain).
+     */
+    LEFT_CHAIN;
+
+    /**
+     * Whether upstream ends the connection for the same reason ({@code CertRbWithoutEbTxsReason}).
+     */
+    public boolean upstream() {
+      return this == NO_ANNOUNCEMENT || this == UNDECODABLE || this == EB_TXS_UNAVAILABLE;
+    }
   }
 
   private final transient Point point;

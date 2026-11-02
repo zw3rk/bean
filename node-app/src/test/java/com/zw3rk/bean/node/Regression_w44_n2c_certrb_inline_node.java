@@ -233,7 +233,7 @@ final class Regression_w44_n2c_certrb_inline_node {
           throw new IllegalStateException("no queries");
         },
         new ChainDbChainReader(chain.db()),
-        N2cCertRbClosures.of(chain.db(), ebTxs, foldedThrough(chain), stats, 5_000),
+        N2cCertRbClosures.of(chain.db(), null, ebTxs, foldedThrough(chain), stats, 5_000),
         stats);
   }
 
@@ -292,7 +292,8 @@ final class Regression_w44_n2c_certrb_inline_node {
     Chain chain = chain();
     try (EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"))) {
       ebTxs.put(PARENT_SLOT, EB, List.of(TX0));
-      var source = N2cCertRbClosures.of(chain.db(), ebTxs, foldedThrough(chain), stats, 5_000);
+      var source =
+          N2cCertRbClosures.of(chain.db(), null, ebTxs, foldedThrough(chain), stats, 5_000);
       var announced = source.announcementOf(chain.parent().hash()).orElseThrow();
       assertEquals(PARENT_SLOT, announced.slot());
       assertArrayEquals(EB, announced.ebHash());
@@ -303,7 +304,7 @@ final class Regression_w44_n2c_certrb_inline_node {
       assertTrue(source.closure(PARENT_SLOT + 1, EB, certRb).isEmpty(), "keyed by (slot, EB hash)");
     }
     assertTrue(
-        N2cCertRbClosures.of(chain.db(), null, new CertRbFoldProgress(), stats)
+        N2cCertRbClosures.of(chain.db(), null, null, new CertRbFoldProgress(), stats)
             .announcementOf(chain.parent().hash())
             .isEmpty(),
         "no eb-txs store: no source");

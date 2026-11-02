@@ -392,8 +392,13 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 - If bean does not hold the transactions once the fold is done (a closure conceded body-only), the
   node ends that client's whole connection instead of sending the block without them. It counts
   this in `bean_n2c_certrb_without_eb_txs_total{reason}` (`no_announcement`, `undecodable`,
-  `eb_txs_unavailable`) and logs one WARNING per block and reason per 10 minutes. The client
-  reconnects and gets the same answer until the closure is held (the closure repair may fetch it).
+  `eb_txs_unavailable`, as upstream; bean only: `timed_out` when the fold did not finish the block
+  within the wait, `interrupted` at shutdown, `left_chain` when the block kept leaving the chain) and
+  logs one WARNING per block and reason per 10 minutes. The client reconnects and gets the same
+  answer until the closure is held (the closure repair may fetch it).
+- A CertRB that leaves the chain during the wait (for example the fold parked it) is not sent; the
+  client gets the ordinary ChainSync answer from the chain as it now is. A client that disconnects
+  during the wait ends it at once; nothing is counted.
 - With the Dijkstra era on but no `eb-txs` store (`--leios-wire none`), bean holds no closure, so
   every CertRB ends the connection; the boot logs a WARNING saying so.
 - `-Dcardano.bean.n2c.certRbTimers=true` (default off) exports `bean_n2c_certrb_serve_micros`,

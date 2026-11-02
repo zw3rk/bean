@@ -516,6 +516,7 @@ public final class FullNodeMain {
                 // rc-2026w44: a CertRB goes out with its certified EB's transactions inlined.
                 N2cCertRbClosures.of(
                     bootStorage.chainDb(),
+                    reader,
                     bootStorage.ebTxStore(),
                     localServices.certRbFoldProgress(),
                     n2cCertRbStats),

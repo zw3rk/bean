@@ -332,6 +332,40 @@ final class Regression_w44_n2c_certrb_inline {
   }
 
   @Test
+  @Timeout(30)
+  void aCertRbThatKeepsLeavingTheChainEndsTheConnectionWithItsOwnReason() throws Exception {
+    byte[] stored = certRb();
+    connect();
+    java.util.concurrent.atomic.AtomicInteger asked =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CertRbInline.ClosureSource flapping =
+        new CertRbInline.ClosureSource() {
+          @Override
+          public Optional<CertRbInline.Announcement> announcementOf(byte[] blockHash) {
+            return Optional.of(new CertRbInline.Announcement(ANNOUNCE_SLOT, EB_HASH));
+          }
+
+          @Override
+          public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
+            asked.incrementAndGet();
+            throw new CertRbWithdrawn(certRb); // the reader still serves it: it came back
+          }
+        };
+    CompletableFuture<Throwable> outcome =
+        serve(
+            new LocalChainSyncServer(
+                serverMux.responderChannel(LOCAL_CHAIN_SYNC), oneBlock(stored), flapping, true));
+
+    MuxChannel ch = toFirstBlock();
+    assertThrows(MuxException.class, () -> ch.receive(ChainSync::decode));
+    CertRbWithoutEbTxs e =
+        assertInstanceOf(CertRbWithoutEbTxs.class, outcome.get(10, TimeUnit.SECONDS));
+    assertEquals(CertRbWithoutEbTxs.Reason.LEFT_CHAIN, e.reason());
+    assertEquals(LocalChainSyncServer.MAX_WITHDRAWALS + 1, asked.get(), "answered again, bounded");
+    assertFalse(e.reason().upstream());
+  }
+
+  @Test
   void theOverrideDefaultsToInlining() {
     System.clearProperty(LocalChainSyncServer.INLINE_PROPERTY);
     assertTrue(LocalChainSyncServer.inlineEnabled());
