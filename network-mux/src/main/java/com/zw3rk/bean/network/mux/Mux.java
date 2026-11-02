@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.mux;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketOption;
@@ -31,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntSupplier;
 import jdk.net.ExtendedSocketOptions;
 
 /**
@@ -235,6 +237,16 @@ public final class Mux implements AutoCloseable {
   // Diagnostic only: a human label for the remote end + direction (e.g. "out 1.2.3.4:3001" /
   // "in 5.6.7.8:54xxx"), surfaced in the ingress-termination log so a drop names WHO + which way.
   private volatile String peerLabel = "?";
+  // Egress instrumentation (default off): the node-wide meter this connection reports to, and the
+  // connection's tier as its classifier answers it (unranked without one). Null = not metered.
+  private volatile EgressMeter egressMeter;
+  private volatile IntSupplier egressTier;
+  // Partner standing (EgressPolicy): when our ChainSync client started sending on this connection
+  // without a gap over HOT_GAP_NANOS (0 = never), when it last sent, and when the peer's ChainSync
+  // client last sent to our responder. Written by the one sending / the one ingress thread.
+  private volatile long hotUpstreamSinceNanos;
+  private volatile long lastUpstreamSendNanos;
+  private volatile long lastRemoteHotNanos;
 
   /**
    * Whether this bearer serves LOCAL one-shot clients (the N2C server). Such a client connects,
@@ -533,6 +545,85 @@ public final class Mux implements AutoCloseable {
     return this;
   }
 
+  /**
+   * Report this connection's egress to a node-wide {@link EgressMeter} (instrumentation, default
+   * off): bytes per tier, lane and mini-protocol, and the queueing delay before each write. Null
+   * detaches. Fluent.
+   */
+  public Mux egressMeter(EgressMeter meter) {
+    this.egressMeter = meter;
+    return this;
+  }
+
+  /**
+   * The connection's egress tier as a classifier answers it at each write ({@link
+   * EgressTier#number()}, or {@link EgressTier#UNRANKED_NUMBER}); read by the meter only. Fluent.
+   */
+  public Mux egressTier(IntSupplier tier) {
+    this.egressTier = tier;
+    return this;
+  }
+
+  private static final int CHAIN_SYNC_ID = MiniProtocolId.CHAIN_SYNC.number();
+
+  /**
+   * The longest gap between our ChainSync client's sends, or since the peer's ChainSync client last
+   * sent, for the connection to stay hot that way: 300 s, fifteen times the mean block interval at
+   * f = 0.05 (a client at the tip sends once per block), so a gap this long means the client
+   * stopped.
+   */
+  static final long HOT_GAP_NANOS = TimeUnit.SECONDS.toNanos(300);
+
+  private void noteUpstreamSend(long now) {
+    long since = hotUpstreamSinceNanos;
+    if (since == 0 || now - lastUpstreamSendNanos > HOT_GAP_NANOS) {
+      hotUpstreamSinceNanos = now == 0 ? 1 : now;
+    }
+    lastUpstreamSendNanos = now;
+  }
+
+  /**
+   * Upstream's partner test ({@code ouroboros-network/lib/Ouroboros/Network/Diffusion.hs:521-532}
+   * at {@code 2f1c154f}): a duplex peer hot upstream for at least {@code tenureNanos} and hot the
+   * other way now. In bean's mux: our ChainSync client has been sending on this connection without
+   * a {@link #HOT_GAP_NANOS} gap for the tenure, and the peer's ChainSync client sent to our
+   * responder within the gap. Both directions on one connection is what makes it duplex.
+   */
+  public boolean partnerAt(long nowNanos, long tenureNanos) {
+    long since = hotUpstreamSinceNanos;
+    return since != 0
+        && nowNanos - lastUpstreamSendNanos <= HOT_GAP_NANOS
+        && nowNanos - since >= tenureNanos
+        && lastRemoteHotNanos != 0
+        && nowNanos - lastRemoteHotNanos <= HOT_GAP_NANOS;
+  }
+
+  /** Test seam: pretend the hot-both-ways history (nanos on the {@link System#nanoTime} scale). */
+  void hotHistoryForTest(long upstreamSince, long lastUpstreamSend, long lastRemoteHot) {
+    hotUpstreamSinceNanos = upstreamSince;
+    lastUpstreamSendNanos = lastUpstreamSend;
+    lastRemoteHotNanos = lastRemoteHot;
+  }
+
+  /**
+   * Hand this connection to the node-wide {@link EgressPolicy}, if one is installed: metering and,
+   * when egress is scheduled, its budget, ranked by what the policy makes of {@code remote} (and,
+   * for a dial, {@code dialedHost}). A no-op without a policy. Called once, before the first write.
+   */
+  public Mux attachEgress(InetAddress remote, String dialedHost) {
+    EgressPolicy policy = EgressPolicy.installed();
+    if (policy != null) {
+      policy.attach(this, remote, dialedHost);
+    }
+    return this;
+  }
+
+  /** The tier number the classifier answers now, or unranked without one. */
+  int egressTierNow() {
+    IntSupplier t = egressTier;
+    return t == null ? EgressTier.UNRANKED_NUMBER : t.getAsInt();
+  }
+
   /** The current peer label ({@code "?"} until {@link #peerLabel(String)} is set). */
   public String peerLabel() {
     return peerLabel;
@@ -713,6 +804,8 @@ public final class Mux implements AutoCloseable {
       mux.peerLabel("out " + host + ":" + port);
       mux.socket(
           socket); // so the read timeout can be retuned after the handshake (readTimeoutMillis)
+      // Egress: meter and, when scheduled, rank this dial by the node-wide policy (no-op without).
+      mux.attachEgress(socket.getInetAddress(), host);
       mux.start();
       return mux;
     } catch (IOException e) {
@@ -899,6 +992,9 @@ public final class Mux implements AutoCloseable {
         // channel and keep buffering into).
         target.deliver(payload, 0, payloadLength);
         lastIngressNanos = System.nanoTime();
+        if (protocolId == CHAIN_SYNC_ID && !fromResponder) {
+          lastRemoteHotNanos = lastIngressNanos; // the peer's ChainSync client follows us
+        }
         noteIngress(protocolId);
         // N-SINK: the AGGREGATE backlog bound. Each channel's own cap is correct, but a peer simply
         // uses many: ten admitted ids in two directions came to ~119 MiB per inbound connection,
@@ -1303,6 +1399,9 @@ public final class Mux implements AutoCloseable {
    */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
     noteActivity(); // our reply is traffic too — a served client is not idle
+    if (protocolId == CHAIN_SYNC_ID && !responder) {
+      noteUpstreamSend(System.nanoTime());
+    }
     EgressPriority priority = EgressPriority.of(protocolId);
     if (priority == EgressPriority.LOW) {
       writeChunksYielding(protocolId, responder, payload, off, len);
@@ -1316,7 +1415,10 @@ public final class Mux implements AutoCloseable {
    */
   private void writeChunksAtomic(
       int protocolId, boolean responder, byte[] payload, int off, int len) {
+    EgressMeter meter = egressMeter;
+    long gateStart = meter == null ? 0L : System.nanoTime();
     egress.begin(EgressPriority.HIGH);
+    long gateWait = meter == null ? 0L : System.nanoTime() - gateStart;
     // One deadline spans the whole multi-chunk message: the per-chunk watchdog alone lets a peer
     // that drains one frame per window hold the HIGH egress slot for chunks x window.
     ScheduledFuture<?> messageWatchdog = null;
@@ -1348,6 +1450,15 @@ public final class Mux implements AutoCloseable {
         pos += chunk;
         remaining -= chunk;
       } while (remaining > 0);
+      if (meter != null) {
+        meter.record(
+            egressTierNow(),
+            EgressLane.of(protocolId, responder),
+            protocolId,
+            len + (long) Math.max(1, chunks) * SduHeader.SIZE,
+            gateWait,
+            0L);
+      }
     } finally {
       if (messageSettled != null && messageSettled.compareAndSet(false, true)) {
         messageWatchdog.cancel(false);
@@ -1426,7 +1537,8 @@ public final class Mux implements AutoCloseable {
       int remaining = len;
       do {
         int chunk = Math.min(remaining, MAX_SDU_PAYLOAD);
-        gateCredit.updateAndGet(cur -> new GateParkCredit(cur.waitNanos(), System.nanoTime()));
+        long parkAt = System.nanoTime();
+        gateCredit.updateAndGet(cur -> new GateParkCredit(cur.waitNanos(), parkAt));
         egress.begin(EgressPriority.LOW);
         long unparkAt = System.nanoTime();
         gateCredit.updateAndGet(
@@ -1439,6 +1551,16 @@ public final class Mux implements AutoCloseable {
           writeFramedChunk(protocolId, responder, payload, pos, chunk);
         } finally {
           egress.end();
+        }
+        EgressMeter meter = egressMeter;
+        if (meter != null) {
+          meter.record(
+              egressTierNow(),
+              EgressLane.of(protocolId, responder),
+              protocolId,
+              chunk + SduHeader.SIZE,
+              unparkAt - parkAt,
+              0L);
         }
         pos += chunk;
         remaining -= chunk;

@@ -505,7 +505,15 @@ public final class FullNodeMain {
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
-    try (NodeToClientServer localClient =
+    // N2N egress (w44 scheduler parity): resolved, logged and installed before any N2N connection
+    // is built; every mux the node dials or accepts attaches to it, and it is uninstalled last.
+    try (com.zw3rk.bean.node.egress.EgressWiring egress =
+            com.zw3rk.bean.node.egress.EgressWiring.start(
+                com.zw3rk.bean.node.egress.EgressSettings.resolve(
+                    bootConfig.shelleyGenesisFile()),
+                localRootSpecs(cfg),
+                java.util.List.of(target.host()));
+        NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
         // (and pull their txs into the shared mempool), so the network syncs our forged blocks by
@@ -586,6 +594,18 @@ public final class FullNodeMain {
                   followSinks,
                   production));
     }
+  }
+
+  /**
+   * The configured peers egress treats as local roots: {@code --peers}, {@code --relay} and {@code
+   * --relay-health} ({@code --target} is added by host). See {@link
+   * com.zw3rk.bean.node.egress.EgressWiring}.
+   */
+  static java.util.List<String> localRootSpecs(NodeConfig cfg) {
+    java.util.List<String> specs = new java.util.ArrayList<>(cfg.peers());
+    specs.addAll(cfg.relays());
+    specs.addAll(cfg.relayHealth());
+    return specs;
   }
 
   /** Work run on {@code main}: the whole node, or its follow loop until the node stops. */

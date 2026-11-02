@@ -378,6 +378,39 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
+## N2N egress scheduling (rc-2026w44)
+
+### Egress meter (`-Dcardano.bean.egress.meter=true`)
+
+Default off. Every N2N connection, dialled or accepted, reports its writes to one node-wide meter,
+and the node logs one line every `-Dcardano.bean.egress.meterIntervalSeconds` (default 60):
+
+```
+egress interval=60s bytes=48211230 rate=6.43Mb/s util=2.6% localRoot={b=40112003 gate=0.04ms budget=0.00ms over[1ms:12,10ms:0,100ms:0,1s:0,10s:0]} unranked={b=8099227 ...} lanes={direct:310221,slice:2210443,scheduled:45690566} protocols={cs:..,bf:..,tx:..,ka:..,notify:..,fetch:..}
+```
+
+- Every number is for the interval only (the difference of two snapshots), never cumulative.
+  Bytes include the 8-byte SDU header.
+- `util` is the interval's bytes against the egress budget (see below), whether or not it is
+  enforced, so a run without the scheduler shows what the budget would have to carry.
+- Per tier: bytes, mean queueing delay per written unit at the mux's own priority gate (`gate`)
+  and at the node budget (`budget`), and how many units waited longer than each bound. A unit is
+  a whole message on the mux's atomic (consensus) path and one SDU on its yielding path.
+- Tiers are upstream's (`localRoot`, `partner`, `pool`, `stranger`, `rest`). Without the
+  scheduler only the standing is known, so a connection is `localRoot`, `partner` or `unranked`.
+- Lanes are upstream's: `direct` (our own requests, initiator side), `slice` (the tx bodies peers
+  pull from us), `scheduled` (everything we serve, responder side).
+
+The boot log names the reference budget and where it came from, and the local roots:
+
+```
+egress meter=every 60 s, reference budget 250.0 Mb/s from upstream default (... has no EgressBudgetMbps) (measured against, not enforced); local roots [leios-node.play.dev.cardano.org, ...]
+```
+
+Local roots are the configured peers: `--target`, `--peers`, `--relay`, `--relay-health` and
+`-Dcardano.bean.leios.closure.peers`. A connection is a local root when its IP is one of theirs
+(port ignored) or it was dialled by one of their names; names are resolved again every 1871 s.
+
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
 The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,
