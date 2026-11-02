@@ -1838,20 +1838,19 @@ public final class Mempool {
   private Map<Transaction.Input, UtxoEntry> validationBase;
 
   /**
-   * The tip slot, advanced by the follow loop on each adopted block; -1 until the first tip. Used
-   * as the validity-interval slot only when no wall-clock source is wired (see {@link
-   * #wallClockSlot}).
+   * The tip slot, advanced by the follow loop on each adopted block; -1 at Origin (the empty chain,
+   * {@link #ORIGIN}) and before the boot seeds the tip. The slot every slot-judged rule uses is
+   * derived from it by {@link #tickedSlot} (upstream: the successor of the tip).
    */
   private long currentSlot = -1;
 
   /**
-   * A wall-clock slot source for validity-interval admission (TX-4). cardano-node's mempool ticks
-   * the ledger to the <em>current</em> (wall-clock) slot, not the chain tip, so a transaction's
-   * {@code [invalid_before, invalid_hereafter)} is judged against now — otherwise a follower
-   * lagging the tip would admit transactions already expired network-wide and reject ones whose
-   * start slot has passed in real time. When set, the effective slot is {@code max(tipSlot,
-   * wallClock)} (never below the tip, in case of clock skew). Null on paths with no reliable
-   * wall-clock-to-slot mapping (e.g. mainnet's Byron slot offset), which fall back to the tip slot.
+   * TX-4 test seam, no production caller (OWNER 2026-11-02, "align to tip+1"). cardano-node's
+   * mempool does NOT read the wall clock: it judges every transaction against its tip's ledger
+   * state ticked to the successor slot ({@link #tickedSlot}). When a source is wired anyway the
+   * effective slot is {@code max(tickedSlot, wallClock)}, and the E44 prompt expiry eviction
+   * ({@link #evictExpiredLocked}) runs; with none wired (every boot) that eviction is inert and an
+   * expired transaction leaves at the next adopted block, as upstream.
    */
   private java.util.function.LongSupplier wallClockSlot;
 
@@ -2665,6 +2664,17 @@ public final class Mempool {
     }
     long epoch = source.getAsLong();
     return epoch < 0 ? ForgeValidationState.EPOCH_UNKNOWN : epoch;
+  }
+
+  /**
+   * The protocol parameters the published forge view was judged under, or {@code null} before full
+   * validation. Lock-free (the forge must not take this monitor, T22). While a rebuild is owed this
+   * is still the previous set, which is what the published (withheld) view was judged under. The
+   * from-genesis forge sizes its block body from it, so packing and admission share one source.
+   */
+  public ProtocolParams publishedProtocolParams() {
+    ForgeValidationSources sources = forgeValidationSources;
+    return sources == null ? null : sources.pparams();
   }
 
   /**
@@ -4736,9 +4746,11 @@ public final class Mempool {
    * UTxO fold and the prune): there a held tx's outputs are already base entries, its dependents
    * stay valid, and the drain, not this, must remove it.
    *
-   * <p>Only with a wired wall clock ({@link #setWallClockSlot}). Without one (mainnet's tip-slot
-   * fallback) the effective slot moves only with an adopted block, and the prune and revalidate
-   * that follow it remove the same txs; evicting first, in the window between the slot advance and
+   * <p>Only with a wired wall clock ({@link #setWallClockSlot}), which since OWNER 2026-11-02
+   * ("align to tip+1") is the test seam only: on every boot this is inert, because validity is
+   * judged at the successor of the tip like upstream and no clock is read. The effective slot then
+   * moves only with an adopted block, and the prune and revalidate that follow it remove the same
+   * txs; evicting first, in the window between the slot advance and
    * the prune, could take a tx the folded block carried but has not yet been drained (all outputs
    * spent, or none, so {@link #anyOnChain} cannot see it) and leave it out of the re-admit buffer.
    * With a wall clock that loss is moot: a re-admit is judged at a slot at or past the wall clock,
@@ -5260,10 +5272,11 @@ public final class Mempool {
   }
 
   /**
-   * Wire a wall-clock slot source for validity-interval admission (TX-4). Pass a supplier of the
-   * current slot derived from the wall clock; admission then judges validity intervals against
-   * {@code max(tipSlot, wallClock)}, matching cardano-node's mempool. Pass {@code null} to fall
-   * back to the tip slot.
+   * Test seam only: wire a wall-clock slot source, so slot-judged rules run at {@code
+   * max(tickedSlot, wallClock)} and the E44 prompt expiry eviction is live. No boot calls it since
+   * OWNER 2026-11-02 ("align to tip+1"): cardano-node's mempool judges at the successor of its tip
+   * and never reads the clock (ouroboros-consensus {@code 2416493b}, {@code Mempool/Impl/Common.hs}
+   * {@code tickLedgerState}). Pass {@code null} to clear.
    */
   public synchronized void setWallClockSlot(java.util.function.LongSupplier slotSource) {
     this.wallClockSlot = slotSource;
@@ -5315,8 +5328,9 @@ public final class Mempool {
   }
 
   /**
-   * The slot the mempool considers current: the wall-clock slot (clamped to be at least the tip)
-   * when a wall-clock source is wired, else the tip slot, or -1 before any tip is known.
+   * The slot the mempool judges at ({@link #effectiveSlot}): the successor of the tip, the forging
+   * slot on a forge-time scratch mempool. Upstream's {@code snapshotSlotNo} (LocalTxMonitor) is
+   * the same {@code isSlotNo}.
    */
   public synchronized long currentSlot() {
     return effectiveSlot();
@@ -5328,26 +5342,49 @@ public final class Mempool {
    */
   private boolean forgeSlotKnown;
 
+  /** The slot upstream's minimumPossibleSlotNo gives a Shelley-based (HFC) block at Origin. */
+  static final long MINIMUM_POSSIBLE_SLOT = 0L;
+
   /**
-   * The slot {@code VotingOnExpiredGovAction} is judged at. Upstream's mempool ticks the ledger to
-   * {@code succ (ledgerTipSlot st)} (ouroboros-consensus {@code
-   * release-ouroboros-consensus-4.2.0.0}, {@code Mempool/Impl/Common.hs:326-338}, {@code
-   * tickLedgerState (ForgeInUnknownSlot st)}), and GOV reads the epoch of that ticked state ({@code
-   * Rules/Ledger.hs:428-431}); the wall clock plays no part. When a block is being forged in a
-   * known slot ({@code ForgeInKnownSlot}) that slot itself is the judgement slot. Negative: no tip
-   * is known, so expiry is unjudged.
+   * The one rule every slot-judged admission and revalidation check uses (OWNER 2026-11-02, "align
+   * to tip+1"), as upstream's {@code tickLedgerState} (ouroboros-consensus {@code 2416493b}, {@code
+   * Mempool/Impl/Common.hs}):
+   *
+   * <pre>{@code
+   * tickLedgerState _cfg (ForgeInKnownSlot slot st) = (slot, st)
+   * tickLedgerState cfg (ForgeInUnknownSlot st) = (slot, applyChainTick ... slot st)
+   *   where slot = case ledgerTipSlot st of
+   *     Origin -> minimumPossibleSlotNo (Proxy @blk)
+   *     NotOrigin s -> succ s
+   * }</pre>
+   *
+   * The mempool syncs only when the tip changes ({@code implSyncWithLedger}, {@code
+   * ForgeInUnknownSlot}) and reads no clock. The forge ticks to its own slot ({@code
+   * ForgeInKnownSlot}): that is {@link #forgeSlotKnown}. {@code tip} is a block slot, or -1 at
+   * Origin.
    */
-  private long admissionExpirySlot() {
-    long tip = currentSlot; // read once, unlocked like effectiveSlot: a stale slot is one tip old
-    if (tip < 0) {
-      return -1L;
+  private long tickedSlot(long tip) {
+    if (forgeSlotKnown) {
+      return tip;
     }
-    return forgeSlotKnown ? tip : tip + 1;
+    return tip < 0 ? MINIMUM_POSSIBLE_SLOT : tip + 1;
   }
 
-  /** The validity-interval slot: max(tip, wall-clock) when a wall-clock source is set, else tip. */
+  /**
+   * The slot {@code VotingOnExpiredGovAction} is judged at: {@link #tickedSlot} of the tip. GOV
+   * reads the epoch of that ticked state ({@code Rules/Ledger.hs:428-431}); the wall clock plays no
+   * part, even where the test seam wires one.
+   */
+  private long admissionExpirySlot() {
+    return tickedSlot(currentSlot); // read once, unlocked like effectiveSlot: one tip old at worst
+  }
+
+  /**
+   * The validity-interval slot (TX-4), the TTL clock and every revalidation predicate: {@link
+   * #tickedSlot} of the tip ({@code max} with the test seam's wall clock when one is wired).
+   */
   private long effectiveSlot() {
-    return wallClockSlot == null ? currentSlot : Math.max(currentSlot, wallClockSlot.getAsLong());
+    return effectiveNow(currentSlot);
   }
 
   /**
@@ -6557,10 +6594,7 @@ public final class Mempool {
     if (!(working instanceof OverlayUtxoMap overlay)) {
       return false; // relaxed mode / no overlay installed — correctness beats the bound
     }
-    long now =
-        wallClockSlot == null
-            ? confirmingSlot
-            : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+    long now = effectiveNow(confirmingSlot);
     if (now < 0 || accountRelevantHeld > 0) {
       return false;
     }
@@ -6682,11 +6716,15 @@ public final class Mempool {
   /** Cap on {@code (shortId:reason)} pairs carried in one divergence log line. */
   private static final int SHADOW_DETAIL_MAX = 16;
 
-  /** The slot the reconcile predicates judge at — the exact expression both fast paths use. */
-  private long effectiveNow(long confirmingSlot) {
-    return wallClockSlot == null
-        ? confirmingSlot
-        : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+  /**
+   * The slot a tip at {@code tipSlot} judges at — {@link #tickedSlot}, with the test seam's wall
+   * clock when wired. {@link #effectiveSlot} is this of the current tip, and the reconcile fast
+   * paths (R1, R7) and their shadow classifier apply it to the confirming block's slot, which is
+   * the tip the full pass then judges at.
+   */
+  private long effectiveNow(long tipSlot) {
+    long ticked = tickedSlot(tipSlot);
+    return wallClockSlot == null ? ticked : Math.max(ticked, wallClockSlot.getAsLong());
   }
 
   /**
@@ -6731,7 +6769,11 @@ public final class Mempool {
       ClockFrontier frontier,
       int droppedCount,
       java.util.List<String> detail) {
-    long shadowNow = effectiveNow(decisionNow);
+    // Only the test seam's wall clock can move the judged slot between the decision and the shadow
+    // pass: both judge the same tip. With no clock wired (every boot) nothing flips, so any
+    // disagreement is a real one.
+    long shadowNow =
+        wallClockSlot == null ? decisionNow : Math.max(decisionNow, wallClockSlot.getAsLong());
     boolean clockFlipped =
         shadowNow != decisionNow
             && !frontier.wouldRefuseAt(decisionNow, maxAgeSlots)
@@ -6800,10 +6842,7 @@ public final class Mempool {
    */
   private boolean reconciliationIsNoOp(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    long now =
-        wallClockSlot == null
-            ? confirmingSlot
-            : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+    long now = effectiveNow(confirmingSlot);
     if (now < 0) {
       declined(R1Decline.NEGATIVE_SLOT);
       return false; // interval semantics change at negative slots — let the full pass decide

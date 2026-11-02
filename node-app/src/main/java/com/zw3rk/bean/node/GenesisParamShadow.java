@@ -25,11 +25,9 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.node.genesis.GenesisParamInputs;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosParamsSchedule;
 import com.zw3rk.bean.node.perf.MetricsSections;
-import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -45,9 +43,13 @@ import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
- * B1 (shadow only): builds {@link GenesisParamState} on a from-genesis boot and compares it with
- * what each consumer uses, at boot and at each epoch boundary. It logs and counts. It reads from
- * the consumers and writes to none of them, and nothing it computes reaches a decision.
+ * B1 (shadow only): compares {@link GenesisParamState} on a from-genesis boot with what each
+ * consumer uses, at boot and at each epoch boundary. It logs and counts. It reads from the
+ * consumers and writes to none of them, and nothing it computes reaches a decision.
+ *
+ * <p>On a boot whose mempool follows the network's parameters ({@link FromGenesisParamFollower})
+ * the follower owns the state and its fold, and this shadow only reads it ({@link #borrowing}); the
+ * mempool is then compared with the ENACTED view, which is what it runs on.
  *
  * <p>Default on; {@code -Dcardano.bean.genesisparams.shadow=false} switches it off. Every entry
  * point swallows its own failure (counted), so the RATIFY monitor's lock and the follow thread
@@ -65,7 +67,7 @@ final class GenesisParamShadow {
   static final String PROPERTY = "cardano.bean.genesisparams.shadow";
 
   /** The protocol major B1 assumes (shelley-genesis); see {@link #create}. */
-  static final long ASSUMED_MAJOR = 12;
+  static final long ASSUMED_MAJOR = FromGenesisParamFollower.ASSUMED_MAJOR;
 
   private static final int SEEN_CAP = 16_384;
 
@@ -92,6 +94,8 @@ final class GenesisParamShadow {
    * @param mempoolBase the parameters the from-genesis mempool was armed with, or {@code null}
    * @param mempoolMajor the mempool's protocol major
    * @param n2c the array N2C serves
+   * @param mempoolNow the parameters the mempool runs on now, when a {@link
+   *     FromGenesisParamFollower} feeds it ({@code null}: {@code mempoolBase} with the caps)
    */
   record Sources(
       Supplier<byte[]> ratifyHolder,
@@ -102,7 +106,33 @@ final class GenesisParamShadow {
       byte[] n2c,
       LeiosPrototype generation,
       long slotLengthMs,
-      long sizeRb) {}
+      long sizeRb,
+      Supplier<ProtocolParams> mempoolNow) {
+
+    /** Without a following mempool (the frozen from-genesis posture). */
+    Sources(
+        Supplier<byte[]> ratifyHolder,
+        ProtocolParams mempoolBase,
+        RefScriptCapSchedule caps,
+        LeiosParamsSchedule leios,
+        IntSupplier mempoolMajor,
+        byte[] n2c,
+        LeiosPrototype generation,
+        long slotLengthMs,
+        long sizeRb) {
+      this(
+          ratifyHolder,
+          mempoolBase,
+          caps,
+          leios,
+          mempoolMajor,
+          n2c,
+          generation,
+          slotLengthMs,
+          sizeRb,
+          null);
+    }
+  }
 
   /** One disagreement: the update key, B1's value and the consumer's. */
   record Diff(int key, String b1, String consumer) {
@@ -114,6 +144,9 @@ final class GenesisParamShadow {
   private final GenesisParamState state;
   private final String notBuilt;
   private final Sources src;
+
+  /** Whether this shadow folds the state itself; false when a follower owns it. */
+  private final boolean foldsState;
 
   private final Set<Long> seen = new LinkedHashSet<>();
   private final EnumMap<Who, Long> disagreements = new EnumMap<>(Who.class);
@@ -144,9 +177,15 @@ final class GenesisParamShadow {
   }
 
   GenesisParamShadow(GenesisParamState state, String notBuilt, Sources src) {
+    this(state, notBuilt, src, true);
+  }
+
+  private GenesisParamShadow(
+      GenesisParamState state, String notBuilt, Sources src, boolean foldsState) {
     this.state = state;
     this.notBuilt = notBuilt;
     this.src = src;
+    this.foldsState = foldsState;
     for (Who w : Who.values()) {
       disagreements.put(w, 0L);
       disagreeingNow.put(w, 0);
@@ -171,20 +210,27 @@ final class GenesisParamShadow {
     if (!enabled()) {
       return null;
     }
-    GenesisParamState state = null;
-    String why = null;
-    try {
-      if (shelley.protocolMajor() != ASSUMED_MAJOR) {
-        why = "shelley-genesis protocol major " + shelley.protocolMajor() + " is not 12";
-      } else {
-        state =
-            new GenesisParamState(
-                GenesisPParams.build(GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley)));
-      }
-    } catch (IOException | RuntimeException e) {
-      why = e.getMessage() == null ? e.toString() : e.getMessage();
+    FromGenesisParamFollower.Built built =
+        FromGenesisParamFollower.build(shelleyGenesisFile, shelley);
+    return start(new GenesisParamShadow(built.state(), built.why(), src, true));
+  }
+
+  /**
+   * As {@link #create}, reading the state {@code built} that a {@link FromGenesisParamFollower}
+   * folds (or the state nobody follows, when the follower was not armed): this shadow then never
+   * writes it. {@code null} when the shadow is switched off.
+   */
+  static GenesisParamShadow borrowing(
+      FromGenesisParamFollower.Built built, boolean followerFolds, Sources src) {
+    if (!enabled()) {
+      return null;
     }
-    GenesisParamShadow shadow = new GenesisParamShadow(state, why, src);
+    return start(new GenesisParamShadow(built.state(), built.why(), src, !followerFolds));
+  }
+
+  private static GenesisParamShadow start(GenesisParamShadow shadow) {
+    GenesisParamState state = shadow.state;
+    String why = shadow.notBuilt;
     shadow.register();
     if (state == null) {
       LOG.log(System.Logger.Level.INFO, "GENESIS-PARAMS not built: " + why);
@@ -193,7 +239,8 @@ final class GenesisParamShadow {
           System.Logger.Level.INFO,
           "GENESIS-PARAMS assumes every hard fork happens at epoch 0 (shelley protocol major 12 and"
               + " a 24-key dijkstra genesis); bean does not read Test*HardForkAtEpoch. Shadow only:"
-              + " it logs and counts, nothing reads it.");
+              + " it logs and counts (the from-genesis mempool runs on the same state when"
+              + " PPARAMS-SOURCE says source=network).");
       shadow.compareBoot();
     }
     return shadow;
@@ -216,7 +263,9 @@ final class GenesisParamShadow {
     }
     long t0 = System.nanoTime();
     try {
-      state.enact(epoch, updates);
+      if (foldsState) {
+        state.enact(epoch, updates);
+      }
       compareBoundary(epoch);
     } catch (RuntimeException e) {
       failed("boundary " + epoch, e);
@@ -231,7 +280,9 @@ final class GenesisParamShadow {
       return;
     }
     try {
-      state.enactVersion(epoch, version.major(), version.minor());
+      if (foldsState) {
+        state.enactVersion(epoch, version.major(), version.minor());
+      }
     } catch (RuntimeException e) {
       failed("version " + epoch, e);
     }
@@ -243,7 +294,9 @@ final class GenesisParamShadow {
       return;
     }
     try {
-      state.discardAfter(epoch);
+      if (foldsState) {
+        state.discardAfter(epoch);
+      }
     } catch (RuntimeException e) {
       failed("rollback " + epoch, e);
     }
@@ -322,7 +375,11 @@ final class GenesisParamShadow {
       skip(Who.N2C, "no served array");
     }
     ProtocolParams b1 = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));
-    if (src.mempoolBase() != null) {
+    if (src.mempoolNow() != null && src.mempoolNow().get() != null) {
+      // A following mempool runs on the enacted view (every enacted key): compare with that.
+      ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(state.enactedArrayFor(epoch));
+      observe(Who.MEMPOOL, epoch, compareMempool(enacted, src.mempoolNow().get()), boot);
+    } else if (src.mempoolBase() != null) {
       ProtocolParams mp =
           src.caps() != null ? src.caps().applyTo(src.mempoolBase(), epoch) : src.mempoolBase();
       observe(Who.MEMPOOL, epoch, compareMempool(b1, mp), boot);

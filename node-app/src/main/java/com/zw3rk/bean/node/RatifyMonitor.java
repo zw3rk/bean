@@ -243,6 +243,16 @@ public final class RatifyMonitor implements BlockSink {
     this.rolledBackToEpoch = sink == null ? epoch -> {} : sink;
   }
 
+  /** Test seam: the installed rollback hook, so a boot harness can pin what the boot wired. */
+  synchronized java.util.function.LongConsumer rolledBackToEpochSinkForTesting() {
+    return rolledBackToEpoch;
+  }
+
+  /** Test seam: the installed enacted-updates sink, so a boot harness can pin the wiring. */
+  synchronized BiConsumer<Long, List<byte[]>> enactedParameterUpdatesSinkForTesting() {
+    return enactedParameterUpdates;
+  }
+
   /**
    * B1 (shadow only): told the protocol version of each candidate the monitor delivers to its enact
    * consumer, with the same epoch that consumer receives (the ENTERING epoch). Nobody by default. A

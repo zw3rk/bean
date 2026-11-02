@@ -431,6 +431,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
   private void applyDecodedBlock(LedgerPoint point, BlockView block, ConwayBlockBody body) {
     try {
       List<byte[]> ids = new ArrayList<>(blockTxIds(body));
+      final int bodyTxs = ids.size();
       // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is
       // keyed
       // by its ANNOUNCE slot, which equals its announcing RB's own slot (Dijkstra Leios.hs
@@ -460,6 +461,9 @@ public final class MempoolPruneBlockSink implements BlockSink {
               ? ebClosure.resolve(announced.announceSlot(), announced.ebHash())
               : Optional.empty();
       addCertifiedEbTxIds(announced, resolvedClosure, ids);
+      // H1 (count only): the network's verdicts on what it carried, against the mempool's.
+      MempoolParamShadow.observeIncluded(
+          point.slot(), body, List.copyOf(ids.subList(bodyTxs, ids.size())));
       // R1: alongside the confirmed ids, the complete set of inputs this block took from the
       // ledger — or null if any part of it could not be enumerated, which forces the full pass.
       List<Transaction.Input> spent = blockSpentInputsOrNull(body);

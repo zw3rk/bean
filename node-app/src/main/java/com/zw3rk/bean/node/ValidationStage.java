@@ -167,9 +167,9 @@ final class ValidationStage {
     if (ratifyMonitor == null && bootStorage.fromGenesisMempoolBase() != null) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "no RATIFY monitor on this boot — the governed reference-script caps stay at their"
-              + " dijkstra-genesis values; an enacted change is NOT followed"
-              + " (DIJKSTRA-PP31-FROMGENESIS)");
+          "no RATIFY monitor on this boot — the from-genesis mempool's protocol parameters and the"
+              + " governed reference-script caps stay at their genesis values; an enacted change is"
+              + " NOT followed (DIJKSTRA-PP31-FROMGENESIS, BEAN-AR-20260818-23)");
     }
     if (ratifyMonitor == null && leiosParamsSchedule != null) {
       LOG.log(
@@ -306,15 +306,78 @@ final class ValidationStage {
       RefScriptCapSchedule refScriptCapSchedule,
       Mempool mempool,
       com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase) {
+    return enactedUpdatesSink(
+        leiosParamsSchedule, refScriptCapSchedule, mempool, fromGenesisMempoolBase, null);
+  }
+
+  /**
+   * As above, with the from-genesis mempool following the network's parameters through {@code
+   * follower} (OWNER 2026-11-02). The follower hands the mempool every enacted key, the two caps
+   * included, so the caps schedule is fed without its own mempool sink (two writers would hand the
+   * mempool two different parameter sets), and the follower runs after both schedules. {@code null}
+   * keeps the frozen posture above.
+   */
+  static java.util.function.BiConsumer<Long, java.util.List<byte[]>> enactedUpdatesSink(
+      com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule,
+      RefScriptCapSchedule refScriptCapSchedule,
+      Mempool mempool,
+      com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase,
+      FromGenesisParamFollower follower) {
     java.util.function.BiConsumer<Long, java.util.List<byte[]>> caps =
-        refScriptCapSchedule != null && mempool != null && fromGenesisMempoolBase != null
-            ? refScriptCapSchedule.mempoolSink(mempool, fromGenesisMempoolBase)
-            : null;
+        refScriptCapSchedule == null
+            ? null
+            : follower != null
+                ? refScriptCapSchedule::enact
+                : mempool != null && fromGenesisMempoolBase != null
+                    ? refScriptCapSchedule.mempoolSink(mempool, fromGenesisMempoolBase)
+                    : null;
     // Enact reports a skipped key in its own array copy; name only followers installed here.
     if (caps != null) {
       Enact.registerFollower(34, "RefScriptCapSchedule");
       Enact.registerFollower(35, "RefScriptCapSchedule");
     }
+    if (follower != null) {
+      for (int key : FOLLOWED_BY_FROM_GENESIS_MEMPOOL) {
+        Enact.registerFollower(key, "FromGenesisParamFollower (mempool)");
+      }
+    }
+    java.util.function.BiConsumer<Long, java.util.List<byte[]>> schedules =
+        schedulesSink(leiosParamsSchedule, caps);
+    if (follower == null) {
+      return schedules;
+    }
+    return (epoch, updates) -> {
+      RuntimeException failure = null;
+      try {
+        if (schedules != null) {
+          schedules.accept(epoch, updates);
+        }
+      } catch (RuntimeException e) {
+        failure = e;
+      }
+      try {
+        follower.onEnacted(epoch, updates);
+      } catch (RuntimeException e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+      if (failure != null) {
+        throw failure;
+      }
+    };
+  }
+
+  /** The update keys the mempool's {@code ProtocolParams} decodes (B1's mempool comparison). */
+  private static final int[] FOLLOWED_BY_FROM_GENESIS_MEMPOOL = {
+    0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 31, 33, 34, 35, 36, 37
+  };
+
+  private static java.util.function.BiConsumer<Long, java.util.List<byte[]>> schedulesSink(
+      com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule,
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> caps) {
     if (leiosParamsSchedule != null) {
       for (int key = 40; key <= 48; key++) {
         Enact.registerFollower(key, "LeiosParamsSchedule");

@@ -279,6 +279,86 @@ final class ProducerWiring {
     }
   }
 
+  /**
+   * The from-genesis fallback of {@link #blockPackingLimits} and {@link #liveMaxBlockBodySize}: the
+   * parameters the mempool's published forge view was judged under ({@link
+   * Mempool#publishedProtocolParams}), so the body is packed against the same maxBlockBodySize and
+   * block execution-unit budget the network enacted and admission uses; the shelley-genesis scalars
+   * only before the mempool is armed. Supplies {@code null} without a shelley genesis (the snapshot
+   * path, which has served pparams).
+   */
+  static java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams>
+      fromGenesisForgeParams(
+          java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis,
+          Mempool mempool) {
+    com.zw3rk.bean.ledger.conway.ProtocolParams scalars =
+        shelleyGenesis
+            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
+            .orElse(null);
+    if (scalars == null) {
+      return () -> null;
+    }
+    return () -> {
+      com.zw3rk.bean.ledger.conway.ProtocolParams p =
+          mempool == null ? null : mempool.publishedProtocolParams();
+      return p != null ? p : scalars;
+    };
+  }
+
+  /** H1: the opt-in for script-bearing transactions in a from-genesis ranking block. */
+  static final String FROM_GENESIS_RB_PLUTUS_PROPERTY = "cardano.bean.fromgenesis.rbPlutus";
+
+  /** Default OFF until bean's phase-2 verdicts are counted against Haskell's (USAGE.md). */
+  static boolean fromGenesisRbPlutusAllowed() {
+    return Boolean.getBoolean(FROM_GENESIS_RB_PLUTUS_PROPERTY);
+  }
+
+  /**
+   * H1 (count first, then flip): on the from-genesis path the ranking-block execution-unit budget
+   * stays 0 (no redeemer-bearing tx in an RB, the posture of the shelley-genesis scalars) unless
+   * {@code rbPlutus}: the producer has no block validator, and a phase-2 verdict that differs from
+   * Haskell's would sign an invalid RB and lock bean onto a private fork. Such txs go to the EB
+   * overflow, which the network's voters judge before certifying. The body-size cap stays the
+   * network's. Every other path keeps {@code limits}.
+   */
+  static BlockPacker.Limits fromGenesisRbLimits(
+      BlockPacker.Limits limits, boolean fromGenesis, boolean rbPlutus) {
+    if (!fromGenesis || rbPlutus || limits == null) {
+      return limits;
+    }
+    return new BlockPacker.Limits(limits.maxBlockBodySize(), 0L, 0L);
+  }
+
+  /**
+   * The forge's live packing limits: the served pparams (snapshot path), else the from-genesis
+   * mempool's parameters ({@link #fromGenesisForgeParams}) with the H1 ranking-block execution
+   * budget ({@link #fromGenesisRbLimits}). One supplier, read at every forge.
+   */
+  static java.util.function.Supplier<BlockPacker.Limits> forgePackingLimits(
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams> fromGenesis,
+      boolean rbPlutus,
+      java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
+    return () -> {
+      com.zw3rk.bean.ledger.conway.ProtocolParams g = fromGenesis.get();
+      return fromGenesisRbLimits(
+          blockPackingLimits(servedPParams, g, warnedUnavailable),
+          servedPParams == null && g != null,
+          rbPlutus);
+    };
+  }
+
+  static String fromGenesisRbPlutusLine(boolean rbPlutus) {
+    return rbPlutus
+        ? "⚒️  from-genesis RB packing: script-bearing txs ALLOWED in ranking blocks (-D"
+            + FROM_GENESIS_RB_PLUTUS_PROPERTY
+            + "=true): the network's maxBlockExUnits budget"
+        : "⚒️  from-genesis RB packing: script-bearing txs kept OUT of ranking blocks (execution"
+            + " budget 0; they go to the EB overflow) until phase-2 agreement is counted; -D"
+            + FROM_GENESIS_RB_PLUTUS_PROPERTY
+            + "=true allows them";
+  }
+
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits) {
     return packMempoolSnapshotForForge(snapshot, limits, 0);
@@ -4183,12 +4263,18 @@ final class ProducerWiring {
         LOG.log(System.Logger.Level.INFO, probe.legendLine());
       }
     }
-    // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
-    // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).
-    com.zw3rk.bean.ledger.conway.ProtocolParams genesisPParams =
-        shelleyGenesis
-            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
-            .orElse(null);
+    // WP6: the from-genesis producer has no served-pparams CBOR; its packing limits are the
+    // parameters its mempool runs on (the network's, followed per epoch: FromGenesisParamFollower),
+    // or the shelley-genesis scalars before the mempool is armed (the respin announcing RB carries
+    // a FULL normal body).
+    final java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams>
+        genesisPParams = fromGenesisForgeParams(shelleyGenesis, mempool);
+    // H1 (count first, then flip): no script-bearing tx in a from-genesis ranking block unless
+    // -Dcardano.bean.fromgenesis.rbPlutus=true; they go to the EB overflow, as before.
+    final boolean rbPlutus = fromGenesisRbPlutusAllowed();
+    if (servedPParams == null && shelleyGenesis.isPresent()) {
+      LOG.log(System.Logger.Level.INFO, fromGenesisRbPlutusLine(rbPlutus));
+    }
     // NDC-B22: the empty-body counters on /metrics (added names only), once per process: the
     // mempool is shared by every pool of this producer.
     if (com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs() > 0
@@ -4253,7 +4339,8 @@ final class ProducerWiring {
         java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
             new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.function.Supplier<BlockPacker.Limits> liveBlockPackingLimits =
-            () -> blockPackingLimits(servedPParams, genesisPParams, warnedBlockPackingUnavailable);
+            forgePackingLimits(
+                servedPParams, genesisPParams, rbPlutus, warnedBlockPackingUnavailable);
         // WP6: the EB share of THIS forge tick's snapshot — the disjoint overflow the body packing
         // left behind (ebOverflowShare, the packing-split seam). Captured per pool per tick; the
         // announce source below consumes it exactly once (getAndSet), so a forge that never
@@ -4438,7 +4525,7 @@ final class ProducerWiring {
                     forgeableGate,
                     leiosCertSource,
                     protocolMajorForForge,
-                    () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
+                    () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),
                     leiosHeaderMode,
                     leiosHeaderDetector,
                     forgeBody.prebuild()));

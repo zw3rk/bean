@@ -29,11 +29,15 @@ import java.util.function.BooleanSupplier;
  * <p>One daemon platform thread, one {@link Mempool#evictExpired} call per slot. That call takes
  * the mempool monitor like every other mutator and is O(1) when nothing has expired.
  *
- * <p>Only with a wired wall clock. Without one (mainnet's tip-slot fallback) the effective slot
- * moves only with an adopted block, whose prune and revalidate remove the same txs, so the mempool
- * gates the whole prompt eviction off (admissions and this tick): evicting in the window between
- * the slot advance and the prune could take a folded-but-not-yet-drained tx out of the re-admit
- * buffer. The tick then calls into an O(1) no-op; the boot line says which case applies.
+ * <p><b>Inert on every boot since OWNER 2026-11-02 ("align to tip+1").</b> It needs a wired wall
+ * clock, and no boot wires one any more: cardano-node's mempool judges validity at the successor of
+ * its tip and never reads the clock (ouroboros-consensus {@code 2416493b}, {@code
+ * Mempool/Impl/Common.hs} {@code tickLedgerState}). The judged slot then moves only with an adopted
+ * block, whose prune and revalidate remove the same txs, so the mempool gates the whole prompt
+ * eviction off (admissions and this tick): evicting in the window between the slot advance and the
+ * prune could take a folded-but-not-yet-drained tx out of the re-admit buffer. An expired tx leaves
+ * at the next adopted block, as upstream. Without a clock the thread is not started; the boot line
+ * says so. Kept, not deleted, until the owner removes it.
  *
  * <p>Kill switch: {@code -Dcardano.bean.mempool.evictExpiredPromptly=false} turns off the admission
  * check and this tick together. With {@code -Dcardano.bean.mempool.reconcileTimers=true} the tick
@@ -64,9 +68,12 @@ final class MempoolExpiryTicker {
             + ", tick "
             + TICK_MILLIS
             + " ms, wall clock "
-            + (mempool != null && mempool.wallClockWired() ? "wired" : "not wired: inert")
+            + (mempool != null && mempool.wallClockWired()
+                ? "wired"
+                : "not wired: inert, validity follows the tip (tip+1) like upstream; an expired tx"
+                    + " leaves at the next adopted block")
             + ")");
-    if (mempool == null || !Mempool.EVICT_EXPIRED_PROMPTLY_DEFAULT) {
+    if (mempool == null || !Mempool.EVICT_EXPIRED_PROMPTLY_DEFAULT || !mempool.wallClockWired()) {
       return null;
     }
     return start(mempool, running, TICK_MILLIS);
