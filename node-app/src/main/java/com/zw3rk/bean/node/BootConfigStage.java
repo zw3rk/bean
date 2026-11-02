@@ -341,6 +341,17 @@ final class BootConfigStage {
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+    // w44 (rc-2026w44 publishes TxSubmissionLogicV2): which tx-submission inbound logic every
+    // responder runs, from the network's node config (--node-config, else the config.json beside
+    // the shelley genesis), overridable by --txsub-logic / -Dcardano.bean.txsub.logic; upstream's
+    // default V1 when the key is absent. Installed before any responder starts; the boot line
+    // names the version and its source. The configured roots are V2's local roots (fast tier).
+    java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
+    if (targetSpec != null) {
+      txSubmissionRoots.add(target.host() + ":" + target.port());
+    }
+    com.zw3rk.bean.node.relay.TxSubmissionLogicSelection.install(
+        cfg.txSubmissionLogic(), cfg.nodeConfigFile(), shelleyGenesisFile, txSubmissionRoots);
     // K-KPARAM: the Ouroboros security parameter k of the network we are ACTUALLY on. Read from
     // the supplied shelley-genesis, else from the published table for a public Cardano magic, else
     // the boot fails closed — see SecurityParam. It bounds the committed store's deep-rollback
