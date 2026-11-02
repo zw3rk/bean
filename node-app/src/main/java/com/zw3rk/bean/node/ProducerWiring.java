@@ -3984,9 +3984,12 @@ final class ProducerWiring {
             try {
               return forgeSlotClock.startOf(slot).toEpochMilli();
             } catch (RuntimeException outOfRange) {
-              return 0L; // diagnostic only: the window-open stamp reads n/a
+              return 0L; // unknown onset: the window-open stamp reads n/a, the gate judges slots
             }
           });
+      // rc-2026w44: the vote window is judged on wall-clock instants from the announcing slot's
+      // onset (the slot clock above), as upstream's vote timer and its `now > deadline` TooLate.
+      leios.setVoteWallClock(System::currentTimeMillis);
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
       // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch.
       com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(leios::sizeEbTxAt);

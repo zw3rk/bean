@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTiming;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ParamRuleProbe;
@@ -338,19 +339,28 @@ final class W43GraduationReadinessTest {
     assertAgree(r, F3, false, null);
   }
 
+  /**
+   * rc-2026w44: the vote window follows F6 (key 41 = 3800 ms) and F7 (1100 ms) exactly, in
+   * milliseconds, where the fixed rc-2026w43 window bean used before stayed at 3 s + 4 s.
+   */
   @Test
-  void theFixedVoteWindowIgnoresF6AndF7WhileTheWatchSaysSo() throws Exception {
+  void theVoteWindowFollowsF6AndF7InMilliseconds() throws Exception {
     Rig r = new Rig("window");
     quietly(() -> enactAll(r));
     LeiosParams f5 = r.leios.paramsFor(F5);
     LeiosParams f6 = r.leios.paramsFor(F6);
     LeiosParams f7 = r.leios.paramsFor(F7);
-    assertFalse(f5.voteWindowParamDiffers());
+    assertEquals(new LeiosVoteTiming(3_000, 4_000), f5.voteTiming(), "F5 keeps the live window");
+    assertEquals(new LeiosVoteTiming(3_000, 3_800), f6.voteTiming());
+    assertEquals(new LeiosVoteTiming(3_000, 1_100), f7.voteTiming());
     for (LeiosParams p : List.of(f5, f6, f7)) {
-      assertEquals(1_000 + 3, p.fixedVotingOpensAt(1_000));
-      assertEquals(1_000 + 7, p.fixedVoteDeadlineSlot(1_000));
+      assertEquals(1_000 + 3, p.votingOpensAt(1_000), "key 40 stays 1000 ms");
     }
-    assertTrue(f7.voteWindowParamDiffers(), "L_vote = 1100 ms is 2 slots, not upstream's 4 s");
+    assertEquals(1_000 + 7, f5.voteDeadlineSlot(1_000));
+    assertEquals(1_000 + 6, f6.voteDeadlineSlot(1_000), "6.8 s: slot 1006 is the last onset in");
+    assertEquals(1_000 + 4, f7.voteDeadlineSlot(1_000), "4.1 s");
+    assertTrue(f6.voteTiming().within(0, 6_800));
+    assertFalse(f6.voteTiming().within(0, 6_801), "the rounded L_vote = 4 slots would allow it");
   }
 
   @Test

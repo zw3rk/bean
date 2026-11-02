@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosSeatEvidence;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTiming;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -77,8 +78,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * <ol>
  *   <li>bean's <b>currently selected tip IS the announcing RB</b> ({@link
  *       #setSelectedTipSupplier});
- *   <li>the slot is inside the vote window {@code [announce+3, announce+7]} ({@link
- *       LeiosParams#withinVoteWindow});
+ *   <li>the clock is inside the vote window the governed keys 40/41 set, {@code [onset + 3·key40,
+ *       onset + 3·key40 + key41]} in wall-clock milliseconds from the announcing slot's onset
+ *       ({@link #withinVoteWindow}; {@code [announce+3, announce+7]} in slots on the live
+ *       parameters);
  *   <li>the announced EB's <b>closure is held</b> (its tx bodies were fetched — the CIP sink
  *       retention or the demo-wire relay store);
  *   <li>at most once per (pool, announcing RB).
@@ -113,10 +116,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * delivery may be run by another publisher's thread, so an own vote can enter the tally a moment
  * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
- * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
- * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36; {@code >=} when W42 is armed), so the vote
- * window still closes before the first slot that could carry its certificate.
+ * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} on the live
+ * parameters (it follows keys 40/41, {@link #withinVoteWindow}) while certification needs {@code
+ * gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under prototype-2026w35, governed
+ * from prototype-2026w36; {@code >=} when W42 is armed), so the vote window still closes before the
+ * first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -591,7 +595,7 @@ public final class LeiosProducerService {
     return new LeiosEbAdaptiveTracker.Window() {
       @Override
       public long deadlineSlot(long announceSlot) {
-        return paramsAt(announceSlot).fixedVoteDeadlineSlot(announceSlot);
+        return voteDeadlineSlot(announceSlot, null); // the governed window, as the cast gate
       }
 
       @Override
@@ -769,6 +773,23 @@ public final class LeiosProducerService {
 
     synchronized void put(String key, V value) {
       put(HashKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), value);
+    }
+
+    /**
+     * Put {@code value.get()} unless {@code key} is present. The supplier runs OUTSIDE this map's
+     * monitor (it may read the chain tip, and a thread holding a chain lock may be waiting on this
+     * map), so two racing callers may both compute; the first put wins.
+     */
+    void putIfAbsent(byte[] key, java.util.function.Supplier<V> value) {
+      if (containsKey(key)) {
+        return;
+      }
+      V computed = value.get();
+      synchronized (this) {
+        if (!entries.containsKey(HashKey.wrap(key))) {
+          put(HashKey.of(key), computed);
+        }
+      }
     }
 
     private void put(HashKey key, V value) {
@@ -1566,6 +1587,13 @@ public final class LeiosProducerService {
     // first-writer-wins; 0 means "not yet".
     volatile long announceSeenMillis;
     volatile long closureHeldMillis;
+
+    /**
+     * The governed vote timing this EB was acquired under ({@link #voteTimingFor}): read from the
+     * tip's parameters when its closure arrived, as upstream arms its vote timer on {@code
+     * AcquiredEbTxs}. {@code null} until the closure is known to be acquired; first writer wins.
+     */
+    volatile LeiosVoteTiming acquiredVoteTiming;
 
     RbContext(
         long announceSlot,
@@ -2740,6 +2768,7 @@ public final class LeiosProducerService {
           && trackAnnounceSlot(demoClosureCountedSlots, slot)) {
         ebsReceived.incrementAndGet();
       }
+      noteClosureAcquired(slot, ebHash); // upstream reads the vote timing at AcquiredEbTxs
       next.onEbTxs(slot, ebHash, txs);
     };
   }
@@ -2751,7 +2780,11 @@ public final class LeiosProducerService {
    */
   public void setParamsSource(java.util.function.LongFunction<LeiosParams> source) {
     this.paramsForEpoch = java.util.Objects.requireNonNull(source, "source");
-    voteWindowWatch.register();
+    LeiosVoteWindowWatch watch = voteWindowWatch;
+    watch.register();
+    LOG.log(
+        watch.overridden() ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        watch.describe());
     closureLatency.register();
   }
 
@@ -2779,7 +2812,8 @@ public final class LeiosProducerService {
       return 0L;
     }
     try {
-      return clock.applyAsLong(paramsAt(announceSlot).fixedVotingOpensAt(announceSlot));
+      long onset = clock.applyAsLong(announceSlot);
+      return onset == 0L ? 0L : voteTimingAt(announceSlot, null).opensAtMillis(onset);
     } catch (RuntimeException unknown) {
       return 0L; // a diagnostic never throws into the vote path: readyBeforeWindow reads n/a
     }
@@ -2819,8 +2853,154 @@ public final class LeiosProducerService {
     return closureLatency;
   }
 
-  /** Says once per epoch when the governed vote window differs from the fixed one voted by. */
-  private final LeiosVoteWindowWatch voteWindowWatch = new LeiosVoteWindowWatch();
+  /**
+   * The vote-window override ({@value LeiosVoteWindowWatch#OPENS_PROPERTY}, {@value
+   * LeiosVoteWindowWatch#WINDOW_PROPERTY}; both unset by default, so the governed window is voted
+   * by) and its once-per-epoch report when it differs from the governed one.
+   */
+  private volatile LeiosVoteWindowWatch voteWindowWatch =
+      LeiosVoteWindowWatch.fromSystemProperties();
+
+  /** Test seam: replace the vote-window override (production reads the system properties). */
+  void setVoteWindowWatch(LeiosVoteWindowWatch watch) {
+    this.voteWindowWatch = java.util.Objects.requireNonNull(watch, "watch");
+  }
+
+  /**
+   * The wall clock the vote window is judged by, in epoch milliseconds, or {@code null}: then a
+   * decision is judged at the onset of the slot it is made in ({@link
+   * LeiosVoteTiming#withinAtSlotOnset}). Production installs it with {@link #setSlotStartMillis}'s
+   * slot clock ({@link #setVoteWallClock}); the window is then compared as instants, as upstream.
+   */
+  private volatile java.util.function.LongSupplier voteWallClock;
+
+  /** The selected tip's slot, or {@code -1} when unknown ({@link #setSelectedTipSlotSupplier}). */
+  private volatile java.util.function.LongSupplier selectedTipSlot = () -> -1L;
+
+  /**
+   * EB hash → the governed vote timing in force at the tip when its closure arrived (first arrival
+   * wins). Upstream arms each EB's vote timer when the closure is acquired ({@code AcquiredEbTxs})
+   * and reads the timing from {@code ChainDB.getCurrentLedger} at that moment ({@code
+   * LeiosVoting.hs:179-196}), so an EB announced by the first block of an epoch whose closure was
+   * already here while the tip was the last block of the previous epoch keeps the previous epoch's
+   * keys 40/41. Count-bounded like the other EB-keyed maps.
+   */
+  private final BoundedEbMap<LeiosVoteTiming> acquiredVoteTiming = new BoundedEbMap<>();
+
+  /** Install the wall clock the vote window is judged by ({@code null}: slot-onset judging). */
+  public void setVoteWallClock(java.util.function.LongSupplier wallMillis) {
+    this.voteWallClock = wallMillis;
+  }
+
+  /** Wire the selected tip's slot ({@code -1} = unknown); the acquisition timing reads it. */
+  public void setSelectedTipSlotSupplier(java.util.function.LongSupplier tipSlot) {
+    this.selectedTipSlot = tipSlot == null ? () -> -1L : tipSlot;
+  }
+
+  /**
+   * The governed vote timing in force at the selected tip, or in {@code fallbackSlot}'s epoch when
+   * the tip is unknown: {@code getLeiosVoteTiming (ledgerState tip)}. The tip ledger's parameters
+   * are those of the tip block's epoch (enactment happens at the boundary into it).
+   */
+  private LeiosVoteTiming governedTimingAtTip(long fallbackSlot) {
+    long tip;
+    try {
+      tip = selectedTipSlot.getAsLong();
+    } catch (RuntimeException unknown) {
+      tip = -1L;
+    }
+    return paramsAt(tip >= 0 ? tip : fallbackSlot).voteTiming();
+  }
+
+  /**
+   * The closure of the EB {@code ebHash} announced at {@code announceSlot} has arrived: record the
+   * timing at the tip now, once. Called on every arrival path (the CIP sink, the relay-store
+   * deposit) and, as a backstop, the first time a vote gate finds the closure held.
+   */
+  void noteClosureAcquired(long announceSlot, byte[] ebHash) {
+    if (ebHash == null) {
+      return;
+    }
+    acquiredVoteTiming.putIfAbsent(ebHash, () -> governedTimingAtTip(announceSlot));
+  }
+
+  /**
+   * The governed vote timing for {@code ctx} (before any override): the timing recorded when its
+   * closure was acquired, pinned on the context; until then the timing in force in the announcing
+   * slot's epoch, which is what it will be unless the tip crosses an epoch boundary that changed
+   * keys 40/41 before the closure arrives.
+   */
+  LeiosVoteTiming governedVoteTiming(RbContext ctx) {
+    LeiosVoteTiming pinned = ctx.acquiredVoteTiming;
+    if (pinned != null) {
+      return pinned;
+    }
+    LeiosVoteTiming acquired = acquiredVoteTiming.get(ctx.ebHash);
+    if (acquired != null) {
+      ctx.acquiredVoteTiming = acquired;
+      return acquired;
+    }
+    return paramsAt(ctx.announceSlot).voteTiming();
+  }
+
+  /** The vote timing {@code ctx} is voted by: the governed one unless the override pins it. */
+  LeiosVoteTiming voteTimingFor(RbContext ctx) {
+    return voteWindowWatch.effective(governedVoteTiming(ctx));
+  }
+
+  /**
+   * As {@link #voteTimingFor} where no context exists yet (the announcement intake, the E35
+   * tracker): the acquisition timing if the closure is already here, else the announcing epoch's.
+   */
+  private LeiosVoteTiming voteTimingAt(long announceSlot, byte[] ebHash) {
+    LeiosVoteTiming acquired = ebHash == null ? null : acquiredVoteTiming.get(ebHash);
+    return voteWindowWatch.effective(
+        acquired != null ? acquired : paramsAt(announceSlot).voteTiming());
+  }
+
+  /** The last slot whose onset is not past {@code ctx}'s vote deadline (sweeps, diagnostics). */
+  long voteDeadlineSlot(RbContext ctx) {
+    return voteTimingFor(ctx).deadlineSlot(ctx.announceSlot, slotLengthAt(ctx.announceSlot));
+  }
+
+  /**
+   * As {@link #voteDeadlineSlot(RbContext)} by announce slot and EB hash ({@code null}: unknown).
+   */
+  public long voteDeadlineSlot(long announceSlot, byte[] ebHash) {
+    return voteTimingAt(announceSlot, ebHash)
+        .deadlineSlot(announceSlot, slotLengthAt(announceSlot));
+  }
+
+  private long slotLengthAt(long slot) {
+    return paramsAt(slot).slotLengthMs();
+  }
+
+  /**
+   * Whether a vote for {@code ctx} may be cast now, judged at the slot {@code nowSlot}: with a wall
+   * clock wired, {@code opensAt <= now <= deadline} on the instants ({@code LeiosVoting.hs}: the
+   * timer fires at {@code voteAt}, {@code now > deadline} is TooLate); without one, at the onset of
+   * {@code nowSlot}. On the live parameters (1000/4000 ms) both open at {@code announce+3} and both
+   * accept a decision at the onset of {@code announce+7}; the instant rule refuses one later inside
+   * that slot (upstream's deadline is onset + 7 s), which the fixed rc-2026w43 slot window bean
+   * used before accepted.
+   */
+  boolean withinVoteWindow(RbContext ctx, long nowSlot) {
+    LeiosVoteTiming timing = voteTimingFor(ctx);
+    java.util.function.LongSupplier wall = voteWallClock;
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (wall != null && start != null) {
+      long onset;
+      try {
+        onset = start.applyAsLong(ctx.announceSlot);
+      } catch (RuntimeException unknown) {
+        onset = 0L;
+      }
+      if (onset > 0) {
+        return timing.within(onset, wall.getAsLong());
+      }
+    }
+    return timing.withinAtSlotOnset(ctx.announceSlot, nowSlot, slotLengthAt(ctx.announceSlot));
+  }
 
   /** The Leios parameters in force at {@code slot} — those of its epoch (L-GOVPARAM). */
   LeiosParams paramsAt(long slot) {
@@ -3189,6 +3369,7 @@ public final class LeiosProducerService {
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
         ebTxsByHash.put(ebId, captured);
+        noteClosureAcquired(slot, ebId); // upstream reads the vote timing at AcquiredEbTxs
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
@@ -3329,7 +3510,7 @@ public final class LeiosProducerService {
             long sweptSlot = lastSweptSlot.get();
             if (acquirer != null
                 && sweptSlot != Long.MIN_VALUE
-                && sweptSlot <= paramsAt(rbSlot).fixedVoteDeadlineSlot(rbSlot)
+                && sweptSlot <= voteDeadlineSlot(rbSlot, announcedEbHash)
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
@@ -3592,7 +3773,7 @@ public final class LeiosProducerService {
         .values()
         .forEach(
             ctx -> {
-              long deadline = paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot);
+              long deadline = voteDeadlineSlot(ctx);
               if (now <= deadline
                   && ctx.voteLedger == null
                   && ctx.announcerWaitStartMillis != 0
@@ -4798,9 +4979,10 @@ public final class LeiosProducerService {
   /**
    * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
    * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
-   * {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most once per
-   * (pool, RB). Each cast vote is offered to the local tally (counts toward quorum) and diffused
-   * over the demo wire.
+   * governed vote window ({@link #withinVoteWindow}: {@code [onset + 3·key40, onset + 3·key40 +
+   * key41]}, {@code [announce+3, announce+7]} in slots on the live parameters), with the announced
+   * EB's closure held; at most once per (pool, RB). Each cast vote is offered to the local tally
+   * (counts toward quorum) and diffused over the demo wire.
    */
   private void tryVoteRespin(long now) {
     closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
@@ -4820,11 +5002,10 @@ public final class LeiosProducerService {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
     LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
-    LeiosParams voteParams = paramsAt(ctx.announceSlot);
-    // Says once per epoch if the governed keys 40/41 imply another window than the fixed one.
-    voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), voteParams);
-    if (!voteParams.withinFixedVoteWindow(ctx.announceSlot, now)) {
-      return; // before the 3-slot wait, or past the +7 deadline (TooLate)
+    // Says once per epoch if the override pins another window than the governed one.
+    voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), governedVoteTiming(ctx));
+    if (!withinVoteWindow(ctx, now)) {
+      return; // before 3·key40, or past the key-41 deadline (TooLate: now > deadline)
     }
     captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
@@ -4834,6 +5015,8 @@ public final class LeiosProducerService {
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
     if (ctx.closureHeldMillis == 0) {
       ctx.closureHeldMillis = System.currentTimeMillis(); // P1: first moment the closure was held
+      // Backstop for a closure that arrived by a path no hook saw: it is acquired by now.
+      noteClosureAcquired(ctx.announceSlot, ctx.ebHash);
       List<byte[]> closure = heldClosureBytes(ctx);
       int txs = closure == null ? 0 : closure.size();
       long bytes = 0;
@@ -4897,8 +5080,7 @@ public final class LeiosProducerService {
       // clock now and re-judge the window before reserving. A vote reserved on the stale timestamp
       // could land past the deadline; the window is rechecked, the vote is not cast.
       long postCheckNow = voteClock != null ? voteClock.getAsLong() : lastVotePulseSlot.get();
-      if (postCheckNow >= 0
-          && !paramsAt(ctx.announceSlot).withinFixedVoteWindow(ctx.announceSlot, postCheckNow)) {
+      if (postCheckNow >= 0 && !withinVoteWindow(ctx, postCheckNow)) {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -5011,8 +5193,7 @@ public final class LeiosProducerService {
         long castMillis = System.currentTimeMillis();
         votesCast.incrementAndGet();
         if (reserved.isEmpty()) { // the first seat of this EB: one margin sample per voted EB
-          closureLatency.voteMargin(
-              paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot) - now);
+          closureLatency.voteMargin(voteDeadlineSlot(ctx) - now);
         }
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.

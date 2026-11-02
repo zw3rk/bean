@@ -316,10 +316,13 @@ Mempool capacity, in bytes:
 Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 - `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
-  `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43` and `rc-2026w43` are aliases
-  for the same assertion: rc-2026w43 is byte- and rule-identical to the W42 line, so there is no
-  separate W43 generation. `w43` against a genesis of any other shape refuses boot, like a
-  contradicting `w42`; an unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
+  `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43`, `rc-2026w43`, `w44`,
+  `2026w44` and `rc-2026w44` are aliases for the same assertion: rc-2026w43 is byte- and
+  rule-identical to the W42 line, and rc-2026w44 changes no genesis, wire or ledger rule (no
+  respin), so there is no separate W43 or W44 generation. What rc-2026w44 changed in behaviour, the
+  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`
+  or `w44` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
+  unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
   assert the 16-key W36 document. The property does not select a generation: unset, the key count
   decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
   of this build. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored. W42 arms from a 24-key
@@ -336,18 +339,39 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
-  (rc-2026w42 line (w42, w43) · …)`.
+  (rc-2026w42 line (w42, w43, w44) · …)`.
 
-### Vote window, governed EB limits and closure latency (rc-2026w43)
+### Vote window, governed EB limits and closure latency (rc-2026w44)
 
-- **Vote window.** Bean casts and judges votes inside upstream's fixed window: it opens at
-  `announce + 3 s` and its deadline is `announce + 3 s + 4 s` (3 and 4 slots on the 1 s Leios
-  slot; `LeiosVoting.hs` `lHdrWait`/`lVoteWindow`, which ignore the governed keys 40 and 41).
-  The deadline slot is inside bean's window; announce+8 is TooLate. On the live parameters
-  (key 40 = 1000 ms, key 41 = 4000 ms) the governed and the fixed window are the same. When they
-  differ (a governed change of key 40 or 41, for example graduation step F6/F7), bean logs one
-  WARNING per epoch and sets the gauge `bean_leios_vote_window_param_differs` to 1 (counter
-  `bean_leios_vote_window_param_differs_epochs_total`). It still votes by the fixed window.
+- **Vote window.** Bean casts by the window the protocol parameters set, as upstream does from
+  rc-2026w44 (`LeiosVoteTiming` in `LeiosDemoTypes.hs`, `LeiosVoting.hs`). It opens `3 × key 40`
+  (`leiosAnnouncementPeriodLength`) after the onset of the announcing slot and its deadline is
+  `key 41` (`leiosVotePeriodLength`) later, both in milliseconds and compared as wall-clock
+  instants. A vote at the deadline instant is in time; one millisecond later is TooLate. The keys
+  are read from the tip's parameters when the EB's closure arrives (upstream reads
+  `ChainDB.getCurrentLedger` on `AcquiredEbTxs`); before that, the announcing epoch's are used.
+  - On the live parameters (key 40 = 1000 ms, key 41 = 4000 ms, 1 s slots) the window is
+    `[onset + 3 s, onset + 7 s]`. It opens at `announce+3`, as before. The one change from the
+    fixed rc-2026w43 window bean used until now is the end: that window accepted all of slot
+    `announce+7` (up to onset + 8 s), and now a vote after onset + 7 s is TooLate, as upstream's.
+  - A governed change moves it exactly: key 41 = 3800 ms (graduation F6) ends it at onset + 6.8 s,
+    key 41 = 1100 ms (F7/F8) at onset + 4.1 s, and a raised key 40 opens it later.
+  - Slot-granular consumers (the missed-window sweep, the vote ledger, the announcement-triggered
+    acquisition, the E35 tracker, `bean_leios_vote_deadline_margin_slots`) use the last slot whose
+    onset is not past the deadline, `announce + ⌊(3 × key40 + key41) / slot length⌋`
+    (`announce+7` on the live parameters, `announce+6` at F6).
+  - **Override (default off).** `-Dcardano.bean.leios.vote.opensMs=<ms>` pins the opening and
+    `-Dcardano.bean.leios.vote.windowMs=<ms>` the length; an unset one stays governed. The opening
+    can only be delayed: a value below `3 × key 40` is not used, because it would vote inside the
+    equivocation wait. A malformed or negative value refuses boot. The boot logs the setting
+    (`🌿 [leios] vote window: governed …` or `… vote window OVERRIDE …`). While the pinned window
+    differs from the governed one bean logs one WARNING per epoch and sets the gauge
+    `bean_leios_vote_window_param_differs` to 1 (counter
+    `bean_leios_vote_window_param_differs_epochs_total`). Without an override both stay 0. Until
+    this release the gauge meant the opposite: the governed window differing from the fixed one.
+  - The vote pulse still runs at most every 250 ms, aligned to slot boundaries, so a window that
+    opens or closes inside a slot (a key 40 or 41 that is not a whole number of seconds) is judged
+    up to 250 ms late at its opening.
 - **Key 45 above 600,000 B.** An enacted `maxEndorserBlockReferencesSize` above the wire ceiling
   (graduation steps F4/F5) does not stop the node, unlike the stock node. The EB limits (keys 45
   and 46) stay at the last valid values from that epoch on, the other keys follow, and bean logs an

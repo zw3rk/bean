@@ -56,13 +56,14 @@ import java.util.function.Consumer;
  *       non-vote — so this is protocol-prescribed, <b>not votable</b> (excluded from the
  *       denominator exactly like {@code CATCHUP_EXPIRED}), never an actionable miss.
  *   <li>{@code LATE_ANNOUNCE} — the announcement was first observed in its deadline slot itself
- *       ({@code seenSlot == announce+7}) and the service labelled the non-vote {@code
- *       window-missed}. Upstream {@code LeiosVoting.hs} measures the deadline as the instant
- *       {@code onset(announce) + lHdrWait + lVoteWindow} (lines 206-207: 3 s + 4 s) and refuses a
- *       vote when {@code now > deadline} (line 332, 374: {@code TooLate}); a block first seen
- *       anywhere inside the deadline slot is already past that instant, so the non-vote is
- *       spec-prescribed. Seen the slot before ({@code seenSlot == deadline-1}) it is still a
- *       genuine {@code OTHER}. <b>Not votable</b>, like {@code CATCHUP_EXPIRED}.
+ *       ({@code seenSlot == announce+7} on the live parameters) and the service labelled the
+ *       non-vote {@code window-missed}. Upstream {@code LeiosVoting.hs} measures the deadline as
+ *       the instant {@code onset(announce) + 3·key40 + key41} (rc-2026w44: from the protocol
+ *       parameters; 3 s + 4 s live) and refuses a vote when {@code now > deadline} ({@code
+ *       TooLate}, ouroboros-consensus {@code 2416493b} lines 321, 377); a block first seen inside
+ *       the deadline slot is past that instant whenever the deadline falls on its onset, so the
+ *       non-vote is spec-prescribed. Seen the slot before ({@code seenSlot == deadline-1}) it is
+ *       still a genuine {@code OTHER}. <b>Not votable</b>, like {@code CATCHUP_EXPIRED}.
  *   <li>{@code NO_CLOSURE_LADDER_EXHAUSTED} — every throwaway-connection rung failed (the puller
  *       gave up).
  *   <li>{@code NO_CLOSURE_TIMEOUT} — the closure never arrived by window close + the salvage
@@ -197,6 +198,21 @@ public final class LeiosVoteLedger
   }
 
   private final LeiosParams params;
+
+  /**
+   * The last slot a vote for an EB is in time, by (announce slot, EB hash): the producer's governed
+   * window ({@link LeiosProducerService#voteDeadlineSlot(long, byte[])}) once wired, so a row
+   * closes exactly when the vote gate's window does. Until then the boot parameters' governed
+   * window.
+   */
+  private volatile DeadlineSource deadlineSource;
+
+  /** The vote-deadline slot of an announced EB ({@code ebHash} may be {@code null}). */
+  @FunctionalInterface
+  public interface DeadlineSource {
+    long deadlineSlot(long announceSlot, byte[] ebHash);
+  }
+
   private final Path csvPath;
   private final Consumer<String> rowSink;
   private final Clock clock;
@@ -280,10 +296,28 @@ public final class LeiosVoteLedger
   private LeiosVoteLedger(
       LeiosParams params, Consumer<String> rowSink, Clock clock, String network) {
     this.params = params;
+    this.deadlineSource = (announceSlot, ebHash) -> params.voteDeadlineSlot(announceSlot);
     this.csvPath =
         MetricsCsvPath.fromProperty(VOTE_LEDGER_CSV_PROPERTY, network, VOTE_LEDGER_CSV_BASE);
     this.rowSink = rowSink != null ? rowSink : this::appendToFile;
     this.clock = clock;
+  }
+
+  /** Follow the producer's vote window ({@code null} restores the boot parameters' window). */
+  public void setDeadlineSource(DeadlineSource source) {
+    this.deadlineSource =
+        source != null ? source : (announceSlot, ebHash) -> params.voteDeadlineSlot(announceSlot);
+  }
+
+  /** The deadline slot of {@code row}: the window the vote gate judges it by. */
+  private long deadlineOf(Row row) {
+    byte[] eb;
+    try {
+      eb = HEX.parseHex(row.ebHex);
+    } catch (IllegalArgumentException notHex) {
+      eb = null;
+    }
+    return deadlineSource.deadlineSlot(row.announceSlot, eb);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -470,7 +504,7 @@ public final class LeiosVoteLedger
           row.seenSlot = slot;
           row.seenApprox = true;
         }
-        long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
+        long deadline = deadlineOf(row);
         long closeSlot = deadline + 1;
         if (slot < closeSlot) {
           continue; // window still open — NEVER finalize early (a late closure can flip it)
@@ -512,7 +546,7 @@ public final class LeiosVoteLedger
         Row row = it.next().getValue();
         it.remove();
         rbBySlot.remove(row.announceSlot, row.rbHex);
-        long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
+        long deadline = deadlineOf(row);
         boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
         if (row.voted || windowClosed) {
           finalizeRow(row, deadline, "shutdown-flush");
@@ -728,7 +762,7 @@ public final class LeiosVoteLedger
     Row row = it.next().getValue();
     it.remove();
     rbBySlot.remove(row.announceSlot, row.rbHex);
-    long deadline = params.fixedVoteDeadlineSlot(row.announceSlot);
+    long deadline = deadlineOf(row);
     boolean windowClosed = lastKnownSlot != UNSET && lastKnownSlot > deadline;
     if (row.voted || windowClosed) {
       finalizeRow(row, deadline, "evicted-pending-overflow");
