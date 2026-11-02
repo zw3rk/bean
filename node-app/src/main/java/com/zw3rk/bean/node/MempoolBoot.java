@@ -194,11 +194,11 @@ final class MempoolBoot {
     // the tip of the state it validates against, so it must know that tip from the first
     // admission. A from-genesis restart over a stored chain left it at -1 (Origin, judged at slot
     // 0) until the first followed block, and a snapshot boot with a resumed overlay at the
-    // snapshot. The live UTxO view's point when there is one, else the chain tip; nothing on an
-    // empty chain (Origin is already -1).
-    com.zw3rk.bean.ledger.conway.LedgerPoint clockTip =
-        utxoPresent && utxoPoint != null ? utxoPoint : tipPoint;
-    if (clockTip != null && clockTip.slot() >= 0) {
+    // snapshot. The live UTxO view's point when there is one, else the chain tip. An empty chain
+    // store is Origin whatever point the genesis-seeded view reports: left at -1.
+    if (tipPoint != null) {
+      com.zw3rk.bean.ledger.conway.LedgerPoint clockTip =
+          utxoPresent && utxoPoint != null && utxoPoint.slot() >= 0 ? utxoPoint : tipPoint;
       mempool.setCurrentSlot(clockTip.slot());
     }
     com.zw3rk.bean.ledger.conway.LedgerPoint seed =

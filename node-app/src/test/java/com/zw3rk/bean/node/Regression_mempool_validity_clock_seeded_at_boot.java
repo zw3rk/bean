@@ -58,6 +58,10 @@ final class Regression_mempool_validity_clock_seeded_at_boot {
       Mempool m = Mempool.witnessesValid(1 << 20);
       MempoolBoot.seedMempoolReadiness(m, empty, null, true, Mempool.ORIGIN);
       assertEquals(0L, m.currentSlot(), "Origin judges at minimumPossibleSlotNo");
+      // A genesis-seeded view may report slot 0; an empty store is still Origin.
+      Mempool g = Mempool.witnessesValid(1 << 20);
+      MempoolBoot.seedMempoolReadiness(g, empty, null, true, new LedgerPoint(0L, new byte[32]));
+      assertEquals(0L, g.currentSlot(), "not judged at 1 before the first block");
     }
   }
 }

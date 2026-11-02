@@ -154,9 +154,11 @@ final class Regression_ar04_forge_validity_interval_at_slot {
         tip.put(in, UtxoEntry.ofCoin(5_000));
       }
     }
-    // slot -1 ("unknown") so admission's own interval check is a no-op: the point of this regression
-    // is what happens AFTER admission, when the clock has moved and nothing re-checked.
+    // A tip at 49 (judged at 50, tip+1) admits every candidate here (invalid_before 50, TTL 100):
+    // the point of this regression is what happens AFTER admission, when the forge judges at its
+    // own slot. (It used to rely on slot -1 skipping the check; Origin now judges at slot 0.)
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    mempool.setCurrentSlot(49);
     for (Mempool.Tx tx : decoded) {
       assertTrue(mempool.add(tx), "fixture: the mempool admits the candidate");
     }

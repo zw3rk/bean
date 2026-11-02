@@ -451,7 +451,9 @@ final class NodeFollowerTest {
     NodeFollower.adoptDecodedBlock(
         chainDb, new RecordingSink(), mempool, null, header, decoded, timer);
 
-    assertEquals(31, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
+    // The tip moved to the adopted block (31); the mempool judges at its successor (tip+1, OWNER
+    // 2026-11-02, as cardano-node's tickLedgerState).
+    assertEquals(32, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
     assertEquals(1, timer.count(StageTimer.Stage.MEMPOOL), "mempool maintenance timed once");
     chainDb.close();
   }
