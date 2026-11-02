@@ -255,9 +255,56 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         // observation only
       }
     }
+    SignersListener signers = signersListener;
+    if (signers != null && network && valid && certifyingSlot >= 0) {
+      try { // w44 adaptive endorsements: who signed, as votes bean may not have heard itself
+        List<Integer> ids =
+            signerIds != null
+                ? signerIds
+                : com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
+                    .voterIds(c.committee().size());
+        signers.signers(parentAnnounceHash, signerWeights(c.committee(), ids));
+      } catch (RuntimeException ignored) {
+        // observation only
+      }
+    }
     return network
         ? journaled(epoch, parentSlot, parentAnnounceHash, certBytes, c, verdict)
         : verdict;
+  }
+
+  /** The signers' pool ids (hex) to their weight, a share of total active stake. */
+  static java.util.Map<String, Double> signerWeights(
+      com.zw3rk.bean.consensus.leios.LeiosCommittee committee, List<Integer> ids) {
+    java.util.Map<String, Double> out = new java.util.HashMap<>();
+    long total = committee.totalActiveStake();
+    if (total <= 0) {
+      return out;
+    }
+    for (int id : ids) {
+      committee
+          .member(id)
+          .ifPresent(
+              m ->
+                  out.putIfAbsent(
+                      java.util.HexFormat.of().formatHex(m.poolId()),
+                      (double) m.stake() / (double) total));
+    }
+    return out;
+  }
+
+  /** w44 adaptive endorsements: told of the signers of every VALID network certificate. */
+  private volatile SignersListener signersListener;
+
+  /** Told of a VALID network certificate's signers: pool id hex to weight. */
+  @FunctionalInterface
+  public interface SignersListener {
+    void signers(byte[] announcerHash, java.util.Map<String, Double> weights);
+  }
+
+  /** Attach the listener ({@code null} turns it off). Observation only. */
+  public void setSignersListener(SignersListener listener) {
+    this.signersListener = listener;
   }
 
   /** WS93: forget the evidence from certificates in blocks after {@code slot}. */

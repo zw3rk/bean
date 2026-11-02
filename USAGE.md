@@ -378,6 +378,43 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
+### EB sizing and adaptive endorsements (rc-2026w44)
+
+The upstream controller (ouroboros-consensus `2416493b`, `LeiosAdaptiveEndorsements.hs`) scales
+every EB capacity component this node forges under: `maxEndorserBlockTxsSize`, both
+`maxEndorserBlockExUnits` budgets, `maxRefScriptSizePerEndorserBlock` and the references capacity
+of `maxEndorserBlockReferencesSize`. Each sample is the next block after an announcement, while
+caught up. The error is `max(-1, (participation - alive) / (alive - tau))`. The filter uses gain 2,
+attack 0.1, release 0.03 and min scale 0.1 over a 20-sample alive window. Validation, the mempool
+and voting keep the unscaled parameters.
+
+- **Default: the network decides.** bean reads `LeiosAdaptiveEndorsements` from `config.json`
+  beside the shelley genesis, or from `-Dcardano.bean.nodeConfig=<file>`. An absent key, `null` or
+  `Enabled: false` forges as before. Any other object turns the controller on. `Enabled` defaults
+  to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default to upstream's.
+  The w44 testnet config turns it on.
+- **Explicit flags win.** `-Dcardano.bean.forge.ebAdaptive=upstream` turns the controller on
+  whatever the config says. Explicit caps then still bind, and the smaller limit wins.
+  `ebAdaptive=apply|shadow|off` keep the E35 modes. Without the flag (or with `auto`), fixed caps
+  keep the forge unchanged: `ebMaxTxs`, `ebMaxClosureBytes`, `ebClosureBytesRange` and
+  `ebTxCountRange`. When the config turns the controller on but these flags override it, the
+  controller runs in SHADOW: it samples and logs, and never scales.
+- **Boot line.** `📐 eb-sizing: effective=<upstream|upstream+caps|fixed-caps|e35-apply|protocol>
+  upstream=<apply|shadow|off> … — <why>`. It is a WARNING when flags override the network config.
+- **Votes.** bean's participation for an RB is the union, per pool, of the votes bean accepted
+  itself and the signers of any valid certificate for that RB seen on the chain. Both are lower
+  bounds on what the network saw, because bean hears votes from far fewer peers than a Haskell node
+  does. Caught up means the tip is within `…upstream.caughtUpSlots` (default 1200) slots of the wall
+  clock. The certificate in the block that triggers a sample is waited for up to
+  `…upstream.certWaitMs` (default 1500 ms).
+- **Instrumentation.** `-Dcardano.bean.forge.ebAdaptive.upstream.trace=true` logs one
+  `📐 eb-upstream:` line per sample (participation, alive, tau, margin, filtered, scale), and one
+  `📐 eb-upstream forge:` line per body build while the scale is below 1. A summary line is always
+  logged every 5 minutes. The `forge-eb-upstream` metrics section is always on:
+  `bean_forge_eb_upstream_{scale,would_scale,filtered_error,participation,alive,margin_share}` and
+  `bean_forge_eb_upstream_samples_total{certifiable}`. The constants can be overridden with
+  `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
+
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
 The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,

@@ -638,6 +638,54 @@ public final class LeiosProducerService {
     return Optional.of(new LeiosEbAdaptiveTracker.Size(closure.size(), bytes));
   }
 
+  /**
+   * w44 adaptive endorsements ({@code LeiosVoteState.queryVoters}): bean's own accepted voters of
+   * the announcing RB, pool id hex to weight (share of total stake). Empty when the RB is unknown
+   * or has no votes.
+   */
+  public Map<String, Double> ebVoterWeights(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    return ctx == null ? Map.of() : ctx.voterWeights();
+  }
+
+  /** w44 adaptive endorsements: whether the block {@code rbHash} announced an EB. */
+  public boolean announcesEb(byte[] rbHash) {
+    return byRbHash.containsKey(HashKey.wrap(rbHash));
+  }
+
+  /** w44 adaptive endorsements: {@code minCertificationGap} in force at {@code slot}, in slots. */
+  public long minCertificationGapAt(long slot) {
+    return paramsAt(slot).minCertificationGap();
+  }
+
+  /**
+   * w44 adaptive endorsements: the quorum threshold τ in force at {@code slot}, or empty while no
+   * committee is seated (upstream {@code leiosCommitteeOfTip} is then {@code Nothing}).
+   */
+  public java.util.OptionalDouble quorumThresholdAt(long slot) {
+    if (committeeState.committee().size() == 0) {
+      return java.util.OptionalDouble.empty();
+    }
+    LeiosParams p = paramsAt(slot);
+    return java.util.OptionalDouble.of((double) p.tauNum() / (double) p.tauDen());
+  }
+
+  /** w44 adaptive endorsements: told of the signers of every VALID network certificate. */
+  private volatile java.util.function.BiConsumer<byte[], Map<String, Double>> certSignersSink;
+
+  /** Attach the certificate-signer sink ({@code null} detaches). Observation only. */
+  public void setCertSignersSink(java.util.function.BiConsumer<byte[], Map<String, Double>> sink) {
+    this.certSignersSink = sink;
+  }
+
+  /** A VALID network certificate for {@code announcerHash} named these signers (pool to weight). */
+  public void onNetworkCertificateSigners(byte[] announcerHash, Map<String, Double> signers) {
+    java.util.function.BiConsumer<byte[], Map<String, Double>> sink = certSignersSink;
+    if (sink != null) {
+      sink.accept(announcerHash, signers);
+    }
+  }
+
   /** The E35 tally probe: the announcing RB's signed-weight fraction and tau. */
   public Optional<LeiosEbAdaptiveTracker.Tally> ebAdaptiveTally(byte[] rbHash) {
     RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
@@ -1638,6 +1686,11 @@ public final class LeiosProducerService {
     /** Whether a certificate is assembled for the generation this context currently holds. */
     synchronized boolean hasCertificate() {
       return gen.certificate() != null;
+    }
+
+    /** w44 adaptive endorsements: the accepted signers' weights, read under the monitor. */
+    synchronized Map<String, Double> voterWeights() {
+      return gen.tally().signerWeights();
     }
 
     /** WP16-instr: a torn-free snapshot of this RB's tally counters (read under the monitor). */
@@ -3966,7 +4019,7 @@ public final class LeiosProducerService {
   }
 
   /** The EB-forge parameters in force at {@code slot}; both build paths read exactly these. */
-  private record EbParams(
+  record EbParams(
       long expirySlot,
       long sizeEbTx,
       WireGeneration generation,
@@ -3974,19 +4027,24 @@ public final class LeiosProducerService {
       long exMem,
       long exSteps) {}
 
-  private EbParams ebParamsAt(long slot) {
+  EbParams ebParamsAt(long slot) {
     // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
     // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
+    // w44 adaptive endorsements: every capacity component this EB is cut against, scaled by the
+    // controller's factor (exactly 1 unless the upstream controller applies; ForgeEbCapacityScale).
+    // The reference-script cap is scaled where the body build reads it (ProducerWiring).
     LeiosParams inForce = paramsAt(slot);
+    double factor = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factor();
     return new EbParams(
         inForce.reservationExpirySlot(slot),
-        inForce.sizeEbTx(),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, inForce.sizeEbTx()),
         forgeGeneration(),
-        inForce.sizeEb(),
-        ebExUnitsMemAt(slot),
-        ebExUnitsStepsAt(slot));
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaleReferencesParameter(
+            factor, inForce.sizeEb()),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, ebExUnitsMemAt(slot)),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, ebExUnitsStepsAt(slot)));
   }
 
   /**

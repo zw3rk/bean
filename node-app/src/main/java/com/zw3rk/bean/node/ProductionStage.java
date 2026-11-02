@@ -292,6 +292,10 @@ final class ProductionStage {
       // E35: the network's certificates are the adaptive EB cap's primary signal.
       if (foldSinks.ledgerCertVerifier() != null) {
         foldSinks.ledgerCertVerifier().setCertifiedListener(leiosProducer::onNetworkCertificate);
+        // w44 adaptive endorsements: the certificate's signers widen bean's view of the voters.
+        foldSinks
+            .ledgerCertVerifier()
+            .setSignersListener(leiosProducer::onNetworkCertificateSigners);
       }
       LOG.log(
           System.Logger.Level.INFO,
