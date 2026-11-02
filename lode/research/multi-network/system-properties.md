@@ -322,6 +322,20 @@ once per call site (each a one-shot path-resolution, not a hot path).
 (`bean.diffusion.csv` listed once here and once under node-diffusion — same key,
 consolidated.)
 
+## node-app: N2N egress (rc-2026w44 scheduler parity)
+
+Read once at boot by `EgressSettings.resolve` (`node-app/.../egress/EgressSettings.java`). The
+budget itself follows the network's `config.json` key `EgressBudgetMbps` beside
+`--shelley-genesis` (upstream default 250 Mb/s when absent); the property only overrides it. See
+USAGE.md "N2N egress scheduling".
+
+| Property | Owner | Freeze | Cat |
+|---|---|---|---|
+| `cardano.bean.egress.budgetMbps` | `EgressSettings.BUDGET_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.meter` | `EgressSettings.METER_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.meterIntervalSeconds` | `EgressSettings.METER_INTERVAL_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.localRootExpress` | `EgressSettings.EXPRESS_PROPERTY` | LIVE (once, boot) | (i) |
+
 ---
 
 ## Fix 1: the config-parser-mutates-globals wart (`NodeConfig` `--dns-*`)

@@ -70,6 +70,16 @@ final class ProductionStage {
 
   private ProductionStage() {}
 
+  /**
+   * w44 egress: hand the demo store's first-held closures to the egress credit (inert unless a
+   * scheduled egress policy is installed). Package-visible for the wiring regression.
+   */
+  static boolean egressClosures(
+      LeiosRelayStore store, java.util.function.LongUnaryOperator onsetMillis) {
+    return com.zw3rk.bean.node.egress.EgressFreshBlockSink.attachClosures(
+        store, onsetMillis, System::currentTimeMillis);
+  }
+
   /** The context this stage hands to the stages after it. */
   record Production(
       LeiosRelayStore demoLeiosStore,
@@ -356,6 +366,9 @@ final class ProductionStage {
       // subscriber reads neither.
       demoLeiosStore.setOfferLead(
           () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+      // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
+      // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
+      egressClosures(demoLeiosStore, FollowSinkStage.egressOnsetMillis(bootConfig));
     }
     // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below)
     // deposits
