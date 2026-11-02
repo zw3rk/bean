@@ -50,12 +50,22 @@ public final class EgressFresh {
   private volatile long freshMax;
 
   /**
-   * @param tipSlot the chain tip's slot at boot: only later blocks count ({@code -1} = origin)
+   * @param tipSlot the newest slot already considered: only later blocks count ({@code -1}: none
+   *     yet; the boot wiring raises it to the chain tip with {@link #considerUpTo} before the first
+   *     adopted block, so a restart refills nothing)
    * @param freshMax the initial {@code freshMax}
    */
   public EgressFresh(long tipSlot, long freshMax) {
     this.lastSlot = tipSlot;
     this.freshMax = freshMax;
+  }
+
+  /**
+   * Treat every slot up to {@code slot} as already considered (the chain tip at boot): blocks at or
+   * below it, a replay of the local chain included, refill nothing. Never lowers the mark.
+   */
+  public synchronized void considerUpTo(long slot) {
+    lastSlot = Math.max(lastSlot, slot);
   }
 
   /** The count now. */

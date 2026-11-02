@@ -215,7 +215,10 @@ final class FollowSinkStage {
     // while fresh. Identity unless a scheduled egress policy is installed.
     followSink =
         com.zw3rk.bean.node.egress.EgressFreshBlockSink.wrapIfScheduled(
-            followSink, egressOnsetMillis(bootConfig), egressFreshMax(bootConfig, bootStorage));
+            followSink,
+            egressOnsetMillis(bootConfig),
+            egressFreshMax(bootConfig, bootStorage),
+            chainDb.tip().map(b -> b.slotNo()).orElse(-1L));
     // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
     // before the network-only forge-adoption observer below: a local apply must advance ledger
     // state/readiness, but must not pretend the network has observed our forge.

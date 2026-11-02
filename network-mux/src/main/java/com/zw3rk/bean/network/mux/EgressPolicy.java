@@ -64,15 +64,34 @@ public final class EgressPolicy {
   public static final long DEFAULT_TENURE_NANOS =
       java.util.concurrent.TimeUnit.SECONDS.toNanos(2 * (3300 + 600) + 300);
 
-  /**
-   * The scheduled-lane protocols whose bytes never count against a credit bucket: keep-alive (8)
-   * and LeiosNotify (18), "what a client cannot drive to volume" (Run.hs:1083-1086). They still
-   * wait for the budget at their connection's tier.
+  /*
+   * The scheduled-lane protocols whose bytes never count against a credit bucket: keep-alive and
+   * the Leios notifications, "what a client cannot drive to volume" (Run.hs:1083-1086:
+   * [keepAliveMiniProtocolNum, leiosNotifyMiniProtocolNum]). They still wait for the budget at
+   * their connection's tier. The Leios numbers depend on the wire, and the bulk fetch must never
+   * be among them: on the demo wire (rc-2026w4x, upstream's numbering) LeiosNotify is 18 and
+   * LeiosFetch 19 (DemoLeiosNotify/DemoLeiosFetch.MINI_PROTOCOL_ID); on bean's provisional CIP wire
+   * 18 is LEIOS_FETCH and the notifications are announce (16), block-notify (17) and votes (19),
+   * votes riding LeiosNotify upstream.
    */
-  public static final Set<Integer> UNCHARGED_PROTOCOLS =
+
+  /** Uncharged without Leios: keep-alive only. */
+  public static final Set<Integer> UNCHARGED_NO_LEIOS = Set.of(MiniProtocolId.KEEP_ALIVE.number());
+
+  /** Uncharged on the demo wire: keep-alive and LeiosNotify (18); LeiosFetch (19) is charged. */
+  public static final Set<Integer> UNCHARGED_DEMO_WIRE =
       Set.of(MiniProtocolId.KEEP_ALIVE.number(), 18);
 
+  /** Uncharged on the provisional CIP wire: keep-alive, announce, block-notify, votes. */
+  public static final Set<Integer> UNCHARGED_CIP_WIRE =
+      Set.of(
+          MiniProtocolId.KEEP_ALIVE.number(),
+          MiniProtocolId.LEIOS_ANNOUNCE.number(),
+          MiniProtocolId.LEIOS_BLOCK_NOTIFY.number(),
+          MiniProtocolId.LEIOS_VOTES.number());
+
   private final EgressMeter meter;
+  private final Set<Integer> uncharged;
   private final EgressBudget budget;
   private final EgressCredit credit;
   private final long tenureNanos;
@@ -91,17 +110,28 @@ public final class EgressPolicy {
       Set<String> localRootHosts,
       long tenureNanos,
       LongSupplier clock) {
-    this(meter, null, null, localRootAddresses, localRootHosts, tenureNanos, clock);
+    this(
+        meter,
+        null,
+        null,
+        UNCHARGED_NO_LEIOS,
+        localRootAddresses,
+        localRootHosts,
+        tenureNanos,
+        clock);
   }
 
   /**
    * @param budget the node budget, or null for unscheduled egress (meter only)
    * @param credit the credit buckets the rules read; required with a budget
+   * @param uncharged the protocols never charged to credit on this node's wire (one of the {@code
+   *     UNCHARGED_*} sets)
    */
   public EgressPolicy(
       EgressMeter meter,
       EgressBudget budget,
       EgressCredit credit,
+      Set<Integer> uncharged,
       Set<InetAddress> localRootAddresses,
       Set<String> localRootHosts,
       long tenureNanos,
@@ -110,6 +140,7 @@ public final class EgressPolicy {
       throw new IllegalArgumentException("a scheduled policy needs its credit buckets");
     }
     this.meter = meter;
+    this.uncharged = Set.copyOf(uncharged);
     this.budget = budget;
     this.credit = credit;
     this.tenureNanos = tenureNanos;
@@ -126,6 +157,11 @@ public final class EgressPolicy {
 
   public EgressMeter meter() {
     return meter;
+  }
+
+  /** The protocols this policy never charges to credit. */
+  public Set<Integer> uncharged() {
+    return uncharged;
   }
 
   /** The node budget, or null when egress is unscheduled. */
@@ -182,10 +218,7 @@ public final class EgressPolicy {
     if (budget != null) {
       EgressRule rule =
           credit.rule(
-              remote,
-              now -> standing(mux, remote, dialedHost, now),
-              clock.getAsLong(),
-              UNCHARGED_PROTOCOLS);
+              remote, now -> standing(mux, remote, dialedHost, now), clock.getAsLong(), uncharged);
       EgressBudget.Connection conn = budget.register(rule);
       mux.egressConnection(conn);
       if (meter != null) {

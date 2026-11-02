@@ -1511,7 +1511,8 @@ public final class Mux implements AutoCloseable {
             protocolId,
             len + (long) Math.max(1, chunks) * SduHeader.SIZE,
             gateWait,
-            0L);
+            0L,
+            true);
       }
     } finally {
       if (messageSettled != null && messageSettled.compareAndSet(false, true)) {
@@ -1631,7 +1632,8 @@ public final class Mux implements AutoCloseable {
               protocolId,
               chunk + SduHeader.SIZE,
               unparkAt - gateAt,
-              budgetWait);
+              budgetWait,
+              false);
         }
         pos += chunk;
         remaining -= chunk;

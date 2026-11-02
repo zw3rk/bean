@@ -74,12 +74,15 @@ public final class EgressWiring implements AutoCloseable {
   private final List<Thread> threads = new ArrayList<>();
   private volatile boolean closed;
 
+  /** {@code policy} null: inert (both the meter and the scheduler off), nothing installed. */
   private EgressWiring(EgressSettings settings, EgressPolicy policy, EgressFresh fresh) {
     this.settings = settings;
     this.policy = policy;
     this.fresh = fresh;
-    this.previous = EgressPolicy.install(policy);
-    current = this;
+    this.previous = policy == null ? null : EgressPolicy.install(policy);
+    if (policy != null) {
+      current = this;
+    }
   }
 
   public EgressSettings settings() {
@@ -96,6 +99,23 @@ public final class EgressWiring implements AutoCloseable {
    */
   public static EgressWiring start(
       EgressSettings settings, List<String> localRootSpecs, List<String> extraHosts) {
+    return start(settings, localRootSpecs, extraHosts, EgressPolicy.UNCHARGED_NO_LEIOS);
+  }
+
+  /**
+   * As above, with the protocols never charged to credit on this node's wire ({@link
+   * EgressPolicy#UNCHARGED_DEMO_WIRE} and friends). With both the meter and the scheduler off
+   * nothing is installed and no thread starts: every mux stays exactly as before.
+   */
+  public static EgressWiring start(
+      EgressSettings settings,
+      List<String> localRootSpecs,
+      List<String> extraHosts,
+      Set<Integer> uncharged) {
+    if (!settings.scheduled() && !settings.meter()) {
+      LOG.log(System.Logger.Level.INFO, settings.describe());
+      return new EgressWiring(settings, null, null);
+    }
     Set<String> hosts = new LinkedHashSet<>(extraHosts);
     for (String spec : localRootSpecs) {
       String h = hostOf(spec);
@@ -132,6 +152,7 @@ public final class EgressWiring implements AutoCloseable {
             meter,
             budget,
             credit,
+            uncharged,
             literalAddresses(hosts),
             hosts,
             EgressPolicy.DEFAULT_TENURE_NANOS,
@@ -170,7 +191,7 @@ public final class EgressWiring implements AutoCloseable {
    * unscheduled. A failed poll keeps what was published; an empty one retries after a minute.
    */
   public void startPoolRelays(Supplier<List<LedgerPeers.PoolRelays>> pools, DnsResolver dns) {
-    EgressCredit credit = policy.credit();
+    EgressCredit credit = policy == null ? null : policy.credit();
     if (credit == null || closed) {
       return;
     }
@@ -183,6 +204,8 @@ public final class EgressWiring implements AutoCloseable {
             .unstarted(
                 () -> {
                   int built = -1;
+                  java.util.Map<RelayAccessPoint, List<InetAddress>> known =
+                      new java.util.HashMap<>();
                   while (!closed) {
                     long next = POOL_POLL_SECONDS;
                     try {
@@ -190,7 +213,7 @@ public final class EgressWiring implements AutoCloseable {
                       if (all == null || all.isEmpty()) {
                         next = 60;
                       } else {
-                        List<List<InetAddress>> byPool = resolveBig(all, dns);
+                        List<List<InetAddress>> byPool = resolveBig(all, dns, known);
                         java.util.Map<InetAddress, int[]> index = EgressCredit.indexOf(byPool);
                         if (byPool.size() != built) {
                           credit.rebuild(byPool.size(), index);
@@ -221,15 +244,67 @@ public final class EgressWiring implements AutoCloseable {
     t.start();
   }
 
-  /** The big-ledger pools' relays, each resolved to its addresses, in stake order. */
-  static List<List<InetAddress>> resolveBig(List<LedgerPeers.PoolRelays> all, DnsResolver dns) {
+  /** How long one poll waits for all its lookups; a slower one keeps its last answer. */
+  static final long RESOLVE_ROUND_SECONDS = 30;
+
+  /**
+   * The big-ledger pools' relays, each resolved to its addresses, in stake order. Every relay is
+   * looked up at once, each on its own virtual thread, within {@link #RESOLVE_ROUND_SECONDS}. A
+   * lookup that answers replaces what was {@code known} of that relay; one that fails, answers
+   * nothing or is too slow keeps the last answer, as upstream's {@code PoolRelays} keeps a name's
+   * last known addresses on a failed lookup. {@code known} is pruned to the relays listed now.
+   */
+  static List<List<InetAddress>> resolveBig(
+      List<LedgerPeers.PoolRelays> all,
+      DnsResolver dns,
+      java.util.Map<RelayAccessPoint, List<InetAddress>> known) {
+    List<LedgerPeers.PoolRelays> big = List.copyOf(LedgerPeers.accumulatedBig(all).values());
+    Set<RelayAccessPoint> relays = new LinkedHashSet<>();
+    big.forEach(p -> relays.addAll(p.relays()));
+    java.util.Map<RelayAccessPoint, java.util.concurrent.Future<List<InetAddress>>> lookups =
+        new java.util.LinkedHashMap<>();
+    // not try-with-resources: close() would wait for a lookup that ignores the interrupt
+    java.util.concurrent.ExecutorService exec =
+        java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      for (RelayAccessPoint relay : relays) {
+        lookups.put(
+            relay,
+            exec.submit(
+                () -> {
+                  List<InetAddress> addrs = new ArrayList<>();
+                  for (PeerAddress pa : dns.resolve(relay)) {
+                    addrs.add(pa.socketAddress().getAddress());
+                  }
+                  return addrs;
+                }));
+      }
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(RESOLVE_ROUND_SECONDS);
+      for (var e : lookups.entrySet()) {
+        try {
+          List<InetAddress> got =
+              e.getValue().get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+          if (!got.isEmpty()) {
+            known.put(e.getKey(), List.copyOf(got));
+          }
+        } catch (java.util.concurrent.ExecutionException
+            | java.util.concurrent.TimeoutException failed) {
+          e.getValue().cancel(true); // keep the last answer for this relay
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          lookups.values().forEach(f -> f.cancel(true));
+          break;
+        }
+      }
+    } finally {
+      exec.shutdownNow();
+    }
+    known.keySet().retainAll(relays);
     List<List<InetAddress>> out = new ArrayList<>();
-    for (LedgerPeers.PoolRelays pool : LedgerPeers.accumulatedBig(all).values()) {
+    for (LedgerPeers.PoolRelays pool : big) {
       Set<InetAddress> addrs = new LinkedHashSet<>();
       for (RelayAccessPoint relay : pool.relays()) {
-        for (PeerAddress pa : dns.resolve(relay)) {
-          addrs.add(pa.socketAddress().getAddress());
-        }
+        addrs.addAll(known.getOrDefault(relay, List.of()));
       }
       out.add(List.copyOf(addrs));
     }
@@ -374,7 +449,9 @@ public final class EgressWiring implements AutoCloseable {
   public void close() {
     closed = true;
     threads.forEach(Thread::interrupt);
-    EgressPolicy.install(previous);
+    if (policy != null) {
+      EgressPolicy.install(previous);
+    }
     if (current == this) {
       current = null;
     }

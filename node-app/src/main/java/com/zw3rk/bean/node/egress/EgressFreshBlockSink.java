@@ -64,15 +64,44 @@ public final class EgressFreshBlockSink implements BlockSink {
     this.nowMillis = nowMillis;
   }
 
-  /** Wrap {@code sink} when a scheduled egress policy is installed; otherwise return it. */
+  /**
+   * Wrap {@code sink} when a scheduled egress policy is installed; otherwise return it. Every slot
+   * up to {@code tipSlot} (the chain tip at boot) counts as considered, so a restart refills
+   * nothing.
+   */
   public static BlockSink wrapIfScheduled(
-      BlockSink sink, LongUnaryOperator onsetMillis, LongUnaryOperator freshMaxAtSlot) {
+      BlockSink sink,
+      LongUnaryOperator onsetMillis,
+      LongUnaryOperator freshMaxAtSlot,
+      long tipSlot) {
     EgressFresh f = EgressWiring.installedFresh();
     if (sink == null || f == null) {
       return sink;
     }
+    f.considerUpTo(tipSlot);
     return new EgressFreshBlockSink(
         sink, f, onsetMillis, freshMaxAtSlot, System::currentTimeMillis);
+  }
+
+  /**
+   * The closure half of the credit: an EB closure first held in {@code store} (fetched, or forged
+   * into it) adds its bytes while its announcement is fresh ({@code LeiosDemoLogic.hs:1112-1132}).
+   * Returns whether the hook was installed (only with a scheduled policy).
+   */
+  public static boolean attachClosures(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore store,
+      LongUnaryOperator onsetMillis,
+      LongSupplier nowMillis) {
+    EgressFresh f = EgressWiring.installedFresh();
+    if (store == null || f == null) {
+      return false;
+    }
+    store.onClosureFirstHeld(
+        (point, bytes) -> {
+          long at = onsetMillis.applyAsLong(point.slot());
+          f.addClosure(bytes, at < 0 ? 0 : nowMillis.getAsLong() - at, false);
+        });
+    return true;
   }
 
   /** Observe one adopted block. */

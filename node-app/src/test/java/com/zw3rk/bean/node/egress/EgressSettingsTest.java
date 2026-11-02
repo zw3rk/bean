@@ -117,6 +117,14 @@ final class EgressSettingsTest {
   }
 
   @Test
+  void withTheSchedulerOverriddenOffAMalformedConfigIsNeverRead() throws Exception {
+    Path g = genesisWithConfig("{ this is not json");
+    EgressSettings s = resolve(g, Map.of(EgressSettings.BUDGET_PROPERTY, "off"));
+    assertFalse(s.scheduled());
+    assertFalse(s.meter());
+  }
+
+  @Test
   void meterAndExpressFlags() throws Exception {
     Path g = genesisWithConfig("{}");
     EgressSettings d = resolve(g, Map.of());

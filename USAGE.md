@@ -387,7 +387,8 @@ dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > 
 - **Budget.** `EgressBudgetMbps` from the `config.json` beside `--shelley-genesis` (the network's
   published node config). Without the key: 250 Mb/s, upstream's node default. A value `<= 0` turns
   scheduling off. `-Dcardano.bean.egress.budgetMbps=<Mb/s>` overrides; `=off` (or `0`) is
-  unscheduled egress, the behaviour before this change. The boot log names the effective setting:
+  unscheduled egress, the behaviour before this change. With the override off and the meter off,
+  `config.json` is not read and nothing is installed. The boot log names the effective setting:
 
   ```
   egress scheduling ON (budget 250.0 Mb/s from upstream default (.../config.json has no EgressBudgetMbps); localRootExpress=true; meter=off) [budget=250.0Mb/s capacity=262144B slice=15% floor=10% rotation=599s localRootExpress=true]; local roots [...]
@@ -404,15 +405,22 @@ dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > 
 - **Credit.** Partner, pool and stranger standing need credit. It refills at 1.5 × the bytes the
   chain freshly announces (each adopted block and its announced EB, and each EB closure, within
   300 s of the slot's onset) and holds at most 3 × the most one announcement can carry (the RB
-  body plus the EB and its closure at the governed maxima). Keep-alive and LeiosNotify bytes are
-  never charged; everything else served is.
+  body plus the EB and its closure at the governed maxima). Keep-alive and the Leios notifications
+  are never charged; everything else served is. The notifications depend on the wire: on
+  `--leios-wire demo` LeiosNotify is 18 (LeiosFetch 19 is charged); on `--leios-wire cip` they are
+  16, 17 and 19 (the fetch, 18, is charged).
 - **The floor.** 10% of the budget is shared fairly in bytes between partners, pools and
   strangers that have credit, so the strict order cannot starve them completely. Peers at rest get
   nothing from it.
 - **Local-root express (bean only).** `-Dcardano.bean.egress.localRootExpress` (default `true`):
-  what we serve to a local root never waits for the budget, so our own blocks and EBs reach our
-  relays and `--target` without delay. It still counts against the budget. `false` queues local
-  roots at the head of the cascade, exactly as upstream.
+  what we serve to a local root does not wait for the budget, so our own blocks and EBs reach our
+  relays and `--target` without delay. It still counts against the budget, and only while the
+  budget is at most 4 bucket capacities (1 MiB, about 34 ms at 250 Mb/s) in debt. Past that a
+  local root queues at the head of the cascade, as upstream, so a local root sending above the
+  budget cannot hold everyone else back for long. `false` always queues local roots at the head.
+- **Keep-alive bound (bean only).** A keep-alive reply that has waited 10 s goes out on credit.
+  The peer allows 60 s for it (`KeepAlive/Codec.hs` `StServer = Just 60`; upstream's TODO #2505
+  wants 10 s). Upstream lets a rest peer's keep-alive lapse under saturation; bean does not.
 - Without the meter, the node still logs one `egress-budget` line a minute while scheduling is on:
   utilisation, per tier the bytes, floor bytes, grants, mean wait and queue, then express, direct
   and slice bytes. Every number covers the interval only.
@@ -423,16 +431,18 @@ Default off. Every N2N connection, dialled or accepted, reports its writes to on
 and the node logs one line every `-Dcardano.bean.egress.meterIntervalSeconds` (default 60):
 
 ```
-egress interval=60s bytes=48211230 rate=6.43Mb/s util=2.6% localRoot={b=40112003 gate=0.04ms budget=0.00ms over[1ms:12,10ms:0,100ms:0,1s:0,10s:0]} unranked={b=8099227 ...} lanes={direct:310221,slice:2210443,scheduled:45690566} protocols={cs:..,bf:..,tx:..,ka:..,notify:..,fetch:..}
+egress interval=60s bytes=48211230 rate=6.43Mb/s util=2.6% localRoot={b=40112003 msg{n=812 gate=0.04ms budget=0.00ms over[1ms:12,10ms:0,100ms:0,1s:0,10s:0]} sdu{n=2210 gate=0.01ms budget=0.02ms over[...]}} unranked={b=8099227 ...} lanes={direct:310221,slice:2210443,scheduled:45690566} protocols={cs:..,bf:..,tx:..,ka:..,notify:..,fetch:..}
 ```
 
 - Every number is for the interval only (the difference of two snapshots), never cumulative.
   Bytes include the 8-byte SDU header.
 - `util` is the interval's bytes against the egress budget (see below), whether or not it is
   enforced, so a run without the scheduler shows what the budget would have to carry.
-- Per tier: bytes, mean queueing delay per written unit at the mux's own priority gate (`gate`)
-  and at the node budget (`budget`), and how many units waited longer than each bound. A unit is
-  a whole message on the mux's atomic (consensus) path and one SDU on its yielding path.
+- Per tier: bytes, then for whole messages (`msg`, the mux's atomic consensus path) and single
+  SDUs (`sdu`, its yielding path and every scheduled write) apart: how many were written, their
+  mean queueing delay at the mux's own priority gate (`gate`) and at the node budget (`budget`),
+  and how many waited longer than each bound. The two are not comparable: a message waits once for
+  all its SDUs.
 - Tiers are upstream's (`localRoot`, `partner`, `pool`, `stranger`, `rest`), as the schedule
   ranked the connection at its last grant. With scheduling off only the standing is known, so a
   connection is `localRoot`, `partner` or `unranked`.

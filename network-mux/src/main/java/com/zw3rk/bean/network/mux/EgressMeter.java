@@ -57,10 +57,23 @@ public final class EgressMeter {
   private static final String[] WAIT_BOUND_NAMES = {"1ms", "10ms", "100ms", "1s", "10s"};
 
   private final LongAdder[] bytes = adders(TIERS * LANES * PROTOCOL_SLOTS);
-  private final LongAdder[] chunks = adders(TIERS * LANES);
-  private final LongAdder[] gateWaitNanos = adders(TIERS * LANES);
-  private final LongAdder[] budgetWaitNanos = adders(TIERS * LANES);
-  private final LongAdder[] waitsOver = adders(TIERS * WAIT_BOUNDS_NANOS.length);
+
+  /**
+   * The written units, counted apart because their waits are not comparable: a whole message on the
+   * mux's atomic (consensus) path waits once for all its SDUs, a chunk on its yielding path waits
+   * per SDU.
+   */
+  static final int UNITS = 2;
+
+  static final int MESSAGE = 0;
+  static final int CHUNK = 1;
+
+  private static final String[] UNIT_NAMES = {"msg", "sdu"};
+
+  private final LongAdder[] chunks = adders(TIERS * LANES * UNITS);
+  private final LongAdder[] gateWaitNanos = adders(TIERS * LANES * UNITS);
+  private final LongAdder[] budgetWaitNanos = adders(TIERS * LANES * UNITS);
+  private final LongAdder[] waitsOver = adders(TIERS * UNITS * WAIT_BOUNDS_NANOS.length);
 
   private static LongAdder[] adders(int n) {
     LongAdder[] a = new LongAdder[n];
@@ -93,13 +106,21 @@ public final class EgressMeter {
    * @param bytes on the wire, SDU headers included
    * @param gateWait nanoseconds waited at the mux's own priority gate
    * @param budgetWait nanoseconds waited at the node budget (0 when unscheduled)
+   * @param wholeMessage a whole message written under one gate hold (else one SDU chunk)
    */
   public void record(
-      int tierNumber, EgressLane lane, int protocolId, long bytes, long gateWait, long budgetWait) {
+      int tierNumber,
+      EgressLane lane,
+      int protocolId,
+      long bytes,
+      long gateWait,
+      long budgetWait,
+      boolean wholeMessage) {
     int t = tierSlot(tierNumber);
     int l = lane.ordinal();
+    int u = wholeMessage ? MESSAGE : CHUNK;
     this.bytes[(t * LANES + l) * PROTOCOL_SLOTS + protocolSlot(protocolId)].add(bytes);
-    int tl = t * LANES + l;
+    int tl = (t * LANES + l) * UNITS + u;
     chunks[tl].increment();
     if (gateWait > 0) {
       gateWaitNanos[tl].add(gateWait);
@@ -109,7 +130,7 @@ public final class EgressMeter {
     }
     long wait = Math.max(0L, gateWait) + Math.max(0L, budgetWait);
     for (int i = 0; i < WAIT_BOUNDS_NANOS.length && wait > WAIT_BOUNDS_NANOS[i]; i++) {
-      waitsOver[t * WAIT_BOUNDS_NANOS.length + i].increment();
+      waitsOver[(t * UNITS + u) * WAIT_BOUNDS_NANOS.length + i].increment();
     }
   }
 
@@ -193,9 +214,11 @@ public final class EgressMeter {
 
   /**
    * One line for the interval between two snapshots: the marginal rate and utilisation of {@code
-   * referenceBytesPerSec} (the configured budget, enforced or not), then per tier the bytes, mean
-   * queueing delay (gate + budget) and chunks waiting over each bound, then bytes per lane and per
-   * mini-protocol. Tiers, lanes and protocols with nothing in the interval are left out.
+   * referenceBytesPerSec} (the configured budget, enforced or not), then per tier the bytes and,
+   * for whole messages ({@code msg}) and SDU chunks ({@code sdu}) apart, the units written, their
+   * mean queueing delay at the gate and at the budget, and how many waited over each bound; then
+   * bytes per lane and per mini-protocol. Tiers, units, lanes and protocols with nothing in the
+   * interval are left out.
    */
   public static String describe(Snapshot prev, Snapshot cur, double referenceBytesPerSec) {
     double secs = Math.max(1e-9, (cur.atNanos - prev.atNanos) / 1e9);
@@ -214,37 +237,48 @@ public final class EgressMeter {
     }
     for (int t = 0; t < TIERS; t++) {
       long tb = 0;
-      long ch = 0;
-      long gw = 0;
-      long bw = 0;
       for (int l = 0; l < LANES; l++) {
-        int tl = t * LANES + l;
         for (int p = 0; p < PROTOCOL_SLOTS; p++) {
           tb += cur.bytes(t, l, p) - prev.bytes(t, l, p);
         }
-        ch += cur.chunks[tl] - prev.chunks[tl];
-        gw += cur.gateWaitNanos[tl] - prev.gateWaitNanos[tl];
-        bw += cur.budgetWaitNanos[tl] - prev.budgetWaitNanos[tl];
       }
-      if (ch == 0) {
+      StringBuilder unitsText = new StringBuilder();
+      for (int u = 0; u < UNITS; u++) {
+        long ch = 0;
+        long gw = 0;
+        long bw = 0;
+        for (int l = 0; l < LANES; l++) {
+          int k = (t * LANES + l) * UNITS + u;
+          ch += cur.chunks[k] - prev.chunks[k];
+          gw += cur.gateWaitNanos[k] - prev.gateWaitNanos[k];
+          bw += cur.budgetWaitNanos[k] - prev.budgetWaitNanos[k];
+        }
+        if (ch == 0) {
+          continue;
+        }
+        unitsText
+            .append(' ')
+            .append(UNIT_NAMES[u])
+            .append("{n=")
+            .append(ch)
+            .append(String.format(Locale.ROOT, " gate=%.2fms", gw / 1e6 / ch))
+            .append(String.format(Locale.ROOT, " budget=%.2fms", bw / 1e6 / ch))
+            .append(" over");
+        for (int i = 0; i < WAIT_BOUNDS_NANOS.length; i++) {
+          int k = (t * UNITS + u) * WAIT_BOUNDS_NANOS.length + i;
+          unitsText
+              .append(i == 0 ? "[" : ",")
+              .append(WAIT_BOUND_NAMES[i])
+              .append(':')
+              .append(cur.waitsOver[k] - prev.waitsOver[k]);
+        }
+        unitsText.append("]}");
+      }
+      if (unitsText.length() == 0) {
         continue;
       }
       String name = t == TIERS - 1 ? "unranked" : EgressTier.ofNumber(t).label();
-      sb.append(' ')
-          .append(name)
-          .append("={b=")
-          .append(tb)
-          .append(String.format(Locale.ROOT, " gate=%.2fms", gw / 1e6 / ch))
-          .append(String.format(Locale.ROOT, " budget=%.2fms", bw / 1e6 / ch))
-          .append(" over");
-      for (int i = 0; i < WAIT_BOUNDS_NANOS.length; i++) {
-        int k = t * WAIT_BOUNDS_NANOS.length + i;
-        sb.append(i == 0 ? "[" : ",")
-            .append(WAIT_BOUND_NAMES[i])
-            .append(':')
-            .append(cur.waitsOver[k] - prev.waitsOver[k]);
-      }
-      sb.append("]}");
+      sb.append(' ').append(name).append("={b=").append(tb).append(unitsText).append('}');
     }
     sb.append(" lanes={");
     boolean first = true;

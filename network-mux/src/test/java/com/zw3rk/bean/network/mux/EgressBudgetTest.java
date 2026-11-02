@@ -111,7 +111,7 @@ final class EgressBudgetTest {
   }
 
   @Test
-  void localRootExpressNeverWaitsButIsCharged() {
+  void localRootExpressDoesNotWaitWhileTheDebtIsSmallAndIsCharged() {
     AtomicLong clock = new AtomicLong(0);
     EgressBudget b = new EgressBudget(plain(true), clock::get);
     EgressBudget.Connection rest = b.register(EgressRule.fixed(EgressTier.REST));
@@ -119,16 +119,88 @@ final class EgressBudgetTest {
     Object waiting = b.queueForTest(rest, 3, 500);
     assertNotNull(waiting);
     EgressBudget.Connection lr = b.register(EgressRule.fixed(EgressTier.LOCAL_ROOT));
-    // our own block to our relay: 10 kB at once, with the bucket empty and a peer queued
-    for (int i = 0; i < 10; i++) {
-      assertNull(b.queueForTest(lr, 3, 1000), "a local root never queues with express on");
+    // our own block to our relay with the bucket empty and a peer queued: on credit, at once,
+    // up to the debt bound of EXPRESS_MAX_DEBT_CAPACITIES buckets (4000 B here)
+    for (int i = 0; i < EgressBudget.EXPRESS_MAX_DEBT_CAPACITIES; i++) {
+      assertNull(b.queueForTest(lr, 3, 1000), "express request " + i + " queued");
     }
     EgressBudget.Stats s = b.stats();
-    assertEquals(10_000, s.expressBytes());
-    assertTrue(s.level() < -9_000, "the express bytes are charged to the budget: " + s.level());
+    assertEquals(4000, s.expressBytes());
+    assertEquals(-4000.0, s.level(), 1e-6, "the express bytes are charged to the budget");
     // the queued rest peer now waits for that debt to be repaid
-    clock.addAndGet(5_000 * MS);
+    clock.addAndGet(4_000 * MS);
     assertFalse(b.attemptForTest(waiting));
+  }
+
+  @Test
+  void expressDebtIsBoundedBeyondItALocalRootQueuesAtTheHead() {
+    // review probe P1: a local root pulling at 4x the budget for 10 s left an unbounded debt; a
+    // rest peer's keep-alive reply then waited 30 s after the burst ended
+    AtomicLong clock = new AtomicLong(0);
+    EgressBudget b = new EgressBudget(plain(true), clock::get);
+    EgressBudget.Connection lr = b.register(EgressRule.fixed(EgressTier.LOCAL_ROOT));
+    List<Object> queued = new ArrayList<>();
+    double lowest = 0;
+    for (int sec = 0; sec < 10; sec++) {
+      for (int i = 0; i < 4; i++) {
+        queued.removeIf(b::attemptForTest);
+        Object w = b.queueForTest(lr, 3, 1000);
+        if (w != null) {
+          queued.add(w);
+        }
+        lowest = Math.min(lowest, b.stats().level());
+      }
+      clock.addAndGet(1000 * MS);
+    }
+    assertFalse(queued.isEmpty(), "past the bound a local root queues, as upstream");
+    double bound = -(double) EgressBudget.EXPRESS_MAX_DEBT_CAPACITIES * 1000;
+    assertTrue(lowest >= bound, "debt " + lowest + " passed the bound " + bound);
+    // the burst ends: its queued local-root requests are still served first, at the head; the rest
+    // peer's keep-alive reply behind them goes within the keep-alive bound, never the 30 s the
+    // unbounded debt cost
+    EgressBudget.Connection rest = b.register(EgressRule.fixed(EgressTier.REST));
+    Object ka = b.queueForTest(rest, MiniProtocolId.KEEP_ALIVE.number(), 20);
+    long waitedMs = 0;
+    while (ka != null && !b.attemptForTest(ka)) {
+      queued.removeIf(b::attemptForTest);
+      clock.addAndGet(100 * MS);
+      waitedMs += 100;
+      assertTrue(waitedMs <= 100_000, "the keep-alive reply never went");
+    }
+    assertTrue(waitedMs <= 10_000, "keep-alive waited " + waitedMs + " ms after the burst");
+  }
+
+  @Test
+  void aKeepAliveReplyNeverWaitsPastItsBound() {
+    AtomicLong clock = new AtomicLong(0);
+    EgressBudget b = new EgressBudget(plain(false), clock::get);
+    EgressBudget.Connection rest = b.register(EgressRule.fixed(EgressTier.REST));
+    rest.chargeDirect(100_000); // 100 s of our own debt at 1000 B/s
+    Object ka = b.queueForTest(rest, MiniProtocolId.KEEP_ALIVE.number(), 20);
+    Object bf = b.queueForTest(rest, MiniProtocolId.BLOCK_FETCH.number(), 20);
+    assertNotNull(ka);
+    clock.addAndGet(EgressBudget.KEEP_ALIVE_MAX_WAIT_NANOS - MS);
+    assertFalse(b.attemptForTest(ka), "inside the bound it waits like any reply");
+    clock.addAndGet(MS);
+    assertTrue(b.attemptForTest(ka), "at the bound it goes on credit");
+    assertFalse(b.attemptForTest(bf), "only keep-alive is bounded");
+    assertEquals(20, b.stats().keepAliveBoundBytes());
+    // the peer's keep-alive client waits 60 s for the reply (KeepAlive/Codec.hs:115)
+    assertTrue(EgressBudget.KEEP_ALIVE_MAX_WAIT_NANOS < TimeUnit.SECONDS.toNanos(60));
+  }
+
+  @Test
+  void theFastPathNeverJumpsAQueuedRequest() {
+    AtomicLong clock = new AtomicLong(0);
+    EgressBudget b = new EgressBudget(plain(false), clock::get);
+    assertNull(b.queueForTest(b.register(EgressRule.fixed(EgressTier.REST)), 3, 1000));
+    Object first = b.queueForTest(b.register(EgressRule.fixed(EgressTier.REST)), 3, 500);
+    assertNotNull(first);
+    clock.addAndGet(600 * MS); // the bytes for first are there; first has not asked yet
+    Object newcomer = b.queueForTest(b.register(EgressRule.fixed(EgressTier.REST)), 3, 500);
+    assertNotNull(newcomer, "a newcomer queues behind a waiter even with the tokens there");
+    assertTrue(b.attemptForTest(first));
+    assertFalse(b.attemptForTest(newcomer));
   }
 
   @Test
@@ -138,11 +210,22 @@ final class EgressBudgetTest {
     EgressBudget.Connection rest = b.register(EgressRule.fixed(EgressTier.REST));
     assertNull(b.queueForTest(rest, 3, 1000));
     Object restWaiting = b.queueForTest(rest, 3, 100);
-    Object lrWaiting = b.queueForTest(b.register(EgressRule.fixed(EgressTier.LOCAL_ROOT)), 3, 100);
+    EgressBudget.Connection lr = b.register(EgressRule.fixed(EgressTier.LOCAL_ROOT));
+    Object lrWaiting = b.queueForTest(lr, 3, 100);
     assertNotNull(lrWaiting, "upstream: a local root waits for tokens");
-    clock.addAndGet(100 * MS);
+    clock.addAndGet(50 * MS);
+    assertFalse(b.attemptForTest(lrWaiting), "50 bytes short: the head waits for its tokens");
+    clock.addAndGet(50 * MS);
     assertFalse(b.attemptForTest(restWaiting), "the earlier rest request is behind the local root");
-    assertTrue(b.attemptForTest(lrWaiting));
+    assertTrue(b.attemptForTest(lrWaiting), "the head is served once its bytes are there");
+    assertFalse(b.attemptForTest(restWaiting), "and its bytes are gone");
+    clock.addAndGet(100 * MS);
+    assertTrue(b.attemptForTest(restWaiting));
+    assertEquals(0, b.stats().expressBytes(), "nothing went on express credit");
+    // a second local-root request with the bucket refilled takes the fast path, never debt
+    clock.addAndGet(1000 * MS);
+    assertNull(b.queueForTest(lr, 3, 1000));
+    assertEquals(0.0, b.stats().level(), 1e-6);
   }
 
   @Test

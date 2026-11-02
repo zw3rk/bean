@@ -72,7 +72,7 @@ final class EgressCreditTest {
             InetAddress.getByName("198.51.100.1"),
             always(EgressCredit.Standing.OTHER),
             t0,
-            EgressPolicy.UNCHARGED_PROTOCOLS);
+            EgressPolicy.UNCHARGED_DEMO_WIRE);
     fresh.set(10_000); // plenty announced: irrelevant while locked
     assertEquals(EgressTier.REST, r.tierAt(t0));
     assertEquals(EgressTier.REST, r.tierAt(t0 + 886 * S), "still inside the lock");
@@ -158,12 +158,13 @@ final class EgressCreditTest {
   @Test
   void keepAliveAndLeiosNotifyAreNeverChargedEverythingElseIs() throws Exception {
     // Run.hs:1085-1086: esUnchargedProtocols = [keepAliveMiniProtocolNum, leiosNotify (18)]
-    assertEquals(Set.of(8, 18), EgressPolicy.UNCHARGED_PROTOCOLS);
+    // on the demo wire (the live one) LeiosNotify is 18 and LeiosFetch 19
+    assertEquals(Set.of(8, 18), EgressPolicy.UNCHARGED_DEMO_WIRE);
     EgressCredit cr = credit();
     InetAddress relay = InetAddress.getByName("203.0.113.20");
     cr.rebuild(1, Map.of(relay, new int[] {0}));
     EgressRule r =
-        cr.rule(relay, always(EgressCredit.Standing.OTHER), 0, EgressPolicy.UNCHARGED_PROTOCOLS);
+        cr.rule(relay, always(EgressCredit.Standing.OTHER), 0, EgressPolicy.UNCHARGED_DEMO_WIRE);
     fresh.addAndGet(1000); // 1500 of credit
     r.tierAt(1 * S);
     r.charge(1 * S, MiniProtocolId.KEEP_ALIVE.number(), 1400);
@@ -175,6 +176,27 @@ final class EgressCreditTest {
     r.charge(1 * S, MiniProtocolId.TX_SUBMISSION2.number(), 100);
     r.charge(1 * S, MiniProtocolId.PEER_SHARING.number(), 100);
     assertEquals(1000, cr.poolCredit(0), "LeiosFetch, BlockFetch, ChainSync, tx, peer-sharing");
+  }
+
+  @Test
+  void onTheCipWireTheBulkFetchIsChargedAndTheNotificationsAreNot() throws Exception {
+    // bean's provisional CIP wire numbers the fetch 18 (MiniProtocolId.LEIOS_FETCH): 18 must not
+    // ride the demo wire's uncharged set there
+    assertEquals(Set.of(8, 16, 17, 19), EgressPolicy.UNCHARGED_CIP_WIRE);
+    assertEquals(Set.of(8), EgressPolicy.UNCHARGED_NO_LEIOS);
+    EgressCredit cr = credit();
+    InetAddress relay = InetAddress.getByName("203.0.113.21");
+    cr.rebuild(1, Map.of(relay, new int[] {0}));
+    EgressRule r =
+        cr.rule(relay, always(EgressCredit.Standing.OTHER), 0, EgressPolicy.UNCHARGED_CIP_WIRE);
+    fresh.addAndGet(1000); // 1500 of credit
+    r.tierAt(1 * S);
+    r.charge(1 * S, MiniProtocolId.LEIOS_ANNOUNCE.number(), 500);
+    r.charge(1 * S, MiniProtocolId.LEIOS_BLOCK_NOTIFY.number(), 500);
+    r.charge(1 * S, MiniProtocolId.LEIOS_VOTES.number(), 500);
+    assertEquals(1500, cr.poolCredit(0));
+    r.charge(1 * S, MiniProtocolId.LEIOS_FETCH.number(), 500);
+    assertEquals(1000, cr.poolCredit(0), "the CIP wire's fetch is charged");
   }
 
   @Test

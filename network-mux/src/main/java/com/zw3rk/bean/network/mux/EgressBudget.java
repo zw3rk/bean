@@ -59,10 +59,23 @@ import java.util.function.LongSupplier;
  * <h2>bean deviation: local-root express</h2>
  *
  * With {@link Config#localRootExpress} (bean's default) a request whose rule answers {@link
- * EgressTier#LOCAL_ROOT} never waits: it is taken on credit like the direct lane, so the producer's
- * own blocks and EBs to its own relays and configured upstreams are never delayed by the budget. It
- * still counts against the budget, so the tiers below see less. Off, a local root queues at the
- * head of the cascade exactly as upstream (and waits only for tokens).
+ * EgressTier#LOCAL_ROOT} does not wait while the budget's debt is small: it is taken on credit like
+ * the direct lane, so the producer's own blocks and EBs to its own relays and configured upstreams
+ * are not delayed by the budget. The debt express may run up is bounded by {@link
+ * #EXPRESS_MAX_DEBT_CAPACITIES} bucket capacities (1 MiB, about 34 ms at 250 Mb/s); beyond it a
+ * local root queues at the head of the cascade exactly as upstream, so a local root sending above
+ * the budget cannot push the tiers below into an unbounded wait. Off, a local root always queues at
+ * the head (upstream: it waits only for tokens, at most one batch of debt).
+ *
+ * <h2>bean deviation: keep-alive bound</h2>
+ *
+ * A keep-alive reply ({@link #KEEP_ALIVE}) that has waited {@link #KEEP_ALIVE_MAX_WAIT_NANOS} is
+ * served on credit. The peer's keep-alive client allows the reply 60 s ({@code StServer = Just 60},
+ * {@code ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/KeepAlive/Codec.hs:108-116} at
+ * {@code 2f1c154f}, with a TODO #2505 to make it 10 s); upstream lets a rest peer's keep-alive
+ * lapse under saturation ({@code Floor.hs:13-16}). bean bounds the wait at 10 s instead, so neither
+ * our own direct-lane debt nor a saturating tier above can make a peer drop us. A reply is a few
+ * bytes.
  *
  * <p>All state is guarded by one lock; the rule and the credit buckets it reads are called under
  * it. A waiting request blocks on its own condition and is woken by the request granted ahead of it
@@ -84,6 +97,19 @@ public final class EgressBudget {
 
   /** How often a queued request asks its rule again (Bucket.hs {@code tierRefresh} = 7 s). */
   public static final long TIER_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(7);
+
+  /** Bean's express may run the budget this many bucket capacities into debt, no further. */
+  public static final int EXPRESS_MAX_DEBT_CAPACITIES = 4;
+
+  /** The keep-alive mini-protocol (8), whose replies are served within a bound. */
+  static final int KEEP_ALIVE = MiniProtocolId.KEEP_ALIVE.number();
+
+  /**
+   * The longest a keep-alive reply waits before it is served on credit: 10 s, the reply limit
+   * upstream intends ({@code KeepAlive/Codec.hs:115}, TODO #2505) and a sixth of the 60 s it
+   * enforces today.
+   */
+  public static final long KEEP_ALIVE_MAX_WAIT_NANOS = TimeUnit.SECONDS.toNanos(10);
 
   /** Queue-wait bounds the over-counters count against: 1 ms .. 10 s (Bucket.hs waitBounds). */
   static final long[] WAIT_BOUNDS_NANOS = EgressMeter.WAIT_BOUNDS_NANOS;
@@ -299,6 +325,7 @@ public final class EgressBudget {
   private final long[] tierWaitNanos = new long[SLOTS];
   private final long[] tierWaitsOver = new long[SLOTS * WAIT_BOUNDS_NANOS.length];
   private long expressBytes;
+  private long keepAliveBoundBytes;
   private long directBytes;
   private long sliceBytes;
   private long sliceBorrowedBytes;
@@ -472,6 +499,33 @@ public final class EgressBudget {
   private static final long GRANTED = Long.MIN_VALUE;
   private static final long ON_SIGNAL = Long.MAX_VALUE;
 
+  /**
+   * Serve a scheduled request at once (express, or the fast path with nobody queued) or queue it.
+   * Returns the queued waiter, or null when served. Called under the lock.
+   */
+  private Waiter serveOrQueue(Connection c, int protocolId, int need, long now) {
+    int tier = c.askTier(now);
+    if (tier == EgressTier.LOCAL_ROOT.number() && expressAllowed(now, need)) {
+      express(c, now, protocolId, need, tier, 0L);
+      return null;
+    }
+    // the fast path only with nobody queued: a newcomer never jumps a waiter
+    if (waiters.isEmpty() && budget.tryTake(now, need)) {
+      c.charge(now, protocolId, need);
+      count(tier, need, 0L, false);
+      return null;
+    }
+    Waiter w = new Waiter(c, need, protocolId, tickets++, now);
+    place(w, tier, now);
+    return w;
+  }
+
+  /** Whether express may take {@code need} on credit now without passing the debt bound. */
+  private boolean expressAllowed(long now, int need) {
+    return config.localRootExpress()
+        && budget.level(now) - need >= -(double) EXPRESS_MAX_DEBT_CAPACITIES * budget.capacity;
+  }
+
   private long acquireScheduled(Connection c, int protocolId, int need) {
     lock.lock();
     try {
@@ -479,18 +533,10 @@ public final class EgressBudget {
       if (c.closed) {
         throw new MuxException("egress budget: connection closed");
       }
-      int tier = c.askTier(now);
-      if (config.localRootExpress() && tier == EgressTier.LOCAL_ROOT.number()) {
-        express(c, now, protocolId, need, tier, 0L);
+      Waiter w = serveOrQueue(c, protocolId, need, now);
+      if (w == null) {
         return 0L;
       }
-      if (waiters.isEmpty() && budget.tryTake(now, need)) {
-        c.charge(now, protocolId, need);
-        count(tier, need, 0L, false);
-        return 0L;
-      }
-      Waiter w = new Waiter(c, need, protocolId, tickets++, now);
-      place(w, tier, now);
       try {
         for (; ; ) {
           if (c.closed) {
@@ -505,8 +551,11 @@ public final class EgressBudget {
           if (until == GRANTED) {
             return now - w.queuedAt;
           }
-          long sleep = Math.min(until, w.nextRefresh) - now;
-          w.cond.awaitNanos(Math.max(1_000L, sleep));
+          long wake = Math.min(until, w.nextRefresh);
+          if (w.protocolId == KEEP_ALIVE) {
+            wake = Math.min(wake, w.queuedAt + KEEP_ALIVE_MAX_WAIT_NANOS);
+          }
+          w.cond.awaitNanos(Math.max(1_000L, wake - now));
         }
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
@@ -528,20 +577,7 @@ public final class EgressBudget {
   Object queueForTest(Connection c, int protocolId, int need) {
     lock.lock();
     try {
-      long now = clock.getAsLong();
-      int tier = c.askTier(now);
-      if (config.localRootExpress() && tier == EgressTier.LOCAL_ROOT.number()) {
-        express(c, now, protocolId, need, tier, 0L);
-        return null;
-      }
-      if (waiters.isEmpty() && budget.tryTake(now, need)) {
-        c.charge(now, protocolId, need);
-        count(tier, need, 0L, false);
-        return null;
-      }
-      Waiter w = new Waiter(c, need, protocolId, tickets++, now);
-      place(w, tier, now);
-      return w;
+      return serveOrQueue(c, protocolId, need, clock.getAsLong());
     } finally {
       lock.unlock();
     }
@@ -656,10 +692,20 @@ public final class EgressBudget {
     // the rule asked again as a grant is about to be made: a request is never served at a tier
     // it no longer has (Bucket.hs tierMoved)
     reAsk(w, now, false);
-    if (config.localRootExpress() && w.tier == EgressTier.LOCAL_ROOT.number()) {
+    if (w.tier == EgressTier.LOCAL_ROOT.number() && expressAllowed(now, w.need)) {
       leave(w);
       w.granted = true;
       express(w.conn, now, w.protocolId, w.need, w.tier, now - w.queuedAt);
+      return GRANTED;
+    }
+    if (w.protocolId == KEEP_ALIVE && now - w.queuedAt >= KEEP_ALIVE_MAX_WAIT_NANOS) {
+      // bean's keep-alive bound: the reply goes on credit before the peer gives up on us
+      leave(w);
+      w.granted = true;
+      budget.charge(now, w.need);
+      w.conn.charge(now, w.protocolId, w.need);
+      keepAliveBoundBytes += w.need;
+      count(w.tier, w.need, now - w.queuedAt, false);
       return GRANTED;
     }
     boolean head = waiters.firstKey().equals(w.key);
@@ -834,6 +880,7 @@ public final class EgressBudget {
       long[] tierWaitNanos,
       long[] tierWaitsOver,
       long expressBytes,
+      long keepAliveBoundBytes,
       long directBytes,
       long sliceBytes,
       long sliceBorrowedBytes,
@@ -872,6 +919,7 @@ public final class EgressBudget {
           tierWaitNanos.clone(),
           tierWaitsOver.clone(),
           expressBytes,
+          keepAliveBoundBytes,
           directBytes,
           sliceBytes,
           sliceBorrowedBytes,
@@ -920,6 +968,8 @@ public final class EgressBudget {
     }
     sb.append(" express=")
         .append(cur.expressBytes() - prev.expressBytes())
+        .append(" keepAliveBound=")
+        .append(cur.keepAliveBoundBytes() - prev.keepAliveBoundBytes())
         .append(" direct=")
         .append(cur.directBytes() - prev.directBytes())
         .append(" slice=")

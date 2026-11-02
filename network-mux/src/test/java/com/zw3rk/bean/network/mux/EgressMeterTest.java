@@ -74,10 +74,11 @@ final class EgressMeterTest {
   @Test
   void recordsBytesByTierLaneAndProtocolAndReportsTheIntervalOnly() {
     EgressMeter m = new EgressMeter();
-    m.record(EgressTier.LOCAL_ROOT.number(), EgressLane.SCHEDULED, 3, 1000, 0, 0);
+    m.record(EgressTier.LOCAL_ROOT.number(), EgressLane.SCHEDULED, 3, 1000, 0, 0, true);
     EgressMeter.Snapshot a = m.snapshot(0);
-    m.record(EgressTier.LOCAL_ROOT.number(), EgressLane.SCHEDULED, 3, 500, 2_000_000, 0);
-    m.record(EgressTier.UNRANKED_NUMBER, EgressLane.DIRECT, 2, 100, 0, 0);
+    m.record(EgressTier.LOCAL_ROOT.number(), EgressLane.SCHEDULED, 3, 500, 2_000_000, 0, true);
+    m.record(EgressTier.LOCAL_ROOT.number(), EgressLane.SCHEDULED, 3, 0, 0, 40_000_000, false);
+    m.record(EgressTier.UNRANKED_NUMBER, EgressLane.DIRECT, 2, 100, 0, 0, false);
     EgressMeter.Snapshot b = m.snapshot(TimeUnit.SECONDS.toNanos(10));
     assertEquals(1600, b.totalBytes());
     assertEquals(1500, b.tierBytes(EgressTier.LOCAL_ROOT.number()));
@@ -88,8 +89,10 @@ final class EgressMeterTest {
     String line = EgressMeter.describe(a, b, 100);
     assertTrue(line.contains("bytes=600"), line);
     assertTrue(line.contains("util=60.0%"), line);
-    assertTrue(line.contains("localRoot={b=500 gate=2.00ms"), line);
+    // whole messages and SDU chunks are reported apart: their waits are not comparable
+    assertTrue(line.contains("localRoot={b=500 msg{n=1 gate=2.00ms budget=0.00ms"), line);
     assertTrue(line.contains("over[1ms:1,10ms:0"), line);
+    assertTrue(line.contains("sdu{n=1 gate=0.00ms budget=40.00ms over[1ms:1,10ms:1,100ms:0"), line);
     assertTrue(line.contains("unranked={b=100"), line);
     assertTrue(line.contains("bf:500"), line);
   }

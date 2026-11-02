@@ -65,11 +65,88 @@ final class EgressWiringTest {
   }
 
   @Test
-  void anUnscheduledBootInstallsNoBudget() {
-    try (EgressWiring w = EgressWiring.start(settings(0), List.of(), List.of())) {
-      assertNull(w.policy().budget(), "off: every mux stays unscheduled");
+  void anUnscheduledUnmeteredBootInstallsNothing() {
+    EgressPolicy before = EgressPolicy.installed();
+    try (EgressWiring w =
+        EgressWiring.start(settings(0), List.of("relay.invalid:3003"), List.of("t.invalid"))) {
+      assertNull(w.policy(), "off and unmetered: no policy, no thread, no DNS");
+      assertSame(before, EgressPolicy.installed());
       assertNull(EgressWiring.installedFresh());
+      w.startPoolRelays(() -> List.of(), relay -> List.of()); // a no-op
     }
+    assertSame(before, EgressPolicy.installed());
+  }
+
+  @Test
+  void anUnscheduledMeteredBootInstallsTheMeterOnly() {
+    try (EgressWiring w =
+        EgressWiring.start(
+            new EgressSettings(0, "test", true, 60, true), List.of(), List.of("192.0.2.9"))) {
+      assertNotNull(w.policy().meter());
+      assertNull(w.policy().budget(), "every mux stays unscheduled");
+    }
+  }
+
+  @Test
+  void theUnchargedSetFollowsTheWire() {
+    try (EgressWiring w =
+        EgressWiring.start(
+            settings(250), List.of(), List.of("192.0.2.9"), EgressPolicy.UNCHARGED_CIP_WIRE)) {
+      assertEquals(EgressPolicy.UNCHARGED_CIP_WIRE, w.policy().uncharged());
+    }
+  }
+
+  @Test
+  void aFailedOrSlowLookupKeepsTheRelaysLastAnswer() throws Exception {
+    InetAddress a = InetAddress.getByName("203.0.113.3");
+    LedgerPeers.PoolRelays pool =
+        new LedgerPeers.PoolRelays(
+            com.zw3rk.bean.network.protocols.peerselection.Rational.of(1, 1),
+            List.of(new RelayAccessPoint.Domain("pool.example", 3001)));
+    java.util.Map<RelayAccessPoint, List<InetAddress>> known = new java.util.HashMap<>();
+    assertEquals(
+        List.of(List.of(a)),
+        EgressWiring.resolveBig(List.of(pool), relay -> List.of(PeerAddress.of(a, 3001)), known));
+    // the name fails for the moment: the last answer stands, as upstream's PoolRelays keeps it
+    assertEquals(
+        List.of(List.of(a)),
+        EgressWiring.resolveBig(
+            List.of(pool),
+            relay -> {
+              throw new IllegalStateException("SERVFAIL");
+            },
+            known));
+    assertEquals(
+        List.of(List.of(a)), EgressWiring.resolveBig(List.of(pool), r -> List.of(), known));
+  }
+
+  @Test
+  void relaysAreLookedUpConcurrently() throws Exception {
+    // 20 relays whose lookups each take 300 ms finish together, not in 6 s one after another
+    List<LedgerPeers.PoolRelays> pools = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      pools.add(
+          new LedgerPeers.PoolRelays(
+              com.zw3rk.bean.network.protocols.peerselection.Rational.of(1, 20),
+              List.of(new RelayAccessPoint.Domain("p" + i + ".example", 3001))));
+    }
+    InetAddress a = InetAddress.getByName("203.0.113.4");
+    long t0 = System.nanoTime();
+    List<List<InetAddress>> out =
+        EgressWiring.resolveBig(
+            pools,
+            relay -> {
+              try {
+                Thread.sleep(300);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return List.of(PeerAddress.of(a, 3001));
+            },
+            new java.util.HashMap<>());
+    long took = System.nanoTime() - t0;
+    assertTrue(took < java.util.concurrent.TimeUnit.SECONDS.toNanos(3), "took " + took + " ns");
+    assertTrue(out.stream().allMatch(l -> l.equals(List.of(a))));
   }
 
   @Test
@@ -90,7 +167,8 @@ final class EgressWiringTest {
             relay ->
                 List.of(
                     PeerAddress.of(
-                        ((RelayAccessPoint.Domain) relay).name().startsWith("big") ? a : b, 3001)));
+                        ((RelayAccessPoint.Domain) relay).name().startsWith("big") ? a : b, 3001)),
+            new java.util.HashMap<>());
     // the top-90%-stake set: the 95% pool alone (upstream's takeWhilePrev keeps the crosser)
     assertEquals(List.of(List.of(a)), out);
   }
@@ -134,7 +212,18 @@ final class EgressWiringTest {
   @Test
   void withoutAScheduledPolicyTheFollowSinkIsUnchanged() {
     Recording inner = new Recording();
-    assertSame(inner, EgressFreshBlockSink.wrapIfScheduled(inner, s -> 0, s -> 0));
+    assertSame(inner, EgressFreshBlockSink.wrapIfScheduled(inner, s -> 0, s -> 0, 0));
+  }
+
+  @Test
+  void theBootTipCountsAsConsideredSoARestartRefillsNothing() {
+    try (EgressWiring w = EgressWiring.start(settings(250), List.of(), List.of("192.0.2.9"))) {
+      BlockSink sink =
+          EgressFreshBlockSink.wrapIfScheduled(new Recording(), s -> -1, s -> 1000, 500);
+      assertTrue(sink instanceof EgressFreshBlockSink);
+      assertEquals(0, w.fresh().addAdopted(500, 0, 1000, 0), "the boot tip's slot");
+      assertEquals(1000, w.fresh().addAdopted(501, 0, 1000, 0));
+    }
   }
 
   @Test

@@ -512,7 +512,8 @@ public final class FullNodeMain {
                 com.zw3rk.bean.node.egress.EgressSettings.resolve(
                     bootConfig.shelleyGenesisFile()),
                 localRootSpecs(cfg),
-                java.util.List.of(target.host()));
+                java.util.List.of(target.host()),
+                egressUncharged(cfg.leiosWire()));
         NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -615,6 +616,18 @@ public final class FullNodeMain {
     specs.addAll(cfg.relays());
     specs.addAll(cfg.relayHealth());
     return specs;
+  }
+
+  /**
+   * The protocols never charged to egress credit on this node's Leios wire: keep-alive and the
+   * notifications, never the bulk fetch (whose number differs between the wires).
+   */
+  static java.util.Set<Integer> egressUncharged(NodeConfig.LeiosWire wire) {
+    return switch (wire) {
+      case DEMO -> com.zw3rk.bean.network.mux.EgressPolicy.UNCHARGED_DEMO_WIRE;
+      case CIP -> com.zw3rk.bean.network.mux.EgressPolicy.UNCHARGED_CIP_WIRE;
+      case NONE -> com.zw3rk.bean.network.mux.EgressPolicy.UNCHARGED_NO_LEIOS;
+    };
   }
 
   /** Work run on {@code main}: the whole node, or its follow loop until the node stops. */
