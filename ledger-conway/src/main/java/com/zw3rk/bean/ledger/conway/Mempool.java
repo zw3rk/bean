@@ -4684,6 +4684,7 @@ public final class Mempool {
   private long expiryEvictedTxs; // txs removed: expired roots plus their dependents
   private long expiryEvictNanos; // time spent in passes that found something expired
   private long expiryDeferredRoots; // expired roots left to the next revalidate (see below)
+  private long expiryScans; // pool scans for expired roots (each one O(pool))
 
   /**
    * The deferral floor. An expired root whose closure cannot be removed in place (it touches pass
@@ -4691,7 +4692,9 @@ public final class Mempool {
    * revalidate, which drops it with the account cascade the input graph cannot see. Until that
    * revalidate runs ({@link #revalidationPasses} moves) a new scan is needed only once a bucket
    * past {@link #expiryDeferredThroughSlot} expires, so a deferred root does not turn every
-   * admission into a pool scan. {@code -1}: no floor.
+   * admission into a pool scan. A scan that finds nothing to remove at all (the buckets say
+   * something expired, the held set disagrees) sets the same floor, for the same reason. {@code
+   * -1}: no floor.
    */
   private long expiryDeferredAtPasses = -1;
 
@@ -4733,14 +4736,22 @@ public final class Mempool {
    * UTxO fold and the prune): there a held tx's outputs are already base entries, its dependents
    * stay valid, and the drain, not this, must remove it.
    *
+   * <p>Only with a wired wall clock ({@link #setWallClockSlot}). Without one (mainnet's tip-slot
+   * fallback) the effective slot moves only with an adopted block, and the prune and revalidate
+   * that follow it remove the same txs; evicting first, in the window between the slot advance and
+   * the prune, could take a tx the folded block carried but has not yet been drained (all outputs
+   * spent, or none, so {@link #anyOnChain} cannot see it) and leave it out of the re-admit buffer.
+   * With a wall clock that loss is moot: a re-admit is judged at a slot at or past the wall clock,
+   * where the tx is expired anyway.
+   *
    * <p>Relaxed mode (no validator) judges no validity interval on revalidate either, so this is a
    * no-op there. The forge's scratch re-judge never calls it, so forge semantics are unchanged.
    * Inside a reorg bracket it runs as anywhere else: it only removes what the bracket's own
    * deferred revalidate (E42 Fix 2) would remove, and it does not count as that revalidate.
    */
   private int evictExpiredLocked(boolean tick) {
-    if (!evictExpiredPromptly || expiryBuckets.isEmpty()) {
-      return 0;
+    if (!evictExpiredPromptly || wallClockSlot == null || expiryBuckets.isEmpty()) {
+      return 0; // off, no wall clock (the next block's revalidate does it), or nothing bounded
     }
     long now = effectiveSlot();
     if (now < 0 || now < expiryBuckets.firstKey()) {
@@ -4756,6 +4767,7 @@ public final class Mempool {
       return 0; // relaxed mode: the revalidate judges no validity interval
     }
     long started = System.nanoTime();
+    expiryScans++;
     LinkedHashSet<String> removal = new LinkedHashSet<>();
     int deferred = 0;
     for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
@@ -4770,8 +4782,10 @@ public final class Mempool {
         deferred++;
       }
     }
-    if (deferred > 0) {
-      expiryDeferredRoots += deferred;
+    expiryDeferredRoots += deferred;
+    if (deferred > 0 || removal.isEmpty()) {
+      // Something expired stays held (deferred), or the scan found nothing the buckets promised:
+      // either way a rescan before a newer bucket expires (or a revalidate) would find the same.
       expiryDeferredAtPasses = revalidationPasses;
       expiryDeferredThroughSlot = now;
     } else {
@@ -4862,14 +4876,16 @@ public final class Mempool {
   /**
    * The prompt expiry eviction's counters since boot, one line: {@code evictions} passes that
    * removed something ({@code tick} of them from the slot tick), {@code txs} removed, {@code ms}
-   * spent in passes that found an expired tx, {@code deferredRoots} left to a revalidate.
+   * spent in passes that found an expired tx, {@code scans} of the pool for expired roots, {@code
+   * deferredRoots} left to a revalidate (counted once per scan that left them).
    */
   public synchronized String expiryEvictionSummary() {
     return String.format(
-        "evictions=%d (tick=%d) txs=%d ms=%.3f deferredRoots=%d on=%s",
+        "evictions=%d (tick=%d) txs=%d scans=%d ms=%.3f deferredRoots=%d on=%s",
         expiryEvictions,
         expiryEvictionsByTick,
         expiryEvictedTxs,
+        expiryScans,
         expiryEvictNanos / 1e6,
         expiryDeferredRoots,
         evictExpiredPromptly);
@@ -4888,6 +4904,19 @@ public final class Mempool {
   /** Expired roots left to the next revalidate (tests). */
   public synchronized long expiryDeferredRoots() {
     return expiryDeferredRoots;
+  }
+
+  /** Pool scans for expired roots (tests). */
+  synchronized long expiryScansForTest() {
+    return expiryScans;
+  }
+
+  /**
+   * Test seam: bucket a bound no held tx carries, the drift the anti-rescan floor must absorb.
+   * Never called by product code; the funnels are the only writers of the buckets otherwise.
+   */
+  synchronized void driftExpiryBucketForTest(long slot) {
+    bump(expiryBuckets, slot);
   }
 
   /**
@@ -5238,6 +5267,11 @@ public final class Mempool {
    */
   public synchronized void setWallClockSlot(java.util.function.LongSupplier slotSource) {
     this.wallClockSlot = slotSource;
+  }
+
+  /** Whether a wall-clock slot source is wired; the prompt expiry eviction needs one. */
+  public synchronized boolean wallClockWired() {
+    return wallClockSlot != null;
   }
 
   /**
@@ -6969,6 +7003,9 @@ public final class Mempool {
    * </ul>
    */
   private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
+    // Prompt TTL eviction first: a candidate whose input an expired held tx still spends would be
+    // refused below and dropped from the buffer for good.
+    evictExpiredLocked(false);
     invalidateForgeFacts(); // a rollback restored outputs the held set may now produce itself
     evictSettledDrained();
     if (drainedAtTip.isEmpty()) {

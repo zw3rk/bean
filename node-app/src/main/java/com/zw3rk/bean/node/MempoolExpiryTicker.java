@@ -27,9 +27,13 @@ import java.util.function.BooleanSupplier;
  * holding and diffusing a dead tx within a slot of its expiry instead of at the next adoption.
  *
  * <p>One daemon platform thread, one {@link Mempool#evictExpired} call per slot. That call takes
- * the mempool monitor like every other mutator and is O(1) when nothing has expired. Without a
- * wired wall clock (mainnet's tip-slot fallback) the effective slot only moves with an adopted
- * block, whose revalidate already drops what expired, so the tick then finds nothing to do.
+ * the mempool monitor like every other mutator and is O(1) when nothing has expired.
+ *
+ * <p>Only with a wired wall clock. Without one (mainnet's tip-slot fallback) the effective slot
+ * moves only with an adopted block, whose prune and revalidate remove the same txs, so the mempool
+ * gates the whole prompt eviction off (admissions and this tick): evicting in the window between
+ * the slot advance and the prune could take a folded-but-not-yet-drained tx out of the re-admit
+ * buffer. The tick then calls into an O(1) no-op; the boot line says which case applies.
  *
  * <p>Kill switch: {@code -Dcardano.bean.mempool.evictExpiredPromptly=false} turns off the admission
  * check and this tick together. With {@code -Dcardano.bean.mempool.reconcileTimers=true} the tick
@@ -59,7 +63,9 @@ final class MempoolExpiryTicker {
             + Mempool.EVICT_EXPIRED_PROMPTLY_DEFAULT
             + ", tick "
             + TICK_MILLIS
-            + " ms)");
+            + " ms, wall clock "
+            + (mempool != null && mempool.wallClockWired() ? "wired" : "not wired: inert")
+            + ")");
     if (mempool == null || !Mempool.EVICT_EXPIRED_PROMPTLY_DEFAULT) {
       return null;
     }
@@ -77,6 +83,7 @@ final class MempoolExpiryTicker {
             () -> {
               String lastSummary = "";
               int ticks = 0;
+              FailureLog failures = new FailureLog(FAILURE_LOG_INTERVAL_NANOS);
               while (running.getAsBoolean()) {
                 try {
                   Thread.sleep(tickMillis);
@@ -84,7 +91,7 @@ final class MempoolExpiryTicker {
                   Thread.currentThread().interrupt();
                   return;
                 }
-                tickOnce(mempool);
+                tickOnce(mempool, failures);
                 if (AdoptionPhaseTimers.ENABLED && ++ticks % SUMMARY_EVERY_TICKS == 0) {
                   String summary = mempool.expiryEvictionSummary();
                   if (!summary.equals(lastSummary)) {
@@ -98,16 +105,54 @@ final class MempoolExpiryTicker {
             });
   }
 
+  /** The shortest gap between two tick-failure WARNING lines. */
+  static final long FAILURE_LOG_INTERVAL_NANOS = 60_000_000_000L;
+
   /**
    * One tick. A failed eviction leaves the held set to the next revalidate, exactly as before the
-   * fix, so it is logged and the tick goes on; it must not halt the node.
+   * fix, so it is logged (through {@code failures}, throttled) and the tick goes on; it must not
+   * halt the node.
    */
-  static int tickOnce(Mempool mempool) {
+  static int tickOnce(Mempool mempool, FailureLog failures) {
     try {
       return mempool.evictExpired();
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, "mempool: expiry eviction tick failed: " + e);
+      String line = failures.record(System.nanoTime(), e);
+      if (line != null) {
+        LOG.log(System.Logger.Level.WARNING, line);
+      }
       return 0;
+    }
+  }
+
+  /**
+   * Throttle for the tick-failure WARNING: the first failure is logged, then at most one line per
+   * interval, carrying how many failures it suppressed in between. Owned by one tick thread.
+   */
+  static final class FailureLog {
+    private final long intervalNanos;
+    private boolean logged;
+    private long lastNanos;
+    private long suppressed;
+
+    FailureLog(long intervalNanos) {
+      this.intervalNanos = intervalNanos;
+    }
+
+    /** The line to log for this failure at {@code nowNanos}, or {@code null} to suppress it. */
+    String record(long nowNanos, RuntimeException failure) {
+      if (logged && nowNanos - lastNanos < intervalNanos) {
+        suppressed++;
+        return null;
+      }
+      String line =
+          "mempool: expiry eviction tick failed: "
+              + failure
+              + (suppressed > 0 ? " (" + suppressed + " more failures suppressed since)" : "");
+      logged = true;
+      lastNanos = nowNanos;
+      suppressed = 0;
+      return line;
     }
   }
 }

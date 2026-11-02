@@ -84,16 +84,20 @@ final class Regression_mempool_expiry_tick_evicts_without_admissions {
     return mempool;
   }
 
+  private static MempoolExpiryTicker.FailureLog failures() {
+    return new MempoolExpiryTicker.FailureLog(MempoolExpiryTicker.FAILURE_LOG_INTERVAL_NANOS);
+  }
+
   @Test
   @DisplayName("(+) one tick at expiry removes D with no admission; one slot earlier it does not")
   void oneTickRemovesTheExpiredTx() {
     AtomicLong clock = new AtomicLong(EXPIRY - 1);
     Mempool mempool = holdingD(clock::get);
-    assertEquals(0, MempoolExpiryTicker.tickOnce(mempool), "still valid at EXPIRY - 1");
+    assertEquals(0, MempoolExpiryTicker.tickOnce(mempool, failures()), "still valid at EXPIRY - 1");
     assertTrue(mempool.hasTx(D));
     assertEquals(1, mempool.forgeSnapshot().size(), "fixture: the forge view holds D");
     clock.set(EXPIRY);
-    assertEquals(1, MempoolExpiryTicker.tickOnce(mempool));
+    assertEquals(1, MempoolExpiryTicker.tickOnce(mempool, failures()));
     assertFalse(mempool.hasTx(D), "gone at EXPIRY (exclusive bound)");
     assertTrue(mempool.forgeSnapshot().isEmpty(), "the lock-free forge view is republished");
     assertTrue(mempool.expiryEvictionSummary().startsWith("evictions=1 (tick=1) txs=1"));
@@ -139,9 +143,23 @@ final class Regression_mempool_expiry_tick_evicts_without_admissions {
               return clock.get();
             });
     broken[0] = true;
-    assertEquals(0, MempoolExpiryTicker.tickOnce(mempool), "the failure is contained");
+    assertEquals(0, MempoolExpiryTicker.tickOnce(mempool, failures()), "the failure is contained");
     broken[0] = false;
     clock.set(EXPIRY);
-    assertEquals(1, MempoolExpiryTicker.tickOnce(mempool), "the next tick works");
+    assertEquals(1, MempoolExpiryTicker.tickOnce(mempool, failures()), "the next tick works");
+  }
+
+  @Test
+  @DisplayName("(-) a repeating tick failure logs once, then at most once a minute with a count")
+  void aRepeatingFailureIsThrottled() {
+    MempoolExpiryTicker.FailureLog log = new MempoolExpiryTicker.FailureLog(60_000_000_000L);
+    RuntimeException boom = new IllegalStateException("boom");
+    String first = log.record(0L, boom);
+    assertTrue(first != null && first.contains("boom"), "the first failure is logged");
+    assertEquals(null, log.record(1_000_000_000L, boom), "suppressed within the minute");
+    assertEquals(null, log.record(59_000_000_000L, boom), "suppressed within the minute");
+    String later = log.record(61_000_000_000L, boom);
+    assertTrue(later != null && later.contains("2 more failures suppressed"), later);
+    assertEquals(null, log.record(62_000_000_000L, boom), "the window restarts");
   }
 }

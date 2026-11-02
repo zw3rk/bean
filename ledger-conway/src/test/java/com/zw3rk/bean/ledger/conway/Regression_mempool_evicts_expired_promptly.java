@@ -421,6 +421,155 @@ final class Regression_mempool_evicts_expired_promptly {
     assertTrue(mempool.add(tx(id(80), input(0x0C))), "the revalidate frees it, as before");
   }
 
+  // ── review follow-ups (2026-11-02) ────────────────────────────────────────────────────────────
+
+  @Test
+  @DisplayName("(-) no wall clock (mainnet): nothing is evicted promptly; the revalidate does it")
+  void withoutAWallClockNothingIsEvictedPromptly() {
+    Mempool mempool = new Mempool(base(), new ProtocolParams(0, 0), 0, 1 << 20);
+    mempool.setCurrentSlot(TIP);
+    assertTrue(mempool.add(tx(D, input(0x0C), until(EXPIRY))), "D");
+    assertFalse(mempool.wallClockWired());
+    mempool.setCurrentSlot(EXPIRY); // the tip itself reaches D's bound, as a block would move it
+
+    assertFalse(mempool.add(tx(id(80), input(0x0C))), "the old behaviour: D still spends it");
+    assertEquals(0, mempool.evictExpired(), "the tick is inert too");
+    assertTrue(mempool.hasTx(D));
+    assertEquals(0, mempool.expiryScansForTest(), "not even a scan");
+
+    mempool.revalidate();
+    assertFalse(mempool.hasTx(D), "the block's revalidate drops it, as before");
+  }
+
+  @Test
+  @DisplayName("(-) buckets that promise an expiry the held set does not have: one scan, not many")
+  void aFruitlessScanSetsTheFloor() {
+    AtomicLong clock = new AtomicLong(EXPIRY - 1);
+    Mempool mempool = mempool(base(), clock);
+    assertTrue(mempool.add(tx(E, input(0x0E))), "E, no bound");
+    mempool.driftExpiryBucketForTest(EXPIRY); // drift: a bound no held tx carries
+    clock.set(EXPIRY);
+
+    assertEquals(0, mempool.evictExpired());
+    assertEquals(1, mempool.expiryScansForTest(), "scanned once");
+    assertTrue(mempool.add(tx(id(81), input(0x0A))));
+    assertTrue(mempool.add(tx(id(82), input(0x0B))));
+    assertEquals(0, mempool.evictExpired());
+    assertEquals(1, mempool.expiryScansForTest(), "the floor stops a rescan per admission");
+
+    mempool.driftExpiryBucketForTest(EXPIRY + 2);
+    clock.set(EXPIRY + 2);
+    assertEquals(0, mempool.evictExpired());
+    assertEquals(2, mempool.expiryScansForTest(), "a newer bucket is let through");
+  }
+
+  @Test
+  @DisplayName("(+) the floor lets a NEW expiry through while a deferred root stays held")
+  void theFloorLetsANewExpiryThrough() {
+    AtomicLong clock = new AtomicLong(EXPIRY - 1);
+    Mempool mempool = mempool(base(), clock);
+    assertTrue(mempool.add(withdrawal(W, input(0x0D), until(EXPIRY))), "W, pass state");
+    assertTrue(mempool.add(tx(D, input(0x0C), until(EXPIRY + 2))), "D, expiring later");
+    clock.set(EXPIRY);
+    assertEquals(0, mempool.evictExpired(), "W is deferred");
+    assertEquals(1, mempool.expiryScansForTest());
+
+    clock.set(EXPIRY + 1);
+    assertEquals(0, mempool.evictExpired());
+    assertEquals(1, mempool.expiryScansForTest(), "no new bucket expired: no rescan");
+
+    clock.set(EXPIRY + 2);
+    assertEquals(1, mempool.evictExpired(), "D's bucket expired: scanned and removed");
+    assertEquals(ids(W), ids(mempool), "the deferred W stays for the revalidate");
+    assertTrue(mempool.add(tx(id(80), input(0x0C))), "D's input is free");
+  }
+
+  @Test
+  @DisplayName("(+) an expired child of a surviving parent: the parent's output is spendable again")
+  void anExpiredChildReleasesItsParentsOutput() {
+    AtomicLong clock = new AtomicLong(EXPIRY - 1);
+    byte[] child = id(7);
+    Mempool fast = mempool(base(), clock);
+    Mempool full = mempool(base(), clock);
+    full.setEvictExpiredPromptly(false);
+    for (Mempool m : List.of(fast, full)) {
+      assertTrue(m.add(tx(E, input(0x0E))), "E, the parent, never expires");
+      assertTrue(m.add(tx(child, outputOf(E), until(EXPIRY))), "the child spends E#0");
+      assertFalse(m.resolvesInWorking(outputOf(E)), "fixture: E#0 is spent in the overlay");
+    }
+    clock.set(EXPIRY);
+
+    assertEquals(1, fast.evictExpired(), "the child only");
+    full.revalidate();
+
+    assertEquals(ids(E), ids(fast));
+    assertEquals(ids(full), ids(fast));
+    assertTrue(fast.resolvesInWorking(outputOf(E)), "E#0 restored from the surviving parent");
+    assertEquals(full.resolvesInWorking(outputOf(E)), fast.resolvesInWorking(outputOf(E)));
+    assertFalse(fast.resolvesInWorking(outputOf(child)), "the child's output is gone");
+    assertTrue(fast.add(tx(id(83), outputOf(E))), "E#0 is spendable again");
+    assertTrue(full.add(tx(id(83), outputOf(E))));
+  }
+
+  @Test
+  @DisplayName("(+) a sub-level's invalid_hereafter expires the whole held hierarchy")
+  void aSubLevelExpiryEvictsTheHierarchy() {
+    AtomicLong clock = new AtomicLong(EXPIRY - 1);
+    Mempool mempool = mempool(base(), clock);
+    Transaction sub = tx(id(70), input(0x0B), until(EXPIRY)).transaction();
+    Transaction top = tx(id(71), input(0x0A)).transaction();
+    Mempool.Tx hierarchy =
+        new Mempool.Tx(
+            top,
+            witnessed(top.txId()),
+            null,
+            null,
+            null,
+            null,
+            true,
+            400,
+            LedgerValidator.WithdrawalRule.EXACT_DRAIN,
+            List.of(
+                new TxLevelProjection.TxLevel(sub.txId(), null, sub, List.of(), false),
+                new TxLevelProjection.TxLevel(top.txId(), null, top, List.of(), true)));
+    assertTrue(mempool.add(hierarchy), "fixture: the top level is valid, unbounded");
+    assertTrue(mempool.add(tx(E, input(0x0E))), "E");
+    clock.set(EXPIRY - 1);
+    assertEquals(0, mempool.evictExpired(), "the sub level is still valid");
+    clock.set(EXPIRY);
+
+    assertEquals(1, mempool.evictExpired(), "the sub level's bound expired the hierarchy");
+    assertEquals(ids(E), ids(mempool));
+    assertFalse(mempool.resolvesInWorking(outputOf(id(70))), "no level's output lingers");
+    assertFalse(mempool.resolvesInWorking(outputOf(id(71))));
+  }
+
+  @Test
+  @DisplayName("(+) re-admit after a rollback: an expired held rival no longer drops the candidate")
+  void reAdmitEvictsAnExpiredRivalFirst() {
+    for (boolean prompt : new boolean[] {true, false}) {
+      AtomicLong clock = new AtomicLong(EXPIRY - 1);
+      Mempool mempool = mempool(base(), clock);
+      mempool.setEvictExpiredPromptly(prompt);
+      byte[] x = id(84);
+      assertTrue(mempool.add(tx(x, input(0x0C))), "X");
+      mempool.remove(List.of(x), 305); // drained by a block at 305 the base never folded
+      assertTrue(mempool.add(tx(D, input(0x0C), until(EXPIRY))), "D takes the released input");
+      clock.set(EXPIRY);
+
+      int readmitted = mempool.reAdmitDrainedAbove(300); // the block at 305 is rolled back
+      if (prompt) {
+        assertEquals(1, readmitted, "D expired and left first; X is back");
+        assertTrue(mempool.hasTx(x));
+        assertFalse(mempool.hasTx(D));
+      } else {
+        assertEquals(0, readmitted, "kill switch: the expired D still owns the input");
+        assertFalse(mempool.hasTx(x));
+        assertEquals(List.of(), mempool.drainedBufferForTest(), "and X is lost from the buffer");
+      }
+    }
+  }
+
   // ── raw-CBOR helper ───────────────────────────────────────────────────────────────────────────
 
   /**
