@@ -378,6 +378,20 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
+### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
+
+- A local client following the node socket (LocalChainSync, every N2C version) gets each
+  certifying RB with the certified EB's transactions in its body, as the stock node sends it
+  (ouroboros-consensus `ef057f7b`). The body then holds both transactions and the certificate, so
+  it no longer matches the header's `block_body_hash`. Other blocks are sent as stored.
+- The transactions come from the `eb-txs` store, keyed by the parent's announcement. If bean does
+  not hold them (for example a closure conceded body-only), the node ends that client's
+  connection (`CertRbWithoutEbTxs ... EB_TXS_UNAVAILABLE` in the log, counted in
+  `bean_peer_thread_failures_total{thread="local-chainsync-server"}`) instead of sending the block
+  without them. The client reconnects and gets the same answer until the closure is held.
+- `-Dcardano.bean.n2c.inlineCertifiedEbTxs=false` restores the earlier behaviour: every block as
+  stored, no disconnect.
+
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
 The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,

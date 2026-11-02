@@ -146,7 +146,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
             bootConfig.target().magic(),
             bootStorage.mempool(),
             localServices.queries(),
-            bootStorage.reader());
+            bootStorage.reader(),
+            N2cCertRbClosures.of(bootStorage.chainDb(), bootStorage.ebTxStore()));
     try {
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, null);

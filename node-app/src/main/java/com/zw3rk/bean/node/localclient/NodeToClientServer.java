@@ -26,6 +26,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.localchainsync.CertRbInline;
 import com.zw3rk.bean.network.protocols.localchainsync.LocalChainSyncServer;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryServer;
@@ -116,6 +117,7 @@ public final class NodeToClientServer implements AutoCloseable {
   private final Mempool mempool;
   private final LocalStateQueryHandler queryHandler;
   private final ChainReader chainReader; // null => LocalChainSync (id 5) is not offered
+  private final CertRbInline.ClosureSource certRbClosures; // a CertRB's certified EB txs
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private volatile boolean running = true;
 
@@ -137,7 +139,11 @@ public final class NodeToClientServer implements AutoCloseable {
     this(socketPath, networkMagic, mempool, queryHandler, null);
   }
 
-  /** With a {@code chainReader}, also serves LocalChainSync (id 5) — for a chain-following node. */
+  /**
+   * With a {@code chainReader}, also serves LocalChainSync (id 5) — for a chain-following node. It
+   * knows no certified EB, so a CertRB ends the client's connection; a Leios node passes its EB
+   * source to the constructor below.
+   */
   public NodeToClientServer(
       Path socketPath,
       long networkMagic,
@@ -145,11 +151,33 @@ public final class NodeToClientServer implements AutoCloseable {
       LocalStateQueryHandler queryHandler,
       ChainReader chainReader)
       throws IOException {
+    this(
+        socketPath,
+        networkMagic,
+        mempool,
+        queryHandler,
+        chainReader,
+        CertRbInline.ClosureSource.NONE);
+  }
+
+  /**
+   * As above; LocalChainSync sends each CertRB with the transactions of the EB it certifies, from
+   * {@code certRbClosures} (rc-2026w44, see {@link LocalChainSyncServer}).
+   */
+  public NodeToClientServer(
+      Path socketPath,
+      long networkMagic,
+      Mempool mempool,
+      LocalStateQueryHandler queryHandler,
+      ChainReader chainReader,
+      CertRbInline.ClosureSource certRbClosures)
+      throws IOException {
     this.socketPath = socketPath;
     this.networkMagic = networkMagic;
     this.mempool = mempool;
     this.queryHandler = queryHandler;
     this.chainReader = chainReader;
+    this.certRbClosures = java.util.Objects.requireNonNull(certRbClosures, "certRbClosures");
     removeStaleSocket(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
@@ -371,7 +399,9 @@ public final class NodeToClientServer implements AutoCloseable {
                         PeerThreadFailures.endsConnection("local-chainsync-server", ready))
                     .start(
                         new LocalChainSyncServer(
-                                ready.responderChannel(LOCAL_CHAIN_SYNC), chainReader)
+                                ready.responderChannel(LOCAL_CHAIN_SYNC),
+                                chainReader,
+                                certRbClosures)
                             ::run);
         submission.join();
         stateQuery.join();
