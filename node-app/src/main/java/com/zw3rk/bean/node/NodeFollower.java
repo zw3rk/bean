@@ -1586,7 +1586,7 @@ public final class NodeFollower {
             // Advance the mempool's notion of "now" so validity-interval admission (TX-4) rejects
             // expired transactions, then drop the transactions this block confirmed.
             mempool.setCurrentSlot(slot);
-            pruneMempool(mempool, body);
+            pruneMempool(mempool, body, slot);
             // Re-validate the remaining mempool against the now-advanced live UTxO (POOL-1/POOL-4):
             // drop any tx whose inputs this block spent (so we stop re-diffusing it), and rebuild
             // the working overlay so it stays bounded by the current mempool.
@@ -1660,12 +1660,16 @@ public final class NodeFollower {
    * Without this, admitted transactions sit in the mempool forever, tombstoning their inputs — so a
    * wallet that re-selects an already-spent UTxO is told "input not found" on every retry.
    */
-  static void pruneMempool(Mempool mempool, ConwayBlockBody body) {
+  static void pruneMempool(Mempool mempool, ConwayBlockBody body, long slot) {
     List<byte[]> ids = new ArrayList<>(body.transactions().size());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       ids.add(bt.tx().txId());
     }
-    mempool.remove(ids);
+    // H1 (count only): the single-peer path feeds the phase-2 differential too (no EB closures).
+    MempoolParamShadow.observeIncluded(slot, body, List.of());
+    // The confirming block's own slot, not the judged slot (tip+1): a rollback to this block then
+    // keeps its txs drained instead of re-admitting them.
+    mempool.remove(ids, slot);
   }
 
   /** Block-fetch retry budget for one block when the bearer returns corrupt/truncated bytes. */

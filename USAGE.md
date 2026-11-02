@@ -873,15 +873,35 @@ dropped. A boundary that changes no mempool parameter does not touch the mempool
   script-bearing txs kept OUT of ranking blocks ...`.
 - The phase-2 differential that gates that flip, on the B4 shadow: every script-bearing admission
   verdict (admitted, `phase-2 script validation failed`, `phase-2 evaluation error`) is compared with
-  what the network then carries: a tx in an adopted ranking block (its `invalid_transactions`
-  marks a script failure) or in a certified EB closure (valid). The network's producers and voters
-  (Haskell) are the oracle. Metrics `bean_phase2_differential_total{outcome="agree|dangerous|
-  safe_direction"}`, `bean_phase2_differential_unseen_total`,
-  `bean_phase2_differential_judged_total{verdict}`; one `PHASE2-DIFFERENTIAL epoch=<e> ...` line per
-  epoch; the first 20 disagreements are logged (`[phase2-differential] DANGEROUS|SAFE_DIRECTION
-  tx=...`). Flip criterion: `dangerous` and `safe_direction` both 0 over at least 3 consecutive
-  epoch boundaries with `agree` > 0 from network blocks, then the owner flips `rbPlutus`. A ranking
-  block bean forged itself is not evidence: keep the flag off while counting.
+  what the network then carries: a tx in an adopted ranking block (its `invalid_transactions` marks
+  a script failure) or in a certified EB closure (valid: every W42 voter applies the closure with
+  `applyTx ... Intervene`, scripts run, before it votes; ouroboros-consensus `2416493b`
+  `LeiosVoting.hs` `validateEbClosure`). The network's producers and voters (Haskell) are the
+  oracle. The bad case, bean admitting what the network refuses, mostly does NOT come back as a
+  carried-invalid tx: a Dijkstra mempool tx cannot declare `is_valid = false` (cardano-ledger
+  `9df9f98c` `decodeDijkstraTopTx`) and a Haskell mempool refuses a failing script, so the tx is
+  simply never carried. That is `admitted_never_carried`: a script tx bean admitted that left its
+  mempool (expiry, eviction, capacity, a double spend) with no adopted block carrying it; the first
+  20 are logged (`[phase2-differential] ADMITTED_NEVER_CARRIED tx=...`) for triage. Metrics
+  `bean_phase2_differential_total{outcome="agree|dangerous|safe_direction|admitted_never_carried"}`,
+  `bean_phase2_differential_unseen_total`, `_recarried_total` (carried again after a rollback, not
+  counted twice), `_book_evicted_total`, `bean_phase2_differential_judged_total{verdict}`; one
+  `PHASE2-DIFFERENTIAL epoch=<e> ...` line per epoch. Fed by the multi-peer prune sink (with EB
+  closures) and the single-peer follow (ranking blocks).
+- Optional direct oracle, OFF by default: `-Dcardano.bean.phase2.oracle.socket=<unix socket>` with
+  `-Dcardano.bean.phase2.oracle.magic=<magic>` submits every script-bearing tx the mempool judged to
+  that Haskell node over LocalTxSubmission (a real submission: an accepted tx enters its mempool) and
+  crosses its verdict with bean's: `bean_phase2_oracle_total{cross="agree_valid|agree_invalid|
+  bean_admits_node_refuses|bean_refuses_node_admits"}`, `_dropped_total`, `_failures_total`; the
+  first 20 disagreements are logged with the node's reason (hex CBOR; an already-held or spent-input
+  tx is refused too, so triage the reason). For magic 164 the darwin-5 reference node is the
+  candidate (reach its socket by an operator tunnel; nothing here wires a host).
+- Flip criterion for `rbPlutus`: over at least 3 consecutive epoch boundaries, a large `agree` from
+  network blocks and certified closures, `dangerous` = 0 and `safe_direction` = 0, AND
+  `admitted_never_carried` near 0 with every sampled entry triaged to a non-script cause (and, when
+  the oracle runs, `bean_admits_node_refuses` triaged to already-held / spent inputs only). Not
+  `dangerous = 0` alone: that count cannot see the bad case. Then the owner flips. A ranking block
+  bean forged itself is not evidence: keep the flag off while counting.
 - `-Dcardano.bean.fromgenesis.pparams=genesis-scalars` is the explicit override back to the old
   frozen posture (the shelley-genesis scalars plus the reference-script caps). Then, and on any
   from-genesis boot whose network parameters cannot be built, the boot logs `⚠️ PPARAMS-SOURCE

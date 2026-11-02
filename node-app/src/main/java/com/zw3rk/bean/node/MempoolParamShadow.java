@@ -214,6 +214,10 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
       MempoolParamShadow shadow =
           new MempoolParamShadow(
               b1.state(), epochs::epochOf, probe::evaluate, "probe", configuredSample(), QUEUE_CAP);
+      // H1: admitted_never_carried asks the mempool what it still holds (outside the
+      // differential's lock), and the optional Haskell oracle is armed from its properties.
+      shadow.phase2.setHeld(mempool::hasTx);
+      shadow.phase2.setOracle(Phase2SubmitOracle.fromProperties());
       mempool.setParamShadow(shadow);
       current = shadow;
       return shadow;
@@ -295,7 +299,8 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
       if (!s.tx().witnessSet().redeemers().isEmpty()) {
         phase2.record(
             s.tx().transaction().txId(),
-            Phase2InclusionDifferential.classify(s.admitted(), s.rejectReason()));
+            Phase2InclusionDifferential.classify(s.admitted(), s.rejectReason()),
+            phase2.oracle() == null ? null : s.tx().standalone());
       }
     } catch (RuntimeException e) {
       errors.incrementAndGet();
@@ -747,6 +752,10 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   public void close() {
     running = false;
     LockSupport.unpark(worker);
+    Phase2SubmitOracle oracle = phase2.oracle();
+    if (oracle != null) {
+      oracle.close();
+    }
     synchronized (MempoolParamShadow.class) {
       if (registration != null && registration == mine) {
         registration.close();

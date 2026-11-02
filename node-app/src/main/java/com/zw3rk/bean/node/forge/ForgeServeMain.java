@@ -239,7 +239,8 @@ public final class ForgeServeMain {
                 b -> {
                   List<Mempool.Tx> included = forged.get();
                   // Drain exactly the transactions this block carried, so they are not re-forged.
-                  mempool.remove(included.stream().map(t -> t.transaction().txId()).toList());
+                  mempool.remove(
+                      included.stream().map(t -> t.transaction().txId()).toList(), b.slot());
                   System.out.printf(
                       "forged block %d at slot %d (%d tx), hash %s%n",
                       b.blockNo(), b.slot(), included.size(), HexFormat.of().formatHex(b.hash()));

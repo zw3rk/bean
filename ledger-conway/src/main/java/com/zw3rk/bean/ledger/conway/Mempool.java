@@ -1547,6 +1547,8 @@ public final class Mempool {
     // WS54/M2: the WS43 drift the no-op fast path must not certify a held set under — see
     // pruneConfirmedFast's arm-and-decline block.
     MAJOR_DRIFTED,
+    // Unreachable since "align to tip+1" (OWNER 2026-11-02): Origin judges at slot 0, so the judged
+    // slot is never negative. Kept as a guard, and so the counter partition keeps its labels.
     NEGATIVE_SLOT,
     ACCOUNT_RELEVANT,
     TTL_MIN_TRIPPED,
@@ -6314,12 +6316,13 @@ public final class Mempool {
 
   /**
    * Drop the given transactions once a block confirmed them, recording each into the volatile-tip
-   * re-admit buffer under the current effective slot. Prefer {@link #remove(Collection, long)} on
-   * the block-adoption / forge paths, which pass the confirming block's exact slot so a later
-   * rollback can tell whether the confirming block was reorged away (defect B).
+   * re-admit buffer under the current TIP slot (the block that confirmed them, not the slot the
+   * mempool judges at, which is its successor). Prefer {@link #remove(Collection, long)} on the
+   * block-adoption / forge paths, which pass the confirming block's exact slot so a later rollback
+   * can tell whether the confirming block was reorged away (defect B).
    */
   public synchronized void remove(Collection<byte[]> ids) {
-    remove(ids, effectiveSlot());
+    remove(ids, currentSlot);
   }
 
   /**
