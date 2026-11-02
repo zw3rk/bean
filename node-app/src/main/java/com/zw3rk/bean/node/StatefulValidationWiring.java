@@ -487,6 +487,11 @@ public final class StatefulValidationWiring {
               ledgerStateTracker,
               ledgerStateTracker::certStateForValidation,
               governanceTracker != null ? governanceTracker::govState : () -> null);
+      if (ledgerStateTracker != null) {
+        // The fold path's account/certificate views are this tracker's LIVE state; its applied
+        // point tells Gate B when a boot replay judges a CertRB the tracker is already past.
+        gate.setAccountStateApplied(ledgerStateTracker::appliedPointLockFree);
+      }
       if (liveForkSink != null) {
         gate.setExactBase(liveForkSink::handleAt); // vote-time check reads the exact RB point
         // ...and only once σ and governance have folded that same block (they fold after the UTxO).

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
@@ -27,7 +28,9 @@ import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTransaction;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
 import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
@@ -94,6 +97,11 @@ import java.util.function.Supplier;
  *   <li>a tx <b>decoded but failed</b> phase-1 → {@link Mode#MONITOR} (default): {@link
  *       EbFoldingBlockSink.Verdict#bodyOnly}; {@link Mode#ENFORCE} (owner-gated): {@link
  *       EbFoldingBlockSink.Verdict#park} (park the CertRB).
+ *   <li>fold path only: a tx failed a rule that read account/certificate state, and that live state
+ *       has already folded a block at or after the certifying RB (a boot replay below a re-folded σ
+ *       tracker) → {@link EbFoldingBlockSink.Verdict.Decision#UNJUDGED_ACCOUNT_STATE_AHEAD}: not a
+ *       disagreement, the closure folds on the certificate's authority (see {@link
+ *       #setAccountStateApplied}).
  * </ul>
  *
  * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes. A
@@ -367,7 +375,19 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       // re-validating against the state its fold just advanced.
       return EbFoldingBlockSink.Verdict.FOLD;
     }
-    EbFoldingBlockSink.Verdict verdict = computeVerdict(announceSlot, ebHash, closure, null, true);
+    UnjudgedMemo unjudged = unjudgedMemo.get(key);
+    if (unjudged != null && unjudged.certifySlot() == certifySlot) {
+      // A sibling fold sink of the same CertRB: the first consultation could not judge it, and
+      // re-validating here would read a UTxO its sibling already advanced (see unjudgedMemo).
+      return unjudged.verdict();
+    }
+    EbFoldingBlockSink.Verdict verdict =
+        computeVerdict(
+            announceSlot, ebHash, closure, null, true, Math.max(announceSlot, certifySlot));
+    if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.UNJUDGED_ACCOUNT_STATE_AHEAD) {
+      unjudgedMemo.put(key, new UnjudgedMemo(certifySlot, verdict));
+      pruneMemo(Math.max(announceSlot, certifySlot));
+    }
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD) {
       // BEAN-AR-20260818-18: memoise by the CERTIFY slot — the slot at which this verdict joins the
       // applied chain. The announce slot is up to MIN_CERTIFICATION_GAP slots EARLIER, so a
@@ -433,6 +453,48 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   public void setAppliedTrackers(List<Supplier<Optional<LedgerPoint>>> trackers) {
     this.appliedTrackers = trackers == null ? List.of() : List.copyOf(trackers);
   }
+
+  /**
+   * The chain point the account and certificate state has been folded to — the state {@link
+   * #rewardAccounts} and {@link #certState} read. Production wires {@code
+   * LedgerStateTracker::appliedPointLockFree}, the tracker that backs both views. Null: unwired,
+   * and every fold-path verdict is judged as before.
+   *
+   * <p><b>Why the fold path needs it.</b> Those two views are LIVE: they are not pinned to the
+   * certifying RB's parent (see {@link #pinAnnouncerViews}). In the live follow that is the same
+   * thing, because the σ tracker is the LAST sink of the fan-out (UTxO, governance, enactors, σ),
+   * so at every Gate B consultation for a CertRB at slot {@code s} it has applied the parent, a
+   * point below {@code s}. A boot is different: {@code FromGenesisCertStateReplay} re-folds the
+   * tracker to the chain-store tip and {@code SettledSinkReplay} then replays older CertRBs through
+   * this gate. Their account-dependent rules were then judged against TIP accounts (magic-164,
+   * 2026-11-02: a direct deposit into an account a LATER block deregistered became a false {@code
+   * DirectDepositAccountsMissing} DISAGREEMENT). A tracker at or past {@code s} has, by
+   * construction, applied a block at or after the one being judged, so its state is not the parent
+   * state; see {@link #accountStateAheadOf}.
+   */
+  private volatile Supplier<Optional<LedgerPoint>> accountStateApplied;
+
+  /** Wire the applied point of the account/certificate state source (see the field doc). */
+  public void setAccountStateApplied(Supplier<Optional<LedgerPoint>> applied) {
+    this.accountStateApplied = applied;
+  }
+
+  /** An unjudged verdict, kept for the sibling fold sinks of the SAME certifying RB. */
+  private record UnjudgedMemo(long certifySlot, EbFoldingBlockSink.Verdict verdict) {}
+
+  /**
+   * EB hash (hex) → the {@link EbFoldingBlockSink.Verdict.Decision#UNJUDGED_ACCOUNT_STATE_AHEAD}
+   * verdict computed for it, with the certify slot it was computed at.
+   *
+   * <p>It exists for the reason {@link #foldMemo} does. The UTxO wrapper consults the gate first
+   * and folds the closure; the governance and σ wrappers then consult it again for the same CertRB.
+   * Recomputing there judges the closure against a UTxO that already spent its inputs, and on a tx
+   * that touches no account state that is a {@code BadInputsUTxO} DISAGREEMENT — a different kind
+   * from the first consultation's, so the per-(CertRB, kind) dedup would not absorb it. Served only
+   * for the exact certify slot it was computed at, invalidated by {@link #rollbackTo} and pruned by
+   * slot age like {@link #foldMemo}.
+   */
+  private final Map<String, UnjudgedMemo> unjudgedMemo = new ConcurrentHashMap<>();
 
   /** Wire the exact-point ledger source (production: {@code MultiForkUtxoSink::handleAt}). */
   public void setExactBase(
@@ -534,21 +596,31 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    */
   public EbFoldingBlockSink.Verdict validateForVote(
       long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
-    return computeVerdict(announceSlot, ebHash, closure, announcerLedger, false);
+    // NO_CERTIFY_SLOT: the vote path never classifies a verdict as unjudged; it is unchanged.
+    return computeVerdict(announceSlot, ebHash, closure, announcerLedger, false, NO_CERTIFY_SLOT);
   }
+
+  /** {@link #computeVerdict}'s "not the fold path": no account-state-ahead classification. */
+  private static final long NO_CERTIFY_SLOT = -1;
 
   /**
    * Fork the live base and phase-1-validate the closure in EB order (the {@code applyEb} sequential
    * apply). A decodable tx that fails a ledger rule is the M9.2 threat → a non-FOLD verdict. An
    * undecodable entry is skipped only in the explicit synthetic profile; it fails a ledger-bearing
    * closure. The forked handles are immutable and discarded.
+   *
+   * @param certifySlot the certifying RB's slot on the fold path, or {@link #NO_CERTIFY_SLOT}. On
+   *     the fold path a failure that depended on account/certificate state is classified {@link
+   *     EbFoldingBlockSink.Verdict.Decision#UNJUDGED_ACCOUNT_STATE_AHEAD} when that state is
+   *     already at or past this slot ({@link #accountStateAheadOf}).
    */
   private EbFoldingBlockSink.Verdict computeVerdict(
       long announceSlot,
       byte[] ebHash,
       List<byte[]> closure,
       LedgerHandle announcerLedger,
-      boolean countMonitored) {
+      boolean countMonitored,
+      long certifySlot) {
     // The fold path passes null and reads liveBase, which that caller sampled before the CertRB.
     // A vote passes the announcer snapshot and must not fall through to the tip.
     LedgerHandle base =
@@ -558,6 +630,13 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
           ? invalidVerdict("certified ledger-bearing EB has no live UTxO base")
           : EbFoldingBlockSink.Verdict.FOLD;
     }
+    // Fold path only (a vote passes its announcer snapshot, or NO_CERTIFY_SLOT): is the live
+    // account/certificate state already past this CertRB's parent? Sampled once, before the views
+    // below are read, on the follow thread that is the only writer of that state.
+    LedgerPoint accountStateAhead =
+        announcerLedger == null && certifySlot != NO_CERTIFY_SLOT
+            ? accountStateAheadOf(certifySlot)
+            : null;
     // Bare validation over an O(1) fork of the live handle (the D1/harness convention): UTXO
     // inputs-exist (the double-spend check), UTXOW witnessing, value conservation. Layers are
     // stamped at the EB's anchoring slot but the fork is thrown away — only the accept/reject
@@ -638,7 +717,16 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       applier.beginAccountsPass(closure);
     }
     try {
-      return foldClosure(applier, base, announceSlot, ebHash, closure, decodedTxs, decodeErrors);
+      return foldClosure(
+          applier,
+          base,
+          announceSlot,
+          ebHash,
+          closure,
+          decodedTxs,
+          decodeErrors,
+          accountStateAhead,
+          certifySlot);
     } finally {
       applier.endAccountsPass();
       if (countMonitored) {
@@ -661,7 +749,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       byte[] ebHash,
       List<byte[]> closure,
       DijkstraTx.DecodedTransaction[] decodedTxs,
-      RuntimeException[] decodeErrors) {
+      RuntimeException[] decodeErrors,
+      LedgerPoint accountStateAhead,
+      long certifySlot) {
     LedgerHandle work = base;
     // Vote-path timers (default off): null unless a vote-time check opened a per-tx sink on THIS
     // thread, so the fold path pays one volatile read and a ThreadLocal miss per closure.
@@ -697,6 +787,20 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
         // 3-state read below reports the state validation actually saw, including the spends of
         // the closure entries already applied ahead of this one.
         String detail = failureDetail(work, index, closure.size(), invalid);
+        if (accountStateAhead != null && dependsOnAccountState(decodedTxs[index], invalid)) {
+          // The rule this tx failed read account/certificate state that has already folded a
+          // block at or after this CertRB: the verdict is about another ledger instant, so it is
+          // neither an agreement nor a disagreement. See #accountStateApplied.
+          return EbFoldingBlockSink.Verdict.unjudgedAccountStateAhead(
+              reason,
+              detail
+                  + " accounts-at="
+                  + accountStateAhead.slot()
+                  + "/"
+                  + shortHex(accountStateAhead.hash())
+                  + " certified-at="
+                  + certifySlot);
+        }
         return mode == Mode.ENFORCE
             ? EbFoldingBlockSink.Verdict.park(reason, detail)
             : EbFoldingBlockSink.Verdict.bodyOnly(reason, detail);
@@ -751,6 +855,87 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     return states.isEmpty() ? where : where + " " + states;
   }
 
+  /**
+   * The account/certificate state's applied point when it is at or past {@code certifySlot}, else
+   * null (behind it, unwired, empty, or unreadable: judge as before).
+   *
+   * <p>Reliable in the one direction that matters. The tracker's point is published at each block
+   * commit and rollback; a point at slot {@code >= certifySlot} means a block at or after the
+   * CertRB being judged has been folded into the views (on this chain or another fork), so they
+   * cannot be the CertRB parent's state. A point below {@code certifySlot} is the live-follow case
+   * (σ is the last sink of the fan-out) and keeps today's verdicts and DISAGREEMENTs.
+   */
+  private LedgerPoint accountStateAheadOf(long certifySlot) {
+    Supplier<Optional<LedgerPoint>> source = accountStateApplied;
+    if (source == null) {
+      return null;
+    }
+    Optional<LedgerPoint> applied;
+    try {
+      applied = source.get();
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
+    if (applied == null || applied.isEmpty()) {
+      return null;
+    }
+    return applied.get().slot() >= certifySlot ? applied.get() : null;
+  }
+
+  /**
+   * Whether {@code invalid}, raised by {@code decoded}, can have depended on the live account /
+   * certificate / governance views. A {@code BadInputsUTxO} cannot: it is judged against the UTxO
+   * handle alone, which the fold path samples before the CertRB. Otherwise it can exactly when the
+   * transaction reads those views at some level ({@link #readsAccountState}); a transaction that
+   * reads none of them fails the same way whatever their point.
+   */
+  static boolean dependsOnAccountState(
+      DijkstraTx.DecodedTransaction decoded, ValidationException invalid) {
+    if (decoded == null
+        || invalid.structuredError().orElse(null) instanceof ConwayApplyTxErr.BadInputsUtxo) {
+      return false;
+    }
+    return readsAccountState(decoded);
+  }
+
+  /**
+   * Whether any level of {@code decoded} reads account, certificate or governance state: direct
+   * deposits (key 25), account balance intervals (keys 26/27), withdrawals, certificates (their
+   * registration membership and deposits feed value conservation), votes, proposals, or a current
+   * treasury value. Unreadable sub-levels answer false — the verdict is then judged as before.
+   */
+  static boolean readsAccountState(DijkstraTx.DecodedTransaction decoded) {
+    try {
+      List<DijkstraTransaction> bodies = new ArrayList<>();
+      for (SubTransaction sub : decoded.body().subTransactionsDecoded().orElse(List.of())) {
+        bodies.add(sub.body());
+      }
+      bodies.add(decoded.body());
+      for (DijkstraTransaction body : bodies) {
+        if (body.directDeposits().isPresent()
+            || body.accountBalanceIntervals().isPresent()
+            || body.startingAccountBalanceIntervals().isPresent()) {
+          return true;
+        }
+      }
+      for (Transaction level : DijkstraLedgerValidator.levelProjections(decoded)) {
+        if (!level.certificates().certs().isEmpty()
+            || level.withdrawals() != 0
+            || !level.withdrawalEntries().isEmpty()
+            || !level.directDeposits().isEmpty()
+            || level.hasGovernanceActions()
+            || !level.governanceProposals().isEmpty()
+            || !level.governance().votes().isEmpty()
+            || level.currentTreasuryValuePresent()) {
+          return true;
+        }
+      }
+      return false;
+    } catch (RuntimeException unreadable) {
+      return false;
+    }
+  }
+
   private EbFoldingBlockSink.Verdict invalidVerdict(String reason) {
     return mode == Mode.ENFORCE
         ? EbFoldingBlockSink.Verdict.park(reason)
@@ -779,6 +964,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   @Override
   public void rollbackTo(long slot) {
     foldMemo.values().removeIf(announceSlot -> announceSlot >= slot);
+    unjudgedMemo.values().removeIf(memo -> memo.certifySlot() >= slot);
   }
 
   /**
@@ -802,6 +988,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   private void pruneMemo(long nowSlot) {
     foldMemo.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
     countedClosures.values().removeIf(at -> nowSlot - at > MEMO_RETENTION_SLOTS);
+    unjudgedMemo.values().removeIf(memo -> nowSlot - memo.certifySlot() > MEMO_RETENTION_SLOTS);
   }
 
   private static String shortHex(byte[] b) {
