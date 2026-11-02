@@ -247,13 +247,13 @@ public final class MempoolTxProvider implements TxProvider {
       var cbor = tx.standaloneCbor();
       if (cbor.isPresent()) {
         announced.add(key);
-        // Advertise the size the tx occupies ON THE WIRE, not the bare inner CBOR length: it is
-        // served under the tag-24 CBOR-in-CBOR wrapper `#6.24(bstr .cbor tx)` in ReplyTxs, so a
-        // peer
-        // re-derives the same `txWireSize` (inner length + 2 + {1|2|3|5} wrapper bytes) from the tx
-        // it decodes and compares it against this announced size. Announcing `cbor.length` under-
-        // counts by 3–7 bytes (#127) — within the peer's 32-byte tolerance, but still wrong.
-        out.add(new Entry(txId, TxSubmission2.txWireSize(cbor.get().length), cbor.get()));
+        // Advertise byte-exact what cardano-node advertises and what a peer re-derives from the
+        // body it decodes: the HardFork GenTx size, i.e. the inner length, the tag-24 wrapper
+        // `#6.24(bstr .cbor tx)` (2 + {1|2|3|5} bytes) and the 2-byte era arm (w44, see
+        // TxSubmission2.advertisedTxSize). The bare inner length under-counted by 5–9 bytes
+        // (#127); the per-era txWireSize alone by 2. A V2 peer tolerates 32, bean's own V1 check
+        // accepts both the per-era and this size.
+        out.add(new Entry(txId, TxSubmission2.advertisedTxSize(cbor.get().length), cbor.get()));
       }
     }
     // PERF-12: everything below `index` has been considered this round. A capped round stops

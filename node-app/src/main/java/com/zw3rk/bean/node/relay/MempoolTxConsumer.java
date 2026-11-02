@@ -127,6 +127,16 @@ public final class MempoolTxConsumer implements TxConsumer {
 
   @Override
   public void receive(byte[] tx) {
+    admit(tx);
+  }
+
+  /**
+   * {@link #receive} with the mempool's verdict: {@code ACCEPTED} when admitted, {@code REJECTED}
+   * when the mempool refused it, {@code UNKNOWN} when the ingest cap shed it before decode (our own
+   * load shedding, not the peer's fault).
+   */
+  @Override
+  public Verdict admit(byte[] tx) {
     // #23 ingest cap: shed a relayed tx before any decode/validate work once the mempool is already
     // at the cap, so a flood cannot grow the mempool (and thus the diffusion load) without bound.
     // A dropped forward is at worst a re-submit (bean is not the authority for a relayed tx).
@@ -169,7 +179,7 @@ public final class MempoolTxConsumer implements TxConsumer {
                   + " -Dcardano.bean.mempool.atCapShedOldest so fresh relayed txs displace the"
                   + " oldest, if this is not intended.");
         }
-        return;
+        return Verdict.UNKNOWN;
       }
     }
     // Validated + de-duplicated by the mempool. A refusal is dropped (bean is not the authority
@@ -182,12 +192,11 @@ public final class MempoolTxConsumer implements TxConsumer {
       if ((n & (n - 1)) == 0) {
         LOG.log(
             System.Logger.Level.WARNING,
-            "🛑 [tx-ingest] mempool refused "
-                + n
-                + " relayed tx(s); latest: "
-                + rejected.reason());
+            "🛑 [tx-ingest] mempool refused " + n + " relayed tx(s); latest: " + rejected.reason());
       }
+      return Verdict.REJECTED;
     }
+    return Verdict.ACCEPTED;
   }
 
   /**
@@ -228,8 +237,8 @@ public final class MempoolTxConsumer implements TxConsumer {
   /**
    * How many peer-relayed transactions the mempool itself REFUSED ({@link Mempool#admit} returned
    * {@link Mempool.Rejected}). Exposed — and logged, throttled, in {@link #receive} — because the
-   * relayed path used to discard the admit result entirely while STRICT admission logs nothing on
-   * a reject: on the 2026-08-29 live flood, "REJECTED=0 in the log" coexisted with hundreds of
+   * relayed path used to discard the admit result entirely while STRICT admission logs nothing on a
+   * reject: on the 2026-08-29 live flood, "REJECTED=0 in the log" coexisted with hundreds of
    * relayed txs per second silently refused (at-cap count rejects, inputs already spent on-chain),
    * which mis-read as "bean is not pulling". Duplicates are NOT counted (a re-offered held tx is
    * accepted idempotently).

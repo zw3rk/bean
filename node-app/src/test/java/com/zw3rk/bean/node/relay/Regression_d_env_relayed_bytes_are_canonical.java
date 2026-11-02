@@ -37,10 +37,10 @@ import org.junit.jupiter.api.Test;
  * <p>Upstream relays {@code wrapCBORinCBOR toCBOR tx} (consensus {@code
  * Shelley/Ledger/Mempool.hs:259}), with {@code toCBOR = toEraCBOR} and {@code encCBOR =
  * toCBORForMempoolSubmission}: a definite {@code Rec} (cardano-ledger {@code a8202cd7f3}, {@code
- * Alonzo/Tx.hs:489-524}, {@code Encoding/Coders.hs:199}). The advertised size is {@code txWireSize}
- * of that re-encoding ({@code Mempool.hs:525}). Relaying the verbatim indefinite bytes (V7) would
- * make every bean peer whose ingest still refuses arity -1 raise a protocol violation against the
- * relaying node.
+ * Alonzo/Tx.hs:489-524}, {@code Encoding/Coders.hs:199}). The advertised size is the HardFork
+ * {@code txWireSize} of that re-encoding (w44: era arm included) ({@code Mempool.hs:525}). Relaying
+ * the verbatim indefinite bytes (V7) would make every bean peer whose ingest still refuses arity -1
+ * raise a protocol violation against the relaying node.
  */
 final class Regression_d_env_relayed_bytes_are_canonical {
 
@@ -107,7 +107,7 @@ final class Regression_d_env_relayed_bytes_are_canonical {
     assertArrayEquals(Blake2b.hash256(BODY), relayed.get(0).txId(), "txid over the body");
     assertArrayEquals(canonical, relayed.get(0).tx(), "the relayed bytes are the re-encoding");
     assertEquals(
-        TxSubmission2.txWireSize(canonical.length),
+        TxSubmission2.advertisedTxSize(canonical.length),
         relayed.get(0).size(),
         "the advertised size is the re-encoding's wire size");
   }
@@ -125,6 +125,6 @@ final class Regression_d_env_relayed_bytes_are_canonical {
     assertEquals(1, relayed.size());
     assertArrayEquals(Blake2b.hash256(BODY), relayed.get(0).txId());
     assertArrayEquals(canonical, relayed.get(0).tx());
-    assertEquals(TxSubmission2.txWireSize(canonical.length), relayed.get(0).size());
+    assertEquals(TxSubmission2.advertisedTxSize(canonical.length), relayed.get(0).size());
   }
 }

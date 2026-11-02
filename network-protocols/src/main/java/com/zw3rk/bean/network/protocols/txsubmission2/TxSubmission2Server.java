@@ -222,6 +222,13 @@ public final class TxSubmission2Server {
   /** Whether {@link #pull} runs the pipelined loop — see {@link #pullPipelined}. */
   private final boolean pipeline;
 
+  /**
+   * The inbound logic: {@link TxSubmissionLogicVersion#V1} is this class's own loops, {@link
+   * TxSubmissionLogicVersion#V2} is {@link TxSubmission2InboundV2}. Read from {@link
+   * TxInboundLogic#installed()} by every constructor but the last.
+   */
+  private final TxInboundLogic inbound;
+
   public TxSubmission2Server(MuxChannel channel, TxConsumer consumer) {
     this(channel, consumer, "?", ProtocolViolationLog.shared());
   }
@@ -308,6 +315,33 @@ public final class TxSubmission2Server {
       IdlePolicy policy,
       Runnable onDead,
       boolean pipeline) {
+    this(
+        channel,
+        consumer,
+        peer,
+        violations,
+        activity,
+        policy,
+        onDead,
+        pipeline,
+        TxInboundLogic.installed());
+  }
+
+  /**
+   * As above with an explicit inbound logic — the test seam for {@link TxSubmission2InboundV2}.
+   * Production resolves it from {@link TxInboundLogic#installed()}, which the boot sets from the
+   * node config's {@code TxSubmissionLogicVersion}.
+   */
+  public TxSubmission2Server(
+      MuxChannel channel,
+      TxConsumer consumer,
+      String peer,
+      ProtocolViolationLog violations,
+      TxIngestActivity activity,
+      IdlePolicy policy,
+      Runnable onDead,
+      boolean pipeline,
+      TxInboundLogic inbound) {
     this.channel = channel;
     this.consumer = consumer;
     this.peer = peer;
@@ -316,6 +350,7 @@ public final class TxSubmission2Server {
     this.policy = policy;
     this.onDead = java.util.Objects.requireNonNull(onDead, "onDead");
     this.pipeline = pipeline;
+    this.inbound = java.util.Objects.requireNonNull(inbound, "inbound");
   }
 
   /**
@@ -506,6 +541,13 @@ public final class TxSubmission2Server {
       throw new ProtocolException(
           "expected TxSubmission2 MsgInit, got " + init.getClass().getSimpleName());
     }
+    // V2 identifies every body by its recomputed txid, so a consumer that waives the binding (a
+    // forensic capture, which must record undecodable bodies) keeps the V1 loop.
+    if (inbound.version() == TxSubmissionLogicVersion.V2
+        && owner(consumer::enforceReturnedTxBinding)) {
+      new TxSubmission2InboundV2(this, inbound).pull(session);
+      return;
+    }
     if (pipeline) {
       pullPipelined(session);
     } else {
@@ -612,6 +654,16 @@ public final class TxSubmission2Server {
    * the reply is treated as ingest. Returns {@code null} on {@code MsgDone}.
    */
   private TxSubmission2Message.ReplyTxIds awaitOffer(TxIngestActivity.Session session) {
+    return awaitOffer(session, MAX_UNACKED, false);
+  }
+
+  /**
+   * {@link #awaitOffer(TxIngestActivity.Session)} for a request of {@code requested} txids. With
+   * {@code v2}, more than that is upstream's {@code ProtocolErrorTxIdsNotRequested} ({@code
+   * Inbound/V2.hs:362-363}), checked before the V1 window and empty-reply rules.
+   */
+  TxSubmission2Message.ReplyTxIds awaitOffer(
+      TxIngestActivity.Session session, int requested, boolean v2) {
     TxSubmission2Message reply = awaitPeer(session, "MsgReplyTxIds");
     if (reply instanceof TxSubmission2Message.Done) {
       return null;
@@ -619,6 +671,11 @@ public final class TxSubmission2Server {
     if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
       throw new ProtocolException(
           "expected TxSubmission2 MsgReplyTxIds, got " + reply.getClass().getSimpleName());
+    }
+    if (v2 && ids.txIds().size() > requested) {
+      throw new TxSubmissionV2ProtocolError(
+          TxSubmissionV2ProtocolError.Kind.TX_IDS_NOT_REQUESTED,
+          ids.txIds().size() + " txids for " + requested + " requested");
     }
     checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
     // The peer offered us something: this session is alive. Recorded before any consumer work, so
@@ -651,24 +708,7 @@ public final class TxSubmission2Server {
    * (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
    */
   private void awaitAndDeliverBodies(List<TxSubmission2Message.TxIdAndSize> toRequest) {
-    TxSubmission2Message txsReply;
-    try {
-      txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
-    } catch (MuxException noBodies) {
-      if (!channel.isOpen()) {
-        throw noBodies;
-      }
-      throw new IngestWedged(
-          "peer advertised "
-              + toRequest.size()
-              + " txid(s) then sent no MsgReplyTxs within "
-              + policy.responseNanos() / 1_000_000_000L
-              + "s");
-    }
-    if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
-      throw new ProtocolException(
-          "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
-    }
+    TxSubmission2Message.ReplyTxs txs = awaitBodies(toRequest.size());
     // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
     // committed or evicted between announcing its id and the body being asked for. bean's OWN
     // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
@@ -730,6 +770,98 @@ public final class TxSubmission2Server {
   }
 
   /**
+   * Await the {@code MsgReplyTxs} the peer owes for {@code requested} txids, within {@link
+   * IdlePolicy#responseNanos()} — the bounded leg both logics share.
+   */
+  TxSubmission2Message.ReplyTxs awaitBodies(int requested) {
+    TxSubmission2Message txsReply;
+    try {
+      txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+    } catch (MuxException noBodies) {
+      if (!channel.isOpen()) {
+        throw noBodies;
+      }
+      throw new IngestWedged(
+          "peer advertised "
+              + requested
+              + " txid(s) then sent no MsgReplyTxs within "
+              + policy.responseNanos() / 1_000_000_000L
+              + "s");
+    }
+    if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
+    }
+    return txs;
+  }
+
+  /**
+   * Await the reply to a non-blocking {@code MsgRequestTxIds} for {@code requested} txids. Unlike a
+   * blocking request it is owed at once ({@code shortWait} upstream), so it is bounded by {@link
+   * IdlePolicy#responseNanos()}; it may be empty, must not be {@code MsgDone}, and more txids than
+   * requested is {@code ProtocolErrorTxIdsNotRequested} ({@code Inbound/V2.hs:395-396}).
+   */
+  TxSubmission2Message.ReplyTxIds awaitOwedOffer(TxIngestActivity.Session session, int requested) {
+    TxSubmission2Message reply;
+    try {
+      reply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+    } catch (MuxException none) {
+      if (!channel.isOpen()) {
+        throw none;
+      }
+      throw new IngestWedged(
+          "no MsgReplyTxIds to a non-blocking request within "
+              + policy.responseNanos() / 1_000_000_000L
+              + "s");
+    }
+    if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgReplyTxIds to a non-blocking request, got "
+              + reply.getClass().getSimpleName());
+    }
+    if (ids.txIds().size() > requested) {
+      throw new TxSubmissionV2ProtocolError(
+          TxSubmissionV2ProtocolError.Kind.TX_IDS_NOT_REQUESTED,
+          ids.txIds().size() + " txids for " + requested + " requested");
+    }
+    checkOfferedTxIds(false, ids.txIds().size());
+    if (!ids.txIds().isEmpty()) {
+      session.noteOffer(ids.txIds().size());
+    }
+    return ids;
+  }
+
+  /** Whether {@code -Dcardano.bean.txsub2.ingest.pipeline} (or the test seam) asks to pipeline. */
+  boolean pipeline() {
+    return pipeline;
+  }
+
+  /** Send one message on this responder's channel. */
+  void send(TxSubmission2Message message) {
+    channel.send(TxSubmission2.encode(message));
+  }
+
+  /** Whether the channel is still open. */
+  boolean channelOpen() {
+    return channel.isOpen();
+  }
+
+  /** The peer label this responder attributes violations to. */
+  String peer() {
+    return peer;
+  }
+
+  /** The tx sink. */
+  TxConsumer consumer() {
+    return consumer;
+  }
+
+  /** The bound on a reply the peer already owes. */
+  long responseNanos() {
+    return policy.responseNanos();
+  }
+
+  /**
    * The HardFork era arm {@code [eraIndex, …]} around a tx on the wire: 1-byte array header + the
    * 1-byte small-int era index. Stock cardano-nodes (observed 10.7/11.0, all three upstream mainnet
    * relays, 2026-07-19) advertise the tx {@code SizeInBytes} <em>including</em> this arm — exactly
@@ -788,7 +920,7 @@ public final class TxSubmission2Server {
    * refusing it here cut tx ingest from every stock peer that relayed one. {@code era} is {@code
    * -1} for a reply that did not come off the wire; that tx is read at version 12.
    */
-  private static byte[] txIdOf(byte[] standaloneTx, int era) {
+  static byte[] txIdOf(byte[] standaloneTx, int era) {
     try {
       // Body-only: the id hashes the body, so skip the witness-set/auxiliary copies and the
       // typed arm decode — readBody validates the envelope exactly as read does. Conway's arm
@@ -818,8 +950,8 @@ public final class TxSubmission2Server {
    * quiet, already-gone connection) and NOT a {@code ProtocolException} (which would attribute a
    * violation to a peer that may simply have crashed).
    */
-  private static final class IngestWedged extends RuntimeException {
-    private IngestWedged(String reason) {
+  static final class IngestWedged extends RuntimeException {
+    IngestWedged(String reason) {
       super(reason);
     }
   }

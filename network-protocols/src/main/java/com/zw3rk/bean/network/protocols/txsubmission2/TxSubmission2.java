@@ -196,21 +196,31 @@ public final class TxSubmission2 {
   // ----- wire size -----
 
   /**
-   * The on-wire size a provider must advertise for a transaction in {@code ReplyTxIds}: the inner
-   * standalone-tx CBOR length plus the CBOR-in-CBOR (tag&nbsp;24) wrapper overhead. This is the
-   * number of bytes the tx occupies inside a {@code ReplyTxs} arm as {@code #6.24(bstr .cbor tx)},
-   * and exactly what a stock cardano-node re-derives from the tx it decodes and compares against
-   * the announced size — cardano-ledger's {@code txWireSize = innerLen + wrapCBORinCBOROverhead
-   * innerLen} (Shelley {@code API/Mempool.hs}). Advertising the bare inner length under-counts by
-   * {@link #wrapCBORinCBOROverhead} (~3–7 bytes); the node tolerates a 32-byte discrepancy so it is
-   * not a hard reject, but it is still the wrong value (#127).
+   * The per-era wire size of a transaction: the inner standalone-tx CBOR length plus the
+   * CBOR-in-CBOR (tag&nbsp;24) wrapper overhead, the bytes the tx occupies inside a {@code
+   * ReplyTxs} item as {@code #6.24(bstr .cbor tx)}. This is consensus's Shelley-based {@code
+   * txWireSize = wrapCBORinCBOROverhead (tx ^. wireSizeTxF)} (ouroboros-consensus {@code 2416493b},
+   * {@code Shelley/Ledger/Mempool.hs:550-563, 966, 987}).
    *
-   * <p>The HardFork era arm {@code [eraIndex, …]} bean wraps around the tx (see {@link #writeTx})
-   * is a separate NS-telescope layer that the peer's {@code txSize} does <em>not</em> count, so it
-   * is intentionally excluded here.
+   * <p>It is <em>not</em> what a provider advertises. The peer measures the {@code GenTx} of the
+   * HardFork block, whose {@code txWireSize} adds the era arm {@code [eraIndex, …]} (2 bytes;
+   * {@code HardFork/Combinator/Mempool.hs:342-354}), and cardano-node advertises that same quantity
+   * ({@code NodeKernel.hs:1117-1123}). Use {@link #advertisedTxSize} for {@code ReplyTxIds}.
+   * Advertising this value instead is 2 bytes low, inside the 32-byte tolerance of a V2 peer
+   * ({@code const_MAX_TX_SIZE_DISCREPANCY}, ouroboros-network {@code 2f1c154f} {@code
+   * Inbound/V2/Types.hs:128-129}) but not byte-exact.
    */
   public static long txWireSize(long innerLen) {
     return TxSubmission2WireSizes.txWireSize(innerLen);
+  }
+
+  /**
+   * The size a provider advertises for a transaction in {@code ReplyTxIds}: {@link #txWireSize}
+   * plus the 2-byte HardFork era arm, byte-exact with what cardano-node advertises and what a peer
+   * re-derives from the delivered body (see {@link #txWireSize}).
+   */
+  public static long advertisedTxSize(long innerLen) {
+    return TxSubmission2WireSizes.hfcTxWireSize(innerLen);
   }
 
   /**

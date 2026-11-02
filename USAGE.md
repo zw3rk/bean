@@ -634,6 +634,39 @@ Local roots are the configured peers: `--target`, `--peers`, `--relay`, `--relay
 `-Dcardano.bean.leios.closure.peers`. A connection is a local root when its IP is one of theirs
 (port ignored) or it was dialled by one of their names; names are resolved again every 1871 s.
 
+## Tx-submission inbound logic (rc-2026w44, FullNodeMain)
+
+rc-2026w44's published testnet config sets `TxSubmissionLogicVersion: TxSubmissionLogicV2`. bean
+reads the same key and runs the matching inbound (bean pulling txs from peers):
+
+- **Which config.** `--node-config <config.json>`, else the `config.json` beside
+  `--shelley-genesis`, else none.
+- **Which version.** `--txsub-logic v1|v2` (or `TxSubmissionLogicV1|V2`), else
+  `-Dcardano.bean.txsub.logic`, else the config's `TxSubmissionLogicVersion`, else
+  `TxSubmissionLogicV1`, upstream's default when the key is absent (cardano-node `POM.hs:873`).
+  An unknown value refuses boot. The boot line is
+  `📨 tx-submission inbound logic: TxSubmissionLogicV2 (source: …) maxNumTxIdsToRequest=10 initDelay=60.0s (source: …)`.
+- **V1** is bean's inbound as before w44 (10 txids per blocking request, serial or
+  `-Dcardano.bean.txsub2.ingest.pipeline`).
+- **V2** follows ouroboros-network `2f1c154f` `TxSubmission/Inbound/V2*`. Before its first
+  request it waits `-Dcardano.bean.txsub.initDelay.seconds`, else the config's
+  `TxSubmissionInitDelay`, else 60 s. It asks for 10 txids per request. A tx that
+  several peers advertise is fetched from one, and from a second only after that peer's 250 ms lease
+  (at most 2 at once). Local roots (`--peers`, `--target`, `--relay`), 20 salted-random peers and peers that
+  deliver at least 1 novel accepted tx/s over 10 s are polled at once. Other peers wait 0.4–0.6 s
+  between txid requests. A reply body for a txid not requested, a txid twice, more txids than
+  requested, or a size more than 32 bytes off the advertised one ends that peer's tx-submission
+  (`ProtocolErrorTxNotRequested`, `…TxIdsNotRequested`, `…TxSizeError`); block diffusion on the
+  bearer is unaffected. A forensic capture consumer keeps V1. Body and txid requests are
+  pipelined as upstream's (`V2.hs:89-131`): a txid is acknowledged once resolved, and a
+  non-blocking request acknowledges a resolved prefix while bodies are in flight.
+  `-Dcardano.bean.txsub2.ingest.pipeline=true` (the live producer's setting) also acknowledges a
+  txid whose body request is already on the wire, so the acknowledging blocking request travels
+  with the body request: one round trip per 10-txid batch of novel txs, as V1 pipelined, where
+  upstream's rule costs two. The boot line shows `pipeline=`.
+- **Advertised size.** Since w44 bean advertises the HardFork `GenTx` size (era arm included), byte
+  for byte what cardano-node advertises. bean's V1 inbound accepts both that and the older size.
+
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
 The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,

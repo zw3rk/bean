@@ -38,6 +38,11 @@ import org.junit.jupiter.api.Test;
  * node's 32-byte discrepancy tolerance (so it is not a hard reject), but it is still the wrong
  * value — a peer should see the size it actually receives on the wire.
  *
+ * <p>w44 (rc-2026w44 turns on tx-submission V2): the advertised size also counts the 2-byte
+ * HardFork era arm {@code [eraIndex, …]}, byte-exact with cardano-node, which advertises the {@code
+ * GenTx (HardForkBlock xs)} size (ouroboros-consensus {@code 2416493b} {@code
+ * NodeKernel.hs:1117-1123}, {@code HardFork/Combinator/Mempool.hs:342-354}).
+ *
  * <p>The expected overhead here is computed inline (independent of the production helper) so the
  * assertion is a genuine cross-check, not a tautology.
  */
@@ -76,12 +81,14 @@ final class Regression_127_mempool_provider_advertises_wire_size {
     TxProvider.Entry entry = entries.get(0);
 
     long innerLen = entry.tx().length; // the inner standalone CBOR served under the tag-24 wrapper
-    long expectedWireSize = innerLen + expectedOverhead(innerLen);
+    long eraArm = 2; // [eraIndex, ...]: array header + small-int era index
+    long expectedWireSize = innerLen + expectedOverhead(innerLen) + eraArm;
 
     assertEquals(
         expectedWireSize,
         entry.size(),
-        "provider must advertise the on-wire (tag-24-wrapped) size, not the inner CBOR length");
+        "provider must advertise the HardFork GenTx size (era arm + tag-24 wrapper + tx), not the"
+            + " inner CBOR length");
     assertTrue(
         entry.size() > innerLen,
         "the wire size strictly exceeds the inner length by the CBOR-in-CBOR overhead");
