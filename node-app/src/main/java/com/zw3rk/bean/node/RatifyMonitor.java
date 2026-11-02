@@ -266,6 +266,114 @@ public final class RatifyMonitor implements BlockSink {
     this.enactedVersion = sink == null ? (epoch, version) -> {} : sink;
   }
 
+  /**
+   * What one tallied boundary decided, for the RATIFY-enact shadow ({@link RatifyEnactShadow}). A
+   * value of copies: nothing in it is shared with the monitor.
+   *
+   * @param epoch the entered epoch (the one {@code pparams} are in force for)
+   * @param slot the slot of the block that crossed the boundary
+   * @param pparams the full enacted parameter array, the one {@code -Dcardano.bean.ratify.enact}
+   *     hands the served state, the validator and the mempool
+   * @param enacted the action ids enacted at this boundary, in enactment order
+   * @param expired the action ids that expired at this boundary
+   * @param relation the enacted-action roots after this boundary
+   * @param guardrails the constitution's guardrails after this boundary, null when not known
+   * @param committee the committee in force after this boundary, null when nothing tracks one
+   * @param treasury the treasury the freeze of this epoch holds (after the boundary's withdrawals),
+   *     or {@link GovernanceEnactment#UNBOUNDED_TREASURY} when not known
+   * @param served the served parameter array right after the enact sink ran, null when there is no
+   *     served state (from-genesis)
+   */
+  record ShadowBoundary(
+      long epoch,
+      long slot,
+      byte[] pparams,
+      List<GovActionId> enacted,
+      List<GovActionId> expired,
+      GovRelation relation,
+      Guardrails guardrails,
+      CommitteeMembership committee,
+      long treasury,
+      byte[] served) {}
+
+  /**
+   * Taps for the RATIFY-enact shadow. Called with this monitor's lock held on the follow thread, so
+   * an implementation must only copy and enqueue. A throw is swallowed.
+   */
+  interface ShadowTap {
+    /** A boundary was tallied and its candidate delivered to the enact consumer. */
+    void boundary(ShadowBoundary boundary);
+
+    /** The boundary into {@code epoch} enacted nothing because its tally was skipped. */
+    void skipped(long epoch, long slot);
+
+    /** A rollback lowered the entered epoch to {@code epoch}. */
+    void rolledBack(long epoch);
+
+    /** Every block this monitor was handed, after it handled it. */
+    void block(LedgerPoint point, byte[] rawBlock);
+  }
+
+  private ShadowTap shadowTap;
+
+  /** Install the shadow tap; {@code null} removes it. */
+  synchronized void setShadowTap(ShadowTap tap) {
+    this.shadowTap = tap;
+  }
+
+  /** The served parameter array the shadow compares with; null when there is none. */
+  private Supplier<byte[]> shadowServed = () -> null;
+
+  /** Where {@link ShadowBoundary#served} is read from; {@code null} means none. */
+  synchronized void setShadowServed(Supplier<byte[]> served) {
+    this.shadowServed = served == null ? () -> null : served;
+  }
+
+  private void tapBoundary(long epoch, LedgerPoint point, RatifyLoop.Outcome outcome) {
+    ShadowTap tap = shadowTap;
+    if (tap == null) {
+      return;
+    }
+    try {
+      PulserFreeze stored = rememberedFreeze(epoch);
+      long treasury =
+          stored == null || stored.inputs() == null
+              ? GovernanceEnactment.UNBOUNDED_TREASURY
+              : stored.inputs().treasury();
+      byte[] served = shadowServed.get();
+      tap.boundary(
+          new ShadowBoundary(
+              epoch,
+              point.slot(),
+              outcome.pparams() == null ? null : outcome.pparams().clone(),
+              List.copyOf(outcome.enactedIds()),
+              List.copyOf(outcome.expiredIds()),
+              outcome.enacted(),
+              guardrails,
+              stored == null ? null : stored.committee(),
+              treasury,
+              served == null ? null : served.clone()));
+    } catch (VirtualMachineError fatal) {
+      throw fatal;
+    } catch (Throwable shadowOnly) {
+      LOG.log(
+          System.Logger.Level.DEBUG, "RATIFY-monitor: shadow boundary tap failed: " + shadowOnly);
+    }
+  }
+
+  private void tapSkipped(long epoch, LedgerPoint point) {
+    ShadowTap tap = shadowTap;
+    if (tap != null) {
+      try {
+        tap.skipped(epoch, point.slot());
+      } catch (VirtualMachineError fatal) {
+        throw fatal;
+      } catch (Throwable shadowOnly) {
+        // shadow only
+      }
+    }
+  }
+
   /** WS48: the committee each freeze records; {@code null} when nothing tracks one. */
   private Supplier<CommitteeMembership> committee = () -> null;
 
@@ -2248,6 +2356,23 @@ public final class RatifyMonitor implements BlockSink {
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    try {
+      applyBlockMonitored(point, rawBlock);
+    } finally {
+      ShadowTap tap = shadowTap;
+      if (tap != null) {
+        try {
+          tap.block(point, rawBlock);
+        } catch (VirtualMachineError fatal) {
+          throw fatal;
+        } catch (Throwable shadowOnly) {
+          // shadow only: it never costs the follow loop a block
+        }
+      }
+    }
+  }
+
+  private void applyBlockMonitored(LedgerPoint point, byte[] rawBlock) {
     long epoch = epochs.epochOf(point.slot());
     boolean boundary = epoch >= firstEpoch && epoch > lastMonitoredEpoch;
     if (boundary) {
@@ -2277,6 +2402,7 @@ public final class RatifyMonitor implements BlockSink {
       // carried in the hot-key map until the next boundary that DOES tally.
       runPruneCommitteeHotKeysOnSkip(point);
       enterEpoch(epoch, Entry.SKIPPED);
+      tapSkipped(epoch, point);
       return;
     }
     RatifyLoop.Outcome computed;
@@ -2325,6 +2451,7 @@ public final class RatifyMonitor implements BlockSink {
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
       runPruneCommitteeHotKeysOnSkip(point);
       enterEpoch(epoch, Entry.SKIPPED);
+      tapSkipped(epoch, point);
       return;
     }
     enterEpoch(epoch, Entry.TALLIED);
@@ -2335,6 +2462,8 @@ public final class RatifyMonitor implements BlockSink {
     // epoch.
     pendingEnact = new PendingEnact(epoch, computed.pparams(), 0);
     retryPendingEnact();
+    // The RATIFY-enact shadow: after the enact sink, so `served` is what the consumers now hold.
+    tapBoundary(epoch, point, computed);
   }
 
   /**
@@ -2421,6 +2550,16 @@ public final class RatifyMonitor implements BlockSink {
     // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
       enterEpoch(epochs.epochOf(point.slot()), Entry.ROLLED_BACK);
+      ShadowTap tap = shadowTap;
+      if (tap != null) {
+        try {
+          tap.rolledBack(epochs.epochOf(point.slot()));
+        } catch (VirtualMachineError fatal) {
+          throw fatal;
+        } catch (Throwable shadowOnly) {
+          // shadow only
+        }
+      }
     }
     if (point != null) {
       long epoch = epochs.epochOf(point.slot());
