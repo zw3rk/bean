@@ -16,11 +16,10 @@
  */
 package com.zw3rk.bean.node.relay;
 
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.node.NodeConfigFile;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxInboundLogic;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxInboundV2Policy;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmissionLogicVersion;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -37,11 +36,11 @@ import java.util.function.Predicate;
  * <p>Precedence: {@code --txsub-logic}, then {@code -Dcardano.bean.txsub.logic}, then the node
  * config's {@code TxSubmissionLogicVersion}, then upstream's default when the key is absent, {@code
  * TxSubmissionLogicV1} (cardano-node {@code b004fe0c} {@code POM.hs:873}). The node config is
- * {@code --node-config}, else the {@code config.json} next to {@code --shelley-genesis} (the same
- * convention the conway and dijkstra geneses follow), else none. The V2 initial delay is {@code
- * -Dcardano.bean.txsub.initDelay.seconds}, else the config's {@code TxSubmissionInitDelay}, else
- * upstream's 60 s ({@code POM.hs:438-441, 874}; ouroboros-network {@code 2f1c154f} {@code
- * Inbound/V2/Types.hs:1164-1165}).
+ * the one the boot reads once ({@link NodeConfigFile}: {@code --node-config}, else {@code
+ * -Dcardano.bean.nodeConfig}, else the {@code config.json} next to {@code --shelley-genesis}, else
+ * none). The V2 initial delay is {@code -Dcardano.bean.txsub.initDelay.seconds}, else the config's
+ * {@code TxSubmissionInitDelay}, else upstream's 60 s ({@code POM.hs:438-441, 874};
+ * ouroboros-network {@code 2f1c154f} {@code Inbound/V2/Types.hs:1164-1165}).
  */
 public final class TxSubmissionLogicSelection {
 
@@ -88,18 +87,15 @@ public final class TxSubmissionLogicSelection {
 
   /**
    * The node config file to read: {@code explicit}, else the {@code config.json} next to {@code
-   * shelleyGenesis} when it exists.
+   * shelleyGenesis} when it exists ({@link NodeConfigFile#sibling}).
    */
   public static Optional<Path> nodeConfigFile(Path explicit, Path shelleyGenesis) {
     if (explicit != null) {
       return Optional.of(explicit);
     }
-    if (shelleyGenesis != null) {
-      Path dir = shelleyGenesis.toAbsolutePath().getParent();
-      Path sibling = dir == null ? null : dir.resolve("config.json");
-      if (sibling != null && Files.isRegularFile(sibling)) {
-        return Optional.of(sibling);
-      }
+    Path sibling = NodeConfigFile.sibling(shelleyGenesis);
+    if (sibling != null && Files.isRegularFile(sibling)) {
+      return Optional.of(sibling);
     }
     return Optional.empty();
   }
@@ -111,21 +107,30 @@ public final class TxSubmissionLogicSelection {
    * @param propertyValue {@code -Dcardano.bean.txsub.logic}, or {@code null}
    * @param initDelayProperty {@code -Dcardano.bean.txsub.initDelay.seconds}, or {@code null}
    * @param configFile the node config, if any
-   * @throws IOException when the config cannot be read
-   * @throws IllegalArgumentException for an unknown version or a malformed delay
+   * @throws IllegalArgumentException when the config cannot be read or is not a JSON object, for an
+   *     unknown version or a malformed delay
    */
   public static Selection resolve(
-      String cliValue, String propertyValue, String initDelayProperty, Optional<Path> configFile)
-      throws IOException {
-    Map<?, ?> config = Map.of();
-    if (configFile.isPresent()) {
-      Object root = DiagnosticsJson.parse(Files.readString(configFile.get()));
-      if (!(root instanceof Map<?, ?> m)) {
-        throw new IllegalArgumentException(configFile.get() + " is not a JSON object");
-      }
-      config = m;
-    }
-    String where = configFile.map(p -> "node config " + p).orElse("");
+      String cliValue, String propertyValue, String initDelayProperty, Optional<Path> configFile) {
+    return resolve(
+        cliValue,
+        propertyValue,
+        initDelayProperty,
+        configFile.map(p -> NodeConfigFile.read(p, null)).orElse(NodeConfigFile.NONE));
+  }
+
+  /**
+   * Resolve the selection from the node configuration read at boot. Pure.
+   *
+   * @param nodeConfig the node configuration ({@link NodeConfigFile#locate})
+   * @throws IllegalArgumentException when the config could not be used ({@link
+   *     NodeConfigFile#requireUsable}), for an unknown version or a malformed delay
+   */
+  public static Selection resolve(
+      String cliValue, String propertyValue, String initDelayProperty, NodeConfigFile nodeConfig) {
+    boolean present = nodeConfig.requireUsable().loaded();
+    Map<?, ?> config = nodeConfig.keys();
+    String where = present ? "node config " + nodeConfig.source() : "";
     // upstream parses the key with (.:?) into its enum: null is "absent", any other non-string
     // fails the config and the node refuses to start (POM.hs:437)
     Object configured = config.get(TxSubmissionLogicVersion.CONFIG_KEY);
@@ -156,8 +161,7 @@ public final class TxSubmissionLogicSelection {
     } else {
       version = TxSubmissionLogicVersion.UPSTREAM_DEFAULT;
       versionSource =
-          "upstream default, key absent"
-              + (configFile.isPresent() ? " in " + where : ", no node config");
+          "upstream default, key absent" + (present ? " in " + where : ", no node config");
     }
     double delay = TxInboundV2Policy.defaults().initDelayNanos() / 1e9;
     String delaySource = "upstream default";
@@ -206,20 +210,30 @@ public final class TxSubmissionLogicSelection {
   }
 
   /**
+   * Find the node config ({@code nodeConfig}, else the {@code config.json} next to {@code
+   * shelleyGenesis}), then {@link #install(String, NodeConfigFile, Collection)}.
+   */
+  public static Selection install(
+      String cliValue, Path nodeConfig, Path shelleyGenesis, Collection<String> localRoots) {
+    return install(
+        cliValue, NodeConfigFile.locate(nodeConfig, k -> null, shelleyGenesis), localRoots);
+  }
+
+  /**
    * Resolve, install the logic process-wide ({@link TxInboundLogic#install}) and log the boot line.
    *
+   * @param nodeConfig the node configuration read at boot
    * @param localRoots the configured roots ({@code --peers}, {@code --target}, {@code --relay}),
    *     {@code host:port}
    */
   public static Selection install(
-      String cliValue, Path nodeConfig, Path shelleyGenesis, Collection<String> localRoots)
-      throws IOException {
+      String cliValue, NodeConfigFile nodeConfig, Collection<String> localRoots) {
     Selection s =
         resolve(
             cliValue,
             System.getProperty(LOGIC_PROPERTY),
             System.getProperty(INIT_DELAY_PROPERTY),
-            nodeConfigFile(nodeConfig, shelleyGenesis));
+            nodeConfig);
     TxInboundV2Policy policy =
         TxInboundV2Policy.defaults()
             .withInitDelayNanos((long) Math.round(s.initDelaySeconds() * 1e9));

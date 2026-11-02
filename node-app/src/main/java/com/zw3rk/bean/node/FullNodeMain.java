@@ -510,8 +510,7 @@ public final class FullNodeMain {
     // is built; every mux the node dials or accepts attaches to it, and it is uninstalled last.
     try (com.zw3rk.bean.node.egress.EgressWiring egress =
             com.zw3rk.bean.node.egress.EgressWiring.start(
-                com.zw3rk.bean.node.egress.EgressSettings.resolve(
-                    bootConfig.shelleyGenesisFile()),
+                com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
                 localRootSpecs(cfg),
                 java.util.List.of(target.host()),
                 egressUncharged(cfg.leiosWire()));

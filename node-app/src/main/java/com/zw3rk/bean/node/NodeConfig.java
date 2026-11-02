@@ -162,8 +162,9 @@ public record NodeConfig(
     // a short-horizon test network sets its own (the release notes use 30). A Leios sub-switch.
     long leiosMinOfferLead,
     // w44 --node-config <config.json>: the network's published node configuration, read for the
-    // node settings bean honours (TxSubmissionLogicVersion, TxSubmissionInitDelay). null ⇒ the
-    // config.json next to --shelley-genesis when there is one. See TxSubmissionLogicSelection.
+    // node settings bean honours (TxSubmissionLogicVersion, TxSubmissionInitDelay,
+    // EgressBudgetMbps, LeiosAdaptiveEndorsements). null ⇒ -Dcardano.bean.nodeConfig, else the
+    // config.json next to --shelley-genesis when there is one. See NodeConfigFile.
     Path nodeConfigFile,
     // w44 --txsub-logic <v1|v2|TxSubmissionLogicV1|TxSubmissionLogicV2>: override of the config's
     // TxSubmissionLogicVersion (-Dcardano.bean.txsub.logic likewise). null ⇒ not given.

@@ -16,9 +16,7 @@
  */
 package com.zw3rk.bean.node.forge;
 
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-import java.io.IOException;
-import java.nio.file.Files;
+import com.zw3rk.bean.node.NodeConfigFile;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,13 +27,14 @@ import java.util.function.Function;
 /**
  * Which rule sizes the endorser blocks this node forges, and why (rc-2026w44).
  *
- * <p><b>The network decides whether the controller runs.</b> The node configuration ({@code
- * config.json} beside the shelley genesis, or {@code -Dcardano.bean.nodeConfig=<file>}) carries
- * {@code LeiosAdaptiveEndorsements}; cardano-node reads it as: absent, {@code null} or {@code
- * Enabled: false} forges at the protocol capacity; any other object enables the controller, {@code
- * Enabled} defaulting to true and every other field to the consensus default ({@code cardano-node
- * b004fe0c}, {@code cardano-node/src/Cardano/Node/Configuration/Leios.hs}). The w44 testnet config
- * enables it ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}).
+ * <p><b>The network decides whether the controller runs.</b> The node configuration ({@link
+ * NodeConfigFile}: {@code --node-config}, {@code -Dcardano.bean.nodeConfig=<file>}, else the
+ * {@code config.json} beside the shelley genesis) carries {@code LeiosAdaptiveEndorsements};
+ * cardano-node reads it as: absent, {@code null} or {@code Enabled: false} forges at the protocol
+ * capacity; any other object enables the controller, {@code Enabled} defaulting to true and every
+ * other field to the consensus default ({@code cardano-node b004fe0c}, {@code
+ * cardano-node/src/Cardano/Node/Configuration/Leios.hs}). The w44 testnet config enables it
+ * ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}).
  *
  * <p><b>Explicit flags win</b>, and say so loudly when they contradict the network:
  *
@@ -68,10 +67,10 @@ public final class ForgeEbSizing {
    * {@code -Dcardano.bean.nodeConfig=<file>}: the node configuration to read instead of the
    * sibling.
    */
-  public static final String NODE_CONFIG_PROPERTY = "cardano.bean.nodeConfig";
+  public static final String NODE_CONFIG_PROPERTY = NodeConfigFile.PROPERTY;
 
   /** The sibling of the shelley genesis read when no property names a file. */
-  public static final String NODE_CONFIG_FILE = "config.json";
+  public static final String NODE_CONFIG_FILE = NodeConfigFile.FILE_NAME;
 
   /** The node-configuration key (cardano-node {@code POM.hs}). */
   public static final String KEY = "LeiosAdaptiveEndorsements";
@@ -114,29 +113,48 @@ public final class ForgeEbSizing {
   }
 
   /**
-   * Parse a node configuration document.
-   *
-   * <p>A malformed {@code LeiosAdaptiveEndorsements} section refuses, as cardano-node refuses to
-   * start on it: a non-object section, a non-boolean {@code Enabled}, or a field of the wrong type
-   * ({@link LeiosAdaptiveEndorsements.Config#fromSection}). A document bean cannot parse at all
-   * (bean reads JSON only, and owns nothing else in this file) reads as off, with the problem
-   * logged as a WARNING.
+   * Parse a node configuration document ({@link #fromNodeConfig}).
    *
    * @throws IllegalArgumentException for a malformed section (the boot refuses)
    */
   public static NetworkConfig parse(String json, String source) {
-    Object root;
-    try {
-      root = DiagnosticsJson.parse(json);
-    } catch (RuntimeException e) {
-      return new NetworkConfig(
-          source, false, false, LeiosAdaptiveEndorsements.Config.DEFAULT, "unparseable: " + e);
+    return fromNodeConfig(NodeConfigFile.parse(json, source));
+  }
+
+  /**
+   * What the node configuration read at boot says.
+   *
+   * <p>A malformed {@code LeiosAdaptiveEndorsements} section refuses, as cardano-node refuses to
+   * start on it: a non-object section, a non-boolean {@code Enabled}, or a field of the wrong type
+   * ({@link LeiosAdaptiveEndorsements.Config#fromSection}). A file bean cannot use at all (bean
+   * reads JSON only, and owns nothing else in this file; or a named file that is not a readable
+   * file) reads as off, with the problem logged as a WARNING. A missing sibling is off, noted in
+   * the source.
+   *
+   * @throws IllegalArgumentException for a malformed section (the boot refuses)
+   */
+  public static NetworkConfig fromNodeConfig(NodeConfigFile file) {
+    if (!file.loaded()) {
+      return switch (file.state()) {
+        case ABSENT ->
+            new NetworkConfig(
+                file.source() + " not found",
+                false,
+                false,
+                LeiosAdaptiveEndorsements.Config.DEFAULT,
+                null);
+        case FAILED ->
+            new NetworkConfig(
+                file.source(),
+                false,
+                false,
+                LeiosAdaptiveEndorsements.Config.DEFAULT,
+                file.problem());
+        default -> NetworkConfig.NONE;
+      };
     }
-    if (!(root instanceof Map<?, ?> top)) {
-      return new NetworkConfig(
-          source, false, false, LeiosAdaptiveEndorsements.Config.DEFAULT, "not a JSON object");
-    }
-    Object section = top.get(KEY);
+    String source = file.source();
+    Object section = file.get(KEY);
     if (section == null) {
       return new NetworkConfig(
           source, false, false, LeiosAdaptiveEndorsements.Config.DEFAULT, null);
@@ -164,55 +182,14 @@ public final class ForgeEbSizing {
 
   /**
    * Read the node configuration: {@code -Dcardano.bean.nodeConfig}, else {@code config.json} beside
-   * {@code shelleyGenesisFile}. A missing sibling is off, noted in the source. A file named by the
-   * property that is not a valid path or not readable is off with a problem (a WARNING), never an
-   * exception.
+   * {@code shelleyGenesisFile} ({@link NodeConfigFile#locate}, without a {@code --node-config}).
+   * The boot reads the file once and uses {@link #fromNodeConfig}.
    *
-   * @throws IllegalArgumentException for a malformed section ({@link #parse})
+   * @throws IllegalArgumentException for a malformed section ({@link #fromNodeConfig})
    */
   public static NetworkConfig readNodeConfig(
       Path shelleyGenesisFile, Function<String, String> props) {
-    String named = props.apply(NODE_CONFIG_PROPERTY);
-    boolean explicit = named != null && !named.isBlank();
-    Path file;
-    if (explicit) {
-      try {
-        file = Path.of(named.trim());
-      } catch (java.nio.file.InvalidPathException e) {
-        return new NetworkConfig(
-            named,
-            false,
-            false,
-            LeiosAdaptiveEndorsements.Config.DEFAULT,
-            "-D" + NODE_CONFIG_PROPERTY + " is not a valid path: " + e.getMessage());
-      }
-    } else {
-      file =
-          shelleyGenesisFile == null ? null : shelleyGenesisFile.resolveSibling(NODE_CONFIG_FILE);
-    }
-    if (file == null) {
-      return NetworkConfig.NONE;
-    }
-    if (!Files.isReadable(file)) {
-      return new NetworkConfig(
-          file + " not found",
-          false,
-          false,
-          LeiosAdaptiveEndorsements.Config.DEFAULT,
-          explicit ? "-D" + NODE_CONFIG_PROPERTY + " names a file that is not readable" : null);
-    }
-    String json;
-    try {
-      json = Files.readString(file);
-    } catch (IOException | RuntimeException e) {
-      return new NetworkConfig(
-          file.toString(),
-          false,
-          false,
-          LeiosAdaptiveEndorsements.Config.DEFAULT,
-          "unreadable: " + e);
-    }
-    return parse(json, file.toString());
+    return fromNodeConfig(NodeConfigFile.locate(null, props, shelleyGenesisFile));
   }
 
   private static volatile NetworkConfig installed = NetworkConfig.NONE;

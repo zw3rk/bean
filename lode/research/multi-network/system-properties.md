@@ -325,9 +325,14 @@ consolidated.)
 ## node-app: N2N egress (rc-2026w44 scheduler parity)
 
 Read once at boot by `EgressSettings.resolve` (`node-app/.../egress/EgressSettings.java`). The
-budget itself follows the network's `config.json` key `EgressBudgetMbps` beside
-`--shelley-genesis` (upstream default 250 Mb/s when absent); the property only overrides it. See
-USAGE.md "N2N egress scheduling".
+budget itself follows the network's node config key `EgressBudgetMbps` (upstream default 250 Mb/s
+when absent); the property only overrides it. See USAGE.md "N2N egress scheduling".
+
+The node config is found and parsed once by `NodeConfigFile.locate` in `BootConfigStage.resolve`
+(`node-app/.../NodeConfigFile.java`): `--node-config`, else `cardano.bean.nodeConfig`, else the
+`config.json` beside `--shelley-genesis`. The egress budget, the tx-submission logic
+(`TxSubmissionLogicVersion`, `TxSubmissionInitDelay`) and the EB sizing
+(`LeiosAdaptiveEndorsements`) all read that one document.
 
 | Property | Owner | Freeze | Cat |
 |---|---|---|---|
@@ -335,6 +340,7 @@ USAGE.md "N2N egress scheduling".
 | `cardano.bean.egress.meter` | `EgressSettings.METER_PROPERTY` | LIVE (once, boot) | (i) |
 | `cardano.bean.egress.meterIntervalSeconds` | `EgressSettings.METER_INTERVAL_PROPERTY` | LIVE (once, boot) | (i) |
 | `cardano.bean.egress.localRootExpress` | `EgressSettings.EXPRESS_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.nodeConfig` | `NodeConfigFile.PROPERTY` | LIVE (once, boot) | (i) |
 
 ---
 

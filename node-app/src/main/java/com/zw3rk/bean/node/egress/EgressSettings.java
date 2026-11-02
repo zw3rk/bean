@@ -16,24 +16,24 @@
  */
 package com.zw3rk.bean.node.egress;
 
-import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-import java.io.IOException;
-import java.nio.file.Files;
+import com.zw3rk.bean.node.NodeConfigFile;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.UnaryOperator;
 
 /**
  * The effective N2N egress settings, resolved once at boot.
  *
  * <p>The budget follows the network's published node config, as a w44 cardano-node does: {@code
- * EgressBudgetMbps} from the {@code config.json} beside {@code --shelley-genesis} (the supervisor
- * installs the pinned set there); when the key is absent, upstream's node default of 250 Mb/s,
- * which applies even without the key ({@code cardano-node/src/Cardano/Node/Configuration/POM.hs:
- * 828} at {@code b004fe0c}); a value {@code <= 0} turns scheduled egress off, as upstream ({@code
+ * EgressBudgetMbps} from the node config ({@link NodeConfigFile}: {@code --node-config}, {@code
+ * -Dcardano.bean.nodeConfig}, else the {@code config.json} beside {@code --shelley-genesis}, where
+ * the supervisor installs the pinned set); when the key is absent, upstream's node default of 250
+ * Mb/s, which applies even without the key ({@code
+ * cardano-node/src/Cardano/Node/Configuration/POM.hs:828} at {@code b004fe0c}); a value {@code <=
+ * 0} turns scheduled egress off, as upstream ({@code
  * cardano-node/src/Cardano/Node/Run.hs:1078-1086}). {@value #BUDGET_PROPERTY} overrides all of it:
- * a number of Mb/s, or {@code off} / {@code 0} for unscheduled egress, today's behaviour.
+ * a number of Mb/s, or {@code off} / {@code 0} for unscheduled egress, today's behaviour. A node
+ * config bean cannot use, or a non-number key, refuses boot unless the override is set.
  */
 public record EgressSettings(
     double budgetMbps,
@@ -91,13 +91,31 @@ public record EgressSettings(
         meter ? "every " + meterIntervalSeconds + " s" : "off");
   }
 
-  /** Resolve from the live system properties. */
-  public static EgressSettings resolve(Path shelleyGenesisFile) {
-    return resolve(shelleyGenesisFile, System::getProperty);
+  /**
+   * Resolve from the live system properties and the node configuration read at boot ({@link
+   * NodeConfigFile}).
+   */
+  public static EgressSettings resolve(NodeConfigFile nodeConfig) {
+    return resolve(nodeConfig, System::getProperty);
   }
 
-  /** Resolve with an explicit property lookup (the testable form). */
+  /**
+   * Resolve with an explicit property lookup, finding the node configuration as the boot does
+   * ({@code -Dcardano.bean.nodeConfig}, else the {@code config.json} beside {@code
+   * shelleyGenesisFile}).
+   */
   public static EgressSettings resolve(Path shelleyGenesisFile, UnaryOperator<String> props) {
+    return resolve(NodeConfigFile.locate(null, props, shelleyGenesisFile), props);
+  }
+
+  /**
+   * Resolve with an explicit property lookup (the testable form). With the override set the node
+   * configuration is not consulted, so a config bean cannot use does not refuse an override.
+   *
+   * @throws IllegalArgumentException for a malformed override, a node configuration that could not
+   *     be used, or a non-number {@value #CONFIG_KEY}
+   */
+  public static EgressSettings resolve(NodeConfigFile nodeConfig, UnaryOperator<String> props) {
     boolean meter = Boolean.parseBoolean(props.apply(METER_PROPERTY));
     long interval = parseInterval(props.apply(METER_INTERVAL_PROPERTY));
     String expressRaw = props.apply(EXPRESS_PROPERTY);
@@ -107,17 +125,19 @@ public record EgressSettings(
       return new EgressSettings(
           parseOverride(override), "-D" + BUDGET_PROPERTY, meter, interval, express);
     }
-    Path config =
-        shelleyGenesisFile == null ? null : shelleyGenesisFile.resolveSibling(CONFIG_FILE);
-    if (config != null && Files.isReadable(config)) {
-      Double fromConfig = readConfigKey(config);
+    if (nodeConfig.requireUsable().loaded()) {
+      Double fromConfig = readConfigKey(nodeConfig);
       if (fromConfig != null) {
         return new EgressSettings(
-            Math.max(0.0, fromConfig), config + " " + CONFIG_KEY, meter, interval, express);
+            Math.max(0.0, fromConfig),
+            nodeConfig.source() + " " + CONFIG_KEY,
+            meter,
+            interval,
+            express);
       }
       return new EgressSettings(
           DEFAULT_BUDGET_MBPS,
-          "upstream default (" + config + " has no " + CONFIG_KEY + ")",
+          "upstream default (" + nodeConfig.source() + " has no " + CONFIG_KEY + ")",
           meter,
           interval,
           express);
@@ -131,23 +151,14 @@ public record EgressSettings(
   }
 
   /** {@code EgressBudgetMbps} in the node config, or null when absent. Throws when malformed. */
-  static Double readConfigKey(Path config) {
-    String json;
-    try {
-      json = Files.readString(config);
-    } catch (IOException e) {
-      throw new IllegalArgumentException("unreadable " + config + ": " + e.getMessage(), e);
-    }
-    Object root = DiagnosticsJson.parse(json);
-    if (!(root instanceof Map<?, ?> m)) {
-      throw new IllegalArgumentException(config + " is not a JSON object");
-    }
-    Object v = m.get(CONFIG_KEY);
+  static Double readConfigKey(NodeConfigFile config) {
+    Object v = config.get(CONFIG_KEY);
     if (v == null) {
       return null;
     }
     if (!(v instanceof Number n)) {
-      throw new IllegalArgumentException(config + ": " + CONFIG_KEY + " is not a number: " + v);
+      throw new IllegalArgumentException(
+          config.source() + ": " + CONFIG_KEY + " is not a number: " + v);
     }
     return n.doubleValue();
   }

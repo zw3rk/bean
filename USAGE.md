@@ -508,16 +508,17 @@ caught up. The error is `max(-1, (participation - alive) / (alive - tau))`. The 
 attack 0.1, release 0.03 and min scale 0.1 over a 20-sample alive window. Validation, the mempool
 and voting keep the unscaled parameters.
 
-- **The network decides whether it runs.** bean reads `LeiosAdaptiveEndorsements` from
-  `config.json` beside the shelley genesis, or from `-Dcardano.bean.nodeConfig=<file>`. An absent
+- **The network decides whether it runs.** bean reads `LeiosAdaptiveEndorsements` from the node
+  config (see "Which config" under tx-submission below: `--node-config`, else
+  `-Dcardano.bean.nodeConfig=<file>`, else `config.json` beside the shelley genesis). An absent
   key, `null` or `Enabled: false` forges as before. Any other object turns the controller on.
   `Enabled` defaults to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default
   to upstream's; a `null` field takes its default. The w44 testnet config turns it on. A malformed
   section refuses boot, as cardano-node does: a non-object section, a non-boolean `Enabled`, a
   non-number field, or a non-integer `AliveWindow`. An `AliveWindow` at or below 0 is accepted, as
   upstream accepts it: the window stays empty, so every certifiable sample reads the whole margin
-  lost. A `config.json` that bean cannot parse at all, or a `-Dcardano.bean.nodeConfig` that is not
-  a readable file, reads as off with a WARNING.
+  lost. A `config.json` that bean cannot parse at all, or a named node config that is not a
+  readable file, reads as off with a WARNING (tx-submission then refuses boot on the same file).
 - **Deviation: shadow until opt-in.** With the config on and no flag (or `ebAdaptive=auto`), bean
   runs the controller in SHADOW and logs a WARNING. It samples and logs, and never scales. bean
   hears votes from far fewer peers than a Haskell node. A Haskell certificate names only the votes
@@ -593,11 +594,12 @@ bean serves its N2N peers the way a w44 cardano-node does (ouroboros-network `2f
 scheduled egress, cardano-node `b004fe0c`): one node-wide budget shared by every N2N connection,
 dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > rest`.
 
-- **Budget.** `EgressBudgetMbps` from the `config.json` beside `--shelley-genesis` (the network's
-  published node config). Without the key: 250 Mb/s, upstream's node default. A value `<= 0` turns
-  scheduling off. `-Dcardano.bean.egress.budgetMbps=<Mb/s>` overrides; `=off` (or `0`) is
-  unscheduled egress, the behaviour before this change. With the override off and the meter off,
-  `config.json` is not read and nothing is installed. The boot log names the effective setting:
+- **Budget.** `EgressBudgetMbps` from the network's published node config (see "Which config"
+  under tx-submission below; usually the `config.json` beside `--shelley-genesis`). Without the
+  key: 250 Mb/s, upstream's node default. A value `<= 0` turns scheduling off. A non-number value
+  refuses boot. `-Dcardano.bean.egress.budgetMbps=<Mb/s>` overrides; `=off` (or `0`) is
+  unscheduled egress, the behaviour before this change. With the override set the budget ignores
+  the node config; with it off and the meter off, nothing is installed. The boot log names the effective setting:
 
   ```
   egress scheduling ON (budget 250.0 Mb/s from upstream default (.../config.json has no EgressBudgetMbps); localRootExpress=true; meter=off) [budget=250.0Mb/s capacity=262144B slice=15% floor=10% rotation=599s localRootExpress=true]; local roots [...]
@@ -667,8 +669,12 @@ Local roots are the configured peers: `--target`, `--peers`, `--relay`, `--relay
 rc-2026w44's published testnet config sets `TxSubmissionLogicVersion: TxSubmissionLogicV2`. bean
 reads the same key and runs the matching inbound (bean pulling txs from peers):
 
-- **Which config.** `--node-config <config.json>`, else the `config.json` beside
-  `--shelley-genesis`, else none.
+- **Which config.** `--node-config <config.json>`, else `-Dcardano.bean.nodeConfig=<file>`, else
+  the `config.json` beside `--shelley-genesis`, else none. The boot reads this file once
+  (`node config: <file>` at INFO) and every node setting bean honours from it reads the same
+  document: `TxSubmissionLogicVersion`, `TxSubmissionInitDelay`, `EgressBudgetMbps` and
+  `LeiosAdaptiveEndorsements`. A named file that is not readable, or a file that is not a JSON
+  object, refuses boot here.
 - **Which version.** `--txsub-logic v1|v2` (or `TxSubmissionLogicV1|V2`), else
   `-Dcardano.bean.txsub.logic`, else the config's `TxSubmissionLogicVersion`, else
   `TxSubmissionLogicV1`, upstream's default when the key is absent (cardano-node `POM.hs:873`).
