@@ -243,6 +243,9 @@ final class LocalServicesStage {
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);
+    // Prompt TTL eviction (2026-11-02): one tick per slot removes held txs whose invalid_hereafter
+    // the wall clock has passed, when no admission does it first. Logs its switch once.
+    MempoolExpiryTicker.start(bootStorage.mempool(), running::get);
     // A2.4 of the de-static plan: the process-wide tx-ingest registry, passed explicitly to every
     // owner that used to hardwire TxIngestActivity.shared() internally (RelayServer, MetricsServer)
     // — always shared() here, so behaviour is byte-identical; a fresh instance would split the

@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * Test-only bridge to {@link Mempool}'s package-private fault seam, so a node-app test can leave the
+ * Test-only bridge to {@link Mempool}'s package-private seams, so a node-app test can leave the
  * mempool with a pparams change that no completed rebuild has cleared (the state a failed rebuild
- * leaves behind) without touching product code.
+ * leaves behind), or turn its prompt expiry eviction off, without touching product code.
  */
 public final class MempoolTestSeam {
   private MempoolTestSeam() {}
@@ -27,5 +27,10 @@ public final class MempoolTestSeam {
   /** The next rebuild throws {@code fault} after clearing the incremental flag; see Mempool. */
   public static void failNextRebuild(Mempool mempool, RuntimeException fault) {
     mempool.failNextRebuild(fault);
+  }
+
+  /** The prompt expiry eviction's kill switch for one mempool; see Mempool. */
+  public static void setEvictExpiredPromptly(Mempool mempool, boolean enabled) {
+    mempool.setEvictExpiredPromptly(enabled);
   }
 }

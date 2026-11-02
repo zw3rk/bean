@@ -146,6 +146,9 @@ public final class Mempool {
    */
   private final TraceThrottle atCapEvictTraces = new TraceThrottle();
 
+  /** Prompt expiry eviction summary lines ({@code EVICT(expired)}); one per pass that removed. */
+  private final TraceThrottle expiryEvictTraces = new TraceThrottle();
+
   /**
    * Single-victim capacity eviction trace lines (tx-count cap, byte-budget pressure). One per
    * evicted transaction. A <em>local-origin</em> victim is never throttled — losing a submitted
@@ -3456,6 +3459,7 @@ public final class Mempool {
         byte[] duplicateTxId = duplicateTxIdOf(rawTxHashHex);
         if (duplicateTxId != null && hasTxLockFree(duplicateTxId)) {
           synchronized (this) {
+            evictExpiredLocked(false); // an expired held copy is not a duplicate to re-accept
             String idHex = HEX.formatHex(duplicateTxId);
             if (accepted.containsKey(idHex)) {
               if (localOrigin && localOriginIds.add(idHex)) {
@@ -3611,6 +3615,9 @@ public final class Mempool {
       Tx preDecoded,
       RuntimeException preDecodeError) {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PREAMBLE); // WS74-B: default-off probe
+    // Prompt TTL eviction: judge the candidate against a held set with nothing expired in it. The
+    // caller's finally republishes the forge snapshot.
+    evictExpiredLocked(false);
     shadowLocalOrigin = localOrigin; // B4: read by validateForAdmission, nothing else
     if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
       return observed(
@@ -4252,42 +4259,7 @@ public final class Mempool {
     Optional<Result> rejected;
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_UNDO);
     try {
-      // 2a. The members' produced outputs vanish: revert each to base visibility.
-      Set<String> removedLevelIds = new HashSet<>(removal.size() * 2);
-      for (String idHex : removal) {
-        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-          byte[] memberId = level.txId();
-          removedLevelIds.add(HEX.formatHex(memberId));
-          int outs = level.outputs().size();
-          for (int i = 0; i < outs; i++) {
-            Transaction.Input out = new Transaction.Input(memberId, i);
-            journal.add(new OverlayRestore(out, overlay.get(out)));
-            overlay.erase(out);
-          }
-        }
-      }
-      // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
-      //     that producer's output (what a fresh replay would put — LedgerValidator.entryOf);
-      //     anything else reverts to base visibility (the base entry shows again, or stays gone
-      //     with the chain). A key produced within the removal set was already handled in 2a.
-      for (String idHex : removal) {
-        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-          for (Transaction.Input in : level.inputs()) {
-            byte[] producerId = in.txIdReadOnly();
-            String producerHex = HEX.formatHex(producerId);
-            if (removedLevelIds.contains(producerHex)) {
-              continue; // an intra-closure or intra-hierarchy spend — erased in 2a
-            }
-            journal.add(new OverlayRestore(in, overlay.get(in)));
-            UtxoEntry surviving = survivingHeldOutput(producerHex, producerId, (int) in.index());
-            if (surviving != null) {
-              overlay.put(in, surviving);
-            } else {
-              overlay.erase(in);
-            }
-          }
-        }
-      }
+      undoOverlayContributions(overlay, removal, journal);
       // 3. Judge the candidate against the reduced overlay (validate() applies its delta on
       //    success, exactly like the fits path). rejectionOf already surfaces an internal
       //    validation error as a Rejected; the catch below covers the undo itself.
@@ -4327,6 +4299,53 @@ public final class Mempool {
     }
     store(tx, txId, localOrigin);
     return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * I6 step 2, shared with the prompt expiry eviction ({@link #evictExpiredLocked}): undo exactly
+   * {@code removal}'s working-overlay contributions, journaling each touched key's prior visible
+   * value into {@code journal}. {@code removal} must still be held and input-closed (every held
+   * reader of a member's output is itself a member, as {@link #collectDependentClosure} builds it).
+   * O(closure inputs + outputs).
+   */
+  private void undoOverlayContributions(
+      OverlayUtxoMap overlay, Set<String> removal, List<OverlayRestore> journal) {
+    // 2a. The members' produced outputs vanish: revert each to base visibility.
+    Set<String> removedLevelIds = new HashSet<>(removal.size() * 2);
+    for (String idHex : removal) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        byte[] memberId = level.txId();
+        removedLevelIds.add(HEX.formatHex(memberId));
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          Transaction.Input out = new Transaction.Input(memberId, i);
+          journal.add(new OverlayRestore(out, overlay.get(out)));
+          overlay.erase(out);
+        }
+      }
+    }
+    // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
+    //     that producer's output (what a fresh replay would put — LedgerValidator.entryOf);
+    //     anything else reverts to base visibility (the base entry shows again, or stays gone
+    //     with the chain). A key produced within the removal set was already handled in 2a.
+    for (String idHex : removal) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        for (Transaction.Input in : level.inputs()) {
+          byte[] producerId = in.txIdReadOnly();
+          String producerHex = HEX.formatHex(producerId);
+          if (removedLevelIds.contains(producerHex)) {
+            continue; // an intra-closure or intra-hierarchy spend — erased in 2a
+          }
+          journal.add(new OverlayRestore(in, overlay.get(in)));
+          UtxoEntry surviving = survivingHeldOutput(producerHex, producerId, (int) in.index());
+          if (surviving != null) {
+            overlay.put(in, surviving);
+          } else {
+            overlay.erase(in);
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -4635,6 +4654,242 @@ public final class Mempool {
     }
   }
 
+  // ---- Prompt TTL eviction (owner decision 2026-11-02: "fix the gap generally") -----------------
+  //
+  // A held tx whose invalid_hereafter the wall clock has passed used to stay held until the next
+  // revalidation (an adoption): it kept its inputs spent in the working overlay, so a valid new tx
+  // spending the same input was refused BadInputs for up to a whole inter-block gap, and it kept
+  // being diffused. E42 Fix 2 lengthened that window inside the adoption bracket (N3b). Now every
+  // admission first removes what has expired, and a node-side tick (MempoolExpiryTicker) does the
+  // same with no admission traffic. The removal is the one a revalidate at that slot makes for
+  // those txs: each expired tx plus its transitive input-graph dependents, through the I6 overlay
+  // undo and the store funnels.
+
+  /** Kill switch, default ON: {@code -Dcardano.bean.mempool.evictExpiredPromptly=false}. */
+  public static final String EVICT_EXPIRED_PROMPTLY_PROP =
+      "cardano.bean.mempool.evictExpiredPromptly";
+
+  /** The boot-time value of {@link #EVICT_EXPIRED_PROMPTLY_PROP}; the node logs it once. */
+  public static final boolean EVICT_EXPIRED_PROMPTLY_DEFAULT =
+      !"false".equalsIgnoreCase(System.getProperty(EVICT_EXPIRED_PROMPTLY_PROP, "true"));
+
+  /** This mempool's switch; {@link #setEvictExpiredPromptly} is its test seam. */
+  private boolean evictExpiredPromptly = EVICT_EXPIRED_PROMPTLY_DEFAULT;
+
+  // Instrumentation (always counted, under the monitor; the node prints them only under
+  // -Dcardano.bean.mempool.reconcileTimers). The clock is read only when something has expired,
+  // so the nothing-expired check stays a TreeMap.firstKey compare.
+  private long expiryEvictions; // eviction passes that removed at least one tx
+  private long expiryEvictionsByTick; // ... of which the tick (not an admission) ran
+  private long expiryEvictedTxs; // txs removed: expired roots plus their dependents
+  private long expiryEvictNanos; // time spent in passes that found something expired
+  private long expiryDeferredRoots; // expired roots left to the next revalidate (see below)
+
+  /**
+   * The deferral floor. An expired root whose closure cannot be removed in place (it touches pass
+   * state, exceeds {@link #MAX_EVICTIONS}, or is already on chain) stays held for the next
+   * revalidate, which drops it with the account cascade the input graph cannot see. Until that
+   * revalidate runs ({@link #revalidationPasses} moves) a new scan is needed only once a bucket
+   * past {@link #expiryDeferredThroughSlot} expires, so a deferred root does not turn every
+   * admission into a pool scan. {@code -1}: no floor.
+   */
+  private long expiryDeferredAtPasses = -1;
+
+  private long expiryDeferredThroughSlot;
+
+  /** Test seam for {@link #EVICT_EXPIRED_PROMPTLY_PROP}. */
+  synchronized void setEvictExpiredPromptly(boolean enabled) {
+    this.evictExpiredPromptly = enabled;
+  }
+
+  /**
+   * Remove every held tx whose {@code invalid_hereafter} has passed at the effective slot, with its
+   * dependents — the entry point of the node's slot tick. O(1) when nothing has expired. Returns
+   * the number of txs removed.
+   */
+  public synchronized int evictExpired() {
+    return evictExpiredLocked(true);
+  }
+
+  /**
+   * The prompt expiry eviction, under the monitor. Called first by every admission ({@link
+   * #addLocked}, {@link #admitInternal}, the duplicate fast path) and by {@link #evictExpired}.
+   *
+   * <p><b>What it removes, and why that is exactly the revalidate's removal.</b> A revalidate at
+   * slot {@code now} drops a held tx whose interval check fails at {@code now} (the same {@link
+   * LedgerValidator#expiredAt} comparison, per level, {@code invalid_hereafter} exclusive and
+   * unsigned) and then, in arrival order, every tx that read one of a dropped tx's outputs (spend,
+   * reference or collateral: {@code BadInputsUTxO}). That is the transitive reader closure over
+   * {@link #watchedInputRefs}, built by {@link #collectDependentClosure}. The I6 soundness argument
+   * (see {@link #admitAtCapShedOldest}) then says removing that closure in place leaves every other
+   * verdict, and the overlay, as a fresh replay would have them, PROVIDED no member contributes
+   * account/cert/gov pass state and no member is already on chain. A root whose closure fails
+   * either premise is not touched here (counted in {@link #expiryDeferredRoots}); the next
+   * revalidate drops it with the cascade only a full pass can see. Removing nothing is the old
+   * behaviour, so the deferral is never wrong, only late.
+   *
+   * <p>The on-chain refusal covers the window in which a block has been folded into the live base
+   * but the prune sink has not drained it yet (a reorg bracket, or the composite sink between the
+   * UTxO fold and the prune): there a held tx's outputs are already base entries, its dependents
+   * stay valid, and the drain, not this, must remove it.
+   *
+   * <p>Relaxed mode (no validator) judges no validity interval on revalidate either, so this is a
+   * no-op there. The forge's scratch re-judge never calls it, so forge semantics are unchanged.
+   * Inside a reorg bracket it runs as anywhere else: it only removes what the bracket's own
+   * deferred revalidate (E42 Fix 2) would remove, and it does not count as that revalidate.
+   */
+  private int evictExpiredLocked(boolean tick) {
+    if (!evictExpiredPromptly || expiryBuckets.isEmpty()) {
+      return 0;
+    }
+    long now = effectiveSlot();
+    if (now < 0 || now < expiryBuckets.firstKey()) {
+      return 0; // nothing held has expired: the O(1) admission path
+    }
+    if (expiryDeferredAtPasses == revalidationPasses) {
+      Long next = expiryBuckets.higherKey(expiryDeferredThroughSlot);
+      if (next == null || now < next) {
+        return 0; // only deferred roots have expired since the last scan
+      }
+    }
+    if (!fullValidation || validator == null || !(working instanceof OverlayUtxoMap overlay)) {
+      return 0; // relaxed mode: the revalidate judges no validity interval
+    }
+    long started = System.nanoTime();
+    LinkedHashSet<String> removal = new LinkedHashSet<>();
+    int deferred = 0;
+    for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
+      String idHex = entry.getKey();
+      if (removal.contains(idHex) || !expiredAt(entry.getValue(), now)) {
+        continue;
+      }
+      LinkedHashSet<String> closure = new LinkedHashSet<>();
+      if (collectDependentClosure(idHex, closure) && !anyOnChain(closure)) {
+        removal.addAll(closure);
+      } else {
+        deferred++;
+      }
+    }
+    if (deferred > 0) {
+      expiryDeferredRoots += deferred;
+      expiryDeferredAtPasses = revalidationPasses;
+      expiryDeferredThroughSlot = now;
+    } else {
+      expiryDeferredAtPasses = -1;
+    }
+    if (removal.isEmpty()) {
+      expiryEvictNanos += System.nanoTime() - started;
+      return 0;
+    }
+    List<OverlayRestore> journal = new ArrayList<>();
+    try {
+      undoOverlayContributions(overlay, removal, journal);
+    } catch (RuntimeException e) {
+      // Never commit a half-undone overlay: restore it and leave the removal to the revalidate.
+      restoreOverlay(overlay, journal);
+      expiryDeferredAtPasses = revalidationPasses;
+      expiryDeferredThroughSlot = now;
+      expiryEvictNanos += System.nanoTime() - started;
+      if (TRACE) {
+        trace("EVICT(expired) undo failed, left to the next revalidate: " + e.getMessage());
+      }
+      return 0;
+    }
+    for (String idHex : removal) {
+      Tx evicted = removeAccepted(idHex);
+      boolean wasLocal = localOriginIds.remove(idHex);
+      diffusedIds.remove(idHex);
+      unstampAdmitted(idHex);
+      bytes -= evicted.size();
+      if (TRACE && (wasLocal || relayedDropTraces.due())) {
+        trace("DROP-ON-EXPIRY txid=" + shortId(idHex) + " slot=" + now);
+      }
+    }
+    refreshForgeSnapshot(); // T22: publish the shrunk held set to the lock-free forge reader
+    expiryEvictions++;
+    if (tick) {
+      expiryEvictionsByTick++;
+    }
+    expiryEvictedTxs += removal.size();
+    expiryEvictNanos += System.nanoTime() - started;
+    if (TRACE && expiryEvictTraces.due()) {
+      trace(
+          "EVICT(expired) evicted="
+              + removal.size()
+              + " deferredRoots="
+              + deferred
+              + " slot="
+              + now
+              + (tick ? " (tick)" : " (admission)")
+              + " size→"
+              + accepted.size());
+    }
+    return removal.size();
+  }
+
+  /** Whether any level of {@code tx} has expired at {@code now} — revalidate's interval check. */
+  private static boolean expiredAt(Tx tx, long now) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      if (LedgerValidator.expiredAt(level.conway().validityInterval(), now)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a member of {@code closure} is already on chain: one of its outputs is a base entry. A
+   * tx id names one body, so a base entry under it means a folded block carried the tx.
+   */
+  private boolean anyOnChain(Set<String> closure) {
+    if (validationBase == null) {
+      return false;
+    }
+    for (String idHex : closure) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        byte[] memberId = level.txId();
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          if (validationBase.containsKey(new Transaction.Input(memberId, i))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The prompt expiry eviction's counters since boot, one line: {@code evictions} passes that
+   * removed something ({@code tick} of them from the slot tick), {@code txs} removed, {@code ms}
+   * spent in passes that found an expired tx, {@code deferredRoots} left to a revalidate.
+   */
+  public synchronized String expiryEvictionSummary() {
+    return String.format(
+        "evictions=%d (tick=%d) txs=%d ms=%.3f deferredRoots=%d on=%s",
+        expiryEvictions,
+        expiryEvictionsByTick,
+        expiryEvictedTxs,
+        expiryEvictNanos / 1e6,
+        expiryDeferredRoots,
+        evictExpiredPromptly);
+  }
+
+  /** Eviction passes that removed at least one tx (tests). */
+  public synchronized long expiryEvictions() {
+    return expiryEvictions;
+  }
+
+  /** Txs the prompt expiry eviction removed (tests). */
+  public synchronized long expiryEvictedTxs() {
+    return expiryEvictedTxs;
+  }
+
+  /** Expired roots left to the next revalidate (tests). */
+  public synchronized long expiryDeferredRoots() {
+    return expiryDeferredRoots;
+  }
+
   /**
    * Notify the registered observer of an admission outcome, then return that outcome unchanged. A
    * no-op (and allocation-free) when no observer is registered. An observer that throws is ignored:
@@ -4729,6 +4984,7 @@ public final class Mempool {
   }
 
   private boolean addLocked(Tx tx, byte[] txId) {
+    evictExpiredLocked(false); // prompt TTL eviction; it republishes the forge snapshot itself
     if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
@@ -4828,6 +5084,7 @@ public final class Mempool {
    */
   public synchronized void setCurrentSlot(long slot) {
     this.currentSlot = slot;
+    expiryDeferredAtPasses = -1; // the slot may have moved back: rescan rather than trust the floor
   }
 
   /**

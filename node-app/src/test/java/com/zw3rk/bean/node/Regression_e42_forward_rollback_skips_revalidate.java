@@ -709,8 +709,16 @@ final class Regression_e42_forward_rollback_skips_revalidate {
    */
   private static Bracketed bracketedAdoption(
       Path dir, boolean skip, Map<String, List<Mempool.Tx>> conflicts) throws IOException {
+    return bracketedAdoption(dir, skip, conflicts, true);
+  }
+
+  /** As above, with the prompt expiry eviction ({@code evictExpiredPromptly}) on or off. */
+  private static Bracketed bracketedAdoption(
+      Path dir, boolean skip, Map<String, List<Mempool.Tx>> conflicts, boolean evictPromptly)
+      throws IOException {
     Map<Transaction.Input, UtxoEntry> base = base();
     Mempool mempool = heldMempool(base);
+    MempoolTestSeam.setEvictExpiredPromptly(mempool, evictPromptly);
     mempool.setWallClockSlot(() -> T_SLOT + 5); // D has expired by the wall clock alone
     MempoolPruneBlockSink prune = new MempoolPruneBlockSink(mempool);
     prune.setForwardRollbackSkipRevalidate(skip);
@@ -777,5 +785,23 @@ final class Regression_e42_forward_rollback_skips_revalidate {
             "rollback", List.of(tx(id(23), List.of(input(0x0C)))),
             "apply", List.of(tx(id(24), List.of(input(0x0C)))));
     assertBracketDifferential(dir, conflicts);
+  }
+
+  @Test
+  @DisplayName("(N3b, kill switch) prompt expiry eviction off: the skip refuses what full admits")
+  void withoutPromptEvictionTheExpiredInputAsymmetryReturns(@TempDir Path dir) throws IOException {
+    // The gap N3b exposed, with the 2026-11-02 fix switched off: on the skip path D is still
+    // resident at the rollback and owns input 0x0C; on the full path the rollback revalidate
+    // already dropped it.
+    Map<String, List<Mempool.Tx>> conflicts =
+        Map.of("rollback", List.of(tx(id(23), List.of(input(0x0C)))));
+    String spend = "rollback:" + HEX.formatHex(id(23)).substring(0, 8) + "=";
+    Bracketed fast = bracketedAdoption(dir.resolve("skip"), true, conflicts, false);
+    Bracketed slow = bracketedAdoption(dir.resolve("full"), false, conflicts, false);
+    assertEquals(List.of(spend + "false"), fast.verdicts(), "skip: D still spends 0x0C");
+    assertEquals(List.of(spend + "true"), slow.verdicts(), "full: the rollback dropped D");
+    // With it on (N3b), both paths admit the spend.
+    Bracketed fixed = bracketedAdoption(dir.resolve("on"), true, conflicts, true);
+    assertEquals(List.of(spend + "true"), fixed.verdicts(), "skip + prompt eviction: admitted");
   }
 }
