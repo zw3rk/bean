@@ -19,11 +19,16 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
 import com.zw3rk.bean.node.localclient.GenTx;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.function.LongSupplier;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -42,6 +47,15 @@ import java.util.concurrent.TimeUnit;
  * inputs are spent in its own mempool state) and what a tx whose inputs are gone gets, so a
  * disagreement is triaged from the logged reason (hex CBOR), not counted as a script mismatch by
  * itself. Submissions run on one daemon thread off a bounded queue; a full queue drops (counted).
+ *
+ * <p>Failure handling. Each submission has a reply deadline ({@code
+ * -Dcardano.bean.phase2.oracle.timeoutMs}, default 10000): a node (or tunnel) that accepts the
+ * connection and never answers is counted ({@code timeouts}), its connection closed, and the next
+ * submission opens a new one. A missing socket is counted ({@code connect_failures}). After either,
+ * the worker backs off (1 s doubling to 60 s, reset by the next success); jobs taken during the
+ * backoff are discarded and counted ({@code backoff_skipped}), so a dead tunnel is never hammered.
+ * Failure logs are rate limited (one line per 60 s, with the running counts). None of this is on
+ * the admission path: {@link #offer} is a non-blocking queue offer.
  */
 final class Phase2SubmitOracle implements AutoCloseable {
 
@@ -49,9 +63,32 @@ final class Phase2SubmitOracle implements AutoCloseable {
 
   static final String SOCKET_PROPERTY = "cardano.bean.phase2.oracle.socket";
   static final String MAGIC_PROPERTY = "cardano.bean.phase2.oracle.magic";
+  static final String TIMEOUT_PROPERTY = "cardano.bean.phase2.oracle.timeoutMs";
+  static final long DEFAULT_TIMEOUT_MS = 10_000;
+  static final long BACKOFF_MIN_NANOS = TimeUnit.SECONDS.toNanos(1);
+  static final long BACKOFF_MAX_NANOS = TimeUnit.SECONDS.toNanos(60);
+  static final long LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(60);
   static final int QUEUE_CAP = 1_024;
   static final int EXAMPLES = 20;
   private static final HexFormat HEX = HexFormat.of();
+
+  /** The node did not reply within the per-submission deadline. */
+  static final class SubmitTimeoutException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    SubmitTimeoutException(long timeoutMs) {
+      super("no LocalTxSubmission reply within " + timeoutMs + " ms");
+    }
+  }
+
+  /** The node's socket could not be connected (the tunnel is down, the path is gone). */
+  static final class ConnectFailedException extends IOException {
+    private static final long serialVersionUID = 1L;
+
+    ConnectFailedException(Throwable cause) {
+      super("connect failed: " + cause, cause);
+    }
+  }
 
   /** One LocalTxSubmission round trip. */
   @FunctionalInterface
@@ -84,12 +121,27 @@ final class Phase2SubmitOracle implements AutoCloseable {
   private final long[] cross = new long[Cross.values().length];
   private long dropped;
   private long failures;
+  private long timeouts;
+  private long connectFailures;
+  private long backoffSkipped;
   private int examples;
+  private final LongSupplier nanoClock;
+  // Worker-thread state (handle is only called by the worker, or by a single test thread).
+  private long backoffNanos;
+  private long notBeforeNanos;
+  private boolean backingOff;
+  private long lastLogNanos;
+  private boolean logged;
   private volatile boolean running = true;
   private final Thread worker;
 
   Phase2SubmitOracle(Submitter submitter) {
+    this(submitter, System::nanoTime);
+  }
+
+  Phase2SubmitOracle(Submitter submitter, LongSupplier nanoClock) {
     this.submitter = submitter;
+    this.nanoClock = nanoClock;
     this.worker = new Thread(this::run, "phase2-submit-oracle");
     this.worker.setUncaughtExceptionHandler(NodeFatal.HANDLER); // WS78: node-wide
     this.worker.setDaemon(true);
@@ -113,15 +165,36 @@ final class Phase2SubmitOracle implements AutoCloseable {
       LOG.log(System.Logger.Level.WARNING, "PHASE2-ORACLE off: bad magic " + magic);
       return null;
     }
+    long timeoutMs = DEFAULT_TIMEOUT_MS;
+    String t = System.getProperty(TIMEOUT_PROPERTY, "").trim();
+    if (!t.isEmpty()) {
+      try {
+        timeoutMs = Long.parseLong(t);
+        if (timeoutMs <= 0) {
+          throw new NumberFormatException("non-positive");
+        }
+      } catch (NumberFormatException bad) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "PHASE2-ORACLE bad -D" + TIMEOUT_PROPERTY + "=" + t + "; using " + DEFAULT_TIMEOUT_MS);
+        timeoutMs = DEFAULT_TIMEOUT_MS;
+      }
+    }
     LOG.log(
         System.Logger.Level.INFO,
-        "PHASE2-ORACLE armed: every script-bearing tx the mempool judges is ALSO SUBMITTED to the"
+        "PHASE2-ORACLE armed: socket="
+            + socket
+            + " magic="
+            + networkMagic
+            + " timeoutMs="
+            + timeoutMs
+            + "; every script-bearing tx the mempool judges is ALSO SUBMITTED to the"
             + " node at "
             + socket
             + " (magic "
             + networkMagic
             + ") over LocalTxSubmission; its verdict is counted, nothing reads it");
-    return new Phase2SubmitOracle(new SocketSubmitter(Path.of(socket), networkMagic));
+    return new Phase2SubmitOracle(new SocketSubmitter(Path.of(socket), networkMagic, timeoutMs));
   }
 
   /** Enqueue; never blocks (called under the mempool monitor). */
@@ -150,13 +223,35 @@ final class Phase2SubmitOracle implements AutoCloseable {
 
   /** One submission (the worker; tests call it directly). */
   void handle(Job job) {
+    long now = nanoClock.getAsLong();
+    if (backingOff && now - notBeforeNanos < 0) {
+      synchronized (this) {
+        backoffSkipped++;
+      }
+      return;
+    }
     Result r;
     try {
       r = submitter.submit(GenTx.wrapInCbor(GenTx.eraIndexOf(job.standalone()), job.standalone()));
+      backingOff = false;
+      backoffNanos = 0;
     } catch (Exception e) {
       synchronized (this) {
-        failures++;
+        if (e instanceof SubmitTimeoutException) {
+          timeouts++;
+        } else if (e instanceof ConnectFailedException) {
+          connectFailures++;
+        } else {
+          failures++;
+        }
       }
+      if (e instanceof SubmitTimeoutException || e instanceof ConnectFailedException) {
+        backoffNanos =
+            backoffNanos == 0 ? BACKOFF_MIN_NANOS : Math.min(BACKOFF_MAX_NANOS, backoffNanos * 2);
+        notBeforeNanos = nanoClock.getAsLong() + backoffNanos;
+        backingOff = true;
+      }
+      logFailure(e);
       return;
     }
     boolean beanValid = job.verdict() == Phase2InclusionDifferential.Verdict.VALID;
@@ -185,6 +280,38 @@ final class Phase2SubmitOracle implements AutoCloseable {
     }
   }
 
+  /** One line per {@link #LOG_INTERVAL_NANOS} at most, with the running counts. */
+  private void logFailure(Exception e) {
+    long now = nanoClock.getAsLong();
+    if (logged && now - lastLogNanos < LOG_INTERVAL_NANOS) {
+      return;
+    }
+    logged = true;
+    lastLogNanos = now;
+    long t;
+    long c;
+    long f;
+    long s;
+    synchronized (this) {
+      t = timeouts;
+      c = connectFailures;
+      f = failures;
+      s = backoffSkipped;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            Locale.ROOT,
+            "[phase2-oracle] submission failed (%s); backoff %d ms; totals timeouts=%d"
+                + " connect_failures=%d failures=%d backoff_skipped=%d (log rate limited)",
+            e,
+            TimeUnit.NANOSECONDS.toMillis(backoffNanos),
+            t,
+            c,
+            f,
+            s));
+  }
+
   /** Test seam: the job the worker would take for these arguments. */
   static Job jobForTesting(
       byte[] txId, Phase2InclusionDifferential.Verdict verdict, byte[] standalone) {
@@ -197,6 +324,18 @@ final class Phase2SubmitOracle implements AutoCloseable {
 
   synchronized long failures() {
     return failures;
+  }
+
+  synchronized long timeouts() {
+    return timeouts;
+  }
+
+  synchronized long connectFailures() {
+    return connectFailures;
+  }
+
+  synchronized long backoffSkipped() {
+    return backoffSkipped;
   }
 
   synchronized void prometheus(StringBuilder out) {
@@ -222,6 +361,31 @@ final class Phase2SubmitOracle implements AutoCloseable {
         .append("bean_phase2_oracle_failures_total ")
         .append(failures)
         .append('\n');
+    counter(out, "timeouts", "Submissions with no reply within the deadline.", timeouts);
+    counter(
+        out,
+        "connect_failures",
+        "Connection attempts to the node's socket that failed.",
+        connectFailures);
+    counter(
+        out,
+        "backoff_skipped",
+        "Jobs discarded while backing off after a timeout or connect failure.",
+        backoffSkipped);
+  }
+
+  private static void counter(StringBuilder out, String name, String help, long v) {
+    out.append("# HELP bean_phase2_oracle_")
+        .append(name)
+        .append("_total ")
+        .append(help)
+        .append("\n# TYPE bean_phase2_oracle_")
+        .append(name)
+        .append("_total counter\nbean_phase2_oracle_")
+        .append(name)
+        .append("_total ")
+        .append(v)
+        .append('\n');
   }
 
   @Override
@@ -230,37 +394,118 @@ final class Phase2SubmitOracle implements AutoCloseable {
     worker.interrupt();
     if (submitter instanceof AutoCloseable c) {
       try {
-        c.close();
+        if (submitter instanceof SocketSubmitter ss) {
+          ss.shutdown();
+        } else {
+          c.close();
+        }
       } catch (Exception ignored) {
         // closing a local socket
       }
     }
   }
 
-  /** LocalTxSubmission over one unix socket, (re)connected on demand. */
-  static final class SocketSubmitter implements Submitter, AutoCloseable {
-    private final Path socket;
-    private final long magic;
-    private NodeToClientSession session;
+  /** The slice of a session the submitter needs (a seam for tests). */
+  interface Conn extends AutoCloseable {
+    /** Blocks until the verdict; throws if the connection is closed meanwhile. */
+    Result submit(byte[] genTx) throws Exception;
 
-    SocketSubmitter(Path socket, long magic) {
-      this.socket = socket;
-      this.magic = magic;
+    boolean isClosed();
+
+    @Override
+    void close();
+  }
+
+  /** Opens a connection to the node. */
+  @FunctionalInterface
+  interface Connector {
+    Conn connect() throws IOException;
+  }
+
+  /**
+   * LocalTxSubmission over one unix socket, (re)connected on demand, each submission bounded by a
+   * reply deadline: a watchdog closes the connection at the deadline, which unblocks the pending
+   * round trip, and the call throws {@link SubmitTimeoutException}.
+   */
+  static final class SocketSubmitter implements Submitter, AutoCloseable {
+    private final Connector connector;
+    private final long timeoutMs;
+    private final ScheduledExecutorService watchdog =
+        Executors.newSingleThreadScheduledExecutor(
+            r -> {
+              Thread t = new Thread(r, "phase2-oracle-deadline");
+              t.setDaemon(true);
+              return t;
+            });
+    private Conn session;
+
+    SocketSubmitter(Path socket, long magic, long timeoutMs) {
+      this(() -> realConn(socket, magic), timeoutMs);
+    }
+
+    SocketSubmitter(Connector connector, long timeoutMs) {
+      this.connector = connector;
+      this.timeoutMs = timeoutMs;
+    }
+
+    private static Conn realConn(Path socket, long magic) throws IOException {
+      NodeToClientSession s = NodeToClientSession.connect(socket, magic);
+      return new Conn() {
+        @Override
+        public Result submit(byte[] genTx) {
+          return switch (s.submit(genTx)) {
+            case NodeToClientSession.SubmissionResult.Accepted a -> new Result(true, null);
+            case NodeToClientSession.SubmissionResult.Rejected j ->
+                new Result(false, j.reasonCbor());
+          };
+        }
+
+        @Override
+        public boolean isClosed() {
+          return s.isClosed();
+        }
+
+        @Override
+        public void close() {
+          s.close();
+        }
+      };
     }
 
     @Override
     public synchronized Result submit(byte[] genTx) throws Exception {
       if (session == null || session.isClosed()) {
-        session = NodeToClientSession.connect(socket, magic);
+        session = null;
+        try {
+          session = connector.connect();
+        } catch (IOException | RuntimeException e) {
+          throw new ConnectFailedException(e);
+        }
       }
+      Conn mine = session;
+      boolean[] expired = {false};
+      ScheduledFuture<?> deadline =
+          watchdog.schedule(
+              () -> {
+                synchronized (expired) {
+                  expired[0] = true;
+                }
+                mine.close();
+              },
+              timeoutMs,
+              TimeUnit.MILLISECONDS);
       try {
-        return switch (session.submit(genTx)) {
-          case NodeToClientSession.SubmissionResult.Accepted a -> new Result(true, null);
-          case NodeToClientSession.SubmissionResult.Rejected j -> new Result(false, j.reasonCbor());
-        };
-      } catch (RuntimeException e) {
+        return mine.submit(genTx);
+      } catch (Exception e) {
         close();
+        synchronized (expired) {
+          if (expired[0]) {
+            throw new SubmitTimeoutException(timeoutMs);
+          }
+        }
         throw e;
+      } finally {
+        deadline.cancel(false);
       }
     }
 
@@ -270,6 +515,12 @@ final class Phase2SubmitOracle implements AutoCloseable {
         session.close();
         session = null;
       }
+    }
+
+    /** Stop the watchdog thread (oracle shutdown). */
+    void shutdown() {
+      close();
+      watchdog.shutdownNow();
     }
   }
 }
