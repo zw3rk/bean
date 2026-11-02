@@ -137,6 +137,15 @@ final class FullNodeSnapshotBootHarnessTest {
         probe.mempool().isFullValidationEnabled(),
         "the snapshot path calls mempool.setFullValidation over the live UTxO view — the mempool"
             + " must be ARMED at the seam");
+    // OWNER 2026-11-02, "align to tip+1": preview has a known system start, which used to wire a
+    // wall-clock slot into the mempool. Validity now follows the tip like cardano-node's mempool.
+    assertFalse(
+        probe.mempool().wallClockWired(), "the snapshot boot wires no wall clock into the mempool");
+    long tip = probe.snapshotUtxo().currentPoint().slot();
+    assertEquals(
+        tip + 1,
+        probe.mempool().currentSlot(),
+        "the mempool judges at the successor of the live view's tip, seeded at boot");
   }
 
   /** Drive the real boot to the follow seam and return the captured {@link BootProbe}. */

@@ -190,6 +190,17 @@ final class MempoolBoot {
             .map(b -> new com.zw3rk.bean.ledger.conway.LedgerPoint(b.slotNo(), b.hash()))
             .orElse(null);
 
+    // TX-4 (OWNER 2026-11-02, "align to tip+1"): the mempool judges validity at the successor of
+    // the tip of the state it validates against, so it must know that tip from the first
+    // admission. A from-genesis restart over a stored chain left it at -1 (Origin, judged at slot
+    // 0) until the first followed block, and a snapshot boot with a resumed overlay at the
+    // snapshot. The live UTxO view's point when there is one, else the chain tip; nothing on an
+    // empty chain (Origin is already -1).
+    com.zw3rk.bean.ledger.conway.LedgerPoint clockTip =
+        utxoPresent && utxoPoint != null ? utxoPoint : tipPoint;
+    if (clockTip != null && clockTip.slot() >= 0) {
+      mempool.setCurrentSlot(clockTip.slot());
+    }
     com.zw3rk.bean.ledger.conway.LedgerPoint seed =
         startupReadinessSeed(tipPoint, tracker != null, trackerPoint, utxoPresent, utxoPoint);
     if (seed != null) {

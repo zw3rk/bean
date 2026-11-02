@@ -208,6 +208,9 @@ final class GenesisParamsBootHarnessTest {
             B4Rig.b1State().enactedArrayFor(0));
     assertEquals(network, mempoolParams(b.mempool()), "admission runs on the network's set");
     assertEquals(network, b.mempool().publishedProtocolParams(), "and the forge view with it");
+    // OWNER 2026-11-02, "align to tip+1": no wall clock; an empty chain is Origin, judged at 0.
+    assertFalse(b.mempool().wallClockWired());
+    assertEquals(0L, b.mempool().currentSlot(), "Origin judges at minimumPossibleSlotNo");
   }
 
   /** The explicit override keeps the frozen scalars, and the boot says why. */

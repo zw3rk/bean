@@ -76,8 +76,7 @@ final class MempoolR1DeclineCountersTest {
 
     base.remove(new Transaction.Input(input(0), 0));
     base.put(new Transaction.Input(txidOf(tx), 0), UtxoEntry.ofCoin(COIN));
-    m.pruneConfirmed(
-        List.of(txidOf(tx)), List.of(new Transaction.Input(input(0), 0)), 11);
+    m.pruneConfirmed(List.of(txidOf(tx)), List.of(new Transaction.Input(input(0), 0)), 11);
 
     assertEquals(1, m.r1DeclineCount(Mempool.R1Decline.CONFIRMED_HELD));
   }
@@ -106,7 +105,8 @@ final class MempoolR1DeclineCountersTest {
     Mempool m = new Mempool(base, null, -1, 1 << 20);
     m.setRevalNoopDetector(true);
     m.setCurrentSlot(10);
-    assertInstanceOf(Mempool.Accepted.class, m.admit(standaloneTx(input(0), -1, 11)));
+    // Judged at tip+1 (OWNER 2026-11-02): admitted at 11 < 12; after the block at 11, judged at 12.
+    assertInstanceOf(Mempool.Accepted.class, m.admit(standaloneTx(input(0), -1, 12)));
 
     base.remove(new Transaction.Input(input(40), 0));
     base.put(new Transaction.Input(input(92), 0), UtxoEntry.ofCoin(COIN));

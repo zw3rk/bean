@@ -104,7 +104,8 @@ final class Regression_reconcile_by_the_confirmed_set_not_the_pool {
         "the O(pool) rebuild must NOT run — this is the whole point (kept=10000 dropped=0)");
     assertEquals(boundedBefore + 1, mempool.revalBoundedVerdicts(), "a bounded verdict is counted");
     assertEquals(9, mempool.size(), "exactly the three confirmed txs are gone");
-    assertEquals(11, mempool.currentSlot(), "the validity-interval clock still advances");
+    // Judged at the successor of the new tip (tip+1, OWNER 2026-11-02).
+    assertEquals(12, mempool.currentSlot(), "the validity-interval clock still advances");
     for (int i = 0; i < 3; i++) {
       assertFalse(mempool.hasTx(txidOf(held.get(i))), "confirmed tx " + i + " was removed");
     }
@@ -227,8 +228,8 @@ final class Regression_reconcile_by_the_confirmed_set_not_the_pool {
     mempool.setReconcileConfirmedSet(true);
     mempool.setCurrentSlot(10);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(0))));
-    // A survivor that expires exactly at the confirming slot.
-    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1), -1, 11)));
+    // A survivor that expires exactly at the slot the confirming block's tip judges at (11 + 1).
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1), -1, 12)));
 
     long boundedBefore = mempool.revalBoundedVerdicts();
     List<Transaction.Input> spends = List.of(new Transaction.Input(input(0), 0));
@@ -239,7 +240,7 @@ final class Regression_reconcile_by_the_confirmed_set_not_the_pool {
         boundedBefore,
         mempool.revalBoundedVerdicts(),
         "must refuse: a held tx's invalid_hereafter trips at this slot — the full pass owns TTL");
-    assertFalse(mempool.hasTx(txidOf(standaloneTx(input(1), -1, 11))), "the expired tx is dropped");
+    assertFalse(mempool.hasTx(txidOf(standaloneTx(input(1), -1, 12))), "the expired tx is dropped");
   }
 
   // ---- default off, and the counters still partition every call --------------------------------

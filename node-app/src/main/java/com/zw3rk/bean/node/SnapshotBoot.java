@@ -823,22 +823,16 @@ final class SnapshotBoot {
     if (basePoint != null) {
       mempool.setCurrentSlot(basePoint.slot()); // seed validity-interval admission at the snapshot
     }
-    // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
-    // does),
-    // not just the chain tip — a lagging follower must still reject txs already expired in real
-    // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
-    // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
-    // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
-    // there we leave the tip-slot fallback (setWallClockSlot not called).
+    // TX-4 (OWNER 2026-11-02, "align to tip+1"): the mempool judges validity intervals at the
+    // successor of the tip, as cardano-node's mempool does — it ticks its tip's ledger state to
+    // `succ (tip slot)` and never reads the wall clock (ouroboros-consensus 2416493b,
+    // Mempool/Impl/Common.hs tickLedgerState; Mempool/Update.hs implSyncWithLedger). An earlier
+    // comment here claimed the opposite and wired a wall-clock slot; it is gone. The wall clock
+    // below is the HEADER monitor's future-slot ceiling (CON-2), a different concern.
     Optional<Instant> systemStart =
         genesisClock
             ? networkSystemStart(target.magic(), shelleyGenesis)
             : networkSystemStart(target.magic());
-    if (systemStart.isPresent()) {
-      long slotSeconds = genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
-      SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(slotSeconds));
-      mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
-    }
     // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
     // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
     // known) the leader-stake threshold, logging any divergence without ever rejecting. The
