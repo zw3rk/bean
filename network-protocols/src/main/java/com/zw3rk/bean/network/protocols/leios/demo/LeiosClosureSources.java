@@ -476,7 +476,14 @@ public final class LeiosClosureSources {
       if (!state.compareAndSet(RUNNING, CANCELLED)) {
         return; // already settled or already cancelled
       }
-      closeQuietly(connection); // the ONLY thing that unblocks an uninterruptible mux receive
+      AutoCloseable live = connection;
+      closeQuietly(live); // the ONLY thing that unblocks an uninterruptible mux receive
+      if (live instanceof LeiosFetchLinks.SharedHandle) {
+        // A pull over a shared intake link: closing the handle only asks it to stop before its
+        // next request. No interrupt — on JDK 25 an interrupt reaching a virtual thread blocked
+        // in a socket write closes the socket, and that socket is the intake's, not ours.
+        return;
+      }
       Thread t = thread;
       if (t != null) {
         t.interrupt(); // ...and the thing that unblocks everything else

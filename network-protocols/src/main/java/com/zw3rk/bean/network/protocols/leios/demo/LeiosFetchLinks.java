@@ -58,9 +58,23 @@ import java.util.function.LongUnaryOperator;
  *
  * <p><b>Bounds.</b> One pull at a time per link; a busy link is not waited for, the pull dials
  * fresh as before. The intake's notify stream rides another mini-protocol on the same mux and its
- * own thread, so a pull never holds it up beyond sharing the TCP connection. A link whose request
- * went unanswered (reply timeout) is out of step and is not lent again until {@link #healMillis}
- * later, when any late reply is drained; one that closed is never lent again.
+ * own thread, so a pull never holds it up beyond sharing the TCP connection.
+ *
+ * <p><b>Staying in step, by count.</b> Upstream's {@code MsgLeiosBlockTxs} carries no request echo
+ * at {@code OC@2416493b} (the W42 tag pin), so a reply read as the answer to the wrong request is
+ * judged against the wrong EB and fails the body check, which would close an honest peer's intake
+ * connection. Upstream answers every valid request, in order, or drops the connection, so each link
+ * counts the requests whose reply was not read ({@link LeiosEbFollower.PullControl}). A link with
+ * replies owed is not lent; each later borrow first reads, without waiting, as many COMPLETE reply
+ * items as are owed and drops them. The link is lent again exactly when the count reaches zero; a
+ * half-received item is not complete and is not counted. A link still owed after {@link
+ * #retireMillis} is retired: never lent again, its intake connection left running. One that closed
+ * is never lent again either.
+ *
+ * <p><b>Interrupts.</b> The pulling thread writes to the intake's socket, and on JDK 25 an
+ * interrupt delivered to a virtual thread blocked in a socket write closes the socket. A link pull
+ * therefore never starts on an interrupted thread, stops before every request once its thread is
+ * interrupted, and the racer cancels it through {@link SharedHandle} (a flag, no interrupt).
  *
  * <p><b>Fallback.</b> A link pull that does not complete the closure, for any reason other than the
  * caller stopping it, is followed at once by the fresh dial, so a link can only add a chance, never
@@ -78,11 +92,12 @@ public final class LeiosFetchLinks {
   public static final String REUSE_PROPERTY = "cardano.bean.leios.closure.reuseLinks";
 
   /**
-   * How long an out-of-step link rests before its late replies are drained and it is lent again.
+   * How long a link may stay owed a reply before it is retired. Upstream answers every valid
+   * request or drops the connection, so a reply this late means something is wrong with the link.
    */
-  static final long DEFAULT_HEAL_MILLIS = 30_000;
+  static final long DEFAULT_RETIRE_MILLIS = 120_000;
 
-  /** Per-item wait while draining a healing link's late replies. */
+  /** Per-item wait while reading an owed reply off a link (the borrower never waits longer). */
   private static final long DRAIN_ITEM_NANOS = 1_000_000L;
 
   /** Whether {@code value} (the property) leaves reuse on: anything but {@code false}. */
@@ -105,6 +120,24 @@ public final class LeiosFetchLinks {
         Consumer<AutoCloseable> connection);
   }
 
+  /**
+   * The cancellation handle a link pull publishes to its racer. Closing it only asks the pull to
+   * stop before its next request: the connection belongs to the intake, so the racer must neither
+   * close it nor interrupt the pulling thread ({@code LeiosClosureSources.Attempt#cancel}).
+   */
+  public static final class SharedHandle implements AutoCloseable {
+    private final AtomicBoolean cancelled;
+
+    SharedHandle(AtomicBoolean cancelled) {
+      this.cancelled = cancelled;
+    }
+
+    @Override
+    public void close() {
+      cancelled.set(true);
+    }
+  }
+
   /** One registered LeiosFetch channel on a live intake connection. */
   public static final class Link {
     final LeiosClosureSource source;
@@ -112,10 +145,16 @@ public final class LeiosFetchLinks {
     final long connectedNanos;
     private final AtomicBoolean busy = new AtomicBoolean();
 
-    /** Set by the holder; read by the next borrower after it wins {@link #busy}. */
-    private volatile long outOfStepSinceNanos;
+    /**
+     * Requests sent on {@link #fetch} whose reply has not been read. Written only by the holder of
+     * {@link #busy}; the volatile write before {@code busy} clears publishes it to the next one.
+     */
+    private volatile int owed;
 
-    private volatile boolean outOfStep;
+    /** When {@link #owed} last went from zero to positive. */
+    private volatile long owedSinceNanos;
+
+    private volatile boolean retired;
 
     Link(LeiosClosureSource source, MuxChannel fetch, long connectedNanos) {
       this.source = source;
@@ -128,29 +167,36 @@ public final class LeiosFetchLinks {
       return (nowNanos - connectedNanos) / 1_000_000L;
     }
 
-    /** Whether the link is out of step (tests). */
-    boolean outOfStep() {
-      return outOfStep;
+    /** Replies owed (tests). */
+    int owed() {
+      return owed;
+    }
+
+    /** Whether the link was retired (tests). */
+    boolean retired() {
+      return retired;
     }
   }
 
   private final ConcurrentHashMap<LeiosClosureSource, Link> bySource = new ConcurrentHashMap<>();
-  private final long healMillis;
+  private final long retireMillis;
   private final LongSupplier nanoTime;
   private final AtomicLong linkPulls = new AtomicLong();
   private final AtomicLong linkHeld = new AtomicLong();
   private final AtomicLong busyMisses = new AtomicLong();
+  private final AtomicLong owedMisses = new AtomicLong();
   private final AtomicLong fallbacks = new AtomicLong();
-  private final AtomicLong outOfStepCount = new AtomicLong();
+  private final AtomicLong unanswered = new AtomicLong();
+  private final AtomicLong retiredCount = new AtomicLong();
 
-  /** Production links: 30 s heal, the system clock. */
+  /** Production links: retire after 120 s owed, the system clock. */
   public LeiosFetchLinks() {
-    this(DEFAULT_HEAL_MILLIS, System::nanoTime);
+    this(DEFAULT_RETIRE_MILLIS, System::nanoTime);
   }
 
-  /** Explicit heal time and clock (tests). */
-  LeiosFetchLinks(long healMillis, LongSupplier nanoTime) {
-    this.healMillis = healMillis;
+  /** Explicit retire bound and clock (tests). */
+  LeiosFetchLinks(long retireMillis, LongSupplier nanoTime) {
+    this.retireMillis = retireMillis;
     this.nanoTime = nanoTime;
   }
 
@@ -192,14 +238,21 @@ public final class LeiosFetchLinks {
       LongUnaryOperator maxEbTxsSizeAt,
       LeiosOfferBook book,
       FreshFetch fresh) {
-    if (book != null && !store.hasTxs(point) && book.hasOfferedClosure(point, source)) {
+    // An interrupted thread must not write to the intake's socket (see the class doc).
+    if (book != null
+        && !Thread.currentThread().isInterrupted()
+        && !store.hasTxs(point)
+        && book.hasOfferedClosure(point, source)) {
       Link link = tryBorrow(source);
       if (link != null) {
         AtomicBoolean cancelled = new AtomicBoolean();
         ClosureFetchOutcome outcome =
             onLink(
                 link, point, store, replyTimeoutNanos, connection, cancelled, wire, maxEbTxsSizeAt);
-        if (outcome.held() || cancelled.get() || store.hasTxs(point)) {
+        if (outcome.held()
+            || cancelled.get()
+            || Thread.currentThread().isInterrupted()
+            || store.hasTxs(point)) {
           return outcome;
         }
         fallbacks.incrementAndGet(); // the link fell short: dial fresh, as before
@@ -212,53 +265,97 @@ public final class LeiosFetchLinks {
     return fresh.fetch(source, point, replyTimeoutNanos, connection);
   }
 
-  /** Lend {@code source}'s link if it exists, is open, free, and in step (healing it if due). */
+  /**
+   * Lend {@code source}'s link if it exists, is open, not retired, free, and owes no reply — after
+   * reading off, without waiting, as many complete owed replies as have arrived.
+   */
   Link tryBorrow(LeiosClosureSource source) {
     Link link = bySource.get(source);
-    if (link == null || link.fetch.isClosed()) {
+    if (link == null || link.retired || link.fetch.isClosed()) {
       return null;
     }
     if (!link.busy.compareAndSet(false, true)) {
       busyMisses.incrementAndGet();
       return null;
     }
-    if (link.outOfStep) {
-      if ((nanoTime.getAsLong() - link.outOfStepSinceNanos) / 1_000_000L < healMillis) {
-        link.busy.set(false);
-        return null;
-      }
-      int drained = drain(link.fetch);
+    int owed = link.owed;
+    if (owed > 0) {
+      int read = drain(link.fetch, owed);
+      link.owed = owed - read;
       if (link.fetch.isClosed()) {
         link.busy.set(false);
         return null;
       }
-      link.outOfStep = false;
+      if (link.owed > 0) {
+        owedMisses.incrementAndGet();
+        if ((nanoTime.getAsLong() - link.owedSinceNanos) / 1_000_000L >= retireMillis) {
+          link.retired = true;
+          retiredCount.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 fetch link "
+                  + source
+                  + " retired: "
+                  + link.owed
+                  + " repl"
+                  + (link.owed == 1 ? "y" : "ies")
+                  + " still owed after "
+                  + retireMillis
+                  + " ms — closure pulls to this peer dial fresh until its intake reconnects");
+        }
+        link.busy.set(false);
+        return null;
+      }
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 fetch link "
               + source
-              + " back in step after "
-              + healMillis
-              + " ms ("
-              + drained
+              + " back in step ("
+              + read
               + " late repl"
-              + (drained == 1 ? "y" : "ies")
-              + " drained)");
+              + (read == 1 ? "y" : "ies")
+              + " read and dropped)");
     }
     return link;
   }
 
-  /** Read and drop every complete item already buffered on {@code fetch}. */
-  private static int drain(MuxChannel fetch) {
-    int drained = 0;
-    while (true) {
+  /**
+   * Whether {@code source}'s link could be lent now; reads owed replies off exactly as a borrow
+   * does, then gives the link back (tests/ops).
+   */
+  boolean lendable(LeiosClosureSource source) {
+    Link link = tryBorrow(source);
+    if (link == null) {
+      return false;
+    }
+    link.busy.set(false);
+    return true;
+  }
+
+  /** Mark {@code n} more replies owed on {@code source}'s link (test seam for the drain). */
+  void oweForTest(LeiosClosureSource source, int n) {
+    Link link = bySource.get(source);
+    if (link.owed == 0) {
+      link.owedSinceNanos = nanoTime.getAsLong();
+    }
+    link.owed += n;
+  }
+
+  /**
+   * Read and drop at most {@code max} COMPLETE items already buffered on {@code fetch}; an item
+   * still arriving is left in place and not counted.
+   */
+  private static int drain(MuxChannel fetch, int max) {
+    int read = 0;
+    while (read < max) {
       try {
         fetch.receiveItem(DRAIN_ITEM_NANOS);
-        drained++;
-      } catch (MuxException nothingLeftOrClosed) {
-        return drained;
+        read++;
+      } catch (MuxException notYetOrClosed) {
+        return read;
       }
     }
+    return read;
   }
 
   private ClosureFetchOutcome onLink(
@@ -271,15 +368,16 @@ public final class LeiosFetchLinks {
       WireGeneration wire,
       LongUnaryOperator maxEbTxsSizeAt) {
     linkPulls.incrementAndGet();
+    // Stop before the next request when the race was won elsewhere, the closure landed, or this
+    // thread was interrupted (a write on an interrupted virtual thread closes the socket).
     LeiosEbFollower.PullControl control =
-        new LeiosEbFollower.PullControl(() -> cancelled.get() || store.hasTxs(point));
+        new LeiosEbFollower.PullControl(
+            () -> cancelled.get() || Thread.currentThread().isInterrupted() || store.hasTxs(point));
     String label = link.source.host() + ":" + link.source.port();
-    boolean inStep = false;
+    boolean countKnown = false;
     ClosureFetchOutcome outcome;
     try {
-      // A race that is won elsewhere "closes" this attempt: for a shared link that means stop at
-      // the next request, never close the connection the intake lives on.
-      connection.accept(() -> cancelled.set(true));
+      connection.accept(new SharedHandle(cancelled));
     } catch (RuntimeException sinkBug) {
       // best effort — the pull proceeds, it just cannot be stopped early
     }
@@ -291,23 +389,26 @@ public final class LeiosFetchLinks {
       outcome =
           LeiosEbFollower.fetchClosureOnChannel(
               link.fetch, label, point, store, replyTimeoutNanos, wire, maxEbTxsSizeAt, control);
-      // In step only when every request was answered and the pull either finished or was told to
-      // stop. Anything else (a shape we refused, a short reply) is treated as out of step, so a
-      // stray late reply can never be read as the answer to the next request.
-      inStep = !control.replyOwed && (outcome.held() || control.stopped);
+      countKnown = true;
     } catch (RuntimeException failed) {
       LeiosEbFollower.countRejected(label, failed);
       if (failed instanceof LeiosEbFollower.EbBodyRejected) {
         // WS81: a peer's body that failed its check ends that connection — here the intake's.
+        // With the owed count this is the peer's own body, never a mis-paired late reply.
         link.fetch.mux().close();
       }
       outcome = ClosureFetchOutcome.FETCH_FAILED;
     } finally {
-      // Count before releasing: once busy clears, another borrower may already read the state.
-      if (!inStep) {
-        link.outOfStepSinceNanos = nanoTime.getAsLong();
-        link.outOfStep = true;
-        outOfStepCount.incrementAndGet();
+      // Publish before releasing: once busy clears, the next borrower reads these.
+      if (!countKnown) {
+        link.retired = true; // the count is unknown after an unexpected failure: never lend again
+        retiredCount.incrementAndGet();
+      } else if (control.owedReplies > 0) {
+        if (link.owed == 0) {
+          link.owedSinceNanos = nanoTime.getAsLong();
+        }
+        link.owed += control.owedReplies;
+        unanswered.addAndGet(control.owedReplies);
       }
       link.busy.set(false);
     }
@@ -339,9 +440,13 @@ public final class LeiosFetchLinks {
         + linkHeld.get()
         + " busy="
         + busyMisses.get()
+        + " owed-skips="
+        + owedMisses.get()
         + " fallbacks="
         + fallbacks.get()
-        + " out-of-step="
-        + outOfStepCount.get();
+        + " unanswered="
+        + unanswered.get()
+        + " retired="
+        + retiredCount.get();
   }
 }

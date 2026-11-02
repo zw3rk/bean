@@ -197,7 +197,7 @@ final class LeiosFetchLinksTest {
   @Test
   @Timeout(30)
   @DisplayName(
-      "(-) a link reply timeout falls back to a fresh dial; the link rests, heals, and pairs")
+      "(-) a link reply timeout falls back to a fresh dial; the link owes one reply, then pairs")
   void timeoutFallsBackThenHeals() throws Exception {
     Fixture slow = fixture(2, 6);
     Fixture next = fixture(2, 7);
@@ -209,9 +209,8 @@ final class LeiosFetchLinksTest {
     }
     CountDownLatch release = new CountDownLatch(1);
     Peer peer = peer(serving, p -> p.equals(slow.point) ? release : null);
-    AtomicLong clock = new AtomicLong(System.nanoTime());
-    LeiosFetchLinks links = new LeiosFetchLinks(50, clock::get);
-    links.register(SRC, peer.clientFetch(), clock.get() - AGED_NANOS);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
     LeiosOfferBook book = new LeiosOfferBook();
     for (Fixture f : List.of(slow, next, later)) {
       book.recordClosure(f.point, SRC);
@@ -232,22 +231,22 @@ final class LeiosFetchLinksTest {
     assertEquals(ClosureFetchOutcome.SERVED, first, "the fresh dial took over at once");
     assertEquals(1, fresh.calls.get());
     assertTrue(timerLines.getFirst().endsWith(" fallback=LINK"), timerLines.getFirst());
-    assertTrue(links.linkFor(SRC).outOfStep(), "an unanswered request puts the link out of step");
+    assertEquals(1, links.linkFor(SRC).owed(), "one request went unanswered");
 
     links.fetch(SRC, next.point, local, TIMEOUT_NANOS, c -> {}, W36, null, book, fresh);
-    assertEquals(2, fresh.calls.get(), "an out-of-step link is not lent before it heals");
+    assertEquals(2, fresh.calls.get(), "a link that owes a reply is not lent");
+    assertEquals(1, peer.txRequests.get() + peer.bodyRequests.get(), "nothing more was sent");
 
     release.countDown(); // the late reply for `slow` now arrives on the link
     peer.awaitTxReplies(1);
-    Thread.sleep(100); // let it cross the loopback into the channel buffer
-    clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(51));
+    await(() -> links.lendable(SRC), "the late reply was read off the link");
 
     ClosureFetchOutcome healed =
         links.fetch(SRC, later.point, local, TIMEOUT_NANOS, c -> {}, W36, null, book, fresh);
     assertEquals(ClosureFetchOutcome.SERVED, healed, "the late reply was drained, not mispaired");
     assertEquals(2, fresh.calls.get(), "served over the healed link");
     assertTrue(local.hasTxs(later.point));
-    assertFalse(links.linkFor(SRC).outOfStep());
+    assertEquals(0, links.linkFor(SRC).owed());
   }
 
   @Test
@@ -279,7 +278,7 @@ final class LeiosFetchLinksTest {
     assertEquals(ClosureFetchOutcome.CLOSURE_INCOMPLETE, outcome);
     assertEquals(0, fresh.calls.get(), "a cancelled attempt does not dial fresh");
     assertEquals(0, peer.txRequests.get(), "stopped before any request went out");
-    assertFalse(links.linkFor(SRC).outOfStep());
+    assertEquals(0, links.linkFor(SRC).owed());
     assertFalse(peer.client.isClosed(), "cancelling never closes the intake connection");
   }
 
@@ -413,8 +412,234 @@ final class LeiosFetchLinksTest {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Staying in step by count (review M1, L3), on the W42 tag pin
+  // ---------------------------------------------------------------------------------------------
+
+  private static final java.util.function.LongUnaryOperator NO_BOUND = slot -> 1L << 30;
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) W42 tag pin: a reply later than any rest is read off, then the link pairs")
+  void w42LateReplyIsReadOffThenTheLinkPairs() throws Exception {
+    Fixture slow = fixture(2, 20);
+    Fixture later = fixture(2, 21);
+    LeiosRelayStore serving = new LeiosRelayStore();
+    for (Fixture f : List.of(slow, later)) {
+      serving.putEb(f.point, f.eb);
+      serving.putTxs(f.point, f.txs);
+    }
+    CountDownLatch release = new CountDownLatch(1);
+    Peer peer = peer(serving, p -> p.equals(slow.point) ? release : null, null, W42);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(slow.point, SRC);
+    book.recordClosure(later.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore();
+    local.putEb(slow.point, slow.eb);
+    local.putEb(later.point, later.eb);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.CONNECT_FAILED);
+
+    links.fetch(SRC, slow.point, local, 200_000_000L, c -> {}, W42, NO_BOUND, book, fresh);
+    assertEquals(1, links.linkFor(SRC).owed());
+    Thread.sleep(300); // longer than the old 50 ms-style heal: time alone must not lend it
+    assertFalse(links.lendable(SRC), "still owed: not lent, however long it rested");
+
+    release.countDown();
+    await(() -> links.lendable(SRC), "the late reply was read off the link");
+    ClosureFetchOutcome outcome =
+        links.fetch(SRC, later.point, local, TIMEOUT_NANOS, c -> {}, W42, NO_BOUND, book, fresh);
+
+    assertEquals(ClosureFetchOutcome.SERVED, outcome, "the W42 reply paired with its request");
+    assertTrue(local.hasTxs(later.point));
+    assertFalse(peer.client.isClosed(), "an honest peer keeps its intake connection");
+    assertEquals(1, fresh.calls.get(), "only the timed-out pull fell back");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) a reply owed past the retire bound retires the link; the intake stays up")
+  void owedPastTheBoundRetiresTheLink() throws Exception {
+    Fixture slow = fixture(2, 22);
+    CountDownLatch release = new CountDownLatch(1);
+    Peer peer = peer(slow.serving, p -> release, null, W42);
+    AtomicLong clock = new AtomicLong(System.nanoTime());
+    LeiosFetchLinks links = new LeiosFetchLinks(50, clock::get);
+    links.register(SRC, peer.clientFetch(), clock.get() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(slow.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore();
+    local.putEb(slow.point, slow.eb);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.CONNECT_FAILED);
+
+    links.fetch(SRC, slow.point, local, 200_000_000L, c -> {}, W42, NO_BOUND, book, fresh);
+    clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(51));
+    assertFalse(links.lendable(SRC));
+    assertTrue(links.linkFor(SRC).retired());
+    release.countDown(); // the reply arrives after all; nobody reads it as another answer
+    peer.awaitTxReplies(1);
+    assertFalse(links.lendable(SRC), "a retired link is never lent again");
+    assertFalse(peer.client.isClosed(), "retiring never closes the intake connection");
+    assertTrue(links.status().contains("retired=1"), links.status());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) a half-received owed reply is not counted; the whole item is")
+  void halfReceivedReplyIsNotCounted() throws Exception {
+    Fixture fx = fixture(1, 23);
+    Peer peer = peer(fx.serving, null);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    links.oweForTest(SRC, 1);
+    byte[] item = {(byte) 0x82, 0x01, 0x44, 1, 2, 3, 4}; // [1, h'01020304']
+    com.zw3rk.bean.network.mux.MuxChannel upstream =
+        peer.server.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+
+    upstream.send(java.util.Arrays.copyOfRange(item, 0, 3));
+    Thread.sleep(100);
+    assertFalse(links.lendable(SRC), "half an item is not a reply");
+    assertEquals(1, links.linkFor(SRC).owed());
+
+    upstream.send(java.util.Arrays.copyOfRange(item, 3, item.length));
+    await(() -> links.lendable(SRC), "the completed item settles the count");
+    assertEquals(0, links.linkFor(SRC).owed());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a short reply answers its request: the link is lent again at once (L3)")
+  void shortReplyDoesNotRestTheLink() throws Exception {
+    Fixture fx = fixture(2, 24);
+    Peer peer = peer(fx.serving, null);
+    peer.shortReplies = true;
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore();
+    local.putEb(fx.point, fx.eb);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.SERVED);
+
+    links.fetch(SRC, fx.point, local, TIMEOUT_NANOS, c -> {}, W36, null, book, fresh);
+
+    assertEquals(1, fresh.calls.get(), "the short link pull fell back to a fresh dial");
+    assertEquals(0, links.linkFor(SRC).owed(), "every request was answered");
+    assertTrue(links.lendable(SRC), "no rest: the link is in step");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Interrupts (review L1): a link pull never writes on an interrupted thread
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a racer that lost cancels a link pull by flag: its thread is not interrupted")
+  void racerCancelDoesNotInterruptALinkPull() throws Exception {
+    Fixture fx = fixture(2, 25);
+    CountDownLatch release = new CountDownLatch(1);
+    Peer peer = peer(fx.serving, p -> release);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore();
+    local.putEb(fx.point, fx.eb);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.FETCH_FAILED);
+    LeiosClosureSource other = new LeiosClosureSource("other.example", 3001, 164);
+    AtomicBoolean interruptedAfterLinkPull = new AtomicBoolean();
+    CountDownLatch linkPullDone = new CountDownLatch(1);
+
+    LeiosClosurePuller.Dialer racer =
+        LeiosClosureSources.of(SRC, List.of(other))
+            .racingDialer(
+                (s, p, timeout, connection) -> {
+                  if (s.equals(other)) {
+                    try {
+                      peer.awaitTxRequests(1); // win only once the link pull is in flight
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                    return ClosureFetchOutcome.SERVED;
+                  }
+                  ClosureFetchOutcome o =
+                      links.fetch(s, p, local, timeout, connection, W36, null, book, fresh);
+                  interruptedAfterLinkPull.set(Thread.currentThread().isInterrupted());
+                  linkPullDone.countDown();
+                  return o;
+                },
+                LeiosClosureSources.AttemptObserver.NONE,
+                2);
+
+    assertTrue(racer.pull(fx.point, 5_000_000_000L, 0), "the other source won");
+    release.countDown();
+    assertTrue(linkPullDone.await(10, TimeUnit.SECONDS));
+
+    assertFalse(interruptedAfterLinkPull.get(), "the loser on a link was never interrupted");
+    assertFalse(peer.client.isClosed(), "so its intake socket stayed open");
+    assertEquals(0, fresh.calls.get(), "a cancelled link pull does not dial fresh");
+    assertEquals(0, links.linkFor(SRC).owed(), "its reply was read: the link is in step");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName(
+      "(+) interrupted after the handle is published: no request (not even the EB) goes out")
+  void interruptBeforeTheFirstRequestSendsNothing() throws Exception {
+    Fixture fx = fixture(2, 26);
+    Peer peer = peer(fx.serving, null);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.SERVED);
+    try {
+      links.fetch(
+          SRC,
+          fx.point,
+          new LeiosRelayStore(), // body not held: the EB request would be the first write
+          TIMEOUT_NANOS,
+          handle -> Thread.currentThread().interrupt(),
+          W36,
+          null,
+          book,
+          fresh);
+    } finally {
+      assertTrue(Thread.interrupted(), "the interrupt is left for the caller");
+    }
+    assertEquals(0, peer.bodyRequests.get() + peer.txRequests.get(), "nothing was written");
+    assertEquals(0, fresh.calls.get(), "an interrupted pull does not dial fresh");
+    assertFalse(peer.client.isClosed());
+    assertEquals(0, links.linkFor(SRC).owed());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) an already-interrupted thread never borrows a link: fresh dial")
+  void interruptedThreadSkipsTheLink() throws Exception {
+    Fixture fx = fixture(2, 27);
+    Peer peer = peer(fx.serving, null);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.SERVED);
+    Thread.currentThread().interrupt();
+    try {
+      links.fetch(
+          SRC, fx.point, new LeiosRelayStore(), TIMEOUT_NANOS, c -> {}, W36, null, book, fresh);
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(1, fresh.calls.get());
+    assertEquals(0, peer.bodyRequests.get() + peer.txRequests.get());
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Harness
   // ---------------------------------------------------------------------------------------------
+
+  private static final WireGeneration W42 = WireGeneration.W42;
 
   private static final WireGeneration W36 = WireGeneration.W36;
 
@@ -469,12 +694,17 @@ final class LeiosFetchLinksTest {
     final AtomicInteger bodyRequests = new AtomicInteger();
     final AtomicInteger txRequests = new AtomicInteger();
     final AtomicInteger txReplies = new AtomicInteger();
+
+    /** Answer every tx request with no txs (a short reply, every request still answered). */
+    volatile boolean shortReplies;
+
     private final ServerSocket listener;
     private final Socket clientSocket;
     private final Socket serverSocket;
     private final AtomicBoolean running = new AtomicBoolean(true);
 
-    Peer(LeiosRelayStore serving, Gate gate, LeiosRelayStore notifying) throws IOException {
+    Peer(LeiosRelayStore serving, Gate gate, LeiosRelayStore notifying, WireGeneration wire)
+        throws IOException {
       listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
       clientSocket = new Socket(listener.getInetAddress(), listener.getLocalPort());
       serverSocket = listener.accept();
@@ -503,7 +733,7 @@ final class LeiosFetchLinksTest {
                   Thread.currentThread().interrupt();
                 }
               }
-              List<byte[]> out = serving.txs(p, bitmaps);
+              List<byte[]> out = shortReplies ? List.of() : serving.txs(p, bitmaps);
               txReplies.incrementAndGet();
               return out;
             }
@@ -513,7 +743,11 @@ final class LeiosFetchLinksTest {
               () -> {
                 try {
                   new DemoLeiosFetchServer(
-                          server.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID), store)
+                          server.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                          store,
+                          "test-peer",
+                          com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared(),
+                          wire)
                       .serve(running::get);
                 } catch (RuntimeException ended) {
                   // connection over
@@ -564,7 +798,13 @@ final class LeiosFetchLinksTest {
 
   private Peer peer(LeiosRelayStore serving, Gate gate, LeiosRelayStore notifying)
       throws IOException {
-    Peer p = new Peer(serving, gate, notifying);
+    return peer(serving, gate, notifying, W36);
+  }
+
+  private Peer peer(
+      LeiosRelayStore serving, Gate gate, LeiosRelayStore notifying, WireGeneration wire)
+      throws IOException {
+    Peer p = new Peer(serving, gate, notifying, wire);
     closeables.add(p);
     return p;
   }

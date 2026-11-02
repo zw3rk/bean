@@ -410,8 +410,8 @@ tail -n 2000000 node.log | grep '⏱️ closure-pull ' | awk '{for(i=1;i<=NF;i++
 ```
 
 With fetch links armed, the summary ends with `fetch-links: n=<links> aged=<past 887 s>
-pulls=<link pulls> held=<served> busy=<busy misses> fallbacks=<link fell short, dialled fresh>
-out-of-step=<reply timeouts>`.
+pulls=<link pulls> held=<served> busy=<busy misses> owed-skips=<not lent: a reply still owed>
+fallbacks=<link fell short, dialled fresh> unanswered=<reply timeouts> retired=<links retired>`.
 
 ### Closure pulls over long-lived links (`-Dcardano.bean.leios.closure.reuseLinks`, default on)
 
@@ -428,9 +428,15 @@ stranger lock; a fresh dial never is. The boot log says which mode runs
 - One pull at a time per link; a busy link is not waited for (fresh dial). The notify stream runs
   on its own mini-protocol and thread, so a pull does not hold it up.
 - A link pull that does not complete the closure (unless another source already won) is followed at
-  once by the fresh dial. A reply timeout puts the link out of step for 30 s; then late replies are
-  drained and it is lent again. A body that fails its check closes that intake connection (WS81),
-  which redials.
+  once by the fresh dial. Each link counts the requests whose reply it has not read (a reply
+  timeout). Upstream's W42 `MsgLeiosBlockTxs` carries no request echo, so a link that owes a reply
+  is not lent: each later borrow first reads off, without waiting, as many complete owed replies as
+  have arrived, and lends the link only when none is owed. A link still owed after 120 s is retired
+  (never lent again; its intake keeps running until it reconnects). A body that fails its check
+  closes that intake connection (WS81), which redials.
+- The pulling thread writes to the intake's socket, and on JDK 25 an interrupted virtual thread in
+  a socket write closes it. So a link pull never starts on an interrupted thread, stops before every
+  request once interrupted, and a lost race cancels it by flag, never by interrupt.
 - The intake still handshakes `initiatorOnly=true`: such a link can reach the stranger tier with
   credit, not partner (partner needs a duplex connection that upstream holds hot for about 2 h).
 - `-Dcardano.bean.leios.closure.reuseLinks=false` restores the old behaviour: no link is

@@ -1688,6 +1688,10 @@ public final class LeiosEbFollower {
       WireGeneration wire,
       PullControl control) {
     byte[] reply;
+    if (control != null && control.stop.getAsBoolean()) {
+      control.stopped = true; // nothing sent: a kept channel stays in step
+      return null;
+    }
     try {
       fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
     } catch (RuntimeException e) {
@@ -1697,7 +1701,7 @@ public final class LeiosEbFollower {
       reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
       if (control != null) {
-        control.replyOwed = true; // the request went out; its reply may still come
+        control.owedReplies++; // the request went out; its reply may still come
       }
       return null;
     }
@@ -2365,8 +2369,12 @@ public final class LeiosEbFollower {
     /** Checked before each request goes out; true ends the pull there, channel in sync. */
     final java.util.function.BooleanSupplier stop;
 
-    /** A request went out whose reply was not read: the channel is out of step. */
-    boolean replyOwed;
+    /**
+     * Requests that went out and whose reply was not read. Upstream answers every valid request, in
+     * order, or drops the connection, so a kept channel is in step again exactly when this many
+     * reply items have been read off it ({@link LeiosFetchLinks}).
+     */
+    int owedReplies;
 
     /** The pull ended because {@link #stop} said so. */
     boolean stopped;
@@ -2463,7 +2471,7 @@ public final class LeiosEbFollower {
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
           if (control != null) {
-            control.replyOwed = true; // the reply may still arrive on a kept channel
+            control.owedReplies++; // the reply may still arrive on a kept channel
           }
           traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, false);
           logCloseShape(
