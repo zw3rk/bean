@@ -558,7 +558,12 @@ dropped. A boundary that changes no mempool parameter does not touch the mempool
   carried-invalid tx: a Dijkstra mempool tx cannot declare `is_valid = false` (cardano-ledger
   `9df9f98c` `decodeDijkstraTopTx`) and a Haskell mempool refuses a failing script, so the tx is
   simply never carried. That is `admitted_never_carried`: a script tx bean admitted that left its
-  mempool (expiry, eviction, capacity, a double spend) with no adopted block carrying it; the first
+  mempool (expiry, eviction, capacity, a double spend) with no adopted block carrying it. Leaving is
+  provisional (a Haskell node that still holds the tx may carry it later, as a rollback drop showed):
+  the txid is parked (`bean_phase2_differential_pending_departed` gauge, bounded at 16384, oldest
+  finalised first, `_pending_capped_total`) and counted only when no adopted block carried it within
+  `-Dcardano.bean.phase2.differential.neverCarriedHorizonSlots` slots (default 4200); carried inside
+  the horizon it counts `agree` instead, each txid once. The first
   20 are logged (`[phase2-differential] ADMITTED_NEVER_CARRIED tx=...`) for triage. Metrics
   `bean_phase2_differential_total{outcome="agree|dangerous|safe_direction|admitted_never_carried"}`,
   `bean_phase2_differential_unseen_total`, `_recarried_total` (carried again after a rollback, not
