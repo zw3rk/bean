@@ -228,8 +228,8 @@ public final class UplcAst {
           Const.ValueValue {
 
     record IntegerValue(java.math.BigInteger value) implements Const {
-      private static final int CACHE_MIN = -128;
-      private static final int CACHE_MAX = 255;
+      private static final int CACHE_MIN = -1024;
+      private static final int CACHE_MAX = 4096;
       private static final IntegerValue[] CACHE = buildCache();
 
       private static IntegerValue[] buildCache() {
@@ -240,8 +240,34 @@ public final class UplcAst {
         return arr;
       }
 
+      @Override
+      public java.math.BigInteger value() {
+        return DeferredBigInteger.materialize(value);
+      }
+
+      java.math.BigInteger rawValue() {
+        return value;
+      }
+
+      @Override
+      public boolean equals(Object obj) {
+        return this == obj
+            || (obj instanceof IntegerValue other
+                && DeferredBigInteger.equals(this.value, other.value));
+      }
+
+      @Override
+      public int hashCode() {
+        return value().hashCode();
+      }
+
+      @Override
+      public String toString() {
+        return "IntegerValue[value=" + value() + "]";
+      }
+
       public static IntegerValue of(java.math.BigInteger value) {
-        if (value.bitLength() <= 8) {
+        if (value.bitLength() <= 13) {
           int v = value.intValue();
           if (v >= CACHE_MIN && v <= CACHE_MAX) {
             return CACHE[v - CACHE_MIN];

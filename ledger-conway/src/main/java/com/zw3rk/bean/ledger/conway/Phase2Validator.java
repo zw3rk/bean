@@ -20,12 +20,17 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
+import com.zw3rk.bean.plutus.uplc.CompiledCek;
+import com.zw3rk.bean.plutus.uplc.CompiledProgram;
 import com.zw3rk.bean.plutus.uplc.CostModel;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.DeepStack;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
+import com.zw3rk.bean.plutus.uplc.PlutusProgramCache;
 import com.zw3rk.bean.plutus.uplc.PlutusRules;
+import com.zw3rk.bean.plutus.uplc.PrefixTemplate;
+import com.zw3rk.bean.plutus.uplc.ProgramKey;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import java.lang.foreign.MemorySegment;
@@ -289,14 +294,22 @@ public final class Phase2Validator {
         // script instance share the decoded program.
         UplcAst.Program program = decodedPrograms.get(script);
         boolean scopeChecked = program != null;
+        // The cross-transaction tier anchor (L2a/L2b state) for this script, when one is in hand:
+        // a per-transaction hit re-resolves it globally, a global hit adopts it, and a fresh
+        // decode adopts the install winner below.
+        PlutusProgramCache.Decoded tierAnchor =
+            program == null
+                ? null
+                : lookupTierAnchor(script, decodeLanguage(script.language()), plutusMajor, rules);
+        // L1 program-cache install coordinates: set only when this redeemer freshly decodes (a
+        // global hit either supplies a scope-checked program or a deferred scope failure below).
+        ProgramKey cacheKey = null;
+        byte[] cacheFlat = null;
+        PlutusProgramCache.ScopeFailed cachedScopeFailure = null;
         if (program == null) {
+          byte[] flat;
           try {
-            program =
-                UplcFlatDecoder.decode(
-                    scriptFlat(script.cborReadOnly(), script.language()),
-                    decodeLanguage(script.language()),
-                    plutusMajor,
-                    rules);
+            flat = scriptFlat(script.cborReadOnly(), script.language());
           } catch (RuntimeException e) {
             throw new ValidationException(
                 "ValidationTagMismatch: malformed Plutus script bytes for redeemer ("
@@ -305,6 +318,45 @@ public final class Phase2Validator {
                     + redeemer.index()
                     + "): "
                     + e.getMessage());
+          }
+          CostModelParamOrder.PlutusLanguage evalLanguage = decodeLanguage(script.language());
+          ProgramKey key =
+              new ProgramKey(BytesKey.of(script.scriptHash()), evalLanguage, plutusMajor, rules);
+          PlutusProgramCache.Entry cached = PlutusProgramCache.lookup(key, flat);
+          if (cached instanceof PlutusProgramCache.DecodeFailed decodeFailed) {
+            throw new ValidationException(
+                "ValidationTagMismatch: malformed Plutus script bytes for redeemer ("
+                    + redeemer.tag()
+                    + ", "
+                    + redeemer.index()
+                    + "): "
+                    + decodeFailed.message());
+          } else if (cached instanceof PlutusProgramCache.Decoded decoded) {
+            program = decoded.program();
+            scopeChecked = true;
+            tierAnchor = decoded;
+          } else if (cached instanceof PlutusProgramCache.ScopeFailed scopeFailed) {
+            // The program is usable for context building; its scope verdict is reproduced after
+            // the NoCostModel check and ScriptContextBuilder.apply, exactly where the fresh
+            // check would throw (ContextError keeps precedence over the scope failure).
+            program = scopeFailed.program();
+            cachedScopeFailure = scopeFailed;
+          } else {
+            try {
+              program = UplcFlatDecoder.decode(flat, evalLanguage, plutusMajor, rules);
+            } catch (RuntimeException e) {
+              PlutusProgramCache.install(
+                  key, new PlutusProgramCache.DecodeFailed(flat, e.getMessage()));
+              throw new ValidationException(
+                  "ValidationTagMismatch: malformed Plutus script bytes for redeemer ("
+                      + redeemer.tag()
+                      + ", "
+                      + redeemer.index()
+                      + "): "
+                      + e.getMessage());
+            }
+            cacheKey = key;
+            cacheFlat = flat;
           }
         }
 
@@ -353,14 +405,59 @@ public final class Phase2Validator {
         // Inside the try so DeBruijnError lands in catch (Throwable) as an ordinary phase-2
         // failure, not a planInvalid / CollectErrors failure.
         if (!scopeChecked) {
-          checkScope(applied);
+          if (cachedScopeFailure != null) {
+            throw new IllegalArgumentException(cachedScopeFailure.message());
+          }
+          try {
+            checkScope(applied);
+          } catch (RuntimeException e) {
+            if (cacheKey != null) {
+              PlutusProgramCache.install(
+                  cacheKey, new PlutusProgramCache.ScopeFailed(cacheFlat, program, e.getMessage()));
+            }
+            throw e;
+          }
           decodedPrograms.put(script, program);
+          if (cacheKey != null) {
+            // Publish the verdict cross-transaction; on a lost race the winner's identical-bytes
+            // program is equivalent to this one's, and `applied` above already runs this one.
+            // The install winner (usually this decode) anchors the L2 tiers.
+            PlutusProgramCache.Entry installed =
+                PlutusProgramCache.install(
+                    cacheKey, new PlutusProgramCache.Decoded(cacheFlat, program));
+            if (installed instanceof PlutusProgramCache.Decoded decoded) {
+              tierAnchor = decoded;
+            }
+          }
         }
-        CekMachine.EvalResult result =
-            CekMachine.evaluateWithinBudget(
+        CekMachine.MachineParameters parameters =
+            new CekMachine.MachineParameters(rules, plutusMajor, program.version());
+        // Tiered evaluation (L2b compiled, L2a prefix, else the plain baseline): throws exactly
+        // as the baseline would, so the catch chain below is unchanged.
+        UplcAst.Term[] tierArgs =
+            tierAnchor == null
+                ? null
+                : tierArguments(
+                    script.language(),
+                    redeemer,
+                    tx,
+                    witnessSet,
+                    utxo,
+                    slotTime,
+                    protocolMajor,
+                    txContexts);
+        TierOutcome outcome =
+            evaluateTier(
+                tierAnchor,
+                program.term(),
+                tierArgs,
                 applied,
                 cost,
-                new CekMachine.MachineParameters(rules, plutusMajor, program.version()));
+                parameters,
+                prefixRecordCeiling(pparams),
+                () -> costModelFor(script.language(), pparams, declared, plutusMajor, textMeasure));
+        CekMachine.EvalResult result = outcome.result();
+        cost = outcome.cost();
         requireValidResult(script.language(), result.value());
         // NDC-1: the script passed under the legacy Text measure; count it when the variant's own
         // measure would have exhausted its declared budget (always false under ENFORCE and D-G).
@@ -680,12 +777,33 @@ public final class Phase2Validator {
         return false; // unresolved — the restricting path marks this invalid too
       }
       try {
-        UplcAst.Program program =
-            UplcFlatDecoder.decode(
-                scriptFlat(script.cborReadOnly(), script.language()),
-                decodeLanguage(script.language()),
-                plutusMajor,
-                rules);
+        CostModelParamOrder.PlutusLanguage evalLanguage = decodeLanguage(script.language());
+        byte[] flat = scriptFlat(script.cborReadOnly(), script.language());
+        ProgramKey cacheKey =
+            new ProgramKey(BytesKey.of(script.scriptHash()), evalLanguage, plutusMajor, rules);
+        PlutusProgramCache.Entry cached = PlutusProgramCache.lookup(cacheKey, flat);
+        UplcAst.Program program;
+        PlutusProgramCache.ScopeFailed cachedScopeFailure = null;
+        PlutusProgramCache.Decoded tierAnchor = null;
+        boolean freshDecode = false;
+        if (cached instanceof PlutusProgramCache.DecodeFailed) {
+          return false;
+        } else if (cached instanceof PlutusProgramCache.Decoded decoded) {
+          program = decoded.program();
+          tierAnchor = decoded;
+        } else if (cached instanceof PlutusProgramCache.ScopeFailed scopeFailed) {
+          program = scopeFailed.program();
+          cachedScopeFailure = scopeFailed;
+        } else {
+          try {
+            program = UplcFlatDecoder.decode(flat, evalLanguage, plutusMajor, rules);
+          } catch (RuntimeException e) {
+            PlutusProgramCache.install(
+                cacheKey, new PlutusProgramCache.DecodeFailed(flat, e.getMessage()));
+            throw e;
+          }
+          freshDecode = true;
+        }
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
                 program,
@@ -706,13 +824,51 @@ public final class Phase2Validator {
                 : new ExBudget(10_000_000_000L, 14_000_000L);
         CostModel counting = costModelFor(script.language(), pparams, ceiling, plutusMajor);
         // Same upstream scope check as the restricting path (evaluateScriptCounting).
-        checkScope(applied);
+        if (cachedScopeFailure != null) {
+          throw new IllegalArgumentException(cachedScopeFailure.message());
+        }
+        if (freshDecode) {
+          try {
+            checkScope(applied);
+          } catch (RuntimeException e) {
+            PlutusProgramCache.install(
+                cacheKey, new PlutusProgramCache.ScopeFailed(flat, program, e.getMessage()));
+            throw e;
+          }
+          PlutusProgramCache.Entry installed =
+              PlutusProgramCache.install(cacheKey, new PlutusProgramCache.Decoded(flat, program));
+          if (installed instanceof PlutusProgramCache.Decoded decoded) {
+            tierAnchor = decoded;
+          }
+        }
         CekMachine.MachineParameters parameters =
             new CekMachine.MachineParameters(rules, plutusMajor, program.version());
         // Upstream's evaluateScriptCounting runs the same result check as the restricting mode.
-        requireValidResult(
-            script.language(),
-            CekMachine.evaluateWithinBudget(applied, counting, parameters).value());
+        UplcAst.Term[] tierArgs =
+            tierAnchor == null
+                ? null
+                : tierArguments(
+                    script.language(),
+                    redeemer,
+                    tx,
+                    witnessSet,
+                    utxo,
+                    slotTime,
+                    protocolMajor,
+                    null);
+        CekMachine.CekValue tierValue =
+            evaluateTier(
+                    tierAnchor,
+                    program.term(),
+                    tierArgs,
+                    applied,
+                    counting,
+                    parameters,
+                    prefixRecordCeiling(pparams),
+                    () -> costModelFor(script.language(), pparams, ceiling, plutusMajor))
+                .result()
+                .value();
+        requireValidResult(script.language(), tierValue);
       } catch (Throwable e) {
         return false; // any evaluation error or budget ceiling breach fails closed
       }
@@ -786,20 +942,55 @@ public final class Phase2Validator {
     try {
       UplcAst.Program program = decodedPrograms != null ? decodedPrograms.get(script) : null;
       boolean scopeChecked = program != null;
+      ProgramKey cacheKey = null;
+      byte[] cacheFlat = null;
+      PlutusProgramCache.ScopeFailed cachedScopeFailure = null;
+      PlutusProgramCache.Decoded tierAnchor =
+          program == null
+              ? null
+              : lookupTierAnchor(script, decodeLanguage(script.language()), plutusMajor, rules);
       if (program == null) {
+        byte[] flat;
         try {
-          program =
-              UplcFlatDecoder.decode(
-                  scriptFlat(script.cborReadOnly(), script.language()),
-                  decodeLanguage(script.language()),
-                  plutusMajor,
-                  rules);
+          flat = scriptFlat(script.cborReadOnly(), script.language());
         } catch (RuntimeException e) {
           throw new ValidationException(
               "ValidationTagMismatch: malformed Plutus script bytes for "
                   + script.language()
                   + ": "
                   + e.getMessage());
+        }
+        CostModelParamOrder.PlutusLanguage evalLanguage = decodeLanguage(script.language());
+        ProgramKey key =
+            new ProgramKey(BytesKey.of(script.scriptHash()), evalLanguage, plutusMajor, rules);
+        PlutusProgramCache.Entry cached = PlutusProgramCache.lookup(key, flat);
+        if (cached instanceof PlutusProgramCache.DecodeFailed failed) {
+          throw new ValidationException(
+              "ValidationTagMismatch: malformed Plutus script bytes for "
+                  + script.language()
+                  + ": "
+                  + failed.message());
+        } else if (cached instanceof PlutusProgramCache.Decoded decoded) {
+          program = decoded.program();
+          scopeChecked = true;
+          tierAnchor = decoded;
+        } else if (cached instanceof PlutusProgramCache.ScopeFailed scopeFailed) {
+          program = scopeFailed.program();
+          cachedScopeFailure = scopeFailed;
+        } else {
+          try {
+            program = UplcFlatDecoder.decode(flat, evalLanguage, plutusMajor, rules);
+          } catch (RuntimeException e) {
+            PlutusProgramCache.install(
+                key, new PlutusProgramCache.DecodeFailed(flat, e.getMessage()));
+            throw new ValidationException(
+                "ValidationTagMismatch: malformed Plutus script bytes for "
+                    + script.language()
+                    + ": "
+                    + e.getMessage());
+          }
+          cacheKey = key;
+          cacheFlat = flat;
         }
       }
       UplcAst.Term applied = program.term();
@@ -811,16 +1002,44 @@ public final class Phase2Validator {
       CostModel cost = costModelFor(script.language(), pparams, declared, plutusMajor);
       // Same upstream scope check as evaluateScripts (fail closed inside the try).
       if (!scopeChecked) {
-        checkScope(applied);
+        if (cachedScopeFailure != null) {
+          throw new IllegalArgumentException(cachedScopeFailure.message());
+        }
+        try {
+          checkScope(applied);
+        } catch (RuntimeException e) {
+          if (cacheKey != null) {
+            PlutusProgramCache.install(
+                cacheKey, new PlutusProgramCache.ScopeFailed(cacheFlat, program, e.getMessage()));
+          }
+          throw e;
+        }
         if (decodedPrograms != null) {
           decodedPrograms.put(script, program);
         }
+        if (cacheKey != null) {
+          PlutusProgramCache.Entry installed =
+              PlutusProgramCache.install(
+                  cacheKey, new PlutusProgramCache.Decoded(cacheFlat, program));
+          if (installed instanceof PlutusProgramCache.Decoded decoded) {
+            tierAnchor = decoded;
+          }
+        }
       }
+      CekMachine.MachineParameters parameters =
+          new CekMachine.MachineParameters(rules, plutusMajor, program.version());
+      UplcAst.Term[] tierArgs = constTermArgs(arguments);
       CekMachine.EvalResult result =
-          CekMachine.evaluateWithinBudget(
-              applied,
-              cost,
-              new CekMachine.MachineParameters(rules, plutusMajor, program.version()));
+          evaluateTier(
+                  tierAnchor,
+                  program.term(),
+                  tierArgs,
+                  applied,
+                  cost,
+                  parameters,
+                  prefixRecordCeiling(pparams),
+                  () -> costModelFor(script.language(), pparams, declared, plutusMajor))
+              .result();
       requireValidResult(script.language(), result.value());
       return new ScriptRun(true, result.budget(), "");
     } catch (Throwable e) {
@@ -1130,6 +1349,314 @@ public final class Phase2Validator {
     int id = costModelLanguageId(evaluatorLanguage(language));
     return CostModelParamOrder.PlutusLanguage.forId(id)
         .orElseThrow(() -> new IllegalStateException("no param order for language id " + id));
+  }
+
+  // ── Level 2 evaluation tiers ──────────────────────────────────────────────
+
+  /**
+   * One tiered evaluation: the baseline-identical result plus the cost model that charged it (the
+   * caller's in the fast path, a fresh baseline model under shadow).
+   */
+  private record TierOutcome(CekMachine.EvalResult result, CostModel cost) {}
+
+  /**
+   * A verdict failure from the compiled fallback's retry run: carries the retry model's spend,
+   * which the caller's model total would misreport. Unwrapped inside {@link #evaluateTier}; never
+   * escapes it.
+   */
+  private static final class TierFailure extends RuntimeException {
+    final RuntimeException verdict;
+    final ExBudget spent;
+
+    TierFailure(RuntimeException verdict, ExBudget spent) {
+      super(verdict);
+      this.verdict = verdict;
+      this.spent = spent;
+    }
+  }
+
+  /**
+   * Shadow flag ({@code -Dcardano.bean.plutus.shadow=true}): run every tiered evaluation against
+   * the plain baseline as well, log any divergence (result class and equality, final budget,
+   * exception class/message/spent), and use the baseline. Off by default; the tiers are exact by
+   * construction, and shadow is the rollout backstop that proves it on live traffic.
+   */
+  private static final boolean TIER_SHADOW = Boolean.getBoolean("cardano.bean.plutus.shadow");
+
+  private static final System.Logger TIER_LOG = System.getLogger(Phase2Validator.class.getName());
+
+  /**
+   * Evaluate {@code applied} — which must be {@code Apply^k(validator, args)} for the {@code args}
+   * given — through the fastest available tier, throwing exactly as the plain baseline would (same
+   * exception types, messages, budgets and failure points):
+   *
+   * <ul>
+   *   <li>the compiled IR (L2b) when the cached entry is hot and the tier is cut in — arguments
+   *       must all be constants (always true for script contexts);
+   *   <li>the pre-evaluated prefix (L2a) when the entry carries a template for the model's variant;
+   *   <li>the plain baseline otherwise (no anchor, wrong arity, tier disabled, or an argument
+   *       rebuild that refused).
+   * </ul>
+   *
+   * <p>The tiers never mix: a compiled run charges only groups, a prefix run charges the template
+   * then resumes the term loop. Under shadow the tier still runs (so divergences are observed) but
+   * the baseline verdict is returned.
+   */
+  private static TierOutcome evaluateTier(
+      PlutusProgramCache.Decoded anchor,
+      UplcAst.Term validator,
+      UplcAst.Term[] args,
+      UplcAst.Term applied,
+      CostModel cost,
+      CekMachine.MachineParameters params,
+      ExBudget recordCeiling,
+      java.util.function.Supplier<CostModel> baselineCosts) {
+    // The heat count belongs to the served evaluation, not to any shadow re-run.
+    int uses = anchor == null ? 0 : anchor.noteUse();
+    TierOutcome fast;
+    RuntimeException fastEx;
+    ExBudget fastSpent;
+    try {
+      fast =
+          runTier(
+              anchor, uses, validator, args, applied, cost, params, recordCeiling, baselineCosts);
+      fastEx = null;
+      fastSpent = null;
+    } catch (TierFailure f) {
+      // The compiled fallback retried on a fresh model: the spend is the retry's, not cost's.
+      fast = null;
+      fastEx = f.verdict;
+      fastSpent = f.spent;
+    } catch (RuntimeException e) {
+      fast = null;
+      fastEx = e;
+      // Every tier flushes its spend on all exit paths, so the total is the failure spend.
+      fastSpent = cost.total();
+    }
+    if (!TIER_SHADOW) {
+      if (fastEx != null) {
+        throw fastEx;
+      }
+      return fast;
+    }
+    CostModel baseline = baselineCosts.get();
+    CekMachine.EvalResult baseResult;
+    RuntimeException baseEx;
+    try {
+      baseResult = CekMachine.evaluateWithinBudget(applied, baseline, params);
+      baseEx = null;
+    } catch (RuntimeException e) {
+      baseResult = null;
+      baseEx = e;
+    }
+    ExBudget baseSpent = baseline.total();
+    compareTierToBaseline(
+        fast == null ? null : fast.result(), fastEx, fastSpent, baseResult, baseEx, baseSpent);
+    if (baseEx != null) {
+      throw baseEx;
+    }
+    return new TierOutcome(baseResult, baseline);
+  }
+
+  /**
+   * The untiered-or-tiered evaluation; throws exactly as the baseline would. {@code freshCosts}
+   * rebuilds an equivalent model when a tier's internal error forces a retry (the failed attempt
+   * may have charged, so the retry never reuses its model).
+   */
+  private static TierOutcome runTier(
+      PlutusProgramCache.Decoded anchor,
+      int uses,
+      UplcAst.Term validator,
+      UplcAst.Term[] args,
+      UplcAst.Term applied,
+      CostModel cost,
+      CekMachine.MachineParameters params,
+      ExBudget recordCeiling,
+      java.util.function.Supplier<CostModel> freshCosts) {
+    if (anchor != null && args != null && args.length >= 1 && args.length <= 3) {
+      CompiledProgram compiled = CompiledProgram.forUses(anchor, uses);
+      if (compiled != null) {
+        List<UplcAst.Const> consts = constArgs(args);
+        if (consts != null) {
+          try {
+            CekMachine.CekValue value = CompiledCek.runApplied(compiled, consts, cost, params);
+            return new TierOutcome(new CekMachine.EvalResult(value, cost.total()), cost);
+          } catch (CekMachine.CekException | CostModel.BudgetExhausted e) {
+            // Genuine script verdicts, identical to the baseline's: propagate.
+            throw e;
+          } catch (RuntimeException e) {
+            // An internal tier error must never convert a success into a failure — nor charge
+            // one model's spend into another run: retry prefix-or-plain on a fresh model.
+            TIER_LOG.log(
+                System.Logger.Level.WARNING,
+                "[plutus-tier] compiled run refused, falling back: " + e);
+            CostModel retry = freshCosts.get();
+            try {
+              return runPrefixOrPlain(
+                  anchor, uses, validator, args, applied, retry, params, recordCeiling);
+            } catch (RuntimeException retryEx) {
+              throw new TierFailure(retryEx, retry.total());
+            }
+          }
+        }
+      }
+      return runPrefixOrPlain(anchor, uses, validator, args, applied, cost, params, recordCeiling);
+    }
+    return new TierOutcome(CekMachine.evaluateWithinBudget(applied, cost, params), cost);
+  }
+
+  /** The prefix tier (L2a), else the plain baseline. Only verdict failures escape. */
+  private static TierOutcome runPrefixOrPlain(
+      PlutusProgramCache.Decoded anchor,
+      int uses,
+      UplcAst.Term validator,
+      UplcAst.Term[] args,
+      UplcAst.Term applied,
+      CostModel cost,
+      CekMachine.MachineParameters params,
+      ExBudget recordCeiling) {
+    PrefixTemplate template =
+        PrefixTemplate.forUses(
+            anchor,
+            uses,
+            cost.semanticsVariant(),
+            params,
+            cost,
+            recordCeiling,
+            prefixLogCap(recordCeiling));
+    if (template != null) {
+      cost.chargePrefix(template, args.length);
+      CekMachine.CekValue fun = CekMachine.evaluateApplied(template.value(), args, cost, params);
+      return new TierOutcome(new CekMachine.EvalResult(fun, cost.total()), cost);
+    }
+    return new TierOutcome(CekMachine.evaluateWithinBudget(applied, cost, params), cost);
+  }
+
+  /** Argument terms for {@code evaluateWithArguments}: one Data constant per caller argument. */
+  private static UplcAst.Term[] constTermArgs(List<byte[]> arguments) {
+    UplcAst.Term[] args = new UplcAst.Term[arguments.size()];
+    for (int i = 0; i < args.length; i++) {
+      args[i] = new UplcAst.Term.Constant(new UplcAst.Const.DataValue(arguments.get(i)));
+    }
+    return args;
+  }
+
+  /** Constant arguments for the compiled tier; {@code null} when any argument is not constant. */
+  private static List<UplcAst.Const> constArgs(UplcAst.Term[] args) {
+    List<UplcAst.Const> consts = new ArrayList<>(args.length);
+    for (UplcAst.Term arg : args) {
+      if (!(arg instanceof UplcAst.Term.Constant(var c))) {
+        return null;
+      }
+      consts.add(c);
+    }
+    return consts;
+  }
+
+  /** The prefix recorder's budget: the transaction cap, redeemer-independent. */
+  private static ExBudget prefixRecordCeiling(ProtocolParams pparams) {
+    if (pparams != null && pparams.maxTxExUnitsSteps() > 0 && pparams.maxTxExUnitsMem() > 0) {
+      return new ExBudget(pparams.maxTxExUnitsSteps(), pparams.maxTxExUnitsMem());
+    }
+    return new ExBudget(10_000_000_000L, 14_000_000L);
+  }
+
+  /** The prefix recorder's entry cap: the tx step cap plus 100k, saturated to an int. */
+  private static int prefixLogCap(ExBudget ceiling) {
+    long steps = ceiling == null ? 10_000_000_000L : ceiling.cpu();
+    long cap = steps + 100_000L;
+    return cap > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) cap;
+  }
+
+  /** The global anchor for a per-transaction program hit (its cross-tx tier state). */
+  private static PlutusProgramCache.Decoded lookupTierAnchor(
+      WitnessSet.PlutusScript script,
+      CostModelParamOrder.PlutusLanguage evalLanguage,
+      int plutusMajor,
+      PlutusRules rules) {
+    try {
+      byte[] flat = scriptFlat(script.cborReadOnly(), script.language());
+      ProgramKey key =
+          new ProgramKey(BytesKey.of(script.scriptHash()), evalLanguage, plutusMajor, rules);
+      return PlutusProgramCache.lookup(key, flat) instanceof PlutusProgramCache.Decoded decoded
+          ? decoded
+          : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /** The script's argument terms for a tier resume; {@code null} when they refuse to rebuild. */
+  private static UplcAst.Term[] tierArguments(
+      WitnessSet.PlutusScript.Language language,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      ScriptContextBuilder.TxContextCache txContexts) {
+    try {
+      return ScriptContextBuilder.arguments(
+          language, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, txContexts);
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Compare a tiered outcome against its shadow baseline and log any divergence: result value class
+   * and equality, final budget, exception class/message, and the failure spend. A mismatch is
+   * evidence of tier drift, never a verdict change — the baseline is always returned.
+   */
+  private static void compareTierToBaseline(
+      CekMachine.EvalResult tier,
+      RuntimeException tierEx,
+      ExBudget tierSpent,
+      CekMachine.EvalResult base,
+      RuntimeException baseEx,
+      ExBudget baseSpent) {
+    boolean mismatch;
+    String detail;
+    if ((tierEx == null) != (baseEx == null)) {
+      mismatch = true;
+      detail = "one-sided failure tierEx=" + tierEx + " baseEx=" + baseEx;
+    } else if (tierEx != null) {
+      mismatch =
+          !tierEx.getClass().equals(baseEx.getClass())
+              || !String.valueOf(tierEx.getMessage()).equals(String.valueOf(baseEx.getMessage()))
+              || !tierSpent.equals(baseSpent);
+      detail =
+          "tierEx="
+              + tierEx.getClass().getSimpleName()
+              + ":"
+              + tierEx.getMessage()
+              + " spent="
+              + tierSpent
+              + " baseEx="
+              + baseEx.getClass().getSimpleName()
+              + ":"
+              + baseEx.getMessage()
+              + " spent="
+              + baseSpent;
+    } else {
+      mismatch =
+          !tier.value().getClass().equals(base.value().getClass())
+              || !tier.value().equals(base.value())
+              || !tier.budget().equals(base.budget());
+      detail =
+          "tierValue="
+              + tier.value().getClass().getSimpleName()
+              + " budget="
+              + tier.budget()
+              + " baseValue="
+              + base.value().getClass().getSimpleName()
+              + " budget="
+              + base.budget();
+    }
+    if (mismatch) {
+      TIER_LOG.log(System.Logger.Level.WARNING, "[plutus-tier-shadow] DIVERGENCE " + detail);
+    }
   }
 
   /**

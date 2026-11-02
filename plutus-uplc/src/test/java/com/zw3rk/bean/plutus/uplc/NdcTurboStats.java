@@ -202,12 +202,7 @@ final class NdcTurboStats {
       b.append(",\"budget_cpu\":").append(num(budgetCpu));
       b.append(",\"budget_mem\":").append(num(budgetMem));
       b.append(",\"cpu_us\":").append(dec(cpuUs));
-      b.append(",\"flat_us\":").append(dec(flatUs));
       b.append(",\"mem_bytes\":").append(dec(memBytes));
-      b.append(",\"size_bytes\":").append(num(sizeBytes));
-      if (error != null) {
-        b.append(",\"error\":").append(str(error));
-      }
       return b.append('}').toString();
     }
   }

@@ -66,6 +66,14 @@ public final class Ed25519 {
   private static volatile Backend backend = BOUNCY_CASTLE;
 
   /**
+   * The currently installed verification backend (Wave 6: lets `:plutus-uplc` install native
+   * libsodium only when the default BouncyCastle backend is still in place).
+   */
+  public static Backend backend() {
+    return backend;
+  }
+
+  /**
    * Latch (LOWLVL-11 / CRY-1): set {@code true} the first time a signature is verified. Once the
    * verifier has been relied upon, {@link #setBackend} refuses to swap it for a <em>different</em>
    * implementation — BouncyCastle (cofactored) and libsodium (cofactorless) disagree on adversarial

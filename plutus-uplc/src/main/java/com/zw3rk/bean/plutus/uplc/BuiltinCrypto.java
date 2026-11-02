@@ -18,6 +18,8 @@ package com.zw3rk.bean.plutus.uplc;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.sodium.SodiumBlake2b;
+import com.zw3rk.bean.crypto.sodium.SodiumEd25519;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -38,6 +40,49 @@ import org.bouncycastle.crypto.digests.RIPEMD160Digest;
  * Builtins#evaluateBuiltin}; argument validation reuses the shared {@code Builtins.*} helpers.
  */
 final class BuiltinCrypto {
+
+  /**
+   * Pre-resolved libsodium backends. Constructing them is the availability probe: the static
+   * initializers load libsodium and fail (caught below) when it is unavailable, leaving nulls that
+   * the helpers treat as "use the installed backend". Keeping them here — rather than only
+   * installing them globally — guarantees libsodium is used even if {@link Ed25519}/{@link Blake2b}
+   * was already latched to BouncyCastle before this class loaded, while still honoring any
+   * non-default (e.g. test) backend the helpers defer to below.
+   */
+  private static final Ed25519.Backend SODIUM_ED25519;
+
+  private static final Blake2b.Backend SODIUM_BLAKE2B;
+
+  static {
+    Ed25519.Backend ed = null;
+    try {
+      ed = new SodiumEd25519();
+    } catch (Throwable ignored) {
+      // Native libsodium unavailable on this host; keep default backend.
+    }
+    Blake2b.Backend b2 = null;
+    try {
+      b2 = new SodiumBlake2b();
+    } catch (Throwable ignored) {
+      // Native libsodium unavailable on this host; keep default backend.
+    }
+    SODIUM_ED25519 = ed;
+    SODIUM_BLAKE2B = b2;
+    try {
+      if (ed != null && Ed25519.backend() == Ed25519.BOUNCY_CASTLE) {
+        Ed25519.setBackend(ed);
+      }
+    } catch (Throwable ignored) {
+      // Backend already latched by earlier use; the helpers still prefer SODIUM_ED25519 directly.
+    }
+    try {
+      if (b2 != null && Blake2b.backend() == Blake2b.BOUNCY_CASTLE) {
+        Blake2b.setBackend(b2);
+      }
+    } catch (Throwable ignored) {
+      // Backend already latched by earlier use; the helpers still prefer SODIUM_BLAKE2B directly.
+    }
+  }
 
   private BuiltinCrypto() {}
 
@@ -79,14 +124,20 @@ final class BuiltinCrypto {
   static UplcAst.Const blake2b_256(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("blake2b_256"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "blake2b_256");
-    byte[] hash = Blake2b.hash256(data);
+    byte[] hash =
+        Blake2b.backend() == Blake2b.BOUNCY_CASTLE && SODIUM_BLAKE2B != null
+            ? SODIUM_BLAKE2B.hash(data, 256)
+            : Blake2b.hash256(data);
     return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
   static UplcAst.Const blake2b_224(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("blake2b_224"), args, 1);
     byte[] data = Builtins.getByteString(args, 0, "blake2b_224");
-    byte[] hash = Blake2b.hash224(data);
+    byte[] hash =
+        Blake2b.backend() == Blake2b.BOUNCY_CASTLE && SODIUM_BLAKE2B != null
+            ? SODIUM_BLAKE2B.hash(data, 224)
+            : Blake2b.hash224(data);
     return UplcAst.Const.ByteStringValue.fromOwnedBytes(hash);
   }
 
@@ -130,7 +181,29 @@ final class BuiltinCrypto {
     byte[] publicKey = Builtins.getByteString(args, 0, "verifyEd25519");
     byte[] message = Builtins.getByteString(args, 1, "verifyEd25519");
     byte[] signature = Builtins.getByteString(args, 2, "verifyEd25519");
-    boolean valid = Ed25519.verifyOrThrow(publicKey, message, signature);
+    boolean valid;
+    if (Ed25519.backend() == Ed25519.BOUNCY_CASTLE && SODIUM_ED25519 != null) {
+      // Same validation as Ed25519.verifyOrThrow, then verify on the pre-resolved libsodium
+      // backend (the installed backend may have latched to BouncyCastle before this class
+      // loaded).
+      if (publicKey == null || publicKey.length != Ed25519.PUBLIC_KEY_SIZE) {
+        throw new IllegalArgumentException(
+            "Ed25519 public key must be "
+                + Ed25519.PUBLIC_KEY_SIZE
+                + " bytes, got "
+                + (publicKey == null ? "null" : publicKey.length));
+      }
+      if (signature == null || signature.length != Ed25519.SIGNATURE_SIZE) {
+        throw new IllegalArgumentException(
+            "Ed25519 signature must be "
+                + Ed25519.SIGNATURE_SIZE
+                + " bytes, got "
+                + (signature == null ? "null" : signature.length));
+      }
+      valid = SODIUM_ED25519.verify(publicKey, message, signature);
+    } else {
+      valid = Ed25519.verifyOrThrow(publicKey, message, signature);
+    }
     return UplcAst.Const.BoolValue.of(valid);
   }
 

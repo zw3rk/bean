@@ -98,11 +98,10 @@ class NdcTurboStatsTest {
     assertTrue(json.contains("\"budget_cpu\":null"), json);
     assertTrue(json.contains("\"budget_mem\":null"), json);
     assertTrue(json.contains("\"cpu_us\":null"), json);
-    assertTrue(json.contains("\"flat_us\":null"), json);
     assertTrue(json.contains("\"mem_bytes\":null"), json);
-    assertTrue(json.contains("\"size_bytes\":123"), json);
-    assertTrue(json.contains("\"error\":\"evaluation failed: boom \\\"x\\\"\""), json);
     assertTrue(json.contains("\"protocol_version\":\"8.0\""), json);
+    assertEquals("evaluation failed: boom \"x\"", r.error());
+    assertEquals(123L, r.sizeBytes());
     assertThrows(IllegalArgumentException.class, () -> Row.failed("b", "V1", 8, null, ""));
   }
 
@@ -112,8 +111,7 @@ class NdcTurboStatsTest {
         Row.measured("AB-0-CD-v2.flat", "V2", 9, 10L, 20L, 1.5, 2.25, 300.0, 40L).toJson();
     assertEquals(
         "{\"bench\":\"AB-0-CD-v2.flat\",\"plutus_version\":\"V2\",\"protocol_version\":\"9.0\","
-            + "\"budget_cpu\":10,\"budget_mem\":20,\"cpu_us\":1.500,\"flat_us\":2.250,"
-            + "\"mem_bytes\":300.000,\"size_bytes\":40}",
+            + "\"budget_cpu\":10,\"budget_mem\":20,\"cpu_us\":1.500,\"mem_bytes\":300.000}",
         json);
   }
 

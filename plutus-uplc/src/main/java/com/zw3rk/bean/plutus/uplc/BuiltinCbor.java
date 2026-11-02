@@ -89,6 +89,58 @@ final class BuiltinCbor {
    */
   static final int MAX_DATA_DEPTH = 100_000;
 
+  private static final int CACHE_MASK = 4095;
+
+  private record SizeEntry(byte[] key, long size) {}
+
+  private record DecodeEntry(byte[] key, UplcAst.Const decoded, boolean exact) {
+    DecodeEntry(byte[] key, UplcAst.Const decoded) {
+      this(key, decoded, false);
+    }
+  }
+
+  private static final SizeEntry[] SIZE_CACHE = new SizeEntry[CACHE_MASK + 1];
+  private static final DecodeEntry[] DECODE_CACHE = new DecodeEntry[CACHE_MASK + 1];
+  private static final DecodeEntry[] LEAF_CACHE = new DecodeEntry[CACHE_MASK + 1];
+
+  private static int cacheSlot(byte[] cbor) {
+    int h = System.identityHashCode(cbor);
+    return (h ^ (h >>> 12)) & CACHE_MASK;
+  }
+
+  private static UplcAst.Const lookupContainerCache(byte[] cbor, int slot) {
+    DecodeEntry e0 = DECODE_CACHE[slot];
+    if (e0 != null && e0.key == cbor) {
+      return e0.decoded;
+    }
+    DecodeEntry e1 = DECODE_CACHE[(slot + 1) & CACHE_MASK];
+    if (e1 != null && e1.key == cbor) {
+      return e1.decoded;
+    }
+    return null;
+  }
+
+  private static void storeContainerCache(byte[] cbor, int slot, UplcAst.Const decoded) {
+    storeContainerCache(cbor, slot, decoded, false);
+  }
+
+  private static void storeContainerCache(
+      byte[] cbor, int slot, UplcAst.Const decoded, boolean exact) {
+    DecodeEntry e0 = DECODE_CACHE[slot];
+    if (e0 != null && e0.key != cbor) {
+      DECODE_CACHE[(slot + 1) & CACHE_MASK] = e0;
+    }
+    DECODE_CACHE[slot] = new DecodeEntry(cbor, decoded, exact);
+  }
+
+  static void seedLeafCache(byte[] cbor, UplcAst.Const leaf, long sizeWords) {
+    if (walkNodes == null && cbor.length > 0) {
+      int slot = cacheSlot(cbor);
+      LEAF_CACHE[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
+      SIZE_CACHE[slot] = new SizeEntry(cbor, sizeWords);
+    }
+  }
+
   // ===========================================================================
   // CBOR encoding helpers (minimal, sufficient for Plutus Core Data)
   // ===========================================================================
@@ -334,14 +386,59 @@ final class BuiltinCbor {
     // constant-cost builtins. Fail the script instead.
     // The first-item lengths are measured once here and reused by the copy below, so the second
     // pass never calls firstItemLength a second time.
-    int[] argLens = new int[args.elements().size()];
+    List<UplcAst.Const> elems = args.elements();
+    int n = elems.size();
+    int[] argLens = null;
     int argsCborLen = 0;
-    int argIdx = 0;
-    // One measuring cursor for every argument (firstItemLength resets it per item).
-    int[] measure = new int[1];
-    for (var arg : args.elements()) {
-      int len = firstItemLength(((UplcAst.Const.DataValue) arg).cbor(), measure);
-      argLens[argIdx++] = len;
+    // Lazily allocated measuring cursor (firstItemLength resets it per item).
+    int[] measure = null;
+    boolean allExact = true;
+    List<UplcAst.Const> cur = elems;
+    int i = 0;
+    while (cur instanceof Builtins.ConsList cl) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+      int len;
+      if (isKnownExactItem(elemCbor)) {
+        len = elemCbor.length;
+      } else {
+        if (measure == null) {
+          measure = new int[1];
+        }
+        len = firstItemLength(elemCbor, measure);
+        if (measure[0] != elemCbor.length || (elemCbor[0] & 0xFF) == 0xFF) {
+          allExact = false;
+        }
+        if (len != elemCbor.length && argLens == null) {
+          argLens = backfillExactLengths(elems, n, i);
+        }
+      }
+      if (argLens != null) {
+        argLens[i] = len;
+      }
+      argsCborLen = addExactCek(argsCborLen, len, "constrData");
+      i++;
+      cur = cl.tailList();
+    }
+    for (int k = 0, m = cur.size(); k < m; k++, i++) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
+      int len;
+      if (isKnownExactItem(elemCbor)) {
+        len = elemCbor.length;
+      } else {
+        if (measure == null) {
+          measure = new int[1];
+        }
+        len = firstItemLength(elemCbor, measure);
+        if (measure[0] != elemCbor.length || (elemCbor[0] & 0xFF) == 0xFF) {
+          allExact = false;
+        }
+        if (len != elemCbor.length && argLens == null) {
+          argLens = backfillExactLengths(elems, n, i);
+        }
+      }
+      if (argLens != null) {
+        argLens[i] = len;
+      }
       argsCborLen = addExactCek(argsCborLen, len, "constrData");
     }
 
@@ -357,6 +454,9 @@ final class BuiltinCbor {
       cbor[pos++] = (byte) (121 + t); // tag 121+n
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size()); // array
       copyDataCbor(cbor, pos, args, argLens);
+      if (allExact && walkNodes == null && tag.signum() >= 0 && tag.bitLength() <= 64) {
+        seedConstrCache(cbor, tag, args);
+      }
       return cbor;
     } else if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
       // Alternative: tag 1280+(t-7) as 2-byte tag (0xD9). 7 <= t < 128, so the int cast is safe.
@@ -372,6 +472,9 @@ final class BuiltinCbor {
       cbor[pos++] = (byte) cborTag;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
       copyDataCbor(cbor, pos, args, argLens);
+      if (allExact && walkNodes == null && tag.signum() >= 0 && tag.bitLength() <= 64) {
+        seedConstrCache(cbor, tag, args);
+      }
       return cbor;
     } else {
       // General: tag 102, then array of [tag, args]
@@ -396,8 +499,28 @@ final class BuiltinCbor {
       pos += tagCbor.length;
       pos = encodeCborHeader(cbor, pos, 4, args.elements().size());
       copyDataCbor(cbor, pos, args, argLens);
+      if (allExact && walkNodes == null && tag.signum() >= 0 && tag.bitLength() <= 64) {
+        seedConstrCache(cbor, tag, args);
+      }
       return cbor;
     }
+  }
+
+  private static void seedConstrCache(byte[] cbor, BigInteger tag, UplcAst.Const.ProtoList args) {
+    // Large encodings are never re-decoded whole; keep them out of the container cache.
+    if (cbor.length > 4096) {
+      return;
+    }
+    UplcAst.Const.ProtoList cachedFields =
+        args.elements().isEmpty()
+            ? BuiltinData.NIL_DATA
+            : new UplcAst.Const.ProtoList(
+                UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(args.elements()));
+    storeContainerCache(
+        cbor,
+        cacheSlot(cbor),
+        new UplcAst.Const.ProtoPair(UplcAst.Const.IntegerValue.of(tag), cachedFields),
+        true);
   }
 
   /**
@@ -423,18 +546,99 @@ final class BuiltinCbor {
     try {
       skipCborValue(cbor, pos);
     } catch (RuntimeException malformed) {
+      pos[0] = -1;
       return cbor.length;
     }
     if (pos[0] <= 0 || pos[0] > cbor.length) {
+      pos[0] = -1;
       return cbor.length;
     }
     return pos[0];
   }
 
+  private static int[] backfillExactLengths(List<UplcAst.Const> elems, int n, int count) {
+    int[] lens = new int[n];
+    List<UplcAst.Const> cur = elems;
+    int j = 0;
+    while (cur instanceof Builtins.ConsList cl && j < count) {
+      lens[j++] = ((UplcAst.Const.DataValue) cl.headVal()).cbor().length;
+      cur = cl.tailList();
+    }
+    for (int k = 0; j < count; k++, j++) {
+      lens[j] = ((UplcAst.Const.DataValue) cur.get(k)).cbor().length;
+    }
+    return lens;
+  }
+
+  private static boolean isKnownExactItem(byte[] cbor) {
+    int len = cbor.length;
+    if (len == 0) {
+      return false;
+    }
+    int b0 = cbor[0] & 0xFF;
+    if (b0 == 0xFF) {
+      return false;
+    }
+    // Fast O(1) header check for 1-byte ints, 2-byte ints, short/1-byte-len bytestrings, and empty
+    // Constr 0..6:
+    if ((b0 & 0xDF) < 0x18) {
+      return len == 1;
+    }
+    if (b0 == 0x18 || b0 == 0x38) {
+      return len == 2;
+    }
+    if (b0 >= 0x40 && b0 < 0x58) {
+      return len == 1 + (b0 & 0x1F);
+    }
+    if (b0 == 0x58 && len >= 2) {
+      return len == 2 + (cbor[1] & 0xFF);
+    }
+    if (walkNodes == null) {
+      int slot = cacheSlot(cbor);
+      DecodeEntry le = LEAF_CACHE[slot];
+      if (le != null && le.key == cbor && le.exact) {
+        return true;
+      }
+      DecodeEntry ce0 = DECODE_CACHE[slot];
+      if (ce0 != null && ce0.key == cbor && ce0.exact) {
+        return true;
+      }
+      DecodeEntry ce1 = DECODE_CACHE[(slot + 1) & CACHE_MASK];
+      if (ce1 != null && ce1.key == cbor && ce1.exact) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static void copyDataCbor(byte[] buf, int pos, UplcAst.Const.ProtoList args, int[] lens) {
+    List<UplcAst.Const> elems = args.elements();
+    if (lens == null) {
+      List<UplcAst.Const> cur = elems;
+      while (cur instanceof Builtins.ConsList cl) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+        System.arraycopy(elemCbor, 0, buf, pos, elemCbor.length);
+        pos += elemCbor.length;
+        cur = cl.tailList();
+      }
+      for (int k = 0, m = cur.size(); k < m; k++) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
+        System.arraycopy(elemCbor, 0, buf, pos, elemCbor.length);
+        pos += elemCbor.length;
+      }
+      return;
+    }
+    List<UplcAst.Const> cur = elems;
     int i = 0;
-    for (var arg : args.elements()) {
-      byte[] elemCbor = ((UplcAst.Const.DataValue) arg).cbor();
+    while (cur instanceof Builtins.ConsList cl) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+      int len = lens[i++];
+      System.arraycopy(elemCbor, 0, buf, pos, len);
+      pos += len;
+      cur = cl.tailList();
+    }
+    for (int k = 0, m = cur.size(); k < m; k++) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
       int len = lens[i++];
       System.arraycopy(elemCbor, 0, buf, pos, len);
       pos += len;
@@ -495,10 +699,19 @@ final class BuiltinCbor {
     int pairIdx = 0;
     // One measuring cursor for every key and value (firstItemLength resets it per item).
     int[] pos = new int[1];
+    boolean allExact = true;
     for (var elem : elements) {
       var pair = (UplcAst.Const.ProtoPair) elem;
-      int keyLen = firstItemLength(((UplcAst.Const.DataValue) pair.fst()).cbor(), pos);
-      int valLen = firstItemLength(((UplcAst.Const.DataValue) pair.snd()).cbor(), pos);
+      byte[] keyCbor = ((UplcAst.Const.DataValue) pair.fst()).cbor();
+      byte[] valCbor = ((UplcAst.Const.DataValue) pair.snd()).cbor();
+      int keyLen = firstItemLength(keyCbor, pos);
+      if (pos[0] != keyCbor.length || (keyCbor[0] & 0xFF) == 0xFF) {
+        allExact = false;
+      }
+      int valLen = firstItemLength(valCbor, pos);
+      if (pos[0] != valCbor.length || (valCbor[0] & 0xFF) == 0xFF) {
+        allExact = false;
+      }
       keyLens[pairIdx] = keyLen;
       valLens[pairIdx] = valLen;
       pairIdx++;
@@ -523,6 +736,14 @@ final class BuiltinCbor {
       System.arraycopy(valCbor, 0, cbor, dst, valLen);
       dst += valLen;
     }
+    if (allExact && walkNodes == null && cbor.length <= 4096) {
+      UplcAst.Const.ProtoList cachedMap =
+          elements.isEmpty()
+              ? BuiltinData.NIL_PAIR_DATA
+              : new UplcAst.Const.ProtoList(
+                  BuiltinData.PAIR_OF_DATA, Builtins.DroppedHeadList.wrapRoot(elements));
+      storeContainerCache(cbor, cacheSlot(cbor), cachedMap, true);
+    }
     return cbor;
   }
 
@@ -530,14 +751,59 @@ final class BuiltinCbor {
     // List data uses indefinite-length array: 0x9f ... 0xff. The first-item lengths are measured
     // once here and reused by the copy below, so the second pass never calls firstItemLength a
     // second time.
-    int[] elemLens = new int[list.elements().size()];
+    List<UplcAst.Const> elems = list.elements();
+    int n = elems.size();
+    int[] elemLens = null;
     int totalLen = 0;
-    int elemIdx = 0;
-    // One measuring cursor for every element (firstItemLength resets it per item).
-    int[] pos = new int[1];
-    for (var elem : list.elements()) {
-      int len = firstItemLength(((UplcAst.Const.DataValue) elem).cbor(), pos);
-      elemLens[elemIdx++] = len;
+    // Lazily allocated measuring cursor (firstItemLength resets it per item).
+    int[] pos = null;
+    boolean allExact = true;
+    List<UplcAst.Const> cur = elems;
+    int i = 0;
+    while (cur instanceof Builtins.ConsList cl) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+      int len;
+      if (isKnownExactItem(elemCbor)) {
+        len = elemCbor.length;
+      } else {
+        if (pos == null) {
+          pos = new int[1];
+        }
+        len = firstItemLength(elemCbor, pos);
+        if (pos[0] != elemCbor.length || (elemCbor[0] & 0xFF) == 0xFF) {
+          allExact = false;
+        }
+        if (len != elemCbor.length && elemLens == null) {
+          elemLens = backfillExactLengths(elems, n, i);
+        }
+      }
+      if (elemLens != null) {
+        elemLens[i] = len;
+      }
+      totalLen = addExactCek(totalLen, len, "listData");
+      i++;
+      cur = cl.tailList();
+    }
+    for (int k = 0, m = cur.size(); k < m; k++, i++) {
+      byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
+      int len;
+      if (isKnownExactItem(elemCbor)) {
+        len = elemCbor.length;
+      } else {
+        if (pos == null) {
+          pos = new int[1];
+        }
+        len = firstItemLength(elemCbor, pos);
+        if (pos[0] != elemCbor.length || (elemCbor[0] & 0xFF) == 0xFF) {
+          allExact = false;
+        }
+        if (len != elemCbor.length && elemLens == null) {
+          elemLens = backfillExactLengths(elems, n, i);
+        }
+      }
+      if (elemLens != null) {
+        elemLens[i] = len;
+      }
       totalLen = addExactCek(totalLen, len, "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
@@ -545,14 +811,45 @@ final class BuiltinCbor {
     byte[] cbor = new byte[totalLen];
     int dst = 0;
     cbor[dst++] = (byte) 0x9f; // indefinite array
-    int copyIdx = 0;
-    for (var elem : list.elements()) {
-      byte[] elemCbor = ((UplcAst.Const.DataValue) elem).cbor();
-      int elemLen = elemLens[copyIdx++];
-      System.arraycopy(elemCbor, 0, cbor, dst, elemLen);
-      dst += elemLen;
+    if (elemLens == null) {
+      cur = elems;
+      while (cur instanceof Builtins.ConsList cl) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+        System.arraycopy(elemCbor, 0, cbor, dst, elemCbor.length);
+        dst += elemCbor.length;
+        cur = cl.tailList();
+      }
+      for (int k = 0, m = cur.size(); k < m; k++) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
+        System.arraycopy(elemCbor, 0, cbor, dst, elemCbor.length);
+        dst += elemCbor.length;
+      }
+    } else {
+      cur = elems;
+      i = 0;
+      while (cur instanceof Builtins.ConsList cl) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cl.headVal()).cbor();
+        int elemLen = elemLens[i++];
+        System.arraycopy(elemCbor, 0, cbor, dst, elemLen);
+        dst += elemLen;
+        cur = cl.tailList();
+      }
+      for (int k = 0, m = cur.size(); k < m; k++) {
+        byte[] elemCbor = ((UplcAst.Const.DataValue) cur.get(k)).cbor();
+        int elemLen = elemLens[i++];
+        System.arraycopy(elemCbor, 0, cbor, dst, elemLen);
+        dst += elemLen;
+      }
     }
     cbor[dst] = (byte) 0xff; // break
+    if (allExact && walkNodes == null && cbor.length <= 4096) {
+      UplcAst.Const.ProtoList cachedList =
+          list.elements().isEmpty()
+              ? BuiltinData.NIL_DATA
+              : new UplcAst.Const.ProtoList(
+                  UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(list.elements()));
+      storeContainerCache(cbor, cacheSlot(cbor), cachedList, true);
+    }
     return cbor;
   }
 
@@ -683,6 +980,45 @@ final class BuiltinCbor {
 
   static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
     return decodeCborByteString(cbor, posRef, 0);
+  }
+
+  /**
+   * Decode a CBOR integer directly into an {@link UplcAst.Const.IntegerValue}, consulting {@code
+   * DECODE_CACHE} when the cost walk is off. A hit requires the exact result type, so the same
+   * array decoded as any other constructor still misses and fails with its own error.
+   */
+  static UplcAst.Const.IntegerValue decodeCborIntegerConst(byte[] cbor) {
+    if (walkNodes == null && cbor.length > 0) {
+      int slot = cacheSlot(cbor);
+      DecodeEntry e = LEAF_CACHE[slot];
+      if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.IntegerValue cached) {
+        return cached;
+      }
+      UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
+      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      return v;
+    }
+    return UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
+  }
+
+  /**
+   * Decode a CBOR byte string directly into an {@link UplcAst.Const.ByteStringValue}, consulting
+   * {@code DECODE_CACHE} when the cost walk is off. A hit requires the exact result type, so the
+   * same array decoded as any other constructor still misses and fails with its own error.
+   */
+  static UplcAst.Const.ByteStringValue decodeCborByteStringConst(byte[] cbor) {
+    if (walkNodes == null && cbor.length > 0) {
+      int slot = cacheSlot(cbor);
+      DecodeEntry e = LEAF_CACHE[slot];
+      if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.ByteStringValue cached) {
+        return cached;
+      }
+      UplcAst.Const.ByteStringValue v =
+          UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
+      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      return v;
+    }
+    return UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
   }
 
   private static byte[] decodeCborByteString(byte[] cbor, int[] posRef, int depth) {
@@ -868,6 +1204,14 @@ final class BuiltinCbor {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("unConstrData: empty data");
     }
+    int slot = -1;
+    if (walkNodes == null) {
+      slot = cacheSlot(cbor);
+      UplcAst.Const cached = lookupContainerCache(cbor, slot);
+      if (cached instanceof UplcAst.Const.ProtoPair pair) {
+        return pair;
+      }
+    }
 
     int pos = 0;
     int initial = cbor[pos++] & 0xFF;
@@ -933,9 +1277,17 @@ final class BuiltinCbor {
       closeConstrPair(cbor, end, true);
     }
 
-    return new UplcAst.Const.ProtoPair(
-        UplcAst.Const.IntegerValue.of(constructorTag),
-        new UplcAst.Const.ProtoList(UplcAst.Type.DATA, args));
+    UplcAst.Const.ProtoList fields =
+        args.isEmpty()
+            ? BuiltinData.NIL_DATA
+            : new UplcAst.Const.ProtoList(
+                UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(args));
+    UplcAst.Const.ProtoPair result =
+        new UplcAst.Const.ProtoPair(UplcAst.Const.IntegerValue.of(constructorTag), fields);
+    if (slot >= 0) {
+      storeContainerCache(cbor, slot, result, end[0] == cbor.length && (cbor[0] & 0xFF) != 0xFF);
+    }
+    return result;
   }
 
   /**
@@ -1004,6 +1356,15 @@ final class BuiltinCbor {
   static UplcAst.Const.ProtoList decodeCborMap(byte[] cbor) {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("unMapData: empty data");
+    }
+    int slot = -1;
+    if (walkNodes == null) {
+      slot = cacheSlot(cbor);
+      UplcAst.Const cached = lookupContainerCache(cbor, slot);
+      if (cached instanceof UplcAst.Const.ProtoList list
+          && list.elementType() == BuiltinData.PAIR_OF_DATA) {
+        return list;
+      }
     }
     int pos = 0;
     int initial = cbor[pos++] & 0xFF;
@@ -1089,12 +1450,29 @@ final class BuiltinCbor {
           "unMapData: indefinite-length map is not terminated by a break");
     }
 
-    return new UplcAst.Const.ProtoList(BuiltinData.PAIR_OF_DATA, pairList);
+    UplcAst.Const.ProtoList mapResult =
+        pairList.isEmpty()
+            ? BuiltinData.NIL_PAIR_DATA
+            : new UplcAst.Const.ProtoList(
+                BuiltinData.PAIR_OF_DATA, Builtins.DroppedHeadList.wrapRoot(pairList));
+    if (slot >= 0) {
+      storeContainerCache(cbor, slot, mapResult, pos == cbor.length && (cbor[0] & 0xFF) != 0xFF);
+    }
+    return mapResult;
   }
 
   static UplcAst.Const.ProtoList decodeCborList(byte[] cbor) {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("unListData: empty data");
+    }
+    int slot = -1;
+    if (walkNodes == null) {
+      slot = cacheSlot(cbor);
+      UplcAst.Const cached = lookupContainerCache(cbor, slot);
+      if (cached instanceof UplcAst.Const.ProtoList list
+          && list.elementType() == UplcAst.Type.DATA) {
+        return list;
+      }
     }
     int pos = 0;
     int initial = cbor[pos++] & 0xFF;
@@ -1132,10 +1510,20 @@ final class BuiltinCbor {
     } else {
       // decodeCborArrayElements re-reads the array header itself, so pass its
       // position (0), not the position past it.
-      elements = decodeCborArrayElements(cbor, 0);
+      int[] arrRef = new int[] {0};
+      elements = decodeCborArrayElements(cbor, arrRef);
+      pos = arrRef[0];
     }
 
-    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, elements);
+    UplcAst.Const.ProtoList listResult =
+        elements.isEmpty()
+            ? BuiltinData.NIL_DATA
+            : new UplcAst.Const.ProtoList(
+                UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(elements));
+    if (slot >= 0) {
+      storeContainerCache(cbor, slot, listResult, pos == cbor.length && (cbor[0] & 0xFF) != 0xFF);
+    }
+    return listResult;
   }
 
   private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
@@ -1870,6 +2258,16 @@ final class BuiltinCbor {
 
   /** {@link ExMemory#dataSize} in one pass: 4 per node plus each leaf's words. */
   static long dataSizeOnePass(byte[] cbor) {
+    if (walkNodes == null) {
+      int slot = cacheSlot(cbor);
+      SizeEntry e = SIZE_CACHE[slot];
+      if (e != null && e.key == cbor) {
+        return e.size;
+      }
+      long size = sizeAt(cbor, new int[2], 0);
+      SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      return size;
+    }
     return sizeAt(cbor, new int[2], 0);
   }
 
@@ -1908,6 +2306,12 @@ final class BuiltinCbor {
 
   /** Structural {@code Data} equality (derived {@code Eq Data}) in one lockstep pass. */
   static boolean dataEqualsOnePass(byte[] a, byte[] b) {
+    if (walkNodes == null && a == b) {
+      SizeEntry e = SIZE_CACHE[cacheSlot(a)];
+      if (e != null && e.key == a) {
+        return true;
+      }
+    }
     return equalAt(a, new int[2], b, new int[2], 0);
   }
 

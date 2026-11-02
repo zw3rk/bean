@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import java.math.BigInteger;
 import java.util.List;
 
 /**
@@ -45,28 +44,34 @@ final class BuiltinData {
     Builtins.checkArgCount(Builtins.builtinName("iData"), args, 1);
     var n = Builtins.getInteger(args, 0, "iData");
     byte[] cbor = BuiltinCbor.encodeCborInteger(n);
-    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
+    var dv = UplcAst.Const.DataValue.fromOwnedBytes(cbor);
+    if (args.get(0) instanceof UplcAst.Const.IntegerValue iv) {
+      BuiltinCbor.seedLeafCache(dv.cbor(), iv, 4L + ExMemory.memInteger(n));
+    }
+    return dv;
   }
 
   static UplcAst.Const bData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bData"), args, 1);
     byte[] bs = Builtins.getByteString(args, 0, "bData");
     byte[] cbor = BuiltinCbor.encodeCborByteString(bs);
-    return UplcAst.Const.DataValue.fromOwnedBytes(cbor);
+    var dv = UplcAst.Const.DataValue.fromOwnedBytes(cbor);
+    if (args.get(0) instanceof UplcAst.Const.ByteStringValue bsv) {
+      BuiltinCbor.seedLeafCache(dv.cbor(), bsv, 4L + ExMemory.byteStringWords(bs.length));
+    }
+    return dv;
   }
 
   static UplcAst.Const unIData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unIData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unIData");
-    BigInteger n = BuiltinCbor.decodeCborInteger(cbor);
-    return UplcAst.Const.IntegerValue.of(n);
+    return BuiltinCbor.decodeCborIntegerConst(cbor);
   }
 
   static UplcAst.Const unBData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unBData"), args, 1);
     byte[] cbor = Builtins.getData(args, 0, "unBData");
-    byte[] bs = BuiltinCbor.decodeCborByteString(cbor);
-    return UplcAst.Const.ByteStringValue.fromOwnedBytes(bs);
+    return BuiltinCbor.decodeCborByteStringConst(cbor);
   }
 
   /**
@@ -89,9 +94,19 @@ final class BuiltinData {
           "constrData: constructor index must fit an unsigned 64-bit integer, got " + tag);
     }
 
-    // Validate that list elements are Data values
+    // Validate that list elements are Data values (spine walk: no ConsList iterator).
     int i = 0;
-    for (var elem : list.elements()) {
+    List<UplcAst.Const> cur = list.elements();
+    while (cur instanceof Builtins.ConsList cl) {
+      var elem = cl.headVal();
+      if (!(elem instanceof UplcAst.Const.DataValue)) {
+        throw new IllegalArgumentException("constrData: argument " + i + " is not a Data value");
+      }
+      i++;
+      cur = cl.tailList();
+    }
+    for (int j = 0, n = cur.size(); j < n; j++) {
+      var elem = cur.get(j);
       if (!(elem instanceof UplcAst.Const.DataValue)) {
         throw new IllegalArgumentException("constrData: argument " + i + " is not a Data value");
       }
@@ -107,9 +122,25 @@ final class BuiltinData {
     // The list is unlifted as [(Data, Data)]: its type is checked before its elements.
     var list = Builtins.getProtoListOf(args, 0, PAIR_OF_DATA, "mapData");
 
-    // The list must contain ProtoPairs of DataValues
+    // The list must contain ProtoPairs of DataValues (spine walk: no ConsList iterator).
     int i = 0;
-    for (var elem : list.elements()) {
+    List<UplcAst.Const> cur = list.elements();
+    while (cur instanceof Builtins.ConsList cl) {
+      var elem = cl.headVal();
+      if (!(elem instanceof UplcAst.Const.ProtoPair pair)) {
+        throw new IllegalArgumentException("mapData: element " + i + " is not a pair");
+      }
+      if (!(pair.fst() instanceof UplcAst.Const.DataValue)) {
+        throw new IllegalArgumentException("mapData: element " + i + " key is not a Data value");
+      }
+      if (!(pair.snd() instanceof UplcAst.Const.DataValue)) {
+        throw new IllegalArgumentException("mapData: element " + i + " value is not a Data value");
+      }
+      i++;
+      cur = cl.tailList();
+    }
+    for (int j = 0, n = cur.size(); j < n; j++) {
+      var elem = cur.get(j);
       if (!(elem instanceof UplcAst.Const.ProtoPair pair)) {
         throw new IllegalArgumentException("mapData: element " + i + " is not a pair");
       }
@@ -132,9 +163,19 @@ final class BuiltinData {
     // The list is unlifted as [Data]: its type is checked before its elements.
     var list = Builtins.getProtoListOf(args, 0, UplcAst.Type.DATA, "listData");
 
-    // Validate that list elements are Data values
+    // Validate that list elements are Data values (spine walk: no ConsList iterator).
     int i = 0;
-    for (var elem : list.elements()) {
+    List<UplcAst.Const> cur = list.elements();
+    while (cur instanceof Builtins.ConsList cl) {
+      var elem = cl.headVal();
+      if (!(elem instanceof UplcAst.Const.DataValue)) {
+        throw new IllegalArgumentException("listData: element " + i + " is not a Data value");
+      }
+      i++;
+      cur = cl.tailList();
+    }
+    for (int j = 0, n = cur.size(); j < n; j++) {
+      var elem = cur.get(j);
       if (!(elem instanceof UplcAst.Const.DataValue)) {
         throw new IllegalArgumentException("listData: element " + i + " is not a Data value");
       }
@@ -224,6 +265,14 @@ final class BuiltinData {
   static final UplcAst.Type PAIR_OF_DATA =
       new UplcAst.Type.PairOf(UplcAst.Type.DATA, UplcAst.Type.DATA);
 
+  /** Shared empty {@code [Data]} list (Slice 5.3: avoids one allocation per empty decode). */
+  static final UplcAst.Const.ProtoList NIL_DATA =
+      new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of());
+
+  /** Shared empty {@code [pair data data]} list (Slice 5.3). */
+  static final UplcAst.Const.ProtoList NIL_PAIR_DATA =
+      new UplcAst.Const.ProtoList(PAIR_OF_DATA, List.of());
+
   // mkNilData : () -> list data   and   mkNilPairData : () -> list (pair data data)
   // both yield an EMPTY LIST (not a Data value). The list is tagged with its
   // element type so that a later `mkCons` unlifts its head as that type — consing
@@ -232,13 +281,13 @@ final class BuiltinData {
   static UplcAst.Const mkNilData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("mkNilData"), args, 1);
     Builtins.getUnit(args, 0, "mkNilData");
-    return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of());
+    return NIL_DATA;
   }
 
   static UplcAst.Const mkNilPairData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("mkNilPairData"), args, 1);
     Builtins.getUnit(args, 0, "mkNilPairData");
-    return new UplcAst.Const.ProtoList(PAIR_OF_DATA, List.of());
+    return NIL_PAIR_DATA;
   }
 
   private static UplcAst.Const.DataValue getDataValue(

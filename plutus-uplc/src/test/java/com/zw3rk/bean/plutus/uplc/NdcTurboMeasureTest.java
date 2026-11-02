@@ -17,6 +17,7 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -172,6 +173,28 @@ class NdcTurboMeasureTest {
     Row shipped = m.measureAsShipped(wrong, UNIT, new double[1]);
     assertNotNull(shipped.error());
     assertTrue(shipped.error().contains("differs from the current-thread budget"), shipped.error());
+  }
+
+  @Test
+  void theRetryCheckCountsFlatAgainstTheCpuBudget() {
+    // Budget of 1,000 us: cpu alone (1,500 us) is under 2x, but cpu plus flat (2,500 us) exceeds
+    // it outside the 200 us tolerance, so a transient spike is plausible and worth retrying.
+    Row spiked =
+        Row.measured("spike-v1.flat", "V1", PV, 1_000_000_000L, 1_000L, 1500.0, 1000.0, 500.0, 42L);
+    assertTrue(NdcTurboMeasure.cpuExceedsBudget(spiked));
+    // A null flat is treated as zero: 1,500 us against 1,000 us is not a spike.
+    Row noFlat =
+        new Row("spike-v1.flat", "V1", PV, 1_000_000_000L, 1_000L, 1500.0, null, 500.0, 42L, null);
+    assertFalse(NdcTurboMeasure.cpuExceedsBudget(noFlat));
+    // Within the 200 us absolute tolerance there is no retry, however large the ratio.
+    Row tiny =
+        Row.measured("tiny-v1.flat", "V1", PV, 100_000_000L, 1_000L, 150.0, 100.0, 500.0, 42L);
+    assertFalse(NdcTurboMeasure.cpuExceedsBudget(tiny));
+    // Error rows and rows without a cpu figure are deterministic and never retried.
+    assertFalse(NdcTurboMeasure.cpuExceedsBudget(Row.failed("bad-v1.flat", "V1", PV, 42L, "boom")));
+    assertFalse(
+        NdcTurboMeasure.cpuExceedsBudget(
+            new Row("nocpu-v1.flat", "V1", PV, 1_000_000_000L, 1_000L, null, 1.0, 1.0, 42L, null)));
   }
 
   @Test

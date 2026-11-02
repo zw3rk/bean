@@ -72,6 +72,14 @@ public final class Blake2b {
   private static volatile Backend backend = BOUNCY_CASTLE;
 
   /**
+   * The currently installed hashing backend (Wave 6: lets `:plutus-uplc` install native libsodium
+   * only when the default BouncyCastle backend is still in place).
+   */
+  public static Backend backend() {
+    return backend;
+  }
+
+  /**
    * Latch (LOWLVL-11), mirroring {@link Ed25519}: set {@code true} on first hash. Blake2b backends
    * are byte-identical, so a swap is not itself a consensus hazard, but the same set-once
    * discipline is enforced for consistency — once hashing has begun, {@link #setBackend} refuses to

@@ -50,22 +50,152 @@ public final class CekMachine {
 
   /** A CEK value: the result of partial or full evaluation. */
   public sealed interface CekValue
-      permits CekValue.Con, CekValue.Delayed, CekValue.BuiltinApp, CekValue.ConstrApp {
+      permits CekValue.Con,
+          CekValue.Delayed,
+          CekValue.NodeClosure,
+          CekValue.BuiltinApp,
+          CekValue.ConstrApp {
 
     /** A constant value (literal). */
     record Con(UplcAst.Const value) implements CekValue {
-      static final Con UNIT = new Con(new UplcAst.Const.UnitValue());
-      static final Con TRUE = new Con(new UplcAst.Const.BoolValue(true));
-      static final Con FALSE = new Con(new UplcAst.Const.BoolValue(false));
+      static final Con UNIT = new Con(UplcAst.Const.UnitValue.INSTANCE);
+      static final Con TRUE = new Con(UplcAst.Const.BoolValue.TRUE);
+      static final Con FALSE = new Con(UplcAst.Const.BoolValue.FALSE);
+      static final Con EMPTY_BS = new Con(UplcAst.Const.ByteStringValue.EMPTY);
+
+      private static final int INT_CACHE_MIN = -1024;
+      private static final int INT_CACHE_MAX = 4096;
+      private static final Con[] INT_CACHE = buildIntCache();
+
+      // Slice 5.4: 4,096-slot direct-mapped identity cache for bounded non-integer
+      // constants. Keyed by identity (the same instance), so no equals/hashCode cost.
+      private static final int CON_CACHE_MASK = 4095;
+      private static final Con[] CON_CACHE = new Con[4096];
+
+      static {
+        seedConCache();
+      }
+
+      private static void seedConCache() {
+        seedCon(UNIT);
+        seedCon(TRUE);
+        seedCon(FALSE);
+        seedCon(EMPTY_BS);
+        for (Con c : INT_CACHE) {
+          seedCon(c);
+        }
+      }
+
+      private static void seedCon(Con c) {
+        CON_CACHE[System.identityHashCode(c.value) & CON_CACHE_MASK] = c;
+      }
+
+      private static Con[] buildIntCache() {
+        Con[] arr = new Con[INT_CACHE_MAX - INT_CACHE_MIN + 1];
+        for (int i = INT_CACHE_MIN; i <= INT_CACHE_MAX; i++) {
+          arr[i - INT_CACHE_MIN] = new Con(UplcAst.Const.IntegerValue.of(i));
+        }
+        return arr;
+      }
 
       static Con of(UplcAst.Const value) {
-        if (value instanceof UplcAst.Const.BoolValue(boolean b)) {
-          return b ? TRUE : FALSE;
+        int slot = System.identityHashCode(value) & CON_CACHE_MASK;
+        Con cached = CON_CACHE[slot];
+        return cached != null && cached.value == value ? cached : cacheConstMiss(value, slot);
+      }
+
+      private static Con ofInteger(UplcAst.Const.IntegerValue iv) {
+        return ofInteger(iv, -1);
+      }
+
+      private static Con ofInteger(UplcAst.Const.IntegerValue iv, int slot) {
+        java.math.BigInteger n = iv.rawValue();
+        if (n.bitLength() <= 13) {
+          int v = n.intValue();
+          if (v >= INT_CACHE_MIN && v <= INT_CACHE_MAX) {
+            Con c = INT_CACHE[v - INT_CACHE_MIN];
+            if (c.value == iv && slot >= 0) {
+              CON_CACHE[slot] = c;
+            }
+            return c;
+          }
+        }
+        return new Con(iv);
+      }
+
+      static Con ofBuiltinResult(UplcAst.Const value) {
+        int slot = System.identityHashCode(value) & CON_CACHE_MASK;
+        Con cached = CON_CACHE[slot];
+        return cached != null && cached.value == value ? cached : ofBuiltinResultMiss(value, slot);
+      }
+
+      private static Con ofBuiltinResultMiss(UplcAst.Const value, int slot) {
+        if (value instanceof UplcAst.Const.IntegerValue iv) {
+          return ofInteger(iv, slot);
+        }
+        if (value instanceof UplcAst.Const.BoolValue bv) {
+          return bv.value() ? TRUE : FALSE;
         }
         if (value instanceof UplcAst.Const.UnitValue) {
           return UNIT;
         }
+        if (value instanceof UplcAst.Const.ByteStringValue bsv && bsv.bytes().length == 0) {
+          return EMPTY_BS;
+        }
+        if (isCacheableConst(value)) {
+          Con created = new Con(value);
+          CON_CACHE[slot] = created;
+          return created;
+        }
         return new Con(value);
+      }
+
+      private static Con cacheConstMiss(UplcAst.Const value, int slot) {
+        if (value instanceof UplcAst.Const.IntegerValue iv) {
+          return ofInteger(iv, slot);
+        }
+        if (value instanceof UplcAst.Const.BoolValue bv) {
+          Con c = bv.value() ? TRUE : FALSE;
+          if (c.value == value) {
+            CON_CACHE[slot] = c;
+          }
+          return c;
+        }
+        if (value instanceof UplcAst.Const.UnitValue) {
+          if (UNIT.value == value) {
+            CON_CACHE[slot] = UNIT;
+          }
+          return UNIT;
+        }
+        if (value instanceof UplcAst.Const.ByteStringValue bsv && bsv.bytes().length == 0) {
+          return EMPTY_BS;
+        }
+        if (isCacheableConst(value)) {
+          Con created = new Con(value);
+          CON_CACHE[slot] = created;
+          return created;
+        }
+        return new Con(value);
+      }
+
+      private static boolean isCacheableConst(UplcAst.Const value) {
+        if (value instanceof UplcAst.Const.DataValue dv) {
+          return dv.cbor().length <= 4096;
+        }
+        if (value instanceof UplcAst.Const.ProtoList pl) {
+          return !(pl.elements() instanceof Builtins.ConsList) && pl.elements().size() <= 64;
+        }
+        if (value instanceof UplcAst.Const.ProtoPair pp) {
+          return !(pp.snd() instanceof UplcAst.Const.ProtoList pl
+              && (pl.elements() instanceof Builtins.ConsList || pl.elements().size() > 64));
+        }
+        if (value instanceof UplcAst.Const.ByteStringValue bsv) {
+          return bsv.bytes().length <= 256;
+        }
+        if (value instanceof UplcAst.Const.StringValue sv) {
+          return sv.value().length() <= 256;
+        }
+        return false;
       }
     }
 
@@ -80,6 +210,15 @@ public final class CekMachine {
         this(body, env, false);
       }
     }
+
+    /**
+     * A compiled closure (Level 2b): the {@link Delayed} counterpart suspending a compiled {@link
+     * CompiledProgram.Node} body instead of a term. Only the compiled tier ({@link CompiledCek})
+     * constructs and consumes it, applying and forcing it exactly as the term tiers treat {@link
+     * Delayed}; the tiers never mix (a prefix template is per tier).
+     */
+    record NodeClosure(CompiledProgram.Node body, CekEnvironment env, boolean fromDelay)
+        implements CekValue {}
 
     /**
      * A partially-applied builtin function. Arguments are collected until the arity is reached, at
@@ -131,6 +270,10 @@ public final class CekMachine {
       if (list instanceof BuiltinArgs ba) {
         return ba;
       }
+      return fromList(list);
+    }
+
+    private static BuiltinArgs fromList(List<CekValue> list) {
       int n = list.size();
       return switch (n) {
         case 0 -> EMPTY;
@@ -180,29 +323,26 @@ public final class CekMachine {
   // ── CEK Environment ─────────────────────────────────────────────────────
 
   /**
-   * An immutable linked-list environment for de Bruijn index lookup with an 8-step skip pointer.
-   * Plutus/Cardano use <b>1-based</b> de Bruijn indices (the same convention as the flat wire
-   * format and the PluC reference): index 1 is the head (innermost binder), index n is n-1 cons
-   * cells deep, and index 0 is a free variable (invalid). An empty environment is represented by
-   * {@code null}.
+   * An immutable linked-list environment for de Bruijn index lookup with a single 16-step skip
+   * pointer. Plutus/Cardano use <b>1-based</b> de Bruijn indices (the same convention as the flat
+   * wire format and the PluC reference): index 1 is the head (innermost binder), index n is n-1
+   * cons cells deep, and index 0 is a free variable (invalid). An empty environment is represented
+   * by {@code null}.
    */
   public static final class CekEnvironment {
     private final CekValue head;
     private final CekEnvironment tail;
-    private final CekEnvironment skip8;
+    private final CekEnvironment anchor4;
+    private final CekEnvironment anchor32;
     private final int depth;
 
     public CekEnvironment(CekValue head, CekEnvironment tail) {
       this.head = head;
       this.tail = tail;
-      if (tail == null) {
-        this.depth = 1;
-        this.skip8 = null;
-      } else {
-        int d = tail.depth + 1;
-        this.depth = d;
-        this.skip8 = d > 8 ? tail.tail.tail.tail.tail.tail.tail.tail : null;
-      }
+      int td = tail != null ? tail.depth : 0;
+      this.depth = td + 1;
+      this.anchor4 = (td & 3) == 0 ? tail : tail.anchor4;
+      this.anchor32 = (td & 31) == 0 ? tail : tail.anchor32;
     }
 
     public CekValue head() {
@@ -224,21 +364,18 @@ public final class CekMachine {
      * bounds.
      */
     public CekValue lookup(int deBruijnIndex) {
-      if (deBruijnIndex <= 0) {
+      return deBruijnIndex == 1 ? this.head : lookupDeep(deBruijnIndex);
+    }
+
+    private CekValue lookupDeep(int deBruijnIndex) {
+      int target = this.depth - deBruijnIndex + 1;
+      if (deBruijnIndex <= 0 || target <= 0) {
         return null;
       }
-      int rem = deBruijnIndex - 1;
-      if (rem >= this.depth) {
-        return null;
-      }
-      CekEnvironment cur = this;
-      while (rem >= 8) {
-        cur = cur.skip8;
-        rem -= 8;
-      }
-      while (rem > 0) {
-        cur = cur.tail;
-        rem--;
+      CekEnvironment cur = this.tail;
+      int diff;
+      while ((diff = cur.depth - target) > 0) {
+        cur = diff >= 32 ? cur.anchor32 : (diff >= 4 ? cur.anchor4 : cur.tail);
       }
       return cur.head;
     }
@@ -581,12 +718,538 @@ public final class CekMachine {
     return runFast(term, initialEnv, costModel, parameters);
   }
 
-  private static final byte FK_APPLY_FUN = 1;
-  private static final byte FK_APPLY_ARG = 2;
-  private static final byte FK_FORCE = 3;
-  private static final byte FK_CONSTR_ARG = 4;
-  private static final byte FK_CASE = 5;
-  private static final byte FK_APP_VALUE = 6;
+  private static final byte FK_CASE = 1;
+  private static final byte FK_CONSTR_ARG = 2;
+  private static final byte FK_APPLY_FUN = 3;
+  private static final byte FK_FORCE = 4;
+  private static final byte FK_BUILTIN2_ARG = 5;
+  private static final byte FK_LET = 6;
+  private static final byte FK_APP_VALUE = 7;
+  private static final byte FK_APPLY_ARG = 8;
+
+  /**
+   * Resolve a leaf argument term to its value in {@code env}: variable lookup (throwing {@link
+   * CekErrors#unboundVariable} when unbound), delay/lambda suspension, constant interning, or the
+   * shared initial builtin. The caller charges the leaf step before delegating, so a variable
+   * charge precedes its lookup exactly as the inlined baseline.
+   */
+  private static CekValue lookupVar(UplcAst.Term.Variable v, CekEnvironment env) {
+    int ix = v.name().deBruijnIndex();
+    return ix == 1 && env != null ? env.head : lookupVarDeep(ix, env);
+  }
+
+  private static CekValue lookupVarDeep(int ix, CekEnvironment env) {
+    int target;
+    if (env == null || ix <= 1 || (target = env.depth - ix + 1) <= 0) {
+      throw CekErrors.unboundVariable(ix);
+    }
+    CekEnvironment cur = env.tail;
+    for (int diff; (diff = cur.depth - target) > 0; ) {
+      cur = diff >= 32 ? cur.anchor32 : (diff >= 4 ? cur.anchor4 : cur.tail);
+    }
+    return cur.head;
+  }
+
+  private static CekValue initialBuiltin(int index) {
+    CekValue v = index >= 0 && index < INITIAL_BY_INDEX.length ? INITIAL_BY_INDEX[index] : null;
+    if (v != null) {
+      return v;
+    }
+    return INITIAL_BUILTINS[UplcAst.BuiltinFunction.byIndex(index).ordinal()];
+  }
+
+  private static CekValue resolveLeaf(UplcAst.Term arg, CekEnvironment env) {
+    if (arg instanceof UplcAst.Term.Variable v) {
+      return lookupVar(v, env);
+    }
+    if (arg instanceof UplcAst.Term.Constant c) {
+      return CekValue.Con.of(c.value());
+    }
+    return resolveNonVarLeaf(arg, env);
+  }
+
+  private static CekValue resolveNonVarLeaf(UplcAst.Term arg, CekEnvironment env) {
+    if (arg instanceof UplcAst.Term.Builtin b) {
+      return initialBuiltin(b.index());
+    }
+    boolean isDelay = arg instanceof UplcAst.Term.Delay;
+    return new CekValue.Delayed(isDelay ? ((UplcAst.Term.Delay) arg).term() : arg, env, isDelay);
+  }
+
+  private static int leafStepKind(UplcAst.Term term) {
+    if (term instanceof UplcAst.Term.Variable) return CostModel.STEP_VAR;
+    if (term instanceof UplcAst.Term.Constant) return CostModel.STEP_CONSTANT;
+    if (term instanceof UplcAst.Term.Apply) return -1;
+    if (term instanceof UplcAst.Term.Delay) return CostModel.STEP_DELAY;
+    if (term instanceof UplcAst.Term.Lambda) return CostModel.STEP_LAMBDA;
+    if (term instanceof UplcAst.Term.Builtin) return CostModel.STEP_BUILTIN;
+    return -1;
+  }
+
+  private static byte[] growK(byte[] fk) {
+    return java.util.Arrays.copyOf(fk, fk.length << 1);
+  }
+
+  private static Object[] growO(Object[] a) {
+    return java.util.Arrays.copyOf(a, a.length << 1);
+  }
+
+  private static byte[] growK(byte[] fk, int minCap) {
+    int nextCap = fk.length;
+    while (nextCap < minCap) {
+      nextCap <<= 1;
+    }
+    return java.util.Arrays.copyOf(fk, nextCap);
+  }
+
+  private static Object[] growO(Object[] a, int minCap) {
+    int nextCap = a.length;
+    while (nextCap < minCap) {
+      nextCap <<= 1;
+    }
+    return java.util.Arrays.copyOf(a, nextCap);
+  }
+
+  /** Validated {@code case}-on-constant target: the selected branch plus its field values. */
+  private record ConstCaseTarget(UplcAst.Term.Branch branch, List<CekValue> fields) {}
+
+  /**
+   * Validate a {@code case}-on-constant scrutinee out of line (Slice 5.1): availability, the
+   * constant's reflected constructor, the branch-count bound and the tag range. The caller pushes
+   * the field frames and jumps to the returned branch.
+   */
+  private static ConstCaseTarget resolveConstCase(
+      UplcAst.Const c,
+      List<UplcAst.Term.Branch> branches,
+      CostModel costModel,
+      MachineParameters parameters) {
+    if (!caseOnConstantsAvailable(costModel)) {
+      throw CekErrors.caseConstUnsupported();
+    }
+    CekErrors.ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
+    if (cc == null) {
+      throw CekErrors.caseScrutinee(c.getClass().getSimpleName());
+    }
+    if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
+      throw CekErrors.caseBranchCount(branches.size(), cc.maxCtors());
+    }
+    if (cc.tag().signum() < 0
+        || cc.tag().compareTo(java.math.BigInteger.valueOf(branches.size())) >= 0) {
+      throw CekErrors.caseTagOutOfRange(cc.tag(), branches.size());
+    }
+    return new ConstCaseTarget(branches.get(cc.tag().intValueExact()), cc.fields());
+  }
+
+  /**
+   * Stack-peeking probe for direct 2-arg builtin fusion in {@code case Apply} (Slice 5.2): when the
+   * head just resolved to an unsaturated 2-arg {@code BuiltinApp} and the continuation top holds
+   * the pending second argument, classify it without resolving or charging it (the caller charges
+   * and resolves). Returns the leaf step kind of the pending argument, -1 to evaluate it through
+   * the normal continuation, or -2 when the fusion does not apply at all.
+   */
+  private static int fusedApplyBuiltin2(
+      boolean trace, CekValue.BuiltinApp app, int sp, byte[] fk, Object[] fb) {
+    if (!trace
+        && sp > 0
+        && fk[sp - 1] == FK_APPLY_FUN
+        && app.builtin().arity() == 2
+        && app.forces() == requiredForceCount(app.builtin())
+        && app.args() == BuiltinArgs.EMPTY
+        && !isSpecialBuiltin(app.builtin())
+        && fb[sp - 1] instanceof UplcAst.Term t2) {
+      int lk2 = leafStepKind(t2);
+      return lk2 >= 0 ? lk2 : -1;
+    }
+    return -2;
+  }
+
+  private static UplcAst.Term.Branch findConstrBranch(
+      List<UplcAst.Term.Branch> branches, java.math.BigInteger tag) {
+    UplcAst.Term.Branch branch = null;
+    if (tag.bitLength() <= 63) {
+      long target = tag.longValue();
+      if (branches instanceof UplcFlatDecoder.PositionalBranches) {
+        if (target >= 0 && target < branches.size()) {
+          branch = branches.get((int) target);
+        }
+      } else {
+        for (int i = 0, n = branches.size(); i < n; i++) {
+          UplcAst.Term.Branch b = branches.get(i);
+          if (b.constrTag() == target) {
+            branch = b;
+            break;
+          }
+        }
+      }
+    }
+    if (branch == null) {
+      throw CekErrors.caseNoBranch(tag);
+    }
+    return branch;
+  }
+
+  /**
+   * Throw a budget-exhaustion failure for the fused loop's running totals. Out of line so the
+   * sixteen saturating charge sites in {@code runCore} stay small (this is cold-path-only: it runs
+   * solely when a charge already failed, never on the hot path, so factoring it changes no step
+   * timing). Always throws; the spent budget and ceiling match the inline construction exactly.
+   */
+  private static void throwBudgetExhausted(long cpu, long mem, ExBudget ceiling) {
+    throw new CostModel.BudgetExhausted(new ExBudget(cpu, mem), ceiling);
+  }
+
+  /**
+   * Upper bound for every total and limit on the fused fast path. With all step costs at most
+   * {@code Long.MAX_VALUE >> 6} (see {@link #isFastEligible}), no single fast-path addition can
+   * wrap past {@code Long.MAX_VALUE}, so a signed excess over the limit is the only exhaustion mode
+   * — exactly what {@code CostModel.charge} computes.
+   */
+  private static final long MAX_FAST_BUDGET = Long.MAX_VALUE - (Long.MAX_VALUE >> 4);
+
+  private static final long[] ZERO_STEPS = new long[10];
+
+  /**
+   * Whether the fused fast path may run under {@code costModel}. The fast path is eligible only
+   * when every total, limit and step cost is small enough that plain {@code long} addition can
+   * neither wrap nor bypass the ceiling; anything else runs the exact slow path. Cold (once per
+   * evaluation).
+   */
+  private static boolean isFastEligible(CostModel costModel) {
+    if (costModel == null || costModel.fusedTallying()) {
+      return false;
+    }
+    long fCpu = costModel.fusedCpu();
+    long fMem = costModel.fusedMem();
+    ExBudget fCeil = costModel.fusedCeiling();
+    long limC = fCeil != null ? fCeil.cpu() : MAX_FAST_BUDGET;
+    long limM = fCeil != null ? fCeil.memory() : MAX_FAST_BUDGET;
+    if ((fCpu | fMem | limC | limM) < 0
+        || limC > MAX_FAST_BUDGET
+        || limM > MAX_FAST_BUDGET
+        || fCpu > limC
+        || fMem > limM) {
+      return false;
+    }
+    long bound = Long.MAX_VALUE >> 6;
+    long[] stepCpu = costModel.fusedStepCpu();
+    long[] stepMem = costModel.fusedStepMem();
+    for (int i = 0; i < stepCpu.length; i++) {
+      long c = stepCpu[i];
+      long m = stepMem[i];
+      if (c < 0 || c > bound || m < 0 || m > bound) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Cold path for a fused fast-path charge that exceeded its limit. In restricting mode the overrun
+   * throws exactly as {@code CostModel.charge} would; in counting mode the totals are flushed and
+   * the evaluation continues on the exact slow path. Always throws or returns true, so the caller
+   * assigns the result to {@code fSlow}.
+   */
+  private static boolean handleStepLimit(CostModel costModel, long fCpu, long fMem) {
+    ExBudget fCeil = costModel.fusedCeiling();
+    if (fCeil != null) {
+      throwBudgetExhausted(fCpu, fMem, fCeil);
+    }
+    costModel.fusedFlush(fCpu, fMem);
+    return true;
+  }
+
+  private static boolean slowTermStep(
+      CostModel costModel, boolean track, boolean fSlow, int kind, long fCpu, long fMem) {
+    if (!fSlow) {
+      return handleStepLimit(costModel, fCpu, fMem);
+    }
+    if (track) {
+      costModel.addTermCost(kind);
+    }
+    return true;
+  }
+
+  /**
+   * Cold path for the {@code Error} term in {@code runCore}. Charges the (empty) error step through
+   * the model exactly as the inline arm did, then throws. Always throws. The caller sets {@code
+   * fModelLive} first so the exit-path flush preserves the model's post-charge spend, exactly as
+   * the inline arm's assignment did.
+   */
+  private static void errorTermStep(
+      CostModel costModel, boolean track, boolean fSlow, long fCpu, long fMem) {
+    if (track) {
+      if (!fSlow) {
+        costModel.fusedFlush(fCpu, fMem);
+      }
+      costModel.addTermCost(CostModel.STEP_ERROR);
+    }
+    throw CekErrors.errorTerm();
+  }
+
+  /**
+   * Whether locally accumulated fused totals that just came back from the model (after a saturated
+   * builtin or choice charge ran through its fields) exceed the fast-path limit. A negative total
+   * can only come from the model — fused additions of non-negative step costs never wrap (see
+   * {@link #isFastEligible}) — so it forces the exact slow path like any other overrun.
+   */
+  private static boolean exceedsFastLimit(long fCpu, long fMem, long fLimC, long fLimM) {
+    return (fCpu | fMem) < 0 || fCpu > fLimC || fMem > fLimM;
+  }
+
+  /**
+   * Push a {@code Constr} field-evaluation frame for the cold (non-empty) {@code Constr} branch in
+   * {@code runCore}. The caller ensures capacity; returns the first field term.
+   */
+  private static UplcAst.Term pushConstrArg(
+      byte[] fk,
+      Object[] fa,
+      CekEnvironment env,
+      java.math.BigInteger tag,
+      List<UplcAst.Term> fields,
+      int sp) {
+    var remaining = new RemainingTerms(fields, 1);
+    fk[sp] = FK_CONSTR_ARG;
+    fa[sp] = new CekFrame.ConstrArg(env, tag, new ArrayList<>(), remaining);
+    return fields.getFirst();
+  }
+
+  /**
+   * Push {@code nFields} scrutinee field values as {@code FK_APP_VALUE} frames in reverse order in
+   * {@code runCore}'s {@code FK_CASE} arm. The caller ensures capacity; returns the updated stack
+   * pointer.
+   */
+  private static int pushCaseFields(
+      byte[] fk, Object[] fa, int sp, List<CekValue> fields, int nFields) {
+    for (int i = nFields - 1; i >= 0; i--) {
+      fk[sp] = FK_APP_VALUE;
+      fa[sp] = fields.get(i);
+      sp++;
+    }
+    return sp;
+  }
+
+  /**
+   * Advance one {@code FK_CONSTR_ARG} frame in {@code runCore}: collect {@code curVal} and either
+   * finish or continue. Returns the finished constructor value, or {@code null} when fields remain
+   * — then the next field term and environment are stored into {@code next}.
+   */
+  private static CekValue constrArgStep(CekFrame.ConstrArg ca, CekValue curVal, Object[] next) {
+    List<CekValue> collected = ca.collected();
+    collected.add(curVal);
+    RemainingTerms remaining = ca.remaining();
+    if (remaining.isEmpty()) {
+      return new CekValue.ConstrApp(ca.tag(), collected);
+    }
+    next[0] = remaining.poll();
+    next[1] = ca.env();
+    return null;
+  }
+
+  /**
+   * Resolve an {@code FK_CASE} scrutinee in {@code runCore} to the selected branch plus its field
+   * values, reusing {@link ConstCaseTarget} for both the constructor and the constant shapes.
+   */
+  private static UplcAst.Term resolveCaseTarget(
+      CekValue curVal,
+      List<UplcAst.Term.Branch> branches,
+      CostModel costModel,
+      MachineParameters parameters,
+      Object[] next) {
+    if (curVal instanceof CekValue.ConstrApp constrApp) {
+      UplcAst.Term.Branch branch = findConstrBranch(branches, constrApp.tag());
+      next[0] = constrApp.args();
+      return branch.body();
+    }
+    if (curVal instanceof CekValue.Con con) {
+      ConstCaseTarget cc = resolveConstCase(con.value(), branches, costModel, parameters);
+      next[0] = cc.fields();
+      return cc.branch().body();
+    }
+    throw CekErrors.caseScrutinee(curVal.getClass().getSimpleName());
+  }
+
+  /**
+   * Force a partially-applied builtin in an {@code FK_FORCE} frame in {@code runCore}: the P-FORCE
+   * validation plus the forced value, exactly as the inline arm computed.
+   */
+  private static CekValue forceBuiltinApp(CekValue.BuiltinApp app) {
+    int ord = app.builtin().ordinal();
+    int f = app.forces();
+    if (f < REQUIRED_FORCES[ord] && app.args() == BuiltinArgs.EMPTY) {
+      return f == 0 ? FORCED_1_BUILTINS[ord] : FORCED_2_BUILTINS[ord];
+    }
+    throw forceBuiltinError(app);
+  }
+
+  private static CekException forceBuiltinError(CekValue.BuiltinApp app) {
+    var b = app.builtin();
+    return CekErrors.cannotForceBuiltin(
+        b.name(), requiredForceCount(b), app.forces(), app.args().size());
+  }
+
+  /**
+   * Apply-error for the shapes an {@code FK_APPLY_ARG}/{@code FK_APP_VALUE} frame never meets on a
+   * well-formed term evaluation (a closure or a non-applicable value). Always throws; the caller
+   * rethrows.
+   */
+  private static RuntimeException applyError(CekValue fun) {
+    if (fun instanceof CekValue.NodeClosure nodeClosure) {
+      // Unreachable in the term tiers (only the compiled tier builds NodeClosures):
+      // fail closed with the same errors a misapplied closure reports.
+      if (nodeClosure.fromDelay()) {
+        throw CekErrors.cannotApplyDelayed();
+      }
+      throw CekErrors.cannotApplyType("NodeClosure");
+    }
+    throw CekErrors.cannotApplyType(fun.getClass().getSimpleName());
+  }
+
+  /**
+   * Force-error for the shapes an {@code FK_FORCE} frame never meets on a well-formed term
+   * evaluation (a closure or a non-forcible value). Always throws; the caller rethrows.
+   */
+  private static RuntimeException forceError(CekValue curVal) {
+    if (curVal instanceof CekValue.NodeClosure nodeClosure) {
+      if (!nodeClosure.fromDelay()) {
+        return CekErrors.cannotForceLambda();
+      }
+      return CekErrors.cannotForceType("NodeClosure");
+    }
+    return CekErrors.cannotForceType(curVal.getClass().getSimpleName());
+  }
+
+  /** Force a {@code (delay …)} thunk in an {@code FK_FORCE} frame: validate and return its body. */
+  private static UplcAst.Term forceDelayedBody(CekValue.Delayed delayed) {
+    if (!delayed.fromDelay()) {
+      throw CekErrors.cannotForceLambda();
+    }
+    return delayed.body();
+  }
+
+  /**
+   * Apply a lambda closure to an argument in {@code runCore} (the {@code Apply} head and {@code
+   * FK_APPLY_FUN} leaf-fusion sites). Returns the closure body to evaluate, storing the extended
+   * environment into {@code next}, or {@code null} when {@code fun} is not an applicable closure.
+   */
+  private static UplcAst.Term applyDelayed(CekValue fun, CekValue arg, Object[] next) {
+    if (fun instanceof CekValue.Delayed delayed
+        && !delayed.fromDelay()
+        && delayed.body() instanceof UplcAst.Term.Lambda lamBody) {
+      next[0] = new CekEnvironment(arg, delayed.env());
+      return lamBody.body();
+    }
+    return null;
+  }
+
+  /**
+   * Apply a closure in an {@code FK_APPLY_ARG} frame in {@code runCore}: the {@link #applyFunToArg}
+   * closure checks with the same errors, storing the extended environment into {@code next}.
+   */
+  private static UplcAst.Term applyDelayedBody(
+      CekValue.Delayed delayed, CekValue arg, Object[] next) {
+    if (!delayed.fromDelay() && delayed.body() instanceof UplcAst.Term.Lambda lamBody) {
+      next[0] = new CekEnvironment(arg, delayed.env());
+      return lamBody.body();
+    }
+    throw applyDelayedError(delayed);
+  }
+
+  private static RuntimeException applyDelayedError(CekValue.Delayed delayed) {
+    if (delayed.fromDelay()) {
+      return CekErrors.cannotApplyDelayed();
+    }
+    return CekErrors.cannotApplyType(delayed.body().getClass().getSimpleName());
+  }
+
+  private static RuntimeException applyBuiltinForcesError(UplcAst.BuiltinFunction b, int f) {
+    return CekErrors.applyBuiltinForces(b.name(), requiredForceCount(b), f);
+  }
+
+  private static int applyHeadKind(UplcAst.Term fn) {
+    if (fn instanceof UplcAst.Term.Variable) return 0;
+    if (fn instanceof UplcAst.Term.Builtin) return 1;
+    if (fn instanceof UplcAst.Term.Force f1) {
+      UplcAst.Term b1 = f1.term();
+      if (b1 instanceof UplcAst.Term.Builtin) return 2;
+      if (b1 instanceof UplcAst.Term.Force f2 && f2.term() instanceof UplcAst.Term.Builtin)
+        return 3;
+    }
+    return -1;
+  }
+
+  private static long headCost(int hk, long v, long b, long f) {
+    return hk == 0 ? v : b + (hk - 1) * f;
+  }
+
+  private static void throwHeadExhausted(CostModel costModel, long c0, long m0, int hk) {
+    costModel.fusedFlush(c0, m0);
+    switch (hk) {
+      case 0 -> costModel.addTermCost(CostModel.STEP_VAR);
+      case 1 -> costModel.addTermCost(CostModel.STEP_BUILTIN);
+      case 2 -> {
+        costModel.addTermCost(CostModel.STEP_FORCE);
+        costModel.addTermCost(CostModel.STEP_BUILTIN);
+      }
+      default -> {
+        costModel.addTermCost(CostModel.STEP_FORCE);
+        costModel.addTermCost(CostModel.STEP_FORCE);
+        costModel.addTermCost(CostModel.STEP_BUILTIN);
+      }
+    }
+  }
+
+  /**
+   * Cold path for an Apply-head charge that exceeded its limit in {@code runCore}. In restricting
+   * mode the overrun throws exactly as {@code CostModel.charge} would; in counting mode the totals
+   * are flushed and the evaluation continues on the exact slow path. Always throws or returns true,
+   * so the caller assigns the result to {@code fSlow}.
+   */
+  private static boolean handleHeadLimit(
+      CostModel costModel, long c0, long m0, long fCpu, long fMem, int hk) {
+    if (costModel.fusedCeiling() != null) {
+      throwHeadExhausted(costModel, c0, m0, hk);
+    }
+    costModel.fusedFlush(fCpu, fMem);
+    return true;
+  }
+
+  private static CekValue forcedBuiltin(int bIndex, boolean doubleForce) {
+    CekValue[] table = doubleForce ? FORCED_2_BY_INDEX : FORCED_1_BY_INDEX;
+    CekValue v = bIndex >= 0 && bIndex < table.length ? table[bIndex] : null;
+    if (v != null) {
+      return v;
+    }
+    return forcedBuiltinSlow(bIndex, doubleForce);
+  }
+
+  private static CekValue forcedBuiltinSlow(int bIndex, boolean doubleForce) {
+    var b = UplcAst.BuiltinFunction.byIndex(bIndex);
+    int req = requiredForceCount(b);
+    if (req < 1) {
+      throw CekErrors.cannotForceBuiltin(b.name(), req, 0, 0);
+    }
+    if (doubleForce && req < 2) {
+      throw CekErrors.cannotForceBuiltin(b.name(), req, 1, 0);
+    }
+    return doubleForce ? FORCED_2_BUILTINS[b.ordinal()] : FORCED_1_BUILTINS[b.ordinal()];
+  }
+
+  private static CekValue resolveBuiltinHead(UplcAst.Term fn, int hk) {
+    if (hk == 1) {
+      return initialBuiltin(((UplcAst.Term.Builtin) fn).index());
+    }
+    UplcAst.Term t = ((UplcAst.Term.Force) fn).term();
+    boolean two = hk != 2;
+    if (two) {
+      t = ((UplcAst.Term.Force) t).term();
+    }
+    return forcedBuiltin(((UplcAst.Term.Builtin) t).index(), two);
+  }
+
+  private static boolean saturatesOn(CekValue.BuiltinApp app) {
+    var b = app.builtin();
+    return app.forces() == requiredForceCount(b) && app.args().size() + 1 == b.arity();
+  }
 
   /**
    * Unboxed, zero-state/frame-allocation CEK machine driver loop. Keeps the current machine state
@@ -595,401 +1258,761 @@ public final class CekMachine {
    * per-step {@link CekState} and {@link CekFrame} record allocations while preserving 100%
    * step-for-step behavioral and budget parity with {@link #step}.
    */
+  private static final class EvalScratch {
+    byte[] fk = new byte[1024];
+    Object[] fa = new Object[1024];
+    Object[] fb = new Object[1024];
+    boolean inUse;
+  }
+
+  private static final ThreadLocal<EvalScratch> EVAL_SCRATCH =
+      ThreadLocal.withInitial(EvalScratch::new);
+
   private static CekValue runFast(
       UplcAst.Term initialTerm,
       CekEnvironment initialEnv,
       CostModel costModel,
       MachineParameters parameters) {
-    boolean computing = true;
-    UplcAst.Term curTerm = initialTerm;
-    CekEnvironment curEnv = initialEnv;
-    CekValue curVal = null;
+    EvalScratch es = EVAL_SCRATCH.get();
+    if (!es.inUse) {
+      es.inUse = true;
+      try {
+        return runCore(
+            true,
+            initialTerm,
+            initialEnv,
+            null,
+            es.fk,
+            es.fa,
+            es.fb,
+            0,
+            costModel,
+            parameters,
+            true,
+            !isFastEligible(costModel));
+      } finally {
+        es.inUse = false;
+      }
+    }
+    return runCore(
+        true,
+        initialTerm,
+        initialEnv,
+        null,
+        new byte[256],
+        new Object[256],
+        new Object[256],
+        0,
+        costModel,
+        parameters,
+        true,
+        !isFastEligible(costModel));
+  }
 
-    byte[] fk = new byte[64];
-    Object[] fa = new Object[64];
-    Object[] fb = new Object[64];
-    int sp = 0;
+  /**
+   * Evaluate the closed validator {@code V} of an applied script in the empty environment,
+   * recording its charges into {@code cost}'s prefix log: the Level 2a prefix trace. Starts exactly
+   * where the baseline starts on {@code Apply^k(V, args)} (same term, same environment, same model
+   * and parameters) but returns as soon as the continuation empties — the argument frames are never
+   * pushed — and skips the top-level halt arity check, which belongs to the full application the
+   * caller resumes (see {@link #evaluateApplied}). A mis-forced builtin in {@code V} therefore
+   * builds a template rather than failing the build: the exact apply-time error surfaces on resume.
+   */
+  public static CekValue evaluatePrefix(
+      UplcAst.Term validator, CostModel cost, MachineParameters parameters) {
+    EvalScratch es = EVAL_SCRATCH.get();
+    if (!es.inUse) {
+      es.inUse = true;
+      try {
+        return runCore(
+            true,
+            validator,
+            CekEnvironment.EMPTY,
+            null,
+            es.fk,
+            es.fa,
+            es.fb,
+            0,
+            cost,
+            parameters,
+            false,
+            !isFastEligible(cost));
+      } finally {
+        es.inUse = false;
+      }
+    }
+    return runCore(
+        true,
+        validator,
+        CekEnvironment.EMPTY,
+        null,
+        new byte[256],
+        new Object[256],
+        new Object[256],
+        0,
+        cost,
+        parameters,
+        false,
+        !isFastEligible(cost));
+  }
 
-    while (true) {
-      if (computing) {
-        switch (curTerm) {
-          case UplcAst.Term.Variable(var name) -> {
-            chargeStep(costModel, CostModel.STEP_VAR, curTerm);
-            CekValue val = curEnv != null ? curEnv.lookup(name.deBruijnIndex()) : null;
-            if (val == null) {
-              throw new CekException("Unbound variable at de Bruijn index " + name.deBruijnIndex());
-            }
-            curVal = val;
-            computing = false;
-          }
+  /**
+   * Resume an evaluation from a pre-evaluated function value: the Level 2a prefix resume. The
+   * machine starts <em>returning</em> {@code fun} with {@code k} pre-pushed argument frames (no
+   * startup charge — the caller charged the prefix — and the normal halt check at the end).
+   * Argument terms are the applied script's own (constants in phase-2), evaluated in a null
+   * environment exactly as the baseline evaluates them after tracing {@code V}: constants ignore
+   * the environment, and any other term behaves as it would under a null frame environment.
+   */
+  public static CekValue evaluateApplied(
+      CekValue fun, UplcAst.Term[] args, CostModel cost, MachineParameters parameters) {
+    int k = args.length;
+    int cap = Math.max(64, k);
+    byte[] fk = new byte[cap];
+    Object[] fa = new Object[cap];
+    Object[] fb = new Object[cap];
+    for (int i = 0; i < k; i++) {
+      fk[i] = FK_APPLY_FUN;
+      fa[i] = null;
+      fb[i] = args[k - 1 - i];
+    }
+    return runCore(
+        false, null, null, fun, fk, fa, fb, k, cost, parameters, true, !isFastEligible(cost));
+  }
 
-          case UplcAst.Term.Lambda(var name, var body) -> {
-            chargeStep(costModel, CostModel.STEP_LAMBDA, curTerm);
-            curVal = new CekValue.Delayed(curTerm, curEnv);
-            computing = false;
-          }
+  /**
+   * The shared unboxed driver behind {@link #runFast}, {@link #evaluatePrefix} and {@link
+   * #evaluateApplied}: the same step-for-step loop over the same flat frame arrays, entered either
+   * computing a term or returning a value. {@code haltForceCheck} selects the top-level halt arity
+   * check (full applications only, never a bare prefix trace).
+   */
+  private static CekValue runCore(
+      boolean computing,
+      UplcAst.Term curTerm,
+      CekEnvironment curEnv,
+      CekValue curVal,
+      byte[] fk,
+      Object[] fa,
+      Object[] fb,
+      int sp,
+      CostModel costModel,
+      MachineParameters parameters,
+      boolean haltForceCheck,
+      boolean fSlow) {
+    // One reusable scratch view for every saturated builtin call in this evaluation (see
+    // evalSaturated): a single small allocation per evaluation instead of two per call.
+    SaturatedArgs scratch = new SaturatedArgs();
+    // Scratch pair for the out-of-line continuation steps below (constrArgStep, applyDelayed,
+    // applyDelayedBody): the next term and environment when they continue evaluating.
+    Object[] contNext = new Object[2];
 
-          case UplcAst.Term.Apply(var fn, var arg) -> {
-            chargeStep(costModel, CostModel.STEP_APPLY, curTerm);
-            if (sp == fk.length) {
-              int nextCap = fk.length << 1;
-              fk = java.util.Arrays.copyOf(fk, nextCap);
-              fa = java.util.Arrays.copyOf(fa, nextCap);
-              fb = java.util.Arrays.copyOf(fb, nextCap);
-            }
-            fk[sp] = FK_APPLY_FUN;
-            fa[sp] = curEnv;
-            fb[sp] = arg;
-            sp++;
-            curTerm = fn;
-          }
-
-          case UplcAst.Term.Constant(var constVal) -> {
-            chargeStep(costModel, CostModel.STEP_CONSTANT, curTerm);
-            curVal = CekValue.Con.of(constVal);
-            computing = false;
-          }
-
-          case UplcAst.Term.Builtin(int index) -> {
-            chargeStep(costModel, CostModel.STEP_BUILTIN, curTerm);
-            var builtin = UplcAst.BuiltinFunction.byIndex(index);
-            curVal = INITIAL_BUILTINS[builtin.ordinal()];
-            computing = false;
-          }
-
-          case UplcAst.Term.Delay(var body) -> {
-            chargeStep(costModel, CostModel.STEP_DELAY, curTerm);
-            curVal = new CekValue.Delayed(body, curEnv, true);
-            computing = false;
-          }
-
-          case UplcAst.Term.Force(var body) -> {
-            chargeStep(costModel, CostModel.STEP_FORCE, curTerm);
-            if (sp == fk.length) {
-              int nextCap = fk.length << 1;
-              fk = java.util.Arrays.copyOf(fk, nextCap);
-              fa = java.util.Arrays.copyOf(fa, nextCap);
-              fb = java.util.Arrays.copyOf(fb, nextCap);
-            }
-            fk[sp] = FK_FORCE;
-            sp++;
-            curTerm = body;
-          }
-
-          case UplcAst.Term.Error() -> {
-            chargeStep(costModel, CostModel.STEP_ERROR, curTerm);
-            throw new CekException("Encountered error term");
-          }
-
-          case UplcAst.Term.Constr(java.math.BigInteger tag, var fields) -> {
-            chargeStep(costModel, CostModel.STEP_CONSTR, curTerm);
-            if (fields.isEmpty()) {
-              curVal = new CekValue.ConstrApp(tag, List.of());
+    // Fused step-charge state (see CostModel's fused API): the running CPU/memory totals live in
+    // locals — register-allocated, no per-step field traffic — and are flushed back to the model
+    // by the finally below on every exit path (success, BudgetExhausted, CekException alike). The
+    // per-step arithmetic replicates CostModel.charge exactly, so budgets are bit-identical.
+    boolean track = costModel != null;
+    long[] fStepCpu = track ? costModel.fusedStepCpu() : ZERO_STEPS;
+    long[] fStepMem = track ? costModel.fusedStepMem() : ZERO_STEPS;
+    // Per-kind step costs in scalar locals (register-allocated): every deployed model charges
+    // every step kind uniformly, but the values are read from the model once here rather than
+    // assuming that, so a non-uniform model stays exact.
+    long scVar = fStepCpu[CostModel.STEP_VAR];
+    long smVar = fStepMem[CostModel.STEP_VAR];
+    long scLam = fStepCpu[CostModel.STEP_LAMBDA];
+    long smLam = fStepMem[CostModel.STEP_LAMBDA];
+    long scApply = fStepCpu[CostModel.STEP_APPLY];
+    long smApply = fStepMem[CostModel.STEP_APPLY];
+    long scForce = fStepCpu[CostModel.STEP_FORCE];
+    long smForce = fStepMem[CostModel.STEP_FORCE];
+    long fCpu = track ? costModel.fusedCpu() : 0L;
+    long fMem = track ? costModel.fusedMem() : 0L;
+    ExBudget fCeil = track ? costModel.fusedCeiling() : null;
+    boolean fRestr = fCeil != null;
+    long fLimC = fRestr ? fCeil.cpu() : MAX_FAST_BUDGET;
+    long fLimM = fRestr ? fCeil.memory() : MAX_FAST_BUDGET;
+    boolean fModelLive = false;
+    try {
+      while (true) {
+        if (computing) {
+          switch (curTerm) {
+            case UplcAst.Term.Variable v -> {
+              fCpu += scVar;
+              fMem += smVar;
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_VAR, fCpu, fMem);
+              }
+              curVal = lookupVar(v, curEnv);
               computing = false;
-            } else {
-              var first = fields.getFirst();
-              var remaining = new RemainingTerms(fields, 1);
-              if (sp == fk.length) {
-                int nextCap = fk.length << 1;
-                fk = java.util.Arrays.copyOf(fk, nextCap);
-                fa = java.util.Arrays.copyOf(fa, nextCap);
-                fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+
+            case UplcAst.Term.Apply app -> {
+              fCpu += scApply;
+              fMem += smApply;
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_APPLY, fCpu, fMem);
               }
-              fk[sp] = FK_CONSTR_ARG;
-              fa[sp] =
-                  new CekFrame.ConstrArg(curEnv, tag, new ArrayList<>(fields.size()), remaining);
-              sp++;
-              curTerm = first;
-            }
-          }
-
-          case UplcAst.Term.Case(var scrutinee, var branches) -> {
-            chargeStep(costModel, CostModel.STEP_CASE, curTerm);
-            if (sp == fk.length) {
-              int nextCap = fk.length << 1;
-              fk = java.util.Arrays.copyOf(fk, nextCap);
-              fa = java.util.Arrays.copyOf(fa, nextCap);
-              fb = java.util.Arrays.copyOf(fb, nextCap);
-            }
-            fk[sp] = FK_CASE;
-            fa[sp] = curEnv;
-            fb[sp] = branches;
-            sp++;
-            curTerm = scrutinee;
-          }
-        }
-      } else {
-        if (sp == 0) {
-          if (curVal instanceof CekValue.BuiltinApp(var b, var args, var f)) {
-            int req = requiredForceCount(b);
-            if (f > req || (!args.isEmpty() && f < req)) {
-              throw new CekException(
-                  "Builtin "
-                      + b.name()
-                      + " requires "
-                      + req
-                      + " force(s) but got "
-                      + f
-                      + " with "
-                      + args.size()
-                      + " arg(s)");
-            }
-          }
-          return curVal;
-        }
-        int top = sp - 1;
-        byte kind = fk[top];
-        switch (kind) {
-          case FK_APPLY_FUN -> {
-            CekEnvironment env = (CekEnvironment) fa[top];
-            UplcAst.Term arg = (UplcAst.Term) fb[top];
-            fk[top] = FK_APPLY_ARG;
-            fa[top] = curVal;
-            fb[top] = null;
-            curTerm = arg;
-            curEnv = env;
-            computing = true;
-          }
-
-          case FK_APPLY_ARG, FK_APP_VALUE -> {
-            CekValue fun;
-            CekValue arg;
-            if (kind == FK_APPLY_ARG) {
-              fun = (CekValue) fa[top];
-              arg = curVal;
-            } else {
-              fun = curVal;
-              arg = (CekValue) fa[top];
-            }
-            fa[top] = null;
-            sp = top;
-            switch (fun) {
-              case CekValue.Delayed(
-                      UplcAst.Term body,
-                      CekEnvironment closureEnv,
-                      boolean fromDelay) -> {
-                if (fromDelay) {
-                  throw new CekException(
-                      "Cannot apply a delayed computation to an argument (not a function)");
+              UplcAst.Term fn = app.function();
+              UplcAst.Term arg = app.argument();
+              // Slice 5.2: unroll the left spine Apply(Apply(...)) in place. Each outer
+              // argument is pushed as FK_APPLY_FUN with its own STEP_APPLY charge, so the
+              // loop body below sees the innermost Apply(f, a1) directly.
+              while (!fSlow && fn instanceof UplcAst.Term.Apply nextApp) {
+                if (sp == fk.length) {
+                  fk = growK(fk);
+                  fa = growO(fa);
+                  fb = growO(fb);
                 }
-                if (body instanceof UplcAst.Term.Lambda(var ignored, var lambdaBody)) {
-                  curEnv =
-                      closureEnv != null
-                          ? closureEnv.extend(arg)
-                          : new CekEnvironment(arg, CekEnvironment.EMPTY);
-                  curTerm = lambdaBody;
-                  computing = true;
+                fk[sp] = FK_APPLY_FUN;
+                fa[sp] = curEnv;
+                fb[sp] = arg;
+                sp++;
+                fCpu += scApply;
+                fMem += smApply;
+                if (fCpu > fLimC || fMem > fLimM) {
+                  fSlow = handleStepLimit(costModel, fCpu, fMem);
+                }
+                fn = nextApp.function();
+                arg = nextApp.argument();
+              }
+              int hk;
+              byte pushK;
+              Object pushA;
+              Object pushB;
+              if (!fSlow && fn instanceof UplcAst.Term.Lambda lamHead) {
+                fCpu += scLam;
+                fMem += smLam;
+                if (fCpu > fLimC || fMem > fLimM) {
+                  fSlow = handleStepLimit(costModel, fCpu, fMem);
+                }
+                int lk = !fSlow ? leafStepKind(arg) : -1;
+                if (lk >= 0) {
+                  fCpu += fStepCpu[lk];
+                  fMem += fStepMem[lk];
+                  if (fCpu > fLimC || fMem > fLimM) {
+                    fSlow = handleStepLimit(costModel, fCpu, fMem);
+                  }
+                  CekValue leafVal = resolveLeaf(arg, curEnv);
+                  curEnv = new CekEnvironment(leafVal, curEnv);
+                  curTerm = lamHead.body();
+                  break;
                 } else {
-                  throw new CekException(
-                      "Cannot apply value of type: " + body.getClass().getSimpleName());
+                  pushK = FK_LET;
+                  pushA = curEnv;
+                  pushB = lamHead.body();
+                  curTerm = arg;
                 }
+              } else if (!fSlow && (hk = applyHeadKind(fn)) >= 0) {
+                long c0 = fCpu;
+                long m0 = fMem;
+                fCpu += headCost(hk, scVar, fStepCpu[CostModel.STEP_BUILTIN], scForce);
+                fMem += headCost(hk, smVar, fStepMem[CostModel.STEP_BUILTIN], smForce);
+                if (fCpu > fLimC || fMem > fLimM) {
+                  fModelLive = true;
+                  fSlow = handleHeadLimit(costModel, c0, m0, fCpu, fMem, hk);
+                  fModelLive = false;
+                }
+                CekValue fun =
+                    hk == 0
+                        ? lookupVar((UplcAst.Term.Variable) fn, curEnv)
+                        : resolveBuiltinHead(fn, hk);
+                int lk = !fSlow ? leafStepKind(arg) : -1;
+                if (lk >= 0) {
+                  fCpu += fStepCpu[lk];
+                  fMem += fStepMem[lk];
+                  if (fCpu > fLimC || fMem > fLimM) {
+                    fSlow = handleStepLimit(costModel, fCpu, fMem);
+                  }
+                  CekValue argVal = resolveLeaf(arg, curEnv);
+                  UplcAst.Term applied = applyDelayed(fun, argVal, contNext);
+                  if (applied != null) {
+                    curEnv = (CekEnvironment) contNext[0];
+                    curTerm = applied;
+                    break;
+                  }
+                  if (fun instanceof CekValue.BuiltinApp app1 && saturatesOn(app1)) {
+                    fModelLive = true;
+                    curVal =
+                        evalSaturated(
+                            app1.builtin(),
+                            (BuiltinArgs) app1.args(),
+                            null,
+                            argVal,
+                            costModel,
+                            scratch,
+                            fSlow,
+                            fCpu,
+                            fMem);
+                    if (!fSlow) {
+                      fCpu = costModel.fusedCpu();
+                      fMem = costModel.fusedMem();
+                      fModelLive = false;
+                      fSlow = exceedsFastLimit(fCpu, fMem, fLimC, fLimM);
+                    }
+                    computing = false;
+                    break;
+                  }
+                  // Slice 5.2: argVal is resolved before the 2nd argument is inspected
+                  // or charged. blk2 >= 0 fuses a leaf 2nd argument in place; -1 rewires
+                  // the pending frame to FK_BUILTIN2_ARG; -2 falls through below.
+                  if (!fSlow && fun instanceof CekValue.BuiltinApp bApp) {
+                    int blk2 = fusedApplyBuiltin2(TRACE, bApp, sp, fk, fb);
+                    if (blk2 >= 0) {
+                      fCpu += fStepCpu[blk2];
+                      fMem += fStepMem[blk2];
+                      if (fCpu > fLimC || fMem > fLimM) {
+                        fSlow = handleStepLimit(costModel, fCpu, fMem);
+                      }
+                      CekValue arg2 =
+                          resolveLeaf((UplcAst.Term) fb[sp - 1], (CekEnvironment) fa[sp - 1]);
+                      fa[sp - 1] = null;
+                      fb[sp - 1] = null;
+                      sp--;
+                      fModelLive = true;
+                      curVal =
+                          evalSaturated(
+                              bApp.builtin(),
+                              null,
+                              argVal,
+                              arg2,
+                              costModel,
+                              scratch,
+                              fSlow,
+                              fCpu,
+                              fMem);
+                      if (!fSlow) {
+                        fCpu = costModel.fusedCpu();
+                        fMem = costModel.fusedMem();
+                        fModelLive = false;
+                        fSlow = exceedsFastLimit(fCpu, fMem, fLimC, fLimM);
+                      }
+                      computing = false;
+                      break;
+                    } else if (blk2 == -1) {
+                      int top = sp - 1;
+                      CekEnvironment env2 = (CekEnvironment) fa[top];
+                      UplcAst.Term term2 = (UplcAst.Term) fb[top];
+                      fk[top] = FK_BUILTIN2_ARG;
+                      fa[top] = bApp;
+                      fb[top] = argVal;
+                      curTerm = term2;
+                      curEnv = env2;
+                      break;
+                    }
+                  }
+                  curVal = argVal;
+                  computing = false;
+                } else {
+                  curTerm = arg;
+                }
+                pushK = FK_APPLY_ARG;
+                pushA = fun;
+                pushB = null;
+              } else {
+                pushK = FK_APPLY_FUN;
+                pushA = curEnv;
+                pushB = arg;
+                curTerm = fn;
               }
+              if (sp == fk.length) {
+                fk = growK(fk);
+                fa = growO(fa);
+                fb = growO(fb);
+              }
+              fk[sp] = pushK;
+              fa[sp] = pushA;
+              fb[sp] = pushB;
+              sp++;
+            }
 
-              case CekValue.BuiltinApp app -> {
+            case UplcAst.Term.Force f -> {
+              fCpu += scForce;
+              fMem += smForce;
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_FORCE, fCpu, fMem);
+              }
+              if (sp == fk.length) {
+                fk = growK(fk);
+                fa = growO(fa);
+                fb = growO(fb);
+              }
+              fk[sp] = FK_FORCE;
+              sp++;
+              if (!fSlow && f.term() instanceof UplcAst.Term.Variable vTerm) {
+                fCpu += scVar;
+                fMem += smVar;
+                if (fCpu > fLimC || fMem > fLimM) {
+                  fSlow = handleStepLimit(costModel, fCpu, fMem);
+                }
+                CekValue val = lookupVar(vTerm, curEnv);
+                if (val instanceof CekValue.Delayed d && d.fromDelay()) {
+                  sp--;
+                  curTerm = d.body();
+                  curEnv = d.env();
+                } else {
+                  curVal = val;
+                  computing = false;
+                }
+              } else {
+                curTerm = f.term();
+              }
+            }
+
+            case UplcAst.Term.Lambda lam -> {
+              fCpu += scLam;
+              fMem += smLam;
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_LAMBDA, fCpu, fMem);
+              }
+              while (!fSlow && sp > 0 && fk[sp - 1] == FK_APPLY_FUN) {
+                int top = sp - 1;
+                CekEnvironment argEnv = (CekEnvironment) fa[top];
+                UplcAst.Term argTerm = (UplcAst.Term) fb[top];
+                int lk = leafStepKind(argTerm);
+                if (lk >= 0) {
+                  fCpu += fStepCpu[lk];
+                  fMem += fStepMem[lk];
+                  if (fCpu > fLimC || fMem > fLimM) {
+                    fSlow = handleStepLimit(costModel, fCpu, fMem);
+                  }
+                  CekValue argVal = resolveLeaf(argTerm, argEnv);
+                  fa[top] = null;
+                  fb[top] = null;
+                  sp = top;
+                  curEnv = new CekEnvironment(argVal, curEnv);
+                  curTerm = lam.body();
+                  if (!fSlow
+                      && curTerm instanceof UplcAst.Term.Lambda nextLam
+                      && sp > 0
+                      && fk[sp - 1] == FK_APPLY_FUN) {
+                    fCpu += scLam;
+                    fMem += smLam;
+                    if (fCpu > fLimC || fMem > fLimM) {
+                      fSlow = handleStepLimit(costModel, fCpu, fMem);
+                    }
+                    lam = nextLam;
+                    continue;
+                  }
+                } else {
+                  fk[top] = FK_LET;
+                  fa[top] = curEnv;
+                  fb[top] = lam.body();
+                  curTerm = argTerm;
+                  curEnv = argEnv;
+                }
+                break;
+              }
+              if (curTerm != lam) {
+                break;
+              }
+              if (!fSlow && sp > 0 && fk[sp - 1] == FK_APP_VALUE) {
+                int top = sp - 1;
+                CekValue argVal = (CekValue) fa[top];
+                fa[top] = null;
+                sp = top;
+                curEnv = new CekEnvironment(argVal, curEnv);
+                curTerm = lam.body();
+                break;
+              }
+              curVal = new CekValue.Delayed(curTerm, curEnv, false);
+              computing = false;
+            }
+
+            case UplcAst.Term.Constant c -> {
+              fCpu += fStepCpu[CostModel.STEP_CONSTANT];
+              fMem += fStepMem[CostModel.STEP_CONSTANT];
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_CONSTANT, fCpu, fMem);
+              }
+              curVal = CekValue.Con.of(c.value());
+              computing = false;
+            }
+
+            case UplcAst.Term.Builtin b -> {
+              fCpu += fStepCpu[CostModel.STEP_BUILTIN];
+              fMem += fStepMem[CostModel.STEP_BUILTIN];
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_BUILTIN, fCpu, fMem);
+              }
+              curVal = initialBuiltin(b.index());
+              computing = false;
+            }
+
+            case UplcAst.Term.Delay d -> {
+              fCpu += fStepCpu[CostModel.STEP_DELAY];
+              fMem += fStepMem[CostModel.STEP_DELAY];
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_DELAY, fCpu, fMem);
+              }
+              if (!fSlow && sp > 0 && fk[sp - 1] == FK_FORCE) {
+                sp--;
+                curTerm = d.term();
+                break;
+              }
+              curVal = new CekValue.Delayed(d.term(), curEnv, true);
+              computing = false;
+            }
+
+            case UplcAst.Term.Constr constr -> {
+              fCpu += fStepCpu[CostModel.STEP_CONSTR];
+              fMem += fStepMem[CostModel.STEP_CONSTR];
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_CONSTR, fCpu, fMem);
+              }
+              List<UplcAst.Term> fields = constr.fields();
+              if (fields.isEmpty()) {
+                curVal = new CekValue.ConstrApp(constr.tag(), List.of());
+                computing = false;
+              } else {
+                if (sp == fk.length) {
+                  fk = growK(fk);
+                  fa = growO(fa);
+                  fb = growO(fb);
+                }
+                curTerm = pushConstrArg(fk, fa, curEnv, constr.tag(), fields, sp);
+                sp++;
+              }
+            }
+
+            case UplcAst.Term.Case c -> {
+              fCpu += fStepCpu[CostModel.STEP_CASE];
+              fMem += fStepMem[CostModel.STEP_CASE];
+              if (fSlow || fCpu > fLimC || fMem > fLimM) {
+                fSlow = slowTermStep(costModel, track, fSlow, CostModel.STEP_CASE, fCpu, fMem);
+              }
+              if (sp == fk.length) {
+                fk = growK(fk);
+                fa = growO(fa);
+                fb = growO(fb);
+              }
+              fk[sp] = FK_CASE;
+              fa[sp] = curEnv;
+              fb[sp] = c.branches();
+              sp++;
+              curTerm = c.scrutinee();
+            }
+
+            case UplcAst.Term.Error e -> {
+              fModelLive = true;
+              errorTermStep(costModel, track, fSlow, fCpu, fMem);
+            }
+          }
+        }
+        while (!computing) {
+          if (sp == 0) {
+            if (haltForceCheck) {
+              CekErrors.checkHalt(curVal);
+            }
+            return curVal;
+          }
+          int top = sp - 1;
+          byte kind = fk[top];
+          switch (kind) {
+            case FK_APPLY_FUN -> {
+              CekEnvironment env = (CekEnvironment) fa[top];
+              UplcAst.Term arg = (UplcAst.Term) fb[top];
+              // Leaf fusion: a variable, delay, constant, lambda or builtin argument resolves
+              // without pushing a fresh evaluation — charge its step and continue straight into
+              // FK_APPLY_ARG. The argument's lexical environment is the frame's (fa[top]), not
+              // curEnv, which is the environment the function value finished in. One shared
+              // fast-path charge covers all five leaf kinds, keeping the fused fast path compact.
+              int fusedKind = !fSlow ? leafStepKind(arg) : -1;
+              CekValue fusedArg = null;
+              if (fusedKind >= 0) {
+                fCpu += fStepCpu[fusedKind];
+                fMem += fStepMem[fusedKind];
+                if (fCpu > fLimC || fMem > fLimM) {
+                  fSlow = handleStepLimit(costModel, fCpu, fMem);
+                }
+                fusedArg = resolveLeaf(arg, env);
+              }
+              if (fusedArg != null) {
+                UplcAst.Term applied = applyDelayed(curVal, fusedArg, contNext);
+                if (applied != null) {
+                  fa[top] = null;
+                  fb[top] = null;
+                  sp = top;
+                  curEnv = (CekEnvironment) contNext[0];
+                  curTerm = applied;
+                  computing = true;
+                  break;
+                }
+                fk[top] = FK_APPLY_ARG;
+                fa[top] = curVal;
+                fb[top] = null;
+                curVal = fusedArg;
+                computing = false;
+              } else {
+                fk[top] = FK_APPLY_ARG;
+                fa[top] = curVal;
+                fb[top] = null;
+                curTerm = arg;
+                curEnv = env;
+                computing = true;
+              }
+            }
+
+            case FK_FORCE -> {
+              sp = top;
+              if (curVal instanceof CekValue.Delayed delayed) {
+                curTerm = forceDelayedBody(delayed);
+                curEnv = delayed.env();
+                computing = true;
+              } else if (curVal instanceof CekValue.BuiltinApp app) {
+                curVal = forceBuiltinApp(app);
+              } else {
+                // Unreachable in the term tiers (only the compiled tier builds NodeClosures):
+                // fail closed like a mis-forced closure.
+                throw forceError(curVal);
+              }
+            }
+
+            case FK_BUILTIN2_ARG -> {
+              // The frame is pushed under !fSlow, but fSlow can flip while the second
+              // argument evaluates, so the flush/reload below needs `!fSlow` like
+              // FK_APPLY_ARG (on the slow path the model is the source of truth).
+              CekValue.BuiltinApp app = (CekValue.BuiltinApp) fa[top];
+              CekValue arg0 = (CekValue) fb[top];
+              fa[top] = null;
+              fb[top] = null;
+              sp = top;
+              fModelLive = true;
+              curVal =
+                  evalSaturated(
+                      app.builtin(), null, arg0, curVal, costModel, scratch, fSlow, fCpu, fMem);
+              if (!fSlow) {
+                fCpu = costModel.fusedCpu();
+                fMem = costModel.fusedMem();
+                fModelLive = false;
+                fSlow = exceedsFastLimit(fCpu, fMem, fLimC, fLimM);
+              }
+            }
+
+            case FK_LET -> {
+              CekEnvironment env = (CekEnvironment) fa[top];
+              UplcAst.Term lamBody = (UplcAst.Term) fb[top];
+              fa[top] = null;
+              fb[top] = null;
+              sp = top;
+              curEnv = new CekEnvironment(curVal, env);
+              curTerm = lamBody;
+              computing = true;
+            }
+
+            case FK_APPLY_ARG, FK_APP_VALUE -> {
+              CekValue fun;
+              CekValue arg;
+              if (kind == FK_APPLY_ARG) {
+                fun = (CekValue) fa[top];
+                arg = curVal;
+              } else {
+                fun = curVal;
+                arg = (CekValue) fa[top];
+              }
+              fa[top] = null;
+              sp = top;
+              if (fun instanceof CekValue.Delayed delayed) {
+                curTerm = applyDelayedBody(delayed, arg, contNext);
+                curEnv = (CekEnvironment) contNext[0];
+                computing = true;
+              } else if (fun instanceof CekValue.BuiltinApp app) {
                 var builtin = app.builtin();
                 var args = (BuiltinArgs) app.args();
                 var f = app.forces();
-                int reqForces = requiredForceCount(builtin);
-                if (f != reqForces) {
-                  throw new CekException(
-                      "Builtin "
-                          + builtin.name()
-                          + " requires "
-                          + reqForces
-                          + " force(s) before its arguments but got "
-                          + f);
+                if (f != requiredForceCount(builtin)) {
+                  throw applyBuiltinForcesError(builtin, f);
                 }
-                if (args.size() + 1 != builtin.arity()) {
-                  curVal = new CekValue.BuiltinApp(builtin, args.append(arg), f);
+                if (args.size() + 1 == builtin.arity()) {
+                  // The builtin charge runs through the model's fields: flush the fused totals
+                  // first, reload them after, so the running budget never diverges. On the slow
+                  // path the model is already the sole source of truth, so no flush is needed.
+                  // On exception fModelLive stays true, so the exit-path flush preserves the
+                  // model's post-charge spend instead of clobbering it with stale locals.
+                  fModelLive = true;
+                  curVal =
+                      evalSaturated(
+                          builtin, args, null, arg, costModel, scratch, fSlow, fCpu, fMem);
+                  if (!fSlow) {
+                    fCpu = costModel.fusedCpu();
+                    fMem = costModel.fusedMem();
+                    fModelLive = false;
+                    fSlow = exceedsFastLimit(fCpu, fMem, fLimC, fLimM);
+                  }
                 } else {
-                  BuiltinArgs saturatedArgs = args.append(arg);
-                  try {
-                    CekValue r = evalBuiltin(builtin, saturatedArgs, costModel);
-                    if (TRACE) {
-                      traceBuiltin(builtin, saturatedArgs, r);
-                    }
-                    curVal = r;
-                  } catch (CostModel.BudgetExhausted e) {
-                    throw e;
-                  } catch (UnsupportedOperationException e) {
-                    throw new CekException("Builtin not implemented: " + builtin.name());
-                  } catch (RuntimeException e) {
-                    throw new CekException(
-                        "Builtin " + builtin.name() + " failed: " + e.getMessage());
+                  if (!fSlow && track) {
+                    costModel.fusedFlush(fCpu, fMem);
+                  }
+                  fModelLive = true;
+                  sp =
+                      applyUnsaturatedBuiltin(
+                          fSlow, track, kind, app, builtin, args, f, arg, top, fk, fa, fb,
+                          costModel, scratch, contNext, fStepCpu, fStepMem, fLimC, fLimM);
+                  if (!fSlow) {
+                    fCpu = costModel.fusedCpu();
+                    fMem = costModel.fusedMem();
+                    fSlow = exceedsFastLimit(fCpu, fMem, fLimC, fLimM);
+                  }
+                  fModelLive = false;
+                  if (contNext[0] instanceof UplcAst.Term nextTerm) {
+                    curTerm = nextTerm;
+                    curEnv = (CekEnvironment) contNext[1];
+                    computing = true;
+                  } else {
+                    curVal = (CekValue) contNext[0];
+                    computing = false;
                   }
                 }
+              } else {
+                throw applyError(fun);
               }
-
-              default ->
-                  throw new CekException(
-                      "Cannot apply value of type: " + fun.getClass().getSimpleName());
             }
-          }
 
-          case FK_FORCE -> {
-            sp = top;
-            switch (curVal) {
-              case CekValue.Delayed(
-                      UplcAst.Term body,
-                      CekEnvironment closureEnv,
-                      boolean fromDelay) -> {
-                if (!fromDelay) {
-                  throw new CekException(
-                      "Cannot force a lambda — only delayed computations can be forced");
-                }
-                curTerm = body;
-                curEnv = closureEnv;
-                computing = true;
-              }
-              case CekValue.BuiltinApp(var b, var a, var f) -> {
-                int req = requiredForceCount(b);
-                if (f >= req || !a.isEmpty()) {
-                  throw new CekException(
-                      "Builtin "
-                          + b.name()
-                          + " expects no further force ("
-                          + req
-                          + " required, "
-                          + f
-                          + " applied, "
-                          + a.size()
-                          + " arg(s) collected)");
-                }
-                curVal =
-                    f == 0
-                        ? FORCED_1_BUILTINS[b.ordinal()]
-                        : (f == 1
-                            ? FORCED_2_BUILTINS[b.ordinal()]
-                            : new CekValue.BuiltinApp(b, a, f + 1));
-              }
-              default ->
-                  throw new CekException(
-                      "Cannot force value of type: " + curVal.getClass().getSimpleName());
-            }
-          }
-
-          case FK_CONSTR_ARG -> {
-            CekFrame.ConstrArg ca = (CekFrame.ConstrArg) fa[top];
-            List<CekValue> collected = ca.collected();
-            collected.add(curVal);
-            RemainingTerms remaining = ca.remaining();
-            if (remaining.isEmpty()) {
+            case FK_CASE -> {
+              CekEnvironment env = (CekEnvironment) fa[top];
+              @SuppressWarnings("unchecked")
+              List<UplcAst.Term.Branch> branches = (List<UplcAst.Term.Branch>) fb[top];
               fa[top] = null;
+              fb[top] = null;
               sp = top;
-              curVal = new CekValue.ConstrApp(ca.tag(), collected);
-            } else {
-              curTerm = remaining.poll();
-              curEnv = ca.env();
+              curTerm = resolveCaseTarget(curVal, branches, costModel, parameters, contNext);
+              @SuppressWarnings("unchecked")
+              List<CekValue> fields = (List<CekValue>) contNext[0];
+              int nFields = fields.size();
+              if (sp + nFields > fk.length) {
+                fk = growK(fk, sp + nFields);
+                fa = growO(fa, sp + nFields);
+                fb = growO(fb, sp + nFields);
+              }
+              sp = pushCaseFields(fk, fa, sp, fields, nFields);
+              curEnv = env;
               computing = true;
             }
-          }
 
-          case FK_CASE -> {
-            CekEnvironment env = (CekEnvironment) fa[top];
-            @SuppressWarnings("unchecked")
-            List<UplcAst.Term.Branch> branches = (List<UplcAst.Term.Branch>) fb[top];
-            fa[top] = null;
-            fb[top] = null;
-            sp = top;
-            switch (curVal) {
-              case CekValue.ConstrApp(java.math.BigInteger tag, List<CekValue> args) -> {
-                UplcAst.Term.Branch branch = null;
-                if (tag.bitLength() <= 63) {
-                  long target = tag.longValue();
-                  if (branches instanceof UplcFlatDecoder.PositionalBranches) {
-                    if (target >= 0 && target < branches.size()) {
-                      branch = branches.get((int) target);
-                    }
-                  } else {
-                    for (int i = 0, n = branches.size(); i < n; i++) {
-                      UplcAst.Term.Branch b = branches.get(i);
-                      if (b.constrTag() == target) {
-                        branch = b;
-                        break;
-                      }
-                    }
-                  }
-                }
-                if (branch == null) {
-                  throw new CekException("Case: no branch for constr tag " + tag);
-                }
-                int nArgs = args.size();
-                if (sp + nArgs > fk.length) {
-                  int nextCap = fk.length;
-                  while (nextCap < sp + nArgs) {
-                    nextCap <<= 1;
-                  }
-                  fk = java.util.Arrays.copyOf(fk, nextCap);
-                  fa = java.util.Arrays.copyOf(fa, nextCap);
-                  fb = java.util.Arrays.copyOf(fb, nextCap);
-                }
-                for (int i = nArgs - 1; i >= 0; i--) {
-                  fk[sp] = FK_APP_VALUE;
-                  fa[sp] = args.get(i);
-                  sp++;
-                }
-                curTerm = branch.body();
-                curEnv = env;
+            case FK_CONSTR_ARG -> {
+              CekFrame.ConstrArg ca = (CekFrame.ConstrArg) fa[top];
+              CekValue done = constrArgStep(ca, curVal, contNext);
+              if (done != null) {
+                fa[top] = null;
+                sp = top;
+                curVal = done;
+              } else {
+                curTerm = (UplcAst.Term) contNext[0];
+                curEnv = (CekEnvironment) contNext[1];
                 computing = true;
               }
-              case CekValue.Con(var c) -> {
-                if (!caseOnConstantsAvailable(costModel)) {
-                  throw new CekException(
-                      "'case' on values of built-in types is not supported in protocol version "
-                          + "< 11 (vanRossem)");
-                }
-                ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
-                if (cc == null) {
-                  throw new CekException(
-                      "Case scrutinee must be a constructor, got: "
-                          + curVal.getClass().getSimpleName());
-                }
-                if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
-                  throw new CekException(
-                      "Case: "
-                          + branches.size()
-                          + " branches for a "
-                          + cc.maxCtors()
-                          + "-constructor type");
-                }
-                if (cc.tag().signum() < 0
-                    || cc.tag().compareTo(java.math.BigInteger.valueOf(branches.size())) >= 0) {
-                  throw new CekException(
-                      "Case: constructor tag "
-                          + cc.tag()
-                          + " out of range for "
-                          + branches.size()
-                          + " branches");
-                }
-                UplcAst.Term.Branch branch = branches.get(cc.tag().intValueExact());
-                List<CekValue> fields = cc.fields();
-                int nFields = fields.size();
-                if (sp + nFields > fk.length) {
-                  int nextCap = fk.length;
-                  while (nextCap < sp + nFields) {
-                    nextCap <<= 1;
-                  }
-                  fk = java.util.Arrays.copyOf(fk, nextCap);
-                  fa = java.util.Arrays.copyOf(fa, nextCap);
-                  fb = java.util.Arrays.copyOf(fb, nextCap);
-                }
-                for (int i = nFields - 1; i >= 0; i--) {
-                  fk[sp] = FK_APP_VALUE;
-                  fa[sp] = fields.get(i);
-                  sp++;
-                }
-                curTerm = branch.body();
-                curEnv = env;
-                computing = true;
-              }
-              default ->
-                  throw new CekException(
-                      "Case scrutinee must be a constructor, got: "
-                          + curVal.getClass().getSimpleName());
             }
+            default -> throw new IllegalStateException("Unexpected frame kind: " + kind);
           }
-          default -> throw new IllegalStateException("Unexpected frame kind: " + kind);
         }
+      }
+    } finally {
+      // Flush the locally accumulated totals on every exit path (success, BudgetExhausted,
+      // CekException alike): the model always reports the exact spend, exactly as if every step
+      // had been charged through CostModel.charge. On the slow path the model is already the sole
+      // source of truth, so there is nothing to flush. When a saturated builtin
+      // charge ran through the model's fields (fModelLive), the model already holds
+      // the post-charge spend and the stale locals must not overwrite it.
+      if (!fSlow && !fModelLive) {
+        costModel.fusedFlush(fCpu, fMem);
       }
     }
   }
@@ -1284,7 +2307,7 @@ public final class CekMachine {
                   "'case' on values of built-in types is not supported in protocol version "
                       + "< 11 (vanRossem)");
             }
-            ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
+            CekErrors.ConstCase cc = reflectConstForCase(c, caseOnDataAvailable(parameters));
             if (cc == null) {
               yield new CekState.Error(
                   "Case scrutinee must be a constructor, got: " + value.getClass().getSimpleName());
@@ -1398,12 +2421,13 @@ public final class CekMachine {
           // argument onto the existing value without allocating a throwaway intermediate.
           yield new CekState.Returning(app.withArg(arg));
         }
-        // Saturated: build the final argument list directly, without the intermediate BuiltinApp.
-        BuiltinArgs saturatedArgs = ((BuiltinArgs) args).append(arg);
+        // Saturated: evaluate directly from the collected prefix plus the final argument,
+        // without materialising the final argument list (see evalSaturated).
         try {
-          CekValue r = evalBuiltin(builtin, saturatedArgs, costModel);
+          CekValue r =
+              evalSaturated(builtin, (BuiltinArgs) args, arg, costModel, new SaturatedArgs());
           if (TRACE) {
-            traceBuiltin(builtin, saturatedArgs, r);
+            traceBuiltin(builtin, (BuiltinArgs) args, arg, r);
           }
           yield new CekState.Returning(r);
         } catch (CostModel.BudgetExhausted e) {
@@ -1413,6 +2437,10 @@ public final class CekMachine {
           // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
           // failed".
           throw e;
+        } catch (CekException e) {
+          // Already mapped by evalSaturated's builtin-failure mapping: carry the message as-is
+          // instead of wrapping it a second time.
+          yield new CekState.Error(e.getMessage());
         } catch (UnsupportedOperationException e) {
           yield new CekState.Error("Builtin not implemented: " + builtin.name());
         } catch (RuntimeException e) {
@@ -1434,16 +2462,17 @@ public final class CekMachine {
    * against the canonical evaluator (which succeeds on the same script+context). No-op otherwise.
    */
   private static void traceBuiltin(
-      UplcAst.BuiltinFunction b, List<CekValue> args, CekValue result) {
+      UplcAst.BuiltinFunction b, BuiltinArgs prefix, CekValue last, CekValue result) {
     if (!TRACE) {
       return;
     }
     StringBuilder sb = new StringBuilder(b.name()).append('(');
-    for (int i = 0; i < args.size(); i++) {
+    int total = prefix.size() + 1;
+    for (int i = 0; i < total; i++) {
       if (i > 0) {
         sb.append(", ");
       }
-      sb.append(valueSummary(args.get(i)));
+      sb.append(valueSummary(satArg(prefix, last, i)));
     }
     sb.append(") = ").append(valueSummary(result));
     LOG.log(System.Logger.Level.WARNING, "[cek] " + sb);
@@ -1470,162 +2499,535 @@ public final class CekMachine {
   }
 
   /**
-   * Evaluate a builtin function with its CEK value arguments. Unwraps each CekValue.Con to its
-   * underlying Const and delegates to {@link Builtins#evaluateBuiltin}.
+   * Evaluate a saturated builtin application without allocating the final argument list: the
+   * already-collected {@code prefix} (arity&nbsp;&minus;&nbsp;1 arguments) plus the just-returned
+   * {@code last} argument are validated and exposed through the caller-provided {@code scratch}
+   * view, so neither a {@link BuiltinArgs} append nor an argument-list copy is allocated on the hot
+   * path. Behaviour — validation failures, cost charges, denotations, budgets — is identical to
+   * evaluating the materialised argument list.
    */
   /**
-   * The validated constants of a saturated builtin application, viewed (not copied) over the
-   * argument list. Every element is a {@link CekValue.Con} — checked by the caller before
-   * constructing the view — so {@link #get} is a plain unwrap.
+   * Reusable view over one saturated builtin application's constants. The machine fills it from the
+   * collected prefix plus the final argument on every saturated call and hands it to the cost model
+   * and the denotation, which only read it for the duration of the call: no per-call allocation, no
+   * retained state. A single instance is reused for a whole evaluation (which never re-enters a
+   * builtin denotation); the stepper path uses a fresh instance per call.
    */
-  private static final class ConstArgsView extends AbstractList<UplcAst.Const>
-      implements RandomAccess {
-    private final List<CekValue> args;
+  static final class SaturatedArgs extends AbstractList<UplcAst.Const> implements RandomAccess {
+    private UplcAst.Const[] slots = new UplcAst.Const[8];
+    private int n;
 
-    ConstArgsView(List<CekValue> args) {
-      this.args = args;
+    /**
+     * Fill with the constants of {@code prefix} plus {@code last}, validating each is a {@code Con}
+     * first. The failure matches the old per-element unwrap exactly (first non-constant argument
+     * wins, same message).
+     */
+    private static CekException nonConstArg(CekValue v) {
+      return new CekException(
+          "Builtin argument must be a constant, got " + v.getClass().getSimpleName());
+    }
+
+    void setChecked(BuiltinArgs prefix, CekValue last, int total) {
+      if (total > slots.length) {
+        slots = new UplcAst.Const[total];
+      }
+      for (int i = 0, m = prefix.size(); i < m; i++) {
+        CekValue v = prefix.get(i);
+        if (!(v instanceof CekValue.Con c)) {
+          throw nonConstArg(v);
+        }
+        slots[i] = c.value();
+      }
+      if (!(last instanceof CekValue.Con c)) {
+        throw nonConstArg(last);
+      }
+      slots[total - 1] = c.value();
+      n = total;
+    }
+
+    private static UplcAst.Const unwrapConst(CekValue v) {
+      if (v instanceof CekValue.Con c) {
+        return c.value();
+      }
+      throw nonConstArg(v);
+    }
+
+    void setChecked2(CekValue a0, CekValue a1) {
+      slots[0] = unwrapConst(a0);
+      slots[1] = unwrapConst(a1);
+      n = 2;
     }
 
     @Override
     public UplcAst.Const get(int index) {
-      return ((CekValue.Con) args.get(index)).value();
+      if (index < 0 || index >= n) {
+        throw new IndexOutOfBoundsException(index);
+      }
+      return slots[index];
     }
 
     @Override
     public int size() {
-      return args.size();
+      return n;
     }
   }
 
-  static CekValue evalBuiltin(
-      UplcAst.BuiltinFunction builtin, List<CekValue> args, CostModel costModel) {
-    // The "special" builtins below may return non-constant values (a branch,
-    // a function, the second argument), so they bypass the generic
-    // const-argument path that charges builtin cost. Each is constant_cost in
-    // the cost model, so its cost is independent of argument sizes and is safe to
-    // charge here from an EMPTY argument-size vector.
-    //
-    // PLUTUS-5 — make that constant_cost assumption explicit and fail LOUDLY. A
-    // non-constant cost function evaluated on an empty size vector indexes sizes[i]
-    // out of range, which would otherwise surface as an opaque
-    // ArrayIndexOutOfBoundsException deep in the cost model. If a future model
-    // change (or a new entry added to isSpecialBuiltin) makes a special builtin
-    // size-dependent, convert that into a clear invariant violation here instead.
-    // The try/catch is free on the happy path (constant_cost never throws), so the
-    // hot path stays cheap.
-    if (costModel != null && isSpecialBuiltin(builtin)) {
-      try {
-        costModel.addBuiltinCost(builtin, List.of());
-      } catch (IndexOutOfBoundsException e) {
-        throw new IllegalStateException(
-            "special builtin "
-                + builtin
-                + " has a size-dependent cost function but is charged with an empty size vector;"
-                + " the constant_cost invariant for the special-builtin set (isSpecialBuiltin) is"
-                + " violated — route it through the generic const-argument cost path instead",
-            e);
+  /** The {@code index}-th saturated argument: an element of {@code prefix}, or {@code last}. */
+  private static CekValue satArg(BuiltinArgs prefix, CekValue last, int index) {
+    return index < prefix.size() ? prefix.get(index) : last;
+  }
+
+  static CekValue evalSaturated(
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs prefix,
+      CekValue last,
+      CostModel costModel,
+      SaturatedArgs scratch) {
+    return evalSaturated(builtin, prefix, null, last, costModel, scratch, true, 0L, 0L);
+  }
+
+  /**
+   * Saturated-builtin entry point for the fused fast path in {@code runCore}. Holds the
+   * fused-totals flush and the builtin-failure mapping out of line so {@code runCore} inlines only
+   * a small static call ({@link #invokeSaturated}, {@link #invokeSaturated2}) and C2 compiles this
+   * body as a standalone method instead of inlining its exception regions into the driver loop.
+   */
+  static CekValue evalSaturated(
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs prefix,
+      CekValue arg0,
+      CekValue last,
+      CostModel costModel,
+      SaturatedArgs scratch,
+      boolean fSlow,
+      long fCpu,
+      long fMem) {
+    if (!fSlow && costModel != null) {
+      costModel.fusedFlush(fCpu, fMem);
+    }
+    try {
+      // The "special" builtins below may return non-constant values (a branch,
+      // a function, the second argument), so they bypass the generic
+      // const-argument path that charges builtin cost. Each is constant_cost in
+      // the cost model, so its cost is independent of argument sizes and is safe to
+      // charge here from an EMPTY argument-size vector.
+      //
+      // PLUTUS-5 — make that constant_cost assumption explicit and fail LOUDLY. A
+      // non-constant cost function evaluated on an empty size vector indexes sizes[i]
+      // out of range, which would otherwise surface as an opaque
+      // ArrayIndexOutOfBoundsException deep in the cost model. If a future model
+      // change (or a new entry added to isSpecialBuiltin) makes a special builtin
+      // size-dependent, convert that into a clear invariant violation here instead.
+      // The try/catch is free on the happy path (constant_cost never throws), so the
+      // hot path stays cheap.
+      //
+      // A null prefix is the fused 2-arg path (see invokeSaturated2): both arguments
+      // arrive directly and the prefix copy is skipped. The special-builtin switch is
+      // skipped too: both 2-arg fusion probes (fusedApplyBuiltin2, fusedBuiltin2) reject
+      // special builtins, so this path never meets one — exactly as the old
+      // invokeSaturated2 body, which went straight to the generic const-argument path.
+      if (prefix != null) {
+        int total = prefix.size() + 1;
+        if (costModel != null && isSpecialBuiltin(builtin)) {
+          try {
+            costModel.addBuiltinCost(builtin, List.of());
+          } catch (IndexOutOfBoundsException e) {
+            throw new IllegalStateException(
+                "special builtin "
+                    + builtin
+                    + " has a size-dependent cost function but is charged with an empty size"
+                    + " vector; the constant_cost invariant for the special-builtin set"
+                    + " (isSpecialBuiltin) is violated — route it through the generic"
+                    + " const-argument cost path instead",
+                e);
+          }
+        }
+        switch (builtin) {
+          // ifThenElse: select branch (returns Delayed, caller forces it)
+          case IF_THEN_ELSE -> {
+            if (total != 3) throw new CekException("ifThenElse expects 3 args");
+            boolean cond =
+                switch (satArg(prefix, last, 0)) {
+                  case CekValue.Con(UplcAst.Const.BoolValue(var b)) -> b;
+                  default -> throw new CekException("ifThenElse condition must be BoolValue");
+                };
+            return cond ? satArg(prefix, last, 1) : satArg(prefix, last, 2);
+          }
+          // chooseUnit: the second argument is returned as-is (may be non-constant)
+          case CHOOSE_UNIT -> {
+            if (total != 2) throw new CekException("chooseUnit expects 2 args");
+            UplcAst.Const u = forceToConst(satArg(prefix, last, 0));
+            if (!(u instanceof UplcAst.Const.UnitValue))
+              throw new CekException("chooseUnit first arg must be unit");
+            return satArg(prefix, last, 1);
+          }
+          // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
+          // the
+          // second is returned as-is (may be non-constant)
+          case TRACE -> {
+            if (total != 2) throw new CekException("trace expects 2 args");
+            UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
+            if (!(msg instanceof UplcAst.Const.StringValue))
+              throw new CekException("trace first arg must be string");
+            return satArg(prefix, last, 1);
+          }
+          // chooseList: may have non-constant arguments
+          case CHOOSE_LIST -> {
+            if (total != 3) throw new CekException("chooseList expects 3 args");
+            var list = forceToConst(satArg(prefix, last, 0));
+            if (!(list instanceof UplcAst.Const.ProtoList))
+              throw new CekException("chooseList first arg must be list");
+            var pList = (UplcAst.Const.ProtoList) list;
+            if (pList.elements().isEmpty()) return satArg(prefix, last, 1); // nil case
+            return satArg(prefix, last, 2); // cons case
+          }
+          // chooseData: may have non-constant arguments (case functions)
+          case CHOOSE_DATA -> {
+            if (total != 6) throw new CekException("chooseData expects 6 args");
+            var data = forceToConst(satArg(prefix, last, 0));
+            // Upstream (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+            // plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1724-1734) types this
+            // builtin
+            // as `chooseDataDenotation :: Data -> a -> a -> a -> a -> a -> a` — the first argument
+            // is
+            // unlifted AS Data. A constant that is not of the `data` universe fails unlifting,
+            // which
+            // is
+            // a BuiltinResult error, i.e. evaluation failure. Every sibling choice builtin already
+            // enforces this (CHOOSE_UNIT above, CHOOSE_LIST below); chooseData must too, rather
+            // than
+            // silently defaulting to the Constr branch (BEAN-AR-20260818-06).
+            if (!(data instanceof UplcAst.Const.DataValue dv))
+              throw new CekException("chooseData first arg must be Data");
+            // Classify by the *Plutus* Data shape, not the raw CBOR major type. The earlier inline
+            // classifier routed ALL major-type-6 values (including bignums 0xC2/0xC3 = CBOR tag
+            // 2/3)
+            // to the Constr branch — but a bignum is a Plutus Integer, so `unConstrData` on it
+            // failed
+            // "not a constructor (tag 2)". `Builtins.classifyData` reads the CBOR tag and maps tag
+            // 2/3
+            // → integer, the Constr tags (121-127 / 1280-1400 / 102) → constr. Its return value IS
+            // the
+            // branch index: 1=Constr, 2=Map, 3=List, 4=Integer, 5=ByteString — so the args layout
+            // [data, fConstr, fMap, fList, fInteger, fByteString] = args[0..5] maps directly (this
+            // is
+            // exactly how the shadowed Builtins.chooseData routes). See
+            // lode/research/plutus/choosedata-bignum-misclassify.md. classifyData itself now throws
+            // (rather than defaulting) on a CBOR shape that isn't one of the five real Data
+            // constructors — see BuiltinCbor.classifyData.
+            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+          }
+          default -> {
+            // not special — fall through to the generic const-argument path below
+          }
+        }
+        // Validate and expose the constants through the reusable scratch view in a single pass:
+        // no per-argument ArrayList, no per-constant copy, no per-call view allocation. The failure
+        // matches the old per-element unwrap exactly (first non-constant argument wins).
+        scratch.setChecked(prefix, last, total);
+      } else {
+        scratch.setChecked2(arg0, last);
+      }
+      List<UplcAst.Const> constArgs = scratch;
+      // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
+      // forced) input arg sizes, so it is known here; charging first means a builtin whose result
+      // would exceed the budget throws BudgetExhausted before materializing that (potentially
+      // large)
+      // result on the heap — closing the allocate-then-charge gap and matching the reference
+      // machine's
+      // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
+      // spend
+      // for a successful evaluation is unchanged.
+      if (costModel != null) {
+        costModel.addBuiltinCost(builtin, constArgs);
+      }
+      // Thread the active model's builtin-semantics variant into the denotation: variant-sensitive
+      // builtins (currently consByteString — wrap mod 256 under PlutusV1/V2 vs strict under
+      // PlutusV3)
+      // must use the variant the chain evaluated under. A null cost model (the bare conformance/
+      // counting path) defaults to the strict variant E, exactly as the variant-less entry does.
+      CostModelFromFlat.CostModelTemplate variant =
+          costModel != null
+              ? costModel.semanticsVariant()
+              : CostModelFromFlat.CostModelTemplate.VARIANT_E;
+      UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs, variant);
+      return CekValue.Con.ofBuiltinResult(result);
+    } catch (RuntimeException e) {
+      throw rethrowBuiltin(builtin, e);
+    }
+  }
+
+  private static RuntimeException rethrowBuiltin(
+      UplcAst.BuiltinFunction builtin, RuntimeException e) {
+    if (e instanceof PrefixTemplate.LogCapExceeded) {
+      throw e;
+    }
+    if (e instanceof CostModel.BudgetExhausted) {
+      throw e;
+    }
+    if (e instanceof UnsupportedOperationException) {
+      throw CekErrors.builtinNotImplemented(builtin.name());
+    }
+    throw CekErrors.builtinFailed(builtin.name(), e.getMessage());
+  }
+
+  /**
+   * Stack-peeking probe for fusion 2 (IF_THEN_ELSE / CHOOSE_LIST / CHOOSE_DATA) in {@code
+   * FK_APPLY_ARG}: when the first argument is already the deciding constant and the continuation
+   * holds the pending leaf branch arguments, report the branch count out of line (this keeps {@code
+   * runCore} small; the JIT inlines it back on the hot path). Returns 0 for no fuse, otherwise the
+   * number of branch arguments (2 for IF_THEN_ELSE and CHOOSE_LIST, 5 for CHOOSE_DATA). Branch
+   * selection runs after the leaf and builtin charges in {@link #chargeFusedChoiceBuiltin}, so even
+   * a throwing scrutinee observes the full charge.
+   */
+  private static int fusedChoice(
+      boolean fSlow,
+      byte kind,
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs args,
+      CekValue arg,
+      int top,
+      byte[] fk,
+      Object[] fb) {
+    if (!fSlow
+        && !TRACE
+        && kind == FK_APPLY_ARG
+        && args.isEmpty()
+        && arg instanceof CekValue.Con cArg) {
+      int n;
+      UplcAst.Const c = cArg.value();
+      if (builtin == UplcAst.BuiltinFunction.IF_THEN_ELSE && c instanceof UplcAst.Const.BoolValue) {
+        n = 2;
+      } else if (builtin == UplcAst.BuiltinFunction.CHOOSE_LIST
+          && c instanceof UplcAst.Const.ProtoList) {
+        n = 2;
+      } else if (builtin == UplcAst.BuiltinFunction.CHOOSE_DATA
+          && c instanceof UplcAst.Const.DataValue) {
+        n = 5;
+      } else {
+        return 0;
+      }
+      if (top < n) {
+        return 0;
+      }
+      for (int i = 1; i <= n; i++) {
+        if (fk[top - i] != FK_APPLY_FUN) {
+          return 0;
+        }
+        // fk[top - i] == FK_APPLY_FUN guarantees fb[top - i] is a Term (every push site
+        // stores the pending argument term there), so no instanceof check is needed.
+        if (leafStepKind((UplcAst.Term) fb[top - i]) < 0) {
+          return 0;
+        }
+      }
+      return n;
+    }
+    return 0;
+  }
+
+  /**
+   * Stack-peeking probe for fusion 3 (2-arg builtins) in {@code FK_APPLY_ARG}: when the first
+   * argument is collected and the continuation holds the pending second argument, classify it out
+   * of line (keeping {@code runCore} small). Returns the leaf step kind of the pending argument, or
+   * -1 to evaluate it through the normal continuation, or -2 when the fusion does not apply at all.
+   */
+  private static int fusedBuiltin2(
+      boolean fSlow,
+      byte kind,
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs args,
+      int top,
+      byte[] fk,
+      Object[] fb) {
+    if (!fSlow
+        && !TRACE
+        && kind == FK_APPLY_ARG
+        && builtin.arity() == 2
+        && args.isEmpty()
+        && !isSpecialBuiltin(builtin)
+        && top >= 1
+        && fk[top - 1] == FK_APPLY_FUN) {
+      // fk[top - 1] == FK_APPLY_FUN guarantees fb[top - 1] is a Term (every push site
+      // stores the pending argument term there), so no instanceof check is needed.
+      int lk = leafStepKind((UplcAst.Term) fb[top - 1]);
+      return lk >= 0 ? lk : -1;
+    }
+    return -2;
+  }
+
+  /**
+   * Charge a fused choice builtin (IF_THEN_ELSE / CHOOSE_LIST / CHOOSE_DATA) in {@code
+   * FK_APPLY_ARG} and resolve the winning branch in place: either the next term plus its
+   * environment in {@code contNext[0]}/{@code contNext[1]} (computing) or the resolved value in
+   * {@code contNext[0]} (returning). Returns the updated stack pointer.
+   */
+  private static int chargeFusedChoiceBuiltin(
+      CostModel costModel,
+      UplcAst.BuiltinFunction builtin,
+      CekValue arg,
+      int top,
+      Object[] fa,
+      Object[] fb,
+      int n,
+      boolean track,
+      Object[] contNext,
+      byte[] fk,
+      int sp) {
+    for (int i = 1; i <= n; i++) {
+      UplcAst.Term t = (UplcAst.Term) fb[top - i];
+      CekEnvironment e = (CekEnvironment) fa[top - i];
+      if (track) {
+        costModel.addTermCost(leafStepKind(t));
+      }
+      if (t instanceof UplcAst.Term.Variable v) {
+        int ix = v.name().deBruijnIndex();
+        if (e == null || e.lookup(ix) == null) {
+          throw CekErrors.unboundVariable(ix);
+        }
+      } else if (t instanceof UplcAst.Term.Builtin b) {
+        UplcAst.BuiltinFunction.byIndex(b.index());
       }
     }
-    switch (builtin) {
-      // ifThenElse: select branch (returns Delayed, caller forces it)
-      case IF_THEN_ELSE -> {
-        if (args.size() != 3) throw new CekException("ifThenElse expects 3 args");
-        boolean cond =
-            switch (args.get(0)) {
-              case CekValue.Con(UplcAst.Const.BoolValue(var b)) -> b;
-              default -> throw new CekException("ifThenElse condition must be BoolValue");
-            };
-        return cond ? args.get(1) : args.get(2);
+    UplcAst.Term winTerm;
+    CekEnvironment winEnv;
+    try {
+      if (track) {
+        try {
+          costModel.addBuiltinCost(builtin, List.of());
+        } catch (IndexOutOfBoundsException e) {
+          throw new IllegalStateException(
+              "special builtin "
+                  + builtin
+                  + " has a size-dependent cost function but is charged with an empty size vector;"
+                  + " the constant_cost invariant for the special-builtin set (isSpecialBuiltin) is"
+                  + " violated — route it through the generic const-argument cost path instead",
+              e);
+        }
       }
-      // chooseUnit: the second argument is returned as-is (may be non-constant)
-      case CHOOSE_UNIT -> {
-        if (args.size() != 2) throw new CekException("chooseUnit expects 2 args");
-        UplcAst.Const u = forceToConst(args.get(0));
-        if (!(u instanceof UplcAst.Const.UnitValue))
-          throw new CekException("chooseUnit first arg must be unit");
-        return args.get(1);
+      UplcAst.Const c = ((CekValue.Con) arg).value();
+      int winIdx =
+          switch (builtin) {
+            case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
+            case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
+            case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+            default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
+          };
+      winTerm = (UplcAst.Term) fb[top - winIdx];
+      winEnv = (CekEnvironment) fa[top - winIdx];
+      for (int i = 1; i <= n; i++) {
+        fa[top - i] = null;
+        fb[top - i] = null;
       }
-      // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string; the
-      // second is returned as-is (may be non-constant)
-      case TRACE -> {
-        if (args.size() != 2) throw new CekException("trace expects 2 args");
-        UplcAst.Const msg = forceToConst(args.get(0));
-        if (!(msg instanceof UplcAst.Const.StringValue))
-          throw new CekException("trace first arg must be string");
-        return args.get(1);
-      }
-      // chooseList: may have non-constant arguments
-      case CHOOSE_LIST -> {
-        if (args.size() != 3) throw new CekException("chooseList expects 3 args");
-        var list = forceToConst(args.get(0));
-        if (!(list instanceof UplcAst.Const.ProtoList))
-          throw new CekException("chooseList first arg must be list");
-        var pList = (UplcAst.Const.ProtoList) list;
-        if (pList.elements().isEmpty()) return args.get(1); // nil case
-        return args.get(2); // cons case
-      }
-      // chooseData: may have non-constant arguments (case functions)
-      case CHOOSE_DATA -> {
-        if (args.size() != 6) throw new CekException("chooseData expects 6 args");
-        var data = forceToConst(args.get(0));
-        // Upstream (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
-        // plutus-core/plutus-core/src/PlutusCore/Default/Builtins.hs:1724-1734) types this builtin
-        // as `chooseDataDenotation :: Data -> a -> a -> a -> a -> a -> a` — the first argument is
-        // unlifted AS Data. A constant that is not of the `data` universe fails unlifting, which is
-        // a BuiltinResult error, i.e. evaluation failure. Every sibling choice builtin already
-        // enforces this (CHOOSE_UNIT above, CHOOSE_LIST below); chooseData must too, rather than
-        // silently defaulting to the Constr branch (BEAN-AR-20260818-06).
-        if (!(data instanceof UplcAst.Const.DataValue dv))
-          throw new CekException("chooseData first arg must be Data");
-        // Classify by the *Plutus* Data shape, not the raw CBOR major type. The earlier inline
-        // classifier routed ALL major-type-6 values (including bignums 0xC2/0xC3 = CBOR tag 2/3)
-        // to the Constr branch — but a bignum is a Plutus Integer, so `unConstrData` on it failed
-        // "not a constructor (tag 2)". `Builtins.classifyData` reads the CBOR tag and maps tag
-        // 2/3
-        // → integer, the Constr tags (121-127 / 1280-1400 / 102) → constr. Its return value IS
-        // the
-        // branch index: 1=Constr, 2=Map, 3=List, 4=Integer, 5=ByteString — so the args layout
-        // [data, fConstr, fMap, fList, fInteger, fByteString] = args[0..5] maps directly (this is
-        // exactly how the shadowed Builtins.chooseData routes). See
-        // lode/research/plutus/choosedata-bignum-misclassify.md. classifyData itself now throws
-        // (rather than defaulting) on a CBOR shape that isn't one of the five real Data
-        // constructors — see BuiltinCbor.classifyData.
-        return args.get(Builtins.classifyData(dv.cbor()));
-      }
-      default -> {
-        // not special — fall through to the generic const-argument path below
-      }
+    } catch (PrefixTemplate.LogCapExceeded | CostModel.BudgetExhausted e) {
+      throw e;
+    } catch (UnsupportedOperationException e) {
+      throw CekErrors.builtinNotImplemented(builtin.name());
+    } catch (RuntimeException e) {
+      throw CekErrors.builtinFailed(builtin.name(), e.getMessage());
     }
-    // Validate up front (the exact same failure as the per-element unwrap below), then expose
-    // the constants through a view: no per-argument ArrayList, no per-constant copy.
-    for (int i = 0, n = args.size(); i < n; i++) {
-      if (!(args.get(i) instanceof CekValue.Con)) {
-        throw new CekException(
-            "Builtin argument must be a constant, got " + args.get(i).getClass().getSimpleName());
+    sp = top - n;
+    if (winTerm instanceof UplcAst.Term.Delay d && sp > 0 && fk[sp - 1] == FK_FORCE) {
+      contNext[0] = d.term();
+      contNext[1] = winEnv;
+      return sp - 1;
+    }
+    if (winTerm instanceof UplcAst.Term.Lambda lam && sp > 0 && fk[sp - 1] == FK_APPLY_FUN) {
+      CekEnvironment aEnv = (CekEnvironment) fa[sp - 1];
+      UplcAst.Term aTerm = (UplcAst.Term) fb[sp - 1];
+      fk[sp - 1] = FK_LET;
+      fa[sp - 1] = winEnv;
+      fb[sp - 1] = lam.body();
+      contNext[0] = aTerm;
+      contNext[1] = aEnv;
+      return sp;
+    }
+    CekValue winVal = resolveLeaf(winTerm, winEnv);
+    if (sp > 0
+        && fk[sp - 1] == FK_FORCE
+        && winVal instanceof CekValue.Delayed dd
+        && dd.fromDelay()) {
+      contNext[0] = dd.body();
+      contNext[1] = dd.env();
+      return sp - 1;
+    }
+    contNext[0] = winVal;
+    contNext[1] = null;
+    return sp;
+  }
+
+  /**
+   * Unsaturated-builtin slow path for {@code FK_APPLY_ARG}/{@code FK_APP_VALUE} in {@code runCore}:
+   * the stack-peeking fusions and the partial-application accumulation, out of line so the {@code
+   * while (!computing)} loop fits the C2 {@code DesiredMethodLimit}. The caller flushes the fused
+   * totals into the model and marks it live before entry, and reloads them after return, so this
+   * method reads its step budget from the model and reports its continuation through {@code
+   * contNext}: either the next term plus its environment (computing) or the resolved value in
+   * {@code contNext[0]} (returning). Returns the updated stack pointer. {@code choice != 0} selects
+   * the fused choice branch (the 1-based winning branch among the n pending leaf branches); {@code
+   * blk >= 0} is the leaf step kind of the pending second argument, -1 evaluates it through the
+   * normal continuation, -2 means neither fusion applies.
+   */
+  private static int applyUnsaturatedBuiltin(
+      boolean fSlow,
+      boolean track,
+      byte kind,
+      CekValue.BuiltinApp app,
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs args,
+      int f,
+      CekValue arg,
+      int top,
+      byte[] fk,
+      Object[] fa,
+      Object[] fb,
+      CostModel costModel,
+      SaturatedArgs scratch,
+      Object[] contNext,
+      long[] fStepCpu,
+      long[] fStepMem,
+      long fLimC,
+      long fLimM) {
+    int choice = fusedChoice(fSlow, kind, builtin, args, arg, top, fk, fb);
+    int blk = -2;
+    if (choice == 0) {
+      blk = fusedBuiltin2(fSlow, kind, builtin, args, top, fk, fb);
+    }
+    CekEnvironment fArgEnv = null;
+    UplcAst.Term fArgTerm = null;
+    if (blk != -2) {
+      fArgEnv = (CekEnvironment) fa[top - 1];
+      fArgTerm = (UplcAst.Term) fb[top - 1];
+    }
+    if (choice != 0) {
+      return chargeFusedChoiceBuiltin(
+          costModel, builtin, arg, top, fa, fb, choice, track, contNext, fk, top);
+    } else if (blk >= 0) {
+      // Stack-peeking 2-arg builtin leaf fusion: the fused totals were flushed on entry, so the
+      // leaf step adds onto the model's totals exactly as the inlined locals did.
+      long fCpu = track ? costModel.fusedCpu() + fStepCpu[blk] : 0L;
+      long fMem = track ? costModel.fusedMem() + fStepMem[blk] : 0L;
+      if (track) {
+        costModel.fusedFlush(fCpu, fMem);
       }
+      boolean slow = (fCpu > fLimC || fMem > fLimM) && handleStepLimit(costModel, fCpu, fMem);
+      CekValue arg2 = resolveLeaf(fArgTerm, fArgEnv);
+      fa[top - 1] = null;
+      fb[top - 1] = null;
+      contNext[0] = evalSaturated(builtin, null, arg, arg2, costModel, scratch, slow, fCpu, fMem);
+      contNext[1] = null;
+      return top - 1;
+    } else if (blk == -1) {
+      fk[top - 1] = FK_BUILTIN2_ARG;
+      fa[top - 1] = app;
+      fb[top - 1] = arg;
+      contNext[0] = fArgTerm;
+      contNext[1] = fArgEnv;
+      return top;
+    } else {
+      contNext[0] = new CekValue.BuiltinApp(builtin, args.append(arg), f);
+      contNext[1] = null;
+      return top;
     }
-    List<UplcAst.Const> constArgs = new ConstArgsView(args);
-    // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
-    // forced) input arg sizes, so it is known here; charging first means a builtin whose result
-    // would exceed the budget throws BudgetExhausted before materializing that (potentially large)
-    // result on the heap — closing the allocate-then-charge gap and matching the reference
-    // machine's
-    // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
-    // spend
-    // for a successful evaluation is unchanged.
-    if (costModel != null) {
-      costModel.addBuiltinCost(builtin, constArgs);
-    }
-    // Thread the active model's builtin-semantics variant into the denotation: variant-sensitive
-    // builtins (currently consByteString — wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3)
-    // must use the variant the chain evaluated under. A null cost model (the bare conformance/
-    // counting path) defaults to the strict variant E, exactly as the variant-less entry does.
-    CostModelFromFlat.CostModelTemplate variant =
-        costModel != null
-            ? costModel.semanticsVariant()
-            : CostModelFromFlat.CostModelTemplate.VARIANT_E;
-    UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs, variant);
-    return CekValue.Con.of(result);
   }
 
   /**
@@ -1647,20 +3049,8 @@ public final class CekMachine {
    * E, exactly as {@link #evalBuiltin}'s variant-sensitive denotations do.
    */
   private static boolean caseOnConstantsAvailable(CostModel costModel) {
-    CostModelFromFlat.CostModelTemplate variant =
-        costModel != null
-            ? costModel.semanticsVariant()
-            : CostModelFromFlat.CostModelTemplate.VARIANT_E;
-    return switch (variant) {
-      case VARIANT_D, VARIANT_E -> true; // vanRossem+ (PV >= 11)
-      // dijkstraPV+ (PV >= 12, plutus 1.71): the caser stays installed (Eval.hs:144-148)
-      case VARIANT_F, VARIANT_G -> true;
-      case VARIANT_A, VARIANT_B, VARIANT_C -> false; // pre-vanRossem: unavailableCaserBuiltin
-    };
+    return CekErrors.caseOnConstantsAvailable(costModel);
   }
-
-  /** plutus {@code dijkstraPV} ({@code PlutusLedgerApi/Common/ProtocolVersions.hs:90-91}). */
-  private static final int DIJKSTRA_PV = 12;
 
   /**
    * Whether {@code case} on a {@code Data} constant is available: upstream's caser being the full
@@ -1680,75 +3070,12 @@ public final class CekMachine {
    * caller before the release reached the machine) keeps the caser without one.
    */
   private static boolean caseOnDataAvailable(MachineParameters parameters) {
-    return parameters != null
-        && parameters.rules() == PlutusRules.DIJKSTRA_1_71
-        && parameters.protocolMajor() >= DIJKSTRA_PV
-        && atLeast(parameters.programVersion(), UplcAst.Version.V1_2_0);
+    return CekErrors.caseOnDataAvailable(parameters);
   }
 
-  /** {@code version >= floor} in plutus's {@code Ord Version} (major, then minor, then patch). */
-  private static boolean atLeast(UplcAst.Version version, UplcAst.Version floor) {
-    if (version.major() != floor.major()) return version.major() > floor.major();
-    if (version.minor() != floor.minor()) return version.minor() > floor.minor();
-    return version.patch() >= floor.patch();
-  }
-
-  /**
-   * A builtin constant reflected as a constructor for case-on-constants: its constructor {@code
-   * tag}, the field values to apply the branch to, and the type's constructor count ({@code -1} =
-   * unbounded, for Integer).
-   */
-  private record ConstCase(java.math.BigInteger tag, List<CekValue> fields, int maxCtors) {}
-
-  /**
-   * Reflect a builtin constant as a constructor (UPLC 1.1.0 case-on-constants): Bool False/True →
-   * tag 0/1; Unit → 0; Integer i → i (unbounded); a pair → tag 0 with [fst, snd]; a list → cons
-   * (tag 0, [head, tail]) or nil (tag 1); when {@code dataAvailable}, a {@code Data.Constr} → its
-   * tag (unbounded) with one field, its arguments as a {@code (list data)}. Other constant types
-   * are not case-able → {@code null}.
-   */
-  private static ConstCase reflectConstForCase(UplcAst.Const c, boolean dataAvailable) {
-    return switch (c) {
-      // plutus 1.71.0.0 `caseBuiltinData` (PlutusCore/Default/Universe.hs:1035-1050): only
-      // `Data.Constr tag fields`, the branch applied to ONE argument, `someValueOf (DefaultUniList
-      // DefaultUniData) fields`; the range check 0 <= tag < #branches is the caller's (maxCtors -1,
-      // as for Integer). Any other Data shape is a HeadError ("Casing on data only supports
-      // Data.Constr values") -> null, an evaluation failure.
-      case UplcAst.Const.DataValue(var cbor) when dataAvailable -> {
-        if (Builtins.classifyData(cbor) != 1) { // 1 = Constr (BuiltinCbor.classifyData)
-          yield null;
-        }
-        UplcAst.Const.ProtoPair constr = Builtins.decodeCborConstr(cbor);
-        java.math.BigInteger tag = ((UplcAst.Const.IntegerValue) constr.fst()).value();
-        List<UplcAst.Const> args = ((UplcAst.Const.ProtoList) constr.snd()).elements();
-        yield new ConstCase(
-            tag,
-            List.of(new CekValue.Con(new UplcAst.Const.ProtoList(UplcAst.Type.DATA, args))),
-            -1);
-      }
-      case UplcAst.Const.BoolValue(boolean b) ->
-          new ConstCase(b ? java.math.BigInteger.ONE : java.math.BigInteger.ZERO, List.of(), 2);
-      case UplcAst.Const.UnitValue() -> new ConstCase(java.math.BigInteger.ZERO, List.of(), 1);
-      case UplcAst.Const.IntegerValue(var n) -> new ConstCase(n, List.of(), -1);
-      case UplcAst.Const.ProtoPair(var fst, var snd) ->
-          new ConstCase(
-              java.math.BigInteger.ZERO, List.of(new CekValue.Con(fst), new CekValue.Con(snd)), 1);
-      // The tail is a list of the same type as the list it is taken from (upstream hands the
-      // branch `someValueOf uni ys`, plutus-core PlutusCore/Default/Universe.hs:929-937 at
-      // 1.67.0.0), so it keeps the element type: a `mkCons` onto it still checks its head.
-      case UplcAst.Const.ProtoList(var elementType, var elems) ->
-          elems.isEmpty()
-              ? new ConstCase(java.math.BigInteger.ONE, List.of(), 2)
-              : new ConstCase(
-                  java.math.BigInteger.ZERO,
-                  List.of(
-                      new CekValue.Con(elems.get(0)),
-                      new CekValue.Con(
-                          new UplcAst.Const.ProtoList(
-                              elementType, elems.subList(1, elems.size())))),
-                  2);
-      default -> null;
-    };
+  /** Shared case-on-constants reflection: delegates to {@link CekErrors}. */
+  private static CekErrors.ConstCase reflectConstForCase(UplcAst.Const c, boolean dataAvailable) {
+    return CekErrors.reflectConstForCase(c, dataAvailable);
   }
 
   /**
@@ -1756,11 +3083,25 @@ public final class CekMachine {
    * {@link #evalBuiltin} (bypassing the generic const-argument cost path). All are {@code
    * constant_cost} in the model.
    */
+  /**
+   * Whether a builtin takes its arguments unevaluated (control builtins whose denotations receive
+   * {@code CekValue}s, not constants). Indexed by {@link UplcAst.BuiltinFunction#ordinal}: one
+   * array load instead of a switch on the saturated-builtin hot path.
+   */
+  private static final boolean[] SPECIAL_BUILTINS = buildSpecialBuiltins();
+
+  private static boolean[] buildSpecialBuiltins() {
+    var arr = new boolean[UplcAst.BuiltinFunction.values().length];
+    arr[UplcAst.BuiltinFunction.IF_THEN_ELSE.ordinal()] = true;
+    arr[UplcAst.BuiltinFunction.CHOOSE_UNIT.ordinal()] = true;
+    arr[UplcAst.BuiltinFunction.TRACE.ordinal()] = true;
+    arr[UplcAst.BuiltinFunction.CHOOSE_LIST.ordinal()] = true;
+    arr[UplcAst.BuiltinFunction.CHOOSE_DATA.ordinal()] = true;
+    return arr;
+  }
+
   private static boolean isSpecialBuiltin(UplcAst.BuiltinFunction b) {
-    return switch (b) {
-      case IF_THEN_ELSE, CHOOSE_UNIT, TRACE, CHOOSE_LIST, CHOOSE_DATA -> true;
-      default -> false;
-    };
+    return SPECIAL_BUILTINS[b.ordinal()];
   }
 
   /**
@@ -1820,6 +3161,35 @@ public final class CekMachine {
     CekValue.BuiltinApp[] table = new CekValue.BuiltinApp[fns.length];
     for (UplcAst.BuiltinFunction fn : fns) {
       table[fn.ordinal()] = new CekValue.BuiltinApp(fn, BuiltinArgs.EMPTY, forces);
+    }
+    return table;
+  }
+
+  private static final CekValue[] INITIAL_BY_INDEX = buildByIndexTable(0);
+
+  private static final CekValue[] FORCED_1_BY_INDEX = buildByIndexTable(1);
+
+  private static final CekValue[] FORCED_2_BY_INDEX = buildByIndexTable(2);
+
+  private static CekValue[] buildByIndexTable(int forces) {
+    CekValue[] table = new CekValue[256];
+    for (int i = 0; i < table.length; i++) {
+      UplcAst.BuiltinFunction b;
+      try {
+        b = UplcAst.BuiltinFunction.byIndex(i);
+      } catch (IllegalArgumentException e) {
+        continue;
+      }
+      if (forces == 1 && requiredForceCount(b) < 1) {
+        continue;
+      }
+      if (forces == 2 && requiredForceCount(b) < 2) {
+        continue;
+      }
+      table[i] =
+          forces == 0
+              ? INITIAL_BUILTINS[b.ordinal()]
+              : forces == 1 ? FORCED_1_BUILTINS[b.ordinal()] : FORCED_2_BUILTINS[b.ordinal()];
     }
     return table;
   }

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
-import com.zw3rk.bean.plutus.uplc.NdcUplcRunner.Dimension;
 import com.zw3rk.bean.plutus.uplc.NdcUplcRunner.Row;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -101,32 +100,17 @@ final class NdcUplcReport {
     return new Totals(rows.size(), passed, rows.size() - passed);
   }
 
-  /** The report document: {@code costModels} are ready-made objects of the schema's cost_model. */
-  static Map<String, Object> document(List<Row> rows, List<Map<String, Object>> costModels) {
+  /** The report document matching {@code scenarios/uplc-conformance/schema.json}. */
+  static Map<String, Object> document(List<Row> rows) {
     Map<String, Object> doc = new LinkedHashMap<>();
-    doc.put("schema_version", "1");
+    doc.put("version", "1");
     doc.put("scenario", "uplc-conformance");
     doc.put(
         "generated_at",
         OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS).toString());
     Map<String, Object> impl = new LinkedHashMap<>();
     impl.put("name", "cardano-bean");
-    impl.put("language", "Java");
-    impl.put("notes", notes());
     doc.put("implementation", impl);
-    doc.put("corpus", "amaru-uplc/conformance");
-    // The vectors run under several (language, protocol version) pairs, each with its own model.
-    doc.put("protocol_version", "mixed");
-    doc.put("cost_models", costModels);
-
-    Totals all = rowTotals(rows);
-    Map<String, Object> totals = new LinkedHashMap<>();
-    totals.put("total", all.total());
-    totals.put("passed", all.passed());
-    totals.put("failed", all.failed());
-    totals.put("evaluation", evaluationTotals(rows).json());
-    totals.put("budget", budgetTotals(rows).json());
-    doc.put("totals", totals);
 
     List<Object> scenarios = new ArrayList<>();
     for (Row r : rows) {
@@ -134,10 +118,10 @@ final class NdcUplcReport {
       m.put("id", r.vector().id());
       m.put("title", r.vector().title());
       m.put("group", r.vector().group());
-      m.put("evaluation", dimension(r.evaluation()));
-      m.put("budget", dimension(r.budget()));
-      m.put("cost_model_id", r.vector().costModelId());
-      m.put("passed", r.passed());
+      m.put("plutus_version", r.vector().plutusVersion());
+      m.put("protocol_version", r.vector().protocolVersion());
+      m.put("evaluation", r.reportEvaluation());
+      m.put("budget", r.budget().actual());
       if (r.error() != null) {
         m.put("error", r.error());
       }
@@ -145,14 +129,6 @@ final class NdcUplcReport {
     }
     doc.put("scenarios", scenarios);
     return doc;
-  }
-
-  private static Map<String, Object> dimension(Dimension d) {
-    Map<String, Object> m = new LinkedHashMap<>();
-    m.put("expected", d.expected());
-    m.put("actual", d.actual());
-    m.put("passed", d.passed());
-    return m;
   }
 
   // ── JSON ────────────────────────────────────────────────────────────────

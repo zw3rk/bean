@@ -41,8 +41,33 @@ public final class BuiltinCostModel {
    * of them read. See {@link CostingFun.Model}: an argument whose size neither function reads must
    * not be measured at all (P-DATACOST), because measuring a {@code Data} argument is an O(bytes ×
    * depth) re-decoding walk that would otherwise be performed for free.
+   *
+   * <p>When both functions are {@code constant_cost}, {@code constant} carries their values and the
+   * hot path charges them with two field loads and no virtual dispatch or size measurement.
    */
-  private record Entry(CostingFun cpu, CostingFun mem, int argMask) {}
+  private record Entry(
+      CostingFun cpu,
+      CostingFun mem,
+      int argMask,
+      boolean constant,
+      long cpuConst,
+      long memConst,
+      boolean specialMeasure) {
+    Entry(CostingFun cpu, CostingFun mem, int argMask, boolean specialMeasure) {
+      this(
+          cpu,
+          mem,
+          argMask,
+          cpu instanceof CostingFun.ConstantCost && mem instanceof CostingFun.ConstantCost,
+          constantOf(cpu),
+          constantOf(mem),
+          specialMeasure);
+    }
+
+    private static long constantOf(CostingFun fn) {
+      return fn instanceof CostingFun.ConstantCost cc ? cc.value() : 0L;
+    }
+  }
 
   /**
    * The model entries on the hot lookup path, indexed by {@link UplcAst.BuiltinFunction#ordinal()}
@@ -95,7 +120,8 @@ public final class BuiltinCostModel {
       Map<String, Object> spec = (Map<String, Object>) e.getValue();
       CostingFun.Model cpu = CostingFun.parse(spec.get("cpu"));
       CostingFun.Model mem = CostingFun.parse(spec.get("memory"));
-      map.put(fn, new Entry(cpu.fn(), mem.fn(), cpu.argMask() | mem.argMask()));
+      map.put(
+          fn, new Entry(cpu.fn(), mem.fn(), cpu.argMask() | mem.argMask(), hasSpecialMeasure(fn)));
     }
     return new BuiltinCostModel(map);
   }
@@ -132,6 +158,12 @@ public final class BuiltinCostModel {
     if (e == null) {
       throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
     }
+    // Both functions constant: charge them with two field loads — no size measured, no virtual
+    // cost dispatch. This is the whole hot path (every 1-arg accessor, pair op, Data
+    // constructor/destructor and control builtin is constant_cost).
+    if (e.constant()) {
+      return new ExBudget(e.cpuConst(), e.memConst());
+    }
     int n = args.size();
     // The 1-, 2- and 3-argument builtins are the whole hot path: measure into locals and
     // evaluate the primitive CostingFun overloads, so no size array is allocated. Any other
@@ -155,13 +187,34 @@ public final class BuiltinCostModel {
       UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, boolean textByBytes, long[] out) {
     Entry e = entry(fn);
     if (e == null) {
-      throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
+      costIntoOther(e, fn, args, textByBytes, out);
+      return;
+    }
+    // Both functions constant: charge them with two field loads — no size measured, no virtual
+    // cost dispatch (see cost above).
+    if (e.constant()) {
+      out[0] = e.cpuConst();
+      out[1] = e.memConst();
+      return;
     }
     int n = args.size();
     if (n >= 1 && n <= 3) {
       costSizedInto(e, fn, args, n, textByBytes, out);
       return;
     }
+    costIntoOther(e, fn, args, textByBytes, out);
+  }
+
+  private void costIntoOther(
+      Entry e,
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      boolean textByBytes,
+      long[] out) {
+    if (e == null) {
+      throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
+    }
+    int n = args.size();
     long[] sizes = n == 0 ? EMPTY_SIZES : argSizes(fn, args, e.argMask(), textByBytes);
     out[0] = e.cpu().cost(sizes);
     out[1] = e.mem().cost(sizes);
@@ -230,12 +283,8 @@ public final class BuiltinCostModel {
    * through the primitive {@link CostingFun} overloads, so neither a size array nor a varargs array
    * is allocated. The RCA size dump reports the same values in the same format.
    */
-  private static ExBudget costSized(
-      Entry e, UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int n, boolean textByBytes) {
-    int argMask = e.argMask();
-    long s0 = sizeOf(fn, args, 0, argMask, textByBytes);
-    long s1 = n > 1 ? sizeOf(fn, args, 1, argMask, textByBytes) : 0;
-    long s2 = n > 2 ? sizeOf(fn, args, 2, argMask, textByBytes) : 0;
+  private static void dumpBsSizes(
+      UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int n, long s0, long s1, long s2) {
     // RCA-only diagnostic (work/classA-rca): same condition and same values as argSizes below,
     // formatted exactly as Arrays.toString would render the measured sizes.
     if (RCA_BSDUMP
@@ -249,6 +298,18 @@ public final class BuiltinCostModel {
       }
       dbg.append("sizes=").append(sizesString(n, s0, s1, s2));
       LOG.log(System.Logger.Level.WARNING, dbg);
+    }
+  }
+
+  private static ExBudget costSized(
+      Entry e, UplcAst.BuiltinFunction fn, List<UplcAst.Const> args, int n, boolean textByBytes) {
+    int argMask = e.argMask();
+    boolean specialMeasure = e.specialMeasure();
+    long s0 = sizeOf(specialMeasure, fn, args, 0, argMask, textByBytes);
+    long s1 = n > 1 ? sizeOf(specialMeasure, fn, args, 1, argMask, textByBytes) : 0;
+    long s2 = n > 2 ? sizeOf(specialMeasure, fn, args, 2, argMask, textByBytes) : 0;
+    if (RCA_BSDUMP) {
+      dumpBsSizes(fn, args, n, s0, s1, s2);
     }
     return n == 1
         ? new ExBudget(e.cpu().cost(s0), e.mem().cost(s0))
@@ -269,22 +330,12 @@ public final class BuiltinCostModel {
       boolean textByBytes,
       long[] out) {
     int argMask = e.argMask();
-    long s0 = sizeOf(fn, args, 0, argMask, textByBytes);
-    long s1 = n > 1 ? sizeOf(fn, args, 1, argMask, textByBytes) : 0;
-    long s2 = n > 2 ? sizeOf(fn, args, 2, argMask, textByBytes) : 0;
-    // RCA-only diagnostic (work/classA-rca): same condition and same values as argSizes below,
-    // formatted exactly as Arrays.toString would render the measured sizes.
-    if (RCA_BSDUMP
-        && (fn == UplcAst.BuiltinFunction.EQUALS_BYTESTRING
-            || fn == UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING)) {
-      StringBuilder dbg = new StringBuilder("[bsdump] " + fn + " lens=");
-      for (UplcAst.Const a : args) {
-        if (a instanceof UplcAst.Const.ByteStringValue(var bs)) {
-          dbg.append(bs.length).append(' ');
-        }
-      }
-      dbg.append("sizes=").append(sizesString(n, s0, s1, s2));
-      LOG.log(System.Logger.Level.WARNING, dbg);
+    boolean specialMeasure = e.specialMeasure();
+    long s0 = sizeOf(specialMeasure, fn, args, 0, argMask, textByBytes);
+    long s1 = n > 1 ? sizeOf(specialMeasure, fn, args, 1, argMask, textByBytes) : 0;
+    long s2 = n > 2 ? sizeOf(specialMeasure, fn, args, 2, argMask, textByBytes) : 0;
+    if (RCA_BSDUMP) {
+      dumpBsSizes(fn, args, n, s0, s1, s2);
     }
     if (n == 1) {
       out[0] = e.cpu().cost(s0);
@@ -306,6 +357,23 @@ public final class BuiltinCostModel {
   }
 
   /**
+   * Whether {@code fn} has a per-builtin special size measure in {@link #sizeOf} (the only six
+   * builtins whose costing reads an argument through a non-default measure).
+   */
+  private static boolean hasSpecialMeasure(UplcAst.BuiltinFunction fn) {
+    return switch (fn) {
+      case INTEGER_TO_BYTE_STRING,
+          REPLICATE_BYTE,
+          LOOKUP_COIN,
+          INSERT_COIN,
+          UN_VALUE_DATA,
+          DROP_LIST ->
+          true;
+      default -> false;
+    };
+  }
+
+  /**
    * The size {@link #argSizes} would record at index {@code i} for this call: 0 when neither cost
    * function reads it (P-DATACOST), otherwise the default measure with the per-builtin special
    * measure applied.
@@ -316,8 +384,32 @@ public final class BuiltinCostModel {
       int i,
       int argMask,
       boolean textByBytes) {
+    return sizeOf(hasSpecialMeasure(fn), fn, args, i, argMask, textByBytes);
+  }
+
+  /**
+   * As {@link #sizeOf(UplcAst.BuiltinFunction, List, int, int, boolean)}, with the special-measure
+   * lookup hoisted to the caller: the {@code switch (fn)} below only runs when {@code
+   * specialMeasure} is true, so builtins without a special measure skip it entirely.
+   */
+  private static long sizeOf(
+      boolean specialMeasure,
+      UplcAst.BuiltinFunction fn,
+      List<UplcAst.Const> args,
+      int i,
+      int argMask,
+      boolean textByBytes) {
     if ((argMask & (1 << i)) == 0) {
       return 0;
+    }
+    if (!specialMeasure) {
+      if (textByBytes) {
+        return ExMemory.memUsage(args.get(i));
+      }
+      UplcAst.Const a = args.get(i);
+      return a instanceof UplcAst.Const.StringValue(var text)
+          ? ExMemory.textCharacters(text)
+          : ExMemory.memUsage(a);
     }
     UplcAst.Const a = args.get(i);
     // The per-builtin special measures first: when one matches, the default ExMemory.memUsage
@@ -418,8 +510,9 @@ public final class BuiltinCostModel {
     if (argMask == 0) {
       return; // no cost function reads any size: measure nothing at all
     }
+    boolean specialMeasure = hasSpecialMeasure(fn);
     for (int i = 0; i < args.size(); i++) {
-      out[outOffset + i] = sizeOf(fn, args, i, argMask, textByBytes);
+      out[outOffset + i] = sizeOf(specialMeasure, fn, args, i, argMask, textByBytes);
     }
   }
 

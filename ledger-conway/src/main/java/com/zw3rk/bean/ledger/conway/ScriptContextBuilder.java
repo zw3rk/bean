@@ -646,6 +646,85 @@ public final class ScriptContextBuilder {
   }
 
   /**
+   * The Level 2a sibling of {@link #apply}: the same argument terms {@code apply} folds onto the
+   * validator, returned unfolded — left-to-right, one {@link UplcAst.Term.Constant} per script
+   * argument — so the prefix tier can resume from its pre-evaluated function value ({@link
+   * com.zw3rk.bean.plutus.uplc.CekMachine#evaluateApplied}) and the compiled tier can ingest
+   * them as constants. Reuses the same datum/redeemer/context builds as {@code apply} (an absent
+   * datum or redeemer is unit); the per-transaction {@link TxContextCache} overload shares the
+   * redeemer-independent prefix exactly as {@code apply} does.
+   */
+  public static UplcAst.Term[] arguments(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    return arguments(lang, redeemer, tx, ws, utxo, null);
+  }
+
+  /**
+   * As {@link #arguments(WitnessSet.PlutusScript.Language, WitnessSet.Redeemer, Transaction,
+   * WitnessSet, Map)} with a {@link SlotTime} for the validity-interval slot→POSIX conversion.
+   */
+  public static UplcAst.Term[] arguments(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime) {
+    return arguments(lang, redeemer, tx, ws, utxo, slotTime, DEFAULT_PROTOCOL_MAJOR);
+  }
+
+  /**
+   * As above, with the per-block {@code protocolMajor} version (the same version {@link #apply}
+   * takes for the V3 deposit translation).
+   */
+  public static UplcAst.Term[] arguments(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor) {
+    return arguments(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, null);
+  }
+
+  /**
+   * As above, sharing the redeemer-independent {@code TxInfo} across the redeemers of one
+   * transaction through {@code cache} (the same cache {@link #apply} takes).
+   */
+  public static UplcAst.Term[] arguments(
+      WitnessSet.PlutusScript.Language lang,
+      WitnessSet.Redeemer redeemer,
+      Transaction tx,
+      WitnessSet ws,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      TxContextCache cache) {
+    byte[] redeemerData = redeemer.redeemerCbor();
+    byte[] spendingDatum =
+        lang == WitnessSet.PlutusScript.Language.V3
+            ? null
+            : resolveSpendingDatum(redeemer, tx, utxo, ws, cache);
+    UplcAst.Term ctxArg =
+        dataArg(buildContext(lang, redeemer, tx, ws, utxo, slotTime, protocolMajor, cache));
+
+    return switch (lang) {
+      case V1, V2 -> {
+        if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND) {
+          yield new UplcAst.Term[] {dataArg(spendingDatum), dataArg(redeemerData), ctxArg};
+        }
+        yield new UplcAst.Term[] {dataArg(redeemerData), ctxArg};
+      }
+      case V3, V4 -> new UplcAst.Term[] {ctxArg};
+    };
+  }
+
+  /**
    * Build the {@code ScriptContext} {@code Data} (CBOR) for a redeemer. Public for tests (and the
    * forensic phase-2 capture).
    */

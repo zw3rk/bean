@@ -296,6 +296,11 @@ interface CostingFun {
       this.constant = constant;
     }
 
+    /** The constant value, for callers that handle constants without a virtual dispatch. */
+    long value() {
+      return constant;
+    }
+
     @Override
     public long cost(long[] sizes) {
       return constant;

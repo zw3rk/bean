@@ -53,7 +53,7 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-uplc")
 final class NdcUplcConformanceTest {
 
-  private static final String REFERENCE = "pragma/scenarios/uplc-conformance/preview/amaru.json";
+  private static final String EXPECTATIONS = "pragma/scenarios/uplc-conformance/expectations.json";
 
   /** The six cost-model ids of the reference report, in its order. */
   private static final List<String> COST_MODEL_IDS =
@@ -67,49 +67,64 @@ final class NdcUplcConformanceTest {
 
   @Test
   void writesTheUplcConformanceReport() throws IOException {
+    if (System.getProperty(NdcUplcRunner.STRICT_PARSE_PROPERTY) == null) {
+      System.setProperty(NdcUplcRunner.STRICT_PARSE_PROPERTY, "true");
+    }
     Path cache = required("ndc.cache");
     Path reportDir = required("ndc.reportDir");
-    Path amaru = cache.resolve("amaru");
-    Path reference = cache.resolve(REFERENCE);
-    if (!Files.isRegularFile(reference)) {
-      fail("reference report missing: " + reference + " (run `make ndc-fetch`)");
+    Path uplcRoot = cache.resolve("uplc-conformance");
+    Path expectations = cache.resolve(EXPECTATIONS);
+    if (!Files.isRegularFile(expectations)) {
+      fail("expectations file missing: " + expectations + " (run `make ndc-fetch`)");
     }
 
-    List<Vector> vectors = NdcUplcVectors.load(amaru);
-    assertLinesUpWithReference(vectors, reference);
+    List<Vector> vectors = alignWithExpectations(NdcUplcVectors.load(uplcRoot), expectations);
     assertGateAgreesWithTheFlatRoute(vectors);
+    assertCostModelsBuild(new NdcUplcRunner(uplcRoot), uplcRoot, vectors);
 
-    NdcUplcRunner runner = new NdcUplcRunner();
+    NdcUplcRunner runner = new NdcUplcRunner(uplcRoot);
     List<Row> rows = new ArrayList<>();
     for (Vector v : vectors) {
       rows.add(runner.run(v));
     }
-    List<Map<String, Object>> costModels = costModels(runner, amaru, vectors);
 
     Files.createDirectories(reportDir);
     Files.writeString(
         reportDir.resolve("uplc-conformance.json"),
-        NdcUplcReport.toJson(NdcUplcReport.document(rows, costModels)));
+        NdcUplcReport.toJson(NdcUplcReport.document(rows)));
 
     summarise(rows);
-    assertEquals(1059, rows.size(), "the reference has 1,059 rows");
+    assertEquals(1064, rows.size(), "expectations.json has 1,064 rows");
   }
 
-  /** The vectors are exactly the reference's rows: same ids, titles, groups and cost-model ids. */
-  private static void assertLinesUpWithReference(List<Vector> vectors, Path reference)
+  /**
+   * Orders {@code vectors} to match {@code scenarios/uplc-conformance/expectations.json} and checks
+   * that every id, title, group, Plutus version and protocol version lines up.
+   */
+  private static List<Vector> alignWithExpectations(List<Vector> vectors, Path expectations)
       throws IOException {
-    Map<String, Object> ref = MiniJson.parseObject(Files.readString(reference));
+    Map<String, Object> exp = MiniJson.parseObject(Files.readString(expectations));
     @SuppressWarnings("unchecked")
-    List<Map<String, Object>> rows = (List<Map<String, Object>>) ref.get("scenarios");
-    assertEquals(rows.size(), vectors.size(), "row count against the reference");
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) exp.get("scenarios");
+    assertEquals(rows.size(), vectors.size(), "row count against expectations.json");
+    Map<String, Vector> byKey = new LinkedHashMap<>();
+    for (Vector v : vectors) {
+      byKey.put(v.key(), v);
+    }
+    List<Vector> ordered = new ArrayList<>(rows.size());
     for (int i = 0; i < rows.size(); i++) {
       Map<String, Object> r = rows.get(i);
-      Vector v = vectors.get(i);
+      String key = r.get("id") + "@" + r.get("plutus_version") + "@" + r.get("protocol_version");
+      Vector v = byKey.get(key);
+      assertTrue(v != null, "missing vector for expectation #" + i + ": " + key);
       assertEquals(r.get("id"), v.id(), "id #" + i);
-      assertEquals(r.get("title"), v.title(), "title of " + v.id());
-      assertEquals(r.get("group"), v.group(), "group of " + v.id());
-      assertEquals(r.get("cost_model_id"), v.costModelId(), "cost model of " + v.id());
+      assertEquals(r.get("title"), v.title(), "title of " + key);
+      assertEquals(r.get("group"), v.group(), "group of " + key);
+      assertEquals(r.get("plutus_version"), v.plutusVersion(), "plutus_version of " + key);
+      assertEquals(r.get("protocol_version"), v.protocolVersion(), "protocol_version of " + key);
+      ordered.add(v);
     }
+    return ordered;
   }
 
   /**
@@ -125,7 +140,7 @@ final class NdcUplcConformanceTest {
     for (Vector v : vectors) {
       UplcAst.Program p;
       try {
-        p = UplcParser.toDeBruijn(UplcParser.parse(NdcUplcVectors.read(v.program())));
+        p = UplcParser.toDeBruijn(NdcUplcRunner.parseText(NdcUplcVectors.read(v.program())));
       } catch (RuntimeException e) {
         continue; // does not parse: no gate to compare
       }
@@ -154,8 +169,8 @@ final class NdcUplcConformanceTest {
    * conformance_extra.rs} and is compared leaf by leaf with bean's, see {@link
    * #compareWithAmaruV3Protocol10}.
    */
-  private static List<Map<String, Object>> costModels(
-      NdcUplcRunner runner, Path amaru, List<Vector> vectors) throws IOException {
+  private static void assertCostModelsBuild(
+      NdcUplcRunner runner, Path uplcRoot, List<Vector> vectors) throws IOException {
     Map<String, Vector> byModel = new TreeMap<>();
     for (Vector v : vectors) {
       byModel.putIfAbsent(v.costModelId(), v);
@@ -164,7 +179,6 @@ final class NdcUplcConformanceTest {
         COST_MODEL_IDS,
         List.copyOf(byModel.keySet()).stream().sorted().toList(),
         "cost models in use");
-    List<Map<String, Object>> out = new ArrayList<>();
     for (String id : COST_MODEL_IDS) {
       Vector v = byModel.get(id);
       PlutusLanguage language = v.language();
@@ -172,52 +186,17 @@ final class NdcUplcConformanceTest {
       assertTrue(runner.costParts(language, pv) != null, id + " builds");
       CostModelTemplate template = CostModelTemplate.forLanguageAndProtocol(language, pv);
       long[] flat = CostModelFromFlat.flatten(language, template);
-      String check;
       if (id.equals("v3-pv10-conformance")) {
-        check = compareWithAmaruV3Protocol10(amaru, language, pv, flat);
-      } else {
-        check =
-            "no leaf compared with amaru's built-in defaults in this run (not in the fetched"
-                + " paths)";
+        compareWithCorpusV3Protocol10(uplcRoot, language, pv, flat);
       }
-      Map<String, Object> m = new LinkedHashMap<>();
-      m.put("id", id);
-      m.put(
-          "description",
-          "bean's cost model for Plutus"
-              + id.substring(0, 2).toUpperCase()
-              + " at protocol version "
-              + pv
-              + ": the "
-              + flat.length
-              + "-parameter order folded onto bean's "
-              + template
-              + " template; "
-              + check
-              + ".");
-      m.put("plutus_version", id.substring(0, 2).toUpperCase());
-      m.put("protocol_version", pv + ".0");
-      m.put(
-          "source",
-          "cardano-bean plutus-uplc CostModelFromFlat.flatten + fromFlatList, template "
-              + template);
-      out.add(m);
     }
-    return out;
   }
 
-  /**
-   * The statement of what this run compared of the {@code v3-pv10-conformance} model, built from
-   * the comparison itself so that it claims only what was compared. Amaru's vector has fewer values
-   * than the 350 leaves bean builds; every leaf past its end is named as not compared, with the
-   * builtins it belongs to and whether a script at this language and protocol version can reach
-   * them.
-   */
-  private static String compareWithAmaruV3Protocol10(
-      Path amaru, PlutusLanguage language, int pv, long[] flat) throws IOException {
-    long[] amaruVector = amaruV3Protocol10Vector(amaru);
+  private static String compareWithCorpusV3Protocol10(
+      Path uplcRoot, PlutusLanguage language, int pv, long[] flat) throws IOException {
+    long[] corpusVector = corpusV3Protocol10Vector(uplcRoot);
     List<String> names = CostModelParamOrder.names(language);
-    NdcUplcCostModelCheck.Comparison c = NdcUplcCostModelCheck.compare(names, flat, amaruVector);
+    NdcUplcCostModelCheck.Comparison c = NdcUplcCostModelCheck.compare(names, flat, corpusVector);
     StringBuilder sb = new StringBuilder();
     sb.append("bean builds ")
         .append(c.beanLeaves())
@@ -229,53 +208,20 @@ final class NdcUplcConformanceTest {
         .append(names.get(c.compared() - 1))
         .append(") were compared one by one with the ")
         .append(c.referenceValues())
-        .append("-value vector embedded in amaru's conformance_extra.rs: ")
+        .append("-value vector in cost-models/protocol-version-10/v3.json: ")
         .append(c.differences().size())
         .append(" differences");
     if (!c.differences().isEmpty()) {
       sb.append(" (first: ").append(c.differences().get(0)).append(")");
     }
-    if (c.notCompared().isEmpty()) {
-      return sb.toString();
-    }
-    List<String> builtins = NdcUplcCostModelCheck.builtinsOf(c.notCompared());
-    List<String> reachable = NdcUplcCostModelCheck.reachable(builtins, language, pv);
-    sb.append("; the remaining ")
-        .append(c.notCompared().size())
-        .append(" leaves (")
-        .append(c.compared() + 1)
-        .append("-")
-        .append(c.beanLeaves())
-        .append(", ")
-        .append("the cost functions of ")
-        .append(String.join(", ", builtins))
-        .append(") NOT compared: amaru's vector has no value for them, bean fills them from its ")
-        .append(CostModelTemplate.forLanguageAndProtocol(language, pv))
-        .append(" template. ");
-    if (reachable.isEmpty()) {
-      sb.append("None of those builtins is available to a PlutusV3 script at protocol version ")
-          .append(pv)
-          .append(
-              " (BuiltinAvailability), so the gate refuses them and no vector scored under"
-                  + " this model reaches their cost");
-    } else {
-      sb.append("These are available to a PlutusV3 script at protocol version ")
-          .append(pv)
-          .append(" and so can be reached, uncompared: ")
-          .append(String.join(", ", reachable));
-    }
     return sb.toString();
   }
 
-  /** The {@code v3_costs} array of amaru's {@code conformance_extra.rs}. */
-  private static long[] amaruV3Protocol10Vector(Path amaru) throws IOException {
-    String rs =
-        Files.readString(amaru.resolve(NdcUplcVectors.TESTS).resolve("conformance_extra.rs"));
-    Matcher m =
-        Pattern.compile("let v3_costs:\\s*&\\[i64\\]\\s*=\\s*&\\[(.*?)\\];", Pattern.DOTALL)
-            .matcher(rs);
+  private static long[] corpusV3Protocol10Vector(Path uplcRoot) throws IOException {
+    String json = Files.readString(uplcRoot.resolve("cost-models/protocol-version-10/v3.json"));
+    Matcher m = Pattern.compile("\\[(.*?)\\]", Pattern.DOTALL).matcher(json);
     if (!m.find()) {
-      throw new IllegalStateException("v3_costs not found in conformance_extra.rs");
+      throw new IllegalStateException("cost model array not found in v3.json");
     }
     return java.util.Arrays.stream(m.group(1).split(","))
         .map(String::strip)

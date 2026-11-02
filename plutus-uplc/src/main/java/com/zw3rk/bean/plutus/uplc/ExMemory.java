@@ -43,16 +43,15 @@ final class ExMemory {
    * `div` 64 + 1}, where {@code integerLog2 = floor(log2) = bitLength(|i|) - 1}.
    */
   static long memInteger(BigInteger i) {
-    if (i.signum() == 0) {
-      return 1;
-    }
     int bitLen = i.bitLength();
-    if (bitLen <= 62) {
-      long abs = Math.abs(i.longValue());
-      return ((63 - Long.numberOfLeadingZeros(abs)) / 64) + 1;
+    if (bitLen <= 63) {
+      return 1L;
+    }
+    if (bitLen == DeferredBigInteger.SENTINEL_BIT_LENGTH) {
+      return DeferredBigInteger.memWords(i);
     }
     int log2 = (i.signum() < 0 && i.getLowestSetBit() == bitLen) ? bitLen : (bitLen - 1);
-    return (log2 / 64) + 1;
+    return (log2 >>> 6) + 1L;
   }
 
   /**
@@ -196,8 +195,14 @@ final class ExMemory {
    * ({@code utf8ByteLength `quot` 4}) only from {@code VARIANT_D} on.
    */
   static long memUsage(UplcAst.Const c, CostModelFromFlat.CostModelTemplate variant) {
+    if (c instanceof UplcAst.Const.IntegerValue iv) {
+      return memInteger(iv.rawValue());
+    }
+    if (c instanceof UplcAst.Const.ByteStringValue bsv) {
+      return ((bsv.bytes().length - 1L) / 8L) + 1L;
+    }
     return switch (c) {
-      case UplcAst.Const.IntegerValue(var n) -> memInteger(n);
+      case UplcAst.Const.IntegerValue iv -> memInteger(iv.rawValue());
       case UplcAst.Const.ByteStringValue(var b) -> byteStringWords(b.length);
       case UplcAst.Const.StringValue(var s) -> stringWords(s, variant);
       case UplcAst.Const.UnitValue() -> 1;

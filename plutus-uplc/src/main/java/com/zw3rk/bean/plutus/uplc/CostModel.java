@@ -328,9 +328,29 @@ public final class CostModel {
    * numerically identical; only the per-charge {@code ExBudget} allocation is gone.
    */
   private void charge(long deltaCpu, long deltaMemory) {
-    // A positive charge past Long.MAX_VALUE saturates the running budget at Long.MAX_VALUE, which
-    // is never strictly greater than a Long.MAX_VALUE ceiling (ExBudgetMode.hs:125-172 fails as
-    // soon as the remaining budget goes negative instead). Detect the overflow first.
+    long c = budgetCpu;
+    long m = budgetMemory;
+    long nc = c + deltaCpu;
+    long nm = m + deltaMemory;
+    if ((c | m | deltaCpu | deltaMemory | nc | nm) >= 0) {
+      budgetCpu = nc;
+      budgetMemory = nm;
+      if (ceiling != null && (nc > ceiling.cpu() || nm > ceiling.memory())) {
+        throwBudgetExhausted(nc, nm, ceiling);
+      }
+      return;
+    }
+    chargeSlow(deltaCpu, deltaMemory);
+  }
+
+  /**
+   * Cold path for {@link #charge(long, long)}: a negative total, delta or result, or a positive
+   * charge that wrapped past {@code Long.MAX_VALUE}. A positive charge past {@code Long.MAX_VALUE}
+   * saturates the running budget at {@code Long.MAX_VALUE}, which is never strictly greater than a
+   * {@code Long.MAX_VALUE} ceiling (ExBudgetMode.hs:125-172 fails as soon as the remaining budget
+   * goes negative instead). Detect the overflow first.
+   */
+  private void chargeSlow(long deltaCpu, long deltaMemory) {
     boolean cpuOverflow = deltaCpu > 0 && budgetCpu > Long.MAX_VALUE - deltaCpu;
     boolean memOverflow = deltaMemory > 0 && budgetMemory > Long.MAX_VALUE - deltaMemory;
     budgetCpu = CostingFun.satAdd(budgetCpu, deltaCpu);
@@ -340,8 +360,12 @@ public final class CostModel {
             || budgetMemory > ceiling.memory()
             || cpuOverflow
             || memOverflow)) {
-      throw new BudgetExhausted(new ExBudget(budgetCpu, budgetMemory), ceiling);
+      throwBudgetExhausted(budgetCpu, budgetMemory, ceiling);
     }
+  }
+
+  private static void throwBudgetExhausted(long cpu, long mem, ExBudget ceiling) {
+    throw new BudgetExhausted(new ExBudget(cpu, mem), ceiling);
   }
 
   /** Charge the one-time machine startup cost. Called once before evaluation. */
@@ -352,11 +376,56 @@ public final class CostModel {
   }
 
   /**
+   * Fused step-charge API for {@code CekMachine.runFast}. The fast loop keeps the running
+   * CPU/memory totals in locals (register-allocated, no per-step field traffic) and flushes them
+   * back with {@link #fusedFlush} on every exit path; the per-step arithmetic below replicates
+   * {@link #charge(long, long)} exactly (saturating addition, overflow and ceiling verdicts), so
+   * budgets — including every failure verdict — are bit-identical.
+   */
+  long[] fusedStepCpu() {
+    return machine.stepCpu();
+  }
+
+  /** As {@link #fusedStepCpu}, for memory. */
+  long[] fusedStepMem() {
+    return machine.stepMem();
+  }
+
+  /** The running CPU total, for the fused loop to accumulate locally. */
+  long fusedCpu() {
+    return budgetCpu;
+  }
+
+  /** The running memory total, for the fused loop to accumulate locally. */
+  long fusedMem() {
+    return budgetMemory;
+  }
+
+  /** The restricting ceiling (possibly {@code null} in counting mode). */
+  ExBudget fusedCeiling() {
+    return ceiling;
+  }
+
+  /** Whether per-step tallying is enabled (diagnostics only; forces the exact slow step path). */
+  boolean fusedTallying() {
+    return tally != null || recordLog != null;
+  }
+
+  /** Write back locally accumulated totals (see the fused step-charge API above). */
+  void fusedFlush(long cpu, long mem) {
+    budgetCpu = cpu;
+    budgetMemory = mem;
+  }
+
+  /**
    * Add the CEK step cost for the precomputed step kind (see {@link CekMachine#stepKind}): a table
    * lookup, with no per-step term dispatch. {@code Error} spends nothing — the reference machine
    * throws without charging (it is not a reducible step).
    */
   public void addTermCost(int stepKind) {
+    if (recordLog != null) {
+      recordLog.addRun(stepKind);
+    }
     long cpu = machine.stepCpu()[stepKind];
     long mem = machine.stepMem()[stepKind];
     if (tally != null) {
@@ -395,12 +464,19 @@ public final class CostModel {
   private final long[] costScratch = new long[2];
 
   public void addBuiltinCost(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
-    if (!textShadowing && tally == null) {
-      // No shadow, no tally: charge the builtin straight out of the scratch pair, allocating
-      // nothing on the hot path.
+    if (!textShadowing && tally == null && recordLog == null) {
+      // No shadow, no tally, no log: charge the builtin straight out of the scratch pair,
+      // allocating nothing on the hot path.
       builtins.costInto(builtin, args, textByBytes, costScratch);
       charge(costScratch[0], costScratch[1]);
       return;
+    }
+    addBuiltinCostSlow(builtin, args);
+  }
+
+  private void addBuiltinCostSlow(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
+    if (recordLog != null) {
+      recordLog.addBuiltin(builtin, args);
     }
     ExBudget delta = builtins.cost(builtin, args, textByBytes);
     if (textShadowing && isTextMeasuredBuiltin(builtin)) {
@@ -485,6 +561,139 @@ public final class CostModel {
     budgetCpu = 0;
     budgetMemory = 0;
     shadow = ExBudget.ZERO;
+  }
+
+  // ── Level 2 recording / replay ────────────────────────────────────────────
+
+  /**
+   * The live prefix-recording sink, or {@code null} outside recording. While set, every step and
+   * builtin charge is also appended to the log (see {@link PrefixTemplate.ChargeLog}), and the
+   * fused loop takes its exact slow path so no charge bypasses the sink.
+   */
+  private PrefixTemplate.ChargeLog recordLog;
+
+  /** Install (or clear) the prefix-recording sink. Only the prefix recorder calls this. */
+  void setChargeLog(PrefixTemplate.ChargeLog log) {
+    this.recordLog = log;
+  }
+
+  /**
+   * Whether this model charges plainly: no per-category tally and no NDC-1 text shadowing. Only a
+   * plain model may take the memoized fast paths ({@link #chargePrefix}, {@link #chargeGroup}); any
+   * other model replays charge-by-charge so its tally/shadow stays exact.
+   */
+  public boolean isPlain() {
+    return tally == null && !textShadowing;
+  }
+
+  /** This model's CEK machine step costs (the replay/simulation key half). */
+  CekMachineCosts machineCosts() {
+    return machine;
+  }
+
+  /** This model's per-builtin cost functions (the replay/simulation key half). */
+  BuiltinCostModel builtinModel() {
+    return builtins;
+  }
+
+  /** Whether this model sizes {@code Text} by UTF-8 bytes (the memo key's third leg). */
+  boolean textByBytes() {
+    return textByBytes;
+  }
+
+  /**
+   * A fresh recording counterpart of this model: the same machine halves, builtin-semantics variant
+   * and text measure, but counting text by bytes without shadowing (recording discards costs; only
+   * the charge sequence and the evaluated value matter) and bounded by {@code ceiling}. The
+   * denotation variant is what the recorded evaluation must share with the live run, so it is
+   * carried over.
+   */
+  CostModel copyForRecording(ExBudget ceiling) {
+    return new CostModel(ceiling, machine, builtins, variant, TextMeasureMode.ENFORCE);
+  }
+
+  /**
+   * Charge a pre-evaluated validator prefix ({@code startup + k APPLY + trace}) for an application
+   * of {@code k} arguments (phase-2: 3 for a V1/V2 spend, 2 for any other V1/V2 script, 1 for
+   * V3/V4). Expects a fresh model, as phase-2 provides; a non-fresh model still charges exactly via
+   * the slow path.
+   *
+   * <p>Fast path (plain model, nothing saturated, simulated peaks within the ceiling, zero running
+   * budget): add the memoized totals directly — with no saturation the sequential charges are plain
+   * additions that can neither clamp nor breach. Otherwise replay {@code startup}, the {@code k}
+   * APPLY steps and the log through the exact per-charge methods, so the {@link BudgetExhausted}
+   * failure point, the spent budget, the tally and the NDC-1 shadow are identical to the baseline.
+   * When the recorded trace itself failed, charges first and then throws its message — the
+   * baseline's charges-then-throws.
+   */
+  public void chargePrefix(PrefixTemplate template, int k) {
+    if (k < 1 || k > 3) {
+      throw new IllegalArgumentException("prefix arity k must be 1..3, got " + k);
+    }
+    PrefixTemplate.CostedPrefix costed = template.costedFor(this);
+    if (isPlain()
+        && !costed.overflow[k]
+        && budgetCpu == 0
+        && budgetMemory == 0
+        && fitsCeiling(costed.peakCpu[k], costed.peakMem[k])) {
+      charge(costed.cpu[k], costed.mem[k]);
+    } else {
+      chargeStartup();
+      for (int i = 0; i < k; i++) {
+        addTermCost(STEP_APPLY);
+      }
+      template.replayInto(this);
+    }
+    String prefixError = template.prefixError();
+    if (prefixError != null) {
+      throw new CekMachine.CekException(prefixError);
+    }
+  }
+
+  /**
+   * Charge one fused node group of a {@link CompiledProgram}: either the memoized group totals
+   * (plain model, nothing saturated, peaks plus the running budget within the ceiling) or the
+   * group's step kinds replayed one by one — exact in either case, including the failure point.
+   */
+  public void chargeGroup(CompiledProgram program, int gid) {
+    chargeGroup(program, program.costsFor(machine, builtins, textByBytes), gid);
+  }
+
+  /**
+   * Charge one fused node group from a pre-resolved {@code groupTable} (see {@link
+   * CompiledProgram#costsFor}): identical to {@link #chargeGroup(CompiledProgram, int)} but without
+   * the per-step table lookup, for loops that charge many groups under one model.
+   */
+  public void chargeGroup(CompiledProgram program, CompiledProgram.GroupCosts[] table, int gid) {
+    CompiledProgram.GroupCosts group = table[gid];
+    if (isPlain()
+        && !group.overflow()
+        && budgetCpu >= 0
+        && budgetMemory >= 0
+        && group.peakCpu() >= 0
+        && group.peakMem() >= 0
+        && fitsCeilingFrom(budgetCpu, group.peakCpu(), budgetMemory, group.peakMem())) {
+      charge(group.cpu(), group.mem());
+    } else {
+      byte[] kinds = program.groupKinds[gid];
+      for (byte kind : kinds) {
+        addTermCost(kind & 0xFF);
+      }
+    }
+  }
+
+  /** Whether the given peaks fit the restricting ceiling (vacuous in counting mode). */
+  private boolean fitsCeiling(long peakCpu, long peakMem) {
+    return ceiling == null || (peakCpu <= ceiling.cpu() && peakMem <= ceiling.memory());
+  }
+
+  /**
+   * Whether peaks measured from a zero start still fit the ceiling on top of a running budget. The
+   * running budget never exceeds the ceiling without throwing, so the subtractions cannot
+   * underflow; every operand is non-negative, so no sum is formed and nothing can overflow.
+   */
+  private boolean fitsCeilingFrom(long cpu, long peakCpu, long mem, long peakMem) {
+    return ceiling == null || (peakCpu <= ceiling.cpu() - cpu && peakMem <= ceiling.memory() - mem);
   }
 
   // ── CEK machine step costs ────────────────────────────────────────────────

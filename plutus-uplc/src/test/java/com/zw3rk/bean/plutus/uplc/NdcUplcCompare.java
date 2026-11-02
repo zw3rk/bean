@@ -44,6 +44,7 @@ final class NdcUplcCompare {
   static final String SUCCESS = "success";
 
   static final String PARSE_ERROR = "parse error";
+  static final String PARSE_DECODE_ERROR = "parse/decode error";
   static final String EVALUATION_FAILURE = "evaluation failure";
   static final String OUT_OF_BUDGET = "out of budget";
 
@@ -109,6 +110,8 @@ final class NdcUplcCompare {
       }
       case CekMachine.CekValue.ConstrApp(var tag, var args) ->
           new UplcAst.Term.Constr(tag, args.stream().map(NdcUplcCompare::discharge).toList());
+      case CekMachine.CekValue.NodeClosure(var body, var env, var fromDelay) ->
+          throw new IllegalStateException("compiled closures do not discharge to terms");
     };
   }
 
@@ -284,6 +287,288 @@ final class NdcUplcCompare {
     } catch (RuntimeException e) {
       // A malformed Data cannot be shown equal to anything but itself, and itself was byte-checked.
       return false;
+    }
+  }
+
+  /**
+   * Formats a resolved UPLC program in the canonical {@code uplc} text syntax used by the {@code
+   * uplc-conformance} schema and {@code expectations.json}.
+   */
+  static String formatProgram(UplcAst.Version version, UplcAst.Term term) {
+    StringBuilder sb = new StringBuilder(128);
+    sb.append("(program ")
+        .append(version.major())
+        .append('.')
+        .append(version.minor())
+        .append('.')
+        .append(version.patch())
+        .append(' ');
+    formatTerm(term, 0, sb);
+    sb.append(')');
+    return sb.toString();
+  }
+
+  private static void formatTerm(UplcAst.Term t, int depth, StringBuilder sb) {
+    switch (t) {
+      case UplcAst.Term.Variable(var name) -> sb.append("i-").append(depth - name.deBruijnIndex());
+      case UplcAst.Term.Lambda(_, var body) -> {
+        sb.append("(lam i-").append(depth).append(' ');
+        formatTerm(body, depth + 1, sb);
+        sb.append(')');
+      }
+      case UplcAst.Term.Apply(var fn, var arg) -> {
+        sb.append('[');
+        formatTerm(fn, depth, sb);
+        sb.append(' ');
+        formatTerm(arg, depth, sb);
+        sb.append(']');
+      }
+      case UplcAst.Term.Delay(var body) -> {
+        sb.append("(delay ");
+        formatTerm(body, depth, sb);
+        sb.append(')');
+      }
+      case UplcAst.Term.Force(var body) -> {
+        sb.append("(force ");
+        formatTerm(body, depth, sb);
+        sb.append(')');
+      }
+      case UplcAst.Term.Constant(var c) -> {
+        sb.append("(con ");
+        formatType(typeOf(c), sb);
+        sb.append(' ');
+        formatConst(c, true, sb);
+        sb.append(')');
+      }
+      case UplcAst.Term.Builtin(var idx) ->
+          sb.append("(builtin ")
+              .append(BuiltinNames.of(UplcAst.BuiltinFunction.byIndex(idx)))
+              .append(')');
+      case UplcAst.Term.Error() -> sb.append("(error)");
+      case UplcAst.Term.Constr(var tag, var fields) -> {
+        sb.append("(constr ").append(tag);
+        for (UplcAst.Term f : fields) {
+          sb.append(' ');
+          formatTerm(f, depth, sb);
+        }
+        sb.append(')');
+      }
+      case UplcAst.Term.Case(var scrut, var branches) -> {
+        sb.append("(case ");
+        formatTerm(scrut, depth, sb);
+        for (UplcAst.Term.Branch b : branches) {
+          sb.append(' ');
+          formatTerm(b.body(), depth + b.bindings().size(), sb);
+        }
+        sb.append(')');
+      }
+    }
+  }
+
+  private static UplcAst.Type typeOf(UplcAst.Const c) {
+    return switch (c) {
+      case UplcAst.Const.IntegerValue _ -> UplcAst.Type.INTEGER;
+      case UplcAst.Const.ByteStringValue _ -> UplcAst.Type.BYTESTRING;
+      case UplcAst.Const.StringValue _ -> UplcAst.Type.STRING;
+      case UplcAst.Const.UnitValue _ -> UplcAst.Type.UNIT;
+      case UplcAst.Const.BoolValue _ -> UplcAst.Type.BOOL;
+      case UplcAst.Const.DataValue _ -> UplcAst.Type.DATA;
+      case UplcAst.Const.ProtoList(var elemType, _) -> new UplcAst.Type.ListOf(elemType);
+      case UplcAst.Const.ProtoPair(var fst, var snd) ->
+          new UplcAst.Type.PairOf(typeOf(fst), typeOf(snd));
+      case UplcAst.Const.ProtoArray(var elemType, _) -> new UplcAst.Type.ArrayOf(elemType);
+      case UplcAst.Const.Bls12_381_G1_Element _ -> UplcAst.Type.BLS12_381_G1_ELEMENT;
+      case UplcAst.Const.Bls12_381_G2_Element _ -> UplcAst.Type.BLS12_381_G2_ELEMENT;
+      case UplcAst.Const.Bls12_381_MlResult _ -> UplcAst.Type.BLS12_381_ML_RESULT;
+      case UplcAst.Const.ValueValue _ -> UplcAst.Type.VALUE;
+    };
+  }
+
+  private static void formatType(UplcAst.Type type, StringBuilder sb) {
+    switch (type) {
+      case UplcAst.Type.Ground ground -> sb.append(ground);
+      case UplcAst.Type.ListOf(var element) -> {
+        sb.append("(list ");
+        formatType(element, sb);
+        sb.append(')');
+      }
+      case UplcAst.Type.ArrayOf(var element) -> {
+        sb.append("(array ");
+        formatType(element, sb);
+        sb.append(')');
+      }
+      case UplcAst.Type.PairOf(var first, var second) -> {
+        sb.append("(pair ");
+        formatType(first, sb);
+        sb.append(' ');
+        formatType(second, sb);
+        sb.append(')');
+      }
+    }
+  }
+
+  private static void formatConst(UplcAst.Const c, boolean topLevel, StringBuilder sb) {
+    switch (c) {
+      case UplcAst.Const.IntegerValue(var v) -> sb.append(v);
+      case UplcAst.Const.ByteStringValue(var bytes) -> {
+        sb.append('#');
+        for (byte b : bytes) {
+          sb.append(String.format("%02x", b & 0xff));
+        }
+      }
+      case UplcAst.Const.StringValue(var v) -> {
+        sb.append('"');
+        for (int i = 0; i < v.length(); i++) {
+          char ch = v.charAt(i);
+          switch (ch) {
+            case '"' -> sb.append("\\\"");
+            case '\\' -> sb.append("\\\\");
+            case '\u0007' -> sb.append("\\a");
+            case '\b' -> sb.append("\\b");
+            case '\f' -> sb.append("\\f");
+            case '\n' -> sb.append("\\n");
+            case '\r' -> sb.append("\\r");
+            case '\t' -> sb.append("\\t");
+            case '\u000b' -> sb.append("\\v");
+            case '\u007f' -> sb.append("\\DEL");
+            default -> {
+              if (ch < 0x20) {
+                sb.append('\\').append((int) ch);
+              } else {
+                sb.append(ch);
+              }
+            }
+          }
+        }
+        sb.append('"');
+      }
+      case UplcAst.Const.UnitValue() -> sb.append("()");
+      case UplcAst.Const.BoolValue(var v) -> sb.append(v ? "True" : "False");
+      case UplcAst.Const.DataValue(var cbor) -> {
+        if (topLevel) {
+          sb.append('(');
+        }
+        formatData(cbor, sb);
+        if (topLevel) {
+          sb.append(')');
+        }
+      }
+      case UplcAst.Const.ProtoList(_, var elems) -> {
+        sb.append('[');
+        for (int i = 0; i < elems.size(); i++) {
+          if (i > 0) {
+            sb.append(", ");
+          }
+          formatConst(elems.get(i), false, sb);
+        }
+        sb.append(']');
+      }
+      case UplcAst.Const.ProtoPair(var fst, var snd) -> {
+        sb.append('(');
+        formatConst(fst, false, sb);
+        sb.append(", ");
+        formatConst(snd, false, sb);
+        sb.append(')');
+      }
+      case UplcAst.Const.ProtoArray(_, var elems) -> {
+        sb.append('[');
+        for (int i = 0; i < elems.size(); i++) {
+          if (i > 0) {
+            sb.append(", ");
+          }
+          formatConst(elems.get(i), false, sb);
+        }
+        sb.append(']');
+      }
+      case UplcAst.Const.Bls12_381_G1_Element(var bytes) -> {
+        sb.append("0x");
+        for (byte b : bytes) {
+          sb.append(String.format("%02x", b & 0xff));
+        }
+      }
+      case UplcAst.Const.Bls12_381_G2_Element(var bytes) -> {
+        sb.append("0x");
+        for (byte b : bytes) {
+          sb.append(String.format("%02x", b & 0xff));
+        }
+      }
+      case UplcAst.Const.Bls12_381_MlResult _ -> sb.append("<mlresult>");
+      case UplcAst.Const.ValueValue(var assets) -> {
+        sb.append('[');
+        int i = 0;
+        for (var e : assets.entrySet()) {
+          if (i++ > 0) {
+            sb.append(", ");
+          }
+          sb.append("(#").append(e.getKey()).append(", [");
+          int j = 0;
+          for (var tok : e.getValue().entrySet()) {
+            if (j++ > 0) {
+              sb.append(", ");
+            }
+            sb.append("(#").append(tok.getKey()).append(", ").append(tok.getValue()).append(')');
+          }
+          sb.append("])");
+        }
+        sb.append(']');
+      }
+    }
+  }
+
+  private static void formatData(byte[] cbor, StringBuilder sb) {
+    int kind = BuiltinCbor.classifyData(cbor);
+    switch (kind) {
+      case 1 -> {
+        UplcAst.Const.ProtoPair p = BuiltinCbor.decodeCborConstr(cbor);
+        var tag = ((UplcAst.Const.IntegerValue) p.fst()).value();
+        var fields = ((UplcAst.Const.ProtoList) p.snd()).elements();
+        sb.append("Constr ").append(tag).append(" [");
+        for (int i = 0; i < fields.size(); i++) {
+          if (i > 0) {
+            sb.append(", ");
+          }
+          formatConst(fields.get(i), false, sb);
+        }
+        sb.append(']');
+      }
+      case 2 -> {
+        UplcAst.Const.ProtoList entries = BuiltinCbor.decodeCborMap(cbor);
+        sb.append("Map [");
+        var list = entries.elements();
+        for (int i = 0; i < list.size(); i++) {
+          if (i > 0) {
+            sb.append(", ");
+          }
+          var pair = (UplcAst.Const.ProtoPair) list.get(i);
+          sb.append('(');
+          formatConst(pair.fst(), false, sb);
+          sb.append(", ");
+          formatConst(pair.snd(), false, sb);
+          sb.append(')');
+        }
+        sb.append(']');
+      }
+      case 3 -> {
+        UplcAst.Const.ProtoList elems = BuiltinCbor.decodeCborList(cbor);
+        sb.append("List [");
+        var list = elems.elements();
+        for (int i = 0; i < list.size(); i++) {
+          if (i > 0) {
+            sb.append(", ");
+          }
+          formatConst(list.get(i), false, sb);
+        }
+        sb.append(']');
+      }
+      case 4 -> sb.append("I ").append(BuiltinCbor.decodeCborInteger(cbor));
+      case 5 -> {
+        byte[] bs = BuiltinCbor.decodeCborByteString(cbor);
+        sb.append("B #");
+        for (byte b : bs) {
+          sb.append(String.format("%02x", b & 0xff));
+        }
+      }
+      default -> throw new IllegalStateException("unexpected Data classification: " + kind);
     }
   }
 }

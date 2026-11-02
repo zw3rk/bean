@@ -97,10 +97,11 @@ public final class Builtins {
       List<UplcAst.Const> args,
       CostModelFromFlat.CostModelTemplate variant) {
 
-    if (variant.boundsIntegerArguments()) {
+    int ord = builtin.ordinal();
+    if (HAS_INT_BOUNDS[ord] && variant.boundsIntegerArguments()) {
       checkIntegerBounds(builtin, args);
     }
-    if (variant.boundsByteStringArguments()) {
+    if (HAS_BS_BOUNDS[ord] && variant.boundsByteStringArguments()) {
       checkByteStringBounds(builtin, args);
     }
     return switch (builtin) {
@@ -251,6 +252,67 @@ public final class Builtins {
   // ensurableInteger / ensurableByteString bounds (semantics variants D to G)
   // ===========================================================================
 
+  /**
+   * O(1) filter over {@link #checkIntegerBounds} / {@link #checkByteStringBounds}: indexed by
+   * {@link UplcAst.BuiltinFunction#ordinal()}, so builtins with no bounded argument skip both
+   * switches in two array loads.
+   */
+  private static final boolean[] HAS_INT_BOUNDS =
+      new boolean[UplcAst.BuiltinFunction.values().length];
+
+  private static final boolean[] HAS_BS_BOUNDS =
+      new boolean[UplcAst.BuiltinFunction.values().length];
+
+  static {
+    for (UplcAst.BuiltinFunction b :
+        new UplcAst.BuiltinFunction[] {
+          UplcAst.BuiltinFunction.ADD_INTEGER,
+          UplcAst.BuiltinFunction.SUBTRACT_INTEGER,
+          UplcAst.BuiltinFunction.MULTIPLY_INTEGER,
+          UplcAst.BuiltinFunction.DIVIDE_INTEGER,
+          UplcAst.BuiltinFunction.QUOTIENT_INTEGER,
+          UplcAst.BuiltinFunction.REMAINDER_INTEGER,
+          UplcAst.BuiltinFunction.MOD_INTEGER,
+          UplcAst.BuiltinFunction.LESS_THAN_INTEGER,
+          UplcAst.BuiltinFunction.LESS_THAN_EQUALS_INTEGER,
+          UplcAst.BuiltinFunction.CONS_BYTESTRING
+        }) {
+      HAS_INT_BOUNDS[b.ordinal()] = true;
+    }
+    for (UplcAst.BuiltinFunction b :
+        new UplcAst.BuiltinFunction[] {
+          UplcAst.BuiltinFunction.APPEND_BYTESTRING,
+          UplcAst.BuiltinFunction.EQUALS_BYTESTRING,
+          UplcAst.BuiltinFunction.LESS_THAN_BYTESTRING,
+          UplcAst.BuiltinFunction.LESS_THAN_EQUALS_BYTESTRING,
+          UplcAst.BuiltinFunction.CONS_BYTESTRING,
+          UplcAst.BuiltinFunction.VERIFY_ED25519_SIGNATURE,
+          UplcAst.BuiltinFunction.VERIFY_SCHNORR_SECP256K1_SIGNATURE,
+          UplcAst.BuiltinFunction.BYTE_STRING_TO_INTEGER,
+          UplcAst.BuiltinFunction.SLICE_BYTESTRING,
+          UplcAst.BuiltinFunction.INDEX_BYTESTRING,
+          UplcAst.BuiltinFunction.SHA2_256,
+          UplcAst.BuiltinFunction.SHA3_256,
+          UplcAst.BuiltinFunction.BLAKE2B_256,
+          UplcAst.BuiltinFunction.KECCAK_256,
+          UplcAst.BuiltinFunction.BLAKE2B_224,
+          UplcAst.BuiltinFunction.RIPEMD_160,
+          UplcAst.BuiltinFunction.DECODE_UTF8,
+          UplcAst.BuiltinFunction.BLS12_381_G1_HASH_TO_GROUP,
+          UplcAst.BuiltinFunction.BLS12_381_G2_HASH_TO_GROUP,
+          UplcAst.BuiltinFunction.COMPLEMENT_BYTE_STRING,
+          UplcAst.BuiltinFunction.READ_BIT,
+          UplcAst.BuiltinFunction.COUNT_SET_BITS,
+          UplcAst.BuiltinFunction.FIND_FIRST_SET_BIT,
+          UplcAst.BuiltinFunction.AND_BYTE_STRING,
+          UplcAst.BuiltinFunction.OR_BYTE_STRING,
+          UplcAst.BuiltinFunction.XOR_BYTE_STRING,
+          UplcAst.BuiltinFunction.WRITE_BITS
+        }) {
+      HAS_BS_BOUNDS[b.ordinal()] = true;
+    }
+  }
+
   /** plutus {@code maxBoundByteString} ({@code PlutusCore/Default/Universe/Cardano.hs:17-18}). */
   static final int MAX_BOUND_BYTE_STRING = 65_536;
 
@@ -314,14 +376,14 @@ public final class Builtins {
   private static void boundedInteger(
       UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args, int idx) {
     if (idx < args.size()
-        && args.get(idx) instanceof UplcAst.Const.IntegerValue(var value)
-        && (value.compareTo(MAX_BOUND_INTEGER) > 0 || value.compareTo(MIN_BOUND_INTEGER) < 0)) {
+        && args.get(idx) instanceof UplcAst.Const.IntegerValue iv
+        && DeferredBigInteger.bitLength(iv.rawValue()) > 262_143) {
       throw new CekMachine.CekException(
           builtin
               + ": Integer out of bounds, argument "
               + idx
               + " has "
-              + value.bitLength()
+              + DeferredBigInteger.bitLength(iv.rawValue())
               + " bits (bounds -2^262143 .. 2^262143-1)");
     }
   }
@@ -450,6 +512,9 @@ public final class Builtins {
     checkArgCount(builtinName("addInteger"), args, 2);
     var a = getInteger(args, 0, "addInteger");
     var b = getInteger(args, 1, "addInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(a.longValue() + b.longValue());
+    }
     return UplcAst.Const.IntegerValue.of(a.add(b));
   }
 
@@ -457,14 +522,17 @@ public final class Builtins {
     checkArgCount(builtinName("subtractInteger"), args, 2);
     var a = getInteger(args, 0, "subtractInteger");
     var b = getInteger(args, 1, "subtractInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(a.longValue() - b.longValue());
+    }
     return UplcAst.Const.IntegerValue.of(a.subtract(b));
   }
 
   private static UplcAst.Const multiplyInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("multiplyInteger"), args, 2);
-    var a = getInteger(args, 0, "multiplyInteger");
-    var b = getInteger(args, 1, "multiplyInteger");
-    return UplcAst.Const.IntegerValue.of(a.multiply(b));
+    var a = getRawInteger(args, 0, "multiplyInteger");
+    var b = getRawInteger(args, 1, "multiplyInteger");
+    return UplcAst.Const.IntegerValue.of(DeferredBigInteger.multiply(a, b));
   }
 
   /**
@@ -485,6 +553,9 @@ public final class Builtins {
     var a = getInteger(args, 0, "divideInteger");
     var b = getInteger(args, 1, "divideInteger");
     checkDivisionByZero(b, "divideInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(Math.floorDiv(a.longValue(), b.longValue()));
+    }
 
     // Floor division: truncate toward zero, then adjust if signs differ
     BigInteger[] divAndRem = a.divideAndRemainder(b);
@@ -506,6 +577,9 @@ public final class Builtins {
     var a = getInteger(args, 0, "quotientInteger");
     var b = getInteger(args, 1, "quotientInteger");
     checkDivisionByZero(b, "quotientInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(a.longValue() / b.longValue());
+    }
 
     // Java's BigInteger.divide does truncating division (toward zero)
     return UplcAst.Const.IntegerValue.of(a.divide(b));
@@ -520,6 +594,9 @@ public final class Builtins {
     var a = getInteger(args, 0, "remainderInteger");
     var b = getInteger(args, 1, "remainderInteger");
     checkDivisionByZero(b, "remainderInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(a.longValue() % b.longValue());
+    }
 
     return UplcAst.Const.IntegerValue.of(a.remainder(b));
   }
@@ -533,6 +610,9 @@ public final class Builtins {
     var a = getInteger(args, 0, "modInteger");
     var b = getInteger(args, 1, "modInteger");
     checkDivisionByZero(b, "modInteger");
+    if (a.bitLength() <= 62 && b.bitLength() <= 62) {
+      return UplcAst.Const.IntegerValue.of(Math.floorMod(a.longValue(), b.longValue()));
+    }
 
     // Floor-compatible mod: result has same sign as divisor
     BigInteger modulus = b.abs();
@@ -545,23 +625,23 @@ public final class Builtins {
 
   private static UplcAst.Const equalsInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("equalsInteger"), args, 2);
-    var a = getInteger(args, 0, "equalsInteger");
-    var b = getInteger(args, 1, "equalsInteger");
-    return UplcAst.Const.BoolValue.of(a.equals(b));
+    var a = getRawInteger(args, 0, "equalsInteger");
+    var b = getRawInteger(args, 1, "equalsInteger");
+    return UplcAst.Const.BoolValue.of(DeferredBigInteger.equals(a, b));
   }
 
   private static UplcAst.Const lessThanInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lessThanInteger"), args, 2);
-    var a = getInteger(args, 0, "lessThanInteger");
-    var b = getInteger(args, 1, "lessThanInteger");
-    return UplcAst.Const.BoolValue.of(a.compareTo(b) < 0);
+    var a = getRawInteger(args, 0, "lessThanInteger");
+    var b = getRawInteger(args, 1, "lessThanInteger");
+    return UplcAst.Const.BoolValue.of(DeferredBigInteger.compare(a, b) < 0);
   }
 
   private static UplcAst.Const lessThanEqualsInteger(List<UplcAst.Const> args) {
     checkArgCount(builtinName("lessThanEqualsInteger"), args, 2);
-    var a = getInteger(args, 0, "lessThanEqualsInteger");
-    var b = getInteger(args, 1, "lessThanEqualsInteger");
-    return UplcAst.Const.BoolValue.of(a.compareTo(b) <= 0);
+    var a = getRawInteger(args, 0, "lessThanEqualsInteger");
+    var b = getRawInteger(args, 1, "lessThanEqualsInteger");
+    return UplcAst.Const.BoolValue.of(DeferredBigInteger.compare(a, b) <= 0);
   }
 
   // ===========================================================================
@@ -746,7 +826,7 @@ public final class Builtins {
     }
     // O(1) persistent cons: the head plus a shared view of the tail's elements, materialised
     // only if indexed access (or an array conversion) walks it more than once.
-    return new UplcAst.Const.ProtoList(listType, new ConsList(head, tail.elements()));
+    return new UplcAst.Const.ProtoList(listType, new ConsList(head, tail));
   }
 
   /**
@@ -757,13 +837,34 @@ public final class Builtins {
   static final class ConsList extends java.util.AbstractList<UplcAst.Const> {
     private final UplcAst.Const head;
     private final List<UplcAst.Const> tail;
+    private final UplcAst.Const.ProtoList tailProto;
     private final int size;
     private UplcAst.Const[] flat;
 
     ConsList(UplcAst.Const head, List<UplcAst.Const> tail) {
       this.head = Objects.requireNonNull(head, "element");
       this.tail = tail;
+      this.tailProto = null;
       this.size = Math.addExact(1, tail.size());
+    }
+
+    ConsList(UplcAst.Const head, UplcAst.Const.ProtoList tailProto) {
+      this.head = Objects.requireNonNull(head, "element");
+      this.tailProto = tailProto;
+      this.tail = tailProto.elements();
+      this.size = Math.addExact(1, this.tail.size());
+    }
+
+    UplcAst.Const headVal() {
+      return head;
+    }
+
+    List<UplcAst.Const> tailList() {
+      return tail;
+    }
+
+    UplcAst.Const.ProtoList tailProto() {
+      return tailProto;
     }
 
     @Override
@@ -881,6 +982,97 @@ public final class Builtins {
   }
 
   /**
+   * A persistent drop-prefix view over a list's elements: the first {@code drop} elements skipped
+   * without copying. A view over a view collapses by construction (the root is reused with a summed
+   * offset), and cons spines keep their own {@link ConsList#subList} — so however often a script
+   * drops from the front, indexing and iteration stay O(1) per element instead of degrading with a
+   * chain of JDK subList views. Never mutated after construction (the {@code ProtoList} contract).
+   */
+  static final class DroppedHeadList extends java.util.AbstractList<UplcAst.Const>
+      implements java.util.RandomAccess {
+    private final List<UplcAst.Const> root;
+    private final int drop;
+    private final int size;
+    // Slice 5.3: the only field. ProtoList already stores the element type, so one cachedTail
+    // reference publishes both type and elements atomically (final-field semantics, JLS 17.5).
+    private UplcAst.Const.ProtoList cachedTail;
+
+    private DroppedHeadList(List<UplcAst.Const> root, int drop, int size) {
+      this.root = root;
+      this.drop = drop;
+      this.size = size;
+    }
+
+    /**
+     * The tail of this view as a {@link UplcAst.Const.ProtoList} of {@code elementType}, cached on
+     * first computation so walking a cached {@code Constr}, {@code List} or {@code Map} allocates
+     * one {@code ProtoList} per spine, not per element step.
+     */
+    UplcAst.Const.ProtoList tailProto(UplcAst.Type elementType) {
+      UplcAst.Const.ProtoList t = this.cachedTail;
+      if (t != null
+          && (t.elementType() == elementType || Objects.equals(t.elementType(), elementType))) {
+        return t;
+      }
+      UplcAst.Const.ProtoList p =
+          (size == 1)
+              ? (elementType == UplcAst.Type.DATA
+                  ? BuiltinData.NIL_DATA
+                  : BuiltinData.PAIR_OF_DATA.equals(elementType)
+                      ? BuiltinData.NIL_PAIR_DATA
+                      : new UplcAst.Const.ProtoList(elementType, List.of()))
+              : new UplcAst.Const.ProtoList(
+                  elementType, new DroppedHeadList(root, Math.addExact(drop, 1), size - 1));
+      this.cachedTail = p;
+      return p;
+    }
+
+    /**
+     * Wrap a decoded root element list for caching: empty stays {@link List#of}, an existing view
+     * or cons spine is reused, anything else becomes a zero-drop {@link DroppedHeadList} so its
+     * whole {@code tailList} spine is cached across traversals.
+     */
+    static List<UplcAst.Const> wrapRoot(List<UplcAst.Const> elements) {
+      if (elements.isEmpty()) {
+        return List.of();
+      }
+      if (elements instanceof DroppedHeadList || elements instanceof ConsList) {
+        return elements;
+      }
+      return new DroppedHeadList(elements, 0, elements.size());
+    }
+
+    /** A view of {@code elements} with the first {@code drop} elements removed (no copy). */
+    static List<UplcAst.Const> of(List<UplcAst.Const> elements, int drop) {
+      if (elements instanceof ConsList) {
+        // Cons spines drop in O(1) through their own subList (tail link or spine walk).
+        return elements.subList(drop, elements.size());
+      }
+      if (elements instanceof DroppedHeadList d) {
+        // Collapse by construction: reuse the root with a summed offset, never nest.
+        return new DroppedHeadList(d.root, Math.addExact(d.drop, drop), d.size - drop);
+      }
+      return new DroppedHeadList(elements, drop, elements.size() - drop);
+    }
+
+    @Override
+    public int size() {
+      return size;
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return size == 0;
+    }
+
+    @Override
+    public UplcAst.Const get(int index) {
+      Objects.checkIndex(index, size);
+      return root.get(drop + index);
+    }
+  }
+
+  /**
    * Whether the constant {@code c} is of type {@code type}, compared structurally: a pair by both
    * of its components, a list and an array by their element type (upstream's {@code geqL} on {@code
    * DefaultUniProtoArray `DefaultUniApply` a}, plutus-core PlutusCore/Default/Universe.hs :179-182
@@ -970,9 +1162,21 @@ public final class Builtins {
     checkArgCount(builtinName("tailList"), args, 1);
     var list = getNonEmptyProtoList(args, 0, "tailList");
     // Preserve the element type so a later mkCons onto an emptied list still
-    // unlifts its head as the right type.
-    return new UplcAst.Const.ProtoList(
-        list.elementType(), list.elements().subList(1, list.elements().size()));
+    // unlifts its head as the right type. The drop-prefix view collapses repeated
+    // tailList/dropList by construction instead of chaining JDK subList views.
+    // Slice 5.3: a DroppedHeadList tail reuses (and caches) its ProtoList spine.
+    if (list.elements() instanceof DroppedHeadList d) {
+      return d.tailProto(list.elementType());
+    }
+    // Zero-allocation tail of a cons cell: reuse the ProtoList mkCons stored.
+    if (list.elements() instanceof ConsList cl) {
+      if (cl.tailProto() != null
+          && (cl.tailProto().elementType() == list.elementType()
+              || Objects.equals(cl.tailProto().elementType(), list.elementType()))) {
+        return cl.tailProto();
+      }
+    }
+    return new UplcAst.Const.ProtoList(list.elementType(), DroppedHeadList.of(list.elements(), 1));
   }
 
   private static UplcAst.Const nullList(List<UplcAst.Const> args) {
@@ -1223,6 +1427,19 @@ public final class Builtins {
     return iv.value();
   }
 
+  private static BigInteger getRawInteger(List<UplcAst.Const> args, int idx, String name) {
+    var arg = args.get(idx);
+    if (!(arg instanceof UplcAst.Const.IntegerValue iv)) {
+      throw new IllegalArgumentException(
+          name
+              + ": argument "
+              + idx
+              + " must be IntegerValue, got "
+              + arg.getClass().getSimpleName());
+    }
+    return iv.rawValue();
+  }
+
   static byte[] getByteString(List<UplcAst.Const> args, int idx, String name) {
     var arg = args.get(idx);
     if (!(arg instanceof UplcAst.Const.ByteStringValue bsv)) {
@@ -1370,8 +1587,10 @@ public final class Builtins {
     if (n.bitLength() > 31 || n.intValue() >= size)
       return new UplcAst.Const.ProtoList(list.elementType(), List.of());
     int dropCount = n.intValue();
+    // The drop-prefix view collapses repeated tailList/dropList by construction instead of
+    // chaining JDK subList views (see tailList).
     return new UplcAst.Const.ProtoList(
-        list.elementType(), list.elements().subList(dropCount, list.elements().size()));
+        list.elementType(), DroppedHeadList.of(list.elements(), dropCount));
   }
 
   private static UplcAst.Const lengthOfArray(List<UplcAst.Const> args) {

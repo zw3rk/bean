@@ -1277,7 +1277,7 @@ public final class UplcFlatDecoder {
         while (r.readBit() == 1) {
           elems.add(decodeConstValueRec(r, elem));
         }
-        yield new UplcAst.Const.ProtoList(elem, elems);
+        yield new UplcAst.Const.ProtoList(elem, Builtins.DroppedHeadList.wrapRoot(elems));
       }
       case UplcAst.Type.ArrayOf(var elem) -> {
         List<UplcAst.Const> elems = new ArrayList<>();
@@ -1359,7 +1359,7 @@ public final class UplcFlatDecoder {
   private static UplcAst.Const finishConstList(ValueFrame f) {
     return f.kind == 1
         ? new UplcAst.Const.ProtoArray(f.elem, f.elems)
-        : new UplcAst.Const.ProtoList(f.elem, f.elems);
+        : new UplcAst.Const.ProtoList(f.elem, Builtins.DroppedHeadList.wrapRoot(f.elems));
   }
 
   /** Decode one ground-typed constant value (no nesting: no call-stack recursion here). */

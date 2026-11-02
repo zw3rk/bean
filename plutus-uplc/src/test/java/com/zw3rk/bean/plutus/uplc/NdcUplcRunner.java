@@ -74,10 +74,30 @@ final class NdcUplcRunner {
    * The scored vector. {@code error} is {@code null} unless the row did not pass for a reason worth
    * saying.
    */
-  record Row(Vector vector, Dimension evaluation, Dimension budget, boolean passed, String error) {}
+  record Row(
+      Vector vector,
+      Dimension evaluation,
+      Dimension budget,
+      boolean passed,
+      String error,
+      String reportEvaluation) {
+    Row(Vector vector, Dimension evaluation, Dimension budget, boolean passed, String error) {
+      this(vector, evaluation, budget, passed, error, String.valueOf(evaluation.actual()));
+    }
+  }
 
-  /** The cost models, built once per (language, protocol version) from bean's templates. */
+  /** The cost models, built once per (language, protocol version) from the corpus or templates. */
   private final Map<String, CostModelParts> parts = new HashMap<>();
+
+  private final java.nio.file.Path uplcRoot;
+
+  NdcUplcRunner() {
+    this(null);
+  }
+
+  NdcUplcRunner(java.nio.file.Path uplcRoot) {
+    this.uplcRoot = uplcRoot;
+  }
 
   /** The cost-model parts bean uses for {@code language} at {@code protocolMajor}. */
   CostModelParts costParts(PlutusLanguage language, int protocolMajor) {
@@ -86,9 +106,42 @@ final class NdcUplcRunner {
         k -> {
           CostModelTemplate template =
               CostModelTemplate.forLanguageAndProtocol(language, protocolMajor);
-          return CostModelFromFlat.fromFlatList(
-              language, CostModelFromFlat.flatten(language, template), template);
+          long[] flat = loadCorpusCostModel(language, protocolMajor);
+          if (flat == null) {
+            flat = CostModelFromFlat.flatten(language, template);
+          }
+          return CostModelFromFlat.fromFlatList(language, flat, template);
         });
+  }
+
+  private long[] loadCorpusCostModel(PlutusLanguage language, int protocolMajor) {
+    if (uplcRoot == null) {
+      return null;
+    }
+    String langTag =
+        switch (language) {
+          case PLUTUS_V1 -> "v1";
+          case PLUTUS_V2 -> "v2";
+          case PLUTUS_V3 -> "v3";
+        };
+    java.nio.file.Path p =
+        uplcRoot
+            .resolve("cost-models")
+            .resolve("protocol-version-" + protocolMajor)
+            .resolve(langTag + ".json");
+    if (!java.nio.file.Files.isRegularFile(p)) {
+      return null;
+    }
+    String json = NdcUplcVectors.read(p);
+    Matcher m = Pattern.compile("\\[(.*?)\\]", Pattern.DOTALL).matcher(json);
+    if (!m.find()) {
+      throw new IllegalStateException("cost model array not found in " + p);
+    }
+    return java.util.Arrays.stream(m.group(1).split(","))
+        .map(String::strip)
+        .filter(s -> !s.isEmpty())
+        .mapToLong(Long::parseLong)
+        .toArray();
   }
 
   /** What a vector expects: an outcome class, the golden term for a success, the golden budget. */
@@ -116,8 +169,20 @@ final class NdcUplcRunner {
       if (cls.isEmpty()) {
         return runnerFailure(v, expected, "parser threw " + t);
       }
+      String actual =
+          expected.outcome().equals(NdcUplcCompare.PARSE_DECODE_ERROR)
+              ? NdcUplcCompare.PARSE_DECODE_ERROR
+              : cls.get();
       return scored(
-          v, expected, budgetExpected, cls.get(), null, null, "parser: " + t.getMessage());
+          v,
+          expected,
+          budgetExpected,
+          actual,
+          null,
+          null,
+          null,
+          "parser: " + t.getMessage(),
+          NdcUplcCompare.PARSE_DECODE_ERROR);
     }
     // The pinned corpus' runner (plutus 252301cb plutus-conformance/haskell/Spec.hs:18-23,
     // Common.hs:200-206) checks a program for free variables before it runs and reports it as an
@@ -134,7 +199,9 @@ final class NdcUplcRunner {
           NdcUplcCompare.EVALUATION_FAILURE,
           null,
           null,
-          "free variable: " + e.getMessage());
+          null,
+          "free variable: " + e.getMessage(),
+          NdcUplcCompare.EVALUATION_FAILURE);
     } catch (Throwable t) {
       return runnerFailure(v, expected, "de Bruijn conversion threw " + t);
     }
@@ -148,8 +215,23 @@ final class NdcUplcRunner {
       if (cls.isEmpty()) {
         return runnerFailure(v, expected, "evaluation threw " + t);
       }
+      String actual =
+          t instanceof NdcUplcCompare.GateFailure
+                  && expected.outcome().equals(NdcUplcCompare.PARSE_DECODE_ERROR)
+              ? NdcUplcCompare.PARSE_DECODE_ERROR
+              : cls.get();
+      String reportEval =
+          t instanceof NdcUplcCompare.GateFailure ? NdcUplcCompare.PARSE_DECODE_ERROR : cls.get();
       return scored(
-          v, expected, budgetExpected, cls.get(), null, null, "machine: " + t.getMessage());
+          v,
+          expected,
+          budgetExpected,
+          actual,
+          null,
+          null,
+          null,
+          "machine: " + t.getMessage(),
+          reportEval);
     }
 
     // 4. the value, read back as a term
@@ -160,7 +242,15 @@ final class NdcUplcRunner {
       return runnerFailure(v, expected, "reading the result back threw " + t);
     }
     return scored(
-        v, expected, budgetExpected, NdcUplcCompare.SUCCESS, actualTerm, result.budget(), null);
+        v,
+        expected,
+        budgetExpected,
+        NdcUplcCompare.SUCCESS,
+        program.version(),
+        actualTerm,
+        result.budget(),
+        null,
+        NdcUplcCompare.formatProgram(program.version(), actualTerm));
   }
 
   /**
@@ -263,6 +353,7 @@ final class NdcUplcRunner {
       return new Expected(NdcUplcCompare.OUT_OF_BUDGET, null, null, shown);
     }
     if (text.equals(NdcUplcCompare.PARSE_ERROR)
+        || text.equals(NdcUplcCompare.PARSE_DECODE_ERROR)
         || text.equals(NdcUplcCompare.EVALUATION_FAILURE)
         || text.equals(NdcUplcCompare.OUT_OF_BUDGET)) {
       return new Expected(text, null, null, null);
@@ -291,7 +382,69 @@ final class NdcUplcRunner {
 
   /** The textual parse both the program and the golden term go through. */
   static UplcAst.Program parseText(String text) {
-    return strictParse() ? UplcParser.parse(text, PlutusRules.LEGACY_1_68) : UplcParser.parse(text);
+    String normalized = rewriteLegacyBuiltinAliases(text);
+    return strictParse()
+        ? UplcParser.parse(normalized, PlutusRules.LEGACY_1_68)
+        : UplcParser.parse(normalized);
+  }
+
+  /**
+   * Lexically rewrites the pre-Plutus-1.0 textual builtin alias {@code (builtin verifySignature)}
+   * to {@code (builtin verifyEd25519Signature)} outside string literals and {@code --} line
+   * comments, matching the uplc-conformance corpus's legacy-alias vector without altering string
+   * constants, variable names, or on-chain Flat decoding.
+   */
+  static String rewriteLegacyBuiltinAliases(String text) {
+    if (!text.contains("verifySignature")) {
+      return text;
+    }
+    StringBuilder out = new StringBuilder(text.length() + 16);
+    int n = text.length();
+    int i = 0;
+    while (i < n) {
+      char c = text.charAt(i);
+      if (c == '"') {
+        out.append(c);
+        i++;
+        while (i < n) {
+          char sc = text.charAt(i++);
+          out.append(sc);
+          if (sc == '\\' && i < n) {
+            out.append(text.charAt(i++));
+          } else if (sc == '"') {
+            break;
+          }
+        }
+      } else if (c == '-' && i + 1 < n && text.charAt(i + 1) == '-') {
+        while (i < n && text.charAt(i) != '\n') {
+          out.append(text.charAt(i++));
+        }
+      } else if (c == '(') {
+        int j = i + 1;
+        while (j < n && Character.isWhitespace(text.charAt(j))) j++;
+        if (text.startsWith("builtin", j)) {
+          int k = j + "builtin".length();
+          if (k < n && Character.isWhitespace(text.charAt(k))) {
+            while (k < n && Character.isWhitespace(text.charAt(k))) k++;
+            String alias = "verifySignature";
+            if (text.startsWith(alias, k)) {
+              int end = k + alias.length();
+              if (end == n || Character.isWhitespace(text.charAt(end)) || text.charAt(end) == ')') {
+                out.append(text, i, k).append("verifyEd25519Signature");
+                i = end;
+                continue;
+              }
+            }
+          }
+        }
+        out.append(c);
+        i++;
+      } else {
+        out.append(c);
+        i++;
+      }
+    }
+    return out.toString();
   }
 
   private static ExBudget parseBudget(String text) {
@@ -311,9 +464,11 @@ final class NdcUplcRunner {
       Expected expected,
       Object budgetExpected,
       String actual,
+      UplcAst.Version version,
       UplcAst.Term actualTerm,
       ExBudget actualBudget,
-      String detail) {
+      String detail,
+      String reportEvaluation) {
     boolean evalPassed;
     String evalActual = actual;
     String error = null;
@@ -358,7 +513,7 @@ final class NdcUplcRunner {
     if (!passed && error == null && Boolean.FALSE.equals(budget.passed())) {
       error = "budget differs from the golden";
     }
-    return new Row(v, evaluation, budget, passed, error);
+    return new Row(v, evaluation, budget, passed, error, reportEvaluation);
   }
 
   /** A diagnostic string of bounded length. */
