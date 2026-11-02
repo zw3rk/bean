@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -27,8 +29,13 @@ import java.util.Set;
 
 /**
  * The positional Conway {@code PParams} array (the snapshot and N2C encoding, 31 elements; a
- * Dijkstra array is longer) as the RATIFY-enact shadow reads it: which positions two arrays differ
- * in, and one flat column per value for the offline check against Koios {@code epoch_params}.
+ * Dijkstra array is longer and keeps positions 0 to 30) as the RATIFY-enact shadow reads it: which
+ * positions two arrays differ in, and one flat column per value for the offline check against Koios
+ * {@code epoch_params}.
+ *
+ * <p>Every container may be definite- or indefinite-length: the Haskell node writes the cost-model
+ * lists indefinite ({@code 0x9f ... 0xff}), bean may write them definite. Two arrays are compared
+ * by value; an encoding-only difference is reported apart.
  *
  * <p>The column names are Koios's ({@code epoch_params}, which follows db-sync's {@code
  * epoch_param} table). The offline checker reports a column Koios does not return as unchecked, so
@@ -73,12 +80,20 @@ final class RatifyShadowPParams {
     "minFeeRefScriptCostPerByte"
   };
 
+  static final int KEY_DEPOSIT = 5;
+  static final int COST_MODELS = 15;
+  static final int GOV_ACTION_DEPOSIT = 27;
+  static final int DREP_DEPOSIT = 28;
+
   /**
-   * Positions whose value the chain evidence ({@link RatifyShadowEvidence}) can test in-node: fee
-   * coefficients, sizes, deposits, cost models, prices and execution-unit caps. A change in any
-   * other position is visible only to the offline check.
+   * Positions the chain evidence ({@link RatifyShadowEvidence}) can confirm EXACTLY in-node:
+   * keyDeposit, the cost models (per language), govActionDeposit and dRepDeposit. The bounds (fee
+   * coefficients, sizes, prices, execution-unit caps) are one-sided: they catch a too-strict value
+   * but never confirm one. A change in any position outside this set is confirmed only by the
+   * offline check.
    */
-  static final Set<Integer> OBSERVABLE = Set.of(0, 1, 3, 5, 15, 16, 17, 18, 21, 27, 28);
+  static final Set<Integer> EXACT =
+      Set.of(KEY_DEPOSIT, COST_MODELS, GOV_ACTION_DEPOSIT, DREP_DEPOSIT);
 
   /** The Koios column names, in CSV order, each with the position it is read from. */
   static final List<String> COLUMNS;
@@ -160,18 +175,15 @@ final class RatifyShadowPParams {
   }
 
   /**
-   * The raw CBOR of each top-level element of {@code pp}.
+   * The raw CBOR of each top-level element of {@code pp}, definite- or indefinite-length.
    *
-   * @throws RuntimeException when {@code pp} is not a definite CBOR array
+   * @throws RuntimeException when {@code pp} is not a CBOR array
    */
   static List<byte[]> elements(byte[] pp) {
     CborReader r = new CborReader(MemorySegment.ofArray(pp));
     long n = r.readArrayHeader();
-    if (n < 0) {
-      throw new IllegalArgumentException("not a definite array");
-    }
-    List<byte[]> out = new ArrayList<>((int) Math.min(n, 128));
-    for (long i = 0; i < n; i++) {
+    List<byte[]> out = new ArrayList<>();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       long start = r.position();
       r.skipValue();
       out.add(r.copyBytes(start, r.position()));
@@ -180,10 +192,23 @@ final class RatifyShadowPParams {
   }
 
   /**
-   * The positions in which {@code a} and {@code b} differ, by byte comparison of each element; a
-   * position present in only one counts. Null when either is unreadable.
+   * The positions whose VALUES differ between {@code a} and {@code b} (each element re-encoded in
+   * one canonical form first, so an indefinite and a definite list of the same numbers are equal);
+   * a position present in only one counts. Null when either is unreadable.
    */
   static List<Integer> differingPositions(byte[] a, byte[] b) {
+    return compare(a, b, true);
+  }
+
+  /**
+   * The positions whose BYTES differ while their values agree: an encoding difference only. Null
+   * when either is unreadable.
+   */
+  static List<Integer> encodingOnlyPositions(byte[] a, byte[] b) {
+    return compare(a, b, false);
+  }
+
+  private static List<Integer> compare(byte[] a, byte[] b, boolean byValue) {
     if (a == null || b == null) {
       return null;
     }
@@ -192,7 +217,15 @@ final class RatifyShadowPParams {
       List<byte[]> y = elements(b);
       List<Integer> out = new ArrayList<>();
       for (int i = 0; i < Math.max(x.size(), y.size()); i++) {
-        if (i >= x.size() || i >= y.size() || !Arrays.equals(x.get(i), y.get(i))) {
+        if (i >= x.size() || i >= y.size()) {
+          if (byValue) {
+            out.add(i);
+          }
+          continue;
+        }
+        boolean sameBytes = Arrays.equals(x.get(i), y.get(i));
+        boolean sameValue = sameBytes || Arrays.equals(canonical(x.get(i)), canonical(y.get(i)));
+        if (byValue ? !sameValue : sameValue && !sameBytes) {
           out.add(i);
         }
       }
@@ -200,6 +233,60 @@ final class RatifyShadowPParams {
     } catch (RuntimeException unreadable) {
       return null;
     }
+  }
+
+  /**
+   * {@code item} re-encoded with definite lengths everywhere, integers in their shortest form and
+   * indefinite strings joined. Map entries keep their wire order. Floats and the other simple
+   * values keep their raw bytes.
+   */
+  static byte[] canonical(byte[] item) {
+    CborReader r = new CborReader(MemorySegment.ofArray(item));
+    CborWriter w = new CborWriter();
+    canonical(r, w);
+    return w.toByteArray();
+  }
+
+  private static void canonical(CborReader r, CborWriter w) {
+    switch (r.peekMajorType()) {
+      case 0, 1 -> w.writeInteger(r.readBigInteger());
+      case 2 -> w.writeBytes(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      case 3 -> w.writeText(r.readTextString());
+      case 4 -> {
+        long n = r.readArrayHeader();
+        List<byte[]> items = new ArrayList<>();
+        for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+          items.add(canonicalItem(r));
+        }
+        w.writeArrayHeader(items.size());
+        items.forEach(w::writeEncoded);
+      }
+      case 5 -> {
+        long n = r.readMapHeader();
+        List<byte[]> items = new ArrayList<>();
+        for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+          items.add(canonicalItem(r));
+          items.add(canonicalItem(r));
+        }
+        w.writeMapHeader(items.size() / 2);
+        items.forEach(w::writeEncoded);
+      }
+      case 6 -> {
+        w.writeTag(r.readTag());
+        canonical(r, w);
+      }
+      default -> {
+        long start = r.position();
+        r.skipValue();
+        w.writeEncoded(r.copyBytes(start, r.position()));
+      }
+    }
+  }
+
+  private static byte[] canonicalItem(CborReader r) {
+    CborWriter inner = new CborWriter();
+    canonical(r, inner);
+    return inner.toByteArray();
   }
 
   /** {@code positions} as names joined by {@code |}, {@code none} when empty. */
@@ -221,6 +308,34 @@ final class RatifyShadowPParams {
   }
 
   /**
+   * The Koios columns that carry {@code positions}, joined by {@code |}. A position with no column
+   * (a Dijkstra key beyond 30) is named {@code idx<n>}, which Koios never returns, so the offline
+   * check can not pass it as compared. {@code none} when empty, {@code unknown} when null.
+   */
+  static String columnsOf(List<Integer> positions) {
+    if (positions == null) {
+      return "unknown";
+    }
+    if (positions.isEmpty()) {
+      return "none";
+    }
+    List<String> out = new ArrayList<>();
+    for (int p : positions) {
+      boolean any = false;
+      for (Map.Entry<String, int[]> c : COLUMN_PATH.entrySet()) {
+        if (c.getValue()[0] == p) {
+          out.add(c.getKey());
+          any = true;
+        }
+      }
+      if (!any) {
+        out.add("idx" + p);
+      }
+    }
+    return String.join("|", out);
+  }
+
+  /**
    * One value per {@link #COLUMNS} entry: an integer in decimal, a rational as {@code n/d}, a cost
    * model as its coefficients joined by spaces, empty when the array does not carry it. All empty
    * when {@code pp} is unreadable.
@@ -238,7 +353,7 @@ final class RatifyShadowPParams {
       String v = "";
       if (path[0] < el.size()) {
         try {
-          v = render(el.get(path[0]), path.length > 1 ? path[1] : -1, path[0] == 15);
+          v = render(el.get(path[0]), path.length > 1 ? path[1] : -1, path[0] == COST_MODELS);
         } catch (RuntimeException unreadable) {
           v = "";
         }
@@ -259,12 +374,12 @@ final class RatifyShadowPParams {
     }
     if (map) {
       long pairs = r.readMapHeader();
-      for (long i = 0; i < pairs; i++) {
+      for (long i = 0; pairs < 0 ? !r.tryReadBreak() : i < pairs; i++) {
         long lang = r.readUInt();
         if (lang == sub) {
           long n = r.readArrayHeader();
           StringBuilder s = new StringBuilder();
-          for (long j = 0; j < n; j++) {
+          for (long j = 0; n < 0 ? !r.tryReadBreak() : j < n; j++) {
             if (j > 0) {
               s.append(' ');
             }
@@ -277,7 +392,7 @@ final class RatifyShadowPParams {
       return "";
     }
     long n = r.readArrayHeader();
-    for (long i = 0; i < n; i++) {
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       if (i == sub) {
         return value(r);
       }
@@ -286,22 +401,22 @@ final class RatifyShadowPParams {
     return "";
   }
 
-  /** An unsigned or negative integer in decimal, or a tag-30 rational as {@code n/d}. */
+  /** An integer in decimal, or a tag-30 rational as {@code n/d}. */
   private static String value(CborReader r) {
     int major = r.peekMajorType();
-    if (major == 0) {
-      return Long.toUnsignedString(r.readUInt());
-    }
-    if (major == 1) {
-      return Long.toString(r.readInt());
+    if (major == 0 || major == 1) {
+      return r.readBigInteger().toString();
     }
     if (major == 6) {
       long tag = r.readTag();
       if (tag == 30) {
-        r.readArrayHeader();
-        String n = Long.toUnsignedString(r.readUInt());
-        String d = Long.toUnsignedString(r.readUInt());
-        return n + "/" + d;
+        long n = r.readArrayHeader();
+        String num = r.readBigInteger().toString();
+        String den = r.readBigInteger().toString();
+        if (n < 0 && !r.tryReadBreak()) {
+          throw new IllegalArgumentException("a rational of more than two items");
+        }
+        return num + "/" + den;
       }
     }
     throw new IllegalArgumentException("not a scalar (major " + major + ")");

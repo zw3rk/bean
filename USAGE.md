@@ -596,65 +596,85 @@ RATIFY monitor's enacted parameters reach the served pparams (N2C `GetCurrentPPa
 validator, the mempool and the forge only for the protocol major. The other parameters stay at the
 snapshot's values. With the flag the whole array is applied (and σ takes the reward parameters).
 The flag is to become the default only after this shadow shows zero disagreements with the chain
-over at least 3 epoch boundaries.
+over at least 3 consecutive epoch boundaries.
 
 At each boundary the shadow records the array the flag would apply (the array the monitor hands its
-enact consumer), whether it decodes as the flag's sink decodes it, the positions where it differs
-from the served array (`flip_changes`: what the flip changes today), the enacted and expired ids, the
-enacted roots, the committee, the constitution's guardrails and the treasury of the boundary's
-freeze. It then judges every adopted Conway block of that epoch against that array. Nothing reads its
-result: the enactment is unchanged (major only unless the flag is set).
+enact consumer), whether it decodes as the flag's sink decodes it, the positions whose value differs
+from the served array (`flip_changes`: what the flip changes today; positions that differ only in
+encoding, such as an indefinite against a definite cost-model list, are listed apart as
+`encoding_only`), the enacted and expired ids, the enacted roots, the committee, the constitution's
+guardrails and the treasury of the boundary's freeze. It then judges every adopted Conway block of
+that epoch against that array. Nothing reads its result: the enactment is unchanged (major only
+unless the flag is set).
 
 - `-Dcardano.bean.ratify.shadow=false` switches it off (default on). Boot line:
   `RATIFY-ENACT-SHADOW armed: ratify.enact=<flag> served=n2c evidence=... csv=<path>`, or
   `RATIFY-ENACT-SHADOW not armed: <reason>`.
 - `-Dcardano.bean.ratify.shadow.csv=<path>` sets the CSV path (default `<db>/ratify-enact-shadow.csv`).
 - Chain evidence, per transaction of an adopted block (each block passed the network's own rules):
-  - `cost_models` (exact): the shadow's cost models reproduce the transaction's `script_data_hash`
-    for some language set. `mismatch` counts only when the served cost models reproduce it and the
-    shadow's do not. `unresolved` is neither reproducing it.
-  - `deposits` (exact): Conway stake registrations, DRep registrations and proposals (valid
-    transactions) declare exactly `keyDeposit`, `dRepDeposit` and `govActionDeposit`.
+  - `cost_models` (exact, per language): the shadow's cost models reproduce a Plutus transaction's
+    `script_data_hash` for some language set, which confirms those languages. `mismatch` counts only
+    when the served cost models reproduce it and the shadow's do not; `unresolved` is neither
+    reproducing it. A transaction without redeemers binds no cost model and is not counted.
+  - `deposits` (exact, per parameter): Conway stake registrations, DRep registrations and proposals
+    (valid transactions) declare exactly `keyDeposit`, `dRepDeposit` and `govActionDeposit`.
   - `bounds` (one-sided): fee at least `minFeeA * size + minFeeB` plus the execution-unit price; size,
     execution units and collateral inputs within their caps. A violation that the served array shares
-    is counted as `control` (a probe artefact), not a disagreement. A too-loose shadow is not seen.
+    is counted as `control` (a probe artefact); without a served array a violation is `unresolved`.
+    A too-loose shadow is not seen.
+- Only `keyDeposit`, `costModels`, `govActionDeposit` and `dRepDeposit` can be confirmed in the node.
+  Every other changed key, including the one-sided ones, is listed as `offline_only` and is
+  confirmed only by the offline check.
 - Log at each boundary: `RATIFY-ENACT-SHADOW boundary epoch=<e> slot=<s> pparams=<hash> pv=<m.n>
-  enacted=<n> expired=<n> flip_changes=<keys|none> offline_only=<keys|none> treasury=<t>
-  committee=<hash> constitution=<guardrails|none|unknown> decode=ok`. `offline_only` lists the
-  changed keys no in-node evidence can test (reward parameters, thresholds, committee and governance
-  terms, `eMax`, `poolDeposit`, `minPoolCost`, `coinsPerUTxOByte`, ...).
+  enacted=<n> expired=<n> flip_changes=<keys|none> offline_only=<keys|none> encoding_only=<keys|none>
+  treasury=<t> committee=<hash> constitution=<guardrails|none|unknown> decode=ok`.
 - Log when an epoch closes (at the next boundary): `RATIFY-ENACT-SHADOW epoch=<e> verdict=<v>
-  cost_models=<v>(match/mismatch/unresolved) deposits=<v>(agree/disagree) bounds=<v>(ok/violation/control)
-  decode=ok blocks=<n> txs=<n> undecoded_blocks=<n> dropped=<n> flip_changes=<keys> pparams=<hash>
-  clean_epochs=<n>`, WARNING with up to 5 `[ratify-enact-shadow]` examples when it disagrees. A
-  boundary the monitor did not tally logs `RATIFY-ENACT-SHADOW epoch=<e> SKIPPED` and resets the
-  streak.
+  cost_models=<v>(match/mismatch/unresolved) deposits=<v>(agree/disagree)
+  bounds=<v>(ok/violation/control/unresolved) decode=ok blocks=<n> txs=<n> undecoded_blocks=<n>
+  dropped=<n> flip_changes=<keys> uncovered=<keys|none> pparams=<hash> clean_epochs=<n>`, WARNING with
+  up to 5 `[ratify-enact-shadow]` examples when it disagrees. A boundary the monitor did not tally
+  logs `RATIFY-ENACT-SHADOW epoch=<e> SKIPPED`.
 - Epoch verdict: `disagree` if any component disagrees or the array does not decode; else
-  `unresolved` if a cost model was unresolved or a block was dropped or undecodable; else `agree`
-  only on exact evidence (cost models or deposits); else `unobserved`. `clean_epochs` counts
-  consecutive `agree` epochs; `disagree` or a skipped boundary resets it; `unresolved` and
-  `unobserved` leave it.
-- Metrics (`bean_ratify_enact_shadow_`): `enabled`, `ratify_enact`, `boundaries_total`,
+  `unresolved` if a cost model or a bound was unresolved, or a block of the epoch was dropped or
+  undecodable; else `agree` when there is exact evidence (cost models or deposits) AND every changed
+  key the node can confirm was confirmed in that epoch (each changed cost-model language by a
+  reproduced Plutus hash using it, each changed deposit by a declaration; `uncovered` names the ones
+  that were not); else `unobserved`.
+- `clean_epochs` is strict: it counts consecutive `agree` epochs. Any other verdict, a skipped
+  boundary or a gap in the epochs resets it to 0.
+- Metrics (`bean_ratify_enact_shadow_`): `enabled`, `disabled`, `ratify_enact`, `boundaries_total`,
   `skipped_boundaries_total`, `rolled_back_epochs_total`, `decode_failures_total`,
   `epochs_total{verdict}`, `component_epochs_total{component,verdict}`,
   `evidence_total{check,result}`, `clean_epochs`, `last_disagree_epoch`, `last_closed_epoch`,
   `flip_changes_keys`, `flip_change_epochs_total`, `flip_offline_only_epochs_total`,
-  `blocks_judged_total`, `blocks_skipped_total{reason}`, `dropped_total`, `errors_total`,
-  `queue_depth`, and the cost counters `tap_nanos_total` and `boundary_tap_nanos_total` (follow
-  thread), `worker_block_nanos_total` and `worker_boundary_nanos_total` (worker). Counters are
-  cumulative: read marginal rates between scrapes.
-- The worker holds at most 256 blocks; a drop leaves the epoch `unresolved`. A rollback inside an
-  epoch keeps the evidence of the rolled-back blocks (each passed the rules of the node that made
-  it); a rollback below the open epoch discards that epoch, and the re-crossing records it again.
-- CSV: one row per closed epoch with the verdicts, the evidence counts, the hashes, the enacted ids,
-  the treasury, every parameter in its Koios `epoch_params` column (rationals as `n/d`, cost models
-  as space-separated coefficients) and the full array as `pparams_cbor`.
+  `uncovered_epochs_total`, `encoding_only_epochs_total`, `blocks_judged_total`,
+  `blocks_skipped_total{reason}`, `dropped_total`, `errors_total`, `queue_depth`, and the cost
+  counters `tap_nanos_total` and `boundary_tap_nanos_total` (follow thread),
+  `worker_block_nanos_total` and `worker_boundary_nanos_total` (worker). Counters are cumulative:
+  read marginal rates between scrapes.
+- The worker holds at most 256 blocks. A drop is charged to the epoch whose block was dropped (the
+  count is read on the follow thread at each boundary) and leaves that epoch `unresolved`. A
+  rollback inside an epoch keeps the evidence of the rolled-back blocks (each passed the rules of the
+  node that made it); a rollback below the open epoch discards that epoch, and the re-crossing records
+  it again.
+- A diagnostic never takes the node down: any throwable in the shadow except a `VirtualMachineError`
+  (out of memory, stack overflow, internal error) disables it, logs `RATIFY-ENACT-SHADOW disabled`
+  at ERROR with the stack, and sets `disabled 1`. The node carries on; the shadow counts nothing more
+  until a restart.
+- CSV: one row per epoch (a re-closed epoch, after a rollback or a restart, replaces its row; a file
+  with another header is moved to `<name>.1`) with the verdicts, the evidence counts, the hashes,
+  `flip_changes`, `flip_changes_columns`, `flip_offline_only`, `flip_encoding_only`, `uncovered`,
+  the enacted ids, the treasury, every parameter in its Koios `epoch_params` column (rationals as
+  `n/d`, cost models as space-separated coefficients) and the full array as `pparams_cbor`.
 - Offline check against Koios (run by an operator, never by the node):
-  `python3 scripts/ratify-shadow-check.py --csv <db>/ratify-enact-shadow.csv --network <net>`
-  (`--koios-dir <dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and
-  `proposal_list.json` instead). It prints `AGREE` or `DISAGREE` per epoch with the differing and
-  unchecked columns and exits 1 on any disagreement. The treasury compare is a lead, not a blocker:
-  the CSV's treasury is the boundary freeze's.
+  `make ratify-shadow-check CSV=<db>/ratify-enact-shadow.csv NET=<mainnet|preprod|preview>`
+  (`KOIOS_DIR=<dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and `proposal_list.json`
+  instead; tests: `make ratify-shadow-check-test`). Per epoch it prints `AGREE`, `DISAGREE` (a
+  compared column or the enacted ids differ) or `UNCHECKED` (nothing differs, but a column the flip
+  changes was not compared), with the differing columns and every parameter column Koios did not
+  return as `unchecked=`. Cost models are matched by language key, never by dict order. Exit 0 all
+  agree, 1 a disagreement, 3 an unchecked epoch. The treasury compare is a lead, not a verdict: the
+  CSV's treasury is the boundary freeze's.
 - Truth source per network. Mainnet, preview, preprod: no Haskell node is wired for an automatic
   comparison; the in-node chain evidence above plus the offline Koios check. magic-164 (Leios):
   Dijkstra blocks are not judged (`blocks_skipped_total{reason="not_conway"}`) and `cardano-cli`
@@ -664,11 +684,11 @@ result: the enactment is unchanged (major only unless the flag is set).
   Plutus, 50 runs, both cost-model sides unresolved, so every language subset was tried): follow
   thread about 7 us per block (copy and enqueue), worker about 5.8 ms per block, about 0.7 ms per
   boundary. Not measured on a live node yet: read the cost counters from the first scrapes.
-- **Flip criterion.** `clean_epochs >= 3` over consecutive boundaries with traffic; in those
-  epochs `dropped_total`, `decode_failures_total`, `skipped_boundaries_total` unchanged and every
-  `evidence_total{result=~"mismatch|disagree|violation"}` unchanged; and `scripts/ratify-shadow-check.py`
-  `AGREE` for the same epochs. An epoch whose `offline_only` is not `none` counts only once the offline
-  check agrees with it. The flip itself is an owner decision.
+- **Flip criterion.** `clean_epochs >= 3` (strictly consecutive `agree` epochs); in those epochs
+  `dropped_total`, `decode_failures_total`, `skipped_boundaries_total` and `disabled` unchanged and
+  every `evidence_total{result=~"mismatch|disagree|violation"}` unchanged; and
+  `make ratify-shadow-check` `AGREE` (exit 0) for the same epochs, which also covers every
+  `offline_only` key. The flip itself is an owner decision.
 
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 

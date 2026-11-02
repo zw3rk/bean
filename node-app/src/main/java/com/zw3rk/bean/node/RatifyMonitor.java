@@ -343,7 +343,9 @@ public final class RatifyMonitor implements BlockSink {
               stored == null ? null : stored.committee(),
               treasury,
               served == null ? null : served.clone()));
-    } catch (RuntimeException shadowOnly) {
+    } catch (VirtualMachineError fatal) {
+      throw fatal;
+    } catch (Throwable shadowOnly) {
       LOG.log(
           System.Logger.Level.DEBUG, "RATIFY-monitor: shadow boundary tap failed: " + shadowOnly);
     }
@@ -354,7 +356,9 @@ public final class RatifyMonitor implements BlockSink {
     if (tap != null) {
       try {
         tap.skipped(epoch, point.slot());
-      } catch (RuntimeException shadowOnly) {
+      } catch (VirtualMachineError fatal) {
+        throw fatal;
+      } catch (Throwable shadowOnly) {
         // shadow only
       }
     }
@@ -2349,7 +2353,9 @@ public final class RatifyMonitor implements BlockSink {
       if (tap != null) {
         try {
           tap.block(point, rawBlock);
-        } catch (RuntimeException shadowOnly) {
+        } catch (VirtualMachineError fatal) {
+          throw fatal;
+        } catch (Throwable shadowOnly) {
           // shadow only: it never costs the follow loop a block
         }
       }
@@ -2538,7 +2544,9 @@ public final class RatifyMonitor implements BlockSink {
       if (tap != null) {
         try {
           tap.rolledBack(epochs.epochOf(point.slot()));
-        } catch (RuntimeException shadowOnly) {
+        } catch (VirtualMachineError fatal) {
+          throw fatal;
+        } catch (Throwable shadowOnly) {
           // shadow only
         }
       }

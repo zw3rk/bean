@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
@@ -38,14 +37,16 @@ import java.util.Set;
  * the parameters the network enacted. Three kinds of evidence follow:
  *
  * <ul>
- *   <li><b>Cost models (exact).</b> A transaction's {@code script_data_hash} binds the cost models
- *       of the languages it runs (UTXOW {@code PPViewHashesDontMatch}). If the shadow's cost models
- *       reproduce the declared hash for some set of languages, those models are the network's. The
- *       language set needs the spent scripts, which a block alone does not carry, so every subset
- *       of the known languages is tried: a match on a wrong model would be a hash collision.
- *   <li><b>Deposits (exact).</b> A Conway stake registration, a DRep registration and a proposal
- *       each declare a deposit that must equal {@code keyDeposit}, {@code dRepDeposit} and {@code
- *       govActionDeposit} (DELEG {@code IncorrectDepositDELEG}, GOVCERT {@code
+ *   <li><b>Cost models (exact, per language).</b> A Plutus transaction's {@code script_data_hash}
+ *       binds the cost models of the languages it runs (UTXOW {@code PPViewHashesDontMatch}). If
+ *       the shadow's models reproduce the declared hash for a language set, those languages' models
+ *       are the network's: a match on a wrong model would be a hash collision. The set needs the
+ *       spent scripts, which a block alone does not carry, so every subset of the known languages
+ *       is tried. A transaction without redeemers binds no cost model (its language views are
+ *       empty) and is no cost-model evidence.
+ *   <li><b>Deposits (exact, per parameter).</b> A Conway stake registration, a DRep registration
+ *       and a proposal declare a deposit that must equal {@code keyDeposit}, {@code dRepDeposit}
+ *       and {@code govActionDeposit} (DELEG {@code IncorrectDepositDELEG}, GOVCERT {@code
  *       ConwayDRepIncorrectDeposit}, GOV {@code ProposalDepositIncorrect}). Valid transactions
  *       only: the ledger runs those rules only when {@code is_valid}.
  *   <li><b>Bounds (one-sided).</b> The fee is at least {@code minFeeA * size + minFeeB} plus the
@@ -55,9 +56,10 @@ import java.util.Set;
  *       violation proves the shadow too strict; a looser shadow is not seen here.
  * </ul>
  *
- * <p>Each check also runs on the control (the served parameters, which the block validator used). A
- * cost-model or bound failure that the control shares is an artefact of this probe, not a
- * difference in the parameters: it is counted apart and never as a disagreement.
+ * <p>Cost-model and bound failures run again on the control (the served parameters, which the block
+ * validator used). A failure the control shares is an artefact of this probe, not a difference in
+ * the parameters, and is never a disagreement. Without a control (no served state) such a failure
+ * proves nothing and is counted unresolved.
  *
  * <p>Pure: nothing here holds state beyond the {@link Tally} it is handed.
  */
@@ -67,6 +69,9 @@ final class RatifyShadowEvidence {
 
   /** At most this many examples are kept per epoch. */
   static final int EXAMPLES = 5;
+
+  /** The number of Plutus languages a cost-model map can carry (V1 to V4). */
+  static final int LANGUAGES = WitnessSet.PlutusScript.Language.values().length;
 
   /** The evidence of one epoch. Not thread-safe: the shadow's worker owns it. */
   static final class Tally {
@@ -81,6 +86,16 @@ final class RatifyShadowEvidence {
     long boundsOk;
     long boundsViolation;
     long boundsControl;
+    long boundsUnresolved;
+
+    /** Per language ordinal: Plutus transactions whose hash the shadow reproduced with it. */
+    final long[] languageConfirmed = new long[LANGUAGES];
+
+    /** Agreeing declarations of keyDeposit, dRepDeposit and govActionDeposit. */
+    long keyDepositAgree;
+
+    long dRepDepositAgree;
+    long govActionDepositAgree;
     final List<String> examples = new ArrayList<>();
 
     void example(String line) {
@@ -123,24 +138,33 @@ final class RatifyShadowEvidence {
       if (bt.valid()) {
         deposits(bt, shadow, t);
       }
-      String txId = hex(bt.tx().txId());
       String violated = boundViolated(bt, mem, steps, shadow);
       if (violated == null) {
         t.boundsOk++;
-      } else if (control != null && boundViolated(bt, mem, steps, control) != null) {
-        t.boundsControl++;
       } else {
-        t.boundsViolation++;
-        t.example("bound " + violated + " tx=" + txId);
+        bound(
+            t,
+            control == null ? null : boundViolated(bt, mem, steps, control) != null,
+            violated + " tx=" + hex(bt.tx().txId()));
       }
     }
     if (exceedsBlockExUnits(blockMem, blockSteps, shadow)) {
-      if (control != null && exceedsBlockExUnits(blockMem, blockSteps, control)) {
-        t.boundsControl++;
-      } else {
-        t.boundsViolation++;
-        t.example("bound maxBlockExUnits mem=" + blockMem + " steps=" + blockSteps);
-      }
+      bound(
+          t,
+          control == null ? null : exceedsBlockExUnits(blockMem, blockSteps, control),
+          "maxBlockExUnits mem=" + blockMem + " steps=" + blockSteps);
+    }
+  }
+
+  /** A bound the shadow fails: an artefact when the control fails it too, unknown without one. */
+  private static void bound(Tally t, Boolean controlFails, String what) {
+    if (controlFails == null) {
+      t.boundsUnresolved++;
+    } else if (controlFails) {
+      t.boundsControl++;
+    } else {
+      t.boundsViolation++;
+      t.example("bound " + what);
     }
   }
 
@@ -155,49 +179,45 @@ final class RatifyShadowEvidence {
       Tally t) {
     byte[] body = bt.bodyBytes();
     byte[] wits = bt.witnessBytes();
-    if (body == null || wits == null) {
+    if (body == null || wits == null || bt.witnessSet().redeemers().isEmpty()) {
+      // No redeemers: the language views are empty and the hash binds no cost model.
       return;
     }
-    boolean scripts = !bt.witnessSet().redeemers().isEmpty();
-    byte[] declared;
-    try {
-      declared = ConwayTx.scriptDataHash(body);
-    } catch (RuntimeException unreadable) {
-      return;
-    }
-    if (declared == null && !scripts) {
-      return; // nothing is bound: no evidence either way
-    }
-    Boolean shadowMatch = reproduces(body, wits, scripts, shadow, shadowMajor);
-    if (Boolean.TRUE.equals(shadowMatch)) {
+    Set<WitnessSet.PlutusScript.Language> shadowLangs =
+        reproducing(body, wits, shadow, shadowMajor);
+    if (shadowLangs != null && !shadowLangs.isEmpty()) {
       t.siMatch++;
+      for (WitnessSet.PlutusScript.Language l : shadowLangs) {
+        t.languageConfirmed[l.ordinal()]++;
+      }
       return;
     }
-    Boolean controlMatch =
-        control == null ? null : reproduces(body, wits, scripts, control, controlMajor);
-    if (Boolean.TRUE.equals(controlMatch)) {
+    Set<WitnessSet.PlutusScript.Language> controlLangs =
+        control == null ? null : reproducing(body, wits, control, controlMajor);
+    // A shadow without cost models fails a hash the served models reproduce: that disagrees too.
+    if (controlLangs != null && !controlLangs.isEmpty()) {
       t.siMismatch++;
       t.example(
-          "script_data_hash not reproduced by the shadow's cost models tx=" + hex(bt.tx().txId()));
+          "script_data_hash reproduced by the served cost models "
+              + controlLangs
+              + " but not the shadow's tx="
+              + hex(bt.tx().txId()));
     } else {
       t.siUnresolved++;
     }
   }
 
   /**
-   * Whether some language set reproduces the declared hash under {@code pp}'s cost models; null
-   * when nothing can be judged (a Plutus transaction and no cost models).
+   * The language set whose cost models under {@code pp} reproduce the declared hash of a Plutus
+   * transaction; empty when none does; null when nothing can be judged (no parameters or no cost
+   * models).
    */
-  static Boolean reproduces(
-      byte[] body, byte[] wits, boolean scripts, ProtocolParams pp, int major) {
+  static Set<WitnessSet.PlutusScript.Language> reproducing(
+      byte[] body, byte[] wits, ProtocolParams pp, int major) {
     if (pp == null) {
       return null;
     }
     CostModels models = pp.costModels();
-    if (!scripts) {
-      // Datums only: the language views are empty, whatever the cost models.
-      return LedgerValidator.scriptIntegrityMismatch(body, wits, Set.of(), models, major).isEmpty();
-    }
     if (models == null || models.isEmpty()) {
       return null; // scriptIntegrityMismatch answers "match" when it cannot judge
     }
@@ -217,63 +237,43 @@ final class RatifyShadowEvidence {
         }
       }
       if (LedgerValidator.scriptIntegrityMismatch(body, wits, langs, models, major).isEmpty()) {
-        return true;
+        return langs;
       }
     }
-    return false;
+    return Set.of();
   }
 
   // ---------------------------------------------------------------- deposits
 
   private static void deposits(
       ConwayBlockBody.BlockTransaction bt, ProtocolParams shadow, Tally t) {
-    String txId = null;
     for (Cert c : bt.tx().certificates().certs()) {
-      long declared;
-      long expected;
-      String name;
       switch (c) {
-        case Cert.RegStaking r when r.deposit().isPresent() -> {
-          declared = r.deposit().getAsLong();
-          expected = shadow.keyDeposit();
-          name = "keyDeposit";
-        }
-        case Cert.RegDeleg r -> {
-          declared = r.deposit();
-          expected = shadow.keyDeposit();
-          name = "keyDeposit";
-        }
-        case Cert.RegDRep r -> {
-          declared = r.deposit();
-          expected = shadow.drepDeposit();
-          name = "dRepDeposit";
-        }
-        default -> {
-          continue;
-        }
-      }
-      if (declared == expected) {
-        t.depAgree++;
-      } else {
-        t.depDisagree++;
-        txId = txId == null ? hex(bt.tx().txId()) : txId;
-        t.example(name + " declared=" + declared + " shadow=" + expected + " tx=" + txId);
+        case Cert.RegStaking r when r.deposit().isPresent() ->
+            deposit(t, bt, "keyDeposit", r.deposit().getAsLong(), shadow.keyDeposit());
+        case Cert.RegDeleg r -> deposit(t, bt, "keyDeposit", r.deposit(), shadow.keyDeposit());
+        case Cert.RegDRep r -> deposit(t, bt, "dRepDeposit", r.deposit(), shadow.drepDeposit());
+        default -> {}
       }
     }
     for (Governance.ProposalProcedure p : bt.tx().governanceProposals()) {
-      if (p.deposit() == shadow.govActionDeposit()) {
-        t.depAgree++;
-      } else {
-        t.depDisagree++;
-        txId = txId == null ? hex(bt.tx().txId()) : txId;
-        t.example(
-            "govActionDeposit declared="
-                + p.deposit()
-                + " shadow="
-                + shadow.govActionDeposit()
-                + " tx="
-                + txId);
-      }
+      deposit(t, bt, "govActionDeposit", p.deposit(), shadow.govActionDeposit());
+    }
+  }
+
+  private static void deposit(
+      Tally t, ConwayBlockBody.BlockTransaction bt, String name, long declared, long expected) {
+    if (declared != expected) {
+      t.depDisagree++;
+      t.example(
+          name + " declared=" + declared + " shadow=" + expected + " tx=" + hex(bt.tx().txId()));
+      return;
+    }
+    t.depAgree++;
+    switch (name) {
+      case "keyDeposit" -> t.keyDepositAgree++;
+      case "dRepDeposit" -> t.dRepDepositAgree++;
+      default -> t.govActionDepositAgree++;
     }
   }
 

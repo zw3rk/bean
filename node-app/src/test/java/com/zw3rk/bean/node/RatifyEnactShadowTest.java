@@ -322,11 +322,12 @@ final class RatifyEnactShadowTest {
   }
 
   /**
-   * (+/−) The epoch verdicts and the clean streak: three agreeing epochs count 3, an unobserved
-   * epoch leaves it, a disagreement resets it, and a skipped boundary resets it.
+   * (+/−) The epoch verdicts and the strict clean streak: three consecutive agreeing epochs count
+   * 3; an unobserved epoch, a disagreement, a gap in the epochs and a skipped boundary each reset
+   * it.
    */
   @Test
-  void theCleanStreakCountsAgreeingEpochsAndResetsOnADisagreement() {
+  void theCleanStreakCountsOnlyConsecutiveAgreeingEpochs() {
     RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, null, false, true);
     ConwayBlockBody.BlockTransaction good = plutusTx(models(1000), 2_000_000);
     byte[] pp = pparams(MAJOR, OLD_DEPOSIT, models(1000));
@@ -337,25 +338,320 @@ final class RatifyEnactShadowTest {
     }
     shadow.boundary(boundary(E + 3, pp, pp)); // closes E + 2
     assertEquals(3, shadow.cleanEpochsForTesting());
-    // E + 3: no transactions: unobserved, the streak stays.
+    // E + 3: no transactions: unobserved, which resets a strict streak.
     shadow.boundary(boundary(E + 4, wrong, pp));
     assertEquals(RatifyEnactShadow.Verdict.UNOBSERVED, shadow.lastVerdictForTesting());
-    assertEquals(3, shadow.cleanEpochsForTesting());
+    assertEquals(0, shadow.cleanEpochsForTesting());
     // E + 4: the shadow's cost model is wrong, the served one right.
     assertTrue(shadow.judgeForTesting(slot(E + 4), List.of(good)));
     shadow.boundary(boundary(E + 5, pp, pp));
     assertEquals(RatifyEnactShadow.Verdict.DISAGREE, shadow.lastVerdictForTesting());
     assertEquals(0, shadow.cleanEpochsForTesting());
     assertTrue(shadow.judgeForTesting(slot(E + 5), List.of(good)));
-    shadow.boundary(boundary(E + 6, pp, pp));
+    shadow.boundary(boundary(E + 7, pp, pp)); // closes E + 5; E + 6 never opens
     assertEquals(1, shadow.cleanEpochsForTesting());
-    shadow.skipped(E + 7, slot(E + 7));
+    assertTrue(shadow.judgeForTesting(slot(E + 7), List.of(good)));
+    shadow.boundary(boundary(E + 8, pp, pp)); // closes E + 7 after a gap: the streak restarts
+    assertEquals(1, shadow.cleanEpochsForTesting(), "E + 6 is missing: not consecutive");
+    shadow.skipped(E + 9, slot(E + 9));
     assertEquals(0, shadow.cleanEpochsForTesting(), "a skipped tally resets");
     assertTrue(shadow.prometheus().contains("bean_ratify_enact_shadow_clean_epochs 0"));
     assertTrue(
         shadow
             .prometheus()
             .contains("bean_ratify_enact_shadow_epochs_total{verdict=\"disagree\"} 1"));
+  }
+
+  /**
+   * (+/−) M3b: an epoch AGREES only when every changed key the evidence can confirm exactly was
+   * confirmed. The flip changes govActionDeposit: a stake registration alone (keyDeposit) leaves it
+   * unobserved; a proposal declaring the new deposit makes it agree.
+   */
+  @Test
+  void anAgreeingEpochMustConfirmEveryChangedDeposit() {
+    RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, null, false, true);
+    byte[] shadowArray = pparams(MAJOR, NEW_DEPOSIT, CostModels.EMPTY);
+    byte[] served = pparams(MAJOR, OLD_DEPOSIT, CostModels.EMPTY);
+    shadow.boundary(boundary(E, shadowArray, served));
+    assertEquals(List.of(27), shadow.openFlipChangesForTesting());
+    assertTrue(shadow.judgeForTesting(slot(E), List.of(regTx(2_000_000L, 0L))));
+    shadow.boundary(boundary(E + 1, shadowArray, served));
+    assertEquals(RatifyEnactShadow.Verdict.UNOBSERVED, shadow.lastVerdictForTesting());
+    assertEquals("govActionDeposit", shadow.lastUncoveredForTesting());
+    assertTrue(shadow.judgeForTesting(slot(E + 1), List.of(govTx(2_000_000L, 0L, NEW_DEPOSIT))));
+    shadow.boundary(boundary(E + 2, shadowArray, served));
+    assertEquals(RatifyEnactShadow.Verdict.AGREE, shadow.lastVerdictForTesting());
+    assertEquals("", shadow.lastUncoveredForTesting());
+  }
+
+  /**
+   * (+/−) M3b per language: the flip changes the V1 and the V2 cost model; a V2 transaction alone
+   * confirms V2 and leaves V1 uncovered.
+   */
+  @Test
+  void anAgreeingEpochMustConfirmEveryChangedCostModelLanguage() {
+    RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, null, false, true);
+    long[] v1 = new long[166];
+    Arrays.fill(v1, 3L);
+    long[] v1Served = v1.clone();
+    v1Served[0] = 4L;
+    CostModels shadowModels =
+        new CostModels(
+            Map.of(
+                CostModels.PLUTUS_V1,
+                v1,
+                CostModels.PLUTUS_V2,
+                models(1000).forLanguage(1).orElseThrow()));
+    CostModels servedModels =
+        new CostModels(
+            Map.of(
+                CostModels.PLUTUS_V1,
+                v1Served,
+                CostModels.PLUTUS_V2,
+                models(999).forLanguage(1).orElseThrow()));
+    shadow.boundary(
+        boundary(
+            E,
+            pparams(MAJOR, OLD_DEPOSIT, shadowModels),
+            pparams(MAJOR, OLD_DEPOSIT, servedModels)));
+    assertTrue(shadow.judgeForTesting(slot(E), List.of(plutusTx(models(1000), 2_000_000))));
+    shadow.boundary(boundary(E + 1, pparams(MAJOR, OLD_DEPOSIT, shadowModels), null));
+    assertEquals(RatifyEnactShadow.Verdict.UNOBSERVED, shadow.lastVerdictForTesting());
+    assertEquals("costModels:V1", shadow.lastUncoveredForTesting());
+  }
+
+  /** (−) M3a: a datum-only transaction binds no cost model and is no cost-model evidence. */
+  @Test
+  void aDatumOnlyTransactionIsNoCostModelEvidence() {
+    ConwayBlockBody.BlockTransaction tx = datumTx(models(1000));
+    RatifyShadowEvidence.Tally t =
+        judge(tx, params(models(1000), 0, 0), params(models(1000), 0, 0));
+    assertEquals(0, t.siMatch);
+    assertEquals(0, t.siMismatch);
+    assertEquals(0, t.siUnresolved);
+  }
+
+  /** (−) L3: without a served array a failed bound proves nothing: unresolved, not a violation. */
+  @Test
+  void withoutAServedArrayAFailedBoundIsUnresolved() {
+    ConwayBlockBody.BlockTransaction tx = govTx(1_000L, 500L, OLD_DEPOSIT);
+    RatifyShadowEvidence.Tally t = judge(tx, fees(0, 1_001), null);
+    assertEquals(1, t.boundsUnresolved);
+    assertEquals(0, t.boundsViolation);
+    assertEquals(
+        RatifyEnactShadow.Verdict.UNRESOLVED,
+        RatifyEnactShadow.epochVerdict(
+            RatifyEnactShadow.Verdict.UNOBSERVED,
+            RatifyEnactShadow.Verdict.AGREE,
+            RatifyEnactShadow.Verdict.UNRESOLVED,
+            RatifyEnactShadow.Verdict.UNOBSERVED,
+            0,
+            0,
+            true));
+  }
+
+  /**
+   * (+/−) M2: blocks dropped in E + 1 are charged to E + 1, not E. The worker is held while E's one
+   * block, E + 1's boundary and 300 blocks of E + 1 queue; 256 fit. E stays clean, E + 1 is
+   * unresolved and resets the streak.
+   */
+  @Test
+  void dropsAreChargedToTheEpochWhoseBlocksWereDropped(@TempDir Path dir) throws Exception {
+    Path csv = dir.resolve("shadow.csv");
+    RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, csv, false, false);
+    try {
+      byte[] pp = pparams(MAJOR, OLD_DEPOSIT, models(1000));
+      ConwayBlockBody.BlockTransaction good = plutusTx(models(1000), 2_000_000);
+      java.util.concurrent.CountDownLatch gate = shadow.pauseForTesting();
+      shadow.boundary(boundary(E, pp, pp));
+      shadow.blockTransactionsForTesting(slot(E), List.of(good));
+      shadow.boundary(boundary(E + 1, pp, pp));
+      for (int i = 0; i < 300; i++) {
+        shadow.blockTransactionsForTesting(slot(E + 1) + 1, List.of(good));
+      }
+      long drops = shadow.droppedForTesting();
+      assertEquals(300 - (RatifyEnactShadow.QUEUE_CAP - 1), drops);
+      shadow.boundary(boundary(E + 2, pp, pp));
+      gate.countDown();
+      assertTrue(shadow.awaitIdleForTesting(30_000));
+      List<Map<String, String>> rows = rows(csv);
+      assertEquals(2, rows.size());
+      assertEquals("agree", rows.get(0).get("verdict"), "E: none of its blocks dropped");
+      assertEquals("0", rows.get(0).get("dropped"));
+      assertEquals("unresolved", rows.get(1).get("verdict"), "E + 1: its blocks dropped");
+      assertEquals(Long.toString(drops), rows.get(1).get("dropped"));
+      assertEquals(0, shadow.cleanEpochsForTesting());
+    } finally {
+      shadow.close();
+    }
+  }
+
+  /**
+   * (+/−) L1: a non-VM Error on a block disables the shadow (metric disabled 1) and the follow loop
+   * carries on; a VirtualMachineError still propagates.
+   */
+  @Test
+  void anErrorDisablesTheShadowAndTheFollowLoopContinues(@TempDir Path dir) throws Exception {
+    Boot b = boot(dir, seeded(depositChange()), inputs(UNBOUNDED), null, true);
+    b.shadow()
+        .onBlockForTesting(
+            () -> {
+              throw new AssertionError("boom");
+            });
+    b.monitor().applyBlock(new LedgerPoint(slot(E) + 1, new byte[32]), fakeBlock());
+    assertTrue(b.shadow().disabledForTesting());
+    assertTrue(b.shadow().prometheus().contains("bean_ratify_enact_shadow_disabled 1"));
+    b.monitor().applyBlock(point(E + 1), fakeBlock()); // the next boundary is still monitored
+    assertEquals(java.util.OptionalLong.of(E + 1), b.monitor().observedTipEpoch());
+
+    RatifyEnactShadow worker = new RatifyEnactShadow(EPOCHS::epochOf, null, false, false);
+    try {
+      worker.onBlockForTesting(
+          () -> {
+            throw new LinkageError("broken class");
+          });
+      worker.boundary(boundary(E, pparams(MAJOR, OLD_DEPOSIT, models(1000)), null));
+      worker.block(new LedgerPoint(slot(E) + 1, new byte[32]), fakeBlock());
+      assertTrue(worker.awaitIdleForTesting(10_000));
+      assertFalse(worker.workerAliveForTesting(), "the worker stopped");
+      assertTrue(worker.disabledForTesting());
+      worker.block(new LedgerPoint(slot(E) + 2, new byte[32]), fakeBlock()); // a no-op now
+    } finally {
+      worker.close();
+    }
+
+    RatifyEnactShadow vm = new RatifyEnactShadow(EPOCHS::epochOf, null, false, true);
+    vm.onBlockForTesting(
+        () -> {
+          throw new InternalError("vm");
+        });
+    vm.boundary(boundary(E, pparams(MAJOR, OLD_DEPOSIT, models(1000)), null));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        InternalError.class,
+        () -> vm.block(new LedgerPoint(slot(E) + 1, new byte[32]), fakeBlock()));
+    assertFalse(vm.disabledForTesting());
+  }
+
+  /**
+   * (+) L4: an epoch closed twice (rollback, re-cross) keeps one CSV row; a foreign file is moved.
+   */
+  @Test
+  void theCsvKeepsOneRowPerEpoch(@TempDir Path dir) throws IOException {
+    Path csv = dir.resolve("shadow.csv");
+    Files.writeString(csv, "some,other,format\n1,2,3\n");
+    RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, csv, false, true);
+    byte[] pp = pparams(MAJOR, OLD_DEPOSIT, CostModels.EMPTY);
+    shadow.boundary(boundary(E, pp, pp));
+    shadow.boundary(boundary(E + 1, pp, pp)); // closes E
+    shadow.rolledBack(E - 1);
+    shadow.boundary(boundary(E, pp, pp));
+    shadow.boundary(boundary(E + 1, pp, pp)); // closes E again
+    shadow.boundary(boundary(E + 2, pp, pp)); // closes E + 1
+    List<Map<String, String>> rows = rows(csv);
+    assertEquals(
+        List.of(Long.toString(E), Long.toString(E + 1)),
+        rows.stream().map(r -> r.get("epoch")).toList());
+    assertTrue(Files.readString(dir.resolve("shadow.csv.1")).startsWith("some,other,format"));
+  }
+
+  /**
+   * (+) M1 and L4 on the vendored Haskell {@code GetCurrentPParams} result (magic-164 epoch 33, its
+   * cost-model lists indefinite-length): every cost-model column is filled with what bean's own
+   * decoder reads; the same values in definite encoding are no flip change, only an encoding note;
+   * end to end through {@code scripts/ratify-shadow-check.py} with Koios responses built from that
+   * independent decode the epoch AGREES, and one changed coefficient DISAGREES.
+   */
+  @Test
+  void theHaskellNodesIndefiniteCostModelsReachTheCsvAndTheCheck(@TempDir Path dir)
+      throws Exception {
+    byte[] haskell = fixture("/genesis/live-d68984be/haskell-pparams-epoch33.cbor");
+    ProtocolParams decoded = SnapshotLoader.protocolParamsFromArray(haskell);
+    List<String> cols = RatifyShadowPParams.columns(haskell);
+    for (int lang = 0; lang < 3; lang++) {
+      String col = cols.get(RatifyShadowPParams.COLUMNS.indexOf("cost_model_plutusv" + (lang + 1)));
+      long[] model = decoded.costModels().forLanguage(lang).orElseThrow();
+      assertEquals(
+          String.join(" ", Arrays.stream(model).mapToObj(Long::toString).toList()),
+          col,
+          "PlutusV" + (lang + 1));
+    }
+    byte[] definite = RatifyShadowPParams.canonical(haskell);
+    assertFalse(Arrays.equals(haskell, definite), "fixture: the re-encoding differs in bytes");
+    assertEquals(List.of(), RatifyShadowPParams.differingPositions(haskell, definite));
+    assertTrue(RatifyShadowPParams.encodingOnlyPositions(haskell, definite).contains(15));
+
+    Path csv = dir.resolve("shadow.csv");
+    RatifyEnactShadow shadow = new RatifyEnactShadow(EPOCHS::epochOf, csv, false, true);
+    shadow.boundary(boundary(33, haskell, definite));
+    shadow.closeOpenEpochForTesting();
+    Map<String, String> row = lastRow(csv);
+    assertEquals("none", row.get("flip_changes"));
+    assertEquals("costModels", row.get("flip_encoding_only"));
+
+    Path script = Path.of("..", "scripts", "ratify-shadow-check.py").toAbsolutePath().normalize();
+    org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(script), "script at " + script);
+    Path koios = Files.createDirectories(dir.resolve("koios"));
+    Files.writeString(koios.resolve("proposal_list.json"), "[]");
+    Files.writeString(koios.resolve("epoch_params-33.json"), koiosParams(decoded, -1));
+    assertEquals(0, runCheck(script, csv, koios), "AGREE");
+    Files.writeString(koios.resolve("epoch_params-33.json"), koiosParams(decoded, 1));
+    assertEquals(1, runCheck(script, csv, koios), "one V2 coefficient changed: DISAGREE");
+  }
+
+  /** Koios epoch_params from bean's decoder; {@code perturb >= 0} changes that V2 coefficient. */
+  private static String koiosParams(ProtocolParams p, int perturb) {
+    StringBuilder models = new StringBuilder();
+    String[] names = {"PlutusV1", "PlutusV2", "PlutusV3"};
+    for (int lang = 0; lang < 3; lang++) {
+      long[] m = p.costModels().forLanguage(lang).orElseThrow().clone();
+      if (lang == 1 && perturb >= 0) {
+        m[perturb] += 1;
+      }
+      models
+          .append(models.length() == 0 ? "" : ",")
+          .append('"')
+          .append(names[lang])
+          .append("\":")
+          .append(Arrays.toString(m).replace(" ", ""));
+    }
+    return "[{\"min_fee_a\":"
+        + p.minFeeA()
+        + ",\"min_fee_b\":"
+        + p.minFeeB()
+        + ",\"max_tx_size\":"
+        + p.maxTxSize()
+        + ",\"key_deposit\":"
+        + p.keyDeposit()
+        + ",\"pool_deposit\":"
+        + p.poolDeposit()
+        + ",\"gov_action_deposit\":"
+        + p.govActionDeposit()
+        + ",\"drep_deposit\":"
+        + p.drepDeposit()
+        + ",\"cost_models\":{"
+        + models
+        + "}}]";
+  }
+
+  private static int runCheck(Path script, Path csv, Path koios) throws Exception {
+    Process proc =
+        new ProcessBuilder(
+                "python3",
+                "-I",
+                script.toString(),
+                "--csv",
+                csv.toString(),
+                "--network",
+                "mainnet",
+                "--koios-dir",
+                koios.toString())
+            .redirectErrorStream(true)
+            .start();
+    String out =
+        new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    int code = proc.waitFor();
+    System.out.println("ratify-shadow-check: exit " + code + "\n" + out);
+    return code;
   }
 
   /** (−) A block of another epoch than the open record is not judged against it. */
@@ -699,6 +995,41 @@ final class RatifyEnactShadowTest {
     body.writeUInt(2).writeUInt(fee);
     body.writeUInt(11).writeBytes(sdh);
     return single(body.toByteArray(), wits);
+  }
+
+  /** A datum in the witness set, no redeemer, its script_data_hash (empty language views). */
+  private static ConwayBlockBody.BlockTransaction datumTx(CostModels m) {
+    byte[] wits =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(4)
+            .writeArrayHeader(1)
+            .writeUInt(42)
+            .toByteArray();
+    byte[] sdh = ScriptIntegrity.scriptDataHash(wits, Set.of(), m, MAJOR).orElseThrow();
+    CborWriter body = new CborWriter().writeMapHeader(4);
+    input(body);
+    body.writeUInt(1).writeArrayHeader(0);
+    body.writeUInt(2).writeUInt(2_000_000L);
+    body.writeUInt(11).writeBytes(sdh);
+    return single(body.toByteArray(), wits);
+  }
+
+  /** A stake registration (tag 7) alone, declaring {@code keyDeposit}. */
+  private static ConwayBlockBody.BlockTransaction regTx(long fee, long keyDeposit) {
+    CborWriter body = new CborWriter().writeMapHeader(4);
+    input(body);
+    body.writeUInt(1).writeArrayHeader(0);
+    body.writeUInt(2).writeUInt(fee);
+    body.writeUInt(4)
+        .writeArrayHeader(1)
+        .writeArrayHeader(3)
+        .writeUInt(7)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(filled(28, 0x22))
+        .writeUInt(keyDeposit);
+    return single(body.toByteArray(), new CborWriter().writeMapHeader(0).toByteArray());
   }
 
   /** A stake registration (tag 7) and an info-action proposal, with the deposits given. */
