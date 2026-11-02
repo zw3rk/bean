@@ -158,24 +158,97 @@ class Phase2OracleLacksInputsTest {
     }
   }
 
+  private static final long H = 100;
+
+  private static byte[] id(int n) {
+    byte[] b = new byte[32];
+    b[0] = (byte) n;
+    return b;
+  }
+
+  private static Phase2InclusionDifferential differential() {
+    Phase2InclusionDifferential d = new Phase2InclusionDifferential(slot -> slot / 100_000, H);
+    d.setHeld(id -> false); // nothing is ever in the mempool when asked
+    return d;
+  }
+
   @Test
   void aTxReBookedAndLeftAgainCountsNeverCarriedOnce() {
-    Phase2InclusionDifferential d = new Phase2InclusionDifferential(slot -> slot / 100);
-    d.setHeld(id -> false); // never in the mempool when asked
-    byte[] id = new byte[32];
-    id[0] = 0x28;
-    d.record(id, Phase2InclusionDifferential.Verdict.VALID);
-    d.sweepLeft(1336847);
+    Phase2InclusionDifferential d = differential();
+    d.record(id(0x28), Phase2InclusionDifferential.Verdict.VALID);
+    d.sweepLeft(1000);
+    d.sweepLeft(1000 + H); // past the horizon: final
     assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
     // Re-admitted (judged again) and left again: the same txid is not counted twice.
-    d.record(id, Phase2InclusionDifferential.Verdict.VALID);
-    d.sweepLeft(1336925);
+    d.record(id(0x28), Phase2InclusionDifferential.Verdict.VALID);
+    d.sweepLeft(1000 + H + 10);
+    d.sweepLeft(1000 + 3 * H);
     assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
-    // A different tx still counts.
-    byte[] other = new byte[32];
-    other[0] = 0x29;
-    d.record(other, Phase2InclusionDifferential.Verdict.VALID);
-    d.sweepLeft(1336926);
+    assertEquals(0, d.pendingDeparted());
+    d.record(id(0x29), Phase2InclusionDifferential.Verdict.VALID);
+    d.sweepLeft(1000 + 3 * H + 1);
+    d.sweepLeft(1000 + 5 * H);
     assertEquals(2, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+  }
+
+  @Test
+  void aDepartedTxIsProvisionalAndCarriedWithinTheHorizonIsAgree() {
+    Phase2InclusionDifferential d = differential();
+    d.record(id(1), Phase2InclusionDifferential.Verdict.VALID);
+    d.sweepLeft(1000); // left bean's mempool (e.g. DROP-ON-REVALIDATE after a rollback)
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(1, d.pendingDeparted());
+    // The network carries it later, inside the horizon.
+    d.onBlock(1000 + H / 2, new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of()),
+        List.of(id(1)));
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(0, d.pendingDeparted());
+    // Past the horizon nothing is finalised for it, and a rollback re-carry is not counted twice.
+    d.sweepLeft(1000 + 10 * H);
+    d.onBlock(1000 + 10 * H + 1, new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of()),
+        List.of(id(1)));
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(1, d.recarried());
+    assertEquals(0, d.unseen());
+  }
+
+  @Test
+  void aDepartedTxNeverCarriedPastTheHorizonIsFinal() {
+    Phase2InclusionDifferential d = differential();
+    d.record(id(2), Phase2InclusionDifferential.Verdict.VALID);
+    d.sweepLeft(1000);
+    d.sweepLeft(1000 + H - 1);
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(1, d.pendingDeparted());
+    d.sweepLeft(1000 + H);
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(0, d.pendingDeparted());
+    // Carried after being finalised: recognised as a re-carry, not unseen, not counted again.
+    d.onBlock(1000 + H + 5, new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of()),
+        List.of(id(2)));
+    assertEquals(1, d.recarried());
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+  }
+
+  @Test
+  void thePendingSetIsBoundedOldestFirst() {
+    Phase2InclusionDifferential d = differential();
+    int cap = Phase2InclusionDifferential.PENDING_CAP;
+    int total = cap + Phase2InclusionDifferential.SWEEP_MAX;
+    for (int i = 0; i < total; i += Phase2InclusionDifferential.SWEEP_MAX) {
+      for (int j = i; j < i + Phase2InclusionDifferential.SWEEP_MAX; j++) {
+        byte[] b = new byte[32];
+        b[0] = (byte) (j >> 8);
+        b[1] = (byte) j;
+        d.record(b, Phase2InclusionDifferential.Verdict.VALID);
+      }
+      d.sweepLeft(1000);
+    }
+    assertEquals(cap, d.pendingDeparted());
+    assertEquals(total - cap, d.pendingCapped());
+    assertEquals(
+        total - cap, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
   }
 }

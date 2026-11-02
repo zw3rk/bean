@@ -231,17 +231,22 @@ final class Regression_h1_rb_plutus_gate_and_phase2_differential {
 
     MempoolParamShadow.observeIncluded(70L, new ConwayBlockBody(List.of()), List.of());
     Phase2InclusionDifferential d = shadow.phase2();
+    // Departure is provisional: counted only once the horizon passes without a carry.
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertEquals(1, d.pendingDeparted());
+    long late = 70L + Phase2InclusionDifferential.DEFAULT_HORIZON_SLOTS;
+    MempoolParamShadow.observeIncluded(late, new ConwayBlockBody(List.of()), List.of());
     assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
     assertTrue(
         shadow
             .prometheus()
             .contains("bean_phase2_differential_total{outcome=\"admitted_never_carried\"} 1"));
     // The next block does not count it again, and the still-held one is not counted at all.
-    MempoolParamShadow.observeIncluded(71L, new ConwayBlockBody(List.of()), List.of());
+    MempoolParamShadow.observeIncluded(late + 1, new ConwayBlockBody(List.of()), List.of());
     assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
     // Carried later after all (it was confirmed elsewhere): recognised, not "unseen".
     MempoolParamShadow.observeIncluded(
-        72L, new ConwayBlockBody(List.of(blockTx(leaves, true))), List.of());
+        late + 2, new ConwayBlockBody(List.of(blockTx(leaves, true))), List.of());
     assertEquals(0, d.unseen());
     assertEquals(1, d.recarried());
   }

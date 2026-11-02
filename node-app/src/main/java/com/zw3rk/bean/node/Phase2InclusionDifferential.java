@@ -82,6 +82,18 @@ final class Phase2InclusionDifferential {
   static final int CAP = 16_384;
   static final int EXAMPLES = 20;
 
+  /**
+   * A departed tx is finalised {@code admitted_never_carried} only after this many slots without a
+   * carry: bean's mempool age-out (3600) plus a margin. {@code -D<HORIZON_PROPERTY>} overrides.
+   */
+  static final String HORIZON_PROPERTY =
+      "cardano.bean.phase2.differential.neverCarriedHorizonSlots";
+
+  static final long DEFAULT_HORIZON_SLOTS = 3_600 + 600;
+
+  /** Bound on the departed-but-undecided txids; the oldest is finalised first when exceeded. */
+  static final int PENDING_CAP = 16_384;
+
   /** Bound on the held checks of one sweep (one adopted block). */
   static final int SWEEP_MAX = 4_096;
 
@@ -108,6 +120,7 @@ final class Phase2InclusionDifferential {
   }
 
   private final LongUnaryOperator epochOf;
+  private final long horizonSlots;
   private volatile Predicate<byte[]> held;
   private volatile Phase2SubmitOracle oracle;
 
@@ -146,8 +159,39 @@ final class Phase2InclusionDifferential {
   private long epoch = Long.MIN_VALUE;
   private final long[] epochOutcomes = new long[Outcome.values().length];
 
+  /**
+   * Departed from bean's mempool, not yet carried: id to the slot it was seen gone. Provisional:
+   * Haskell nodes that still hold the tx may carry it later (live: 287123de, dropped on a rollback,
+   * carried afterwards), so it is only counted {@code admitted_never_carried} once the horizon
+   * passes. Insertion order is departure order.
+   */
+  private final Map<String, Long> pending = new LinkedHashMap<>();
+
+  private long pendingCapped;
+
   Phase2InclusionDifferential(LongUnaryOperator epochOf) {
+    this(epochOf, horizonFromProperty());
+  }
+
+  Phase2InclusionDifferential(LongUnaryOperator epochOf, long horizonSlots) {
     this.epochOf = epochOf;
+    this.horizonSlots = Math.max(0, horizonSlots);
+  }
+
+  private static long horizonFromProperty() {
+    String v = System.getProperty(HORIZON_PROPERTY, "").trim();
+    if (v.isEmpty()) {
+      return DEFAULT_HORIZON_SLOTS;
+    }
+    try {
+      return Long.parseLong(v);
+    } catch (NumberFormatException bad) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PHASE2-DIFFERENTIAL bad -D" + HORIZON_PROPERTY + "=" + v + "; using "
+              + DEFAULT_HORIZON_SLOTS);
+      return DEFAULT_HORIZON_SLOTS;
+    }
   }
 
   /** Whether the mempool still holds a tx id; enables {@code admitted_never_carried}. */
@@ -197,6 +241,7 @@ final class Phase2InclusionDifferential {
       String id = HEX.formatHex(txId);
       book.put(id, verdict);
       resolved.remove(id);
+      pending.remove(id); // re-admitted: judged afresh, the departure is void
     }
     Phase2SubmitOracle o = oracle;
     if (o != null && standalone != null) {
@@ -269,35 +314,68 @@ final class Phase2InclusionDifferential {
           continue; // resolved (or re-judged) meanwhile
         }
         book.remove(id);
-        remember(id);
-        if (!neverCarriedCounted.add(id)) {
-          continue; // re-booked and left again: already counted once
+        if (neverCarriedCounted.contains(id)) {
+          remember(id);
+          continue; // re-booked and left again after it was already counted
         }
-        if (neverCarriedCounted.size() > CAP) {
-          var it = neverCarriedCounted.iterator();
-          it.next();
-          it.remove();
-        }
-        outcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
-        epochOutcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
-        if (leftExamples++ < EXAMPLES) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              String.format(
-                  Locale.ROOT,
-                  "[phase2-differential] ADMITTED_NEVER_CARRIED tx=%s by slot %d: bean admitted"
-                      + " its scripts, it left the mempool and no adopted block carried it (triage:"
-                      + " expired, double spend, eviction, or a network refusal)",
-                  id,
-                  slot));
+        pending.put(id, slot);
+        LOG.log(
+            System.Logger.Level.DEBUG,
+            "[phase2-differential] departed tx=" + id + " at slot " + slot + " (pending)");
+        while (pending.size() > PENDING_CAP) {
+          var oldest = pending.entrySet().iterator().next();
+          pendingCapped++;
+          finalise(oldest.getKey(), oldest.getValue(), slot);
         }
       }
+      // Finalise what stayed uncarried past the horizon (departure order: stop at the first young).
+      var it = pending.entrySet().iterator();
+      while (it.hasNext()) {
+        var e = it.next();
+        if (slot - e.getValue() < horizonSlots) {
+          break;
+        }
+        it.remove();
+        finalise(e.getKey(), e.getValue(), slot);
+      }
+    }
+  }
+
+  /** Count a departed tx {@code admitted_never_carried}, once per txid (caller holds the lock). */
+  private void finalise(String id, long departedSlot, long slot) {
+    pending.remove(id);
+    remember(id);
+    if (!neverCarriedCounted.add(id)) {
+      return;
+    }
+    if (neverCarriedCounted.size() > CAP) {
+      var it = neverCarriedCounted.iterator();
+      it.next();
+      it.remove();
+    }
+    outcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
+    epochOutcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
+    if (leftExamples++ < EXAMPLES) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              Locale.ROOT,
+              "[phase2-differential] ADMITTED_NEVER_CARRIED tx=%s left bean's mempool at slot %d,"
+                  + " still uncarried at slot %d (horizon %d slots; triage: expired, double spend,"
+                  + " eviction, or a network refusal)",
+              id,
+              departedSlot,
+              slot,
+              horizonSlots));
     }
   }
 
   private void compare(byte[] txId, boolean networkValid, boolean scripted, long slot) {
     String id = HEX.formatHex(txId);
     Verdict mine = book.remove(id);
+    if (mine == null && pending.remove(id) != null) {
+      mine = Verdict.VALID; // departed, then carried within the horizon: judged like a booked tx
+    }
     if (mine == null) {
       if (resolved.contains(id)) {
         recarried++; // carried again after a rollback: already counted
@@ -380,6 +458,14 @@ final class Phase2InclusionDifferential {
     return judged[v.ordinal()];
   }
 
+  synchronized long pendingDeparted() {
+    return pending.size();
+  }
+
+  synchronized long pendingCapped() {
+    return pendingCapped;
+  }
+
   synchronized long bookEvicted() {
     return bookEvicted;
   }
@@ -410,6 +496,18 @@ final class Phase2InclusionDifferential {
           .append("# TYPE bean_phase2_differential_recarried_total counter\n")
           .append("bean_phase2_differential_recarried_total ")
           .append(recarried)
+          .append('\n');
+      out.append("# HELP bean_phase2_differential_pending_departed Admitted txs that left bean's")
+          .append(" mempool and are awaiting a carry before admitted_never_carried is final.\n")
+          .append("# TYPE bean_phase2_differential_pending_departed gauge\n")
+          .append("bean_phase2_differential_pending_departed ")
+          .append(pending.size())
+          .append('\n');
+      out.append("# HELP bean_phase2_differential_pending_capped_total Departed txs finalised")
+          .append(" early because the pending set was full.\n")
+          .append("# TYPE bean_phase2_differential_pending_capped_total counter\n")
+          .append("bean_phase2_differential_pending_capped_total ")
+          .append(pendingCapped)
           .append('\n');
       out.append("# HELP bean_phase2_differential_book_evicted_total Verdicts dropped from the")
           .append(" bounded book unresolved (neither carried nor seen leaving).\n")
