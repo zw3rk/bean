@@ -559,6 +559,34 @@ and voting keep the unscaled parameters.
   and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
   `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
 
+### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
+
+- A local client following the node socket (LocalChainSync, every N2C version) gets each
+  certifying RB with the certified EB's transactions in its body, as the stock node sends it
+  (ouroboros-consensus `ef057f7b`). The body then holds both transactions and the certificate, so
+  it no longer matches the header's `block_body_hash`. Other blocks are sent as stored.
+- The transactions come from the `eb-txs` store, keyed by the parent's announcement. bean stores a
+  block before its fold has fetched the closure, so a client at the tip may meet a CertRB early.
+  The server then waits (the client just gets a later reply) until the fold has finished that
+  block, at most `-Dcardano.bean.n2c.certRbClosureWaitMillis` (default 120000). Blocks the fold
+  finished earlier are answered at once.
+- If bean does not hold the transactions once the fold is done (a closure conceded body-only), the
+  node ends that client's whole connection instead of sending the block without them. It counts
+  this in `bean_n2c_certrb_without_eb_txs_total{reason}` (`no_announcement`, `undecodable`,
+  `eb_txs_unavailable`, as upstream; bean only: `timed_out` when the fold did not finish the block
+  within the wait, `interrupted` at shutdown, `left_chain` when the block kept leaving the chain) and
+  logs one WARNING per block and reason per 10 minutes. The client reconnects and gets the same
+  answer until the closure is held (the closure repair may fetch it).
+- A CertRB that leaves the chain during the wait (for example the fold parked it) is not sent; the
+  client gets the ordinary ChainSync answer from the chain as it now is. A client that disconnects
+  during the wait ends it at once; nothing is counted.
+- With the Dijkstra era on but no `eb-txs` store (`--leios-wire none`), bean holds no closure, so
+  every CertRB ends the connection; the boot logs a WARNING saying so.
+- `-Dcardano.bean.n2c.certRbTimers=true` (default off) exports `bean_n2c_certrb_serve_micros`,
+  `bean_n2c_certrb_closure_lookup_micros` (wait plus store read) and `bean_n2c_certrb_served_bytes`.
+- `-Dcardano.bean.n2c.inlineCertifiedEbTxs=false` restores the earlier behaviour: every block as
+  stored, no disconnect.
+
 ## N2N egress scheduling (rc-2026w44)
 
 bean serves its N2N peers the way a w44 cardano-node does (ouroboros-network `2f1c154f`

@@ -470,6 +470,12 @@ final class FoldSinkStage {
       // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
       // instead of a bare attempt count — the 2026-08-30 forensic requirement.
       utxoFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+      // rc-2026w44: the N2C LocalChainSync server calls a CertRB's closure missing only once this
+      // fold has finished the block. Everything up to the point the fold resumes at is finished.
+      CertRbFoldProgress certRbFoldProgress = localServices.certRbFoldProgress();
+      certRbFoldProgress.resumedAt(foldResumeSlot(snapshotUtxo, utxoFoldSink, chainDb));
+      // After the seed: a realign below it (NodeFollower, REALIGN_TO_TIP) lowers it again.
+      utxoFoldSink.setFoldObserver(certRbFoldProgress);
       foldedUtxoSink = utxoFoldSink;
       if (ledgerStateTracker != null) {
         EbFoldingBlockSink sigmaFoldSink =
@@ -542,6 +548,24 @@ final class FoldSinkStage {
         parentAnnouncement,
         seatEvidenceBook,
         shadowCertVerifier);
+  }
+
+  /**
+   * The slot the certified-EB fold resumes at, for {@link CertRbFoldProgress}: the UTxO overlay's
+   * point, else the fold sink's own applied point, else the chain store's tip (a node with no UTxO
+   * overlay folds what it stores, so what it stored before this boot is history), else nothing.
+   */
+  static long foldResumeSlot(LiveUtxo overlay, BlockSink fold, ChainDb chainDb) {
+    if (overlay != null && overlay.currentPoint() != null) {
+      return overlay.currentPoint().slot();
+    }
+    java.util.Optional<LedgerPoint> applied = fold.appliedPoint();
+    if (applied.isPresent()) {
+      return applied.get().slot();
+    }
+    return chainDb == null
+        ? Long.MIN_VALUE
+        : chainDb.tip().map(tip -> tip.slotNo()).orElse(Long.MIN_VALUE);
   }
 
   /**

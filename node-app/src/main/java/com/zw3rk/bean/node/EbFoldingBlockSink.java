@@ -1032,8 +1032,42 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * Told when this fold has finished a block (applied it, with its closure or conceded body-only)
+   * and when it rolled back. Not told when an apply throws (a park): that block is not finished.
+   * Must not throw. Used by the N2C LocalChainSync server, which must not judge a CertRB's closure
+   * missing before the fold is done with it (rc-2026w44, {@link N2cCertRbClosures}).
+   */
+  public interface FoldObserver {
+    void folded(LedgerPoint point);
+
+    void rolledBack(LedgerPoint point);
+
+    /** Observes nothing. */
+    FoldObserver NONE =
+        new FoldObserver() {
+          @Override
+          public void folded(LedgerPoint point) {}
+
+          @Override
+          public void rolledBack(LedgerPoint point) {}
+        };
+  }
+
+  private volatile FoldObserver foldObserver = FoldObserver.NONE;
+
+  /** Tell {@code observer} about every finished block and every rollback of this fold. */
+  public void setFoldObserver(FoldObserver observer) {
+    this.foldObserver = observer == null ? FoldObserver.NONE : observer;
+  }
+
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    applyGated(point, rawBlock);
+    foldObserver.folded(point); // after the closure (or its concession) is final for this block
+  }
+
+  private void applyGated(LedgerPoint point, byte[] rawBlock) {
     LeiosHeaderFacts facts = leiosHeaderFacts(rawBlock);
     if (facts != null && facts.announced() != null) {
       // Register the announcer — the ONLY thing an announcing RB contributes here. Its EB's txs
@@ -1282,6 +1316,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   public void rollbackForRederive(LedgerPoint point) {
     unwind(point);
     delegate.rollbackTo(point);
+    foldObserver.rolledBack(point);
   }
 
   @Override
@@ -1300,6 +1335,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       certObservation.rollbackAbove(point.slot());
     }
     delegate.rollbackTo(point);
+    foldObserver.rolledBack(point);
   }
 
   private void unwind(LedgerPoint point) {
@@ -1327,7 +1363,11 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   @Override
   public boolean realignTo(LedgerPoint resumePoint) {
-    return delegate.realignTo(resumePoint);
+    boolean rewound = delegate.realignTo(resumePoint);
+    if (rewound) {
+      foldObserver.rolledBack(resumePoint); // the blocks above it will be folded again
+    }
+    return rewound;
   }
 
   // Fix A: forward the reorg-batch bracket to the wrapped sink (harmless — the mempool prune sits
