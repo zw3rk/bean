@@ -569,7 +569,10 @@ dropped. A boundary that changes no mempool parameter does not touch the mempool
   `-Dcardano.bean.phase2.oracle.magic=<magic>` submits every script-bearing tx the mempool judged to
   that Haskell node over LocalTxSubmission (a real submission: an accepted tx enters its mempool) and
   crosses its verdict with bean's: `bean_phase2_oracle_total{cross="agree_valid|agree_invalid|
-  bean_admits_node_refuses|bean_refuses_node_admits"}`, `_dropped_total`, `_failures_total`; the
+  bean_admits_node_refuses|bean_refuses_node_admits"}`, `_dropped_total`, `_failures_total`,
+  `_timeouts_total` (no reply within `-Dcardano.bean.phase2.oracle.timeoutMs`, default 10000; the
+  connection is closed and reopened), `_connect_failures_total`, `_backoff_skipped_total` (1 s..60 s
+  backoff after either; failure logs rate limited to one per 60 s); the
   first 20 disagreements are logged with the node's reason (hex CBOR; an already-held or spent-input
   tx is refused too, so triage the reason). For magic 164 the darwin-5 reference node is the
   candidate (reach its socket by an operator tunnel; nothing here wires a host).
