@@ -68,8 +68,10 @@ import java.util.function.LongUnaryOperator;
  * replies owed is not lent; each later borrow first reads, without waiting, as many COMPLETE reply
  * items as are owed and drops them. The link is lent again exactly when the count reaches zero; a
  * half-received item is not complete and is not counted. A link still owed after {@link
- * #retireMillis} is retired: never lent again, its intake connection left running. One that closed
- * is never lent again either.
+ * #retireMillis} is logged overdue and keeps reading its owed replies off on later borrows, so it
+ * is lent again once they arrive. Only a link whose count became unknown (an unexpected failure
+ * mid-pull) is retired: never lent again, its intake connection left running until it reconnects.
+ * One that closed is never lent again either.
  *
  * <p><b>Interrupts.</b> The pulling thread writes to the intake's socket, and on JDK 25 an
  * interrupt delivered to a virtual thread blocked in a socket write closes the socket. A link pull
@@ -92,8 +94,9 @@ public final class LeiosFetchLinks {
   public static final String REUSE_PROPERTY = "cardano.bean.leios.closure.reuseLinks";
 
   /**
-   * How long a link may stay owed a reply before it is retired. Upstream answers every valid
-   * request or drops the connection, so a reply this late means something is wrong with the link.
+   * How long a link may stay owed a reply before it is logged and counted overdue. Upstream answers
+   * every valid request or drops the connection, so a reply this late means something is wrong with
+   * the link; it is still not lent until the owed replies have been read.
    */
   static final long DEFAULT_RETIRE_MILLIS = 120_000;
 
@@ -154,6 +157,10 @@ public final class LeiosFetchLinks {
     /** When {@link #owed} last went from zero to positive. */
     private volatile long owedSinceNanos;
 
+    /** Owed past {@link #retireMillis}; cleared when the owed replies have been read. */
+    private volatile boolean overdue;
+
+    /** The owed count is unknown (an unexpected failure): never lent again on this connection. */
     private volatile boolean retired;
 
     Link(LeiosClosureSource source, MuxChannel fetch, long connectedNanos) {
@@ -176,6 +183,11 @@ public final class LeiosFetchLinks {
     boolean retired() {
       return retired;
     }
+
+    /** Whether the link is owed replies past the bound (tests). */
+    boolean overdue() {
+      return overdue;
+    }
   }
 
   private final ConcurrentHashMap<LeiosClosureSource, Link> bySource = new ConcurrentHashMap<>();
@@ -188,6 +200,7 @@ public final class LeiosFetchLinks {
   private final AtomicLong fallbacks = new AtomicLong();
   private final AtomicLong unanswered = new AtomicLong();
   private final AtomicLong retiredCount = new AtomicLong();
+  private final AtomicLong overdueCount = new AtomicLong();
 
   /** Production links: retire after 120 s owed, the system clock. */
   public LeiosFetchLinks() {
@@ -288,24 +301,28 @@ public final class LeiosFetchLinks {
       }
       if (link.owed > 0) {
         owedMisses.incrementAndGet();
-        if ((nanoTime.getAsLong() - link.owedSinceNanos) / 1_000_000L >= retireMillis) {
-          link.retired = true;
-          retiredCount.incrementAndGet();
+        if (!link.overdue
+            && (nanoTime.getAsLong() - link.owedSinceNanos) / 1_000_000L >= retireMillis) {
+          // The count is still known, so this is not permanent: later borrows keep reading the
+          // owed replies off and lend the link again once none is owed.
+          link.overdue = true;
+          overdueCount.incrementAndGet();
           LOG.log(
               System.Logger.Level.WARNING,
               "🌿 fetch link "
                   + source
-                  + " retired: "
+                  + " overdue: "
                   + link.owed
                   + " repl"
                   + (link.owed == 1 ? "y" : "ies")
                   + " still owed after "
                   + retireMillis
-                  + " ms — closure pulls to this peer dial fresh until its intake reconnects");
+                  + " ms — closure pulls to this peer dial fresh until they arrive");
         }
         link.busy.set(false);
         return null;
       }
+      link.overdue = false;
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 fetch link "
@@ -446,6 +463,8 @@ public final class LeiosFetchLinks {
         + fallbacks.get()
         + " unanswered="
         + unanswered.get()
+        + " overdue="
+        + overdueCount.get()
         + " retired="
         + retiredCount.get();
   }

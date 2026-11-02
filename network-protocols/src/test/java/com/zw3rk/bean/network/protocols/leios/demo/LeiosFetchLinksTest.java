@@ -458,8 +458,8 @@ final class LeiosFetchLinksTest {
 
   @Test
   @Timeout(30)
-  @DisplayName("(-) a reply owed past the retire bound retires the link; the intake stays up")
-  void owedPastTheBoundRetiresTheLink() throws Exception {
+  @DisplayName("(+) a reply owed past the bound marks the link overdue; it re-arms when it arrives")
+  void owedPastTheBoundReArmsWhenTheReplyArrives() throws Exception {
     Fixture slow = fixture(2, 22);
     CountDownLatch release = new CountDownLatch(1);
     Peer peer = peer(slow.serving, p -> release, null, W42);
@@ -475,12 +475,150 @@ final class LeiosFetchLinksTest {
     links.fetch(SRC, slow.point, local, 200_000_000L, c -> {}, W42, NO_BOUND, book, fresh);
     clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(51));
     assertFalse(links.lendable(SRC));
-    assertTrue(links.linkFor(SRC).retired());
-    release.countDown(); // the reply arrives after all; nobody reads it as another answer
+    assertTrue(links.linkFor(SRC).overdue(), "owed past the bound: overdue, not lent");
+    assertFalse(links.linkFor(SRC).retired(), "the count is still known: not permanent");
+    release.countDown(); // the reply arrives after all, and is read off as the owed one
     peer.awaitTxReplies(1);
-    assertFalse(links.lendable(SRC), "a retired link is never lent again");
+    await(() -> links.lendable(SRC), "the overdue link re-arms once nothing is owed");
+    assertFalse(links.linkFor(SRC).overdue());
+    assertEquals(0, links.linkFor(SRC).owed());
+    assertFalse(peer.client.isClosed(), "an overdue link never closes the intake connection");
+    assertTrue(links.status().contains("overdue=1 retired=0"), links.status());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) an unexpected failure leaves the count unknown: retired for good, intake up")
+  void unknownCountRetiresTheLinkForGood() throws Exception {
+    Fixture fx = fixture(2, 28);
+    Fixture other = fixture(2, 29);
+    LeiosRelayStore serving = new LeiosRelayStore();
+    for (Fixture f : List.of(fx, other)) {
+      serving.putEb(f.point, f.eb);
+      serving.putTxs(f.point, f.txs);
+    }
+    Peer peer = peer(serving, null, null, W42);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    book.recordClosure(other.point, SRC);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.CONNECT_FAILED);
+    java.util.function.LongUnaryOperator broken =
+        slot -> {
+          throw new IllegalStateException("a failure outside the body check");
+        };
+
+    links.fetch(
+        SRC, fx.point, new LeiosRelayStore(), TIMEOUT_NANOS, c -> {}, W42, broken, book, fresh);
+
+    assertTrue(links.linkFor(SRC).retired());
+    assertEquals(1, fresh.calls.get(), "the pull still got its fresh dial");
+    Thread.sleep(100);
+    assertFalse(links.lendable(SRC), "an unknown count is never trusted again on this connection");
+    links.fetch(
+        SRC,
+        other.point,
+        new LeiosRelayStore(),
+        TIMEOUT_NANOS,
+        c -> {},
+        W42,
+        NO_BOUND,
+        book,
+        fresh);
+    assertEquals(2, fresh.calls.get());
     assertFalse(peer.client.isClosed(), "retiring never closes the intake connection");
     assertTrue(links.status().contains("retired=1"), links.status());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) a timeout on the EB request owes that reply too; read off, the link pairs")
+  void ebRequestTimeoutIsOwed() throws Exception {
+    Fixture slow = fixture(2, 30);
+    Fixture later = fixture(2, 31);
+    LeiosRelayStore serving = new LeiosRelayStore();
+    for (Fixture f : List.of(slow, later)) {
+      serving.putEb(f.point, f.eb);
+      serving.putTxs(f.point, f.txs);
+    }
+    Peer peer = peer(serving, null, null, W42);
+    CountDownLatch release = new CountDownLatch(1);
+    peer.blockLatch = release; // upstream holds the EB-body reply back
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(slow.point, SRC);
+    book.recordClosure(later.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore(); // no body held: the EB request goes first
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.CONNECT_FAILED);
+
+    ClosureFetchOutcome first =
+        links.fetch(SRC, slow.point, local, 200_000_000L, c -> {}, W42, NO_BOUND, book, fresh);
+    assertEquals(ClosureFetchOutcome.CONNECT_FAILED, first, "the link fell short, fresh ran");
+    assertEquals(1, links.linkFor(SRC).owed(), "the unanswered EB request is owed");
+    assertFalse(links.lendable(SRC));
+
+    peer.blockLatch = null;
+    release.countDown();
+    await(() -> links.lendable(SRC), "the late EB-body reply was read off");
+    ClosureFetchOutcome outcome =
+        links.fetch(SRC, later.point, local, TIMEOUT_NANOS, c -> {}, W42, NO_BOUND, book, fresh);
+    assertEquals(ClosureFetchOutcome.SERVED, outcome, "the next body paired with its request");
+    assertTrue(local.hasTxs(later.point));
+    assertFalse(peer.client.isClosed());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a cancelled link pull gives the source's claim back: the next rung may use it")
+  void cancelledLinkPullReleasesTheSourceClaim() throws Exception {
+    Fixture fx = fixture(2, 32);
+    Fixture next = fixture(2, 33);
+    LeiosRelayStore serving = new LeiosRelayStore();
+    for (Fixture f : List.of(fx, next)) {
+      serving.putEb(f.point, f.eb);
+      serving.putTxs(f.point, f.txs);
+    }
+    CountDownLatch release = new CountDownLatch(1);
+    Peer peer = peer(serving, p -> p.equals(fx.point) ? release : null);
+    LeiosFetchLinks links = new LeiosFetchLinks();
+    links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(fx.point, SRC);
+    book.recordClosure(next.point, SRC);
+    LeiosRelayStore local = new LeiosRelayStore();
+    local.putEb(fx.point, fx.eb);
+    CountingFresh fresh = new CountingFresh(ClosureFetchOutcome.SERVED);
+    LeiosClosureSource other = new LeiosClosureSource("other.example", 3001, 164);
+
+    LeiosClosurePuller.Dialer racer =
+        LeiosClosureSources.of(SRC, List.of(other))
+            .racingDialer(
+                (s, p, timeout, connection) -> {
+                  if (s.equals(other)) {
+                    if (!p.equals(fx.point)) {
+                      return ClosureFetchOutcome.EB_ABSENT; // only SRC can serve `next`
+                    }
+                    try {
+                      peer.awaitTxRequests(1);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                    return ClosureFetchOutcome.SERVED;
+                  }
+                  return links.fetch(s, p, local, timeout, connection, W36, null, book, fresh);
+                },
+                LeiosClosureSources.AttemptObserver.NONE,
+                2);
+
+    assertTrue(racer.pull(fx.point, 5_000_000_000L, 0), "the other source won rung 0");
+    // The cancelled link pull still waits for its reply (the link is busy), but SRC's claim is
+    // back: the next race may dial SRC again, and over a busy link that is a fresh dial.
+    assertTrue(racer.pull(next.point, 5_000_000_000L, 0), "SRC answered the next race");
+    assertEquals(1, fresh.calls.get(), "SRC was claimed again while its link pull lingered");
+    release.countDown();
+    await(() -> links.lendable(SRC), "the lingering pull read its reply and gave the link back");
   }
 
   @Test
@@ -698,6 +836,11 @@ final class LeiosFetchLinksTest {
     /** Answer every tx request with no txs (a short reply, every request still answered). */
     volatile boolean shortReplies;
 
+    /** When set, every EB-body request waits on it before the reply goes out. */
+    volatile CountDownLatch blockLatch;
+
+    final AtomicInteger blockReplies = new AtomicInteger();
+
     private final ServerSocket listener;
     private final Socket clientSocket;
     private final Socket serverSocket;
@@ -719,7 +862,17 @@ final class LeiosFetchLinksTest {
             @Override
             public Optional<DemoLeiosFetch.Block> block(DemoPoint p) {
               bodyRequests.incrementAndGet();
-              return serving.block(p);
+              CountDownLatch latch = blockLatch;
+              if (latch != null) {
+                try {
+                  latch.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                }
+              }
+              Optional<DemoLeiosFetch.Block> out = serving.block(p);
+              blockReplies.incrementAndGet();
+              return out;
             }
 
             @Override
