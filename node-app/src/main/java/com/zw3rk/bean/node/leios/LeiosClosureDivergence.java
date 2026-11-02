@@ -74,7 +74,14 @@ public final class LeiosClosureDivergence {
     /** bean holds the closure; its Gate B disagrees with the quorum. Folded anyway, and reported. */
     DISAGREEMENT,
     /** The closure could not be obtained at all — nothing to fold; the CertRB applies body-only. */
-    UNOBTAINABLE
+    UNOBTAINABLE,
+    /**
+     * bean holds the closure, but Gate B could not judge it: a transaction failed a rule that read
+     * account/certificate state already folded at or past the certifying RB (a boot replay below a
+     * re-folded σ tracker). Folded on the certificate's authority. Not a disagreement: it never
+     * moves the DISAGREEMENT count or its "since" record.
+     */
+    UNJUDGED_ACCOUNT_STATE_AHEAD
   }
 
   /**
@@ -95,10 +102,12 @@ public final class LeiosClosureDivergence {
 
   private final AtomicLong disagreements = new AtomicLong();
   private final AtomicLong unobtainable = new AtomicLong();
+  private final AtomicLong unjudgedStateAhead = new AtomicLong();
   private final AtomicLong reuseReducedClosures = new AtomicLong();
   private final AtomicLong reuseSkippedReferences = new AtomicLong();
   private final AtomicReference<First> firstDisagreement = new AtomicReference<>();
   private final AtomicReference<First> firstUnobtainable = new AtomicReference<>();
+  private final AtomicReference<First> firstUnjudgedStateAhead = new AtomicReference<>();
 
   /**
    * {@code certRbHex + '/' + kind} (or {@code + "/REUSE"}) → seen. Bounded, insertion-ordered,
@@ -132,8 +141,15 @@ public final class LeiosClosureDivergence {
    *     count honest
    */
   public long record(Kind kind, LedgerPoint certPoint, byte[] ebHash, String reason) {
-    String key = HexFormat.of().formatHex(certPoint.hash()) + '/' + kind;
+    String certRb = HexFormat.of().formatHex(certPoint.hash());
+    String key = certRb + '/' + kind;
     synchronized (counted) {
+      // A re-delivered CertRB already judged a DISAGREEMENT (the tracker has since passed it) is
+      // that one event, not also an unjudged one.
+      if (kind == Kind.UNJUDGED_ACCOUNT_STATE_AHEAD
+          && counted.containsKey(certRb + '/' + Kind.DISAGREEMENT)) {
+        return 0;
+      }
       if (counted.put(key, Boolean.TRUE) != null) {
         return 0;
       }
@@ -200,13 +216,16 @@ public final class LeiosClosureDivergence {
   }
 
   /**
-   * The operator-facing summary carried on the periodic Leios status line. Always names both
-   * counters (a missing field would be indistinguishable from zero) and appends the latched first
+   * The operator-facing summary carried on the periodic Leios status line. Always names every
+   * counter (a missing field would be indistinguishable from zero) and appends the latched first
    * occurrence of each non-zero class.
    */
   public String statusLine() {
     StringBuilder sb = new StringBuilder("eb-closure: folded-on-cert=");
     sb.append(disagreements.get()).append(" unobtainable=").append(unobtainable.get());
+    // Beside the two fault classes, zero included: a boot replay's unjudged verdicts are counted
+    // here instead of inflating folded-on-cert.
+    sb.append(" unjudged-state-ahead=").append(unjudgedStateAhead.get());
     // Always printed, zero included: the work-reuse set's inertness is itself the finding.
     sb.append(" reuse-reduced=")
         .append(reuseReducedClosures.get())
@@ -214,6 +233,7 @@ public final class LeiosClosureDivergence {
         .append(reuseSkippedReferences.get());
     appendFirst(sb, firstDisagreement.get(), "since");
     appendFirst(sb, firstUnobtainable.get(), "since");
+    appendFirst(sb, firstUnjudgedStateAhead.get(), "first");
     return sb.toString();
   }
 
@@ -237,11 +257,19 @@ public final class LeiosClosureDivergence {
   }
 
   private AtomicLong counter(Kind kind) {
-    return kind == Kind.DISAGREEMENT ? disagreements : unobtainable;
+    return switch (kind) {
+      case DISAGREEMENT -> disagreements;
+      case UNOBTAINABLE -> unobtainable;
+      case UNJUDGED_ACCOUNT_STATE_AHEAD -> unjudgedStateAhead;
+    };
   }
 
   private AtomicReference<First> firstRef(Kind kind) {
-    return kind == Kind.DISAGREEMENT ? firstDisagreement : firstUnobtainable;
+    return switch (kind) {
+      case DISAGREEMENT -> firstDisagreement;
+      case UNOBTAINABLE -> firstUnobtainable;
+      case UNJUDGED_ACCOUNT_STATE_AHEAD -> firstUnjudgedStateAhead;
+    };
   }
 
   private static String shortHex(byte[] b) {
