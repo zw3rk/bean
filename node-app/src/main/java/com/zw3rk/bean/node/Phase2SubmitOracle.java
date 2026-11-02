@@ -70,6 +70,9 @@ final class Phase2SubmitOracle implements AutoCloseable {
   static final long LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(60);
   static final int QUEUE_CAP = 1_024;
   static final int EXAMPLES = 20;
+  static final String RETRY_PROPERTY = "cardano.bean.phase2.oracle.retryDelayMs";
+  static final long DEFAULT_RETRY_MS = TimeUnit.MINUTES.toMillis(20);
+  static final int RETRY_CAP = 256;
   private static final HexFormat HEX = HexFormat.of();
 
   /** The node did not reply within the per-submission deadline. */
@@ -105,7 +108,12 @@ final class Phase2SubmitOracle implements AutoCloseable {
     AGREE_VALID("agree_valid"),
     AGREE_INVALID("agree_invalid"),
     BEAN_ADMITS_NODE_REFUSES("bean_admits_node_refuses"),
-    BEAN_REFUSES_NODE_ADMITS("bean_refuses_node_admits");
+    BEAN_REFUSES_NODE_ADMITS("bean_refuses_node_admits"),
+    /**
+     * The node refused only because it lacks the tx's inputs (its parent was not carried there
+     * yet): no verdict, see {@link NodeRefusalClassifier}.
+     */
+    NODE_LACKS_INPUTS("node_lacks_inputs");
 
     final String label;
 
@@ -114,7 +122,18 @@ final class Phase2SubmitOracle implements AutoCloseable {
     }
   }
 
-  record Job(byte[] txId, Phase2InclusionDifferential.Verdict verdict, byte[] standalone) {}
+  record Job(
+      byte[] txId,
+      Phase2InclusionDifferential.Verdict verdict,
+      byte[] standalone,
+      boolean retry) {
+    Job(byte[] txId, Phase2InclusionDifferential.Verdict verdict, byte[] standalone) {
+      this(txId, verdict, standalone, false);
+    }
+  }
+
+  /** A retry waiting for its due time (monotonic nanos). */
+  private record Delayed(long dueNanos, Job job) {}
 
   private final Submitter submitter;
   private final BlockingQueue<Job> queue = new ArrayBlockingQueue<>(QUEUE_CAP);
@@ -124,8 +143,14 @@ final class Phase2SubmitOracle implements AutoCloseable {
   private long timeouts;
   private long connectFailures;
   private long backoffSkipped;
-  private int examples;
+  private final int[] examples = new int[Cross.values().length];
   private final LongSupplier nanoClock;
+  // node_lacks_inputs txs get one re-submission after retryDelayNanos (<= 0: no retries).
+  private final long retryDelayNanos;
+  private final java.util.ArrayDeque<Delayed> retries = new java.util.ArrayDeque<>();
+  private long retriesScheduled;
+  private long retriesDropped;
+  private long retriesStillLacking;
   // Worker-thread state (handle is only called by the worker, or by a single test thread).
   private long backoffNanos;
   private long notBeforeNanos;
@@ -140,12 +165,32 @@ final class Phase2SubmitOracle implements AutoCloseable {
   }
 
   Phase2SubmitOracle(Submitter submitter, LongSupplier nanoClock) {
+    this(submitter, nanoClock, retryDelayFromProperty());
+  }
+
+  Phase2SubmitOracle(Submitter submitter, LongSupplier nanoClock, long retryDelayMs) {
     this.submitter = submitter;
     this.nanoClock = nanoClock;
+    this.retryDelayNanos = TimeUnit.MILLISECONDS.toNanos(retryDelayMs);
     this.worker = new Thread(this::run, "phase2-submit-oracle");
     this.worker.setUncaughtExceptionHandler(NodeFatal.HANDLER); // WS78: node-wide
     this.worker.setDaemon(true);
     this.worker.start();
+  }
+
+  private static long retryDelayFromProperty() {
+    String v = System.getProperty(RETRY_PROPERTY, "").trim();
+    if (v.isEmpty()) {
+      return DEFAULT_RETRY_MS;
+    }
+    try {
+      return Long.parseLong(v);
+    } catch (NumberFormatException bad) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PHASE2-ORACLE bad -D" + RETRY_PROPERTY + "=" + v + "; using " + DEFAULT_RETRY_MS);
+      return DEFAULT_RETRY_MS;
+    }
   }
 
   /** The oracle the properties configure, or {@code null} (off, the default). Logs either way. */
@@ -218,7 +263,38 @@ final class Phase2SubmitOracle implements AutoCloseable {
       if (job != null) {
         handle(job);
       }
+      runDueRetry();
     }
+  }
+
+  /** Submit the oldest retry once it is due (worker; tests call it directly). */
+  void runDueRetry() {
+    Job due = null;
+    synchronized (this) {
+      Delayed head = retries.peekFirst();
+      if (head != null && nanoClock.getAsLong() - head.dueNanos() >= 0) {
+        due = retries.pollFirst().job();
+      }
+    }
+    if (due != null) {
+      handle(due);
+    }
+  }
+
+  /** Queue one re-submission of a tx the node could not judge yet; bounded, counted. */
+  private synchronized void scheduleRetry(Job job) {
+    if (retryDelayNanos <= 0 || job.retry()) {
+      return;
+    }
+    if (retries.size() >= RETRY_CAP) {
+      retriesDropped++;
+      return;
+    }
+    retries.addLast(
+        new Delayed(
+            nanoClock.getAsLong() + retryDelayNanos,
+            new Job(job.txId(), job.verdict(), job.standalone(), true)));
+    retriesScheduled++;
   }
 
   /** One submission (the worker; tests call it directly). */
@@ -255,16 +331,30 @@ final class Phase2SubmitOracle implements AutoCloseable {
       return;
     }
     boolean beanValid = job.verdict() == Phase2InclusionDifferential.Verdict.VALID;
+    boolean lacks = !r.accepted() && NodeRefusalClassifier.nodeLacksInputs(r.reasonCbor());
+    if (lacks && job.retry()) {
+      synchronized (this) {
+        retriesStillLacking++; // the parent still has not arrived: no second count
+      }
+      return;
+    }
     Cross c =
-        r.accepted()
-            ? (beanValid ? Cross.AGREE_VALID : Cross.BEAN_REFUSES_NODE_ADMITS)
-            : (beanValid ? Cross.BEAN_ADMITS_NODE_REFUSES : Cross.AGREE_INVALID);
+        lacks
+            ? Cross.NODE_LACKS_INPUTS
+            : r.accepted()
+                ? (beanValid ? Cross.AGREE_VALID : Cross.BEAN_REFUSES_NODE_ADMITS)
+                : (beanValid ? Cross.BEAN_ADMITS_NODE_REFUSES : Cross.AGREE_INVALID);
     boolean log;
     synchronized (this) {
       cross[c.ordinal()]++;
       log =
-          (c == Cross.BEAN_ADMITS_NODE_REFUSES || c == Cross.BEAN_REFUSES_NODE_ADMITS)
-              && examples++ < EXAMPLES;
+          (c == Cross.BEAN_ADMITS_NODE_REFUSES
+                  || c == Cross.BEAN_REFUSES_NODE_ADMITS
+                  || c == Cross.NODE_LACKS_INPUTS)
+              && examples[c.ordinal()]++ < EXAMPLES;
+    }
+    if (lacks) {
+      scheduleRetry(job);
     }
     if (log) {
       String reason = r.reasonCbor() == null ? "" : HEX.formatHex(r.reasonCbor());
@@ -272,10 +362,11 @@ final class Phase2SubmitOracle implements AutoCloseable {
           System.Logger.Level.WARNING,
           String.format(
               Locale.ROOT,
-              "[phase2-oracle] %s tx=%s bean=%s node_reason=%s",
+              "[phase2-oracle] %s tx=%s bean=%s retry=%s node_reason=%s",
               c.label.toUpperCase(Locale.ROOT),
               HEX.formatHex(job.txId()),
               job.verdict(),
+              job.retry(),
               reason.length() > 512 ? reason.substring(0, 512) + "..." : reason));
     }
   }
@@ -322,6 +413,18 @@ final class Phase2SubmitOracle implements AutoCloseable {
     return cross[c.ordinal()];
   }
 
+  synchronized long retriesScheduled() {
+    return retriesScheduled;
+  }
+
+  synchronized long retriesDropped() {
+    return retriesDropped;
+  }
+
+  synchronized long retriesStillLacking() {
+    return retriesStillLacking;
+  }
+
   synchronized long failures() {
     return failures;
   }
@@ -342,7 +445,7 @@ final class Phase2SubmitOracle implements AutoCloseable {
     out.append("# HELP bean_phase2_oracle_total Script-bearing txs submitted to the configured")
         .append(" Haskell node, by bean's verdict crossed with the node's. A node refusal is")
         .append(
-            " triaged from the logged reason (an already-held or spent-input tx is refused too).")
+            " triaged from the logged reason; node_lacks_inputs is a refusal for missing inputs only.")
         .append("\n# TYPE bean_phase2_oracle_total counter\n");
     for (Cross c : Cross.values()) {
       out.append("bean_phase2_oracle_total{cross=\"")
@@ -361,6 +464,21 @@ final class Phase2SubmitOracle implements AutoCloseable {
         .append("bean_phase2_oracle_failures_total ")
         .append(failures)
         .append('\n');
+    counter(
+        out,
+        "retries_scheduled",
+        "node_lacks_inputs txs queued for one re-submission.",
+        retriesScheduled);
+    counter(
+        out,
+        "retries_dropped",
+        "node_lacks_inputs txs not queued for retry: the retry queue was full.",
+        retriesDropped);
+    counter(
+        out,
+        "retries_still_lacking",
+        "Retried txs the node still lacked the inputs for (not counted again).",
+        retriesStillLacking);
     counter(out, "timeouts", "Submissions with no reply within the deadline.", timeouts);
     counter(
         out,

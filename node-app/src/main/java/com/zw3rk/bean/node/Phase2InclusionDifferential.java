@@ -130,6 +130,13 @@ final class Phase2InclusionDifferential {
   /** Ids already resolved (carried or left), so a re-carry after a rollback is not "unseen". */
   private final Set<String> resolved = new LinkedHashSet<>();
 
+  /**
+   * Ids already counted {@code admitted_never_carried}. {@link #record} re-books a tx that is
+   * judged again (re-admitted after a drop or rebuild), and its second departure would be counted
+   * a second time: live, one tx was logged at slots 1336847 and 1336925. Each id counts once.
+   */
+  private final Set<String> neverCarriedCounted = new LinkedHashSet<>();
+
   private final long[] judged = new long[Verdict.values().length];
   private final long[] outcomes = new long[Outcome.values().length];
   private long unseen;
@@ -263,6 +270,14 @@ final class Phase2InclusionDifferential {
         }
         book.remove(id);
         remember(id);
+        if (!neverCarriedCounted.add(id)) {
+          continue; // re-booked and left again: already counted once
+        }
+        if (neverCarriedCounted.size() > CAP) {
+          var it = neverCarriedCounted.iterator();
+          it.next();
+          it.remove();
+        }
         outcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
         epochOutcomes[Outcome.ADMITTED_NEVER_CARRIED.ordinal()]++;
         if (leftExamples++ < EXAMPLES) {
