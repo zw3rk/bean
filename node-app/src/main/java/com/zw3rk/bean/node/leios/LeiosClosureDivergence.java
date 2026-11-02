@@ -141,8 +141,15 @@ public final class LeiosClosureDivergence {
    *     count honest
    */
   public long record(Kind kind, LedgerPoint certPoint, byte[] ebHash, String reason) {
-    String key = HexFormat.of().formatHex(certPoint.hash()) + '/' + kind;
+    String certRb = HexFormat.of().formatHex(certPoint.hash());
+    String key = certRb + '/' + kind;
     synchronized (counted) {
+      // A re-delivered CertRB already judged a DISAGREEMENT (the tracker has since passed it) is
+      // that one event, not also an unjudged one.
+      if (kind == Kind.UNJUDGED_ACCOUNT_STATE_AHEAD
+          && counted.containsKey(certRb + '/' + Kind.DISAGREEMENT)) {
+        return 0;
+      }
       if (counted.put(key, Boolean.TRUE) != null) {
         return 0;
       }

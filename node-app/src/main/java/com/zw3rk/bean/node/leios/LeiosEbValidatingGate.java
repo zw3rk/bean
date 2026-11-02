@@ -787,7 +787,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
         // 3-state read below reports the state validation actually saw, including the spends of
         // the closure entries already applied ahead of this one.
         String detail = failureDetail(work, index, closure.size(), invalid);
-        if (accountStateAhead != null && dependsOnAccountState(decodedTxs[index], invalid)) {
+        if (accountStateAhead != null && failedAnAccountStateRule(decodedTxs[index], invalid)) {
           // The rule this tx failed read account/certificate state that has already folded a
           // block at or after this CertRB: the verdict is about another ledger instant, so it is
           // neither an agreement nor a disagreement. See #accountStateApplied.
@@ -883,28 +883,106 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   /**
-   * Whether {@code invalid}, raised by {@code decoded}, can have depended on the live account /
-   * certificate / governance views. A {@code BadInputsUTxO} cannot: it is judged against the UTxO
-   * handle alone, which the fold path samples before the CertRB. Otherwise it can exactly when the
-   * transaction reads those views at some level ({@link #readsAccountState}); a transaction that
-   * reads none of them fails the same way whatever their point.
+   * Whether {@code invalid}, raised by {@code decoded}, is a rule that reads the live account /
+   * certificate / governance views — the views that are ahead. <b>An explicit allow-list keyed on
+   * the failing rule</b>, never on what the transaction merely carries: a withdrawal-bearing
+   * transaction that fails its witnesses, fee, size or validity interval fails those against the
+   * UTxO, the parameters and the slot, whatever the account state, so it stays a DISAGREEMENT.
+   * Every rule not named here stays a DISAGREEMENT too, {@code BadInputsUTxO} included.
+   *
+   * <p>Governance-state rules are listed although the signal is the σ tracker's point: the boot
+   * rebuild ({@code FromGenesisCertStateReplay}) re-folds governance and σ together, so a σ tracker
+   * ahead of the CertRB comes with a governance state ahead of it as well.
    */
-  static boolean dependsOnAccountState(
+  static boolean failedAnAccountStateRule(
       DijkstraTx.DecodedTransaction decoded, ValidationException invalid) {
-    if (decoded == null
-        || invalid.structuredError().orElse(null) instanceof ConwayApplyTxErr.BadInputsUtxo) {
-      return false;
+    ConwayApplyTxErr structured = invalid.structuredError().orElse(null);
+    if (structured != null) {
+      return switch (structured) {
+        // Withdrawals: registration of the withdrawn-from account, its balance (drain / subtract
+        // rule) and its DRep delegation are reward-account state.
+        case ConwayApplyTxErr.WithdrawalsMissingAccounts ignored -> true;
+        case ConwayApplyTxErr.IncompleteWithdrawals ignored -> true;
+        case ConwayApplyTxErr.ExceededBalancesInWithdrawals ignored -> true;
+        case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep ignored -> true;
+        // DELEG / POOL: whether a stake credential, pool or VRF key is already registered, a
+        // deregistered account's remaining balance, and a refund against the recorded deposit
+        // are certificate state.
+        case ConwayApplyTxErr.StakeKeyAlreadyRegistered ignored -> true;
+        case ConwayApplyTxErr.StakeKeyNotRegistered ignored -> true;
+        case ConwayApplyTxErr.StakeKeyNonZeroBalance ignored -> true;
+        case ConwayApplyTxErr.DelegDepositMismatch ignored -> true;
+        case ConwayApplyTxErr.DelegateeStakePoolNotRegistered ignored -> true;
+        case ConwayApplyTxErr.DelegateeDRepNotRegistered ignored -> true;
+        case ConwayApplyTxErr.PoolNotRegistered ignored -> true;
+        case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered ignored -> true;
+        // GOVCERT: DRep registration membership; committee membership and resignation.
+        case ConwayApplyTxErr.DRepAlreadyRegistered ignored -> true;
+        case ConwayApplyTxErr.DRepNotRegistered ignored -> true;
+        case ConwayApplyTxErr.UnknownCommitteeMember ignored -> true;
+        case ConwayApplyTxErr.CommitteeHasPreviouslyResigned ignored -> true;
+        // GOV: proposals and votes are judged against the proposal set, the enacted roots, the
+        // constitution, the committee, the registered voters and the registered return accounts.
+        case ConwayApplyTxErr.GovActionsDoNotExist ignored -> true;
+        case ConwayApplyTxErr.VotersDoNotExist ignored -> true;
+        case ConwayApplyTxErr.DisallowedVoters ignored -> true;
+        case ConwayApplyTxErr.VotingOnExpiredActions ignored -> true;
+        case ConwayApplyTxErr.UnelectedCommitteeVoters ignored -> true;
+        case ConwayApplyTxErr.InvalidPrevGovActionId ignored -> true;
+        case ConwayApplyTxErr.ProposalCantFollow ignored -> true;
+        case ConwayApplyTxErr.InvalidGuardrailsScriptHash ignored -> true;
+        case ConwayApplyTxErr.ProposalReturnAccountDoesNotExist ignored -> true;
+        case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist ignored -> true;
+        // The declared current treasury value is compared with the ledger's treasury.
+        case ConwayApplyTxErr.TreasuryValueMismatch ignored -> true;
+        // Conservation reads account/certificate state only through the terms named there.
+        case ConwayApplyTxErr.ValueNotConserved ignored -> carriesStateDependentValue(decoded);
+        default -> false;
+      };
     }
-    return readsAccountState(decoded);
+    // The Dijkstra ENTITIES / account rules carry no structured form; their messages name the
+    // upstream predicate failure, which is what is matched (DijkstraLedgerValidator).
+    String message = invalid.getMessage() == null ? "" : invalid.getMessage();
+    for (String rule : DIJKSTRA_ACCOUNT_STATE_RULES) {
+      if (message.contains(rule)) {
+        return true;
+      }
+    }
+    return (message.startsWith("aggregate value not conserved")
+            || message.startsWith("aggregate value created"))
+        && carriesStateDependentValue(decoded);
   }
 
   /**
-   * Whether any level of {@code decoded} reads account, certificate or governance state: direct
-   * deposits (key 25), account balance intervals (keys 26/27), withdrawals, certificates (their
-   * registration membership and deposits feed value conservation), votes, proposals, or a current
-   * treasury value. Unreadable sub-levels answer false — the verdict is then judged as before.
+   * The Dijkstra account / governance rules {@code DijkstraLedgerValidator} raises without a
+   * structured error, by the text its message carries.
    */
-  static boolean readsAccountState(DijkstraTx.DecodedTransaction decoded) {
+  private static final List<String> DIJKSTRA_ACCOUNT_STATE_RULES =
+      List.of(
+          // ENTITIES: a direct deposit's payee must be a registered account.
+          "DirectDepositAccountsMissing",
+          // Keys 26/27: the bound account must be registered, and its balance within the bound.
+          "account_balance_intervals binds an unregistered account",
+          "account_balance_intervals bound violated",
+          // ENTITIES: withdrawals against the accounts before the hierarchy, and their balances.
+          "SubWithdrawalAccountsMissing",
+          "WithdrawalAccountsMissingFromOriginal",
+          "WithdrawalAmountsExceedingOriginalBalance",
+          // A vote names a proposal the governance state must hold.
+          "governance action does not exist");
+
+  /**
+   * Whether value conservation for {@code decoded} has a term that depends on account or
+   * certificate state: a withdrawal (from an account whose state is judged), a certificate (a
+   * refund is checked against the recorded deposit, and a pool's deposit depends on whether it is
+   * already registered), a direct deposit, or a proposal deposit. Without any of them the conserved
+   * quantities are inputs, outputs, fee and mint, which the UTxO alone decides. Unreadable levels
+   * answer false — the verdict is then judged as before.
+   */
+  static boolean carriesStateDependentValue(DijkstraTx.DecodedTransaction decoded) {
+    if (decoded == null) {
+      return false;
+    }
     try {
       List<DijkstraTransaction> bodies = new ArrayList<>();
       for (SubTransaction sub : decoded.body().subTransactionsDecoded().orElse(List.of())) {
@@ -912,9 +990,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       }
       bodies.add(decoded.body());
       for (DijkstraTransaction body : bodies) {
-        if (body.directDeposits().isPresent()
-            || body.accountBalanceIntervals().isPresent()
-            || body.startingAccountBalanceIntervals().isPresent()) {
+        if (body.directDeposits().isPresent()) {
           return true;
         }
       }
@@ -923,10 +999,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
             || level.withdrawals() != 0
             || !level.withdrawalEntries().isEmpty()
             || !level.directDeposits().isEmpty()
-            || level.hasGovernanceActions()
-            || !level.governanceProposals().isEmpty()
-            || !level.governance().votes().isEmpty()
-            || level.currentTreasuryValuePresent()) {
+            || !level.governanceProposals().isEmpty()) {
           return true;
         }
       }

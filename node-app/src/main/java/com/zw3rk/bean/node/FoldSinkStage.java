@@ -384,7 +384,9 @@ final class FoldSinkStage {
           String.format(
               "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s",
               ebMode == LeiosEbValidatingGate.Mode.ENFORCE
-                  ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
+                  ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak);"
+                      + " a verdict on account/certificate state already past the CertRB is"
+                      + " unjudged and FOLDS instead of a bounded park"
                   : "monitor — records a divergent EB; the certified closure folds anyway"
                       + " (default; never wedges)",
               cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing"));

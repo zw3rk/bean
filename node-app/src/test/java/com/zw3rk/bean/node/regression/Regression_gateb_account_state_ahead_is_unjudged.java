@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -37,6 +38,7 @@ import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
+import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -55,8 +57,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -197,6 +202,11 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
   private static final long PLAIN_COIN = 1_170_000;
   private static final long PLAIN_FEE = 170_000;
 
+  /** The synthetic withdrawal's input, and what it withdraws from the synthetic key's account. */
+  private static final byte[] WITHDRAW_INPUT = filled(32, 0x12);
+
+  private static final long WITHDRAWN = 1_000_000;
+
   @BeforeEach
   void armW42() {
     // Magic 164's generation: a closure entry is a W42 block_transaction and key 25 is applied.
@@ -322,36 +332,260 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
     }
   }
 
+  /**
+   * (5) Keyed on the failing RULE, not on what the transaction carries. A withdrawal-bearing
+   * transaction whose validity interval has expired fails a rule the account state cannot change,
+   * so even under an ahead tracker it stays a DISAGREEMENT.
+   */
+  @Test
+  void aWithdrawalTxFailingItsValidityIntervalStaysADisagreement(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2, REREG_5A1F3555, DEPOSIT_F1F4E2F6, DEREG_A69378BC),
+              point(1_338_362),
+              LeiosEbValidatingGate.Mode.MONITOR,
+              List.of(expiredWithdrawal()));
+      h.announce();
+      h.certify(CERT_SLOT, 2);
+
+      assertEquals(
+          1,
+          h.divergence.count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          h.divergence.statusLine());
+      String reason =
+          h.divergence.first(LeiosClosureDivergence.Kind.DISAGREEMENT).orElseThrow().reason();
+      assertTrue(reason.contains("tx expired"), reason);
+      assertEquals(0, h.divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+    }
+  }
+
+  /**
+   * (6) A tracker AT the certifying slot has applied the CertRB itself, so its state is the
+   * post-block state, not the parent's: already ahead.
+   */
+  @Test
+  void aTrackerAtTheCertifyingSlotIsAlreadyAhead(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(LedgerHandle.base(store), accountsAfter(DEREG_B7CDF8D2), point(CERT_SLOT));
+      h.replayCertBlock();
+
+      assertEquals(0, h.divergence.count(LeiosClosureDivergence.Kind.DISAGREEMENT));
+      assertEquals(1, h.divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+    }
+  }
+
+  /**
+   * (7) A rollback drops the unjudged verdict. The CertRB is rolled back, the tracker is back at
+   * the parent, and a DIFFERENT CertRB certifies the same EB at the same slot: it must be judged (a
+   * DISAGREEMENT here), not served the memoised unjudged answer.
+   */
+  @Test
+  void aRollbackDropsTheUnjudgedVerdict(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2, REREG_5A1F3555, DEPOSIT_F1F4E2F6, DEREG_A69378BC),
+              point(1_338_362));
+      h.announce();
+      h.certify(CERT_SLOT, 2);
+      assertEquals(1, h.divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+
+      h.rollbackToAnnouncer();
+      h.accounts.set(accountsAfter(DEREG_B7CDF8D2));
+      h.tracker.set(point(1_337_124));
+      h.certify(CERT_SLOT, 3);
+
+      assertEquals(
+          1,
+          h.divergence.count(LeiosClosureDivergence.Kind.DISAGREEMENT),
+          h.divergence.statusLine());
+      assertEquals(1, h.divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+    }
+  }
+
+  /**
+   * (8) The memo answers only for the certify slot it was computed at. The same EB judged for a
+   * certifying slot it was not computed for is recomputed against the state of that call.
+   */
+  @Test
+  void theUnjudgedVerdictIsServedOnlyForItsOwnCertifySlot(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2, REREG_5A1F3555, DEPOSIT_F1F4E2F6, DEREG_A69378BC),
+              point(1_338_362));
+      List<byte[]> closure = h.closure;
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.UNJUDGED_ACCOUNT_STATE_AHEAD,
+          h.gate.validate(ANNOUNCE_SLOT, CERT_SLOT, EB_HASH, closure).decision());
+
+      h.accounts.set(accountsAfter(DEREG_B7CDF8D2));
+      h.tracker.set(point(1_337_124));
+      EbFoldingBlockSink.Verdict other =
+          h.gate.validate(ANNOUNCE_SLOT, CERT_SLOT + 1, EB_HASH, closure);
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.BODY_ONLY, other.decision(), other.reason());
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.UNJUDGED_ACCOUNT_STATE_AHEAD,
+          h.gate.validate(ANNOUNCE_SLOT, CERT_SLOT, EB_HASH, closure).decision(),
+          "the sibling of the first CertRB is still served its verdict");
+    }
+  }
+
+  /**
+   * (9) ENFORCE: the ahead-state case FOLDS instead of a bounded park (on the base tree it threw
+   * {@link LeiosCertRbParkedException}); an unjudged verdict is not a refusal.
+   */
+  @Test
+  void underEnforceAnAheadStateVerdictFolds(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2, REREG_5A1F3555, DEPOSIT_F1F4E2F6, DEREG_A69378BC),
+              point(1_338_362),
+              LeiosEbValidatingGate.Mode.ENFORCE,
+              null);
+      h.replayCertBlock();
+
+      assertEquals(1, h.divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+      assertEquals(1, h.utxo.folds.size(), "folded, not parked");
+      assertEquals(1, h.sigma.folds.size());
+    }
+  }
+
+  /** (10) ENFORCE keeps its teeth: the judged account failure of (2) still parks. */
+  @Test
+  void underEnforceAJudgedAccountFailureStillParks(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, true)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2),
+              point(1_337_124),
+              LeiosEbValidatingGate.Mode.ENFORCE,
+              null);
+      h.announce();
+      assertThrows(LeiosCertRbParkedException.class, () -> h.certify(CERT_SLOT, 2));
+      assertEquals(0, h.utxo.folds.size());
+    }
+  }
+
+  /** (11) ENFORCE keeps its teeth: the UTxO failure of (4) under an ahead tracker still parks. */
+  @Test
+  void underEnforceAUtxoFailureUnderAnAheadTrackerStillParks(@TempDir Path dir) throws Exception {
+    try (LsmUtxoStore store = seeded(dir, false)) {
+      Harness h =
+          new Harness(
+              LedgerHandle.base(store),
+              accountsAfter(DEREG_B7CDF8D2, REREG_5A1F3555, DEPOSIT_F1F4E2F6),
+              point(1_338_000),
+              LeiosEbValidatingGate.Mode.ENFORCE,
+              null);
+      h.announce();
+      assertThrows(LeiosCertRbParkedException.class, () -> h.certify(CERT_SLOT, 2));
+      assertEquals(0, h.utxo.folds.size());
+    }
+  }
+
+  /**
+   * (12) One event per re-delivered CertRB: a CertRB first judged a DISAGREEMENT, re-delivered once
+   * the tracker has passed it, does not also count as unjudged.
+   */
+  @Test
+  void aReDeliveredDisagreementIsNotAlsoCountedUnjudged() {
+    LeiosClosureDivergence divergence = new LeiosClosureDivergence();
+    LedgerPoint certRb = new LedgerPoint(CERT_SLOT, filled(32, 0x51));
+    assertEquals(
+        1, divergence.record(LeiosClosureDivergence.Kind.DISAGREEMENT, certRb, EB_HASH, "judged"));
+    assertEquals(
+        0,
+        divergence.record(
+            LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD, certRb, EB_HASH, "ahead"));
+    assertEquals(0, divergence.count(LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD));
+    assertEquals(
+        1,
+        divergence.record(
+            LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD,
+            new LedgerPoint(CERT_SLOT, filled(32, 0x52)),
+            EB_HASH,
+            "ahead"),
+        "another CertRB still counts");
+  }
+
   // ---- scaffolding --------------------------------------------------------------------------
 
-  /** The UTxO fold sink then a σ-shaped sibling, sharing one gate and one divergence record. */
+  /**
+   * The UTxO fold sink then a σ-shaped sibling, sharing one gate and one divergence record. The
+   * account view and the tracker point are mutable so a test can move them between CertRBs.
+   */
   private static final class Harness {
     final UtxoFold utxo;
     final UtxoFold sigma;
     final LeiosClosureDivergence divergence = new LeiosClosureDivergence();
+    final AtomicReference<RewardAccountView> accounts;
+    final AtomicReference<LedgerPoint> tracker;
+    final List<byte[]> closure;
+    final LeiosEbValidatingGate gate;
     final EbFoldingBlockSink utxoSink;
     final EbFoldingBlockSink sigmaSink;
+    private final SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            ANNOUNCE_SLOT,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(EB_HASH, 1082),
+            false,
+            null,
+            List.of());
 
     Harness(LedgerHandle base, RewardAccountView accounts, LedgerPoint trackerAt) {
+      this(base, accounts, trackerAt, LeiosEbValidatingGate.Mode.MONITOR, null);
+    }
+
+    /** {@code closure} null: the plain spend then the real f1f4e2f6. */
+    Harness(
+        LedgerHandle base,
+        RewardAccountView accounts,
+        LedgerPoint trackerAt,
+        LeiosEbValidatingGate.Mode mode,
+        List<byte[]> closure) {
       this.utxo = new UtxoFold(base);
       // The σ sibling's own state is irrelevant to the gate; what matters is that it consults the
       // gate AFTER the UTxO fold spent the closure's inputs, as the production fan-out does.
       this.sigma = new UtxoFold(base);
-      LeiosEbValidatingGate gate =
+      this.accounts = new AtomicReference<>(accounts);
+      this.tracker = new AtomicReference<>(trackerAt);
+      this.closure = closure != null ? closure : List.of(plainSpend(), hex(DEPOSIT_F1F4E2F6));
+      RewardAccountView live =
+          new RewardAccountView() {
+            @Override
+            public Accounts lookup(Collection<Credential> credentials) {
+              return Harness.this.accounts.get().lookup(credentials);
+            }
+
+            @Override
+            public long accountsVersion() {
+              return Harness.this.accounts.get().accountsVersion();
+            }
+          };
+      this.gate =
           new LeiosEbValidatingGate(
               utxo::live,
-              LeiosEbValidatingGate.Mode.MONITOR,
+              mode,
               () -> new ProtocolParams(0, 0),
               0,
-              accounts,
+              live,
               (credentials, pools) -> CertState.EMPTY,
               () -> GovState.EMPTY);
-      gate.setAccountStateApplied(() -> Optional.of(trackerAt));
+      gate.setAccountStateApplied(() -> Optional.of(tracker.get()));
       EbFoldingBlockSink.ClosureResolver resolver =
-          (slot, ebHash) ->
-              slot == ANNOUNCE_SLOT
-                  ? Optional.of(List.of(plainSpend(), hex(DEPOSIT_F1F4E2F6)))
-                  : Optional.empty();
+          (slot, ebHash) -> slot == ANNOUNCE_SLOT ? Optional.of(this.closure) : Optional.empty();
       this.utxoSink =
           new EbFoldingBlockSink(
               utxo, resolver, null, 0, EbFoldingBlockSink.ClosureFetcher.NONE, gate);
@@ -364,36 +598,43 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
 
     /** Present the announcing RB and the certifying RB to both sinks, UTxO first. */
     void replayCertBlock() {
-      var announcer =
-          SyntheticLeiosBlocks.v2Block(
-              1,
-              ANNOUNCE_SLOT,
-              filled(32, 1),
-              SyntheticLeiosBlocks.announcement(EB_HASH, 1082),
-              false,
-              null,
-              List.of());
+      announce();
+      certify(CERT_SLOT, 2);
+    }
+
+    void announce() {
+      LedgerPoint announced = new LedgerPoint(ANNOUNCE_SLOT, announcer.headerHash());
+      utxoSink.applyBlock(announced, announcer.block());
+      sigmaSink.applyBlock(announced, announcer.block());
+    }
+
+    /** A CertRB at {@code slot} on the announcer; {@code blockNo} varies its header hash. */
+    void certify(long slot, int blockNo) {
       var certRb =
           SyntheticLeiosBlocks.v2Block(
-              2,
-              CERT_SLOT,
+              blockNo,
+              slot,
               announcer.headerHash(),
               null,
               true,
               SyntheticLeiosBlocks.wellFormedCertificate(),
               List.of());
-      LedgerPoint announced = new LedgerPoint(ANNOUNCE_SLOT, announcer.headerHash());
-      LedgerPoint certified = new LedgerPoint(CERT_SLOT, certRb.headerHash());
-      utxoSink.applyBlock(announced, announcer.block());
-      sigmaSink.applyBlock(announced, announcer.block());
+      LedgerPoint certified = new LedgerPoint(slot, certRb.headerHash());
       utxoSink.applyBlock(certified, certRb.block());
       sigmaSink.applyBlock(certified, certRb.block());
     }
+
+    void rollbackToAnnouncer() {
+      LedgerPoint announced = new LedgerPoint(ANNOUNCE_SLOT, announcer.headerHash());
+      utxoSink.rollbackTo(announced);
+      sigmaSink.rollbackTo(announced);
+    }
   }
 
-  /** A fold sink that spends each folded closure transaction's inputs. */
+  /** A fold sink that spends each folded closure transaction's inputs, and unwinds on rollback. */
   private static final class UtxoFold implements BlockSink {
     private LedgerHandle live;
+    private final NavigableMap<Long, LedgerHandle> beforeBlock = new TreeMap<>();
     final List<List<byte[]>> folds = new ArrayList<>();
 
     UtxoFold(LedgerHandle base) {
@@ -405,10 +646,13 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
     }
 
     @Override
-    public void applyBlock(LedgerPoint point, byte[] rawBlock) {}
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      beforeBlock.put(point.slot(), live);
+    }
 
     @Override
     public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> closure) {
+      beforeBlock.put(point.slot(), live);
       folds.add(closure);
       Map<UtxoKey, UtxoLookup> spent = new HashMap<>();
       for (byte[] tx : closure) {
@@ -420,12 +664,65 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
     }
 
     @Override
-    public void rollbackTo(LedgerPoint point) {}
+    public void rollbackTo(LedgerPoint point) {
+      var above = beforeBlock.tailMap(point.slot(), false);
+      if (!above.isEmpty()) {
+        live = above.firstEntry().getValue();
+        above.clear();
+      }
+    }
 
     @Override
     public Optional<LedgerPoint> appliedPoint() {
       return Optional.empty();
     }
+  }
+
+  /**
+   * A W42 block_transaction spending WITHDRAW_INPUT#0 that withdraws 1 ADA from the synthetic key's
+   * registered reward account, with a validity interval (ttl, body key 3) long expired.
+   */
+  private static byte[] expiredWithdrawal() {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(5)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(WITHDRAW_INPUT)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(txOut(plainAddress(), PLAIN_COIN + WITHDRAWN - PLAIN_FEE))
+            .writeUInt(2)
+            .writeUInt(PLAIN_FEE)
+            .writeUInt(3)
+            .writeUInt(100)
+            .writeUInt(5)
+            .writeMapHeader(1)
+            .writeBytes(plainRewardAccount())
+            .writeUInt(WITHDRAWN)
+            .toByteArray();
+    byte[] witnesses =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(vkey)
+            .writeBytes(Ed25519.sign(SEED, Blake2b.hash256(body)))
+            .toByteArray();
+    return TxEnvelope.blockInclusion(body, witnesses, null, true);
+  }
+
+  /** The synthetic key's (network 0) reward account. */
+  private static byte[] plainRewardAccount() {
+    byte[] account = new byte[29];
+    account[0] = (byte) 0xE0;
+    System.arraycopy(Blake2b.hash224(Ed25519.derivePublicKey(SEED)), 0, account, 1, 28);
+    return account;
   }
 
   /**
@@ -438,6 +735,8 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
     start.put(STAKE_844A, 5_000_000L);
     start.put(SCRIPT_1FD0, 0L);
     start.put(SCRIPT_764B, 0L);
+    // The synthetic key's account, registered throughout, holding what (5) withdraws.
+    start.put(Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))), WITHDRAWN);
     RewardAccountView.Overlay state =
         new RewardAccountView.Overlay(new RewardAccountView.Accounts(start.keySet(), start, 1));
     state.setWithdrawalPrototype(LeiosPrototype.W42);
@@ -471,6 +770,7 @@ final class Regression_gateb_account_state_ahead_is_unjudged {
     LsmUtxoStore store = LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY);
     store.put(TX_B7CDF8D2, 0, txOut(ADDRESS, B7CDF8D2_0_COIN), 5);
     store.put(PLAIN_INPUT, 0, txOut(plainAddress(), PLAIN_COIN), 5);
+    store.put(WITHDRAW_INPUT, 0, txOut(plainAddress(), PLAIN_COIN), 5);
     if (withAf164f47) {
       store.put(TX_AF164F47, 0, txOut(ADDRESS, AF164F47_0_COIN), 5);
     }
