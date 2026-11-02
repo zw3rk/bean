@@ -917,6 +917,9 @@ public final class LeiosEbFollower {
         new java.util.concurrent.atomic.AtomicBoolean();
     final String peerLabel;
 
+    /** Taken just before the dial: the connection's age for {@link ClosurePullTimers}. */
+    final long createdNanos = System.nanoTime();
+
     NotifyActivity(String peerLabel) {
       this.peerLabel = peerLabel;
     }
@@ -1259,9 +1262,31 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<AutoCloseable> connection,
       WireGeneration wire,
       java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    ClosureFetchOutcome outcome =
+        dialAndFetchClosure(
+            host, port, magic, point, store, replyTimeoutNanos, connection, wire, maxEbTxsSizeAt);
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    if (pull != null) {
+      pull.reported(outcome); // for an asker that only sees held/missed
+    }
+    return outcome;
+  }
+
+  /** The body of {@link #fetchClosureOutcome}: dial, handshake, fetch, close. Never throws. */
+  private static ClosureFetchOutcome dialAndFetchClosure(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
+    long dialStartNanos = System.nanoTime();
     Mux mux;
     try {
       mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS);
@@ -1282,6 +1307,12 @@ public final class LeiosEbFollower {
       }
       if (!(hs instanceof HandshakeResult.Accepted)) {
         return ClosureFetchOutcome.HANDSHAKE_REJECTED;
+      }
+      ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+      if (pull != null) {
+        // A fresh connection's age at its first request is its dial + handshake time.
+        long setupNanos = System.nanoTime() - dialStartNanos;
+        pull.connection(ClosurePullTimers.Conn.FRESH, setupNanos / 1_000_000L, setupNanos);
       }
       MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
       DemoLeiosFetch.Block eb =
@@ -1337,7 +1368,11 @@ public final class LeiosEbFollower {
       if (store.block(point).isEmpty()) {
         store.putEb(point, eb);
       }
-      pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
+      int pulled =
+          pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
+      if (pull != null) {
+        pull.verified(pulled);
+      }
       return store.hasTxs(point)
           ? ClosureFetchOutcome.SERVED
           : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
@@ -1594,6 +1629,10 @@ public final class LeiosEbFollower {
       reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
       return null;
+    }
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    if (pull != null) {
+      pull.received(reply.length);
     }
     return checkBody(point, () -> decodeFetchReply(reply, wire))
             instanceof DemoLeiosFetch.Block block
@@ -2092,15 +2131,44 @@ public final class LeiosEbFollower {
             // and everything past it belongs to the throwaway ladder below. A puller-less caller
             // (deep catch-up / loopback) has no ladder and no vote window, so it keeps the full
             // per-reply deadline: budgeting it would only lose closures.
+            final DemoLeiosFetch.Block offeredEb = eb;
+            ClosurePullTimers.Pull offerPull =
+                ClosurePullTimers.begin(
+                    ClosurePullTimers.PATH_OFFER,
+                    ClosurePullTimers.NO_RUNG,
+                    activity != null ? activity.peerLabel : fetch.mux().peerLabel(),
+                    txOffer.point());
+            boolean heldBeforePull = offerPull != null && store.hasTxs(txOffer.point());
+            if (offerPull != null) {
+              offerPull.connection(
+                  ClosurePullTimers.Conn.STANDING,
+                  activity != null ? (System.nanoTime() - activity.createdNanos) / 1_000_000L : -1,
+                  0);
+            }
             int pulled =
-                pullClosure(
-                    fetch,
-                    txOffer.point(),
-                    eb,
-                    store,
-                    replyTimeoutNanos,
-                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS,
-                    wire);
+                ClosurePullTimers.within(
+                    offerPull,
+                    () ->
+                        pullClosure(
+                            fetch,
+                            txOffer.point(),
+                            offeredEb,
+                            store,
+                            replyTimeoutNanos,
+                            puller != null
+                                ? STANDING_OFFER_PULL_BUDGET_NANOS
+                                : NO_PULL_BUDGET_NANOS,
+                            wire));
+            if (offerPull != null) {
+              offerPull.verified(pulled);
+              ClosurePullTimers.finish(
+                  offerPull,
+                  heldBeforePull
+                      ? ClosureFetchOutcome.ALREADY_HELD
+                      : store.hasTxs(txOffer.point())
+                          ? ClosureFetchOutcome.SERVED
+                          : ClosureFetchOutcome.CLOSURE_INCOMPLETE);
+            }
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
@@ -2305,6 +2373,10 @@ public final class LeiosEbFollower {
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
         traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, true);
+        ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+        if (pull != null) {
+          pull.received(replyItem.length);
+        }
         // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
         if (!(checkBody(point, () -> decodeFetchReply(replyItem, wire))
             instanceof DemoLeiosFetch.BlockTxs reply)) {

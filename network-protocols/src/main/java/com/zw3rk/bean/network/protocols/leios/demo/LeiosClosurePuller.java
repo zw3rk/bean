@@ -414,7 +414,14 @@ public final class LeiosClosurePuller implements AutoCloseable {
         if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
           return;
         }
-        if (dialer.pull(point, source, IN_WINDOW_REPLY_TIMEOUT_NANOS)) {
+        ClosurePullTimers.Pull pull =
+            ClosurePullTimers.begin(
+                ClosurePullTimers.PATH_DIRECTED, ClosurePullTimers.NO_RUNG, source, point);
+        boolean held =
+            ClosurePullTimers.within(
+                pull, () -> dialer.pull(point, source, IN_WINDOW_REPLY_TIMEOUT_NANOS));
+        ClosurePullTimers.finish(pull, pull == null ? null : pull.reportedOr(held));
+        if (held) {
           listener.closureAcquired(point, PATH_OFFER_DIRECTED);
         }
       } finally {

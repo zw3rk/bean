@@ -295,6 +295,15 @@ final class LeiosBootWiring {
           System.Logger.Level.INFO,
           "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19), generation "
               + wire);
+      // rc-2026w44 egress tiers: measure closure pulls by connection and connection age first.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 closure pulls: "
+              + com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers.PROPERTY
+              + "="
+              + com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers
+                  .installFromProperty()
+              + " (default false: one ⏱️ closure-pull line per pull, by connection and its age)");
       // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
       // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
       // handle is captured here, published once the follow loop constructs it (pullerReady),

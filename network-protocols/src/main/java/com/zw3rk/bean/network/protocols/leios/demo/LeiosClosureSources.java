@@ -222,9 +222,13 @@ public final class LeiosClosureSources {
       AttemptObserver observer) {
     for (LeiosClosureSource source : sources) {
       long startNanos = System.nanoTime();
+      ClosurePullTimers.Pull pull =
+          ClosurePullTimers.begin(
+              ClosurePullTimers.PATH_SWEEP, ClosurePullTimers.NO_RUNG, source, point);
       ClosureFetchOutcome outcome;
       try {
-        outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+        outcome =
+            ClosurePullTimers.within(pull, () -> fetcher.fetch(source, point, replyTimeoutNanos));
         if (outcome == null) {
           outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
         }
@@ -233,6 +237,7 @@ public final class LeiosClosureSources {
         // this class exists to fix was one bad source ending the acquisition entirely.
         outcome = ClosureFetchOutcome.FETCH_FAILED;
       }
+      ClosurePullTimers.finish(pull, outcome);
       long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
       try {
         observer.attempted(source, point, outcome, elapsedMillis);
@@ -277,7 +282,8 @@ public final class LeiosClosureSources {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         LeiosClosureSource source = sources.get(Math.floorMod(attempt, sources.size()));
-        return LeiosClosureSources.this.attempt(source, point, replyTimeoutNanos, fetcher, observer);
+        return LeiosClosureSources.this.attempt(
+            source, point, attempt, replyTimeoutNanos, fetcher, observer);
       }
     };
   }
@@ -526,8 +532,8 @@ public final class LeiosClosureSources {
               .unstarted(
                   () ->
                       runAttempt(
-                          a, point, replyTimeoutNanos, fetcher, observer, inFlight, verdicts,
-                          absent));
+                          a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight,
+                          verdicts, absent));
       a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
       t.start();
     }
@@ -701,6 +707,7 @@ public final class LeiosClosureSources {
   private void runAttempt(
       Attempt a,
       DemoPoint point,
+      int rung,
       long replyTimeoutNanos,
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
@@ -708,9 +715,13 @@ public final class LeiosClosureSources {
       ArrayBlockingQueue<Boolean> verdicts,
       AbsentMemory absent) {
     long startNanos = System.nanoTime();
+    ClosurePullTimers.Pull pull =
+        ClosurePullTimers.begin(ClosurePullTimers.PATH_RACE, rung, a.source, point);
     ClosureFetchOutcome outcome;
     try {
-      outcome = fetcher.fetch(a.source, point, replyTimeoutNanos, a::register);
+      outcome =
+          ClosurePullTimers.within(
+              pull, () -> fetcher.fetch(a.source, point, replyTimeoutNanos, a::register));
       if (outcome == null) {
         outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
       }
@@ -724,6 +735,7 @@ public final class LeiosClosureSources {
       // WE ended this dial; whatever it reported afterwards is our teardown, not the peer's health.
       outcome = ClosureFetchOutcome.RACE_ABANDONED;
     }
+    ClosurePullTimers.finish(pull, outcome);
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
     if (outcome == ClosureFetchOutcome.EB_ABSENT) {
       // "Not yet" — remember it, because this is the source worth asking AGAIN a moment later.
@@ -743,13 +755,17 @@ public final class LeiosClosureSources {
   private boolean attempt(
       LeiosClosureSource source,
       DemoPoint point,
+      int rung,
       long replyTimeoutNanos,
       OutcomeSourceFetcher fetcher,
       AttemptObserver observer) {
     long startNanos = System.nanoTime();
+    ClosurePullTimers.Pull pull =
+        ClosurePullTimers.begin(ClosurePullTimers.PATH_ROTATE, rung, source, point);
     ClosureFetchOutcome outcome;
     try {
-      outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+      outcome =
+          ClosurePullTimers.within(pull, () -> fetcher.fetch(source, point, replyTimeoutNanos));
       if (outcome == null) {
         outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
       }
@@ -758,6 +774,7 @@ public final class LeiosClosureSources {
       // this class exists to fix was one bad source ending the acquisition entirely.
       outcome = ClosureFetchOutcome.FETCH_FAILED;
     }
+    ClosurePullTimers.finish(pull, outcome);
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
     try {
       observer.attempted(source, point, outcome, elapsedMillis);

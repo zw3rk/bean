@@ -378,6 +378,35 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
 
+### Closure-pull timers (`-Dcardano.bean.leios.closurePullTimers=true`, rc-2026w44)
+
+rc-2026w44 (ouroboros-network `2f1c154f`) serves peers by egress tier, and a stranger connection
+gets no credit for its first 887 s (`esStrangerLock`). These timers show which connection each
+closure pull used and how old it was. Off (the default), nothing is recorded. The boot log prints
+the setting (`🌿 closure pulls: cardano.bean.leios.closurePullTimers=...`).
+
+One line per pull, for example:
+
+```
+⏱️ closure-pull path=RACE rung=0 src=host:3001:164 eb=0123456789ab slot=1581003 conn=FRESH age_ms=84 locked=yes setup_ms=84 ms=412 outcome=SERVED bytes=183422 txs=120
+```
+
+- `path`: `RACE`/`ROTATE` (ladder rungs), `DIRECTED` (the offer-directed dial), `OFFER` (the
+  standing link's on-offer pull), `SWEEP` (the CertRB backstop). `rung` is `-` off the ladder.
+- `conn`: `FRESH` (dialled for this pull), `LINK` (a reused long-lived intake link), `STANDING`
+  (the standing EB connection), `NONE` (no request went out, for example `CONNECT_FAILED`).
+- `age_ms`: the connection's age at its first request. `locked=yes` means it is under 887,000 ms,
+  inside upstream's stranger lock. `setup_ms` is the dial and handshake time (0 when reused).
+- `ms`: the whole pull. `bytes`: LeiosFetch reply bytes. `txs`: bodies verified.
+
+Every 5 minutes a `⏱️ closure-pull-summary` line gives, per `conn/locked|aged`, the count, held
+count, p50/p90/max ms, bytes and outcomes, and the held pulls per path and rung. To aggregate a
+bounded log tail offline:
+
+```
+tail -n 2000000 node.log | grep '⏱️ closure-pull ' | awk '{for(i=1;i<=NF;i++){split($i,kv,"=");f[kv[1]]=kv[2]} k=f["path"]"/"f["conn"]"/"f["locked"]"/"f["outcome"]; n[k]++; s[k]+=f["ms"]} END{for(k in n) printf "%s n=%d mean_ms=%.0f\n", k, n[k], s[k]/n[k]}' | sort
+```
+
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
 The block body (RB transactions and the EB overflow split) is packed ahead of a known leader slot,
