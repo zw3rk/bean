@@ -470,6 +470,14 @@ final class FoldSinkStage {
       // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
       // instead of a bare attempt count — the 2026-08-30 forensic requirement.
       utxoFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+      // rc-2026w44: the N2C LocalChainSync server calls a CertRB's closure missing only once this
+      // fold has finished the block. Everything up to the point the fold resumes at is finished.
+      CertRbFoldProgress certRbFoldProgress = localServices.certRbFoldProgress();
+      LedgerPoint foldResumedAt = snapshotUtxo != null ? snapshotUtxo.currentPoint() : null;
+      if (foldResumedAt != null) {
+        certRbFoldProgress.folded(foldResumedAt);
+      }
+      utxoFoldSink.setFoldObserver(certRbFoldProgress);
       foldedUtxoSink = utxoFoldSink;
       if (ledgerStateTracker != null) {
         EbFoldingBlockSink sigmaFoldSink =

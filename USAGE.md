@@ -384,11 +384,20 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   certifying RB with the certified EB's transactions in its body, as the stock node sends it
   (ouroboros-consensus `ef057f7b`). The body then holds both transactions and the certificate, so
   it no longer matches the header's `block_body_hash`. Other blocks are sent as stored.
-- The transactions come from the `eb-txs` store, keyed by the parent's announcement. If bean does
-  not hold them (for example a closure conceded body-only), the node ends that client's
-  connection (`CertRbWithoutEbTxs ... EB_TXS_UNAVAILABLE` in the log, counted in
-  `bean_peer_thread_failures_total{thread="local-chainsync-server"}`) instead of sending the block
-  without them. The client reconnects and gets the same answer until the closure is held.
+- The transactions come from the `eb-txs` store, keyed by the parent's announcement. bean stores a
+  block before its fold has fetched the closure, so a client at the tip may meet a CertRB early.
+  The server then waits (the client just gets a later reply) until the fold has finished that
+  block, at most `-Dcardano.bean.n2c.certRbClosureWaitMillis` (default 120000). Blocks the fold
+  finished earlier are answered at once.
+- If bean does not hold the transactions once the fold is done (a closure conceded body-only), the
+  node ends that client's whole connection instead of sending the block without them. It counts
+  this in `bean_n2c_certrb_without_eb_txs_total{reason}` (`no_announcement`, `undecodable`,
+  `eb_txs_unavailable`) and logs one WARNING per block and reason per 10 minutes. The client
+  reconnects and gets the same answer until the closure is held (the closure repair may fetch it).
+- With the Dijkstra era on but no `eb-txs` store (`--leios-wire none`), bean holds no closure, so
+  every CertRB ends the connection; the boot logs a WARNING saying so.
+- `-Dcardano.bean.n2c.certRbTimers=true` (default off) exports `bean_n2c_certrb_serve_micros`,
+  `bean_n2c_certrb_closure_lookup_micros` (wait plus store read) and `bean_n2c_certrb_served_bytes`.
 - `-Dcardano.bean.n2c.inlineCertifiedEbTxs=false` restores the earlier behaviour: every block as
   stored, no disconnect.
 

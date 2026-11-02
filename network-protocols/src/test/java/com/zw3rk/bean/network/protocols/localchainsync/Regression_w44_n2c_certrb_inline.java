@@ -130,7 +130,7 @@ final class Regression_w44_n2c_certrb_inline {
       }
 
       @Override
-      public Optional<List<byte[]>> closure(long slot, byte[] ebHash) {
+      public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
         return slot == ANNOUNCE_SLOT ? Optional.ofNullable(closure) : Optional.empty();
       }
     };
@@ -286,6 +286,49 @@ final class Regression_w44_n2c_certrb_inline {
         (ChainSyncMessage.RollForward) toFirstBlock().receive(ChainSync::decode);
     assertArrayEquals(new CborWriter().writeCborInCbor(stored).toByteArray(), f.header());
     assertFalse(outcome.isDone(), "the server keeps serving");
+  }
+
+  @Test
+  @Timeout(30)
+  void withAnEndConnectionActionTheServerReportsOnceAndClosesInsteadOfThrowing() throws Exception {
+    byte[] stored = certRb();
+    connect();
+    java.util.List<CertRbWithoutEbTxs> reported = new java.util.concurrent.CopyOnWriteArrayList<>();
+    java.util.concurrent.atomic.AtomicInteger served =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CertRbInline.ServeObserver observer =
+        new CertRbInline.ServeObserver() {
+          @Override
+          public void served(Point point, long nanos, int bytes) {
+            served.incrementAndGet();
+          }
+
+          @Override
+          public void ended(CertRbWithoutEbTxs failure) {
+            reported.add(failure);
+          }
+        };
+    java.util.concurrent.atomic.AtomicInteger closes =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CompletableFuture<Throwable> outcome =
+        serve(
+            new LocalChainSyncServer(
+                serverMux.responderChannel(LOCAL_CHAIN_SYNC),
+                oneBlock(stored),
+                source(prevHash(stored), null),
+                observer,
+                () -> {
+                  closes.incrementAndGet();
+                  serverMux.close();
+                }));
+
+    MuxChannel ch = toFirstBlock();
+    assertThrows(MuxException.class, () -> ch.receive(ChainSync::decode));
+    assertEquals(null, outcome.get(10, TimeUnit.SECONDS), "run() returns; it does not throw");
+    assertEquals(1, closes.get());
+    assertEquals(1, reported.size());
+    assertEquals(CertRbWithoutEbTxs.Reason.EB_TXS_UNAVAILABLE, reported.get(0).reason());
+    assertEquals(0, served.get());
   }
 
   @Test

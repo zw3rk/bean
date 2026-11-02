@@ -30,7 +30,8 @@ import java.util.Objects;
  * adopts a CertRB before it is sure to hold the closure (a conceded closure folds body-only), so
  * here it can also mean that bean does not hold the closure.
  */
-public final class CertRbWithoutEbTxs extends RuntimeException {
+public final class CertRbWithoutEbTxs extends RuntimeException
+    implements com.zw3rk.bean.network.protocols.OwnerEndsConnection {
 
   /** Why the EB's transactions could not be added (upstream {@code CertRbWithoutEbTxsReason}). */
   public enum Reason {

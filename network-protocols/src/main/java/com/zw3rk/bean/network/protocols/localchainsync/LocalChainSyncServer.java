@@ -41,10 +41,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncResponder;
  * <p><b>CertRBs (rc-2026w44).</b> A certifying ranking block is sent with its certified EB's
  * transactions inlined ({@link CertRbInline}). When they cannot be added, the server ends the
  * client's connection with {@link CertRbWithoutEbTxs} instead of sending the block as stored
- * (ouroboros-consensus {@code ef057f7b}; {@code Server.hs:188-246} at {@code 2416493b}). {@link
- * #run} rethrows it after the responder stops, so the thread's handler closes the connection. The
- * system property {@value #INLINE_PROPERTY}{@code =false} restores the earlier behaviour: every
- * block as stored.
+ * (ouroboros-consensus {@code ef057f7b}; {@code Server.hs:188-246} at {@code 2416493b}). When the
+ * responder stops on it, {@link #run} reports it to the {@link CertRbInline.ServeObserver} and runs
+ * the {@code endConnection} action, which closes the whole connection; without one it rethrows it,
+ * so the thread's handler closes the connection. The system property {@value
+ * #INLINE_PROPERTY}{@code =false} restores the earlier behaviour: every block as stored.
  */
 public final class LocalChainSyncServer {
 
@@ -54,9 +55,11 @@ public final class LocalChainSyncServer {
   private final ChainSyncResponder responder;
   private final ChainReader reader;
   private final CertRbInline.ClosureSource closures;
+  private final CertRbInline.ServeObserver observer;
+  private final Runnable endConnection;
   private final boolean inline;
 
-  /** The CertRB failure that stopped the responder, rethrown by {@link #run}. */
+  /** The CertRB failure that stopped the responder, handled by {@link #run}. */
   private volatile CertRbWithoutEbTxs ended;
 
   /** With no EB source: a CertRB ends the connection (unless {@value #INLINE_PROPERTY} is off). */
@@ -64,17 +67,45 @@ public final class LocalChainSyncServer {
     this(channel, reader, CertRbInline.ClosureSource.NONE);
   }
 
-  /** Inlining CertRBs from {@code closures}, as {@value #INLINE_PROPERTY} says (default on). */
+  /**
+   * Inlining CertRBs from {@code closures}, as {@value #INLINE_PROPERTY} says (default on); {@link
+   * #run} rethrows a {@link CertRbWithoutEbTxs}.
+   */
   public LocalChainSyncServer(
       MuxChannel channel, ChainReader reader, CertRbInline.ClosureSource closures) {
-    this(channel, reader, closures, inlineEnabled());
+    this(channel, reader, closures, CertRbInline.ServeObserver.NONE, null, inlineEnabled());
+  }
+
+  /**
+   * As above, reporting each CertRB to {@code observer}; a {@link CertRbWithoutEbTxs} runs {@code
+   * endConnection} (which must close the whole connection) instead of being rethrown.
+   */
+  public LocalChainSyncServer(
+      MuxChannel channel,
+      ChainReader reader,
+      CertRbInline.ClosureSource closures,
+      CertRbInline.ServeObserver observer,
+      Runnable endConnection) {
+    this(channel, reader, closures, observer, endConnection, inlineEnabled());
   }
 
   /** As above with the switch given, for tests. */
   LocalChainSyncServer(
       MuxChannel channel, ChainReader reader, CertRbInline.ClosureSource closures, boolean inline) {
+    this(channel, reader, closures, CertRbInline.ServeObserver.NONE, null, inline);
+  }
+
+  private LocalChainSyncServer(
+      MuxChannel channel,
+      ChainReader reader,
+      CertRbInline.ClosureSource closures,
+      CertRbInline.ServeObserver observer,
+      Runnable endConnection,
+      boolean inline) {
     this.reader = reader;
     this.closures = closures;
+    this.observer = observer;
+    this.endConnection = endConnection;
     this.inline = inline;
     // N2C RollForward carries the whole block, CBOR-in-CBOR wrapped.
     this.responder =
@@ -82,22 +113,32 @@ public final class LocalChainSyncServer {
   }
 
   /** Whether {@value #INLINE_PROPERTY} leaves inlining on (anything but {@code false}). */
-  static boolean inlineEnabled() {
+  public static boolean inlineEnabled() {
     return !"false".equalsIgnoreCase(System.getProperty(INLINE_PROPERTY, "true").trim());
   }
 
   /**
    * Serve requests until the client is done or the channel closes.
    *
-   * @throws CertRbWithoutEbTxs when a CertRB could not be sent with its EB's transactions; the
-   *     thread's handler then ends the connection, as upstream's exception does
+   * @throws CertRbWithoutEbTxs when a CertRB could not be sent with its EB's transactions and no
+   *     {@code endConnection} action was given; the thread's handler then ends the connection, as
+   *     upstream's exception does
    */
   public void run() {
     responder.run();
     CertRbWithoutEbTxs failure = ended;
-    if (failure != null) {
+    if (failure == null) {
+      return;
+    }
+    try {
+      observer.ended(failure);
+    } catch (RuntimeException observerBug) {
+      // accounting must never keep the connection open
+    }
+    if (endConnection == null) {
       throw failure;
     }
+    endConnection.run();
   }
 
   /** The whole block at {@code point}, CBOR-in-CBOR (tag 24) wrapped for the wire. */
@@ -115,9 +156,9 @@ public final class LocalChainSyncServer {
     byte[] served;
     if (inline) {
       try {
-        served = CertRbInline.forServe(block, point, closures);
+        served = CertRbInline.forServe(block, point, closures, observer);
       } catch (CertRbWithoutEbTxs failure) {
-        ended = failure; // the responder stops on it; run() rethrows it to end the connection
+        ended = failure; // the responder stops on it quietly; run() ends the connection
         throw failure;
       }
     } else {

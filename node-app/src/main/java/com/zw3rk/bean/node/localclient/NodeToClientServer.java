@@ -118,6 +118,7 @@ public final class NodeToClientServer implements AutoCloseable {
   private final LocalStateQueryHandler queryHandler;
   private final ChainReader chainReader; // null => LocalChainSync (id 5) is not offered
   private final CertRbInline.ClosureSource certRbClosures; // a CertRB's certified EB txs
+  private final CertRbInline.ServeObserver certRbObserver; // CertRB serve accounting
   private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
   private volatile boolean running = true;
 
@@ -172,12 +173,37 @@ public final class NodeToClientServer implements AutoCloseable {
       ChainReader chainReader,
       CertRbInline.ClosureSource certRbClosures)
       throws IOException {
+    this(
+        socketPath,
+        networkMagic,
+        mempool,
+        queryHandler,
+        chainReader,
+        certRbClosures,
+        CertRbInline.ServeObserver.NONE);
+  }
+
+  /**
+   * As above, reporting each CertRB served or refused to {@code certRbObserver}. A CertRB that
+   * cannot go out with its EB's transactions ends the client's whole connection (every
+   * mini-protocol), reported there and nowhere else.
+   */
+  public NodeToClientServer(
+      Path socketPath,
+      long networkMagic,
+      Mempool mempool,
+      LocalStateQueryHandler queryHandler,
+      ChainReader chainReader,
+      CertRbInline.ClosureSource certRbClosures,
+      CertRbInline.ServeObserver certRbObserver)
+      throws IOException {
     this.socketPath = socketPath;
     this.networkMagic = networkMagic;
     this.mempool = mempool;
     this.queryHandler = queryHandler;
     this.chainReader = chainReader;
     this.certRbClosures = java.util.Objects.requireNonNull(certRbClosures, "certRbClosures");
+    this.certRbObserver = java.util.Objects.requireNonNull(certRbObserver, "certRbObserver");
     removeStaleSocket(socketPath); // a stale socket from a previous run would block the bind
     this.serverChannel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
     serverChannel.bind(UnixDomainSocketAddress.of(socketPath));
@@ -401,7 +427,11 @@ public final class NodeToClientServer implements AutoCloseable {
                         new LocalChainSyncServer(
                                 ready.responderChannel(LOCAL_CHAIN_SYNC),
                                 chainReader,
-                                certRbClosures)
+                                certRbClosures,
+                                certRbObserver,
+                                // A CertRB without its EB's txs ends the whole connection, as
+                                // upstream's exception does; the observer has reported it.
+                                ready::close)
                             ::run);
         submission.join();
         stateQuery.join();

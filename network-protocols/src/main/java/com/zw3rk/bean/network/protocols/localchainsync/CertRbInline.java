@@ -120,8 +120,13 @@ public final class CertRbInline {
     /**
      * The transactions of the EB {@code ebHash} announced at {@code slot}, in reference order, each
      * in the block format {@code [body, wits, aux / nil, is_valid]}; empty when not held.
+     *
+     * <p>{@code certRb} is the CertRB being served. A source may wait (bounded) until its node has
+     * finished adopting that block before it answers empty: upstream serves only adopted blocks,
+     * and adopts a CertRB only with its closure. The caller is a ChainSync responder that has
+     * agency, so a wait delays the reply and breaks no protocol rule.
      */
-    Optional<List<byte[]>> closure(long slot, byte[] ebHash);
+    Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb);
 
     /** Knows no announcement: every CertRB ends the connection. */
     ClosureSource NONE =
@@ -132,10 +137,23 @@ public final class CertRbInline {
           }
 
           @Override
-          public Optional<List<byte[]>> closure(long slot, byte[] ebHash) {
+          public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
             return Optional.empty();
           }
         };
+  }
+
+  /** Told what the server did with each CertRB; must not throw. */
+  public interface ServeObserver {
+
+    /** A CertRB went out inlined: {@code nanos} to build it, {@code bytes} served. */
+    default void served(Point point, long nanos, int bytes) {}
+
+    /** A CertRB could not be sent with its EB's transactions; the connection ends. */
+    default void ended(CertRbWithoutEbTxs failure) {}
+
+    /** Records nothing. */
+    ServeObserver NONE = new ServeObserver() {};
   }
 
   /** The Dijkstra arm of the {@code cardanoBlock} union ({@code prependTag 8}). */
@@ -155,6 +173,13 @@ public final class CertRbInline {
    * @throws CertRbWithoutEbTxs when the block is a CertRB and its EB's transactions cannot be added
    */
   public static byte[] forServe(byte[] storedBlock, Point point, ClosureSource source) {
+    return forServe(storedBlock, point, source, ServeObserver.NONE);
+  }
+
+  /** As above, telling {@code observer} about each CertRB sent inlined. */
+  public static byte[] forServe(
+      byte[] storedBlock, Point point, ClosureSource source, ServeObserver observer) {
+    long startNanos = System.nanoTime();
     Parsed parsed = parseHeader(storedBlock);
     if (parsed == null || !parsed.header().leiosCertified()) {
       return BlockView.canonicalBareBlock(storedBlock);
@@ -180,7 +205,7 @@ public final class CertRbInline {
     }
     List<byte[]> closure =
         source
-            .closure(announced.slot(), announced.ebHash())
+            .closure(announced.slot(), announced.ebHash(), point)
             .orElseThrow(
                 () ->
                     new CertRbWithoutEbTxs(
@@ -206,7 +231,9 @@ public final class CertRbInline {
       txs.add(tx);
       txBytes += tx.length;
     }
-    return encode(parsed.headerBytes(), txs, txBytes, body);
+    byte[] served = encode(parsed.headerBytes(), txs, txBytes, body);
+    observer.served(point, System.nanoTime() - startNanos, served.length);
+    return served;
   }
 
   /** The stored block's header, and the reader positioned at the body. */

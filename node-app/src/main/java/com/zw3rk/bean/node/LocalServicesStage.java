@@ -83,7 +83,10 @@ final class LocalServicesStage {
       SnapshotNodeQueryState snapshotQueryState,
       // E33: set by ProductionStage when a Leios producer mirrors forged EBs into the demo store;
       // ServeStage's shutdown drains it BEFORE the EB tx sidecar closes. Empty otherwise.
-      java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain) {}
+      java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain,
+      // rc-2026w44: how far the certified-EB fold has got, written by FoldSinkStage's UTxO fold
+      // and read by the N2C LocalChainSync CertRB source (N2cCertRbClosures).
+      CertRbFoldProgress certRbFoldProgress) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -266,6 +269,7 @@ final class LocalServicesStage {
         sigmaFoldReport,
         committeeStatus,
         snapshotQueryState,
-        new java.util.concurrent.atomic.AtomicReference<>());
+        new java.util.concurrent.atomic.AtomicReference<>(),
+        new CertRbFoldProgress());
   }
 }

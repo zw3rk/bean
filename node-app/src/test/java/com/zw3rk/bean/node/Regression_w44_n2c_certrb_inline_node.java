@@ -27,6 +27,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
@@ -38,6 +39,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSync;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
+import com.zw3rk.bean.network.protocols.localchainsync.CertRbWithoutEbTxs;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
@@ -212,22 +214,36 @@ final class Regression_w44_n2c_certrb_inline_node {
     return Path.of("/tmp", "cb-n2c-w44-" + System.nanoTime() + ".sock");
   }
 
+  /** A fold that has finished the whole chain: these blocks are history to it. */
+  private static CertRbFoldProgress foldedThrough(Chain chain) {
+    CertRbFoldProgress progress = new CertRbFoldProgress();
+    progress.folded(new LedgerPoint(CERT_SLOT, chain.certRb().hash()));
+    return progress;
+  }
+
+  private final N2cCertRbStats stats = new N2cCertRbStats(false);
+
+  private static NodeToClientServer server(
+      Path socket, Chain chain, EbTxStore ebTxs, N2cCertRbStats stats) throws Exception {
+    return new NodeToClientServer(
+        socket,
+        MAGIC,
+        Mempool.witnessesValid(1 << 20),
+        q -> {
+          throw new IllegalStateException("no queries");
+        },
+        new ChainDbChainReader(chain.db()),
+        N2cCertRbClosures.of(chain.db(), ebTxs, foldedThrough(chain), stats, 5_000),
+        stats);
+  }
+
   @Test
   @Timeout(60)
   void everyN2cVersionGetsTheCertRbWithItsEbTransactionsFromTheSidecar() throws Exception {
     Chain chain = chain();
     Path socket = socketPath();
     try (EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"));
-        NodeToClientServer server =
-            new NodeToClientServer(
-                socket,
-                MAGIC,
-                Mempool.witnessesValid(1 << 20),
-                q -> {
-                  throw new IllegalStateException("no queries");
-                },
-                new ChainDbChainReader(chain.db()),
-                N2cCertRbClosures.of(chain.db(), ebTxs))) {
+        NodeToClientServer server = server(socket, chain, ebTxs, stats)) {
       ebTxs.put(PARENT_SLOT, EB, List.of(TX0, TX1));
       server.start();
       // 82 08 | 82 header | 83 | 82 TX0 TX1 | cert | f6 (upstream inlineCertifiedEbTxs).
@@ -253,16 +269,7 @@ final class Regression_w44_n2c_certrb_inline_node {
     Chain chain = chain();
     Path socket = socketPath();
     try (EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs")); // the EB was never stored
-        NodeToClientServer server =
-            new NodeToClientServer(
-                socket,
-                MAGIC,
-                Mempool.witnessesValid(1 << 20),
-                q -> {
-                  throw new IllegalStateException("no queries");
-                },
-                new ChainDbChainReader(chain.db()),
-                N2cCertRbClosures.of(chain.db(), ebTxs))) {
+        NodeToClientServer server = server(socket, chain, ebTxs, stats)) {
       server.start();
       try (Client client = connect(socket, NodeToClientHandshake.MAX_VERSION)) {
         MuxChannel ch = client.mux().channel(LOCAL_CHAIN_SYNC);
@@ -274,6 +281,7 @@ final class Regression_w44_n2c_certrb_inline_node {
         MuxChannel query = client.mux().channel(LOCAL_STATE_QUERY);
         assertFalse(query.isOpen(), "the state-query channel closed with it");
       }
+      assertEquals(1, stats.endedCount(CertRbWithoutEbTxs.Reason.EB_TXS_UNAVAILABLE));
     } finally {
       Files.deleteIfExists(socket);
     }
@@ -284,18 +292,21 @@ final class Regression_w44_n2c_certrb_inline_node {
     Chain chain = chain();
     try (EbTxStore ebTxs = new EbTxStore(dir.resolve("eb-txs"))) {
       ebTxs.put(PARENT_SLOT, EB, List.of(TX0));
-      var source = N2cCertRbClosures.of(chain.db(), ebTxs);
+      var source = N2cCertRbClosures.of(chain.db(), ebTxs, foldedThrough(chain), stats, 5_000);
       var announced = source.announcementOf(chain.parent().hash()).orElseThrow();
       assertEquals(PARENT_SLOT, announced.slot());
       assertArrayEquals(EB, announced.ebHash());
       assertTrue(source.announcementOf(chain.certRb().hash()).isEmpty(), "announces nothing");
       assertTrue(source.announcementOf(filled(32, 1)).isEmpty(), "not stored");
-      assertArrayEquals(TX0, source.closure(PARENT_SLOT, EB).orElseThrow().get(0));
-      assertTrue(source.closure(PARENT_SLOT + 1, EB).isEmpty(), "keyed by (slot, EB hash)");
+      Point certRb = Point.at(CERT_SLOT, chain.certRb().hash());
+      assertArrayEquals(TX0, source.closure(PARENT_SLOT, EB, certRb).orElseThrow().get(0));
+      assertTrue(source.closure(PARENT_SLOT + 1, EB, certRb).isEmpty(), "keyed by (slot, EB hash)");
     }
     assertTrue(
-        N2cCertRbClosures.of(chain.db(), null).announcementOf(chain.parent().hash()).isEmpty(),
-        "no eb-txs store (a non-Leios node): no source");
+        N2cCertRbClosures.of(chain.db(), null, new CertRbFoldProgress(), stats)
+            .announcementOf(chain.parent().hash())
+            .isEmpty(),
+        "no eb-txs store: no source");
   }
 
   private static byte[] hex(String s) {

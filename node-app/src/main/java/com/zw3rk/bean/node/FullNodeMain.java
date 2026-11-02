@@ -505,6 +505,7 @@ public final class FullNodeMain {
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
+    final N2cCertRbStats n2cCertRbStats = N2cCertRbStats.exported();
     try (NodeToClientServer localClient =
             new NodeToClientServer(
                 socket,
@@ -513,7 +514,12 @@ public final class FullNodeMain {
                 queries,
                 reader,
                 // rc-2026w44: a CertRB goes out with its certified EB's transactions inlined.
-                N2cCertRbClosures.of(bootStorage.chainDb(), bootStorage.ebTxStore()));
+                N2cCertRbClosures.of(
+                    bootStorage.chainDb(),
+                    bootStorage.ebTxStore(),
+                    localServices.certRbFoldProgress(),
+                    n2cCertRbStats),
+                n2cCertRbStats);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
         // (and pull their txs into the shared mempool), so the network syncs our forged blocks by
         // dialing us. A null resource is a no-op in try-with-resources (outbound-only otherwise).

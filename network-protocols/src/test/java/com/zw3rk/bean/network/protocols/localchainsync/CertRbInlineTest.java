@@ -149,7 +149,8 @@ final class CertRbInlineTest {
     }
 
     @Override
-    public Optional<List<byte[]>> closure(long slot, byte[] ebHash) {
+    public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
+      assertSame(POINT, certRb, "asked for the CertRB being served");
       askedSlot = slot;
       askedEb = ebHash.clone();
       return slot == ANNOUNCE_SLOT && Arrays.equals(EB_HASH, ebHash)
@@ -167,7 +168,7 @@ final class CertRbInlineTest {
         }
 
         @Override
-        public Optional<List<byte[]>> closure(long slot, byte[] ebHash) {
+        public Optional<List<byte[]>> closure(long slot, byte[] ebHash, Point certRb) {
           throw new AssertionError("asked for a closure of a block that is not a CertRB");
         }
       };

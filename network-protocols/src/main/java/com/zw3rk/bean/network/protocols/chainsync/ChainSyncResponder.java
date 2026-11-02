@@ -214,6 +214,9 @@ public final class ChainSyncResponder {
       // this used to be a catch with a comment and nothing else, so a storage/disk failure surfaced
       // to the peer as a bare EOF and the operator got no alert).
       Throwable cause = ownerFailure.getCause();
+      if (cause instanceof com.zw3rk.bean.network.protocols.OwnerEndsConnection) {
+        return; // the owner decided to end the connection and reports it itself
+      }
       // WS81 item 3: a storage failure is node-wide even on a peer's thread (upstream
       // consensusRethrowPolicy, Node/RethrowPolicy.hs:55-90): it halts the node.
       NodeFatal.failIfNodeWide("chain-sync server for " + peer, cause);

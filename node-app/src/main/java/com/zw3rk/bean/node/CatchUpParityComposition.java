@@ -140,6 +140,7 @@ public final class CatchUpParityComposition implements AutoCloseable {
     StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
     LocalServicesStage.LocalServices started = LocalServicesStage.start(bootConfig, bootStorage);
     LocalServicesStage.LocalServices localServices = withOwnLedgerCheckpointerHolder(started);
+    N2cCertRbStats n2cCertRbStats = new N2cCertRbStats();
     NodeToClientServer localClient =
         new NodeToClientServer(
             bootConfig.socket(),
@@ -147,7 +148,12 @@ public final class CatchUpParityComposition implements AutoCloseable {
             bootStorage.mempool(),
             localServices.queries(),
             bootStorage.reader(),
-            N2cCertRbClosures.of(bootStorage.chainDb(), bootStorage.ebTxStore()));
+            N2cCertRbClosures.of(
+                bootStorage.chainDb(),
+                bootStorage.ebTxStore(),
+                localServices.certRbFoldProgress(),
+                n2cCertRbStats),
+            n2cCertRbStats);
     try {
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, null);
@@ -228,7 +234,8 @@ public final class CatchUpParityComposition implements AutoCloseable {
         started.sigmaFoldReport(),
         started.committeeStatus(),
         started.snapshotQueryState(),
-        started.demoObserverDrain());
+        started.demoObserverDrain(),
+        started.certRbFoldProgress());
   }
 
   /**
