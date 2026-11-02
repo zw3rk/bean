@@ -285,6 +285,7 @@ final class GenesisParamsBootHarnessTest {
     return text.lines()
         .filter(l -> !l.contains("GENESIS-PARAMS") && !l.contains("genesis-params"))
         .filter(l -> !l.contains("MEMPOOL-PARAM-SHADOW") && !l.contains("mempool-param-shadow"))
+        .filter(l -> !l.contains("PHASE2-ORACLE")) // armed with the B4 shadow, off by default
         .filter(l -> !l.contains("mem: rss="))
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))

@@ -196,6 +196,104 @@ final class Regression_h1_rb_plutus_gate_and_phase2_differential {
     // A block that carries them again (a re-adoption) is not a second verdict.
     MempoolParamShadow.observeIncluded(60L, body, List.of());
     assertEquals(2, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    assertEquals(3, d.recarried(), "agrees, dangerous and fails were resolved before");
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+  }
+
+  /**
+   * Re-review Medium: the bad case (bean admits, the network refuses) mostly shows as a tx that is
+   * never carried, because a Dijkstra mempool tx cannot declare is_valid=false. A script tx bean
+   * admitted that leaves its mempool with no adopted block carrying it is counted and sampled; one
+   * still held is not.
+   */
+  @Test
+  void aScriptTxThatLeavesTheMempoolUncarriedIsCounted() throws Exception {
+    Map<Transaction.Input, UtxoEntry> u = new HashMap<>();
+    Transaction.Input s1 = B4Rig.fundScript(u, 0, 10_000_000);
+    Transaction.Input s2 = B4Rig.fundScript(u, 1, 10_000_000);
+    Transaction.Input c1 = B4Rig.fund(u, 4, 6_000_000);
+    Transaction.Input c2 = B4Rig.fund(u, 5, 6_000_000);
+    Rig r = rig(u);
+    GenesisParamShadow b1 =
+        new GenesisParamShadow(
+            r.state(),
+            null,
+            new GenesisParamShadow.Sources(
+                null, null, null, null, () -> 12, null, null, 1000, 90_112));
+    MempoolParamShadow shadow = MempoolParamShadow.attach(b1, r.mempool(), B4Rig.g(), 0, 21_600);
+    ProtocolParams p = r.mempool().publishedProtocolParams();
+    byte[] leaves = goodPlutus(p, s1, c1, 1_000_000, 500_000_000L);
+    byte[] stays = goodPlutus(p, s2, c2, 1_000_000, 500_000_000L);
+    assertInstanceOf(Mempool.Accepted.class, r.mempool().admit(leaves, false));
+    assertInstanceOf(Mempool.Accepted.class, r.mempool().admit(stays, false));
+    byte[] leftId = Mempool.Tx.decode(leaves, 12).transaction().txId();
+    r.mempool().remove(List.of(leftId)); // gone from bean's mempool, carried by no block
+
+    MempoolParamShadow.observeIncluded(70L, new ConwayBlockBody(List.of()), List.of());
+    Phase2InclusionDifferential d = shadow.phase2();
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    assertTrue(
+        shadow
+            .prometheus()
+            .contains("bean_phase2_differential_total{outcome=\"admitted_never_carried\"} 1"));
+    // The next block does not count it again, and the still-held one is not counted at all.
+    MempoolParamShadow.observeIncluded(71L, new ConwayBlockBody(List.of()), List.of());
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+    // Carried later after all (it was confirmed elsewhere): recognised, not "unseen".
+    MempoolParamShadow.observeIncluded(
+        72L, new ConwayBlockBody(List.of(blockTx(leaves, true))), List.of());
+    assertEquals(0, d.unseen());
+    assertEquals(1, d.recarried());
+  }
+
+  /** The configured Haskell oracle crosses bean's verdict with the node's; off by default. */
+  @Test
+  void theSubmitOracleCrossesBeansVerdictWithTheNodes() throws Exception {
+    assertNull(Phase2SubmitOracle.fromProperties(), "off without its two properties");
+    java.util.List<byte[]> submitted = new java.util.ArrayList<>();
+    java.util.Iterator<Phase2SubmitOracle.Result> answers =
+        List.of(
+                new Phase2SubmitOracle.Result(true, null),
+                new Phase2SubmitOracle.Result(false, new byte[] {(byte) 0x82, 0x01, 0x02}),
+                new Phase2SubmitOracle.Result(true, null))
+            .iterator();
+    Phase2SubmitOracle oracle =
+        new Phase2SubmitOracle(
+            genTx -> {
+              submitted.add(genTx);
+              return answers.next();
+            });
+    try {
+      Map<Transaction.Input, UtxoEntry> u = new HashMap<>();
+      byte[] tx = B4Rig.pay(B4Rig.fund(u, 0, 5_000_000), 300_000, 4_700_000);
+      byte[] id = Mempool.Tx.decode(tx, 12).transaction().txId();
+      oracle.handle(
+          Phase2SubmitOracle.jobForTesting(id, Phase2InclusionDifferential.Verdict.VALID, tx));
+      oracle.handle(
+          Phase2SubmitOracle.jobForTesting(id, Phase2InclusionDifferential.Verdict.VALID, tx));
+      oracle.handle(
+          Phase2SubmitOracle.jobForTesting(
+              id, Phase2InclusionDifferential.Verdict.SCRIPT_FAILED, tx));
+      assertEquals(1, oracle.cross(Phase2SubmitOracle.Cross.AGREE_VALID));
+      assertEquals(1, oracle.cross(Phase2SubmitOracle.Cross.BEAN_ADMITS_NODE_REFUSES));
+      assertEquals(1, oracle.cross(Phase2SubmitOracle.Cross.BEAN_REFUSES_NODE_ADMITS));
+      assertEquals(3, submitted.size());
+      assertEquals((byte) 0x82, submitted.get(0)[0], "an era-wrapped GenTx: [eraIndex, #6.24(tx)]");
+      Phase2SubmitOracle failing =
+          new Phase2SubmitOracle(
+              genTx -> {
+                throw new java.io.IOException("no socket");
+              });
+      try {
+        failing.handle(
+            Phase2SubmitOracle.jobForTesting(id, Phase2InclusionDifferential.Verdict.VALID, tx));
+        assertEquals(1, failing.failures());
+      } finally {
+        failing.close();
+      }
+    } finally {
+      oracle.close();
+    }
   }
 
   @Test

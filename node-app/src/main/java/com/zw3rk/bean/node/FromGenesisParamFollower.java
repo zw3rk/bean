@@ -140,20 +140,21 @@ public final class FromGenesisParamFollower {
   /** What the mempool was last handed, and for which entering epoch. */
   private ProtocolParams current;
 
-  private long currentEpoch;
+  // Written under this monitor; volatile so /metrics never waits for a rebuild (it holds the lock).
+  private volatile long currentEpoch;
   private String currentHash;
-  private long changes;
+  private volatile long changes;
 
   /** Boundaries whose parameters did not decode: the mempool kept the previous set (ERROR). */
-  private long decodeFailures;
+  private volatile long decodeFailures;
 
   /** Changes the mempool could not take (not under full validation): retried at the next apply. */
-  private long notApplied;
+  private volatile long notApplied;
 
   /** M1: the last and the summed time {@link Mempool#setProtocolParams} (its rebuild) took. */
-  private long lastRebuildNanos;
+  private volatile long lastRebuildNanos;
 
-  private long rebuildNanosTotal;
+  private volatile long rebuildNanosTotal;
 
   private FromGenesisParamFollower(GenesisParamState state, Mempool mempool) {
     this.state = state;
@@ -364,8 +365,12 @@ public final class FromGenesisParamFollower {
             state.changeEpochs().isEmpty() ? "" : "; change epochs " + state.changeEpochs()));
   }
 
-  /** The follower's section of {@code /metrics}. */
-  synchronized String prometheus() {
+  /**
+   * The follower's section of {@code /metrics}. Not synchronized: the monitor is held through a
+   * parameter change's rebuild (seconds at a full mempool), and a scrape must not wait for it. Each
+   * value is a volatile read; the set may straddle one change.
+   */
+  String prometheus() {
     StringBuilder out = new StringBuilder();
     metric(
         out,
