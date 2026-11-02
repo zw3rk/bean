@@ -179,11 +179,12 @@ final class Regression_txsub_v2_size_parity {
   }
 
   /**
-   * The entry {@link MempoolTxProvider#entriesFrom} builds for a held tx, for transactions this
-   * ledger-less mempool cannot admit (Plutus). It takes the same steps: decode, store the tip era's
-   * canonical envelope ({@code Mempool.asCanonicalShape}, applied at admission and on rebuild), and
-   * advertise {@code TxSubmission2.advertisedTxSize(standalone.length)} ({@code
-   * MempoolTxProvider.java:247-256}).
+   * The entry {@link MempoolTxProvider#entriesFrom} builds for a held tx, for transactions no
+   * ledger-less mempool can hold: admission and {@link Mempool#add} both refuse Plutus without a
+   * UTxO ({@code Mempool.validatePhase2}). It takes the provider's steps: decode, the tip era's
+   * canonical envelope ({@code Mempool.asCanonicalShape}, which admission and every rebuild apply),
+   * and {@code TxSubmission2.advertisedTxSize} of it ({@code MempoolTxProvider.java:247-256}).
+   * {@link #theHeldPathIsTheProvidersWhereBothApply} pins it to the provider.
    */
   private static TxProvider.Entry heldAndServed(byte[] submitted, boolean dijkstraTip) {
     Mempool.Tx tx =
@@ -432,5 +433,35 @@ final class Regression_txsub_v2_size_parity {
     Measured dijkstra =
         assertParity("preprod 133883340 tx3 (Dijkstra tip)", admittedAndServed(tx, true), true);
     assertTrue(conway != null && dijkstra != null, "the large tx is admitted in both eras");
+  }
+
+  /**
+   * The held path restates the provider; on every tx both can serve (admitted without Plutus) it
+   * must give the provider's entry exactly: txid, advertised size and bytes.
+   */
+  @Test
+  void theHeldPathIsTheProvidersWhereBothApply() throws Exception {
+    BlockView view = BlockView.decode(BlockView.unwrapFetchedBlock(Files.readAllBytes(RB_67555)));
+    List<byte[]> blockTxs =
+        NonSegregatedBlockBody.decode(view.bodySegments().get(0)).transactions();
+    List<byte[]> samples = new ArrayList<>();
+    for (int i = 0; i < 30; i++) {
+      samples.addAll(envelopes(blockTxParts(blockTxs.get(i))));
+    }
+    int compared = 0;
+    for (byte[] tx : samples) {
+      compared += sameEntry(admittedAndServed(tx, true), heldAndServed(tx, true));
+    }
+    byte[] large = Files.readAllBytes(LARGE_PREPROD_TX);
+    compared += sameEntry(admittedAndServed(large, false), heldAndServed(large, false));
+    compared += sameEntry(admittedAndServed(large, true), heldAndServed(large, true));
+    assertEquals(92, compared, "30 block txs in three envelopes, and the large tx in both eras");
+  }
+
+  private static int sameEntry(TxProvider.Entry provider, TxProvider.Entry held) {
+    assertArrayEquals(provider.txId(), held.txId());
+    assertEquals(provider.size(), held.size());
+    assertArrayEquals(provider.tx(), held.tx());
+    return 1;
   }
 }

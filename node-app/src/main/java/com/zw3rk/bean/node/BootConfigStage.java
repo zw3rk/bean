@@ -345,8 +345,10 @@ final class BootConfigStage {
     // responder runs, from the network's node config (--node-config, else the config.json beside
     // the shelley genesis), overridable by --txsub-logic / -Dcardano.bean.txsub.logic; upstream's
     // default V1 when the key is absent. Installed before any responder starts; the boot line
-    // names the version and its source. The configured roots are V2's local roots (fast tier).
+    // names the version and its source. The configured roots — --peers, --target, and the --relay
+    // backhaul links to our own relays — are V2's local roots (fast tier).
     java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
+    txSubmissionRoots.addAll(cfg.relays());
     if (targetSpec != null) {
       txSubmissionRoots.add(target.host() + ":" + target.port());
     }

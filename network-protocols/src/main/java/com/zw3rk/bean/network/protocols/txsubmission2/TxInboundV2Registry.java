@@ -470,12 +470,27 @@ public final class TxInboundV2Registry {
    */
   public List<TxSubmission2Message.TxIdAndSize> claim(
       Peer p, List<TxSubmission2Message.TxIdAndSize> candidates, Collection<Key> buffered) {
+    return claim(p, candidates, buffered, 0);
+  }
+
+  /**
+   * {@link #claim(Peer, List, Collection)} with {@code inFlightBytes} of this peer's earlier body
+   * requests still unanswered: the budget is what they leave ({@code sizeBudget}, {@code
+   * State.hs:499-502}), and the soft first tx only while they are below the limit ({@code
+   * exceedsBudget}, {@code :554-557}).
+   */
+  public List<TxSubmission2Message.TxIdAndSize> claim(
+      Peer p,
+      List<TxSubmission2Message.TxIdAndSize> candidates,
+      Collection<Key> buffered,
+      long inFlightBytes) {
     lock.lock();
     try {
       long now = now();
       bumpStuck(p, buffered, now);
       long claimDelay = claimDelayNanos(p, now);
-      long budget = policy.txsSizeInflightPerPeer();
+      long limit = policy.txsSizeInflightPerPeer();
+      long budget = Math.max(0, limit - inFlightBytes);
       long selectedSize = 0;
       List<TxSubmission2Message.TxIdAndSize> claimed = new ArrayList<>();
       for (TxSubmission2Message.TxIdAndSize id : candidates) {
@@ -484,7 +499,9 @@ public final class TxInboundV2Registry {
         if (e == null || p.advertised.get(k) != e || !selectable(p, k, e, claimDelay, now)) {
           continue;
         }
-        if (selectedSize + id.size() > budget && selectedSize != 0) {
+        boolean exceeds =
+            selectedSize + id.size() > budget && (selectedSize != 0 || inFlightBytes >= limit);
+        if (exceeds) {
           break;
         }
         selectedSize += id.size();

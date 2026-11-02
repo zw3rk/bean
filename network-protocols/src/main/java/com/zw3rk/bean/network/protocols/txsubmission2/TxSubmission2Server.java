@@ -795,6 +795,47 @@ public final class TxSubmission2Server {
     return txs;
   }
 
+  /**
+   * Await the reply to a non-blocking {@code MsgRequestTxIds} for {@code requested} txids. Unlike a
+   * blocking request it is owed at once ({@code shortWait} upstream), so it is bounded by {@link
+   * IdlePolicy#responseNanos()}; it may be empty, must not be {@code MsgDone}, and more txids than
+   * requested is {@code ProtocolErrorTxIdsNotRequested} ({@code Inbound/V2.hs:395-396}).
+   */
+  TxSubmission2Message.ReplyTxIds awaitOwedOffer(TxIngestActivity.Session session, int requested) {
+    TxSubmission2Message reply;
+    try {
+      reply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+    } catch (MuxException none) {
+      if (!channel.isOpen()) {
+        throw none;
+      }
+      throw new IngestWedged(
+          "no MsgReplyTxIds to a non-blocking request within "
+              + policy.responseNanos() / 1_000_000_000L
+              + "s");
+    }
+    if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
+      throw new ProtocolException(
+          "expected TxSubmission2 MsgReplyTxIds to a non-blocking request, got "
+              + reply.getClass().getSimpleName());
+    }
+    if (ids.txIds().size() > requested) {
+      throw new TxSubmissionV2ProtocolError(
+          TxSubmissionV2ProtocolError.Kind.TX_IDS_NOT_REQUESTED,
+          ids.txIds().size() + " txids for " + requested + " requested");
+    }
+    checkOfferedTxIds(false, ids.txIds().size());
+    if (!ids.txIds().isEmpty()) {
+      session.noteOffer(ids.txIds().size());
+    }
+    return ids;
+  }
+
+  /** Whether {@code -Dcardano.bean.txsub2.ingest.pipeline} (or the test seam) asks to pipeline. */
+  boolean pipeline() {
+    return pipeline;
+  }
+
   /** Send one message on this responder's channel. */
   void send(TxSubmission2Message message) {
     channel.send(TxSubmission2.encode(message));

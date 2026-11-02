@@ -94,12 +94,22 @@ final class TxSubmission2InboundV2Test {
 
   private static TxInboundV2Policy policy(
       int maxReq, int fastPeers, long cadenceNanos, double jitter, long initDelayNanos) {
+    return policy(maxReq, fastPeers, cadenceNanos, jitter, initDelayNanos, 2);
+  }
+
+  private static TxInboundV2Policy policy(
+      int maxReq,
+      int fastPeers,
+      long cadenceNanos,
+      double jitter,
+      long initDelayNanos,
+      int multiplicity) {
     TxInboundV2Policy d = TxInboundV2Policy.defaults();
     return new TxInboundV2Policy(
         maxReq,
         d.maxUnacknowledgedTxIds(),
         d.txsSizeInflightPerPeer(),
-        d.txInflightMultiplicity(),
+        multiplicity,
         d.bufferedTxsMinLifetimeNanos(),
         d.scoreRate(),
         d.scoreMax(),
@@ -119,6 +129,15 @@ final class TxSubmission2InboundV2Test {
   /** Upstream's defaults, no initial delay. */
   private static TxInboundV2Policy fast() {
     return policy(10, 20, 500 * MS, 0.2, 0);
+  }
+
+  /**
+   * As {@link #fast()} with {@code txInflightMultiplicity} 1: a txid one peer claimed is never
+   * fetched from a second unless the first releases it, so a test can tell release from lease
+   * expiry.
+   */
+  private static TxInboundV2Policy single() {
+    return policy(10, 20, 500 * MS, 0.2, 0, 1);
   }
 
   private static TxInboundLogic v2(TxInboundV2Policy policy, Predicate<String> roots) {
@@ -168,6 +187,16 @@ final class TxSubmission2InboundV2Test {
   private record Session(MuxChannel provider, Thread server, List<ProtocolViolation> flagged) {}
 
   private Session start(TxInboundLogic logic, Pool pool, String label) throws IOException {
+    return start(logic, pool, label, TxSubmission2Server.IdlePolicy.defaults(), false);
+  }
+
+  private Session start(
+      TxInboundLogic logic,
+      Pool pool,
+      String label,
+      TxSubmission2Server.IdlePolicy idle,
+      boolean pipeline)
+      throws IOException {
     PipedInputStream clientIn = new PipedInputStream(1 << 16);
     PipedInputStream serverIn = new PipedInputStream(1 << 16);
     Mux client = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
@@ -184,9 +213,9 @@ final class TxSubmission2InboundV2Test {
             label,
             ProtocolViolationLog.counting(flagged::add),
             new TxIngestActivity(System::nanoTime),
-            TxSubmission2Server.IdlePolicy.defaults(),
+            idle,
             () -> {},
-            false,
+            pipeline,
             logic);
     Thread t = Thread.ofVirtual().start(responder::run);
     MuxChannel provider = client.channel(MiniProtocolId.TX_SUBMISSION2);
@@ -498,5 +527,155 @@ final class TxSubmission2InboundV2Test {
     TxSubmission2Message.RequestTxIds first = expectTxIds(s.provider());
     assertTrue(System.nanoTime() - sent < 10_000 * MS, "V1 asks at once");
     assertEquals(TxSubmission2Server.MAX_UNACKED, first.reqNo());
+  }
+
+  // ----- ordering, release and the give-up bound across sessions -----------------------------
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a body is not admitted ahead of an earlier txid another peer is fetching")
+  void aLaterBodyWaitsForAnEarlierTxIdInFlightElsewhere() throws Exception {
+    Pool pool = new Pool();
+    TxInboundLogic logic = v2(single(), l -> false);
+    Session one = start(logic, pool, "one");
+    Session two = start(logic, pool, "two");
+    expectTxIds(one.provider());
+    expectTxIds(two.provider());
+    byte[] a = tx(1);
+    byte[] b = tx(2);
+    offer(one.provider(), ad(a));
+    expectTxs(one.provider()); // one holds A
+    offer(two.provider(), ad(a), ad(b));
+    TxSubmission2Message.RequestTxs fetch = expectTxs(two.provider());
+    assertEquals(List.of(hex(txId(b))), hexes(fetch.txIds()), "two may fetch only B");
+    bodies(two.provider(), b);
+    Thread.sleep(300);
+    assertEquals(0, pool.admitted.size(), "B waits behind A, which one has not delivered");
+    bodies(one.provider(), a);
+    assertEquals(1, expectTxIds(one.provider()).ackNo());
+    assertEquals(2, expectTxIds(two.provider()).ackNo());
+    assertEquals(List.of(hex(a), hex(b)), hexes(pool.admitted), "A before B");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) an omission releases the claim at once: the other advertiser fetches promptly")
+  void anOmissionReleasesTheClaimForTheOtherSessionAtOnce() throws Exception {
+    Pool pool = new Pool();
+    TxInboundLogic logic = v2(single(), l -> false);
+    Session one = start(logic, pool, "one");
+    Session two = start(logic, pool, "two");
+    expectTxIds(one.provider());
+    expectTxIds(two.provider());
+    byte[] a = tx(1);
+    offer(one.provider(), ad(a));
+    expectTxs(one.provider());
+    offer(two.provider(), ad(a));
+    Thread.sleep(400); // past one's lease: with multiplicity 1 only a release lets two claim
+    long omitted = System.nanoTime();
+    bodies(one.provider());
+    TxSubmission2Message.RequestTxs fetch = expectTxs(two.provider());
+    assertTrue(System.nanoTime() - omitted < 2_000 * MS, "released, not timed out");
+    assertEquals(List.of(hex(txId(a))), hexes(fetch.txIds()));
+    bodies(two.provider(), a);
+    assertEquals(1, expectTxIds(two.provider()).ackNo());
+    assertEquals(1, pool.admitted.size());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a txid stuck at another peer is acknowledged unresolved after responseNanos")
+  void aTxIdStuckElsewhereIsGivenUpAfterTheResponseBound() throws Exception {
+    Pool pool = new Pool();
+    TxInboundLogic logic = v2(single(), l -> false);
+    Session one = start(logic, pool, "one");
+    TxSubmission2Server.IdlePolicy oneSecond =
+        new TxSubmission2Server.IdlePolicy(1_000 * MS, 0, 0, 30_000 * MS);
+    Session two = start(logic, pool, "two", oneSecond, false);
+    expectTxIds(one.provider());
+    expectTxIds(two.provider());
+    byte[] a = tx(1);
+    offer(one.provider(), ad(a));
+    expectTxs(one.provider()); // one never answers
+    long before = TxSubmission2InboundV2.unresolvedAcks();
+    long offered = System.nanoTime();
+    offer(two.provider(), ad(a));
+    TxSubmission2Message.RequestTxIds next = expectTxIds(two.provider());
+    long waited = System.nanoTime() - offered;
+    assertEquals(1, next.ackNo(), "acknowledged without a RequestTxs");
+    assertTrue(waited >= 900 * MS, "only after the 1 s bound: " + waited / MS + " ms");
+    assertTrue(TxSubmission2InboundV2.unresolvedAcks() > before, "counted");
+    assertEquals(0, pool.admitted.size());
+  }
+
+  // ----- pipelining ---------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  @DisplayName(
+      "(+) pipeline flag: the acknowledging request follows the body request in one flight")
+  void withThePipelineFlagTheAcknowledgingRequestFollowsTheBodyRequest() throws Exception {
+    Pool pool = new Pool();
+    Session s =
+        start(v2(fast(), l -> false), pool, "p", TxSubmission2Server.IdlePolicy.defaults(), true);
+    expectTxIds(s.provider());
+    byte[] a = tx(1);
+    byte[] b = tx(2);
+    offer(s.provider(), ad(a), ad(b));
+    expectTxs(s.provider());
+    TxSubmission2Message.RequestTxIds next = expectTxIds(s.provider()); // before any body
+    assertTrue(next.blocking());
+    assertEquals(2, next.ackNo(), "its own requested txids are acknowledged");
+    bodies(s.provider(), a, b);
+    long deadline = System.nanoTime() + 5_000 * MS;
+    while (pool.admitted.size() < 2 && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertEquals(List.of(hex(a), hex(b)), hexes(pool.admitted));
+    assertEquals(0, s.flagged().size());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) without the flag nothing follows the body request until the bodies arrive")
+  void withoutTheFlagUpstreamsRuleHoldsTheAcknowledgement() throws Exception {
+    Session s = start(v2(fast(), l -> false), new Pool(), "p");
+    expectTxIds(s.provider());
+    byte[] a = tx(1);
+    offer(s.provider(), ad(a));
+    expectTxs(s.provider());
+    try {
+      TxSubmission2Message early = s.provider().receive(TxSubmission2::decode, 300 * MS);
+      throw new AssertionError("nothing may follow before the bodies, got " + early);
+    } catch (com.zw3rk.bean.network.mux.MuxException expected) {
+      // nothing was sent
+    }
+    bodies(s.provider(), a);
+    assertEquals(1, expectTxIds(s.provider()).ackNo());
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) upstream pipelining: a resolved prefix is acknowledged non-blocking mid-fetch")
+  void aResolvedPrefixIsAcknowledgedNonBlockingWhileBodiesAreInFlight() throws Exception {
+    Pool pool = new Pool();
+    byte[] x = tx(9);
+    pool.held.add(hex(txId(x))); // already in the mempool
+    Session s = start(v2(fast(), l -> false), pool, "p");
+    expectTxIds(s.provider());
+    byte[] a = tx(1);
+    offer(s.provider(), ad(x), ad(a));
+    TxSubmission2Message.RequestTxs fetch = expectTxs(s.provider());
+    assertEquals(List.of(hex(txId(a))), hexes(fetch.txIds()));
+    TxSubmission2Message.RequestTxIds mid = expectTxIds(s.provider());
+    assertTrue(!mid.blocking(), "non-blocking: a stays unacknowledged (State.hs:598-608)");
+    assertEquals(1, mid.ackNo(), "only the resolved prefix");
+    assertEquals(9, mid.reqNo(), "the window's room: 10 - 1 unacknowledged");
+    bodies(s.provider(), a); // replies in request order
+    offer(s.provider());
+    TxSubmission2Message.RequestTxIds last = expectTxIds(s.provider());
+    assertTrue(last.blocking());
+    assertEquals(1, last.ackNo());
+    assertEquals(List.of(hex(a)), hexes(pool.admitted));
   }
 }

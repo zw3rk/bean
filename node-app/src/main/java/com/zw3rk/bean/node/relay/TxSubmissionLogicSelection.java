@@ -80,7 +80,8 @@ public final class TxSubmissionLogicSelection {
                   + initDelaySeconds
                   + "s (source: "
                   + initDelaySource
-                  + ")"
+                  + ") pipeline="
+                  + Boolean.getBoolean("cardano.bean.txsub2.ingest.pipeline")
               : "");
     }
   }
@@ -125,6 +126,22 @@ public final class TxSubmissionLogicSelection {
       config = m;
     }
     String where = configFile.map(p -> "node config " + p).orElse("");
+    // upstream parses the key with (.:?) into its enum: null is "absent", any other non-string
+    // fails the config and the node refuses to start (POM.hs:437)
+    Object configured = config.get(TxSubmissionLogicVersion.CONFIG_KEY);
+    if (configured != null && !(configured instanceof String)) {
+      throw new IllegalArgumentException(
+          where
+              + ": "
+              + TxSubmissionLogicVersion.CONFIG_KEY
+              + " must be a string (TxSubmissionLogicV1 or TxSubmissionLogicV2), got "
+              + configured);
+    }
+    Object delayValue = config.get(INIT_DELAY_KEY);
+    if (delayValue != null && !(delayValue instanceof Number)) {
+      throw new IllegalArgumentException(
+          where + ": " + INIT_DELAY_KEY + " must be a number of seconds, got " + delayValue);
+    }
     TxSubmissionLogicVersion version;
     String versionSource;
     if (cliValue != null) {
@@ -165,7 +182,13 @@ public final class TxSubmissionLogicSelection {
     Set<String> set = new HashSet<>();
     for (String r : roots) {
       if (r != null && !r.isBlank()) {
-        set.add(r.trim().toLowerCase(Locale.ROOT));
+        String root = r.trim();
+        int c = root.lastIndexOf(':');
+        if (root.startsWith("[") && c > 0 && root.charAt(c - 1) == ']') {
+          // a bracketed IPv6 --relay: the dialler labels the bearer without the brackets
+          root = root.substring(1, c - 1) + root.substring(c);
+        }
+        set.add(root.toLowerCase(Locale.ROOT));
       }
     }
     return label -> {
@@ -185,7 +208,8 @@ public final class TxSubmissionLogicSelection {
   /**
    * Resolve, install the logic process-wide ({@link TxInboundLogic#install}) and log the boot line.
    *
-   * @param localRoots the configured roots ({@code --peers}, {@code --target}), {@code host:port}
+   * @param localRoots the configured roots ({@code --peers}, {@code --target}, {@code --relay}),
+   *     {@code host:port}
    */
   public static Selection install(
       String cliValue, Path nodeConfig, Path shelleyGenesis, Collection<String> localRoots)

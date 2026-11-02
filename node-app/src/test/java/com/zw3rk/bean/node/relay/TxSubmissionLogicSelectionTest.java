@@ -109,6 +109,35 @@ final class TxSubmissionLogicSelectionTest {
   }
 
   @Test
+  void aNonStringVersionRefusesBootAsUpstreamsParserDoes() throws Exception {
+    for (String bad : new String[] {"2", "true", "{\"V\": 2}", "[\"TxSubmissionLogicV2\"]"}) {
+      Path c = config("{\"TxSubmissionLogicVersion\": " + bad + "}");
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> TxSubmissionLogicSelection.resolve(null, null, null, Optional.of(c)),
+          bad);
+    }
+    Path c = config("{\"TxSubmissionLogicVersion\": null}");
+    assertEquals(
+        TxSubmissionLogicVersion.V1,
+        TxSubmissionLogicSelection.resolve(null, null, null, Optional.of(c)).version(),
+        "null is absent under (.:?)");
+    Path d = config("{\"TxSubmissionInitDelay\": \"60\"}");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> TxSubmissionLogicSelection.resolve(null, null, null, Optional.of(d)));
+  }
+
+  @Test
+  void relayBackhaulLabelsAreLocalRootsToo() {
+    Predicate<String> roots =
+        TxSubmissionLogicSelection.localRoots(
+            List.of("relay-a.example:3003", "[2001:db8::1]:3003"));
+    assertTrue(roots.test("out relay-a.example:3003"));
+    assertTrue(roots.test("out 2001:db8::1:3003"), "the dialler drops the brackets");
+  }
+
+  @Test
   void theFlagsParse() {
     NodeConfig cfg =
         NodeConfig.parse(new String[] {"--txsub-logic", "v2", "--node-config", "/x/config.json"});
