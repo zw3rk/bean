@@ -94,7 +94,9 @@ final class LedgerStage {
       // checkpoint's parameter history did on this boot.
       ParamRestore.Seeded paramSeed,
       // B1 (shadow only): the from-genesis parameter shadow, or null.
-      GenesisParamShadow genesisParams) {}
+      GenesisParamShadow genesisParams,
+      // The from-genesis mempool's parameter follower (OWNER 2026-11-02), or null.
+      FromGenesisParamFollower paramFollower) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -777,6 +779,7 @@ final class LedgerStage {
     // the warm state equals the cold fold's; ValidationStage reuses the monitor armed here.
     RatifyMonitor fromGenesisRatifyMonitor = null;
     GenesisParamShadow genesisParams = null;
+    FromGenesisParamFollower paramFollower = null;
     boolean ratifyMonitorArmed = false;
     final long refoldedBlocks = chainDb.size();
     boolean refoldComplete = false;
@@ -800,6 +803,7 @@ final class LedgerStage {
       FromGenesisParamFollower.Built b1 = genesisParamState(bootConfig);
       final FromGenesisParamFollower follower =
           FromGenesisParamFollower.arm(b1, mempool, bootStorage.fromGenesisMempoolBase() != null);
+      paramFollower = follower;
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
@@ -898,12 +902,15 @@ final class LedgerStage {
         refoldComplete,
         refoldedBlocks,
         paramSeed,
-        genesisParams);
+        genesisParams,
+        paramFollower);
   }
 
   /**
    * B1 (shadow only): {@code first} followed by the shadow, so both governed schedules are already
-   * updated for the epoch when the shadow compares with them. {@code first} may be null.
+   * updated for the epoch when the shadow compares with them. {@code first} may be null. The
+   * shadow runs even when {@code first} throws (a schedule or the mempool follower failed), so the
+   * disagreement that failure leaves is compared and counted; the failure still propagates.
    */
   static java.util.function.BiConsumer<Long, List<byte[]>> withShadow(
       java.util.function.BiConsumer<Long, List<byte[]>> first, GenesisParamShadow shadow) {
@@ -911,10 +918,13 @@ final class LedgerStage {
       return first;
     }
     return (epoch, updates) -> {
-      if (first != null) {
-        first.accept(epoch, updates);
+      try {
+        if (first != null) {
+          first.accept(epoch, updates);
+        }
+      } finally {
+        shadow.onEnacted(epoch, updates); // never throws: it counts its own failures
       }
-      shadow.onEnacted(epoch, updates);
     };
   }
 
@@ -1028,7 +1038,7 @@ final class LedgerStage {
               com.zw3rk.bean.ledger.conway.LeiosPrototype.active(),
               genesis.slotLengthMillis(),
               genesis.pparamScalars().getOrDefault("maxBlockBodySize", 0L),
-              follower == null ? null : follower::current));
+              follower == null ? null : mempool::publishedProtocolParams));
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "GENESIS-PARAMS shadow not started: " + e);
       return null;

@@ -70,7 +70,7 @@ final class GenesisParamsBootHarnessTest {
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  private record Booted(String out, String err, Mempool mempool, String metrics) {
+  private record Booted(String out, String err, Mempool mempool, String metrics, BootProbe probe) {
     String all() {
       return out + "\n" + err;
     }
@@ -213,6 +213,35 @@ final class GenesisParamsBootHarnessTest {
     assertEquals(0L, b.mempool().currentSlot(), "Origin judges at minimumPossibleSlotNo");
   }
 
+  /**
+   * Review Low (5): the production wiring, pinned at the real boot. The enacted-updates sink the
+   * boot installed on its RATIFY monitor reaches the mempool through the follower, and the rollback
+   * sink it installed undoes the change (LedgerStage's {@code withFollowerRollback}). The metric
+   * section is registered.
+   */
+  @Test
+  void t13TheBootWiresTheFollowerIntoTheMonitorsEnactAndRollbackSinks() throws Exception {
+    Booted b = boot(live(dir.resolve("w")), dir.resolve("w"));
+    RatifyMonitor monitor = b.probe().fromGenesisRatifyMonitor();
+    FromGenesisParamFollower follower = b.probe().paramFollower();
+    assertTrue(monitor != null && follower != null, "the from-genesis pair reaches the seam");
+    assertEquals(16_384L, b.mempool().publishedProtocolParams().maxTxSize());
+    byte[] lower =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(3)
+            .writeUInt(8_192)
+            .toByteArray();
+    monitor.enactedParameterUpdatesSinkForTesting().accept(2L, List.of(lower));
+    assertEquals(
+        8_192L, b.mempool().publishedProtocolParams().maxTxSize(), "the installed enact sink");
+    assertEquals(2L, follower.currentEpoch());
+    monitor.rolledBackToEpochSinkForTesting().accept(1L);
+    assertEquals(
+        16_384L, b.mempool().publishedProtocolParams().maxTxSize(), "the installed rollback sink");
+    assertTrue(b.metrics().contains("bean_fromgenesis_pparams_changes_total 1"), b.metrics());
+  }
+
   /** The explicit override keeps the frozen scalars, and the boot says why. */
   @Test
   void t12TheOverrideKeepsTheShelleyScalarsAndSaysSo() throws Exception {
@@ -260,6 +289,8 @@ final class GenesisParamsBootHarnessTest {
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))
         .map(l -> l.replace(boot.toString(), "<D>"))
+        // the PPARAMS-SOURCE line carries the rebuild's wall-clock time
+        .map(l -> l.replaceAll("took=[0-9.]+ ms", "took=<t> ms"))
         .collect(Collectors.toList());
   }
 
@@ -268,6 +299,9 @@ final class GenesisParamsBootHarnessTest {
         .lines()
         .filter(l -> !l.contains("bean_genesis_params"))
         .filter(l -> !l.contains("bean_mempool_param_shadow"))
+        .filter(l -> !l.contains("bean_phase2_differential"))
+        // the follower's rebuild timers are wall-clock durations: they differ between two boots
+        .filter(l -> !l.startsWith("bean_fromgenesis_pparams_") || !l.contains("rebuild_nanos"))
         .collect(Collectors.joining("\n"));
   }
 
@@ -327,6 +361,7 @@ final class GenesisParamsBootHarnessTest {
     PrintStream savedOut = System.out;
     PrintStream savedErr = System.err;
     Mempool[] mempool = new Mempool[1];
+    BootProbe[] probe = new BootProbe[1];
     List<String> stages = new ArrayList<>();
     Throwable thrown;
     try {
@@ -345,8 +380,9 @@ final class GenesisParamsBootHarnessTest {
                         }
 
                         @Override
-                        public void onWired(BootProbe probe) {
-                          mempool[0] = probe.mempool();
+                        public void onWired(BootProbe wired) {
+                          mempool[0] = wired.mempool();
+                          probe[0] = wired;
                           throw new Wired();
                         }
                       }));
@@ -358,6 +394,6 @@ final class GenesisParamsBootHarnessTest {
         thrown instanceof Wired,
         "boot did not reach the follow seam: " + thrown + "; stages " + stages + "\n" + out + err);
     return new Booted(
-        out.toString(), err.toString(), mempool[0], MetricsSections.shared().render());
+        out.toString(), err.toString(), mempool[0], MetricsSections.shared().render(), probe[0]);
   }
 }

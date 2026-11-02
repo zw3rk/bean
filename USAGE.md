@@ -517,15 +517,48 @@ untimed remainder.
 On a from-genesis boot of a chain born in the Dijkstra era (the boot that builds B1 below), the
 mempool runs on the network's protocol parameters: the 54 parameters the four genesis files give,
 with every enacted `ParameterChange` folded in per entering epoch (B1's enacted view: every enacted
-key, as the ledger holds them). The forge packs its body against the same set (maxBlockBodySize,
-maxBlockExUnits). An enactment reaches the mempool while the first block of its epoch is folded
-(upstream's mempool ticks its tip to the successor slot, so it sees the new epoch at the same tip)
-and rebuilds the held set: a held tx the new values make invalid is dropped. A boundary that
-changes no mempool parameter does not touch the mempool.
+key, as the ledger holds them). The forge packs its body against the same set (maxBlockBodySize),
+but see the ranking-block execution budget below. An enactment reaches the mempool while the first
+block of its epoch is folded (upstream's mempool ticks its tip to the successor slot, so it sees the
+new epoch at the same tip) and rebuilds the held set: a held tx the new values make invalid is
+dropped. A boundary that changes no mempool parameter does not touch the mempool.
 
 - Log: `🌿 PPARAMS-SOURCE from-genesis mempool: source=network (...) epoch=<e> hash=<blake2b-256 of
-  the enacted parameter array> minFee ... maxTxExUnits ... coinsPerUTxOByte ...` at boot (epoch 0,
-  before the re-fold), and again at each change (the re-fold replays the historical ones).
+  the enacted parameter array> rebuild held=<n>-><m> took=<ms> ms; minFee ... maxTxExUnits ...
+  coinsPerUTxOByte ...` at boot (epoch 0, before the re-fold), and again at each change (the
+  re-fold replays the historical ones). The rebuild runs on the fold thread under the RATIFY
+  monitor's lock; a leader slot during it forges an empty body.
+- The window before the first block of an enacting epoch: from the epoch's wall-clock start until
+  its first block is folded the mempool still judges under the previous epoch's values (as upstream:
+  its tip is still in the old epoch). A tx valid only under the new values is refused there and is
+  admitted when resubmitted after the first block; one the new values make invalid is dropped by the
+  rebuild at the first block; bean's own forge in the window signs an empty body (ledger behind the
+  forge epoch).
+- A parameter set that does not decode is logged at ERROR (`❌ PPARAMS-SOURCE ... do not decode`) and
+  the mempool keeps the previous set; a change the mempool cannot take (not under full validation)
+  is logged and retried at the next boundary.
+- Metrics: `bean_fromgenesis_pparams_changes_total`, `bean_fromgenesis_pparams_epoch`,
+  `bean_fromgenesis_pparams_decode_failures_total` (must be 0),
+  `bean_fromgenesis_pparams_not_applied_total`, `bean_fromgenesis_pparams_last_rebuild_nanos`,
+  `bean_fromgenesis_pparams_rebuild_nanos_total`.
+- Ranking-block execution budget (H1, count first, then flip): a from-genesis producer has no block
+  validator, so a phase-2 verdict that differed from Haskell's would sign an invalid ranking block.
+  Until that is counted, script-bearing txs stay OUT of its ranking blocks (execution budget 0; they
+  go to the EB overflow, which the network's voters judge before certifying), while the mempool
+  judges them under the network's parameters. `-Dcardano.bean.fromgenesis.rbPlutus=true` allows
+  them (the network's maxBlockExUnits). Boot line (producer): `⚒️ from-genesis RB packing:
+  script-bearing txs kept OUT of ranking blocks ...`.
+- The phase-2 differential that gates that flip, on the B4 shadow: every script-bearing admission
+  verdict (admitted, `phase-2 script validation failed`, `phase-2 evaluation error`) is compared with
+  what the network then carries: a tx in an adopted ranking block (its `invalid_transactions`
+  marks a script failure) or in a certified EB closure (valid). The network's producers and voters
+  (Haskell) are the oracle. Metrics `bean_phase2_differential_total{outcome="agree|dangerous|
+  safe_direction"}`, `bean_phase2_differential_unseen_total`,
+  `bean_phase2_differential_judged_total{verdict}`; one `PHASE2-DIFFERENTIAL epoch=<e> ...` line per
+  epoch; the first 20 disagreements are logged (`[phase2-differential] DANGEROUS|SAFE_DIRECTION
+  tx=...`). Flip criterion: `dangerous` and `safe_direction` both 0 over at least 3 consecutive
+  epoch boundaries with `agree` > 0 from network blocks, then the owner flips `rbPlutus`. A ranking
+  block bean forged itself is not evidence: keep the flag off while counting.
 - `-Dcardano.bean.fromgenesis.pparams=genesis-scalars` is the explicit override back to the old
   frozen posture (the shelley-genesis scalars plus the reference-script caps). Then, and on any
   from-genesis boot whose network parameters cannot be built, the boot logs `⚠️ PPARAMS-SOURCE
@@ -572,7 +605,7 @@ admission verdict to a bounded queue, and a daemon thread (`mempool-param-shadow
 Nothing reads the result.
 
 - `-Dcardano.bean.mempool.paramshadow=false` switches it off (default on). Boot line:
-  `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=off
+  `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=inclusion-differential
   origin-split=on`, or `MEMPOOL-PARAM-SHADOW not armed: <reason>` (switched off, a boot that did not
   arm the mempool from genesis, no B1).
 - `-Dcardano.bean.mempool.paramshadow.sample=N` judges one tx in N (default 1). A sampled run cannot
@@ -582,7 +615,7 @@ Nothing reads the result.
 - Rules (metric label `rule`): `min_utxo`, `value_size`, `min_fee_script`, `min_fee_refscript`,
   `ex_units_tx`, `collateral_percent`, `collateral_inputs`, `script_integrity`,
   `gov_proposal_deposit`, `drep_deposit`, `deposit_conservation`; controls that must stay 0:
-  `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged (B5). A tx the
+  `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged by these rules (B5; G and B1 are the same set now, so it would compare a verdict with itself): it is counted against the network instead (the phase-2 differential above). A tx the
   Dijkstra seam judges (hierarchy, guard, PlutusV4) or one refused before its reference scripts were measured, is skipped (`skipped{reason="unmeasured"}`). An admitted tx with a rule failing under both the mempool's parameters and B1 is a probe artefact (the probe has no cert state): `probe_disagrees_total{rule}`, not a would-reject.
 - Log: the first 5 examples per rule and origin, `[mempool-param-shadow] WOULD-REJECT rule=<r> tx=<id>
   epoch=<e> origin=<local|relayed> real=ADMITTED g=pass b1=<reason>` (and `WOULD-ADMIT`), and one

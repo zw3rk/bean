@@ -137,6 +137,9 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   private long epochJudged;
   private long epochWouldReject;
 
+  /** H1: bean's phase-2 verdicts against the network's inclusion (see the class). */
+  private final Phase2InclusionDifferential phase2;
+
   private volatile boolean running = true;
   private final Thread worker;
 
@@ -233,6 +236,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     this.evaluatorName = evaluatorName;
     this.sample = Math.max(1, sample);
     this.queueCap = Math.max(1, queueCap);
+    this.phase2 = new Phase2InclusionDifferential(epochOf);
     this.worker = new Thread(this::run, "mempool-param-shadow");
     this.worker.setUncaughtExceptionHandler(NodeFatal.HANDLER); // WS78: node-wide
     this.worker.setDaemon(true);
@@ -246,7 +250,8 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
             + this.queueCap
             + " sample="
             + this.sample
-            + " phase2=off origin-split=on. Shadow only: it counts, nothing reads it.");
+            + " phase2=inclusion-differential origin-split=on. Shadow only: it counts, nothing"
+            + " reads it.");
   }
 
   private void register() {
@@ -265,6 +270,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   public void offer(Sample s) {
     long t0 = System.nanoTime();
     try {
+      recordPhase2(s);
       long n = offered.incrementAndGet();
       if (sample > 1 && n % sample != 0) {
         skipped.incrementAndGet(Skip.SAMPLED_OUT.ordinal());
@@ -281,6 +287,47 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     } finally {
       enqueueNanos.addAndGet(System.nanoTime() - t0 + s.captureNanos());
     }
+  }
+
+  /** H1: every script-bearing verdict, never sampled out (a map put under its own lock). */
+  private void recordPhase2(Sample s) {
+    try {
+      if (!s.tx().witnessSet().redeemers().isEmpty()) {
+        phase2.record(
+            s.tx().transaction().txId(),
+            Phase2InclusionDifferential.classify(s.admitted(), s.rejectReason()));
+      }
+    } catch (RuntimeException e) {
+      errors.incrementAndGet();
+    }
+  }
+
+  /**
+   * H1: an adopted block, for the phase-2 differential of the attached shadow (none attached: a
+   * no-op). The prune sink calls it with the block's transactions and the certified closure's ids.
+   * Never throws.
+   */
+  static void observeIncluded(
+      long slot,
+      com.zw3rk.bean.ledger.conway.ConwayBlockBody body,
+      java.util.Collection<byte[]> certifiedClosureIds) {
+    MempoolParamShadow s;
+    synchronized (MempoolParamShadow.class) {
+      s = current;
+    }
+    if (s == null) {
+      return;
+    }
+    try {
+      s.phase2.onBlock(slot, body, certifiedClosureIds);
+    } catch (RuntimeException e) {
+      s.errors.incrementAndGet();
+    }
+  }
+
+  /** H1: the phase-2 differential, for tests. */
+  Phase2InclusionDifferential phase2() {
+    return phase2;
   }
 
   // ------------------------------------------------------------------ worker
@@ -611,6 +658,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
         "Judged epochs in which B1's served and enacted views differ (a deferred key was enacted)."
             + " In those epochs the choice of the enacted view mattered.",
         viewDiffersEpochs.get());
+    phase2.prometheus(out);
     return out.toString();
   }
 

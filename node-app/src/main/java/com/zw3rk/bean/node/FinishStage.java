@@ -189,6 +189,8 @@ final class FinishStage {
             producerMode,
             blockValidator,
             headerMonitor,
-            stores));
+            stores,
+            ledgerContext.ratifyMonitorArmed() ? ledgerContext.ratifyMonitor() : null,
+            ledgerContext.paramFollower()));
   }
 }

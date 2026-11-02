@@ -55,6 +55,16 @@ import java.util.Locale;
  * tip in the last slot of an epoch, whose successor slot upstream already ticks across; a forge
  * there is the ledger-behind-forge-epoch case, which forges an empty body.)
  *
+ * <p><b>The window before the first block of an epoch.</b> From the wall-clock start of an epoch
+ * that enacts a change until its first block is folded, the mempool still judges under the previous
+ * epoch's parameters, as upstream's (its tip is still in the old epoch). In that window a
+ * transaction valid only under the new values is refused (a client resubmits it after the first
+ * block), and one the new values make invalid can still be admitted; it is dropped by the rebuild
+ * at the first block, and bean's own forge in that window signs an empty body (ledger behind the
+ * forge epoch), so it never packs one. The rebuild itself runs on the fold thread under the RATIFY
+ * monitor's lock; its time is in the change line ({@code rebuild held=N->M took=T ms}) and in
+ * {@code bean_fromgenesis_pparams_last_rebuild_nanos}.
+ *
  * <p>Every change goes through {@link Mempool#setProtocolParams}, the same path a snapshot boot's
  * enactment takes: it withholds the forge view, rebuilds the held set against the new parameters
  * (dropping what became invalid) and marks the incremental fast path unsafe until that rebuild (E42
@@ -134,9 +144,35 @@ public final class FromGenesisParamFollower {
   private String currentHash;
   private long changes;
 
+  /** Boundaries whose parameters did not decode: the mempool kept the previous set (ERROR). */
+  private long decodeFailures;
+
+  /** Changes the mempool could not take (not under full validation): retried at the next apply. */
+  private long notApplied;
+
+  /** M1: the last and the summed time {@link Mempool#setProtocolParams} (its rebuild) took. */
+  private long lastRebuildNanos;
+
+  private long rebuildNanosTotal;
+
   private FromGenesisParamFollower(GenesisParamState state, Mempool mempool) {
     this.state = state;
     this.mempool = mempool;
+    register();
+  }
+
+  /** The previous registration, so a second boot in one JVM (a test) does not double the lines. */
+  private static com.zw3rk.bean.node.perf.MetricsSections.Registration registration;
+
+  private void register() {
+    synchronized (FromGenesisParamFollower.class) {
+      if (registration != null) {
+        registration.close();
+      }
+      registration =
+          com.zw3rk.bean.node.perf.MetricsSections.shared()
+              .register("fromgenesis-pparams", this::prometheus);
+    }
   }
 
   /**
@@ -188,7 +224,11 @@ public final class FromGenesisParamFollower {
     return state;
   }
 
-  /** The RATIFY monitor's enacted updates for the ENTERING {@code epoch} (every boundary). */
+  /**
+   * The RATIFY monitor's enacted updates for the ENTERING {@code epoch} (every boundary). A set
+   * that does not decode is counted and logged at ERROR, the mempool keeps the previous set, and
+   * the failure is rethrown so the monitor's own failure accounting sees it.
+   */
   public synchronized void onEnacted(long epoch, List<byte[]> updates) {
     state.enact(epoch, updates);
     apply(epoch, "enacted");
@@ -227,26 +267,76 @@ public final class FromGenesisParamFollower {
     return currentHash;
   }
 
+  /** Boundaries whose parameter array did not decode. */
+  public synchronized long decodeFailures() {
+    return decodeFailures;
+  }
+
+  /** Changes the mempool could not take because it was not under full validation. */
+  public synchronized long notApplied() {
+    return notApplied;
+  }
+
   private void apply(long epoch, String why) {
-    byte[] array = state.enactedArrayFor(epoch);
-    ProtocolParams next = SnapshotLoader.protocolParamsFromArray(array);
+    byte[] array;
+    ProtocolParams next;
+    try {
+      array = state.enactedArrayFor(epoch);
+      next = SnapshotLoader.protocolParamsFromArray(array);
+    } catch (RuntimeException e) {
+      decodeFailures++;
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "❌ PPARAMS-SOURCE from-genesis mempool: the parameters in force from epoch "
+              + epoch
+              + " do not decode ("
+              + why
+              + "); the mempool KEEPS the epoch-"
+              + currentEpoch
+              + " set, which is now stale (decode failures so far: "
+              + decodeFailures
+              + "): "
+              + e);
+      throw e;
+    }
     String hash = HEX.formatHex(Blake2b.hash256(array));
-    boolean changed = !next.equals(current);
-    long previousEpoch = currentEpoch;
-    currentEpoch = epoch;
-    currentHash = hash;
-    if (!changed) {
+    if (next.equals(current)) {
+      currentEpoch = epoch;
+      currentHash = hash;
       return;
     }
-    ProtocolParams previous = current;
-    current = next;
-    changes++;
+    if (!mempool.isFullValidationEnabled()) {
+      // setProtocolParams is a no-op outside full validation: nothing is recorded, the next
+      // boundary (or rollback) tries again.
+      notApplied++;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PPARAMS-SOURCE from-genesis mempool: epoch "
+              + epoch
+              + " parameters NOT applied: the mempool is not under full validation (not applied so"
+              + " far: "
+              + notApplied
+              + ")");
+      return;
+    }
+    int heldBefore = mempool.size();
+    long t0 = System.nanoTime();
     mempool.setProtocolParams(next);
+    long took = System.nanoTime() - t0;
+    lastRebuildNanos = took;
+    rebuildNanosTotal += took;
+    ProtocolParams previous = current;
+    long previousEpoch = currentEpoch;
+    current = next;
+    currentEpoch = epoch;
+    currentHash = hash;
+    changes++;
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
             Locale.ROOT,
-            "🌿 PPARAMS-SOURCE from-genesis mempool: source=%s (%s) epoch=%d hash=%s minFee %d/%d,"
+            "🌿 PPARAMS-SOURCE from-genesis mempool: source=%s (%s) epoch=%d hash=%s rebuild"
+                + " held=%d->%d took=%.1f ms; minFee %d/%d,"
                 + " maxTxSize %d, maxBlockBodySize %d, maxTxExUnits %d/%d, maxBlockExUnits %d/%d,"
                 + " coinsPerUTxOByte %d, collateral %d%%/%d, ref-script caps %d/block %d/tx%s",
             NETWORK,
@@ -255,6 +345,9 @@ public final class FromGenesisParamFollower {
                 : why + " (was epoch " + previousEpoch + ")",
             epoch,
             hash,
+            heldBefore,
+            mempool.size(),
+            took / 1e6,
             next.minFeeA(),
             next.minFeeB(),
             next.maxTxSize(),
@@ -269,5 +362,53 @@ public final class FromGenesisParamFollower {
             next.refScriptSizeCapPerBlock(),
             next.refScriptSizeCapPerTx(),
             state.changeEpochs().isEmpty() ? "" : "; change epochs " + state.changeEpochs()));
+  }
+
+  /** The follower's section of {@code /metrics}. */
+  synchronized String prometheus() {
+    StringBuilder out = new StringBuilder();
+    metric(
+        out,
+        "bean_fromgenesis_pparams_changes_total",
+        "counter",
+        "Parameter sets handed to the from-genesis mempool (the boot hand-over counts).",
+        changes);
+    metric(
+        out,
+        "bean_fromgenesis_pparams_epoch",
+        "gauge",
+        "The entering epoch the mempool's parameters are in force from.",
+        currentEpoch);
+    metric(
+        out,
+        "bean_fromgenesis_pparams_decode_failures_total",
+        "counter",
+        "Boundaries whose parameter array did not decode; the mempool kept a stale set.",
+        decodeFailures);
+    metric(
+        out,
+        "bean_fromgenesis_pparams_not_applied_total",
+        "counter",
+        "Changes the mempool could not take (not under full validation).",
+        notApplied);
+    metric(
+        out,
+        "bean_fromgenesis_pparams_last_rebuild_nanos",
+        "gauge",
+        "Time the last parameter change's mempool rebuild took (on the fold thread).",
+        lastRebuildNanos);
+    metric(
+        out,
+        "bean_fromgenesis_pparams_rebuild_nanos_total",
+        "counter",
+        "Time all parameter-change rebuilds took.",
+        rebuildNanosTotal);
+    return out.toString();
+  }
+
+  private static void metric(StringBuilder out, String name, String type, String help, long v) {
+    out.append("# HELP ").append(name).append(' ').append(help).append('\n');
+    out.append("# TYPE ").append(name).append(' ').append(type).append('\n');
+    out.append(name).append(' ').append(v).append('\n');
   }
 }
