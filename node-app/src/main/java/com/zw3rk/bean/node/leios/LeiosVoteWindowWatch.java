@@ -38,9 +38,12 @@ import java.util.function.Function;
  *   <li>{@value #WINDOW_PROPERTY}{@code =<ms>} — how long the window stays open after it opens.
  * </ul>
  *
- * A malformed or negative value refuses the boot. While the effective window differs from the
- * governed one, one WARNING is logged per epoch, the gauge {@code
- * bean_leios_vote_window_param_differs} is 1 and {@code
+ * A malformed, negative or oversized value (above {@value #MAX_OVERRIDE_MS} ms, the range of the
+ * governed {@code Milliseconds32} keys) refuses the boot: {@code BootConfigStage} parses the
+ * properties under {@code --leios}, before and outside the producer build (whose failures only
+ * disable Leios production). While the effective window differs from the governed one, or a pinned
+ * opening is not used because it is before {@code 3·key40}, one WARNING is logged per epoch, the
+ * gauge {@code bean_leios_vote_window_param_differs} is 1 and {@code
  * bean_leios_vote_window_param_differs_epochs_total} counts the epochs. With no override both stay
  * 0. (Until rc-2026w44 this class reported the opposite: the governed window differing from a fixed
  * one bean voted by.)
@@ -55,10 +58,19 @@ public final class LeiosVoteWindowWatch {
   /** Pins the vote-window length, in ms after it opens. */
   public static final String WINDOW_PROPERTY = "cardano.bean.leios.vote.windowMs";
 
+  /**
+   * The largest value either property may take: {@code 2^32 - 1} ms, the range of the governed
+   * {@code Milliseconds32} keys 40 and 41 (about 49.7 days). Anything above it is no vote window,
+   * and an onset plus such a value could overflow on every vote tick.
+   */
+  public static final long MAX_OVERRIDE_MS = 0xFFFF_FFFFL;
+
   private final OptionalLong opensMs;
   private final OptionalLong windowMs;
 
   private final AtomicLong loggedEpoch = new AtomicLong(-1);
+  private final AtomicLong earlyLoggedEpoch = new AtomicLong(-1);
+  private final AtomicLong earlyRefusedEpochs = new AtomicLong();
   private final AtomicLong differsGauge = new AtomicLong();
   private final AtomicLong differingEpochs = new AtomicLong();
 
@@ -70,15 +82,23 @@ public final class LeiosVoteWindowWatch {
     this(OptionalLong.empty(), OptionalLong.empty());
   }
 
-  /** An override of either end ({@code empty} = follow the governed value). */
+  /**
+   * An override of either end ({@code empty} = follow the governed value).
+   *
+   * @throws IllegalArgumentException for a negative value or one above {@link #MAX_OVERRIDE_MS}
+   */
   public LeiosVoteWindowWatch(OptionalLong opensMs, OptionalLong windowMs) {
-    requireNonNegative(opensMs, OPENS_PROPERTY);
-    requireNonNegative(windowMs, WINDOW_PROPERTY);
+    requireInRange(opensMs, OPENS_PROPERTY);
+    requireInRange(windowMs, WINDOW_PROPERTY);
     this.opensMs = opensMs;
     this.windowMs = windowMs;
   }
 
-  /** The override the JVM's system properties set. */
+  /**
+   * The override the JVM's system properties set.
+   *
+   * @throws IllegalArgumentException for a malformed, negative or oversized value
+   */
   public static LeiosVoteWindowWatch fromSystemProperties() {
     return fromProperties(System::getProperty);
   }
@@ -86,9 +106,10 @@ public final class LeiosVoteWindowWatch {
   /**
    * The override {@code properties} set.
    *
-   * @throws IllegalArgumentException for a value that is not a non-negative integer
+   * @throws IllegalArgumentException for a value that is not an integer in {@code [0, }{@link
+   *     #MAX_OVERRIDE_MS}{@code ]}
    */
-  static LeiosVoteWindowWatch fromProperties(Function<String, String> properties) {
+  public static LeiosVoteWindowWatch fromProperties(Function<String, String> properties) {
     return new LeiosVoteWindowWatch(
         parse(properties.apply(OPENS_PROPERTY), OPENS_PROPERTY),
         parse(properties.apply(WINDOW_PROPERTY), WINDOW_PROPERTY));
@@ -106,9 +127,15 @@ public final class LeiosVoteWindowWatch {
     }
   }
 
-  private static void requireNonNegative(OptionalLong v, String name) {
-    if (v.isPresent() && v.getAsLong() < 0) {
-      throw new IllegalArgumentException("-D" + name + " must not be negative: " + v.getAsLong());
+  private static void requireInRange(OptionalLong v, String name) {
+    if (v.isPresent() && (v.getAsLong() < 0 || v.getAsLong() > MAX_OVERRIDE_MS)) {
+      throw new IllegalArgumentException(
+          "-D"
+              + name
+              + " must be between 0 and "
+              + MAX_OVERRIDE_MS
+              + " ms (the range of the governed keys 40/41), got "
+              + v.getAsLong());
     }
   }
 
@@ -156,13 +183,31 @@ public final class LeiosVoteWindowWatch {
     LeiosVoteTiming used = effective(governed);
     boolean differs = !used.equals(governed);
     differsGauge.set(differs ? 1 : 0);
+    boolean earlyRefused = opensMs.isPresent() && opensMs.getAsLong() < governed.voteOpensMs();
     if (!differs) {
+      // The pinned opening is not used, and nothing else is pinned: the governed window is voted
+      // by. Say so once per epoch too, or the boot line would be the only trace of it.
+      long early = earlyLoggedEpoch.get();
+      if (earlyRefused && epoch > early && earlyLoggedEpoch.compareAndSet(early, epoch)) {
+        earlyRefusedEpochs.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 [leios] epoch %d: the pinned vote-window opening -D%s=%d ms is before the"
+                    + " governed 3·key40 = %d ms and is not used; bean votes by the governed"
+                    + " window (opens onset+%d ms, deadline onset+%d ms).",
+                epoch,
+                OPENS_PROPERTY,
+                opensMs.getAsLong(),
+                governed.voteOpensMs(),
+                governed.voteOpensMs(),
+                governed.deadlineOffsetMs()));
+      }
       return;
     }
     long seen = loggedEpoch.get();
     if (epoch > seen && loggedEpoch.compareAndSet(seen, epoch)) {
       differingEpochs.incrementAndGet();
-      boolean earlyRefused = opensMs.isPresent() && opensMs.getAsLong() < governed.voteOpensMs();
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
@@ -193,6 +238,14 @@ public final class LeiosVoteWindowWatch {
   /** The number of epochs logged as differing. */
   public long differingEpochs() {
     return differingEpochs.get();
+  }
+
+  /**
+   * The number of epochs logged because the pinned opening was before {@code 3·key40} and the
+   * governed window was voted by (nothing else differed).
+   */
+  public long earlyOpeningRefusedEpochs() {
+    return earlyRefusedEpochs.get();
   }
 
   /** The Prometheus lines. */

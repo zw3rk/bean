@@ -213,12 +213,32 @@ final class Regression_w44_vote_window_follows_governed_params {
     assertEquals(LIVE.voteTiming(), early.voteTimingFor(ctxEarly));
     assertEquals(announce + 7, early.voteDeadlineSlot(ctxEarly));
 
+    // The E35 tracker reads the same per-EB (acquisition-pinned) deadline, not the announcing
+    // epoch's F7 one (announce+4).
+    assertEquals(announce + 7, early.ebAdaptiveWindow().deadlineSlot(announce));
+
     LeiosProducerService late = service(LIVE, schedule);
     late.setSelectedTipSlotSupplier(() -> EPOCH); // the tip is already in epoch 1
     byte[] rbLate = announceHeld(late, 0x60, announce);
     LeiosProducerService.RbContext ctxLate = late.contextFor(rbLate);
     assertEquals(F7.voteTiming(), late.voteTimingFor(ctxLate));
     assertEquals(announce + 4, late.voteDeadlineSlot(ctxLate));
+  }
+
+  /**
+   * (−) Seating with the previous epoch's committee size keeps the governed periods in ms: key 41 =
+   * 3800 ms must not come back as the 4000 ms its rounded slot count implies.
+   */
+  @Test
+  void seatingParametersKeepTheVotePeriodInMilliseconds() {
+    LeiosParams inForce = F6;
+    LeiosParams captured =
+        LeiosParams.fromDijkstraGenesis(
+            1000, 3800, 6800, 400, 3, 4, 308_000, 2_000_000, 90_112, 1000);
+    LeiosParams seating = LeiosProducerService.seatingParamsFor(inForce, captured);
+    assertEquals(400, seating.committeeSize(), "the captured size seats the committee");
+    assertEquals(new LeiosVoteTiming(3_000, 3_800), seating.voteTiming());
+    assertEquals(inForce.voteDeadlineSlot(ANNOUNCE), seating.voteDeadlineSlot(ANNOUNCE));
   }
 
   /** (+) Before its closure arrives an EB is judged by the announcing epoch's parameters. */

@@ -206,6 +206,15 @@ final class BootConfigStage {
     // state (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so atLeast(W42) stays
     // false. The level projection stays the Conway identity,
     // and no BLS backend is needed.
+    // rc-2026w44: the vote-window override (-Dcardano.bean.leios.vote.opensMs / .windowMs) is
+    // parsed HERE, at boot, so a malformed, negative or oversized value refuses to start. The
+    // producer build reads the same properties, but it runs inside a catch that only disables Leios
+    // production, which would turn a typo into a silently non-voting node.
+    if (cfg.leios() || cfg.leiosProduce()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          com.zw3rk.bean.node.leios.LeiosVoteWindowWatch.fromSystemProperties().describe());
+    }
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {

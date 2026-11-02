@@ -95,6 +95,43 @@ final class LeiosVoteWindowWatchTest {
         () -> fromProps(Map.of(LeiosVoteWindowWatch.OPENS_PROPERTY, "-1")));
   }
 
+  /** (−) L1: a value above the Milliseconds32 range is refused at parse time, not on every tick. */
+  @Test
+  void anOversizedValueIsRefused() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> fromProps(Map.of(LeiosVoteWindowWatch.OPENS_PROPERTY, "9223372036854775000")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new LeiosVoteWindowWatch(
+                OptionalLong.empty(), OptionalLong.of(LeiosVoteWindowWatch.MAX_OVERRIDE_MS + 1)));
+    LeiosVoteWindowWatch max =
+        new LeiosVoteWindowWatch(
+            OptionalLong.of(LeiosVoteWindowWatch.MAX_OVERRIDE_MS),
+            OptionalLong.of(LeiosVoteWindowWatch.MAX_OVERRIDE_MS));
+    LeiosVoteTiming used = max.effective(LIVE);
+    assertTrue(used.within(1_792_281_600_000L, 1_792_281_600_000L + used.voteOpensMs()));
+  }
+
+  /** An unused early opening (nothing else pinned) is still reported once per epoch. */
+  @Test
+  void anUnusedEarlyOpeningIsReportedOncePerEpoch() {
+    LeiosVoteWindowWatch w = new LeiosVoteWindowWatch(OptionalLong.of(1_000), OptionalLong.empty());
+    w.observe(40, LIVE);
+    w.observe(40, LIVE);
+    assertEquals(1, w.earlyOpeningRefusedEpochs());
+    assertFalse(w.differs(), "the governed window is what bean votes by");
+    assertEquals(0, w.differingEpochs());
+    w.observe(41, LIVE);
+    assertEquals(2, w.earlyOpeningRefusedEpochs());
+    // (−) an opening at or after 3·key40 is used, so it is not this report
+    LeiosVoteWindowWatch late =
+        new LeiosVoteWindowWatch(OptionalLong.of(3_000), OptionalLong.empty());
+    late.observe(40, LIVE);
+    assertEquals(0, late.earlyOpeningRefusedEpochs());
+  }
+
   @Test
   void aDifferingEpochIsCountedOnceAndTheGaugeFollowsTheLastEpoch() {
     LeiosVoteWindowWatch w = new LeiosVoteWindowWatch(OptionalLong.empty(), OptionalLong.of(4_000));

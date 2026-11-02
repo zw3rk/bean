@@ -363,15 +363,42 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   - **Override (default off).** `-Dcardano.bean.leios.vote.opensMs=<ms>` pins the opening and
     `-Dcardano.bean.leios.vote.windowMs=<ms>` the length; an unset one stays governed. The opening
     can only be delayed: a value below `3 × key 40` is not used, because it would vote inside the
-    equivocation wait. A malformed or negative value refuses boot. The boot logs the setting
-    (`🌿 [leios] vote window: governed …` or `… vote window OVERRIDE …`). While the pinned window
-    differs from the governed one bean logs one WARNING per epoch and sets the gauge
+    equivocation wait, and bean logs one WARNING per epoch saying so. Each value must be a whole
+    number of milliseconds in `[0, 4 294 967 295]` (the range of the governed `Milliseconds32` keys);
+    anything else refuses boot with exit code 1, under `--leios` or `--leios-produce`, before
+    anything is armed. The boot logs the setting (`🌿 [leios] vote window: governed …` or `… vote
+    window OVERRIDE …`). While the pinned window differs from the governed one bean logs one
+    WARNING per epoch and sets the gauge
     `bean_leios_vote_window_param_differs` to 1 (counter
     `bean_leios_vote_window_param_differs_epochs_total`). Without an override both stay 0. Until
     this release the gauge meant the opposite: the governed window differing from the fixed one.
   - The vote pulse still runs at most every 250 ms, aligned to slot boundaries, so a window that
     opens or closes inside a slot (a key 40 or 41 that is not a whole number of seconds) is judged
     up to 250 ms late at its opening.
+- **Where each Leios parameter comes from** (audited against ouroboros-consensus `2416493b`,
+  cardano-ledger `9df9f98c`, cardano-node `b004fe0c`). "Governed" means the enacted Dijkstra
+  update key, per epoch (`LeiosParamsSchedule`: the dijkstra-genesis plus every enacted
+  `ParameterChange` on keys 40-48).
+
+  | Parameter | Upstream source | bean | Override |
+  |---|---|---|---|
+  | Vote window (keys 40, 41) | protocol parameter, tip ledger at closure acquisition | governed, ms instants, tip at acquisition (rc-2026w44; before: fixed 3 s + 4 s) | `-Dcardano.bean.leios.vote.opensMs` / `.windowMs` (off) |
+  | Key 42, diffusion period | protocol parameter (certification gap only) | governed | none |
+  | Certification gap | `⌈(3·k40 + k41 + k42) / slot length⌉` | same formula | none |
+  | Key 43, committee size | protocol parameter, on the mark snapshot | governed (seated from epoch e−1's size) | none |
+  | Key 44, quorum τ | protocol parameter, via the ledger view | governed, announcing RB's epoch | none |
+  | Key 45, EB references size | protocol parameter; above 600 000 B the node stops | governed; above the ceiling the last valid value is kept (see below) | none |
+  | Key 46, EB txs size | protocol parameter | governed | `-Dcardano.bean.forge.ebClosureBytesRange` / `ebMaxClosureBytes` (can only lower it) |
+  | Key 47, EB execution units | protocol parameter | governed; a value ≤ 0 means no budget (upstream: zero capacity) | none |
+  | Key 48, EB ref-script size | protocol parameter | governed | none |
+  | `maxLeiosEbBytesSize` | constant 600 000 | same constant | none |
+  | EB reference count | constant 17 142 | 17 142 on receive; the forge caps at 13 888 | `-Dcardano.bean.forge.ebMaxTxs`, `ebTxCountRange` |
+  | `LeiosMinOfferLead` | node config, default 3600 | default 3600 | `--leios-min-offer-lead` |
+  | Mempool capacity | `2 × (block + EB capacity)` from the current ledger | `max(24 090 112, 2·(S_RB + S_EB-tx))`, fixed at boot | `--mempool-capacity-bytes` |
+  | Voting-key max age | derived from the KES genesis constants | same derivation | none |
+
+  The remaining differences (key 45 above the ceiling, the forge's reference cap, the mempool fixed
+  at boot, key 47 ≤ 0) are known and deliberate or harmless on today's parameters.
 - **Key 45 above 600,000 B.** An enacted `maxEndorserBlockReferencesSize` above the wire ceiling
   (graduation steps F4/F5) does not stop the node, unlike the stock node. The EB limits (keys 45
   and 46) stay at the last valid values from that epoch on, the other keys follow, and bean logs an

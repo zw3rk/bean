@@ -595,7 +595,10 @@ public final class LeiosProducerService {
     return new LeiosEbAdaptiveTracker.Window() {
       @Override
       public long deadlineSlot(long announceSlot) {
-        return voteDeadlineSlot(announceSlot, null); // the governed window, as the cast gate
+        // The governed window, as the cast gate: the EB's own (acquisition-pinned) timing when
+        // its context is known, else the announcing epoch's.
+        RbContext ctx = contextAtSlot(announceSlot);
+        return ctx != null ? voteDeadlineSlot(ctx) : voteDeadlineSlot(announceSlot, null);
       }
 
       @Override
@@ -2014,7 +2017,11 @@ public final class LeiosProducerService {
         capturedSize,
         inForce.minCertificationGap(),
         inForce.slotLengthMs(),
-        inForce.enactedSizeEb());
+        inForce.enactedSizeEb(),
+        // The governed keys 40/41 as enacted, not rebuilt from the rounded slot counts (key 41 =
+        // 3800 ms would come back as 4000).
+        inForce.announcementPeriodMs(),
+        inForce.votePeriodMs());
   }
 
   /**
@@ -2805,15 +2812,16 @@ public final class LeiosProducerService {
     this.slotStartMillis = slotStart;
   }
 
-  /** The wall-clock instant the fixed vote window opens for {@code announceSlot}; 0 = unknown. */
-  private long windowOpenWall(long announceSlot) {
+  /** The wall-clock instant {@code ctx}'s vote window opens; 0 = unknown. */
+  private long windowOpenWall(RbContext ctx) {
+    long announceSlot = ctx.announceSlot;
     java.util.function.LongUnaryOperator clock = slotStartMillis;
     if (clock == null) {
       return 0L;
     }
     try {
       long onset = clock.applyAsLong(announceSlot);
-      return onset == 0L ? 0L : voteTimingAt(announceSlot, null).opensAtMillis(onset);
+      return onset == 0L ? 0L : voteTimingFor(ctx).opensAtMillis(onset);
     } catch (RuntimeException unknown) {
       return 0L; // a diagnostic never throws into the vote path: readyBeforeWindow reads n/a
     }
@@ -2841,7 +2849,7 @@ public final class LeiosProducerService {
     VotePathTimers t = votePathTimers;
     if (t != null) {
       t.declined(
-          ctx.rbHash, ctx.ebHash, ctx.announceSeenMillis, windowOpenWall(ctx.announceSlot), reason);
+          ctx.rbHash, ctx.ebHash, ctx.announceSeenMillis, windowOpenWall(ctx), reason);
     }
   }
 
@@ -2956,6 +2964,23 @@ public final class LeiosProducerService {
     LeiosVoteTiming acquired = ebHash == null ? null : acquiredVoteTiming.get(ebHash);
     return voteWindowWatch.effective(
         acquired != null ? acquired : paramsAt(announceSlot).voteTiming());
+  }
+
+  /**
+   * The live context announced at {@code announceSlot}, or {@code null} when there is none or more
+   * than one (an equivocating slot: then no single EB's timing speaks for the slot).
+   */
+  private RbContext contextAtSlot(long announceSlot) {
+    RbContext found = null;
+    for (RbContext ctx : byRbHash.values()) {
+      if (ctx.announceSlot == announceSlot) {
+        if (found != null) {
+          return null;
+        }
+        found = ctx;
+      }
+    }
+    return found;
   }
 
   /** The last slot whose onset is not past {@code ctx}'s vote deadline (sweeps, diagnostics). */
@@ -3368,8 +3393,10 @@ public final class LeiosProducerService {
         // only for voting) so the RB-adoption path can fold this EB's carried spends into the
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
+        // Upstream reads the vote timing at AcquiredEbTxs: pin it before the closure becomes
+        // visible, so no cast gate can see the closure held without its acquisition timing.
+        noteClosureAcquired(slot, ebId);
         ebTxsByHash.put(ebId, captured);
-        noteClosureAcquired(slot, ebId); // upstream reads the vote timing at AcquiredEbTxs
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
@@ -5037,7 +5064,7 @@ public final class LeiosProducerService {
             txs,
             bytes,
             ctx.announceSeenMillis,
-            windowOpenWall(ctx.announceSlot),
+            windowOpenWall(ctx),
             ctx.closureHeldMillis);
       }
       LOG.log(
