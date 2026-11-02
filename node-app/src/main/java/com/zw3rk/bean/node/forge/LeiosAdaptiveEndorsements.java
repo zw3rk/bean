@@ -86,19 +86,20 @@ public final class LeiosAdaptiveEndorsements {
     /** {@code defaultLeiosAdaptiveEbConfig}. */
     public static final Config DEFAULT = new Config(2, 0.1, 0.03, 0.1, 20);
 
-    public Config {
-      if (aliveWindow < 1) {
-        throw new IllegalArgumentException("aliveWindow must be at least 1: " + aliveWindow);
-      }
-    }
-
     /** The prefix of the {@code -D} overrides: {@code <prefix>gainP}, {@code <prefix>attack}, … */
     public static final String OVERRIDE_PREFIX = "cardano.bean.forge.ebAdaptive.upstream.";
 
     /**
      * The node-config section's fields over the defaults, as cardano-node's {@code FromJSON
      * LeiosAdaptiveEndorsements} reads them ({@code cardano-node b004fe0c}, {@code
-     * cardano-node/src/Cardano/Node/Configuration/Leios.hs}): every field optional.
+     * cardano-node/src/Cardano/Node/Configuration/Leios.hs}): every field optional ({@code .:?}, so
+     * an absent or {@code null} field takes the default). As there, a field of the wrong type
+     * refuses: {@code GainP}/{@code Attack}/{@code Release}/{@code MinScale} must be numbers and
+     * {@code AliveWindow} an integral number (aeson's {@code Int} refuses {@code 2.5}). Any integer
+     * {@code AliveWindow} is accepted, as there: at or below 0 the window stays empty, so alive
+     * reads 0 and every certifiable sample reads the whole margin lost.
+     *
+     * @throws IllegalArgumentException for a field of the wrong type
      */
     public static Config fromSection(Map<?, ?> section) {
       Config d = DEFAULT;
@@ -106,11 +107,11 @@ public final class LeiosAdaptiveEndorsements {
         return d;
       }
       return new Config(
-          number(section.get("GainP"), d.gainP()),
-          number(section.get("Attack"), d.attack()),
-          number(section.get("Release"), d.release()),
-          number(section.get("MinScale"), d.minScale()),
-          Math.max(1, (int) number(section.get("AliveWindow"), d.aliveWindow())));
+          number(section, "GainP", d.gainP()),
+          number(section, "Attack", d.attack()),
+          number(section, "Release", d.release()),
+          number(section, "MinScale", d.minScale()),
+          integer(section, "AliveWindow", d.aliveWindow()));
     }
 
     /** This config with any {@code -D} override applied (a malformed value is ignored). */
@@ -120,7 +121,7 @@ public final class LeiosAdaptiveEndorsements {
           dbl(props, "attack", attack),
           dbl(props, "release", release),
           dbl(props, "minScale", minScale),
-          (int) Math.max(1, dbl(props, "aliveWindow", aliveWindow)));
+          intProp(props, "aliveWindow", aliveWindow));
     }
 
     /** The boot-line spelling. */
@@ -137,8 +138,42 @@ public final class LeiosAdaptiveEndorsements {
           + aliveWindow;
     }
 
-    private static double number(Object v, double dflt) {
-      return v instanceof Number n ? n.doubleValue() : dflt;
+    private static double number(Map<?, ?> section, String key, double dflt) {
+      Object v = section.get(key);
+      if (v == null) {
+        return dflt;
+      }
+      if (v instanceof Number n) {
+        return n.doubleValue();
+      }
+      throw new IllegalArgumentException(key + " must be a number, not " + v);
+    }
+
+    private static int integer(Map<?, ?> section, String key, int dflt) {
+      Object v = section.get(key);
+      if (v == null) {
+        return dflt;
+      }
+      if (v instanceof Number n) {
+        try {
+          return new java.math.BigDecimal(n.toString()).intValueExact();
+        } catch (ArithmeticException | NumberFormatException e) {
+          throw new IllegalArgumentException(key + " must be an integer, not " + v);
+        }
+      }
+      throw new IllegalArgumentException(key + " must be an integer, not " + v);
+    }
+
+    private static int intProp(Function<String, String> props, String name, int dflt) {
+      String v = props.apply(OVERRIDE_PREFIX + name);
+      if (v == null || v.isBlank()) {
+        return dflt;
+      }
+      try {
+        return Integer.parseInt(v.trim());
+      } catch (NumberFormatException e) {
+        return dflt;
+      }
     }
 
     private static double dbl(Function<String, String> props, String name, double dflt) {
@@ -348,9 +383,9 @@ public final class LeiosAdaptiveEndorsements {
       boolean certifiable =
           gap.isPresent() && mThreshold.isPresent() && slot - announcerSlot >= gap.getAsLong();
       if (certifiable) {
-        // Seq.drop (length window + 1 - aliveWindow) (window |> rbHash)
+        // Seq.drop (length window + 1 - aliveWindow) (window |> rbHash); empty for aliveWindow <= 0
         window.addLast(rb);
-        while (window.size() > cfg.aliveWindow()) {
+        while (!window.isEmpty() && window.size() > cfg.aliveWindow()) {
           window.removeFirst();
         }
       }

@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.forge;
 import com.zw3rk.bean.consensus.leios.EbForge;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongUnaryOperator;
 
@@ -48,9 +50,24 @@ public final class ForgeEbCapacityScale {
 
   private static volatile DoubleSupplier source;
 
-  /** Install the live scale (null removes it: the factor is 1). */
+  /** Slots remembered; a prebuild runs at most a few slots ahead of the forge. */
+  private static final int MEMO = 64;
+
+  /** The factor each forge slot took, read once (guarded by itself). */
+  private static final Map<Long, Double> BY_SLOT =
+      new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, Double> eldest) {
+          return size() > MEMO;
+        }
+      };
+
+  /** Install the live scale (null removes it: the factor is 1). Forgets every slot's factor. */
   public static void install(DoubleSupplier scale) {
-    source = scale;
+    synchronized (BY_SLOT) {
+      source = scale;
+      BY_SLOT.clear();
+    }
   }
 
   /** Whether a scale source is installed (the upstream controller applies). */
@@ -58,22 +75,40 @@ public final class ForgeEbCapacityScale {
     return source != null;
   }
 
-  /** The factor in force, clamped to {@code [0, 1]}; 1 when nothing is installed. */
+  /** The live factor, clamped to {@code [0, 1]}; 1 when nothing is installed. */
   public static double factor() {
     DoubleSupplier s = source;
-    if (s == null) {
-      return 1.0;
+    return s == null ? 1.0 : clamp(s.getAsDouble());
+  }
+
+  /**
+   * The factor the forge for {@code slot} uses: the live factor, read ONCE for the slot and then
+   * kept, as upstream reads it once per forge ({@code Forge.hs:785}). Every reader of one slot's
+   * capacity (the body build, the EB reservation, a pre-built EB, a re-forge of the slot) therefore
+   * sees the same factor, so a sample landing between the pre-build and the slot does not
+   * invalidate a pre-built EB. When the pre-build reads it first, the factor is up to the pre-build
+   * lead older than upstream's forge-time read. 1 when nothing is installed.
+   */
+  public static double factorAt(long slot) {
+    synchronized (BY_SLOT) {
+      DoubleSupplier s = source;
+      if (s == null) {
+        return 1.0;
+      }
+      Double f = BY_SLOT.get(slot);
+      if (f == null) {
+        f = clamp(s.getAsDouble());
+        BY_SLOT.put(slot, f);
+      }
+      return f;
     }
-    double f = s.getAsDouble();
+  }
+
+  private static double clamp(double f) {
     if (Double.isNaN(f) || f >= 1.0) {
       return 1.0;
     }
     return Math.max(0.0, f);
-  }
-
-  /** {@code n} under the factor in force. */
-  public static long scale(long n) {
-    return scale(factor(), n);
   }
 
   /**
@@ -117,8 +152,8 @@ public final class ForgeEbCapacityScale {
     return scale(factor, capacity) + (limit - capacity);
   }
 
-  /** {@code source} with the factor in force applied to its every value. */
+  /** {@code source} with the factor of each slot ({@link #factorAt}) applied to its value. */
   public static LongUnaryOperator scaled(LongUnaryOperator source) {
-    return slot -> scale(source.applyAsLong(slot));
+    return slot -> scale(factorAt(slot), source.applyAsLong(slot));
   }
 }

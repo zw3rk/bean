@@ -2338,7 +2338,7 @@ final class ProducerWiring {
   static List<Mempool.Tx> capEbOverflow(
       List<Mempool.Tx> overflow, long slot, ForgeTelemetrySink sink) {
     // w44 adaptive endorsements (trace only): the scale this body build's EB capacity is cut under.
-    final double ebScale = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factor();
+    final double ebScale = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factorAt(slot);
     if (ebScale < 1.0
         && UPSTREAM_TRACE
         && sink != null
@@ -2552,7 +2552,13 @@ final class ProducerWiring {
     if (!UPSTREAM_RESOLVED.compareAndSet(false, true)) {
       com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver d = UPSTREAM_ADAPTIVE.get();
       if (d != null) {
+        // A later producer start in this process takes the controller over whole: announcements,
+        // votes, parameters and certificate signers all come from the newer service.
+        d.repoint(upstreamProducerOf(leios));
         leios.setCertSignersSink(d::onCertSigners);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📐 eb-sizing: the upstream controller now follows the newer producer service");
       }
       return;
     }
@@ -2604,27 +2610,7 @@ final class ProducerWiring {
                         .orElse(false);
               }
             },
-            new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Producer() {
-              @Override
-              public boolean announcesEb(byte[] rbHash) {
-                return leios.announcesEb(rbHash);
-              }
-
-              @Override
-              public long minCertificationGapAt(long slot) {
-                return leios.minCertificationGapAt(slot);
-              }
-
-              @Override
-              public java.util.OptionalDouble quorumThresholdAt(long slot) {
-                return leios.quorumThresholdAt(slot);
-              }
-
-              @Override
-              public Map<String, Double> ebVoterWeights(byte[] rbHash) {
-                return leios.ebVoterWeights(rbHash);
-              }
-            },
+            upstreamProducerOf(leios),
             () -> slotClock.currentSlot(Clock.systemUTC()),
             System::getProperty,
             System::currentTimeMillis);
@@ -2644,6 +2630,32 @@ final class ProducerWiring {
             UPSTREAM_RESOLVED.set(false);
           }
         });
+  }
+
+  /** What the w44 adaptive-endorsements driver reads of {@code leios}. */
+  private static com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Producer
+      upstreamProducerOf(com.zw3rk.bean.node.leios.LeiosProducerService leios) {
+    return new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Producer() {
+      @Override
+      public boolean announcesEb(byte[] rbHash) {
+        return leios.announcesEb(rbHash);
+      }
+
+      @Override
+      public long minCertificationGapAt(long slot) {
+        return leios.minCertificationGapAt(slot);
+      }
+
+      @Override
+      public java.util.OptionalDouble quorumThresholdAt(long slot) {
+        return leios.quorumThresholdAt(slot);
+      }
+
+      @Override
+      public Map<String, Double> ebVoterWeights(byte[] rbHash) {
+        return leios.ebVoterWeights(rbHash);
+      }
+    };
   }
 
   /** The w44 adaptive-endorsements driver of this process, or null (tests, diagnostics). */

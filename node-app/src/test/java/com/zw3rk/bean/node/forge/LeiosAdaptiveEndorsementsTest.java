@@ -18,7 +18,6 @@ package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.forge.LeiosAdaptiveEndorsements.Config;
@@ -183,8 +182,22 @@ final class LeiosAdaptiveEndorsementsTest {
   }
 
   @Test
-  void anAliveWindowBelowOneIsRefused() {
-    assertThrows(IllegalArgumentException.class, () -> new Config(2, 0.1, 0.03, 0.1, 0));
+  void anAliveWindowAtOrBelowZeroKeepsTheWindowEmptyAsInHaskell() {
+    // Seq.drop (length window + 1 - w) (window |> rb) is empty for w <= 0: alive reads 0, so a
+    // certifiable sample reads the whole margin lost and still moves the state.
+    for (int w : new int[] {0, -3}) {
+      Fake in = new Fake();
+      in.announcing.add(k(1));
+      in.voters.put(k(1), Map.of("a", 0.9));
+      Sampler s = new Sampler(new Config(2, 0.1, 0.03, 0.1, w));
+      s.onTip(h(1), 100, false, true, in);
+      Sample x = s.onTip(h(2), 110, true, true, in).orElseThrow();
+      assertTrue(x.certifiable());
+      assertTrue(s.window().isEmpty(), "w=" + w);
+      assertEquals(0.0, x.alive(), EPS);
+      assertEquals(-1.0, x.marginShare(), EPS);
+      assertEquals(-0.1, x.filteredError(), EPS);
+    }
   }
 
   // ── the sampler (runAdaptiveEndorsements) ───────────────────────────────────────────────────

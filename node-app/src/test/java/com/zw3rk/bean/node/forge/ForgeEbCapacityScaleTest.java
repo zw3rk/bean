@@ -72,7 +72,7 @@ final class ForgeEbCapacityScaleTest {
   void withNothingInstalledTheFactorIsExactlyOne() {
     assertFalse(ForgeEbCapacityScale.installed());
     assertEquals(1.0, ForgeEbCapacityScale.factor(), 0.0);
-    assertEquals(260_000L, ForgeEbCapacityScale.scale(260_000L));
+    assertEquals(1.0, ForgeEbCapacityScale.factorAt(7), 0.0);
     LongUnaryOperator src = slot -> 1000 + slot;
     assertEquals(1007L, ForgeEbCapacityScale.scaled(src).applyAsLong(7));
   }
@@ -97,5 +97,19 @@ final class ForgeEbCapacityScaleTest {
     assertEquals(1.0, ForgeEbCapacityScale.factor(), 0.0);
     ForgeEbCapacityScale.install(() -> -0.5);
     assertEquals(0.0, ForgeEbCapacityScale.factor(), 0.0);
+  }
+
+  @Test
+  void theFactorIsReadOncePerForgeSlot() {
+    double[] live = {0.8};
+    ForgeEbCapacityScale.install(() -> live[0]);
+    assertEquals(0.8, ForgeEbCapacityScale.factorAt(100), 0.0, "the pre-build reads it first");
+    live[0] = 0.5; // a sample lands between the pre-build and the slot
+    assertEquals(0.8, ForgeEbCapacityScale.factorAt(100), 0.0, "the forge of slot 100 agrees");
+    assertEquals(800L, ForgeEbCapacityScale.scaled(slot -> 1000).applyAsLong(100));
+    assertEquals(0.5, ForgeEbCapacityScale.factorAt(101), 0.0, "the next slot reads afresh");
+    assertEquals(0.5, ForgeEbCapacityScale.factor(), 0.0, "the live factor");
+    ForgeEbCapacityScale.install(() -> 0.3);
+    assertEquals(0.3, ForgeEbCapacityScale.factorAt(100), 0.0, "a new source forgets the slots");
   }
 }

@@ -4033,10 +4033,11 @@ public final class LeiosProducerService {
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
     // w44 adaptive endorsements: every capacity component this EB is cut against, scaled by the
-    // controller's factor (exactly 1 unless the upstream controller applies; ForgeEbCapacityScale).
+    // controller's factor for this slot, read once per slot so the pre-build and the forge agree
+    // (exactly 1 unless the upstream controller applies; ForgeEbCapacityScale.factorAt).
     // The reference-script cap is scaled where the body build reads it (ProducerWiring).
     LeiosParams inForce = paramsAt(slot);
-    double factor = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factor();
+    double factor = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factorAt(slot);
     return new EbParams(
         inForce.reservationExpirySlot(slot),
         com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, inForce.sizeEbTx()),

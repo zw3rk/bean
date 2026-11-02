@@ -93,10 +93,17 @@ public final class LeiosAdaptiveEndorsementsDriver {
   }
 
   private final LeiosAdaptiveEndorsements.Sampler sampler;
-  private final LeiosAdaptiveEndorsements.VoterBook book =
+
+  /** bean's own accepted votes, per RB (kept past the producer's context retention). */
+  private final LeiosAdaptiveEndorsements.VoterBook ownBook =
       new LeiosAdaptiveEndorsements.VoterBook();
+
+  /** The signers of valid network certificates, per RB. */
+  private final LeiosAdaptiveEndorsements.VoterBook certBook =
+      new LeiosAdaptiveEndorsements.VoterBook();
+
   private final Chain chain;
-  private final Producer producer;
+  private volatile Producer producer;
   private final LongSupplier wallSlot;
   private final ForgeEbSizing.Upstream mode;
   private final long caughtUpSlots;
@@ -125,6 +132,36 @@ public final class LeiosAdaptiveEndorsementsDriver {
   private final AtomicLong certWaits = new AtomicLong();
   private final AtomicLong certWaitTimeouts = new AtomicLong();
   private long lastSummaryMillis;
+
+  /**
+   * What one sample's participation was made of, and an estimate of what a well-connected node
+   * would have read (count first, then flip: the shadow compares the two before anything applies).
+   *
+   * @param own weight of bean's own accepted voters
+   * @param cert weight of the signers of a valid certificate for the RB (0 when none was seen)
+   * @param union the participation the controller used (own and cert voters together)
+   * @param coverage the mean, over the last {@link #COVERAGE_WINDOW} certified samples, of the
+   *     share of a certificate's signer weight bean had heard itself; NaN before the first
+   * @param estParticipation {@code min(alive, max(union, own / coverage))}: bean's own votes
+   *     corrected for the share it hears; equal to {@code union} while coverage is unknown
+   * @param estMargin {@code lostMarginShare(tau, alive, estParticipation)}
+   * @param estScale the controller's scale had every certifiable sample read {@code estMargin}
+   */
+  public record Detail(
+      double own,
+      double cert,
+      double union,
+      double coverage,
+      double estParticipation,
+      double estMargin,
+      double estScale) {}
+
+  /** Certified samples the coverage estimate averages over. */
+  static final int COVERAGE_WINDOW = 20;
+
+  private final java.util.ArrayDeque<Double> coverages = new java.util.ArrayDeque<>();
+  private LeiosAdaptiveEndorsements.State estState = LeiosAdaptiveEndorsements.State.INITIAL;
+  private volatile Detail lastDetail;
 
   public LeiosAdaptiveEndorsementsDriver(
       LeiosAdaptiveEndorsements.Config config,
@@ -189,8 +226,21 @@ public final class LeiosAdaptiveEndorsementsDriver {
   /** A VALID network certificate for {@code announcerHash} named these signers. */
   public void onCertSigners(byte[] announcerHash, Map<String, Double> signers) {
     String key = HexFormat.of().formatHex(announcerHash);
-    book.merge(key, signers);
+    certBook.merge(key, signers);
     certified.put(key, Boolean.TRUE);
+  }
+
+  /**
+   * Read announcements, votes and parameters from {@code next} from now on: a later producer start
+   * in the same process takes over the controller (its state carries on).
+   */
+  public void repoint(Producer next) {
+    this.producer = java.util.Objects.requireNonNull(next, "next");
+  }
+
+  /** The last sample's breakdown, or null. */
+  public Detail lastDetail() {
+    return lastDetail;
   }
 
   /**
@@ -310,10 +360,51 @@ public final class LeiosAdaptiveEndorsementsDriver {
 
         @Override
         public Map<String, Double> voters(String rbKey) {
-          book.merge(rbKey, producer.ebVoterWeights(HexFormat.of().parseHex(rbKey)));
-          return book.voters(rbKey);
+          ownBook.merge(rbKey, producer.ebVoterWeights(HexFormat.of().parseHex(rbKey)));
+          Map<String, Double> union = ownBook.voters(rbKey);
+          for (Map.Entry<String, Double> e : certBook.voters(rbKey).entrySet()) {
+            union.putIfAbsent(e.getKey(), e.getValue());
+          }
+          return union;
         }
       };
+
+  /** Break one sample's participation down and step the estimate (driver thread only). */
+  private Detail detail(LeiosAdaptiveEndorsements.Sample s) {
+    Map<String, Double> own = ownBook.voters(s.rb());
+    Map<String, Double> cert = certBook.voters(s.rb());
+    double ownW = LeiosAdaptiveEndorsements.weight(own);
+    double certW = LeiosAdaptiveEndorsements.weight(cert);
+    if (certW > 0) {
+      double heard = 0;
+      for (Map.Entry<String, Double> e : cert.entrySet()) {
+        if (own.containsKey(e.getKey())) {
+          heard += e.getValue();
+        }
+      }
+      coverages.addLast(heard / certW);
+      while (coverages.size() > COVERAGE_WINDOW) {
+        coverages.removeFirst();
+      }
+    }
+    double coverage = Double.NaN;
+    if (!coverages.isEmpty()) {
+      double sum = 0;
+      for (double c : coverages) {
+        sum += c;
+      }
+      coverage = sum / coverages.size();
+    }
+    double est =
+        coverage > 0
+            ? Math.min(s.alive(), Math.max(s.participation(), ownW / coverage))
+            : s.participation();
+    double estMargin = LeiosAdaptiveEndorsements.lostMarginShare(s.threshold(), s.alive(), est);
+    if (s.certifiable()) {
+      estState = LeiosAdaptiveEndorsements.step(sampler.config(), estMargin, estState);
+    }
+    return new Detail(ownW, certW, s.participation(), coverage, est, estMargin, estState.scale());
+  }
 
   private void record(LeiosAdaptiveEndorsements.Sample s) {
     last = s;
@@ -324,28 +415,40 @@ public final class LeiosAdaptiveEndorsementsDriver {
     scale = s.scale();
     filteredError = s.filteredError();
     minScaleSeen = Math.min(minScaleSeen, s.scale());
+    Detail d = detail(s);
+    lastDetail = d;
     if (trace) {
-      LOG.log(System.Logger.Level.INFO, sampleLine(s));
+      LOG.log(System.Logger.Level.INFO, sampleLine(s, d));
     }
   }
 
-  /** The per-sample line ({@code TraceLeiosAdaptiveEb}'s fields, plus τ and the filtered error). */
-  String sampleLine(LeiosAdaptiveEndorsements.Sample s) {
+  /**
+   * The per-sample line: {@code TraceLeiosAdaptiveEb}'s fields plus tau and the filtered error, the
+   * participation's parts (own, cert, union) and the coverage-corrected estimate.
+   */
+  String sampleLine(LeiosAdaptiveEndorsements.Sample s, Detail d) {
     return String.format(
         Locale.ROOT,
-        "📐 eb-upstream: mode=%s rb=%s slot=%d->%d participation=%.4f alive=%.4f tau=%.4f"
-            + " margin=%.4f%s filtered=%.4f scale=%.4f",
+        "📐 eb-upstream: mode=%s rb=%s slot=%d->%d participation=%.4f own=%.4f cert=%.4f"
+            + " alive=%.4f tau=%.4f margin=%.4f%s filtered=%.4f scale=%.4f coverage=%.4f"
+            + " estParticipation=%.4f estMargin=%.4f estScale=%.4f",
         mode.label(),
         s.rb().substring(0, Math.min(8, s.rb().length())),
         s.announceSlot(),
         s.nextSlot(),
-        s.participation(),
+        d.union(),
+        d.own(),
+        d.cert(),
         s.alive(),
         s.threshold(),
         s.marginShare(),
         s.certifiable() ? "" : " (not certifiable)",
         s.filteredError(),
-        s.scale());
+        s.scale(),
+        d.coverage(),
+        d.estParticipation(),
+        d.estMargin(),
+        d.estScale());
   }
 
   private void maybeSummary() {
@@ -380,11 +483,17 @@ public final class LeiosAdaptiveEndorsementsDriver {
             ? "none"
             : String.format(
                 Locale.ROOT,
-                "participation=%.4f alive=%.4f tau=%.4f margin=%.4f",
+                "participation=%.4f own=%.4f cert=%.4f alive=%.4f tau=%.4f margin=%.4f"
+                    + " coverage=%.4f estParticipation=%.4f estScale=%.4f",
                 s.participation(),
+                lastDetail == null ? 0 : lastDetail.own(),
+                lastDetail == null ? 0 : lastDetail.cert(),
                 s.alive(),
                 s.threshold(),
-                s.marginShare()));
+                s.marginShare(),
+                lastDetail == null ? Double.NaN : lastDetail.coverage(),
+                lastDetail == null ? s.participation() : lastDetail.estParticipation(),
+                lastDetail == null ? 1.0 : lastDetail.estScale()));
   }
 
   /** Prometheus text for the {@code forge-eb-upstream} section. */
@@ -410,6 +519,53 @@ public final class LeiosAdaptiveEndorsementsDriver {
         "bean_forge_eb_upstream_margin_share",
         "Last sample's lost-margin share",
         s == null ? 0 : s.marginShare());
+    Detail d = lastDetail;
+    gauge(
+        b,
+        "bean_forge_eb_upstream_participation_own",
+        "Last sample: weight of bean's own accepted voters",
+        d == null ? 0 : d.own());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_participation_cert",
+        "Last sample: weight of the signers of a valid certificate (0 = none seen)",
+        d == null ? 0 : d.cert());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_participation_union",
+        "Last sample: own and certificate voters, the participation the controller used",
+        d == null ? 0 : d.union());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_coverage",
+        "Mean share of certificate signer weight bean heard itself (NaN before the first)",
+        d == null ? Double.NaN : d.coverage());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_est_participation",
+        "Last sample: own participation corrected for coverage (an upstream-equivalent estimate)",
+        d == null ? 0 : d.estParticipation());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_est_margin_share",
+        "Last sample: lost-margin share on the estimate",
+        d == null ? 0 : d.estMargin());
+    gauge(
+        b,
+        "bean_forge_eb_upstream_est_scale",
+        "The controller's scale on the estimate",
+        d == null ? 1 : d.estScale());
+    b.append(
+            "# HELP bean_forge_eb_upstream_cert_waits_total Samples that waited for a"
+                + " certificate\n")
+        .append("# TYPE bean_forge_eb_upstream_cert_waits_total counter\n")
+        .append("bean_forge_eb_upstream_cert_waits_total ")
+        .append(certWaits.get())
+        .append("\n# HELP bean_forge_eb_upstream_cert_wait_timeouts_total Certificate waits that")
+        .append(" timed out\n# TYPE bean_forge_eb_upstream_cert_wait_timeouts_total counter\n")
+        .append("bean_forge_eb_upstream_cert_wait_timeouts_total ")
+        .append(certWaitTimeouts.get())
+        .append('\n');
     b.append("# HELP bean_forge_eb_upstream_samples_total Adaptive-endorsement samples\n")
         .append("# TYPE bean_forge_eb_upstream_samples_total counter\n")
         .append("bean_forge_eb_upstream_samples_total{certifiable=\"true\"} ")
@@ -430,7 +586,7 @@ public final class LeiosAdaptiveEndorsementsDriver {
         .append(" gauge\n")
         .append(name)
         .append(' ')
-        .append(String.format(Locale.ROOT, "%.6f", v))
+        .append(Double.isNaN(v) ? "NaN" : String.format(Locale.ROOT, "%.6f", v))
         .append('\n');
   }
 }

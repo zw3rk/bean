@@ -388,31 +388,55 @@ caught up. The error is `max(-1, (participation - alive) / (alive - tau))`. The 
 attack 0.1, release 0.03 and min scale 0.1 over a 20-sample alive window. Validation, the mempool
 and voting keep the unscaled parameters.
 
-- **Default: the network decides.** bean reads `LeiosAdaptiveEndorsements` from `config.json`
-  beside the shelley genesis, or from `-Dcardano.bean.nodeConfig=<file>`. An absent key, `null` or
-  `Enabled: false` forges as before. Any other object turns the controller on. `Enabled` defaults
-  to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default to upstream's.
-  The w44 testnet config turns it on.
-- **Explicit flags win.** `-Dcardano.bean.forge.ebAdaptive=upstream` turns the controller on
+- **The network decides whether it runs.** bean reads `LeiosAdaptiveEndorsements` from
+  `config.json` beside the shelley genesis, or from `-Dcardano.bean.nodeConfig=<file>`. An absent
+  key, `null` or `Enabled: false` forges as before. Any other object turns the controller on.
+  `Enabled` defaults to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default
+  to upstream's; a `null` field takes its default. The w44 testnet config turns it on. A malformed
+  section refuses boot, as cardano-node does: a non-object section, a non-boolean `Enabled`, a
+  non-number field, or a non-integer `AliveWindow`. An `AliveWindow` at or below 0 is accepted, as
+  upstream accepts it: the window stays empty, so every certifiable sample reads the whole margin
+  lost. A `config.json` that bean cannot parse at all, or a `-Dcardano.bean.nodeConfig` that is not
+  a readable file, reads as off with a WARNING.
+- **Deviation: shadow until opt-in.** With the config on and no flag (or `ebAdaptive=auto`), bean
+  runs the controller in SHADOW and logs a WARNING. It samples and logs, and never scales. bean
+  hears votes from far fewer peers than a Haskell node. A Haskell certificate names only the votes
+  that first crossed tau. So bean's participation reads low, and applying it would forge EBs
+  smaller than upstream does (a review simulation at tau 0.75 and alive 0.97: upstream settles at
+  0.83, bean at 0.26-0.70 depending on coverage). Compare `scale` with `estScale` in the shadow data
+  before turning it on (count first, then flip).
+- **Explicit flags win.** `-Dcardano.bean.forge.ebAdaptive=upstream` applies the controller
   whatever the config says. Explicit caps then still bind, and the smaller limit wins.
-  `ebAdaptive=apply|shadow|off` keep the E35 modes. Without the flag (or with `auto`), fixed caps
-  keep the forge unchanged: `ebMaxTxs`, `ebMaxClosureBytes`, `ebClosureBytesRange` and
-  `ebTxCountRange`. When the config turns the controller on but these flags override it, the
-  controller runs in SHADOW: it samples and logs, and never scales.
+  `ebAdaptive=apply|shadow|off` keep the E35 modes. Without the flag, fixed caps keep the forge
+  unchanged: `ebMaxTxs`, `ebMaxClosureBytes`, `ebClosureBytesRange` and `ebTxCountRange`. When the
+  config turns the controller on and a flag overrides it, the controller runs in SHADOW.
 - **Boot line.** `📐 eb-sizing: effective=<upstream|upstream+caps|fixed-caps|e35-apply|protocol>
-  upstream=<apply|shadow|off> … — <why>`. It is a WARNING when flags override the network config.
+  upstream=<apply|shadow|off> … — <why>`. It is a WARNING whenever the network config asks for the
+  controller and bean does not apply it.
+- **Once per forge.** The scale is read once per forge slot and kept for that slot, as upstream
+  reads it once per forge. The pre-build, the forge and a re-forge of a slot therefore cut against
+  the same capacity, and a sample that lands between the pre-build and the slot does not invalidate
+  a pre-built EB. When the pre-build reads it first, the factor can be up to the pre-build lead
+  older than a forge-time read.
 - **Votes.** bean's participation for an RB is the union, per pool, of the votes bean accepted
   itself and the signers of any valid certificate for that RB seen on the chain. Both are lower
-  bounds on what the network saw, because bean hears votes from far fewer peers than a Haskell node
-  does. Caught up means the tip is within `…upstream.caughtUpSlots` (default 1200) slots of the wall
-  clock. The certificate in the block that triggers a sample is waited for up to
-  `…upstream.certWaitMs` (default 1500 ms).
+  bounds on what the network saw. Caught up means the tip is within `…upstream.caughtUpSlots`
+  (default 1200) slots of the wall clock. The certificate in the block that triggers a sample is
+  waited for up to `…upstream.certWaitMs` (default 1500 ms).
+- **Estimate.** `coverage` is the mean share of a certificate's signer weight that bean heard
+  itself, over the last 20 certified samples. `estParticipation` is `min(alive, max(union, own /
+  coverage))`, `estMargin` the margin share on it, and `estScale` the scale the controller would
+  reach on `estMargin`. It is an estimate of what a well-connected node reads, not a measurement.
 - **Instrumentation.** `-Dcardano.bean.forge.ebAdaptive.upstream.trace=true` logs one
-  `📐 eb-upstream:` line per sample (participation, alive, tau, margin, filtered, scale), and one
+  `📐 eb-upstream:` line per sample: participation (the union), own, cert, alive, tau, margin,
+  filtered, scale, coverage, estParticipation, estMargin and estScale. It also logs one
   `📐 eb-upstream forge:` line per body build while the scale is below 1. A summary line is always
   logged every 5 minutes. The `forge-eb-upstream` metrics section is always on:
-  `bean_forge_eb_upstream_{scale,would_scale,filtered_error,participation,alive,margin_share}` and
-  `bean_forge_eb_upstream_samples_total{certifiable}`. The constants can be overridden with
+  `bean_forge_eb_upstream_{scale,would_scale,filtered_error,participation,alive,margin_share}`,
+  `bean_forge_eb_upstream_participation_{own,cert,union}`,
+  `bean_forge_eb_upstream_{coverage,est_participation,est_margin_share,est_scale}`,
+  `bean_forge_eb_upstream_samples_total{certifiable}`, `bean_forge_eb_upstream_cert_waits_total`
+  and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
   `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
 
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)

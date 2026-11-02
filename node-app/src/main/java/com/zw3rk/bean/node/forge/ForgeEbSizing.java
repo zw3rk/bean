@@ -29,13 +29,13 @@ import java.util.function.Function;
 /**
  * Which rule sizes the endorser blocks this node forges, and why (rc-2026w44).
  *
- * <p><b>The network decides by default.</b> The node configuration ({@code config.json} beside the
- * shelley genesis, or {@code -Dcardano.bean.nodeConfig=<file>}) carries {@code
- * LeiosAdaptiveEndorsements}; cardano-node reads it as: absent, {@code null} or {@code Enabled:
- * false} forges at the protocol capacity; any other object enables the controller, {@code Enabled}
- * defaulting to true and every other field to the consensus default ({@code cardano-node b004fe0c},
- * {@code cardano-node/src/Cardano/Node/Configuration/Leios.hs}). The w44 testnet config enables it
- * ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}).
+ * <p><b>The network decides whether the controller runs.</b> The node configuration ({@code
+ * config.json} beside the shelley genesis, or {@code -Dcardano.bean.nodeConfig=<file>}) carries
+ * {@code LeiosAdaptiveEndorsements}; cardano-node reads it as: absent, {@code null} or {@code
+ * Enabled: false} forges at the protocol capacity; any other object enables the controller, {@code
+ * Enabled} defaulting to true and every other field to the consensus default ({@code cardano-node
+ * b004fe0c}, {@code cardano-node/src/Cardano/Node/Configuration/Leios.hs}). The w44 testnet config
+ * enables it ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}).
  *
  * <p><b>Explicit flags win</b>, and say so loudly when they contradict the network:
  *
@@ -45,11 +45,15 @@ import java.util.function.Function;
  *   <li>{@code -Dcardano.bean.forge.ebAdaptive=apply|shadow|off}: the E35 modes, unchanged. The
  *       upstream controller never applies; when the network enables it, it runs in SHADOW (samples
  *       and logs the scale it would apply);
- *   <li>absent or {@code auto}: the network config decides. When it enables the controller but the
- *       operator set fixed EB caps ({@code ebMaxTxs}, {@code ebMaxClosureBytes}, {@code
- *       ebClosureBytesRange}, {@code ebTxCountRange}), the caps win unchanged and the controller
- *       runs in SHADOW. Without the network key the forge is exactly today's (fixed caps if set,
- *       else the protocol capacity) and E35 observes in shadow.
+ *   <li>absent or {@code auto}: the network config decides whether the controller runs, but bean
+ *       runs it in SHADOW (samples and logs the scale it would apply, never scales), with a WARNING
+ *       boot line. This is a deliberate deviation (count first, then flip): bean hears votes from
+ *       far fewer peers than a Haskell node, and a Haskell certificate names only the votes that
+ *       first crossed τ, so bean's participation reads low and applying it would forge EBs smaller
+ *       than upstream does. With fixed EB caps set ({@code ebMaxTxs}, {@code ebMaxClosureBytes},
+ *       {@code ebClosureBytesRange}, {@code ebTxCountRange}) the caps also stay unchanged. Without
+ *       the network key the forge is exactly today's (fixed caps if set, else the protocol
+ *       capacity) and E35 observes in shadow.
  * </ul>
  *
  * <p>Shadow, not applied, when flags override: an operator who pinned the EB size asked for that
@@ -110,7 +114,15 @@ public final class ForgeEbSizing {
   }
 
   /**
-   * Parse a node configuration document. Never throws: a malformed one reads as off with a problem.
+   * Parse a node configuration document.
+   *
+   * <p>A malformed {@code LeiosAdaptiveEndorsements} section refuses, as cardano-node refuses to
+   * start on it: a non-object section, a non-boolean {@code Enabled}, or a field of the wrong type
+   * ({@link LeiosAdaptiveEndorsements.Config#fromSection}). A document bean cannot parse at all
+   * (bean reads JSON only, and owns nothing else in this file) reads as off, with the problem
+   * logged as a WARNING.
+   *
+   * @throws IllegalArgumentException for a malformed section (the boot refuses)
    */
   public static NetworkConfig parse(String json, String source) {
     Object root;
@@ -130,44 +142,69 @@ public final class ForgeEbSizing {
           source, false, false, LeiosAdaptiveEndorsements.Config.DEFAULT, null);
     }
     if (!(section instanceof Map<?, ?> m)) {
-      // cardano-node refuses to start on this; bean forges at the protocol capacity and says why.
-      return new NetworkConfig(
-          source, true, false, LeiosAdaptiveEndorsements.Config.DEFAULT, KEY + " is not an object");
+      throw refused(source, KEY + " must be an object, not " + section);
     }
     Object enabled = m.get("Enabled");
-    boolean on = enabled == null || Boolean.TRUE.equals(enabled);
-    try {
-      return new NetworkConfig(
-          source, true, on, LeiosAdaptiveEndorsements.Config.fromSection(m), null);
-    } catch (IllegalArgumentException e) {
-      return new NetworkConfig(
-          source, true, false, LeiosAdaptiveEndorsements.Config.DEFAULT, e.getMessage());
+    if (enabled != null && !(enabled instanceof Boolean)) {
+      throw refused(source, KEY + ".Enabled must be true or false, not " + enabled);
     }
+    LeiosAdaptiveEndorsements.Config config;
+    try {
+      config = LeiosAdaptiveEndorsements.Config.fromSection(m);
+    } catch (IllegalArgumentException e) {
+      throw refused(source, KEY + "." + e.getMessage());
+    }
+    return new NetworkConfig(source, true, enabled == null || (Boolean) enabled, config, null);
+  }
+
+  private static IllegalArgumentException refused(String source, String why) {
+    return new IllegalArgumentException(
+        "node config " + source + ": " + why + " (cardano-node refuses this configuration too)");
   }
 
   /**
    * Read the node configuration: {@code -Dcardano.bean.nodeConfig}, else {@code config.json} beside
-   * {@code shelleyGenesisFile}. A missing file is {@link NetworkConfig#NONE} (with the path noted).
+   * {@code shelleyGenesisFile}. A missing sibling is off, noted in the source. A file named by the
+   * property that is not a valid path or not readable is off with a problem (a WARNING), never an
+   * exception.
+   *
+   * @throws IllegalArgumentException for a malformed section ({@link #parse})
    */
   public static NetworkConfig readNodeConfig(
       Path shelleyGenesisFile, Function<String, String> props) {
     String named = props.apply(NODE_CONFIG_PROPERTY);
-    Path file =
-        named != null && !named.isBlank()
-            ? Path.of(named.trim())
-            : shelleyGenesisFile == null
-                ? null
-                : shelleyGenesisFile.resolveSibling(NODE_CONFIG_FILE);
+    boolean explicit = named != null && !named.isBlank();
+    Path file;
+    if (explicit) {
+      try {
+        file = Path.of(named.trim());
+      } catch (java.nio.file.InvalidPathException e) {
+        return new NetworkConfig(
+            named,
+            false,
+            false,
+            LeiosAdaptiveEndorsements.Config.DEFAULT,
+            "-D" + NODE_CONFIG_PROPERTY + " is not a valid path: " + e.getMessage());
+      }
+    } else {
+      file =
+          shelleyGenesisFile == null ? null : shelleyGenesisFile.resolveSibling(NODE_CONFIG_FILE);
+    }
     if (file == null) {
       return NetworkConfig.NONE;
     }
     if (!Files.isReadable(file)) {
       return new NetworkConfig(
-          file + " not found", false, false, LeiosAdaptiveEndorsements.Config.DEFAULT, null);
+          file + " not found",
+          false,
+          false,
+          LeiosAdaptiveEndorsements.Config.DEFAULT,
+          explicit ? "-D" + NODE_CONFIG_PROPERTY + " names a file that is not readable" : null);
     }
+    String json;
     try {
-      return parse(Files.readString(file), file.toString());
-    } catch (IOException e) {
+      json = Files.readString(file);
+    } catch (IOException | RuntimeException e) {
       return new NetworkConfig(
           file.toString(),
           false,
@@ -175,6 +212,7 @@ public final class ForgeEbSizing {
           LeiosAdaptiveEndorsements.Config.DEFAULT,
           "unreadable: " + e);
     }
+    return parse(json, file.toString());
   }
 
   private static volatile NetworkConfig installed = NetworkConfig.NONE;
@@ -323,7 +361,21 @@ public final class ForgeEbSizing {
                 + " follow the network)",
             true);
       }
-      return new Resolution(Upstream.APPLY, cfg, "upstream", "following the " + netText, false);
+      // Count first, then flip: bean's participation signal (its own votes plus certificate
+      // signers) under-reads what a Haskell node's vote state holds, so applying it would cut EBs
+      // well below what upstream forges on the same network. Shadow until the shadow counts agree
+      // and the operator opts in.
+      return new Resolution(
+          Upstream.SHADOW,
+          cfg,
+          "protocol",
+          "the "
+              + netText
+              + " asks for the upstream controller, but bean runs it in SHADOW only: bean hears"
+              + " fewer votes than a Haskell node, so its participation reads low and applying it"
+              + " would forge EBs smaller than upstream does. Pass"
+              + " -Dcardano.bean.forge.ebAdaptive=upstream to apply it",
+          true);
     }
     return new Resolution(
         Upstream.OFF,

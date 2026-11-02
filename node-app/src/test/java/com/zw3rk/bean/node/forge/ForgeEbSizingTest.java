@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.forge.ForgeEbSizing.NetworkConfig;
@@ -92,13 +93,70 @@ final class ForgeEbSizingTest {
   }
 
   @Test
-  void aMalformedConfigReadsAsOffAndSaysWhy() {
-    NetworkConfig notObject = net("{\"LeiosAdaptiveEndorsements\": true}");
-    assertFalse(notObject.enabled());
-    assertNotNull(notObject.problem());
+  void aMalformedSectionRefusesBootLikeCardanoNode() {
+    for (String section :
+        new String[] {
+          "true",
+          "{\"Enabled\": \"yes\"}",
+          "{\"Enabled\": 1}",
+          "{\"GainP\": \"2\"}",
+          "{\"MinScale\": true}",
+          "{\"AliveWindow\": 2.5}",
+          "{\"AliveWindow\": \"20\"}",
+          "{\"AliveWindow\": 3000000000}"
+        }) {
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> net("{\"LeiosAdaptiveEndorsements\": " + section + "}"),
+              section);
+      assertTrue(e.getMessage().contains("refuses"), e.getMessage());
+    }
+  }
+
+  @Test
+  void nullFieldsTakeTheDefaultsAndAnIntegralAliveWindowIsAccepted() {
+    NetworkConfig n =
+        net(
+            "{\"LeiosAdaptiveEndorsements\": {\"Enabled\": null, \"GainP\": null,"
+                + " \"AliveWindow\": 20.0}}");
+    assertTrue(n.enabled());
+    assertEquals(LeiosAdaptiveEndorsements.Config.DEFAULT, n.config());
+    // Haskell accepts any Int: at or below 0 the window stays empty (alive 0, error -1).
+    assertEquals(
+        0, net("{\"LeiosAdaptiveEndorsements\": {\"AliveWindow\": 0}}").config().aliveWindow());
+    assertEquals(
+        -3, net("{\"LeiosAdaptiveEndorsements\": {\"AliveWindow\": -3}}").config().aliveWindow());
+  }
+
+  @Test
+  void aDocumentBeanCannotParseReadsAsOffAndSaysWhy() {
     NetworkConfig broken = net("{not json");
     assertFalse(broken.enabled());
     assertNotNull(broken.problem());
+    NetworkConfig array = net("[1, 2]");
+    assertFalse(array.enabled());
+    assertNotNull(array.problem());
+  }
+
+  @Test
+  void aBadNodeConfigPathIsAProblemNotAnException(@TempDir Path dir) {
+    NetworkConfig invalid =
+        ForgeEbSizing.readNodeConfig(
+            null, Map.of(ForgeEbSizing.NODE_CONFIG_PROPERTY, "bad\u0000path")::get);
+    assertFalse(invalid.enabled());
+    assertTrue(invalid.problem().contains("not a valid path"), invalid.problem());
+    NetworkConfig missing =
+        ForgeEbSizing.readNodeConfig(
+            null,
+            Map.of(ForgeEbSizing.NODE_CONFIG_PROPERTY, dir.resolve("nope.json").toString())::get);
+    assertFalse(missing.enabled());
+    assertNotNull(missing.problem(), "a named file that is not readable is a problem");
+    NetworkConfig directory =
+        ForgeEbSizing.readNodeConfig(
+            null, Map.of(ForgeEbSizing.NODE_CONFIG_PROPERTY, dir.toString())::get);
+    assertFalse(directory.enabled());
+    assertNotNull(directory.problem(), "a directory is not a config file");
   }
 
   @Test
@@ -151,13 +209,17 @@ final class ForgeEbSizingTest {
   }
 
   @Test
-  void theNetworkConfigEnablesTheControllerByDefault() {
+  void theNetworkConfigStartsTheControllerInShadowUntilAnExplicitOptIn() {
+    // Count first, then flip: bean's participation reads low, so auto never applies.
     Resolution r = resolve(null, W44, NO_PROPS);
-    assertEquals(Upstream.APPLY, r.upstream());
-    assertEquals("upstream", r.sizing());
-    assertFalse(r.overridesNetwork());
+    assertEquals(Upstream.SHADOW, r.upstream());
+    assertEquals("protocol", r.sizing(), "the forge is unchanged");
+    assertTrue(r.overridesNetwork(), "logged as a WARNING");
+    assertTrue(r.why().contains("ebAdaptive=upstream"), r.why());
     assertEquals(r, resolve("auto", W44, NO_PROPS));
-    assertTrue(r.bootLine().contains("effective=upstream upstream=apply"), r.bootLine());
+    assertTrue(r.bootLine().contains("effective=protocol upstream=shadow"), r.bootLine());
+    // The opt-in applies it.
+    assertEquals(Upstream.APPLY, resolve("upstream", W44, NO_PROPS).upstream());
   }
 
   @Test
