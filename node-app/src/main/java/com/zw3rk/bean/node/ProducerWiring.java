@@ -279,6 +279,32 @@ final class ProducerWiring {
     }
   }
 
+  /**
+   * The from-genesis fallback of {@link #blockPackingLimits} and {@link #liveMaxBlockBodySize}: the
+   * parameters the mempool's published forge view was judged under ({@link
+   * Mempool#publishedProtocolParams}), so the body is packed against the same maxBlockBodySize and
+   * block execution-unit budget the network enacted and admission uses; the shelley-genesis scalars
+   * only before the mempool is armed. Supplies {@code null} without a shelley genesis (the snapshot
+   * path, which has served pparams).
+   */
+  static java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams>
+      fromGenesisForgeParams(
+          java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis,
+          Mempool mempool) {
+    com.zw3rk.bean.ledger.conway.ProtocolParams scalars =
+        shelleyGenesis
+            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
+            .orElse(null);
+    if (scalars == null) {
+      return () -> null;
+    }
+    return () -> {
+      com.zw3rk.bean.ledger.conway.ProtocolParams p =
+          mempool == null ? null : mempool.publishedProtocolParams();
+      return p != null ? p : scalars;
+    };
+  }
+
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits) {
     return packMempoolSnapshotForForge(snapshot, limits, 0);
@@ -4011,12 +4037,12 @@ final class ProducerWiring {
         LOG.log(System.Logger.Level.INFO, probe.legendLine());
       }
     }
-    // WP6: the from-genesis producer's packing limits come from the shelley-genesis scalars when
-    // no served-pparams CBOR exists (the respin announcing RB carries a FULL normal body).
-    com.zw3rk.bean.ledger.conway.ProtocolParams genesisPParams =
-        shelleyGenesis
-            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
-            .orElse(null);
+    // WP6: the from-genesis producer has no served-pparams CBOR; its packing limits are the
+    // parameters its mempool runs on (the network's, followed per epoch: FromGenesisParamFollower),
+    // or the shelley-genesis scalars before the mempool is armed (the respin announcing RB carries
+    // a FULL normal body).
+    final java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams>
+        genesisPParams = fromGenesisForgeParams(shelleyGenesis, mempool);
     // NDC-B22: the empty-body counters on /metrics (added names only), once per process: the
     // mempool is shared by every pool of this producer.
     if (com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs() > 0
@@ -4081,7 +4107,9 @@ final class ProducerWiring {
         java.util.concurrent.atomic.AtomicBoolean warnedBlockPackingUnavailable =
             new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.function.Supplier<BlockPacker.Limits> liveBlockPackingLimits =
-            () -> blockPackingLimits(servedPParams, genesisPParams, warnedBlockPackingUnavailable);
+            () ->
+                blockPackingLimits(
+                    servedPParams, genesisPParams.get(), warnedBlockPackingUnavailable);
         // WP6: the EB share of THIS forge tick's snapshot — the disjoint overflow the body packing
         // left behind (ebOverflowShare, the packing-split seam). Captured per pool per tick; the
         // announce source below consumes it exactly once (getAndSet), so a forge that never
@@ -4262,7 +4290,7 @@ final class ProducerWiring {
                     forgeableGate,
                     leiosCertSource,
                     protocolMajorForForge,
-                    () -> liveMaxBlockBodySize(servedPParams, genesisPParams),
+                    () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),
                     leiosHeaderMode,
                     leiosHeaderDetector,
                     forgeBody.prebuild()));

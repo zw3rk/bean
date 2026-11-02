@@ -83,16 +83,17 @@ final class GenesisParamsBootHarnessTest {
     String line = lineWith(b.all(), "GENESIS-PARAMS: built=1");
     assertTrue(line.contains("width=54"), line);
     assertTrue(line.contains("authoritative=true"), line);
+    // OWNER 2026-11-02: the mempool runs on B1 (it disagreed in 14 keys while it ran on the
+    // shelley-genesis scalars).
     assertTrue(
         line.contains(
-            "ratify=4+23absent mempool=14 n2c=9+23absent leios=0 ref_script_caps=0"
+            "ratify=4+23absent mempool=0 n2c=9+23absent leios=0 ref_script_caps=0"
                 + " mempool_major=0"),
         line);
     assertTrue(b.all().contains("GENESIS-PARAMS assumes every hard fork happens at epoch 0"));
     String all = b.all();
     assertTrue(all.contains("consumer=ratify key=8 (nOpt) epoch=0: b1=150 consumer=500"), all);
-    assertTrue(
-        all.contains("consumer=mempool key=17 (coinsPerUTxOByte) epoch=0: b1=4310 consumer=0"));
+    assertFalse(all.contains("consumer=mempool"), all);
     assertTrue(
         all.contains("consumer=n2c key=12 (key 12) epoch=0")
             || all.contains("consumer=n2c key=14"));
@@ -102,7 +103,8 @@ final class GenesisParamsBootHarnessTest {
     String m = b.metrics();
     assertTrue(m.contains("bean_genesis_params_built 1"), m);
     assertTrue(m.contains("bean_genesis_params_width 54"), m);
-    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"mempool\"} 14"), m);
+    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"mempool\"} 0"), m);
+    assertTrue(m.contains("bean_genesis_params_compared{consumer=\"mempool\"} 1"), m);
     assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"ratify\"} 27"), m);
     assertTrue(m.contains("bean_genesis_params_stale_keys_total 0"), m);
   }
@@ -186,6 +188,43 @@ final class GenesisParamsBootHarnessTest {
     assertTrue(
         lineWith(extras.all(), "GENESIS-PARAMS not built").contains("minFeeRefScriptCostPerByte"),
         extras.all());
+  }
+
+  /**
+   * OWNER 2026-11-02: the real from-genesis boot hands the mempool the network's parameters (B1's
+   * enacted view) and says so with the source and the hash; the frozen-at-genesis warning is gone.
+   */
+  @Test
+  void t11TheBootRunsTheMempoolOnTheNetworkParameters() throws Exception {
+    Booted b = boot(live(dir.resolve("p")), dir.resolve("p"));
+    String line = lineWith(b.all(), "PPARAMS-SOURCE from-genesis mempool:");
+    assertTrue(line.contains("source=network") && line.contains("epoch=0"), line);
+    assertTrue(line.matches(".*hash=[0-9a-f]{64} .*"), line);
+    assertTrue(line.contains("coinsPerUTxOByte 4310"), line);
+    assertFalse(b.all().contains("frozen at GENESIS"), b.all());
+    assertFalse(b.all().contains("source=genesis-scalars"), b.all());
+    com.zw3rk.bean.ledger.conway.ProtocolParams network =
+        com.zw3rk.bean.ledger.conway.SnapshotLoader.protocolParamsFromArray(
+            B4Rig.b1State().enactedArrayFor(0));
+    assertEquals(network, mempoolParams(b.mempool()), "admission runs on the network's set");
+    assertEquals(network, b.mempool().publishedProtocolParams(), "and the forge view with it");
+  }
+
+  /** The explicit override keeps the frozen scalars, and the boot says why. */
+  @Test
+  void t12TheOverrideKeepsTheShelleyScalarsAndSaysSo() throws Exception {
+    System.setProperty(FromGenesisParamFollower.PROPERTY, FromGenesisParamFollower.GENESIS_SCALARS);
+    try {
+      Booted b = boot(live(dir.resolve("o")), dir.resolve("o"));
+      String line = lineWith(b.all(), "PPARAMS-SOURCE from-genesis mempool:");
+      assertTrue(line.contains("source=genesis-scalars") && line.contains("overridden"), line);
+      assertEquals(
+          B4Rig.shelley().protocolParams().maxTxSize(),
+          b.mempool().publishedProtocolParams().maxTxSize());
+      assertEquals(0L, b.mempool().publishedProtocolParams().coinsPerUtxoByte(), "the old posture");
+    } finally {
+      System.clearProperty(FromGenesisParamFollower.PROPERTY);
+    }
   }
 
   // ----- helpers

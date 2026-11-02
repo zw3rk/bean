@@ -1314,33 +1314,23 @@ public final class FullNodeMain {
     // mempool (the Dijkstra era is exactly PV12), which is how a from-genesis magic-164 producer
     // reaches PV12 without a served pparams or a recurring-enact sink.
     seedMempoolProtocolMajor(mempool, genesis.protocolMajor());
+    // BEAN-AR-20260818-23: these are only the ARMING parameters. On a chain born in the Dijkstra
+    // era with its four genesis files, LedgerStage hands the mempool the network's parameters
+    // (FromGenesisParamFollower) before the boot re-fold, and every enactment after; its
+    // "PPARAMS-SOURCE" line names the source and the hash. Where it cannot, it logs that these
+    // scalars stay frozen, and why.
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🌿 from-genesis mempool ARMED: full phase-1 validation with genesis pparams (minFee"
-                + " %d/%d, maxTxSize %d, maxBlockBodySize %d, ref-script caps %d/block"
-                + " %d/tx) over the live UTxO view",
+            "🌿 from-genesis mempool ARMED: full phase-1 validation with the shelley-genesis"
+                + " scalars until the PPARAMS-SOURCE line (minFee %d/%d, maxTxSize %d,"
+                + " maxBlockBodySize %d, ref-script caps %d/block %d/tx) over the live UTxO view",
             pparams.minFeeA(),
             pparams.minFeeB(),
             pparams.maxTxSize(),
             pparams.maxBlockBodySize(),
             pparams.refScriptSizeCapPerBlock(),
             pparams.refScriptSizeCapPerTx()));
-    // BEAN-AR-20260818-23: these parameters are FROZEN at genesis for the life of the process. The
-    // only live-refresh sinks are snapshot-governance-gated and do not run on this path, and
-    // PreConwayUpdateState has no production caller — so if this network ever enacts a parameter
-    // update, bean keeps admitting and packing against the old scalars and orphans its own blocks.
-    // Stated at the moment the assumption is made, because the failure is silent and slow: nothing
-    // downstream notices the net aging past "freshly created".
-    //
-    // This is a WARNING, not a fix. Refreshing properly means giving this path the enacted
-    // parameters, which is the same missing plumbing as -41; detecting it means observing enactment
-    // from here, which this call site has no hook for. Deliberately not faked with a heuristic.
-    LOG.log(
-        System.Logger.Level.INFO,
-        "⚠️  from-genesis mempool pparams are frozen at GENESIS and never refresh. Valid only while"
-            + " this network has enacted no protocol-parameter update; after one, bean will admit"
-            + " and forge against stale scalars (BEAN-AR-20260818-23)");
     return true;
   }
 

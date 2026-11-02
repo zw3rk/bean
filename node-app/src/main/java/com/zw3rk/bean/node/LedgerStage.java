@@ -794,15 +794,21 @@ final class LedgerStage {
                 network,
                 bootConfig.leiosParamsForEpoch()));
       }
-      // B1 (shadow only): the from-genesis parameter state, compared with what each consumer uses.
-      genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool);
+      // B1: the from-genesis parameter state. The mempool runs on it (OWNER 2026-11-02: the
+      // network's parameters, every enacted key), handed over before the re-fold so the re-fold
+      // brings it to the tip's epoch; the shadow compares it with what each consumer uses.
+      FromGenesisParamFollower.Built b1 = genesisParamState(bootConfig);
+      final FromGenesisParamFollower follower =
+          FromGenesisParamFollower.arm(b1, mempool, bootStorage.fromGenesisMempoolBase() != null);
+      genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
           ValidationStage.enactedUpdatesSink(
               bootConfig.leiosParamsSchedule(),
               bootConfig.refScriptCapSchedule(),
               mempool,
-              bootStorage.fromGenesisMempoolBase());
+              bootStorage.fromGenesisMempoolBase(),
+              follower);
       enactedSink = withShadow(enactedSink, shadow);
       fromGenesisRatifyMonitor =
           rebuildFromGenesis(
@@ -824,7 +830,7 @@ final class LedgerStage {
               dbDir.resolve("collateral-fee-backfill.tmp"),
               bootConfig.leiosParamsForEpoch(),
               FullNodeMain.followEpochSchedule(true, shelleyGenesis, network),
-              shadowTap(shadow));
+              versionTap(follower, shadow));
       FromGenesisCertStateReplay.setReplayCertObserver(null);
       if (shadow != null) {
         shadow.endRefold();
@@ -835,7 +841,7 @@ final class LedgerStage {
             ValidationStage.rolledBackSink(
                 bootConfig.leiosParamsSchedule(), bootConfig.refScriptCapSchedule());
         fromGenesisRatifyMonitor.setRolledBackToEpochSink(
-            withShadowRollback(scheduleRollback, shadow));
+            withShadowRollback(withFollowerRollback(scheduleRollback, follower), shadow));
       }
       ratifyMonitorArmed = true;
       // The same question the replay asked of the store (STO25-1): a front-pruned store was not
@@ -843,6 +849,12 @@ final class LedgerStage {
       refoldComplete =
           fromGenesisRatifyMonitor != null
               && FromGenesisCertStateReplay.holdsFromGenesis(chainDb);
+    } else if (bootStorage.fromGenesisMempoolBase() != null) {
+      // A mempool armed from genesis with no ledger tracker to fold enactments: say it is frozen.
+      FromGenesisParamFollower.arm(
+          FromGenesisParamFollower.Built.notBuilt("no ledger state tracker on this boot"),
+          mempool,
+          true);
     }
 
     FromGenesisEpochNonce fromGenesisEpochNonce =
@@ -925,22 +937,75 @@ final class LedgerStage {
    * before the local chain is replayed through it.
    */
   static java.util.function.Consumer<RatifyMonitor> shadowTap(GenesisParamShadow shadow) {
+    return versionTap(null, shadow);
+  }
+
+  /**
+   * The protocol-version tap of the from-genesis parameter state: the follower (which folds the
+   * state) first, then the shadow. Installed as soon as the monitor is armed, before the local
+   * chain is replayed through it. Either may be null.
+   */
+  static java.util.function.Consumer<RatifyMonitor> versionTap(
+      FromGenesisParamFollower follower, GenesisParamShadow shadow) {
+    boolean withShadow = shadow != null && shadow.built();
     return monitor -> {
-      if (shadow != null && shadow.built()) {
+      if (follower != null && withShadow) {
+        monitor.setEnactedVersionSink(
+            (epoch, version) -> {
+              follower.onVersion(epoch, version);
+              shadow.onVersion(epoch, version);
+            });
+      } else if (follower != null) {
+        monitor.setEnactedVersionSink(follower::onVersion);
+      } else if (withShadow) {
         monitor.setEnactedVersionSink(shadow::onVersion);
       }
     };
   }
 
+  /** The rollback hook of the schedules, then the follower (it re-hands the mempool). */
+  static java.util.function.LongConsumer withFollowerRollback(
+      java.util.function.LongConsumer schedules, FromGenesisParamFollower follower) {
+    if (follower == null) {
+      return schedules;
+    }
+    return epoch -> {
+      if (schedules != null) {
+        schedules.accept(epoch);
+      }
+      follower.onRollback(epoch);
+    };
+  }
+
+  /**
+   * B1's state for a from-genesis boot with a governed (W42) dijkstra genesis, or why there is
+   * none. Never throws.
+   */
+  private static FromGenesisParamFollower.Built genesisParamState(
+      BootConfigStage.BootConfig bootConfig) {
+    if (bootConfig.shelleyGenesisFile() == null || bootConfig.shelleyGenesis().isEmpty()) {
+      return FromGenesisParamFollower.Built.notBuilt("no shelley genesis file");
+    }
+    if (bootConfig.leiosParamsSchedule() == null) {
+      return FromGenesisParamFollower.Built.notBuilt(
+          "no governed (W42) dijkstra genesis on this boot");
+    }
+    return FromGenesisParamFollower.build(
+        bootConfig.shelleyGenesisFile(), bootConfig.shelleyGenesis().get());
+  }
+
   /**
    * B1: the shadow for a from-genesis boot, or {@code null} when it is switched off or the boot has
-   * no dijkstra-genesis schedule to compare. Never throws.
+   * no dijkstra-genesis schedule to compare. It reads the state {@code b1} that {@code follower}
+   * folds (when armed). Never throws.
    */
   private static GenesisParamShadow genesisParamShadow(
       BootConfigStage.BootConfig bootConfig,
       StorageStage.BootStorage bootStorage,
       GovernanceWiring govWiring,
-      Mempool mempool) {
+      Mempool mempool,
+      FromGenesisParamFollower.Built b1,
+      FromGenesisParamFollower follower) {
     try {
       if (!GenesisParamShadow.enabled()
           || bootConfig.shelleyGenesisFile() == null
@@ -950,9 +1015,9 @@ final class LedgerStage {
       }
       ShelleyGenesis genesis = bootConfig.shelleyGenesis().get();
       var seed = govWiring == null ? null : govWiring.ratifySeed();
-      return GenesisParamShadow.create(
-          bootConfig.shelleyGenesisFile(),
-          genesis,
+      return GenesisParamShadow.borrowing(
+          b1,
+          follower != null,
           new GenesisParamShadow.Sources(
               seed == null ? null : seed.currentPParams(),
               bootStorage.fromGenesisMempoolBase(),
@@ -962,7 +1027,8 @@ final class LedgerStage {
               GenesisParamShadow.servedByN2cToday(),
               com.zw3rk.bean.ledger.conway.LeiosPrototype.active(),
               genesis.slotLengthMillis(),
-              genesis.pparamScalars().getOrDefault("maxBlockBodySize", 0L)));
+              genesis.pparamScalars().getOrDefault("maxBlockBodySize", 0L),
+              follower == null ? null : follower::current));
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "GENESIS-PARAMS shadow not started: " + e);
       return null;

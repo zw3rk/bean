@@ -2668,6 +2668,17 @@ public final class Mempool {
   }
 
   /**
+   * The protocol parameters the published forge view was judged under, or {@code null} before full
+   * validation. Lock-free (the forge must not take this monitor, T22). While a rebuild is owed this
+   * is still the previous set, which is what the published (withheld) view was judged under. The
+   * from-genesis forge sizes its block body from it, so packing and admission share one source.
+   */
+  public ProtocolParams publishedProtocolParams() {
+    ForgeValidationSources sources = forgeValidationSources;
+    return sources == null ? null : sources.pparams();
+  }
+
+  /**
    * X45: {@link #forgeValidationState()} for a block forged at {@code slot}, carrying that slot's
    * epoch, so the forge re-check judges a declared {@code current_treasury_value} against the
    * treasury in force in the block's own epoch ({@link ForgeRetention#retainForgeable}). Upstream

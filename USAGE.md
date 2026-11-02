@@ -512,20 +512,40 @@ pre-build, which carries the pre-built slot):
 Fields partition the run (each is the time since the previous mark); `total` also counts the
 untimed remainder.
 
+## From-genesis mempool parameters (network by default)
+
+On a from-genesis boot of a chain born in the Dijkstra era (the boot that builds B1 below), the
+mempool runs on the network's protocol parameters: the 54 parameters the four genesis files give,
+with every enacted `ParameterChange` folded in per entering epoch (B1's enacted view: every enacted
+key, as the ledger holds them). The forge packs its body against the same set (maxBlockBodySize,
+maxBlockExUnits). An enactment reaches the mempool while the first block of its epoch is folded
+(upstream's mempool ticks its tip to the successor slot, so it sees the new epoch at the same tip)
+and rebuilds the held set: a held tx the new values make invalid is dropped. A boundary that
+changes no mempool parameter does not touch the mempool.
+
+- Log: `🌿 PPARAMS-SOURCE from-genesis mempool: source=network (...) epoch=<e> hash=<blake2b-256 of
+  the enacted parameter array> minFee ... maxTxExUnits ... coinsPerUTxOByte ...` at boot (epoch 0,
+  before the re-fold), and again at each change (the re-fold replays the historical ones).
+- `-Dcardano.bean.fromgenesis.pparams=genesis-scalars` is the explicit override back to the old
+  frozen posture (the shelley-genesis scalars plus the reference-script caps). Then, and on any
+  from-genesis boot whose network parameters cannot be built, the boot logs `⚠️ PPARAMS-SOURCE
+  from-genesis mempool: source=genesis-scalars (frozen ...) because <reason>`.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key
 `dijkstra-genesis.json`) builds the 54 initial parameters from `shelley-genesis.json`,
 `alonzo-genesis.json`, `conway-genesis.json` and `dijkstra-genesis.json` (all beside the shelley
 genesis; `alonzo-genesis.json` is read only for this) and compares them with what the mempool, the
-RATIFY monitor, N2C, the Leios schedule and the reference-script cap schedule use. It only logs and
-counts. Nothing reads its result.
+RATIFY monitor, N2C, the Leios schedule and the reference-script cap schedule use. The shadow only
+logs and counts; the mempool runs on the same state (section above), and is compared with its
+enacted view.
 
 - `-Dcardano.bean.genesisparams.shadow=false` switches it off (default on).
 - It assumes every hard fork happens at epoch 0: bean does not read `Test*HardForkAtEpoch`. Any other
   chain logs `GENESIS-PARAMS not built: <reason>`.
-- Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=14
-  ...` at boot; `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
+- Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=0
+  ...` at boot (`mempool=14` under the `genesis-scalars` override); `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
   consumer=<v>` when a (consumer, key) first differs or its two values change (a repeat of the same two values is not logged again: during the boot re-fold it is folded into one
   `re-fold:` summary line per consumer and key when the re-fold ends; a difference that goes away is
   logged once as `now agrees`); `[genesis-params] key <k> (<name>) enacted
@@ -542,13 +562,14 @@ counts. Nothing reads its result.
 
 ## Mempool parameter shadow (B4, count only)
 
-On a from-genesis boot (the same boot that builds B1) the mempool admits transactions under the
-shelley-genesis scalars, which leave 14 parameters at 0 or empty (min-UTxO, prices, the reference-script
-fee, ExUnits caps, collateral, value size, governance deposits, cost models). The shadow counts what
-the mempool ADMITS that it would reject if it ran on B1's parameters. Admission does not change: the
-mempool offers each first-time admission verdict to a bounded queue, and a daemon thread
-(`mempool-param-shadow`) judges it. Nothing reads the result. The flip of the mempool onto B1 is a
-separate owner decision taken on these counts.
+The shadow counts what the from-genesis mempool ADMITS that it would reject if it ran on B1's
+parameters. Since the mempool runs on B1 by default (OWNER 2026-11-02, section above) its
+would-reject counts should stay 0; they measure something only under the `genesis-scalars`
+override, where the mempool admits under the shelley-genesis scalars, which leave 14 parameters at 0
+or empty (min-UTxO, prices, the reference-script fee, ExUnits caps, collateral, value size,
+governance deposits, cost models). Admission does not change: the mempool offers each first-time
+admission verdict to a bounded queue, and a daemon thread (`mempool-param-shadow`) judges it.
+Nothing reads the result.
 
 - `-Dcardano.bean.mempool.paramshadow=false` switches it off (default on). Boot line:
   `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=off
