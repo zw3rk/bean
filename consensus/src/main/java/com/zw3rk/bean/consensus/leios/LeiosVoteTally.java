@@ -649,6 +649,30 @@ public final class LeiosVoteTally {
   }
 
   /**
+   * w44 adaptive endorsements ({@code LeiosVoteState.queryVoters}): each accepted signer's pool id
+   * (lower-case hex) to its weight, the seat's stake as a share of total active stake. Keyed by the
+   * SIGNER's pool (the recovered local seat), the identity its weight is charged to. Empty with no
+   * votes or no stake. Read under the same monitor that guards {@link #offer}.
+   */
+  public java.util.Map<String, Double> signerWeights() {
+    java.util.Map<String, Double> out = new java.util.HashMap<>();
+    long total = committee.totalActiveStake();
+    if (total <= 0) {
+      return out;
+    }
+    for (Accepted a : signatures.values()) {
+      committee
+          .member(a.signerSeat())
+          .ifPresent(
+              m ->
+                  out.putIfAbsent(
+                      java.util.HexFormat.of().formatHex(m.poolId()),
+                      (double) m.stake() / (double) total));
+    }
+    return out;
+  }
+
+  /**
    * WP15 introspection: the accepted seats' cumulative stake as a fraction of total active stake
    * ({@code 0.0 – 1.0}) — how close this tally is to the τ quorum. Not synchronized here; callers
    * must read it under the same monitor that guards {@link #offer} (the producer's per-RB context).

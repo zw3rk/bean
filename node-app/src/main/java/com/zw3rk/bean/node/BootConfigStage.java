@@ -251,6 +251,11 @@ final class BootConfigStage {
       // certificate.
       leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
       BootConfigStage.armTransactionLevelProjection();
+      // rc-2026w44: the network's node config (config.json beside the genesis) says whether a
+      // producer scales its EBs (LeiosAdaptiveEndorsements); the producer wiring resolves it.
+      com.zw3rk.bean.node.forge.ForgeEbSizing.installNetworkConfig(
+          com.zw3rk.bean.node.forge.ForgeEbSizing.readNodeConfig(
+              shelleyGenesisFile, System::getProperty));
     } else {
       leiosPrototype = LeiosPrototype.NONE; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;

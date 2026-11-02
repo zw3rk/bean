@@ -48,6 +48,12 @@ final class ProducerProfileContractTest {
 
   private static final String PROFILE = "/producer-profiles/darwin2-leios.properties";
 
+  private static final String COMPOSITION_SEED =
+      com.zw3rk.bean.node.forge.ForgeEbComposition.SEED_PROPERTY;
+
+  /** A seed whose first draw gives the fixture a non-trivial EB share. */
+  private static final String FIXTURE_SEED = "1";
+
   private final Map<String, String> saved = new HashMap<>();
   private Properties profile;
 
@@ -65,6 +71,11 @@ final class ProducerProfileContractTest {
       saved.put(key, System.getProperty(key));
       System.setProperty(key, profile.getProperty(key));
     }
+    // Fixture repair: the profile's ebTxCountRange draws each EB's target tx count from a
+    // SecureRandom, and a small draw left the walk-budget fixture's EB share trivial in ~9% of
+    // runs. A fixed seed makes the draw (and the test) deterministic; the live flags are unchanged.
+    saved.put(COMPOSITION_SEED, System.getProperty(COMPOSITION_SEED));
+    System.setProperty(COMPOSITION_SEED, FIXTURE_SEED);
     ForgePhaseTimers.resetForTest(); // re-read cardano.bean.forge.phaseTimers
   }
 

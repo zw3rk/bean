@@ -2337,6 +2337,31 @@ final class ProducerWiring {
    */
   static List<Mempool.Tx> capEbOverflow(
       List<Mempool.Tx> overflow, long slot, ForgeTelemetrySink sink) {
+    // w44 adaptive endorsements (trace only): the scale this body build's EB capacity is cut under.
+    final double ebScale = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factorAt(slot);
+    if (ebScale < 1.0
+        && UPSTREAM_TRACE
+        && sink != null
+        && overflow != null
+        && !overflow.isEmpty()) {
+      final int candidates = overflow.size();
+      final long sizeEbTx = com.zw3rk.bean.node.forge.ForgeEbComposition.bytesCeilingAt(slot);
+      final long refs =
+          com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot);
+      sink.submit(
+          () ->
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      java.util.Locale.ROOT,
+                      "📐 eb-upstream forge: slot=%d scale=%.4f sizeEbTx=%d refsCapacity=%d"
+                          + " candidates=%d",
+                      slot,
+                      ebScale,
+                      sizeEbTx,
+                      refs,
+                      candidates)));
+    }
     // E35: the adaptive controller changes the caps only in apply mode; in shadow (the default) and
     // when it is not installed these are exactly the fixed caps, so the forge is unchanged.
     final long maxTxs =
@@ -2498,6 +2523,146 @@ final class ProducerWiring {
     return kept;
   }
 
+  /** {@code -Dcardano.bean.forge.ebAdaptive.upstream.trace}: per-sample and per-forge lines. */
+  private static final boolean UPSTREAM_TRACE =
+      Boolean.getBoolean(
+          com.zw3rk.bean.node.forge.LeiosAdaptiveEndorsements.Config.OVERRIDE_PREFIX
+              + "trace");
+
+  /** The process's w44 adaptive-endorsements driver, once resolved (null when off). */
+  private static final java.util.concurrent.atomic.AtomicReference<
+          com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver>
+      UPSTREAM_ADAPTIVE = new java.util.concurrent.atomic.AtomicReference<>();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean UPSTREAM_RESOLVED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * rc-2026w44 adaptive endorsements: resolve the effective EB sizing ({@link
+   * com.zw3rk.bean.node.forge.ForgeEbSizing}: the network's node config by default, explicit
+   * flags win), state it on one boot line (a WARNING when flags override the network), and start
+   * the upstream controller in apply or shadow mode. In apply its scale reaches every EB capacity
+   * component through {@link com.zw3rk.bean.node.forge.ForgeEbCapacityScale}. Once per
+   * process.
+   */
+  static void installUpstreamAdaptive(
+      com.zw3rk.bean.node.leios.LeiosProducerService leios,
+      ChainDb chainDb,
+      SlotClock slotClock) {
+    if (!UPSTREAM_RESOLVED.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver d = UPSTREAM_ADAPTIVE.get();
+      if (d != null) {
+        // A later producer start in this process takes the controller over whole: announcements,
+        // votes, parameters and certificate signers all come from the newer service.
+        d.repoint(upstreamProducerOf(leios));
+        leios.setCertSignersSink(d::onCertSigners);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📐 eb-sizing: the upstream controller now follows the newer producer service");
+      }
+      return;
+    }
+    com.zw3rk.bean.node.forge.ForgeEbSizing.Resolution r =
+        com.zw3rk.bean.node.forge.ForgeEbSizing.resolve(
+            System.getProperty(com.zw3rk.bean.node.forge.ForgeEbAdaptive.MODE_PROPERTY),
+            com.zw3rk.bean.node.forge.ForgeEbSizing.networkConfig(),
+            com.zw3rk.bean.node.forge.ForgeEbSizing.explicitCaps(System::getProperty),
+            System::getProperty);
+    LOG.log(
+        r.overridesNetwork() ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        r.bootLine());
+    if (r.upstream() == com.zw3rk.bean.node.forge.ForgeEbSizing.Upstream.OFF) {
+      UPSTREAM_RESOLVED.set(false); // nothing started: a later producer start resolves afresh
+      return;
+    }
+    com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver driver =
+        new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver(
+            r.config(),
+            r.upstream(),
+            new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Chain() {
+              @Override
+              public long tipVersion() {
+                return chainDb.tipVersion();
+              }
+
+              @Override
+              public void awaitTipChange(long lastSeenVersion, Duration timeout) {
+                chainDb.awaitTipChange(lastSeenVersion, timeout);
+              }
+
+              @Override
+              public Optional<com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Tip>
+                  tip() {
+                return chainDb
+                    .tip()
+                    .map(
+                        t ->
+                            new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Tip(
+                                t.hash(), t.slotNo()));
+              }
+
+              @Override
+              public boolean isChild(byte[] parent, byte[] child) {
+                return chainDb.contains(parent)
+                    && chainDb
+                        .nextHeader(parent)
+                        .map(h -> java.util.Arrays.equals(h.hash(), child))
+                        .orElse(false);
+              }
+            },
+            upstreamProducerOf(leios),
+            () -> slotClock.currentSlot(Clock.systemUTC()),
+            System::getProperty,
+            System::currentTimeMillis);
+    UPSTREAM_ADAPTIVE.set(driver);
+    leios.setCertSignersSink(driver::onCertSigners);
+    if (r.upstream() == com.zw3rk.bean.node.forge.ForgeEbSizing.Upstream.APPLY) {
+      com.zw3rk.bean.node.forge.ForgeEbCapacityScale.install(driver::appliedScale);
+    }
+    com.zw3rk.bean.node.perf.MetricsSections.shared()
+        .register("forge-eb-upstream", driver::prometheus);
+    driver.start(
+        () -> !chainDb.isClosed(),
+        () -> {
+          // The chain this driver followed is gone: the forge is no longer scaled by it.
+          if (UPSTREAM_ADAPTIVE.compareAndSet(driver, null)) {
+            com.zw3rk.bean.node.forge.ForgeEbCapacityScale.install(null);
+            UPSTREAM_RESOLVED.set(false);
+          }
+        });
+  }
+
+  /** What the w44 adaptive-endorsements driver reads of {@code leios}. */
+  private static com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Producer
+      upstreamProducerOf(com.zw3rk.bean.node.leios.LeiosProducerService leios) {
+    return new com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Producer() {
+      @Override
+      public boolean announcesEb(byte[] rbHash) {
+        return leios.announcesEb(rbHash);
+      }
+
+      @Override
+      public long minCertificationGapAt(long slot) {
+        return leios.minCertificationGapAt(slot);
+      }
+
+      @Override
+      public java.util.OptionalDouble quorumThresholdAt(long slot) {
+        return leios.quorumThresholdAt(slot);
+      }
+
+      @Override
+      public Map<String, Double> ebVoterWeights(byte[] rbHash) {
+        return leios.ebVoterWeights(rbHash);
+      }
+    };
+  }
+
+  /** The w44 adaptive-endorsements driver of this process, or null (tests, diagnostics). */
+  static com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver upstreamAdaptive() {
+    return UPSTREAM_ADAPTIVE.get();
+  }
+
   /**
    * E35: install the adaptive EB cap controller and feed it our own EBs' outcomes. Shadow by
    * default (logs the cap it would use, applies nothing); {@code -Dcardano.bean.forge.ebAdaptive=off}
@@ -2508,6 +2673,7 @@ final class ProducerWiring {
       ChainDb chainDb,
       String network,
       SlotClock slotClock) {
+    installUpstreamAdaptive(leios, chainDb, slotClock);
     com.zw3rk.bean.node.forge.ForgeEbAdaptive.Config config =
         com.zw3rk.bean.node.forge.ForgeEbAdaptive.Config.fromProperties(
             System::getProperty,
@@ -3991,10 +4157,13 @@ final class ProducerWiring {
       // onset (the slot clock above), as upstream's vote timer and its `now > deadline` TooLate.
       leios.setVoteWallClock(System::currentTimeMillis);
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
-      // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch.
-      com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(leios::sizeEbTxAt);
+      // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch. Both
+      // sources carry the w44 adaptive-endorsement scale (exactly 1 unless it applies).
+      com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(
+          com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::sizeEbTxAt));
       com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
-          leios::ebReferencesCapacityAt);
+          com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(
+              leios::ebReferencesCapacityAt));
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,
@@ -4135,7 +4304,11 @@ final class ProducerWiring {
                 capturedEbOverflow,
                 monitorForgeVetoTelemetry,
                 poisonBenchFilter,
-                leios == null ? null : leios::ebRefScriptCapAt,
+                // key 48 under the w44 adaptive-endorsement scale (exactly 1 unless it applies)
+                leios == null
+                    ? null
+                    : com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(
+                        leios::ebRefScriptCapAt),
                 spec.forgeRulesForSlot(),
                 () ->
                     chainDb
