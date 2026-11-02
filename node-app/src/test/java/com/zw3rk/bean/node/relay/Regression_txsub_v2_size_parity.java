@@ -69,17 +69,14 @@ import org.junit.jupiter.api.Test;
  * encoded {@code MsgReplyTxIds}, and recomputes upstream's size from the encoded {@code
  * MsgReplyTxs} with an oracle written from the rules above, not from bean's helpers. It pins two
  * facts: the delivered payload is already upstream's re-encoding (so {@code wireSizeTxF} equals our
- * length), and the advertised size is exactly upstream's per-era {@code txWireSize}, two bytes
- * below the HFC-level size (bean leaves the era arm out). Both are well inside the 32-byte
- * tolerance.
+ * length), and the advertised size equals the size the peer computes, byte for byte (delta 0; w44:
+ * bean advertises the HFC-level size, era arm included, as cardano-node does, {@code
+ * NodeKernel.hs:1117-1123}). Until w44 bean left the 2-byte arm out.
  */
 final class Regression_txsub_v2_size_parity {
 
   /** {@code const_MAX_TX_SIZE_DISCREPANCY} at ouroboros-network {@code 2f1c154f}. */
   private static final long V2_TOLERANCE = 32;
-
-  /** The HFC era arm that bean's advertised size leaves out: {@code [eraIndex, …]}, 2 bytes. */
-  private static final long HFC_ARM = 2;
 
   private static final HexFormat HEX = HexFormat.of();
 
@@ -185,7 +182,7 @@ final class Regression_txsub_v2_size_parity {
    * The entry {@link MempoolTxProvider#entriesFrom} builds for a held tx, for transactions this
    * ledger-less mempool cannot admit (Plutus). It takes the same steps: decode, store the tip era's
    * canonical envelope ({@code Mempool.asCanonicalShape}, applied at admission and on rebuild), and
-   * advertise {@code TxSubmission2.txWireSize(standalone.length)} ({@code
+   * advertise {@code TxSubmission2.advertisedTxSize(standalone.length)} ({@code
    * MempoolTxProvider.java:247-256}).
    */
   private static TxProvider.Entry heldAndServed(byte[] submitted, boolean dijkstraTip) {
@@ -195,7 +192,7 @@ final class Regression_txsub_v2_size_parity {
             : Mempool.Tx.decode(submitted, 10);
     byte[] standalone = tx.asCanonicalShape(dijkstraTip).standaloneCbor().orElseThrow();
     return new TxProvider.Entry(
-        tx.transaction().txId(), TxSubmission2.txWireSize(standalone.length), standalone);
+        tx.transaction().txId(), TxSubmission2.advertisedTxSize(standalone.length), standalone);
   }
 
   /**
@@ -237,9 +234,9 @@ final class Regression_txsub_v2_size_parity {
         label + ": delivered bytes are upstream's encCBOR of the decoded tx");
     long delta = m.advertised() - m.upstreamReceived();
     assertEquals(
-        -HFC_ARM,
+        0,
         delta,
-        label + ": advertised = per-era txWireSize, i.e. the HFC-level size minus the era arm");
+        label + ": advertised = the HardFork GenTx txWireSize the peer computes, byte-exact");
     assertTrue(
         Math.abs(delta) <= V2_TOLERANCE,
         label + ": |advertised - received| " + Math.abs(delta) + " within " + V2_TOLERANCE);
