@@ -434,6 +434,7 @@ final class Phase2SubmitOracle implements AutoCloseable {
         Executors.newSingleThreadScheduledExecutor(
             r -> {
               Thread t = new Thread(r, "phase2-oracle-deadline");
+              t.setUncaughtExceptionHandler(NodeFatal.HANDLER); // WS78: node-wide, as the worker
               t.setDaemon(true);
               return t;
             });
