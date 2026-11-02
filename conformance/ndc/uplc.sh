@@ -7,4 +7,5 @@
 set -euo pipefail
 # shellcheck source=conformance/ndc/lib.sh
 . "$(dirname "$0")/lib.sh"
-ndc_run_report plutus-uplc ndcUplcReport uplc-conformance "${1:?out dir}" 3600
+GRADLE="${GRADLE:-./gradlew} -Dndc.uplc.strictParse=true" \
+  ndc_run_report plutus-uplc ndcUplcReport uplc-conformance "${1:?out dir}" 3600

@@ -285,7 +285,7 @@ class CborPragmaReportTest {
   void theEnvelopeCarriesTheSuiteFieldsAndTakesCorpusAndVersionFromTheReference() {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", IDENTITY));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    assertEquals("1", rep.get("schema_version"));
+    assertEquals("1", rep.get("version"));
     assertEquals("cbor-decoding", rep.get("scenario"));
     assertEquals("2026-10-17T10:15:30Z", rep.get("generated_at"));
     assertEquals(Map.of("name", "cardano-bean", "language", "Java"), rep.get("implementation"));

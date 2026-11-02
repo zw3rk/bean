@@ -23,11 +23,11 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 NDC = os.path.dirname(HERE)
 STAMP = "2026-10-17T10:00:00Z"
-IDS = ["%064X-v1.flat" % i for i in range(10000)]
+IDS = ["%064X-v1.flat" % i for i in range(3997)]
 
 
 def report(stamp):
-    return {"schema_version": "1", "scenario": "uplc-turbo", "generated_at": stamp,
+    return {"version": "1", "scenario": "uplc-turbo", "generated_at": stamp,
             "implementation": {"name": "cardano-bean", "language": "Java"},
             "benchmarks": [{"bench": i} for i in IDS]}
 
@@ -133,8 +133,8 @@ cp -R "$STUB_PAYLOAD/." "$PWD/plutus-uplc/build/"
         shutil.rmtree(os.path.join(cache, "turbo", "subset"))  # the real extraction runs from the fake corpus
         ref = os.path.join(cache, "pragma", "scenarios", "uplc-turbo", "preview", "cardano-node.json.zst")
         write_json(ref, report(STAMP))  # not compressed: the zstd stand-in below just prints it
-        tarball = os.path.join(cache, "turbo", "turbo.tar.xz")
-        with tarfile.open(tarball, "w:xz") as tar:
+        tarball = os.path.join(cache, "turbo", "turbo.tar.zst")
+        with tarfile.open(tarball, "w") as tar:
             for i in IDS:
                 info = tarfile.TarInfo("corpus/123/" + i)
                 info.size = 2

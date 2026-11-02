@@ -30,26 +30,30 @@ ref=$cache/pragma/scenarios/uplc-turbo/preview/cardano-node.json.zst
 
 # The reference report is zstd-compressed; use the dev shell's zstd when none is on PATH. The dev
 # shell prints a banner on stdout, so resolve the binary's path (last line) instead of piping through it.
-ndc_zstd() {
+ndc_zstd_bin() {
   local bin
   if command -v zstd >/dev/null 2>&1; then
-    bin=zstd
+    command -v zstd
   else
     bin=$(cd "$ndc_repo" && nix develop -c sh -c 'command -v zstd' 2>/dev/null | tail -1)
     [ -x "$bin" ] || ndc_die "uplc-turbo: no zstd on PATH or in the dev shell"
+    printf '%s\n' "$bin"
   fi
-  "$bin" "$@"
+}
+
+ndc_zstd() {
+  "$(ndc_zstd_bin)" "$@"
 }
 
 extract_subset() {
   [ -f "$ref" ] || ndc_die "uplc-turbo: no reference report at $ref; run \`make ndc-fetch\`"
-  [ -f "$cache/turbo/turbo.tar.xz" ] || ndc_die "uplc-turbo: no turbo corpus; run \`make ndc-fetch\`"
-  local tmp; tmp=$(mktemp)
+  [ -f "$cache/turbo/turbo.tar.zst" ] || ndc_die "uplc-turbo: no turbo corpus; run \`make ndc-fetch\`"
+  local tmp zbin; tmp=$(mktemp); zbin=$(ndc_zstd_bin)
   # shellcheck disable=SC2064
   trap "rm -f '$tmp'" RETURN
-  ndc_zstd -dc "$ref" > "$tmp"
-  python3 -I "$(dirname "${BASH_SOURCE[0]}")/turbo_subset.py" \
-    "$cache/turbo/turbo.tar.xz" "$(cat "$cache/turbo/.verified-sha256")" "$tmp" "$subset"
+  "$zbin" -dc "$ref" > "$tmp"
+  PATH="$(dirname "$zbin"):$PATH" python3 -I "$(dirname "${BASH_SOURCE[0]}")/turbo_subset.py" \
+    "$cache/turbo/turbo.tar.zst" "$(cat "$cache/turbo/.verified-sha256")" "$tmp" "$subset"
 }
 
 # check_report REPORT: exactly the subset's ids, each once, no more.
@@ -59,8 +63,8 @@ import json, sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 ids = [line.split("\t")[0] for line in open(sys.argv[2], encoding="utf-8") if line.strip()]
 got = [b["bench"] for b in report.get("benchmarks", [])]
-if len(ids) != 10000:
-    sys.exit(f"ndc: uplc-turbo: the subset holds {len(ids)} ids, expected the reference's 10000")
+if len(ids) != 3997:
+    sys.exit(f"ndc: uplc-turbo: the subset holds {len(ids)} ids, expected the reference's 3997")
 if sorted(got) != sorted(ids):
     sys.exit(f"ndc: uplc-turbo: report holds {len(got)} benchmarks, not exactly the subset's {len(ids)} ids")
 ok = sum(1 for b in report["benchmarks"] if "error" not in b)

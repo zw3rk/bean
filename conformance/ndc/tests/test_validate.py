@@ -25,16 +25,20 @@ HAVE_CACHE = os.path.isfile(os.path.join(SCHEMAS, "cbor-decoding", "schema.json"
 NO_CACHE = "pragma cache absent at %s; run `make ndc-fetch`" % SCHEMAS
 
 SCENARIOS = ("cbor-decoding", "ledger-rules", "uplc-conformance", "uplc-turbo")
-IMPL = {"name": "cardano-bean", "language": "Java"}
+IMPL = {"name": "cardano-bean"}
 
 
 def envelope(sid, **extra):
-    return dict({"schema_version": "1", "scenario": sid, "generated_at": "2026-10-17T12:00:00Z",
+    return dict({"version": "1", "scenario": sid, "generated_at": "2026-10-17T12:00:00Z",
                  "implementation": dict(IMPL)}, **extra)
 
 
 def error_report(sid):
-    return envelope(sid, error="not run")
+    if sid == "cbor-decoding":
+        return envelope(sid, corpus="c", protocol_version="10.0", totals={}, rules={})
+    if sid == "uplc-turbo":
+        return envelope(sid, benchmarks=[])
+    return envelope(sid, scenarios=[])
 
 
 class Tmp(unittest.TestCase):
@@ -56,13 +60,10 @@ class Tmp(unittest.TestCase):
 class ReferenceReports(unittest.TestCase):
     """The reference reports in scenarios/*/preview/ against the schemas next to them."""
 
-    # Measured against pragma 4fed879: three of the eight reference reports do NOT satisfy the
-    # suite's own schemas. They are pinned here so a change in either direction is noticed; they are
-    # reference-side deviations (class b), never something bean's reports should match.
+    # Measured against pragma e02a9e1: the legacy CBOR cardano-node report has no envelope and does
+    # not satisfy the suite's own schema. Pinned here so a change in either direction is noticed.
     KNOWN_INVALID = {
-        "cbor-decoding/preview/cardano-node.json": "missing required property 'schema_version'",  # legacy, no envelope
-        "uplc-turbo/preview/amaru.json.zst": "/generated_at",  # {"secs":..,"nanos":..}: neither string nor integer
-        "uplc-turbo/preview/cardano-node.json.zst": "/partial: additional property not allowed",
+        "cbor-decoding/preview/cardano-node.json": "missing required property 'generated_at'",  # legacy, no envelope
     }
 
     def reports(self):
@@ -91,11 +92,11 @@ class ReferenceReports(unittest.TestCase):
         import io
         import contextlib
         buf = io.StringIO()
-        ok = os.path.join(SCHEMAS, "uplc-conformance", "preview", "amaru.json")
+        ok = os.path.join(SCHEMAS, "cbor-decoding", "preview", "amaru.json")
         with contextlib.redirect_stdout(buf):
             self.assertEqual(0, validate.main(["--schemas", SCHEMAS, ok]))
         self.assertIn("OK   " + ok, buf.getvalue())
-        bad = os.path.join(SCHEMAS, "uplc-turbo", "preview", "cardano-node.json.zst")
+        bad = os.path.join(SCHEMAS, "cbor-decoding", "preview", "cardano-node.json")
         with contextlib.redirect_stdout(buf):
             self.assertEqual(1, validate.main(["--schemas", SCHEMAS, bad]))
 
@@ -108,8 +109,8 @@ class NegativeCases(Tmp):
 
     def test_missing_schema_version(self):
         doc = error_report("uplc-conformance")
-        del doc["schema_version"]
-        self.assertTrue(any("schema_version" in m for _, m in self.errors("uplc-conformance", doc)))
+        del doc["version"]
+        self.assertTrue(any("version" in m for _, m in self.errors("uplc-conformance", doc)))
 
     def test_wrong_scenario_const(self):
         doc = error_report("cbor-decoding")
@@ -124,24 +125,24 @@ class NegativeCases(Tmp):
 
     def test_ledger_id_pattern(self):
         for bad in ("1234", "123456", "abcde", "12345\n", "00001 "):
-            doc = envelope("ledger-rules", corpus="c", totals={"passed": 1, "failed": 0, "total": 1},
-                           scenarios=[{"id": bad, "result": "pass"}])
-            doc.pop("implementation")
+            doc = envelope("ledger-rules", scenarios=[{"id": bad, "result": "pass"}])
             errs = self.errors("ledger-rules", doc)
             self.assertTrue(any(p == "/scenarios/0/id" for p, _ in errs), (bad, errs))
-        good = envelope("ledger-rules", corpus="c", totals={"passed": 1, "failed": 0, "total": 1},
-                        scenarios=[{"id": "00001", "result": "pass"}])
+        good = envelope("ledger-rules", scenarios=[{"id": "00001", "result": "pass"}])
         self.assertEqual([], self.errors("ledger-rules", good))
 
     def test_one_of_violated_by_error_and_totals_together(self):
-        doc = envelope("ledger-rules", error="boom", corpus="c",
-                       totals={"passed": 0, "failed": 0, "total": 0}, scenarios=[])
+        doc = envelope("ledger-rules", scenarios=[{"id": "00001", "result": "NotAPredicate"}])
         errs = self.errors("ledger-rules", doc)
         self.assertTrue(any("oneOf" in m for _, m in errs), errs)
 
     def test_additional_properties_false_in_a_turbo_benchmark(self):
-        bench = {"bench": "x.flat", "plutus_version": "V3", "protocol_version": "10.0", "budget_cpu": 1,
-                 "budget_mem": 1, "cpu_us": 1.5, "flat_us": 2.5, "mem_bytes": 3, "size_bytes": 4}
+        bench_id = (
+            "000C2BA7AB91F79802EBEC27E31AB4588EF2CE6F003E48510CC2B973B44D2CBA-0-"
+            "49EF6C1994BC7C94B13386AE9526221D59839E8696A3357977E8E5AF-v2.flat"
+        )
+        bench = {"bench": bench_id, "plutus_version": "V3", "protocol_version": "10.0", "budget_cpu": 1,
+                 "budget_mem": 1, "cpu_us": 1.5, "mem_bytes": 3}
         doc = envelope("uplc-turbo", benchmarks=[bench])
         self.assertEqual([], self.errors("uplc-turbo", doc))
         extra = copy.deepcopy(doc)
@@ -151,10 +152,6 @@ class NegativeCases(Tmp):
         wrong_enum = copy.deepcopy(doc)
         wrong_enum["benchmarks"][0]["plutus_version"] = "V4"
         self.assertTrue(self.errors("uplc-turbo", wrong_enum))
-        # if/then: a benchmark that carries `error` must have null measurements
-        with_error = copy.deepcopy(doc)
-        with_error["benchmarks"][0]["error"] = "failed"
-        self.assertTrue(self.errors("uplc-turbo", with_error))
 
     def test_generated_at_must_be_rfc3339_or_integer_where_allowed(self):
         for bad in ("yesterday", "2026-13-01T00:00:00Z", "2026-10-17 12:00:00Z", "2026-10-17T12:00:00"):

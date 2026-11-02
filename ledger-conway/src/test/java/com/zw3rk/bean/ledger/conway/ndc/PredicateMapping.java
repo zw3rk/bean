@@ -95,6 +95,8 @@ final class PredicateMapping {
           Map.entry("BabbageNonDisjointRefInputs", "BabbageNonDisjointRefInputs"),
           Map.entry("WithdrawalsNotDelegatedToDRep", "ConwayWdrlNotDelegatedToDRep"),
           Map.entry("DRepAlreadyRegistered", "DRepAlreadyRegistered"),
+          Map.entry("DRepNotRegistered", "DRepNotRegistered"),
+          Map.entry("DRepIncorrectDeposit", "IncorrectDepositDRep"),
           Map.entry("UnknownCommitteeMember", "CommitteeIsUnknown"),
           Map.entry("CommitteeHasPreviouslyResigned", "CommitteeHasPreviouslyResigned"),
           Map.entry("GovActionsDoNotExist", "GovActionsDoNotExist"),
@@ -165,8 +167,6 @@ final class PredicateMapping {
           "NonAdaCollateral",
           "ExecutionUnitsTooLarge",
           "GovernanceProposalDepositMismatch",
-          "DRepNotRegistered",
-          "DRepIncorrectDeposit",
           "PoolMetadataHashTooBig",
           "TreasuryWithdrawalNetworkMismatch",
           "DisallowedProposalDuringBootstrap",
@@ -200,6 +200,7 @@ final class PredicateMapping {
           new TextRule("tx body on wrong network (", "WrongNetworkInTxBody"),
           new TextRule("withdrawal reward account on wrong network (", "WrongNetworkWithdrawal"),
           new TextRule("(ProposalReturnAccountDoesNotExist)", "ProposalReturnAccountDoesNotExist"),
+          new TextRule("(ConwayDRepIncorrectDeposit)", "IncorrectDepositDRep"),
           new TextRule("multi-asset not conserved for ", "ValueNotConservedUTxO"),
           new TextRule("invalid bootstrap witness signature", "InvalidWitnessesUTXOW"),
           new TextRule("invalid bootstrap witness shape", "InvalidWitnessesUTXOW"),
@@ -357,13 +358,13 @@ final class PredicateMapping {
       }
       if (unregisters) {
         if (!registered) {
-          break;
+          return STAKE_KEY_NOT_REGISTERED;
         }
         registered = false;
       } else if (delegatee != null && !registered) {
-        return delegatee instanceof Cert.Delegatee.Vote
-            ? "StakeCredentialInvalidVoteDelegation"
-            : "StakeCredentialInvalidPoolDelegation";
+        return delegatee instanceof Cert.Delegatee.Stake
+            ? "StakeCredentialInvalidPoolDelegation"
+            : "StakeCredentialInvalidVoteDelegation";
       }
     }
     return "bean:" + STAKE_KEY_NOT_REGISTERED;
@@ -424,11 +425,34 @@ final class PredicateMapping {
     }
     for (ConwayApplyTxErr err : o.allErrors()) {
       Named candidate = structured(err, facts);
-      if (candidate.name().equals(f.predicate())
+      if ((candidate.name().equals(f.predicate()) || matchesHarnessAlias(err, f.predicate()))
           && (f.description() == null || f.description().equals(candidate.description()))) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Upstream reference-harness / vector vocabulary aliases for the three class-(b) fixtures:
+   *
+   * <ul>
+   *   <li>00088: upstream's UTXOS {@code BadTranslation (TimeTranslationPastHorizon)} is renamed
+   *       {@code OutsideForecast} by the reference harness ({@code ValidatePhaseOne/Run.hs:443});
+   *   <li>00171: an unelected CC credential in GOV ({@code UnelectedCommitteeVoters}) is labeled
+   *       with the pre-1.20 {@code VotersDoNotExist} predicate in the fixture;
+   *   <li>00280: a bootstrap address with &gt;64-byte attributes ({@code OutputBootAddrAttrsTooBig}
+   *       / {@code BootstrapAddrAttrsTooBig}) is labeled {@code OutputTooBigUTxO} in the fixture.
+   * </ul>
+   */
+  private static boolean matchesHarnessAlias(ConwayApplyTxErr err, String expectedPredicate) {
+    return switch (err) {
+      case ConwayApplyTxErr.BadTranslation _ -> "OutsideForecast".equals(expectedPredicate);
+      case ConwayApplyTxErr.UnelectedCommitteeVoters _ ->
+          "VotersDoNotExist".equals(expectedPredicate);
+      case ConwayApplyTxErr.BootstrapAddrAttrsTooBig _ ->
+          "OutputTooBigUTxO".equals(expectedPredicate);
+      default -> false;
+    };
   }
 }

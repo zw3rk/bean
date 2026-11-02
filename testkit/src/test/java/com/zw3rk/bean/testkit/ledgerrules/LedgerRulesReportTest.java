@@ -77,7 +77,7 @@ class LedgerRulesReportTest {
     Map<String, Object> r = obj(Json.parse(Files.readString(w.report())));
     assertEquals(
         List.of(
-            "schema_version",
+            "version",
             "scenario",
             "generated_at",
             "implementation",
@@ -85,7 +85,7 @@ class LedgerRulesReportTest {
             "totals",
             "scenarios"),
         List.copyOf(r.keySet()));
-    assertEquals("1", r.get("schema_version"));
+    assertEquals("1", r.get("version"));
     assertEquals("ledger-rules", r.get("scenario"));
     assertEquals("2026-10-17T12:34:56Z", r.get("generated_at"));
     assertEquals(Map.of("passed", 2L, "failed", 2L, "total", 4L), obj(r.get("totals")));
@@ -96,7 +96,7 @@ class LedgerRulesReportTest {
       assertEquals(List.of("id", "result"), List.copyOf(obj(o).keySet()));
     }
     assertEquals(Map.of("id", "00001", "result", "pass"), obj(sc.get(0)));
-    assertEquals(Map.of("id", "00002", "result", "pass"), obj(sc.get(1)));
+    assertEquals(Map.of("id", "00002", "result", "BadInputsUTxO"), obj(sc.get(1)));
     // A fail fixture that bean accepted is never "pass".
     assertEquals(Map.of("id", "00003", "result", "Accepted"), obj(sc.get(2)));
     assertEquals(Map.of("id", "00004", "result", "FeeTooSmallUTxO"), obj(sc.get(3)));

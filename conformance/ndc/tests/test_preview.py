@@ -20,8 +20,8 @@ NDC = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(NDC, "..", ".."))
 PRAGMA = os.path.join(REPO, ".cache", "ndc", "pragma")
 HAVE_CACHE = os.path.isfile(os.path.join(PRAGMA, "scripts", "build.py")) and os.path.isfile(
-    os.path.join(REPO, ".cache", "ndc", "amaru", ".verified-commit"))
-IMPL = {"name": "cardano-bean", "language": "Java"}
+    os.path.join(REPO, ".cache", "ndc", "uplc-conformance", ".verified-sha256"))
+IMPL = {"name": "cardano-bean"}
 sys.path.insert(0, NDC)
 import provenance  # noqa: E402
 
@@ -109,24 +109,25 @@ class OfflineRun(unittest.TestCase):
 class Preview(unittest.TestCase):
     def reports(self, d):
         """A hand-built, schema-valid bean report set with known scores."""
-        defs = sorted(f[:5] for f in os.listdir(os.path.join(PRAGMA, "scenarios", "ledger-rules", "fixtures", "scenarios"))
-                      if f.endswith(".json"))
-        ledger = [{"id": i, "result": "pass" if n >= 7 else "fail"} for n, i in enumerate(defs)]  # 7 failures
-        env_ = lambda sid: {"schema_version": "1", "scenario": sid, "generated_at": "2026-10-17T12:00:00Z",
+        scen_dir = os.path.join(PRAGMA, "scenarios", "ledger-rules", "fixtures", "scenarios")
+        defs = sorted(f for f in os.listdir(scen_dir) if f.endswith(".json"))
+        def expected_ledger(fn):
+            exp = json.loads(read(os.path.join(scen_dir, fn))).get("expected", "Pass")
+            if exp == "Pass":
+                return "pass"
+            if isinstance(exp, dict):
+                return "DecodingFailure" if exp.get("decoding_failure") else exp.get("predicate", "failed")
+            return "failed"
+        ledger = [{"id": fn[:5], "result": expected_ledger(fn) if n >= 7 else "fail"} for n, fn in enumerate(defs)]  # 7 failures
+        with open(os.path.join(PRAGMA, "scenarios", "uplc-conformance", "expectations.json")) as f:
+            uplc_exp = json.load(f)["scenarios"]
+        env_ = lambda sid: {"version": "1", "scenario": sid, "generated_at": "2026-10-17T12:00:00Z",
                             "implementation": dict(IMPL)}
         docs = {
             "cbor-decoding": dict(env_("cbor-decoding"), corpus="selftest", protocol_version="10.0",
                                   totals={"a_expected": 100, "a_actual": 100}, rules={"r": {"expected": 100, "actual": 100}}),
-            "ledger-rules": dict(env_("ledger-rules"), corpus="selftest", scenarios=ledger,
-                                 totals={"passed": len(defs) - 7, "failed": 7, "total": len(defs)}),
-            "uplc-conformance": dict(env_("uplc-conformance"), protocol_version="10.0",
-                                     cost_models=[{"id": "m", "description": "d"}],
-                                     totals={"total": 1, "passed": 1, "failed": 0,
-                                             "evaluation": {"passed": 1, "failed": 0, "total": 1},
-                                             "budget": {"passed": 1, "failed": 0, "total": 1}},
-                                     scenarios=[{"id": "v", "title": "t", "group": "g", "cost_model_id": "m", "passed": True,
-                                                 "evaluation": {"expected": 1, "actual": 1, "passed": True},
-                                                 "budget": {"expected": 1, "actual": 1, "passed": True}}]),
+            "ledger-rules": dict(env_("ledger-rules"), scenarios=ledger),
+            "uplc-conformance": dict(env_("uplc-conformance"), scenarios=uplc_exp[:1]),
         }
         for sid, doc in docs.items():
             with open(os.path.join(d, sid + ".json"), "w") as f:
@@ -135,11 +136,11 @@ class Preview(unittest.TestCase):
         return len(defs)
 
     def turbo(self, d, basis, error, provenance_too=True):
-        """A schema-valid uplc-turbo error report for one basis (the error text identifies it)."""
+        """A schema-valid uplc-turbo report for one basis (the language field identifies it)."""
         name = "uplc-turbo.%s.json" % basis
         with open(os.path.join(d, name), "w") as f:
-            json.dump({"schema_version": "1", "scenario": "uplc-turbo", "generated_at": "2026-10-17T12:00:00Z",
-                       "implementation": dict(IMPL), "error": error}, f)
+            json.dump({"version": "1", "scenario": "uplc-turbo", "generated_at": "2026-10-17T12:00:00Z",
+                       "implementation": {"name": "cardano-bean", "language": error}, "benchmarks": []}, f)
         if provenance_too:
             write_provenance(d, name)
 
@@ -157,7 +158,7 @@ class Preview(unittest.TestCase):
             by = {s["id"]: s for s in scores["scenarios"]}
             self.assertEqual((n_defs - 7, n_defs), (by["ledger-rules"]["passed"], by["ledger-rules"]["denominator"]))
             self.assertEqual(100, by["cbor-decoding"]["passed"])
-            self.assertEqual((1, 1), (by["uplc-conformance"]["passed"], by["uplc-conformance"]["total"]))
+            self.assertEqual((1, 1064), (by["uplc-conformance"]["passed"], by["uplc-conformance"]["total"]))
             self.assertFalse(by["uplc-turbo"]["configured"])
             # the cross-node turbo budget vote is recorded (no turbo report for bean: it did not vote)
             vote = scores["turbo_budget_vote"]
@@ -342,7 +343,6 @@ class Preview(unittest.TestCase):
             scores, row = self.turbo_row(out)
             self.assertEqual("as-shipped", scores["turbo_basis"])
             self.assertEqual("as-shipped", row["basis"])
-            self.assertEqual("AS-SHIPPED", row["error"])
             self.assertEqual("uplc-turbo measured on as-shipped; the other basis is uplc-turbo.current-thread.json; "
                              "never quote the current-thread score alone", scores["turbo_caveat"])
             self.assertEqual(scores["turbo_caveat"], row["caveat"])
@@ -350,6 +350,7 @@ class Preview(unittest.TestCase):
             self.assertIn(scores["turbo_caveat"], p.stdout)
             copied = os.path.join(out, "site-src", "scenarios", "uplc-turbo", "preview", "cardano-bean.json")
             self.assertEqual(read(os.path.join(rep, "uplc-turbo.as-shipped.json")), read(copied))
+            self.assertEqual("AS-SHIPPED", json.loads(read(copied))["implementation"]["language"])
 
     def test_turbo_basis_current_thread_is_selected_by_the_environment(self):
         with tempfile.TemporaryDirectory() as d:
@@ -360,7 +361,8 @@ class Preview(unittest.TestCase):
             self.assertEqual(0, p.returncode, p.stdout)
             scores, row = self.turbo_row(out)
             self.assertEqual("current-thread", scores["turbo_basis"])
-            self.assertEqual("CURRENT-THREAD", row["error"])
+            copied = os.path.join(out, "site-src", "scenarios", "uplc-turbo", "preview", "cardano-bean.json")
+            self.assertEqual("CURRENT-THREAD", json.loads(read(copied))["implementation"]["language"])
             self.assertEqual("uplc-turbo measured on current-thread; the other basis is uplc-turbo.as-shipped.json; "
                              "never quote the current-thread score alone", scores["turbo_caveat"])
 

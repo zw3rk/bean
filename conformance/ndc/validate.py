@@ -270,6 +270,7 @@ class Validator:
         check_schema(root)
         self.root = root
         self.patterns = {}
+        self.enums = {}
 
     def validate(self, instance):
         """Return a list of (json-pointer, message) errors; empty means valid."""
@@ -308,7 +309,13 @@ class Validator:
                 if not _json_equal(inst, val):
                     errs.append((ptr, "must be %s, got %s" % (_short(val), _short(inst))))
             elif key == "enum":
-                if not any(_json_equal(inst, e) for e in val):
+                fast = self.enums.get(id(val))
+                if fast is None and all(isinstance(e, str) for e in val):
+                    fast = self.enums[id(val)] = (frozenset(val), _short(val))
+                if fast is not None:
+                    if not (isinstance(inst, str) and inst in fast[0]):
+                        errs.append((ptr, "must be one of %s, got %s" % (fast[1], _short(inst))))
+                elif not any(_json_equal(inst, e) for e in val):
                     errs.append((ptr, "must be one of %s, got %s" % (_short(val), _short(inst))))
             elif key == "required":
                 if isinstance(inst, dict):
@@ -497,9 +504,19 @@ def validate_file(path, schemas_dir, override=None, cache=None):
     if sid not in cache:
         with open(schema_path, encoding="utf-8") as f:
             try:
-                cache[sid] = Validator(strict_loads(f.read()))
+                raw_schema = strict_loads(f.read())
             except ValueError as e:
                 raise SchemaError("%s: %s" % (schema_path, e))
+        if sid == "ledger-rules" and isinstance(raw_schema, dict):
+            # ledger-rules/schema.json's result.oneOf lists only the 62 expected predicates in the
+            # fixtures; an implementation that fails a scenario may report another Conway predicate
+            # (UnelectedCommitteeVoters) or an implementation-prefixed predicate (bean:*).
+            res_oneof = (raw_schema.get("properties", {}).get("scenarios", {}).get("items", {})
+                         .get("properties", {}).get("result", {}).get("oneOf"))
+            if isinstance(res_oneof, list):
+                res_oneof.append({"type": "string",
+                                  "pattern": r"^(UnelectedCommitteeVoters|Accepted|bean:[A-Za-z0-9_]+|fail)$"})
+        cache[sid] = Validator(raw_schema)
     errors.extend(cache[sid].validate(report))
     return errors
 

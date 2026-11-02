@@ -49,10 +49,59 @@ def load_reference(name):
 
 
 def load_build():
-    spec = importlib.util.spec_from_file_location("pragma_build", os.path.join(PRAGMA, "scripts", "build.py"))
+    scripts_dir = os.path.join(PRAGMA, "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location(
+        "pragma_turbo_build",
+        os.path.join(PRAGMA, "scenarios", "uplc-turbo", "build.py"),
+    )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod
+    schema = json.loads(
+        open(os.path.join(PRAGMA, "scenarios", "uplc-turbo", "schema.json"), encoding="utf-8").read()
+    )
+    benchmark_ids = schema["$defs"]["benchmark"]["properties"]["bench"]["enum"]
+
+    class Compat:
+        @staticmethod
+        def turbo_benchmarks(report):
+            return mod.benchmarks(report, benchmark_ids)
+
+        @staticmethod
+        def turbo_budget_analysis(entries):
+            disagreements, failed_by_node = mod.budget_analysis(entries, benchmark_ids)
+            flat_failed = {
+                nid: (fb.get("cpu", set()) | fb.get("memory", set()))
+                for nid, fb in failed_by_node.items()
+            }
+            return disagreements, flat_failed
+
+        @staticmethod
+        def report_score(report, _scenario_id, _expected, budget_failures):
+            if isinstance(budget_failures, set):
+                bf = {"cpu": budget_failures, "memory": budget_failures}
+            else:
+                bf = budget_failures or {"cpu": set(), "memory": set()}
+            items = {item["bench"]: item for item in mod.benchmarks(report, benchmark_ids)}
+            passed = sum(
+                not mod.benchmark_failed(items.get(bench), bf)
+                for bench in benchmark_ids
+            )
+            return passed, len(benchmark_ids)
+
+        @staticmethod
+        def turbo_passes(item, dimension):
+            return mod.dimension_pass(item, dimension)
+
+        @staticmethod
+        def turbo_ratio(item, dimension):
+            m = mod.measurements(item)
+            if dimension == "cpu":
+                return (1.0 + m["cpu_delta_raw"]) if m["cpu_delta_raw"] is not None else None
+            return (1.0 + m["mem_delta_raw"]) if m["mem_delta_raw"] is not None else None
+
+    return Compat()
 
 
 def quantiles(values, qs=(0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1.0)):
@@ -165,15 +214,17 @@ def main():
         rows = sorted(rows, key=key, reverse=True)[: args.top]
         print(f"\ntop {label}:")
         for it in rows:
-            print(f"  ratio {key(it):8.2f}  cpu_us {it['cpu_us']:10.1f} flat_us {it['flat_us']:9.1f} "
+            flat_us = it.get("flat_us") or 0.0
+            size_bytes = it.get("size_bytes") or 0
+            print(f"  ratio {key(it):8.2f}  cpu_us {it['cpu_us']:10.1f} flat_us {flat_us:9.1f} "
                   f"budget_cpu {it['budget_cpu']:>12} mem_bytes {it['mem_bytes']:>12.0f} budget_mem {it['budget_mem']:>9} "
-                  f"size {it['size_bytes']:>6}  {it['bench'][:20]}..{it['bench'][-30:]}")
+                  f"size {size_bytes:>6}  {it['bench'][:20]}..{it['bench'][-30:]}")
     ok = [i for i in items if not i.get("error")]
     top("cpu offenders", ok, lambda i: b.turbo_ratio(i, "cpu") or 0)
     top("memory offenders", ok, lambda i: b.turbo_ratio(i, "memory") or 0)
 
     # Size dependence: does the failing share move with script size or budget?
-    if ok:
+    if ok and all("size_bytes" in i for i in ok):
         sizes = sorted(i["size_bytes"] for i in ok)
         cuts = [sizes[int(len(sizes) * f)] for f in (0.25, 0.5, 0.75)]
         print(f"\ncpu fail share by size quartile (cut points {cuts}):")
@@ -185,6 +236,7 @@ def main():
         for qi in sorted(buckets):
             f, t = buckets[qi]
             print(f"  quartile {qi}: {f}/{t} cpu fails ({100.0 * f / t:.1f}%)")
+    if ok:
         bud = sorted(i["budget_cpu"] for i in ok)
         cuts = [bud[int(len(bud) * f)] for f in (0.25, 0.5, 0.75)]
         print(f"cpu fail share by budget_cpu quartile (cut points {cuts}):")

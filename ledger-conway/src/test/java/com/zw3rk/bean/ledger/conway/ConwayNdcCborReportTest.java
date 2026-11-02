@@ -76,7 +76,7 @@ class ConwayNdcCborReportTest {
     // the harness's own mappings: the rules that have a production encoder are ROUND_TRIP
     // (ConwayEncoders, NDC-13), so the dataset ratchet and this report run the same table
     EraResult result =
-        EraCheck.run(cfg, "conway", ConwayCborDatasetMappings::rules, System.out::println);
+        EraCheck.run(cfg, "conway", ConwayCborDatasetMappings::ndcRules, System.out::println);
 
     Path file = CborPragmaReport.write(result, reportDir, Instant.now());
 

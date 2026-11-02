@@ -32,8 +32,27 @@ verify_git() { # name dir pin
     || die "$name at $dir differs from commit $pin; run \`make ndc-fetch\`"
 }
 
+ndc_zstd() {
+  local bin
+  if command -v zstd >/dev/null 2>&1; then
+    bin=zstd
+  else
+    bin=$(cd "$repo" && nix develop -c sh -c 'command -v zstd' 2>/dev/null | tail -1)
+    [ -x "$bin" ] || die "no zstd on PATH or in the dev shell"
+  fi
+  "$bin" "$@"
+}
+
+verify_uplc() {
+  local d=$cache/uplc-conformance f=$cache/uplc-conformance/uplc-conformance.tar.zst
+  [ -f "$f" ] && [ -d "$d/cost-models" ] || die "no uplc-conformance corpus at $d; run \`make ndc-fetch\`"
+  [ -f "$d/.verified-sha256" ] \
+    && [ "$(tr -d '[:space:]' < "$d/.verified-sha256")" = "$UPLC_SHA256" ] \
+    || die "uplc-conformance corpus at $d is not verified against the pin; run \`make ndc-fetch\`"
+}
+
 verify_turbo() {
-  local f=$cache/turbo/turbo.tar.xz
+  local f=$cache/turbo/turbo.tar.zst
   [ -f "$f" ] || die "no turbo corpus at $f; run \`make ndc-fetch\`"
   [ -f "$cache/turbo/.verified-sha256" ] \
     && [ "$(tr -d '[:space:]' < "$cache/turbo/.verified-sha256")" = "$TURBO_SHA256" ] \
@@ -43,7 +62,7 @@ verify_turbo() {
 verify_all() {
   "$repo/conformance/cbor-dataset/fetch.sh" --verify >/dev/null
   verify_git pragma "$cache/pragma" "$PRAGMA_PIN"
-  verify_git amaru "$cache/amaru" "$AMARU_PIN"
+  verify_uplc
   if [ "${NDC_SKIP_TURBO:-0}" != 1 ]; then verify_turbo; fi
 }
 
@@ -75,26 +94,46 @@ fetch_git() { # name dir url pin [sparse paths...]
   verify_git "$name" "$dir" "$pin"
 }
 
-fetch_turbo() {
-  local d=$cache/turbo got
+fetch_uplc() {
+  local d=$cache/uplc-conformance f=$cache/uplc-conformance/uplc-conformance.tar.zst got
   guard "$d" .verified-sha256
   mkdir -p "$d"
-  if [ -f "$d/turbo.tar.xz" ] && [ "$(shasum -a 256 "$d/turbo.tar.xz" | cut -d' ' -f1)" = "$TURBO_SHA256" ]; then
+  if [ -f "$f" ] && [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$UPLC_SHA256" ]; then
+    echo "ndc-fetch: uplc-conformance tarball already present"
+  else
+    echo "ndc-fetch: fetching the uplc-conformance corpus from $UPLC_URL"
+    rm -rf "$d"; mkdir -p "$d"
+    curl -sS -fL --retry 3 -o "$f.part" "$UPLC_URL"
+    mv "$f.part" "$f"
+  fi
+  got=$(shasum -a 256 "$f" | cut -d' ' -f1)
+  [ "$got" = "$UPLC_SHA256" ] || { rm -f "$f"; die "uplc-conformance corpus sha256 $got, pin $UPLC_SHA256"; }
+  if [ ! -d "$d/cost-models" ]; then
+    ndc_zstd -dc "$f" | tar -C "$d" -xf -
+  fi
+  printf '%s\n' "$UPLC_SHA256" > "$d/.verified-sha256"
+}
+
+fetch_turbo() {
+  local d=$cache/turbo f=$cache/turbo/turbo.tar.zst got
+  guard "$d" .verified-sha256
+  mkdir -p "$d"
+  if [ -f "$f" ] && [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" = "$TURBO_SHA256" ]; then
     echo "ndc-fetch: turbo corpus already present"
   else
     echo "ndc-fetch: fetching the turbo corpus from $TURBO_URL"
-    rm -f "$d/turbo.tar.xz" "$d/.verified-sha256"
-    curl -sS -fL --retry 3 -o "$d/turbo.tar.xz.part" "$TURBO_URL"
-    mv "$d/turbo.tar.xz.part" "$d/turbo.tar.xz"
+    rm -f "$f" "$d/turbo.tar.xz" "$d/.verified-sha256"
+    curl -sS -fL --retry 3 -o "$f.part" "$TURBO_URL"
+    mv "$f.part" "$f"
   fi
-  got=$(shasum -a 256 "$d/turbo.tar.xz" | cut -d' ' -f1)
-  [ "$got" = "$TURBO_SHA256" ] || { rm -f "$d/turbo.tar.xz"; die "turbo corpus sha256 $got, pin $TURBO_SHA256"; }
+  got=$(shasum -a 256 "$f" | cut -d' ' -f1)
+  [ "$got" = "$TURBO_SHA256" ] || { rm -f "$f"; die "turbo corpus sha256 $got, pin $TURBO_SHA256"; }
   printf '%s\n' "$TURBO_SHA256" > "$d/.verified-sha256"
 }
 
 if [ "${1:-}" = "--verify" ]; then
   verify_all
-  echo "ndc-fetch: cache verified (pragma $PRAGMA_PIN, amaru $AMARU_PIN, turbo ${TURBO_SHA256:0:12})"
+  echo "ndc-fetch: cache verified (pragma $PRAGMA_PIN, uplc ${UPLC_SHA256:0:12}, turbo ${TURBO_SHA256:0:12})"
   exit 0
 fi
 
@@ -102,9 +141,7 @@ fi
 "$repo/conformance/cbor-dataset/fetch.sh" --verify >/dev/null 2>&1 || "$repo/conformance/cbor-dataset/fetch.sh"
 ( verify_git pragma "$cache/pragma" "$PRAGMA_PIN" ) 2>/dev/null \
   || fetch_git pragma "$cache/pragma" "$PRAGMA_URL" "$PRAGMA_PIN"
-# shellcheck disable=SC2086
-( verify_git amaru "$cache/amaru" "$AMARU_PIN" ) 2>/dev/null \
-  || fetch_git amaru "$cache/amaru" "$AMARU_URL" "$AMARU_PIN" $AMARU_PATHS
+( verify_uplc ) 2>/dev/null || fetch_uplc
 if [ "${NDC_SKIP_TURBO:-0}" != 1 ]; then fetch_turbo; fi
 verify_all
 echo "ndc-fetch: fetched and verified every pin"

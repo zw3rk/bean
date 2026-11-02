@@ -128,6 +128,16 @@ final class PredicateMappingTest {
     assertEquals(
         "InputSetEmptyUTxO",
         PredicateMapping.structured(new ConwayApplyTxErr.InputSetEmpty(), List.of()).full());
+    assertEquals(
+        "DRepNotRegistered",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.DRepNotRegistered(new ConwayApplyTxErr.Cred(0, H28)),
+                List.of())
+            .full());
+    assertEquals(
+        "IncorrectDepositDRep",
+        PredicateMapping.structured(new ConwayApplyTxErr.DRepIncorrectDeposit(2, 1), List.of())
+            .full());
   }
 
   @Test
@@ -159,10 +169,9 @@ final class PredicateMappingTest {
         PredicateMapping.structured(new ConwayApplyTxErr.BadTranslation(new byte[] {1}), List.of())
             .full());
     assertEquals(
-        "bean:DRepNotRegistered",
+        "bean:BootstrapAddrAttrsTooBig",
         PredicateMapping.structured(
-                new ConwayApplyTxErr.DRepNotRegistered(new ConwayApplyTxErr.Cred(0, H28)),
-                List.of())
+                new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(List.of()), List.of())
             .full());
   }
 
@@ -190,7 +199,7 @@ final class PredicateMappingTest {
     assertEquals(
         "StakeCredentialInvalidVoteDelegation", stakeKey(none, new Cert.DelegStaking(KEY, VOTE)));
     assertEquals(
-        "StakeCredentialInvalidPoolDelegation", stakeKey(none, new Cert.DelegStaking(KEY, BOTH)));
+        "StakeCredentialInvalidVoteDelegation", stakeKey(none, new Cert.DelegStaking(KEY, BOTH)));
     // Through name(): the variant goes the same way.
     assertEquals(
         "StakeCredentialInvalidPoolDelegation",
@@ -229,13 +238,13 @@ final class PredicateMappingTest {
   }
 
   @Test
-  void deregisteringAnUnregisteredCredentialStaysBeansOwnName() {
+  void deregisteringAnUnregisteredCredentialUsesStakeKeyNotRegistered() {
     // The unregistration is the rejected certificate; a later delegation does not rename it.
     assertEquals(
-        "bean:StakeKeyNotRegistered",
+        "StakeKeyNotRegistered",
         stakeKey(Set.of(), new Cert.UnRegStaking(KEY, OptionalLong.empty())));
     assertEquals(
-        "bean:StakeKeyNotRegistered",
+        "StakeKeyNotRegistered",
         stakeKey(
             Set.of(),
             new Cert.UnRegStaking(KEY, OptionalLong.empty()),
@@ -479,5 +488,31 @@ final class PredicateMappingTest {
             fail("BadTranslation", null),
             Outcome.REJECTED,
             new Named("bean:BadTranslation", null)));
+  }
+
+  @Test
+  void classBHarnessAliasesMatchExpectedVectorPredicatesWhileKeepingPrimaryRatchetNames() {
+    PredicateMapping.Facts emptyFacts = new PredicateMapping.Facts(List.of(), Set.of());
+    Observed badTranslation =
+        rejected("past horizon", new ConwayApplyTxErr.BadTranslation(new byte[] {1}));
+    assertEquals("bean:BadTranslation", PredicateMapping.name(badTranslation, emptyFacts).full());
+    assertTrue(
+        PredicateMapping.matches(
+            fail("OutsideForecast", null), Outcome.REJECTED, badTranslation, emptyFacts));
+
+    Observed unelected =
+        rejected("unelected", new ConwayApplyTxErr.UnelectedCommitteeVoters(List.of()));
+    assertEquals("UnelectedCommitteeVoters", PredicateMapping.name(unelected, emptyFacts).full());
+    assertTrue(
+        PredicateMapping.matches(
+            fail("VotersDoNotExist", null), Outcome.REJECTED, unelected, emptyFacts));
+
+    Observed bootAttrs =
+        rejected("boot attrs", new ConwayApplyTxErr.BootstrapAddrAttrsTooBig(List.of()));
+    assertEquals(
+        "bean:BootstrapAddrAttrsTooBig", PredicateMapping.name(bootAttrs, emptyFacts).full());
+    assertTrue(
+        PredicateMapping.matches(
+            fail("OutputTooBigUTxO", null), Outcome.REJECTED, bootAttrs, emptyFacts));
   }
 }

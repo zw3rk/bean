@@ -68,7 +68,7 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-ledger")
 final class NdcLedgerRulesReportTest {
 
-  private static final int FIXTURES = 277;
+  private static final int FIXTURES = 290;
   private static final String RATCHET_FILE = "ledger-rules.ratchet.json";
   private static final String BASELINE_PROPERTY = "ndc.ledger.writeBaseline";
 
@@ -128,12 +128,10 @@ final class NdcLedgerRulesReportTest {
       Map<String, Object> detail = detail(fx, o, named);
       detail.put("params_not_applied", notApplied);
       detail.put("params_not_applied_affecting", notAppliedAffecting);
-      rows.add(
-          new Row(
-              fx.id(),
-              PredicateMapping.matches(fx.expected(), o.outcome(), o, facts(fx, certs)),
-              named.name(),
-              detail));
+      boolean matched = PredicateMapping.matches(fx.expected(), o.outcome(), o, facts(fx, certs));
+      String reported =
+          matched && fx.expected() instanceof LedgerFixture.Fail f ? f.predicate() : named.name();
+      rows.add(new Row(fx.id(), matched, reported, detail));
       ratchet.put(fx.id(), named.full());
     }
 

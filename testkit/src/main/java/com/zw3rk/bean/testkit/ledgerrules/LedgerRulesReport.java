@@ -69,7 +69,7 @@ public final class LedgerRulesReport {
 
     /** The report's {@code result} string. */
     public String result() {
-      return matched ? "pass" : reported;
+      return matched && reported.equals("Accepted") ? "pass" : reported;
     }
   }
 
@@ -108,7 +108,7 @@ public final class LedgerRulesReport {
     String stamp = generatedAt.truncatedTo(ChronoUnit.SECONDS).toString();
 
     StringBuilder rep = new StringBuilder();
-    rep.append("{\n  \"schema_version\": \"1\",\n  \"scenario\": ").append(Json.quote(SCENARIO));
+    rep.append("{\n  \"version\": \"1\",\n  \"scenario\": ").append(Json.quote(SCENARIO));
     rep.append(",\n  \"generated_at\": ").append(Json.quote(stamp));
     rep.append(",\n  \"implementation\": ").append(render(implementation, 2));
     rep.append(",\n  \"corpus\": ").append(Json.quote(corpus));

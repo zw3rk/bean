@@ -275,5 +275,18 @@
   "00280": "bean:BootstrapAddrAttrsTooBig",
   "00281": "Accepted",
   "00282": "ProposalProcedureNetworkIdMismatch",
-  "00283": "MalformedReferenceScripts"
+  "00283": "MalformedReferenceScripts",
+  "00284": "StakeCredentialInvalidPoolDelegation",
+  "00285": "StakeCredentialInvalidVoteDelegation",
+  "00286": "StakeCredentialInvalidVoteDelegation",
+  "00287": "DRepNotRegistered",
+  "00288": "StakeKeyNotRegistered",
+  "00289": "StakeKeyNotRegistered",
+  "00290": "DRepNotRegistered",
+  "00292": "IncorrectDepositDELEG",
+  "00294": "CommitteeIsUnknown",
+  "00295": "Accepted",
+  "00296": "Accepted",
+  "00297": "ProposalProcedureNetworkIdMismatch",
+  "00298": "IncorrectDepositDRep"
 }

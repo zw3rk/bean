@@ -15,12 +15,29 @@ Idempotent: SUBSET_DIR/.key holds sha256(tarball sha256 + id list); a matching k
 tree end the run without reading the tarball. The extracted files come from a corpus that carries no
 licence: SUBSET_DIR lives in the gitignored cache and is never committed.
 """
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
+
+
+@contextlib.contextmanager
+def _open_tar(tarball):
+    if tarball.endswith(".zst"):
+        proc = subprocess.Popen(["zstd", "-dc", tarball], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+                yield tar
+        finally:
+            proc.stdout.close()
+            proc.wait()
+    else:
+        with tarfile.open(tarball, mode="r|*") as tar:
+            yield tar
 
 
 def main(argv):
@@ -52,7 +69,7 @@ def main(argv):
     os.makedirs(subset)
     wanted = set(ids)
     epoch_of = {}
-    with tarfile.open(tarball, mode="r|xz") as tar:
+    with _open_tar(tarball) as tar:
         for member in tar:
             if not member.isfile():
                 continue

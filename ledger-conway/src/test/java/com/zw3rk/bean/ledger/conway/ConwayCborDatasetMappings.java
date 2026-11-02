@@ -66,9 +66,23 @@ final class ConwayCborDatasetMappings {
 
   /** One mapping per corpus rule. */
   static List<RuleMapping> rules(EraContext ctx) {
+    return rules(ctx, false);
+  }
+
+  /**
+   * One mapping per corpus rule for the Pragma {@code cbor-decoding} report: identical to {@link
+   * #rules(EraContext)}, with standalone {@code auxiliary_data} accepting the non-{@code Annotator}
+   * {@code decodeRecordNamed} outer {@code 9f <metadata> <scripts> ff} framing that the reference
+   * {@code DecCBOR (AlonzoTxAuxData ConwayEra)} instance accepts ({@code Alonzo/TxAuxData.hs:253}).
+   */
+  static List<RuleMapping> ndcRules(EraContext ctx) {
+    return rules(ctx, true);
+  }
+
+  private static List<RuleMapping> rules(EraContext ctx, boolean ndcAuxRecord) {
     int pv = ctx.protocolMajor();
     List<RuleMapping> m = new ArrayList<>();
-    m.add(auxiliaryData(pv));
+    m.add(ndcAuxRecord ? ndcAuxiliaryData(pv) : auxiliaryData(pv));
     m.add(block(pv));
     m.add(certificate(pv));
     m.add(costModels());
@@ -289,6 +303,38 @@ final class ConwayCborDatasetMappings {
         input -> {
           DecodedTransaction t = wire(input, tx(MIN_BODY, hex("a0"), input), pv);
           return t.rawAuxiliaryData();
+        },
+        REJECTS);
+  }
+
+  /**
+   * Standalone {@code auxiliary_data} for the Pragma {@code cbor-decoding} report: the reference
+   * corpus tests {@code DecCBOR (AlonzoTxAuxData ConwayEra)} (non-{@code Annotator}), which reads
+   * the outer 2-element {@code [metadata, native_scripts]} record with {@code decodeRecordNamed}
+   * ({@code Alonzo/TxAuxData.hs:253-257}), accepting {@code 9f <metadata> <scripts> ff}, while
+   * keeping Conway version-9 {@code Annotator} rules on the nested {@code Timelock} native scripts.
+   */
+  private static RuleMapping ndcAuxiliaryData(int pv) {
+    return RuleMapping.roundTrip(
+        "auxiliary_data",
+        TX_ENTRY + "; auxiliary_data is the 4th element (outer decodeRecordNamed)",
+        input -> {
+          requireSingleItem(input);
+          byte[] envelopeAux = input;
+          if (input.length >= 2 && (input[0] & 0xFF) == 0x9F && (input[1] & 0xFF) != 0xFF) {
+            CborReader r = new CborReader(MemorySegment.ofArray(input));
+            r.readArrayHeader();
+            r.skipValue();
+            r.skipValue();
+            if (!r.tryReadBreak() || r.hasRemaining()) {
+              throw new IllegalStateException("auxiliary_data record must have 2 elements");
+            }
+            envelopeAux = new byte[input.length - 1];
+            envelopeAux[0] = (byte) 0x82;
+            System.arraycopy(input, 1, envelopeAux, 1, input.length - 2);
+          }
+          wire(envelopeAux, tx(MIN_BODY, hex("a0"), envelopeAux), pv);
+          return input;
         },
         REJECTS);
   }

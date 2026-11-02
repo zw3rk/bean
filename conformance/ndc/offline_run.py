@@ -11,6 +11,7 @@ socket.create_connection, socket.getaddrinfo and socket.socket.connect/connect_e
 is appended to <attempts-log> BEFORE it is refused, because build.py catches exceptions per node
 and would otherwise swallow it; the exit status is 1 when the log is non-empty.
 """
+import os
 import runpy
 import socket
 import sys
@@ -39,6 +40,7 @@ def main():
     socket.socket.connect_ex = blocked("socket.connect_ex")
 
     sys.argv = [script] + sys.argv[3:]
+    sys.path.insert(0, os.path.dirname(os.path.abspath(script)))
     status = 0
     try:
         runpy.run_path(script, run_name="__main__")

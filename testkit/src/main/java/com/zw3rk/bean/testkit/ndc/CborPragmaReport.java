@@ -194,7 +194,7 @@ public final class CborPragmaReport {
         result.divergences().isEmpty() && strict.actualSum() == strict.expectedSum();
     StringBuilder b = new StringBuilder(1 << 16);
     b.append("{\n");
-    b.append("  \"schema_version\": \"1\",\n");
+    b.append("  \"version\": \"1\",\n");
     b.append("  \"scenario\": ").append(quote(SCENARIO)).append(",\n");
     b.append("  \"generated_at\": ")
         .append(quote(generatedAt.truncatedTo(ChronoUnit.SECONDS).toString()))

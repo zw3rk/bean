@@ -45,7 +45,7 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-ledger")
 final class NdcLedgerFixtureLoadSmokeTest {
 
-  private static final int FIXTURES = 277;
+  private static final int FIXTURES = 290;
 
   private static List<LedgerFixture> loaded;
 
@@ -61,9 +61,9 @@ final class NdcLedgerFixtureLoadSmokeTest {
     Path root = FixtureRoot.fromSystemProperties();
     List<LedgerFixture> fixtures = all();
     assertEquals(FIXTURES, fixtures.size());
-    // Ids are five-digit and strictly increasing; the pinned corpus runs 00001..00283 with gaps.
+    // Ids are five-digit and strictly increasing; the pinned corpus runs 00001..00298 with gaps.
     assertEquals("00001", fixtures.get(0).id());
-    assertEquals("00283", fixtures.get(fixtures.size() - 1).id());
+    assertEquals("00298", fixtures.get(fixtures.size() - 1).id());
     for (int i = 1; i < fixtures.size(); i++) {
       assertTrue(fixtures.get(i - 1).id().compareTo(fixtures.get(i).id()) < 0);
     }
@@ -96,15 +96,15 @@ final class NdcLedgerFixtureLoadSmokeTest {
             .filter(f -> f.expected() instanceof LedgerFixture.DecodingFailure)
             .count();
     long fail = fixtures.stream().filter(f -> f.expected() instanceof LedgerFixture.Fail).count();
-    assertEquals(114, pass);
+    assertEquals(116, pass);
     assertEquals(3, decode);
-    assertEquals(160, fail);
+    assertEquals(171, fail);
     assertEquals(
-        42, fixtures.stream().filter(f -> !f.initialState().committee().isEmpty()).count());
+        44, fixtures.stream().filter(f -> !f.initialState().committee().isEmpty()).count());
     assertEquals(
         65, fixtures.stream().filter(f -> !f.initialState().proposals().isEmpty()).count());
     assertEquals(5, fixtures.stream().filter(f -> !f.initialState().roots().isEmpty()).count());
-    assertEquals(5, fixtures.stream().filter(f -> f.initialState().guardrail() != null).count());
+    assertEquals(7, fixtures.stream().filter(f -> f.initialState().guardrail() != null).count());
     assertEquals(
         2,
         fixtures.stream()
