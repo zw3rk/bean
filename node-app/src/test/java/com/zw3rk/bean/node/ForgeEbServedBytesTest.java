@@ -23,6 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.consensus.leios.EbForge;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -32,6 +36,8 @@ import com.zw3rk.bean.node.forge.ForgeEbCap;
 import com.zw3rk.bean.node.forge.ForgeEbComposition;
 import com.zw3rk.bean.node.forge.ForgeEbSizeRange;
 import com.zw3rk.bean.node.leios.LeiosProducerNotifier;
+import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosTestStake;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -83,6 +89,7 @@ class ForgeEbServedBytesTest {
 
   @AfterEach
   void restore() {
+    LeiosPrototype.resetForTesting();
     for (Map.Entry<String, String> e : saved.entrySet()) {
       if (e.getValue() == null) {
         System.clearProperty(e.getKey());
@@ -225,6 +232,7 @@ class ForgeEbServedBytesTest {
       long drawn = range.drawnAt(slot);
       assertTrue(servedSum(kept) <= drawn, "slot " + slot + ": " + servedSum(kept) + " > " + drawn);
       assertEquals(servedSum(kept), comp.appliedAt(slot).keptBytes(), "kept bytes are served");
+      assertEquals(range.appliedAt(slot), ProducerWiring.appliedEbBytesAt(slot));
     }
   }
 
@@ -254,6 +262,10 @@ class ForgeEbServedBytesTest {
       assertTrue(kept.size() <= targetTxs);
       assertEquals(sum, comp.appliedAt(slot).keptBytes());
       assertEquals(0L, ForgeEbSizeRange.shared().drawnAt(slot), "no range draw under joint");
+      assertEquals(
+          targetBytes,
+          ProducerWiring.appliedEbBytesAt(slot),
+          "the adaptive tracker judges a joint EB against its byte target, not 0");
       if (kept.size() == targetTxs || targetBytes - sum <= 2_000) {
         hits++;
       }
@@ -283,5 +295,55 @@ class ForgeEbServedBytesTest {
         new LeiosProducerNotifier(mempool, new LeiosProducerStore(), 1 << 20);
     roomy.forgeFrom(501L, pool(3), 600L, 1 << 20, WireGeneration.W42, 308_000L);
     assertEquals(ebs + 1, LeiosProducerNotifier.protocolTrimmedEbs());
+  }
+
+  /** A producer service at W36 with sizeEb {@code sizeEb} and sizeEbTx 10,000,000. */
+  private static LeiosProducerService producer(long sizeEb) {
+    byte[] pool = new byte[28];
+    for (int i = 0; i < pool.length; i++) {
+      pool[i] = (byte) i;
+    }
+    Mempool mempool = new Mempool(Map.of(), new ProtocolParams(0, 0), -1, 1 << 20);
+    return LeiosProducerService.build(
+            0,
+            LeiosTestStake.DEVNET_EPOCHS,
+            LeiosTestStake.keyed(List.of(new PoolStake(pool, 100))),
+            LeiosTestStake.operators(List.of(pool)),
+            List.of(pool),
+            new LeiosParams(2, 20, 40, 90_000, sizeEb, 10_000_000, 1, 1, 3, 4),
+            mempool,
+            new LeiosProducerStore())
+        .orElseThrow();
+  }
+
+  @Test
+  void theProducerWiringInstallsTheForgeGenerationsClosureForm() {
+    LeiosPrototype.resetForTesting();
+    LeiosProducerService svc = producer(308_000L);
+    ProducerWiring.installEbCapSources(svc);
+    Mempool.Tx dij = dijkstra(9, 4);
+    long slot = 1_000L;
+    // W36 (unarmed, demo wire W36): the standalone envelope, no references bound.
+    assertEquals(WireGeneration.W36, svc.demoWireGeneration());
+    assertEquals(false, svc.forgeServesBlockInclusion());
+    assertEquals(dij.size(), ForgeEbCap.servedSize(dij));
+    assertEquals(0L, ForgeEbComposition.referencesCapacityAt(slot));
+    assertEquals(10_000_000L, ForgeEbComposition.bytesCeilingAt(slot), "the live sizeEbTx");
+    // W41 demo wire: still the envelope, now with the references capacity.
+    svc.setDemoWireGeneration(WireGeneration.W41);
+    assertEquals(false, svc.forgeServesBlockInclusion());
+    assertEquals(dij.size(), ForgeEbCap.servedSize(dij));
+    assertEquals(
+        EbForge.w41ReferencesCapacity(308_000L), ForgeEbComposition.referencesCapacityAt(slot));
+    // W42 armed: the block-inclusion form, one byte more for a 3-element envelope.
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    assertEquals(true, svc.forgeServesBlockInclusion());
+    assertEquals(dij.size() + 1L, ForgeEbCap.servedSize(dij));
+    assertEquals(served(dij), ForgeEbCap.servedSize(dij), "the splice the closure serves");
+    // A W42 demo wire on an unarmed node serves the block form too.
+    LeiosPrototype.resetForTesting();
+    svc.setDemoWireGeneration(WireGeneration.W42);
+    assertEquals(true, svc.forgeServesBlockInclusion());
+    assertEquals(dij.size() + 1L, ForgeEbCap.servedSize(dij));
   }
 }

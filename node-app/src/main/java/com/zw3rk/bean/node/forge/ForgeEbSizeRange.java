@@ -234,7 +234,9 @@ public final class ForgeEbSizeRange {
 
   /** Prometheus text. */
   public String prometheus() {
-    return "# HELP bean_forge_eb_drawn_limit_bytes The last drawn EB closure byte limit\n"
+    return "# HELP bean_forge_eb_drawn_limit_bytes The last drawn EB closure byte limit"
+        + " (ebClosureBytesRange; not drawn under ebComposition=joint, see"
+        + " bean_forge_eb_target_bytes)\n"
         + "# TYPE bean_forge_eb_drawn_limit_bytes gauge\n"
         + "bean_forge_eb_drawn_limit_bytes "
         + lastDrawn

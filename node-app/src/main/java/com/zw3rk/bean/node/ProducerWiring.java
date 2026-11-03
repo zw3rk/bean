@@ -23,7 +23,6 @@ import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -32,6 +31,7 @@ import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -2621,6 +2621,21 @@ final class ProducerWiring {
     return kept;
   }
 
+  /**
+   * Install the live Leios sources the EB caps read: the sizeEbTx the ebClosureBytesRange and joint
+   * draws are clamped to, the references capacity, and the closure form the caps count bytes in
+   * (W42 block inclusion or the standalone envelope). The first two carry the w44
+   * adaptive-endorsement scale (exactly 1 unless it applies).
+   */
+  static void installEbCapSources(com.zw3rk.bean.node.leios.LeiosProducerService leios) {
+    com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::sizeEbTxAt));
+    com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::ebReferencesCapacityAt));
+    com.zw3rk.bean.node.forge.ForgeEbCap.setBlockInclusionSource(
+        leios::forgeServesBlockInclusion);
+  }
+
   /** {@code -Dcardano.bean.forge.ebAdaptive.upstream.trace}: per-sample and per-forge lines. */
   private static final boolean UPSTREAM_TRACE =
       Boolean.getBoolean(
@@ -2856,12 +2871,7 @@ final class ProducerWiring {
             leios::ebAdaptiveSize,
             System::currentTimeMillis);
     // The byte cap an own EB was forged under (the drawn size limit), by announce slot.
-    tracker.setAppliedBytesAtSlot(
-        slot -> {
-          com.zw3rk.bean.node.forge.ForgeEbSizeRange r =
-              com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
-          return r == null ? 0L : r.appliedAt(slot);
-        });
+    tracker.setAppliedBytesAtSlot(ProducerWiring::appliedEbBytesAt);
     // The tx cap an own EB was forged under when a tx-count range drew it (0 = the controller's).
     tracker.setAppliedTxsAtSlot(
         slot -> {
@@ -2870,6 +2880,22 @@ final class ProducerWiring {
           return composition == null ? 0L : composition.appliedTxsAt(slot);
         });
     leios.setEbAdaptive(tracker);
+  }
+
+  /**
+   * The byte cap an own EB at {@code slot} was forged under: the ebClosureBytesRange cap applied,
+   * else the joint point's byte target (joint mode draws no range), else 0 (none).
+   */
+  static long appliedEbBytesAt(long slot) {
+    com.zw3rk.bean.node.forge.ForgeEbSizeRange r =
+        com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+    long applied = r == null ? 0L : r.appliedAt(slot);
+    if (applied > 0) {
+      return applied;
+    }
+    com.zw3rk.bean.node.forge.ForgeEbComposition c =
+        com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+    return c == null ? 0L : c.targetBytesAt(slot);
   }
 
   private static void submitForgeBodyTelemetry(
@@ -4255,16 +4281,7 @@ final class ProducerWiring {
       // onset (the slot clock above), as upstream's vote timer and its `now > deadline` TooLate.
       leios.setVoteWallClock(System::currentTimeMillis);
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
-      // The ebClosureBytesRange draw is clamped to the live sizeEbTx of the forge epoch. Both
-      // sources carry the w44 adaptive-endorsement scale (exactly 1 unless it applies).
-      com.zw3rk.bean.node.forge.ForgeEbSizeRange.setProtocolMaxSource(
-          com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::sizeEbTxAt));
-      com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
-          com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(
-              leios::ebReferencesCapacityAt));
-      // The EB caps count the bytes the closure serves, in the forge generation's form.
-      com.zw3rk.bean.node.forge.ForgeEbCap.setBlockInclusionSource(
-          leios::forgeServesBlockInclusion);
+      installEbCapSources(leios);
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

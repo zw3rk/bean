@@ -553,7 +553,10 @@ public final class ForgeEbComposition {
         .append(countDraws)
         .append('\n');
     if (joint) {
-      sb.append("# HELP bean_forge_eb_target_bytes The last drawn joint EB closure-bytes target\n")
+      sb.append(
+              "# HELP bean_forge_eb_target_bytes The last drawn joint EB closure-bytes target"
+                  + " (under joint it replaces bean_forge_eb_drawn_limit_bytes, which is not"
+                  + " drawn)\n")
           .append("# TYPE bean_forge_eb_target_bytes gauge\n")
           .append("bean_forge_eb_target_bytes ")
           .append(lastTargetBytes)
@@ -844,8 +847,18 @@ public final class ForgeEbComposition {
       int i = (int) (pick & 0xFFFFFFFFL);
       long r = EbForge.referenceBytes(sizes[i]);
       if (refsCapacity > 0 && refs + r > refsCapacity) {
-        bound = Bound.REFS;
-        break;
+        // A reference costs less for a smaller tx (its size has a shorter CBOR head): fall back to
+        // the smallest ready one, which fits the bytes left whenever the pick did.
+        long smallest = ready.first();
+        int j = (int) (smallest & 0xFFFFFFFFL);
+        long rj = EbForge.referenceBytes(sizes[j]);
+        if (refs + rj > refsCapacity) {
+          bound = Bound.REFS;
+          break;
+        }
+        pick = smallest;
+        i = j;
+        r = rj;
       }
       ready.remove(pick);
       chosen.add(candidates.get(i));

@@ -415,7 +415,8 @@ public final class LeiosProducerNotifier {
   /**
    * Count and log a reserved EB that {@link EbForge#forge} packed short of what it was offered: a
    * protocol cap (sizeEbTx, the references capacity, the per-EB tx ceiling) cut the offer, which
-   * the EB caps upstream of the notifier did not foresee. Silent before; now one line per EB.
+   * the EB caps upstream of the notifier did not foresee. Silent before; now one line per EB,
+   * written off the reservation path.
    */
   private static void noteProtocolTrim(
       long slot, Selected s, long maxEbTxBytes, long maxReferencesBytes) {
@@ -448,18 +449,25 @@ public final class LeiosProducerNotifier {
                       + TRIMMED_BYTES.get()
                       + "\n");
     }
-    LOG.log(
-        System.Logger.Level.INFO,
-        String.format(
-            "✂️  eb-protocol-trim: slot=%d offered=%d/%dB packed=%d/%dB maxEbTxBytes=%d"
-                + " maxReferencesBytes=%d",
-            slot,
-            s.offeredTxs(),
-            s.offeredBytes(),
-            packed,
-            packedBytes,
-            maxEbTxBytes,
-            maxReferencesBytes));
+    // Called under this monitor on the reservation path: only the counters are bumped here; the
+    // line is built from captured values and written off-thread by the forge telemetry drain.
+    final int offered = s.offeredTxs();
+    final long offeredBytes = s.offeredBytes();
+    ForgePhaseTimers.asyncSink()
+        .submit(
+            () ->
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "✂️  eb-protocol-trim: slot=%d offered=%d/%dB packed=%d/%dB"
+                            + " maxEbTxBytes=%d maxReferencesBytes=%d",
+                        slot,
+                        offered,
+                        offeredBytes,
+                        packed,
+                        packedBytes,
+                        maxEbTxBytes,
+                        maxReferencesBytes)));
   }
 
   /**

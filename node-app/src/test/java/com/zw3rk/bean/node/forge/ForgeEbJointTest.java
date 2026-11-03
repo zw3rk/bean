@@ -364,4 +364,64 @@ class ForgeEbJointTest {
     assertSafe(items, with, 25, 30_000, 0);
     assertTrue(with.items().stream().anyMatch(i -> i.id().equals("big")));
   }
+
+  /** A candidate with exact spent and read-only inputs (reference inputs, collateral). */
+  private record Io(String id, long size, List<String> spends, List<String> reads) {}
+
+  private static Selection<Io> jointIo(List<Io> items, long n, long b) {
+    return ForgeEbComposition.select(
+        items,
+        Policy.JOINT,
+        n,
+        b,
+        0,
+        Io::size,
+        i -> List.of(i.id()),
+        i -> List.of(),
+        Io::spends,
+        Io::reads,
+        i -> false);
+  }
+
+  @Test
+  void aReaderPrecedesTheLaterSpenderOfItsInputUnderTheJointWalk() {
+    // The reader is far from the wanted mean and the spender right on it, but the spender may only
+    // follow the reader; when the reader does not fit, the spender is never taken.
+    Io reader = new Io("reader", 15_000, List.of("a#0"), List.of("x#0"));
+    Io spender = new Io("spender", 230, List.of("x#0"), List.of());
+    List<Io> items = new ArrayList<>(List.of(reader, spender));
+    for (int i = 0; i < 10; i++) {
+      items.add(new Io("free" + i, 230, List.of("f" + i + "#0"), List.of()));
+    }
+    Selection<Io> tight = jointIo(items, 11, 5_000);
+    assertTrue(tight.items().stream().noneMatch(i -> i.id().equals("spender")), ids(tight));
+    assertTrue(tight.items().stream().noneMatch(i -> i.id().equals("reader")));
+    Selection<Io> roomy = jointIo(items, 12, 20_000);
+    List<String> order = roomy.items().stream().map(Io::id).toList();
+    assertTrue(order.contains("spender"), order.toString());
+    assertTrue(order.indexOf("reader") < order.indexOf("spender"), order.toString());
+  }
+
+  private static String ids(Selection<Io> s) {
+    return s.items().stream().map(Io::id).toList().toString();
+  }
+
+  @Test
+  void aReferenceThatDoesNotFitFallsBackToTheSmallestReadyTx() {
+    // 300 B costs 37 reference bytes, 100 B and 120 B cost 36. Room for two 36-byte references.
+    Item a = new Item("a", 300, List.of(), false);
+    Item b = new Item("b", 100, List.of(), false);
+    Item c = new Item("c", 120, List.of(), false);
+    assertEquals(37L, EbForge.referenceBytes(300));
+    assertEquals(36L, EbForge.referenceBytes(100));
+    Selection<Item> s = joint(List.of(a, b, c), 2, 420, 72);
+    // Step 1 wants 210: c (120) and a (300) tie, the smaller wins. Step 2 wants 300 = a, whose
+    // reference no longer fits; b's does.
+    assertEquals(List.of("c", "b"), s.items().stream().map(Item::id).toList());
+    assertEquals(Bound.TXS, s.bound());
+    // Nothing smaller fits either: the references bound.
+    Selection<Item> none = joint(List.of(a, c), 2, 420, 72);
+    assertEquals(1, none.items().size());
+    assertEquals(Bound.REFS, none.bound());
+  }
 }
