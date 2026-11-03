@@ -21,20 +21,22 @@ package com.zw3rk.bean.node.forge;
  * long before the slot boundary its pre-build must start so it is done at the boundary.
  *
  * <p>The lead is the configured base ({@code -Dcardano.bean.forge.prebuildMs}, default 400) or,
- * when the recent builds need more, the slowest of the last {@value #WINDOW} measured builds plus a
- * {@value #MARGIN_PCT}% and {@value #MARGIN_MS} ms margin, never more than {@code
- * -Dcardano.bean.forge.prebuildMaxLeadMs} (default {@value #DEFAULT_MAX_LEAD_MS}). It only ever
- * starts a build earlier; a build is still invalidated by every key component (tip, mempool, epoch,
- * ...) that moves while or after it runs, so a longer lead trades one failure (a build still
- * running at the boundary, {@code miss(inflight)}) for more exposure to the other (the world moving
- * while it runs, {@code cached nothing: moved while building}).
+ * when the recent builds need more, the {@value #PERCENTILE}th percentile of the last {@value
+ * #WINDOW} measured builds plus a {@value #MARGIN_PCT}% and {@value #MARGIN_MS} ms margin, never
+ * more than {@code -Dcardano.bean.forge.prebuildMaxLeadMs} (default {@value #DEFAULT_MAX_LEAD_MS};
+ * the trigger also caps it below one slot, see {@code ProducerService.prebuildNextLeaderSlot}).
+ * Fewer than {@value #MIN_SAMPLES} builds keep the base. A percentile, not the maximum: one slow
+ * build (a GC pause) leaves the lead alone, where the maximum held it at the cap for the next
+ * {@value #WINDOW} builds of the variant (hours, for the certifying one). It only ever starts a
+ * build earlier; a build is still invalidated by every key component (tip, mempool, epoch, ...)
+ * that moves while or after it runs, so a longer lead trades one failure (a build still running at
+ * the boundary, {@code miss(inflight)}) for more exposure to the other (the world moving while it
+ * runs, {@code cached nothing: moved while building}).
  *
  * <p>Derivation (darwin-2, r26, 18:49-22:46Z on 2026-11-03, 20,000-tx mempool): 60 plain pre-builds
  * took 201-421 ms (median 327), so the 400 ms lead let the slowest one run past the boundary; the
- * certifying EB builds took 234-324 ms. With the default window and margins the lead settles near
- * 421 x 1.2 + 50 = 555 ms. The cap of 1000 ms keeps the start well after the parent of any slot
- * that can certify (its gap is at least 14 one-second slots) and bounds the damage of a
- * pathological build.
+ * certifying EB builds took 234-324 ms. With the default window and margins the plain lead settles
+ * near p75 (~360 ms) x 1.2 + 50 = ~480 ms.
  *
  * <p>Thread-safe; recording and reading are lock-free (one synchronized ring update per build).
  */
@@ -50,6 +52,12 @@ public final class ForgePrebuildLead {
 
   /** How many recent builds the lead is sized from. */
   public static final int WINDOW = 8;
+
+  /** The percentile of the window the lead is sized from. */
+  public static final int PERCENTILE = 75;
+
+  /** Fewer recent builds than this keep the base lead. */
+  public static final int MIN_SAMPLES = 4;
 
   /** Relative margin on the slowest recent build. */
   public static final int MARGIN_PCT = 20;
@@ -103,14 +111,17 @@ public final class ForgePrebuildLead {
     ring[next] = nanos;
     next = (next + 1) % WINDOW;
     filled = Math.min(WINDOW, filled + 1);
-    long slowest = 0L;
-    for (int i = 0; i < filled; i++) {
-      slowest = Math.max(slowest, ring[i]);
+    if (filled < MIN_SAMPLES) {
+      leadMs = baseMs;
+      return;
     }
-    leadMs = leadFor(slowest / 1_000_000L);
+    long[] sorted = java.util.Arrays.copyOf(ring, filled);
+    java.util.Arrays.sort(sorted);
+    int idx = Math.max(0, (filled * PERCENTILE + 99) / 100 - 1);
+    leadMs = leadFor(sorted[idx] / 1_000_000L);
   }
 
-  /** The lead a slowest recent build of {@code slowestMs} asks for, bounded to [base, cap]. */
+  /** The lead a recent build time of {@code slowestMs} asks for, bounded to [base, cap]. */
   long leadFor(long slowestMs) {
     if (!adaptive) {
       return baseMs;

@@ -753,11 +753,12 @@ slot's leader.
   flight`; the certifying variant also logs `skipped: the slot will not certify (<gate>)`. A
   `miss(none)` slot with no such line was never requested (no schedule entry, or the loop reached
   the pre-build with less than half the lead time left).
-- Adaptive lead: the trigger starts a slot's pre-builds `L` ms before its boundary, where `L` is
-  the larger of the two variants' leads: `prebuildMs` until the measured builds need more, then
-  the slowest of the last 8 builds + 20% + 50 ms, at most
-  `-Dcardano.bean.forge.prebuildMaxLeadMs` (default 1000).
-  `-Dcardano.bean.forge.prebuildAdaptiveLead=false` keeps `L = prebuildMs`.
+- Adaptive lead: each variant (plain, certifying) starts at its own lead `L`, the longer one
+  first: `prebuildMs` until the measured builds need more, then the 75th percentile of the last 8
+  builds + 20% + 50 ms (fewer than 4 builds keep `prebuildMs`; one slow build does not move it),
+  at most `-Dcardano.bean.forge.prebuildMaxLeadMs` (default 1000) and never more than one slot
+  less 250 ms. `-Dcardano.bean.forge.prebuildAdaptiveLead=false` keeps `L = prebuildMs`. A pass
+  that reaches the slot with less than `prebuildMs / 2` left starts nothing, whatever `L` is.
 - Certifying variant (`-Dcardano.bean.forge.prebuildCertifying`, default `true`; needs the
   pre-build and a Leios producer): when the tip's EB will likely be certified at the slot (the
   certify decision's gates, asked ahead: announcer, gap, same epoch, closure held, committee
@@ -769,6 +770,11 @@ slot's leader.
   decoded closure only if the closure it holds is the same bytes. A hit tags the certifying tick
   line `prebuilt=hit mode=certify+eb`; a miss builds at the slot as before and tags it
   `prebuilt=miss(<reason>)` (`inflight`, `not-armed`, `parent`, `closure`, or a key reason).
+  The variant is armed only for the tip it was asked about, and a build whose slot was taken
+  meanwhile stops at its next checkpoint and publishes nothing. Metrics:
+  `bean_forge_prebuild_certifying_hits_total` (the pre-built share was used) and
+  `bean_forge_prebuild_certifying_misses_total{reason}`. The per-slot EB size/composition records
+  the `eb-announced` line reads are written by the variant the slot uses, at the slot.
 - A certifying RB builds its own EB (the held set rebased onto the certified closure) at slot
   time, before it signs, unless the certifying variant was pre-built.
   `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off) bounds that build,

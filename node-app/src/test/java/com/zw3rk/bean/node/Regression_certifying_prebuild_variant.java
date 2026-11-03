@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -163,7 +164,8 @@ final class Regression_certifying_prebuild_variant {
     final Built x;
     final Built z;
     final List<byte[]> closureBytes;
-    final AtomicReference<String> tip = new AtomicReference<>("tip-1");
+    // The forge extends the candidate parent: the key's tip is its hash.
+    final AtomicReference<String> tip = new AtomicReference<>(HexFormat.of().formatHex(PARENT));
     final Object reservations = new Object();
     final ProducerWiring.ForgeBody body;
     final AtomicInteger decodes = new AtomicInteger();
@@ -340,6 +342,51 @@ final class Regression_certifying_prebuild_variant {
     assertEquals("eb-cap", k.forEbOnly().firstDifference(otherCap.forEbOnly()));
   }
 
+  /**
+   * (-) A candidate parent that is not the tip the build would extend (the tip moved between the
+   * ahead check and the build) builds nothing.
+   */
+  @Test
+  void aCandidateThatIsNotTheTipBuildsNothing() {
+    Rig r = new Rig();
+    r.tip.set("tip-2");
+    r.certifying.arm(SLOT);
+    assertFalse(r.certifying.cachedForTest());
+    assertEquals(0, r.decodes.get(), "not even decoded");
+  }
+
+  /**
+   * (+) The EB composition record of a slot (what the announced EB's {@code eb-announced} line
+   * reads) is written by the variant the slot USES, at the slot: a pre-build only defers it, so two
+   * variants built for one slot cannot overwrite each other's record.
+   */
+  @Test
+  void onlyTheUsedVariantWritesTheSlotsEbRecord() {
+    String key = com.zw3rk.bean.node.forge.ForgeEbComposition.COUNT_PROPERTY;
+    String saved = System.getProperty(key);
+    System.setProperty(key, "1-9000");
+    try {
+      com.zw3rk.bean.node.forge.ForgeEbComposition comp =
+          com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+      Rig r = new Rig();
+      long slot = 7_777L; // a slot no other test touches in this JVM
+      r.certifying.arm(slot);
+      assertTrue(r.certifying.cachedForTest());
+      assertNull(comp.appliedAt(slot), "the pre-build recorded nothing yet");
+      CertifyingPrebuild.Take take = r.certifying.take(slot, PARENT);
+      assertNotNull(take.hit());
+      stdout(() -> r.body.certifyingEb().replay(take.hit().built()));
+      assertNotNull(comp.appliedAt(slot), "the used variant records at the slot");
+      assertEquals(2, comp.appliedAt(slot).keptTxs(), "its own share: B and Z");
+    } finally {
+      if (saved == null) {
+        System.clearProperty(key);
+      } else {
+        System.setProperty(key, saved);
+      }
+    }
+  }
+
   /** (-) Another parent at the slot (the tip was replaced by a sibling) is a miss. */
   @Test
   void anotherParentAtTheSlotIsAMiss() {
@@ -390,36 +437,17 @@ final class Regression_certifying_prebuild_variant {
   }
 
   /**
-   * (+) The adaptive lead: the configured base until the builds need more, then the slowest of the
-   * recent builds plus 20% and 50 ms, never above the cap; with adaptivity off, always the base.
-   * The trigger's lead is the larger of the two variants'.
+   * (+) Each variant has its own lead (the trigger tests are in ProducerServiceAdaptiveLeadTest):
+   * the certifying lead never raises the plain one.
    */
   @Test
-  void theAdaptiveLeadIsBoundedByTheBaseAndTheCap() {
-    ForgePrebuildLead lead = new ForgePrebuildLead(400, 1000, true);
-    assertEquals(400, lead.leadMs(), "no build measured yet");
-    lead.record(200_000_000L);
-    assertEquals(400, lead.leadMs(), "a fast build never shortens the base");
-    lead.record(421_000_000L);
-    assertEquals(421 + 85 + 50, lead.leadMs(), "darwin-2's slowest r26 pre-build");
-    lead.record(5_000_000_000L);
-    assertEquals(1000, lead.leadMs(), "capped");
-    for (int i = 0; i < ForgePrebuildLead.WINDOW; i++) {
-      lead.record(100_000_000L);
-    }
-    assertEquals(400, lead.leadMs(), "the slow build left the window");
-    ForgePrebuildLead off = new ForgePrebuildLead(400, 1000, false);
-    off.record(900_000_000L);
-    assertEquals(400, off.leadMs());
-
+  void theVariantsHaveTheirOwnLeads() {
     Rig r = new Rig();
     r.body.prebuild().useLeadForTest(new ForgePrebuildLead(400, 1000, true));
-    ForgePrebuildLead cert = new ForgePrebuildLead(400, 1000, true);
-    cert.record(500_000_000L);
-    r.body.prebuild().onCertifyingArm((s, st, c) -> {}, cert::leadMs);
-    assertEquals(650, r.body.prebuild().leadMs(), "the certifying variant's lead wins");
-    r.body.prebuild().plainLead().record(700_000_000L);
-    assertEquals(890, r.body.prebuild().leadMs(), "then the plain variant's");
+    assertEquals(0, r.body.prebuild().certifyingLeadMs(), "none wired");
+    r.body.prebuild().onCertifyingArm((s, st, c) -> {}, () -> 1000L);
+    assertEquals(400, r.body.prebuild().leadMs());
+    assertEquals(1000, r.body.prebuild().certifyingLeadMs());
   }
 
   /**

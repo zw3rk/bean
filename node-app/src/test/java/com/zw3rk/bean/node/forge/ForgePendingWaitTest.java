@@ -145,6 +145,33 @@ final class ForgePendingWaitTest {
     assertTrue(ms >= 100, "waited out the bound: " + ms);
   }
 
+  /**
+   * (+) The wait records what it waited for its led slot ({@link ForgeSlotWait}), so the certifying
+   * EB budget, counted from the slot start, can leave the gate's wait out.
+   */
+  @Test
+  void theWaitRecordsItsSlotWait(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            120,
+            stats));
+    loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    long recorded = stats.slotWait().nanosFor(LED_SLOT);
+    assertTrue(recorded >= 100_000_000L, "the slot's wait is recorded: " + recorded);
+    assertTrue(
+        Math.abs(recorded / 1_000_000L - stats.waitedMs()) <= 1, "the same wait as the counter");
+    assertEquals(0L, stats.slotWait().nanosFor(LED_SLOT + 1), "another slot waited nothing");
+  }
+
   @Test
   void waitIsCutShortBySlotTimeLeft(@TempDir Path dir) throws Exception {
     ForgeLoop loop = loop(dir);

@@ -106,7 +106,77 @@ final class CertifyingPrebuild {
   private final AtomicLong takes = new AtomicLong();
   // Highest slot taken: a build that finishes after its slot was taken never publishes.
   private final AtomicLong consumedSlot = new AtomicLong(NONE);
-  private final AtomicLong hits = new AtomicLong();
+
+  /**
+   * Process-wide outcomes of the certifying variant at the slot, by what the announce path did with
+   * it ({@link #noteOutcome}): {@code hit} only when the pre-built share was really used.
+   */
+  static final class Stats {
+    private final AtomicLong hits = new AtomicLong();
+    private final java.util.concurrent.ConcurrentHashMap<String, AtomicLong> misses =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    void note(String status) {
+      if ("hit".equals(status)) {
+        hits.incrementAndGet();
+        return;
+      }
+      String reason =
+          status.startsWith("miss(") && status.endsWith(")")
+              ? status.substring(5, status.length() - 1)
+              : status;
+      misses.computeIfAbsent(reason, r -> new AtomicLong()).incrementAndGet();
+    }
+
+    long hits() {
+      return hits.get();
+    }
+
+    long misses(String reason) {
+      AtomicLong n = misses.get(reason);
+      return n == null ? 0L : n.get();
+    }
+
+    /** Prometheus text for the hit and miss counters. */
+    String prometheus() {
+      StringBuilder sb =
+          new StringBuilder(
+              "# HELP bean_forge_prebuild_certifying_hits_total Certifying RBs whose EB came"
+                  + " from the certifying pre-build\n"
+                  + "# TYPE bean_forge_prebuild_certifying_hits_total counter\n"
+                  + "bean_forge_prebuild_certifying_hits_total "
+                  + hits.get()
+                  + "\n# HELP bean_forge_prebuild_certifying_misses_total Certifying RBs that"
+                  + " built their EB at the slot, by why the pre-build was not used\n"
+                  + "# TYPE bean_forge_prebuild_certifying_misses_total counter\n");
+      misses.entrySet().stream()
+          .sorted(java.util.Map.Entry.comparingByKey())
+          .forEach(
+              e ->
+                  sb.append("bean_forge_prebuild_certifying_misses_total{reason=\"")
+                      .append(e.getKey())
+                      .append("\"} ")
+                      .append(e.getValue().get())
+                      .append('\n'));
+      return sb.toString();
+    }
+  }
+
+  /** The node's counters (registered once with the metrics sections by the wiring). */
+  static final Stats STATS = new Stats();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean METRICS_REGISTERED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** Register {@link #STATS} with the node's metrics sections, once per process. */
+  static void registerMetrics() {
+    if (METRICS_REGISTERED.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-prebuild-certifying", STATS::prometheus);
+    }
+  }
+
+  private final Stats stats;
   private volatile ForgePrebuildLead lead;
   private volatile String lastSkip; // "<slot>:<reason>" of the last arm that built nothing
   private ExecutorService worker; // guarded by this
@@ -114,13 +184,23 @@ final class CertifyingPrebuild {
 
   CertifyingPrebuild(
       ProducerWiring.CertifyingEb certifyingEb, Source source, long baseLeadMs, Executor runner) {
+    this(certifyingEb, source, baseLeadMs, runner, new Stats());
+  }
+
+  CertifyingPrebuild(
+      ProducerWiring.CertifyingEb certifyingEb,
+      Source source,
+      long baseLeadMs,
+      Executor runner,
+      Stats stats) {
+    this.stats = stats;
     this.certifyingEb = certifyingEb;
     this.source = source;
     this.runner = runner;
     this.lead = new ForgePrebuildLead(baseLeadMs);
   }
 
-  /** This variant's lead (ms), folded into the trigger's by {@code ForgeBodyPrebuild#leadMs}. */
+  /** This variant's lead (ms); the trigger arms the variant this long before the slot. */
   long leadMs() {
     return lead.leadMs();
   }
@@ -166,12 +246,27 @@ final class CertifyingPrebuild {
     }
   }
 
+  /** Whether {@code slot} was taken (or closed) already: its build is then of no use. */
+  private boolean taken(long slot) {
+    return closed || slot <= consumedSlot.get();
+  }
+
   private void build(long slot, byte[] parent) {
     final long t0 = System.nanoTime();
     try {
+      if (taken(slot)) {
+        note(slot, "cached nothing: the slot was taken first", t0);
+        return;
+      }
       ForgeBodyKey before = certifyingEb.keyAt(slot);
       if (before == null) {
         note(slot, "cached nothing: no key (rebuild owed or no tip)", t0);
+        return;
+      }
+      // The key's tip is the block the build would extend; the candidate parent was read on the
+      // trigger thread a moment earlier. A tip that moved between the two builds nothing.
+      if (!java.util.HexFormat.of().formatHex(parent).equals(before.tip())) {
+        note(slot, "cached nothing: the tip is not the candidate parent", t0);
         return;
       }
       LeiosProducerService.PreparedClosure closure = source.decode(parent);
@@ -179,7 +274,16 @@ final class CertifyingPrebuild {
         note(slot, "cached nothing: closure not held or not decodable", t0);
         return;
       }
-      ProducerWiring.CertifyingPrebuilt built = certifyingEb.prebuild(slot, closure.decoded());
+      if (taken(slot)) {
+        note(slot, "cached nothing: the slot was taken first", t0);
+        return;
+      }
+      ProducerWiring.CertifyingPrebuilt built =
+          certifyingEb.prebuild(slot, closure.decoded(), () -> taken(slot));
+      if (built == null && taken(slot)) {
+        note(slot, "cached nothing: cancelled, the slot was taken first", t0);
+        return; // a cancelled build is not a measured build
+      }
       lead.record(System.nanoTime() - t0); // decode + build: what the slot would have run
       if (built == null) {
         note(slot, "cached nothing: not eligible (unarmed, rebuild owed or boundary)", t0);
@@ -217,7 +321,6 @@ final class CertifyingPrebuild {
    * entry, so a re-forge of the slot builds fresh. Never waits for a build in flight.
    */
   Take take(long slot, byte[] parentHash) {
-    takes.incrementAndGet();
     Entry e;
     synchronized (this) {
       consumedSlot.accumulateAndGet(slot, Math::max);
@@ -238,7 +341,6 @@ final class CertifyingPrebuild {
       ForgeBodyKey now = certifyingEb.keyAt(slot);
       String diff = now == null ? "no-key" : e.key().firstDifference(now);
       if (diff == null) {
-        hits.incrementAndGet();
         return new Take(new Hit(e.closure(), e.built()), "hit");
       }
       reason = diff;
@@ -246,13 +348,23 @@ final class CertifyingPrebuild {
     return new Take(null, "miss(" + reason + ")");
   }
 
-  /** Slots consulted at the slot / of them hits (tests and diagnostics). */
+  /**
+   * Count what the slot did with the variant: {@code hit} when the pre-built share was used,
+   * otherwise the miss status (including {@code miss(closure)}: a hit whose closure no longer
+   * matched).
+   */
+  void noteOutcome(String status) {
+    takes.incrementAndGet();
+    stats.note(status);
+  }
+
+  /** Slots consulted at the slot (tests and diagnostics). */
   long takes() {
     return takes.get();
   }
 
-  long hits() {
-    return hits.get();
+  Stats stats() {
+    return stats;
   }
 
   /** Whether an entry is cached (tests). */
@@ -270,6 +382,9 @@ final class CertifyingPrebuild {
   }
 
   private synchronized Executor executor() {
+    if (closed) {
+      throw new java.util.concurrent.RejectedExecutionException("certifying pre-build closed");
+    }
     if (runner != null) {
       return runner;
     }

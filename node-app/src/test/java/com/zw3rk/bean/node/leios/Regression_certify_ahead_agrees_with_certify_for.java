@@ -74,9 +74,14 @@ final class Regression_certify_ahead_agrees_with_certify_for {
   }
 
   private static LeiosProducerService service() {
+    return service(0L);
+  }
+
+  /** A producer seated under the committee derived for {@code epoch}. */
+  private static LeiosProducerService service(long epoch) {
     LeiosProducerService svc =
         LeiosProducerService.build(
-                0L,
+                epoch,
                 EPOCHS::epochOf,
                 dist(),
                 LeiosTestStake.operators(List.of(P0)),
@@ -97,9 +102,13 @@ final class Regression_certify_ahead_agrees_with_certify_for {
   }
 
   private static void quorum(LeiosProducerService svc, byte[] rbHash) {
+    quorum(svc, rbHash, 0L);
+  }
+
+  private static void quorum(LeiosProducerService svc, byte[] rbHash, long committeeEpoch) {
     LeiosCommittee committee =
         LeiosProducerService.buildCommitteeState(
-                0L, dist(), LeiosTestStake.operators(List.of(P0)), List.of(P0))
+                committeeEpoch, dist(), LeiosTestStake.operators(List.of(P0)), List.of(P0))
             .orElseThrow()
             .committee();
     byte[] sig =
@@ -160,5 +169,46 @@ final class Regression_certify_ahead_agrees_with_certify_for {
     announceWithClosure(svc, rbX, 1_000L); // a 48-byte zero entry: not a transaction
     assertNull(svc.prepareCertifyingClosure(rbX));
     assertNull(svc.prepareCertifyingClosure(rb(2)), "unknown parent");
+  }
+
+  /** (-) An unobtainable certified closure on record: closure-gap first, as at the slot. */
+  @Test
+  void anUnobtainableClosureGapRefusesFirst() {
+    LeiosProducerService svc = service();
+    byte[] rbX = rb(1);
+    announceWithClosure(svc, rbX, 1_000L);
+    quorum(svc, rbX);
+    LeiosClosureDivergence divergence = new LeiosClosureDivergence();
+    svc.setClosureDivergence(divergence);
+    divergence.record(
+        LeiosClosureDivergence.Kind.UNOBTAINABLE,
+        new com.zw3rk.bean.ledger.conway.LedgerPoint(990L, rb(3)),
+        rb(4),
+        "test");
+    assertEquals("closure-gap", svc.certifyAheadReason(1_020L, rbX, 1_000L));
+    assertTrue(svc.certifyFor(1_020L, rbX, 1_000L).isEmpty());
+  }
+
+  /**
+   * (-) W42: a certificate whose slot crossed into the next epoch is refused (cross-epoch); a
+   * committee of another epoch than the parent's is refused (committee-epoch); each as at the slot.
+   */
+  @Test
+  void crossEpochAndCommitteeEpochAreNamed() {
+    long announceSlot = 86_380L; // epoch 0
+    LeiosProducerService svc = service(1L); // the committee in force was derived for epoch 1
+    byte[] rbX = rb(1);
+    announceWithClosure(svc, rbX, announceSlot);
+    quorum(svc, rbX, 1L);
+    assertEquals("committee-epoch", svc.certifyAheadReason(86_399L, rbX, announceSlot));
+    assertTrue(svc.certifyFor(86_399L, rbX, announceSlot).isEmpty());
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    try {
+      assertEquals("cross-epoch", svc.certifyAheadReason(86_400L, rbX, announceSlot));
+      assertTrue(svc.certifyFor(86_400L, rbX, announceSlot).isEmpty());
+    } finally {
+      com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+    }
   }
 }

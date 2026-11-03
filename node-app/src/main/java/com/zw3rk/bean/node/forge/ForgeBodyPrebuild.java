@@ -283,10 +283,10 @@ public final class ForgeBodyPrebuild {
   /** Called once per armed slot, right after the plain pre-build was requested; null = none. */
   private volatile ArmHook speculativeArm;
 
-  /** Called once per armed slot after the plain request: the certifying variant; null = none. */
+  /** The certifying variant, armed by {@link #armCertifying}; null = none. */
   private volatile ArmHook certifyingArm;
 
-  /** The certifying variant's lead (ms), folded into {@link #leadMs}; null = none wired. */
+  /** The certifying variant's lead (ms); null = none wired. */
   private volatile java.util.function.LongSupplier certifyingLeadMs;
 
   /** The plain variant's adaptive lead (sized from this object's own builds). */
@@ -360,12 +360,34 @@ public final class ForgeBodyPrebuild {
   }
 
   /**
-   * How long before the boundary the trigger starts this slot's pre-builds (ms): the larger of the
-   * plain variant's adaptive lead and the certifying variant's, never below {@link #prebuildMs}.
+   * How long before the boundary the trigger starts the PLAIN pre-build (ms): its own adaptive
+   * lead, never below {@link #prebuildMs}. The certifying variant has its own ({@link
+   * #certifyingLeadMs}) and never moves this one.
    */
   public long leadMs() {
+    return lead.leadMs();
+  }
+
+  /** The certifying variant's lead (ms), or 0 when none is wired. */
+  public long certifyingLeadMs() {
     java.util.function.LongSupplier cert = certifyingLeadMs;
-    return Math.max(lead.leadMs(), cert == null ? 0L : cert.getAsLong());
+    return cert == null ? 0L : cert.getAsLong();
+  }
+
+  /** Whether a certifying variant is wired ({@link #onCertifyingArm}). */
+  public boolean certifyingWired() {
+    return certifyingArm != null;
+  }
+
+  /**
+   * Arm the certifying variant for {@code slot} (the trigger calls this at the variant's own lead;
+   * the variant decides whether the slot is certifiable). Nothing when none is wired or off.
+   */
+  public void armCertifying(long slot, java.time.Instant slotStart, java.time.InstantSource clock) {
+    ArmHook cert = certifyingArm;
+    if (enabled() && cert != null) {
+      cert.arm(slot, slotStart, clock);
+    }
   }
 
   /** The plain variant's lead estimator (tests and the boot line). */
@@ -379,9 +401,8 @@ public final class ForgeBodyPrebuild {
   }
 
   /**
-   * The certifying variant (a second worker): {@code arm} is told each armed slot right after the
-   * plain request, and {@code leadMs} is folded into {@link #leadMs} so one trigger starts both in
-   * time.
+   * The certifying variant (a second worker): {@code arm} is what {@link #armCertifying} runs, and
+   * {@code leadMs} its lead, which the trigger uses for that call only.
    */
   public void onCertifyingArm(ArmHook arm, java.util.function.LongSupplier leadMs) {
     this.certifyingArm = arm;
@@ -471,10 +492,6 @@ public final class ForgeBodyPrebuild {
       }
     }
     request(slot, false);
-    ArmHook cert = certifyingArm;
-    if (cert != null) {
-      cert.arm(slot, slotStart, clock); // its own worker: never delays the plain build
-    }
     ArmHook arm = speculativeArm;
     if (arm != null) {
       arm.arm(slot, slotStart, clock);

@@ -1434,7 +1434,12 @@ public final class ProducerService {
                     // never
                     // awaited), so the slot-time forge reuses it instead of packing for ~250 ms.
                     prebuildNextLeaderSlot(
-                        pools, scheduleProvider, slot + 1, nextBoundary, loopClock);
+                        pools,
+                        scheduleProvider,
+                        slot + 1,
+                        nextBoundary,
+                        loopClock,
+                        slotClock.slotLength().toMillis());
                     waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary, loopClock);
                   } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -1533,13 +1538,39 @@ public final class ProducerService {
     prebuildNextLeaderSlot(pools, scheduleProvider, nextSlot, nextSlotStart, LoopClock.SYSTEM);
   }
 
-  /** As above, reading time and sleeping through {@code clock}. */
+  /** As above, reading time and sleeping through {@code clock}, with no slot-length cap. */
   static void prebuildNextLeaderSlot(
       List<PoolProducer> pools,
       LeadershipScheduleProvider scheduleProvider,
       long nextSlot,
       Instant nextSlotStart,
       LoopClock clock)
+      throws InterruptedException {
+    prebuildNextLeaderSlot(pools, scheduleProvider, nextSlot, nextSlotStart, clock, 0L);
+  }
+
+  /**
+   * How much of a slot an adaptive lead may never take: the trigger runs after the previous slot's
+   * forge, and a pre-build started too early sees that slot's block land under it ({@code
+   * miss(tip)}).
+   */
+  static final long SLOT_LEAD_MARGIN_MS = 250L;
+
+  /**
+   * As above, capping each adaptive lead at {@code slotLengthMs - }{@link #SLOT_LEAD_MARGIN_MS}
+   * (never below the configured {@code prebuildMs}; {@code slotLengthMs <= 0}: no cap). Each
+   * variant starts at its OWN lead, the longer one first: the certifying lead never moves the plain
+   * build, and the certifying variant is only armed (it then checks the slot is certifiable). The
+   * skip for a pass that reaches the slot too late keeps the configured {@code prebuildMs / 2}, so
+   * a long adaptive lead cannot cost a back-to-back leader slot its pre-build.
+   */
+  static void prebuildNextLeaderSlot(
+      List<PoolProducer> pools,
+      LeadershipScheduleProvider scheduleProvider,
+      long nextSlot,
+      Instant nextSlotStart,
+      LoopClock clock,
+      long slotLengthMs)
       throws InterruptedException {
     if (scheduleProvider == null) {
       return;
@@ -1557,19 +1588,37 @@ public final class ProducerService {
         return; // the first elected pool is the one that forges; nothing to pre-build for it
       }
       long untilStartMs = Duration.between(clock.now(), nextSlotStart).toMillis();
-      // The adaptive lead (ForgePrebuildLead): the configured prebuildMs until the measured builds
-      // of either variant need longer, never more than the cap.
-      long leadMs = prebuild.leadMs();
-      long sleepMs = untilStartMs - leadMs;
-      if (untilStartMs < leadMs / 2) {
+      long base = prebuild.prebuildMs();
+      if (untilStartMs < base / 2) {
         return;
       }
-      if (sleepMs > 0) {
-        clock.sleepMillis(sleepMs);
+      // The adaptive leads (ForgePrebuildLead), each capped below one slot.
+      long cap =
+          slotLengthMs > 0 ? Math.max(base, slotLengthMs - SLOT_LEAD_MARGIN_MS) : Long.MAX_VALUE;
+      long plainLead = Math.min(prebuild.leadMs(), cap);
+      long certLead =
+          prebuild.certifyingWired() ? Math.min(prebuild.certifyingLeadMs(), cap) : Long.MIN_VALUE;
+      if (certLead > plainLead) {
+        sleepToLead(clock, nextSlotStart, certLead);
+        prebuild.armCertifying(nextSlot, nextSlotStart, clock::now);
       }
+      sleepToLead(clock, nextSlotStart, plainLead);
       // The start and clock arm the item-4a re-arm (a no-op while its flag is off).
       prebuild.prebuild(nextSlot, nextSlotStart, clock::now);
+      if (certLead != Long.MIN_VALUE && certLead <= plainLead) {
+        sleepToLead(clock, nextSlotStart, certLead);
+        prebuild.armCertifying(nextSlot, nextSlotStart, clock::now);
+      }
       return;
+    }
+  }
+
+  /** Sleep until {@code leadMs} before {@code start} (no sleep when that is already past). */
+  private static void sleepToLead(LoopClock clock, Instant start, long leadMs)
+      throws InterruptedException {
+    long sleepMs = Duration.between(clock.now(), start).toMillis() - leadMs;
+    if (sleepMs > 0) {
+      clock.sleepMillis(sleepMs);
     }
   }
 
