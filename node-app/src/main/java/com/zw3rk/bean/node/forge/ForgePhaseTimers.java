@@ -50,6 +50,7 @@ public final class ForgePhaseTimers {
   public static final String[] BODY_FIELDS = {
     "snapshot",
     "reservedFilter",
+    "rebase",
     "poisonFilter",
     "validAtSlot",
     "descendants",

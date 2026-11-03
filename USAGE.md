@@ -746,6 +746,16 @@ slot's leader.
   `append_ms`: backlog valve, wait for the ChainDb monitor, locked append, EB commit, JVM GC time).
   Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
   `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`, `bench`.
+- Each pre-build attempt logs `⚒️  forge pre-build slot=S cached in X ms` or `... cached nothing:
+  <why> in X ms` (`no key`, `not eligible`, `moved while building (<reason above>)`, `superseded`,
+  `the slot was taken first`), or `... not started: a build for slot S' is in flight`. A
+  `miss(none)` slot with no such line was never requested (no schedule entry, or the loop reached
+  the pre-build with less than half the lead time left).
+- A certifying RB builds its own EB (the held set rebased onto the certified closure) at slot
+  time, before it signs. `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off)
+  bounds that build: past the budget, at the next phase boundary, the RB announces no EB and forges
+  the certificate alone, logging `🏅 certify+announce: slot=S the EB build passed its N ms budget
+  after <phase>: no EB announced ...`. The candidates stay in the mempool.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
@@ -820,9 +830,11 @@ clock or GC counter is read. On, each body build logs one line through the async
 sink and each EB reservation logs one line through its own daemon sink (both also run for a
 pre-build, which carries the pre-built slot):
 
-- `forge-phases slot=S snapshot reservedFilter poisonFilter validAtSlot descendants forgeState
-  rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare ebRefScriptCap gc
-  total` (ms; `descendants` sums every withholding pass; governance withholding runs inside
+- `forge-phases slot=S snapshot reservedFilter rebase poisonFilter validAtSlot descendants
+  forgeState rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare
+  ebRefScriptCap gc total` (ms; `rebase` is the certifying RB's rebase onto the certified closure,
+  or a speculative build's onto its pending parent, ~0 on a plain body; before it existed that time
+  was charged to `poisonFilter`; `descendants` sums every withholding pass; governance withholding runs inside
   `retainForgeable`; `rejudge` is 0.0 unless the epoch re-judge ran; `repack` is 0.0 unless the
   re-check dropped something).
 - `forge-eb-phases slot=S ebPrep lockWait releaseExpired ebLoop ebStandalone ebClosure ebRefHash

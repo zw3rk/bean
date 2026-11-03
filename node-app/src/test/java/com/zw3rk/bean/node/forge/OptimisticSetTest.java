@@ -185,6 +185,75 @@ final class OptimisticSetTest {
     assertFalse(r.excluded().contains(hex(withdraws)), "a plain closure touches no account");
   }
 
+  /** A distinct 32-byte input id for any {@code n} (the {@link #id} family has only 256). */
+  private static byte[] wide(int n) {
+    byte[] a = new byte[32];
+    Arrays.fill(a, (byte) 0x51);
+    a[28] = (byte) (n >>> 24);
+    a[29] = (byte) (n >>> 16);
+    a[30] = (byte) (n >>> 8);
+    a[31] = (byte) n;
+    return a;
+  }
+
+  /** The fastest of {@code runs} rebases, in nanoseconds (the first ones warm the JIT). */
+  private static long fastestRebase(List<Mempool.Tx> held, List<Mempool.Tx> closure, int runs) {
+    long best = Long.MAX_VALUE;
+    for (int i = 0; i < runs; i++) {
+      long t0 = System.nanoTime();
+      OptimisticSet.rebaseOnto(held, closure);
+      best = Math.min(best, System.nanoTime() - t0);
+    }
+    return best;
+  }
+
+  /**
+   * Regression (darwin-2, 2026-11-03): the certifying RB's rebase took 108-712 ms, in proportion to
+   * the certified closure, because the per-held-tx shared-id test ({@code Collections.disjoint(ids,
+   * hIds)}) iterated H's whole id set. Positive: over 20,000 held transactions the closure's own
+   * transactions are included, their children kept, and a 4,000-tx closure costs about what a 40-tx
+   * one does (it was ~100x). Negative: an input conflict with the closure, and its child, still
+   * leave.
+   */
+  @Test
+  void rebaseOntoALargeClosureIsLinearAndStillRemovesConflicts() {
+    final int heldCount = 20_000;
+    List<Mempool.Tx> held = new java.util.ArrayList<>(heldCount + 2);
+    for (int i = 0; i < heldCount; i++) {
+      // One in ten spends output 0 of the previous held transaction (the flood's chains).
+      byte[] input = i % 10 == 9 ? held.get(i - 1).transaction().txId() : wide(i);
+      held.add(plain(i, input));
+    }
+    byte[] consumedByClosure = wide(1_000_000);
+    Mempool.Tx closureOnly = plain(-1, consumedByClosure);
+    Mempool.Tx conflicted = plain(heldCount, consumedByClosure);
+    Mempool.Tx childOfConflicted = plain(heldCount + 1, conflicted.transaction().txId());
+    held.add(conflicted);
+    held.add(childOfConflicted);
+    List<Mempool.Tx> big = new java.util.ArrayList<>(held.subList(0, 3_999));
+    big.add(closureOnly);
+    List<Mempool.Tx> small = new java.util.ArrayList<>(held.subList(0, 40));
+    small.add(closureOnly);
+
+    OptimisticSet.Result r = OptimisticSet.rebaseOnto(held, big);
+    assertEquals(3_999, r.included().size(), "the closure's held transactions are its own");
+    assertTrue(r.excluded().contains(hex(held.get(3_998))));
+    assertFalse(r.excluded().contains(hex(held.get(3_999))), "a child of the closure stays");
+    assertFalse(r.excluded().contains(hex(held.get(4_001))), "an unrelated tx stays");
+    assertTrue(r.excluded().contains(hex(conflicted)), "an input conflict with the closure");
+    assertTrue(r.excluded().contains(hex(childOfConflicted)), "and its descendant");
+    assertEquals(1, r.conflictRemoved());
+    assertEquals(4_001, r.excluded().size());
+
+    long smallNanos = fastestRebase(held, small, 5);
+    long bigNanos = fastestRebase(held, big, 5);
+    assertTrue(
+        bigNanos < 4 * smallNanos + 20_000_000L,
+        String.format(
+            "a 4,000-tx closure took %.1f ms vs %.1f ms for a 40-tx one: the rebase is not linear",
+            bigNanos / 1e6, smallNanos / 1e6));
+  }
+
   @Test
   void rebaseOntoAStatefulClosureAlsoRemovesStatefulHeldTxsAndTheirDescendants() {
     Mempool.Tx closureWithdraws = tx(0, List.of(id(1)), List.of(), List.of(), 5);
