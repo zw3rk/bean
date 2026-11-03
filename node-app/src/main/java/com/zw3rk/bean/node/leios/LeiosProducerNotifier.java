@@ -376,11 +376,99 @@ public final class LeiosProducerNotifier {
     if (!reserved) {
       return Optional.empty(); // keep every older live reservation authoritative at the bound
     }
+    noteProtocolTrim(slot, s, maxEbTxBytes, maxReferencesBytes);
     return Optional.of(new UnpublishedEb(s.eb(), s.closure()));
   }
 
-  /** The pure result of EB selection: the EB, its packed closure and the ids it would reserve. */
-  private record Selected(EndorserBlock eb, List<byte[]> closure, Set<Key> packedIds, Key ebId) {}
+  /**
+   * The pure result of EB selection: the EB, its packed closure and the ids it would reserve, and
+   * what {@link EbForge#forge} was offered ({@code offeredTxs} references of {@code offeredBytes}
+   * served bytes), so a protocol-cap trim of the offer is visible.
+   */
+  private record Selected(
+      EndorserBlock eb,
+      List<byte[]> closure,
+      Set<Key> packedIds,
+      Key ebId,
+      int offeredTxs,
+      long offeredBytes) {}
+
+  private static final java.util.concurrent.atomic.AtomicLong TRIMMED_EBS =
+      new java.util.concurrent.atomic.AtomicLong();
+  private static final java.util.concurrent.atomic.AtomicLong TRIMMED_TXS =
+      new java.util.concurrent.atomic.AtomicLong();
+  private static final java.util.concurrent.atomic.AtomicLong TRIMMED_BYTES =
+      new java.util.concurrent.atomic.AtomicLong();
+  private static final java.util.concurrent.atomic.AtomicBoolean TRIM_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /** EBs whose offered references {@link EbForge#forge} cut at a protocol cap (since boot). */
+  public static long protocolTrimmedEbs() {
+    return TRIMMED_EBS.get();
+  }
+
+  /** Transactions those cuts left out of their EBs (since boot). */
+  public static long protocolTrimmedTxs() {
+    return TRIMMED_TXS.get();
+  }
+
+  /**
+   * Count and log a reserved EB that {@link EbForge#forge} packed short of what it was offered: a
+   * protocol cap (sizeEbTx, the references capacity, the per-EB tx ceiling) cut the offer, which
+   * the EB caps upstream of the notifier did not foresee. Silent before; now one line per EB,
+   * written off the reservation path.
+   */
+  private static void noteProtocolTrim(
+      long slot, Selected s, long maxEbTxBytes, long maxReferencesBytes) {
+    int packed = s.eb().referenceCount();
+    if (packed >= s.offeredTxs()) {
+      return;
+    }
+    long packedBytes = s.eb().totalTxBytes();
+    TRIMMED_EBS.incrementAndGet();
+    TRIMMED_TXS.addAndGet(s.offeredTxs() - packed);
+    TRIMMED_BYTES.addAndGet(Math.max(0L, s.offeredBytes() - packedBytes));
+    if (TRIM_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register(
+              "forge-eb-protocol-trim",
+              () ->
+                  "# HELP bean_forge_eb_protocol_trimmed_total EBs the forge cut at a protocol"
+                      + " cap\n# TYPE bean_forge_eb_protocol_trimmed_total counter\n"
+                      + "bean_forge_eb_protocol_trimmed_total "
+                      + TRIMMED_EBS.get()
+                      + "\n# HELP bean_forge_eb_protocol_trimmed_txs_total Offered txs the forge"
+                      + " cut at a protocol cap\n"
+                      + "# TYPE bean_forge_eb_protocol_trimmed_txs_total counter\n"
+                      + "bean_forge_eb_protocol_trimmed_txs_total "
+                      + TRIMMED_TXS.get()
+                      + "\n# HELP bean_forge_eb_protocol_trimmed_bytes_total Offered served bytes"
+                      + " the forge cut at a protocol cap\n"
+                      + "# TYPE bean_forge_eb_protocol_trimmed_bytes_total counter\n"
+                      + "bean_forge_eb_protocol_trimmed_bytes_total "
+                      + TRIMMED_BYTES.get()
+                      + "\n");
+    }
+    // Called under this monitor on the reservation path: only the counters are bumped here; the
+    // line is built from captured values and written off-thread by the forge telemetry drain.
+    final int offered = s.offeredTxs();
+    final long offeredBytes = s.offeredBytes();
+    ForgePhaseTimers.asyncSink()
+        .submit(
+            () ->
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    String.format(
+                        "✂️  eb-protocol-trim: slot=%d offered=%d/%dB packed=%d/%dB"
+                            + " maxEbTxBytes=%d maxReferencesBytes=%d",
+                        slot,
+                        offered,
+                        offeredBytes,
+                        packed,
+                        packedBytes,
+                        maxEbTxBytes,
+                        maxReferencesBytes)));
+  }
 
   /**
    * Everything {@link #forgeUnpublished} computes before it takes the reservation: filter the
@@ -490,8 +578,18 @@ public final class LeiosProducerNotifier {
     Set<Key> packedIds = Set.copyOf(ids.subList(0, eb.referenceCount()));
     Key ebId = Key.of(eb.id());
     ph.mark("ebCopyId");
+    long offeredBytes = 0;
+    for (EndorserBlock.TxRef r : refs) {
+      offeredBytes += r.txSize();
+    }
     return Optional.of(
-        new Selected(eb, List.copyOf(closure.subList(0, eb.referenceCount())), packedIds, ebId));
+        new Selected(
+            eb,
+            List.copyOf(closure.subList(0, eb.referenceCount())),
+            packedIds,
+            ebId,
+            refs.size(),
+            offeredBytes));
   }
 
   /**
@@ -649,6 +747,7 @@ public final class LeiosProducerNotifier {
     if (!reserve(s.ebId(), s.packedIds(), deadlineSlot)) {
       return new Reserved(Optional.empty(), "capacity");
     }
+    noteProtocolTrim(slot, s, maxEbTxBytes, maxReferencesBytes);
     ph.mark("ebReserve");
     return new Reserved(Optional.of(new UnpublishedEb(s.eb(), s.closure())), null);
   }

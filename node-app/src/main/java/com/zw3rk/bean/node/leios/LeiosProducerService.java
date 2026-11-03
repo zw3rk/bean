@@ -3110,6 +3110,14 @@ public final class LeiosProducerService {
         : 0L;
   }
 
+  /**
+   * Whether the forge's EB closure serves the W42 block-inclusion form ({@link
+   * LeiosProducerNotifier#closureBytes}), so the EB caps can count the bytes the references charge.
+   */
+  public boolean forgeServesBlockInclusion() {
+    return forgeGeneration().atLeast(WireGeneration.W42);
+  }
+
   /** The EB transaction-bytes limit (sizeEbTx) in force at {@code slot}'s epoch. */
   public long sizeEbTxAt(long slot) {
     return paramsAt(slot).sizeEbTx();
@@ -4550,6 +4558,7 @@ public final class LeiosProducerService {
               compositionText =
                   com.zw3rk.bean.node.forge.ForgeEbComposition.logFields(
                       composition.targetAt(slot),
+                      composition.targetBytesAt(slot),
                       policy == null ? "n/a" : policy.label(),
                       announcedTxs,
                       eb.totalTxBytes(),
@@ -4562,7 +4571,10 @@ public final class LeiosProducerService {
                         + " announcedSize=%d%s",
                     slot,
                     shortHex(announcedHash),
-                    sizeRange == null ? 0L : sizeRange.drawnAt(slot),
+                    // A joint point's byte target is that EB's drawn limit (no range is drawn).
+                    composition != null && composition.targetBytesAt(slot) > 0
+                        ? composition.targetBytesAt(slot)
+                        : sizeRange == null ? 0L : sizeRange.drawnAt(slot),
                     eb.referenceCount(),
                     eb.totalTxBytes(),
                     announcedSize,

@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.forge;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.ToLongFunction;
 
 /**
  * An optional cap on the size of the endorser block the producer announces, for A/B tests of voter
@@ -29,6 +31,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * within B. Both default to 0 = off, which returns the input list untouched. The cap is a PREFIX of
  * the overflow (mempool order, parents before children), so it stays ancestor-closed; cut
  * transactions are simply not placed in the EB, are never reserved, and stay in the mempool.
+ *
+ * <p>Sizes are counted in the unit the EB reference charges: the bytes the closure SERVES for a
+ * transaction ({@link #servedSize}), which under W42 is the 4-element block-inclusion form, one
+ * byte more than a 3-element mempool envelope. Counting the mempool size let an EB overshoot its
+ * drawn limit by up to a byte per transaction.
  */
 public final class ForgeEbCap {
 
@@ -36,6 +43,41 @@ public final class ForgeEbCap {
   public static final String MAX_BYTES_PROPERTY = "cardano.bean.forge.ebMaxClosureBytes";
 
   private ForgeEbCap() {}
+
+  /** Whether the forge's EB closure serves the block-inclusion form (W42); null = it does not. */
+  private static volatile BooleanSupplier blockInclusionSource;
+
+  /** Install the live source of the EB closure form (true = W42 block inclusion; null removes). */
+  public static void setBlockInclusionSource(BooleanSupplier source) {
+    blockInclusionSource = source;
+  }
+
+  /** True when the forge's EB closure serves the W42 block-inclusion form. */
+  public static boolean servesBlockInclusion() {
+    BooleanSupplier src = blockInclusionSource;
+    if (src != null) {
+      try {
+        return src.getAsBoolean();
+      } catch (RuntimeException e) {
+        // generation unavailable: the standalone form
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The bytes the EB closure serves for {@code tx} (what its reference's size field and {@code
+   * EndorserBlock.totalTxBytes} count), under the installed closure form.
+   */
+  public static long servedSize(Mempool.Tx tx) {
+    return tx.closureSize(servesBlockInclusion());
+  }
+
+  /** {@link #servedSize} under a fixed closure form, read once per selection. */
+  public static ToLongFunction<Mempool.Tx> servedSizeFn() {
+    final boolean block = servesBlockInclusion();
+    return tx -> tx.closureSize(block);
+  }
 
   /** The configured tx cap; absent, negative or non-numeric means off (0). */
   public static long configuredMaxTxs() {
@@ -61,11 +103,20 @@ public final class ForgeEbCap {
   }
 
   /**
-   * The longest prefix of {@code overflow} within both caps (0 = no cap). Returns {@code overflow}
-   * itself when nothing is cut.
+   * The longest prefix of {@code overflow} within both caps (0 = no cap), in served bytes ({@link
+   * #servedSize}). Returns {@code overflow} itself when nothing is cut.
    */
   public static List<Mempool.Tx> prefix(
       List<Mempool.Tx> overflow, long maxTxs, long maxClosureBytes) {
+    return prefix(overflow, maxTxs, maxClosureBytes, servedSizeFn());
+  }
+
+  /** As {@link #prefix(List, long, long)}, sizing each transaction with {@code size}. */
+  public static List<Mempool.Tx> prefix(
+      List<Mempool.Tx> overflow,
+      long maxTxs,
+      long maxClosureBytes,
+      ToLongFunction<Mempool.Tx> size) {
     if (overflow == null || (maxTxs <= 0 && maxClosureBytes <= 0)) {
       return overflow;
     }
@@ -75,10 +126,11 @@ public final class ForgeEbCap {
       if (maxTxs > 0 && keep >= maxTxs) {
         break;
       }
-      if (maxClosureBytes > 0 && bytes + tx.size() > maxClosureBytes) {
+      long s = size.applyAsLong(tx);
+      if (maxClosureBytes > 0 && bytes + s > maxClosureBytes) {
         break;
       }
-      bytes += tx.size();
+      bytes += s;
       keep++;
     }
     return keep == overflow.size() ? overflow : List.copyOf(overflow.subList(0, keep));

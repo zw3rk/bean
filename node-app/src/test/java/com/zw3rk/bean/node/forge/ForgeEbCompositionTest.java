@@ -161,10 +161,11 @@ class ForgeEbCompositionTest {
     for (long slot = 0; slot < 3000; slot++) {
       assertEquals(a.drawFor(slot, 13_888), b.drawFor(slot, 13_888));
     }
-    for (Policy p : Policy.values()) {
+    for (Policy p : new Policy[] {Policy.FIFO, Policy.LARGEST_FIRST, Policy.SMALLEST_FIRST}) {
       long k = a.policyDraws(p);
       assertTrue(k > 850 && k < 1150, p + " " + k);
     }
+    assertEquals(0L, a.policyDraws(Policy.JOINT), "mixed never draws the joint walk");
     ForgeEbComposition fifoOnly = ForgeEbComposition.parse("64-8500", "fifo", "9");
     assertEquals(Policy.FIFO, fifoOnly.drawFor(1, 13_888).policy());
     ForgeEbComposition mixedOnly = ForgeEbComposition.parse(null, "mixed", "9");
