@@ -4233,7 +4233,7 @@ public final class LeiosProducerService {
     List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
     for (int i = 0; i < closure.size(); i++) {
       try {
-        decoded.add(Mempool.Tx.decode(closure.get(i), major));
+        decoded.add(closureEntryTx(closure.get(i), major, LeiosPrototype.active()));
       } catch (RuntimeException undecodable) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -4257,6 +4257,44 @@ public final class LeiosProducerService {
             overflow.size(),
             reserved.isPresent() ? "EB announced" : "no EB"));
     return reserved;
+  }
+
+  /**
+   * One held closure entry as a {@link Mempool.Tx}, in the form the store holds it. From W42 an
+   * entry is the block-inclusion form {@code [body, witness_set, auxiliary_data/nil, is_valid]}
+   * ({@link com.zw3rk.bean.cbor.TxEnvelope#blockInclusionOf}: bean's own EBs, and the fetched
+   * closures peers serve), the shape {@link
+   * com.zw3rk.bean.ledger.dijkstra.DijkstraTx#decodeClosureEntry} reads for Gate B. Its parts
+   * are decoded as the 3-element Dijkstra standalone envelope, and its {@code is_valid} is kept: a
+   * {@code false} entry consumes its collateral only. A 3-element entry, and every entry below W42,
+   * is a mempool envelope and decodes as one.
+   */
+  static Mempool.Tx closureEntryTx(byte[] entry, int major, LeiosPrototype generation) {
+    if (!generation.atLeast(LeiosPrototype.W42)
+        || (entry.length > 0 && (entry[0] & 0xFF) == 0x83)) {
+      return Mempool.Tx.decode(entry, major);
+    }
+    com.zw3rk.bean.cbor.TxEnvelope.Parts parts =
+        com.zw3rk.bean.ledger.conway.ConwayBlockBody.openBlockTransaction(entry);
+    Mempool.Tx tx =
+        Mempool.Tx.decode(
+            com.zw3rk.bean.cbor.TxEnvelope.dijkstra(
+                parts.body(), parts.witnessSet(), parts.auxiliaryData()),
+            major);
+    if (parts.valid()) {
+      return tx;
+    }
+    return new Mempool.Tx(
+        tx.transaction(),
+        tx.witnessSet(),
+        tx.rawBody(),
+        tx.rawWitnessSet(),
+        tx.rawAuxiliaryData(),
+        tx.standalone(),
+        false,
+        tx.size(),
+        tx.withdrawalRule(),
+        tx.levels());
   }
 
   /** Transactions currently held by live EB reservations (test and diagnostics). */
