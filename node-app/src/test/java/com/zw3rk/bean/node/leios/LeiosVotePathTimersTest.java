@@ -266,6 +266,42 @@ final class LeiosVotePathTimersTest {
     assertTrue(h.lines.get(0).contains("outcome=declined:closure-invalid"), h.lines.get(0));
   }
 
+  /**
+   * Regression (darwin-2, 2026-11-03): a window declined as tip-not-announcer never reaches the
+   * pulse's closure gate, so {@code closureSeen} never ran and the line said {@code txs=0 bytes=0}
+   * for an EB whose closure was fetched and held. The decline now reports the held closure.
+   */
+  @Test
+  void tipNotAnnouncerDeclineReportsTheHeldClosureSize() {
+    Harness h = new Harness(true, 5_000);
+    byte[] rbHash = rb(6);
+    h.announceWithClosure(rbHash, 1000); // one 48-byte tx, held
+    h.tip = Optional.of(rb(7)); // the tip never IS the announcer
+    h.svc.onVoteTick(1004);
+    h.svc.onVoteTick(1009); // window closed: the sweep classifies the miss
+    assertTrue(h.diffused.isEmpty(), "no vote without the tip gate");
+    assertEquals(1, h.lines.size(), h.lines.toString());
+    String line = h.lines.get(0);
+    assertTrue(line.contains("outcome=declined:tip-not-announcer"), line);
+    assertTrue(line.contains(" txs=1 bytes=48 "), line);
+  }
+
+  /** A window declined with no closure held renders its size as unknown, never as 0. */
+  @Test
+  void noClosureDeclineRendersTheSizeAsUnknown() {
+    Harness h = new Harness(true, 5_000);
+    byte[] rbHash = rb(8);
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(rb(91), 48)));
+    h.svc.onRbAnnouncement(rbHash, 1000, eb.id()); // announced, never fetched
+    h.tip = Optional.of(rbHash);
+    h.svc.onVoteTick(1004);
+    h.svc.onVoteTick(1009);
+    assertEquals(1, h.lines.size(), h.lines.toString());
+    String line = h.lines.get(0);
+    assertTrue(line.contains("outcome=declined:no-closure"), line);
+    assertTrue(line.contains(" txs=? bytes=? "), line);
+  }
+
   @Test
   void monitorLineIsCompletedAfterTheWindowWithValidationOffThePath() {
     Harness h = new Harness(true, 5_000);

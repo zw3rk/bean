@@ -67,6 +67,9 @@ public final class VotePathTimers {
   private static final int DETAIL_REQS = 8;
   static final long DEFAULT_SUMMARY_MILLIS = 5 * 60_000L;
 
+  /** The {@code txs}/{@code bytes} value meaning the closure size is not known; rendered "?". */
+  public static final int UNKNOWN_SIZE = -1;
+
   private static volatile VotePathTimers active;
 
   /** The installed timers, or {@code null} (off) — the whole hot-path gate. */
@@ -99,8 +102,11 @@ public final class VotePathTimers {
   /** Per-vote-decision facts, keyed by announcing-RB hash. */
   private static final class Vote {
     String eb = "?";
-    int txs;
-    long bytes;
+    // The EB closure's size; -1 = not known. Only a held closure has a size: a window declined
+    // before the vote pulse ever saw the closure (tip-not-announcer, no-closure) must render "?",
+    // never 0, or a 487-tx EB reads as an empty one.
+    int txs = UNKNOWN_SIZE;
+    long bytes = UNKNOWN_SIZE;
     long announceSeenWall;
     long windowOpenWall; // 0 = unknown
     long pulseHeldWall; // first pulse that saw the closure (fallback for "held")
@@ -250,7 +256,9 @@ public final class VotePathTimers {
 
   /**
    * The closure first seen held by the vote pulse (always floored at the window open). Records the
-   * announcement context; later calls for the same RB keep the first.
+   * announcement context; later calls for the same RB keep the first. {@code txs}/{@code bytes} are
+   * the held closure's transaction count and summed transaction bytes ({@link #UNKNOWN_SIZE} when
+   * not known); the first known size is kept.
    */
   public void closureSeen(
       byte[] rbHash,
@@ -264,12 +272,19 @@ public final class VotePathTimers {
       Vote v = voteFor(rbHash);
       if (v.announceSeenWall == 0) {
         v.eb = HEX.formatHex(ebHash);
-        v.txs = txs;
-        v.bytes = bytes;
         v.announceSeenWall = announceSeenWall;
         v.windowOpenWall = windowOpenWall;
         v.pulseHeldWall = pulseHeldWall;
       }
+      recordSize(v, txs, bytes);
+    }
+  }
+
+  /** Keep the first known closure size; an unknown one never overwrites or fakes a size. */
+  private static void recordSize(Vote v, int txs, long bytes) {
+    if (v.txs == UNKNOWN_SIZE && txs >= 0 && bytes >= 0) {
+      v.txs = txs;
+      v.bytes = bytes;
     }
   }
 
@@ -331,10 +346,27 @@ public final class VotePathTimers {
 
   /**
    * A declined window: ensure a record exists (a decline can precede any closure sighting), then
-   * {@link #finish} it as {@code declined:<reason>}.
+   * {@link #finish} it as {@code declined:<reason>}. The closure size stays unknown unless an
+   * earlier {@link #closureSeen} recorded it.
    */
   public void declined(
       byte[] rbHash, byte[] ebHash, long announceSeenWall, long windowOpenWall, String reason) {
+    declined(rbHash, ebHash, UNKNOWN_SIZE, UNKNOWN_SIZE, announceSeenWall, windowOpenWall, reason);
+  }
+
+  /**
+   * As {@link #declined(byte[], byte[], long, long, String)}, with the closure size if it is held
+   * at decline time ({@link #UNKNOWN_SIZE} otherwise). A window declined before the vote pulse saw
+   * the closure (the tip never matched the announcer) can still hold it: the fetch ran regardless.
+   */
+  public void declined(
+      byte[] rbHash,
+      byte[] ebHash,
+      int txs,
+      long bytes,
+      long announceSeenWall,
+      long windowOpenWall,
+      String reason) {
     synchronized (lock) {
       Vote v = voteFor(rbHash);
       if (v.announceSeenWall == 0) {
@@ -342,6 +374,7 @@ public final class VotePathTimers {
         v.announceSeenWall = announceSeenWall;
         v.windowOpenWall = windowOpenWall;
       }
+      recordSize(v, txs, bytes);
     }
     finish(rbHash, "declined:" + reason);
   }
@@ -396,9 +429,9 @@ public final class VotePathTimers {
         .append(" eb=")
         .append(v.eb, 0, Math.min(12, v.eb.length()))
         .append(" txs=")
-        .append(v.txs)
+        .append(v.txs == UNKNOWN_SIZE ? "?" : Integer.toString(v.txs))
         .append(" bytes=")
-        .append(v.bytes);
+        .append(v.bytes == UNKNOWN_SIZE ? "?" : Long.toString(v.bytes));
 
     long a2f = -1;
     long fetchMs = -1;
