@@ -4180,6 +4180,63 @@ public final class LeiosProducerService {
                     () -> notifier.abort(prepared.ebId())));
   }
 
+  /**
+   * The EB a CERTIFYING RB on {@code parentHash} announces at {@code slot}, reserved exactly as
+   * {@link #reserveOverflowAnnouncement(long, List, PreparedEb)} reserves a plain RB's.
+   *
+   * <p>Upstream forges an RB that both certifies the parent's EB and announces a fresh one: the
+   * body carries only the certificate, and the new EB takes the mempool rebased onto the certified
+   * closure (ouroboros-consensus leios-prototype eb760ad93, NodeKernel/Forge.hs:794-836). {@code
+   * overflowOnto} is that rebased EB share (the forge body build with no RB body); this method
+   * supplies the certified closure, decoded. A closure that is not held or does not decode
+   * announces nothing — the RB still certifies, as it did before this path existed.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto) {
+    RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
+    List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
+    String parent = parentHash == null ? "-" : shortHex(parentHash);
+    if (closure == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🏅 certify+announce: slot=%d parent=%s: certified closure not held, no EB announced",
+              slot, parent));
+      return Optional.empty();
+    }
+    int major = mempool == null ? 0 : mempool.enactedProtocolMajor();
+    List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
+    for (int i = 0; i < closure.size(); i++) {
+      try {
+        decoded.add(Mempool.Tx.decode(closure.get(i), major));
+      } catch (RuntimeException undecodable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🏅 certify+announce: slot=%d parent=%s: closure entry %d/%d does not decode (%s),"
+                    + " no EB announced",
+                slot, parent, i, closure.size(), undecodable));
+        return Optional.empty();
+      }
+    }
+    List<Mempool.Tx> overflow = overflowOnto.apply(decoded);
+    Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement> reserved =
+        reserveOverflowAnnouncement(slot, overflow, null);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%d → %s",
+            slot,
+            parent,
+            decoded.size(),
+            overflow.size(),
+            reserved.isPresent() ? "EB announced" : "no EB"));
+    return reserved;
+  }
+
   /** Transactions currently held by live EB reservations (test and diagnostics). */
   int reservedTransactionCount() {
     return notifier.reservedTransactionCount();

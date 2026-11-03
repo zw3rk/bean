@@ -28,11 +28,12 @@ import java.util.Set;
 
 /**
  * The optimistic candidate set of a speculative build on the pending parent H (plan item 3): the
- * held set reconciled at our tip T, minus H's own transactions, minus every transaction whose
- * spending, reference or collateral inputs intersect the inputs H consumes (all levels, collateral
- * of H's phase-2-invalid transactions included), minus the descendants of those conflict-removed
- * transactions. The descendants of transactions H includes are KEPT: their parents' outputs exist
- * on chain once H is adopted.
+ * held set reconciled at our tip T, minus H's own transactions (the same top-level id), minus every
+ * transaction that shares a sub-transaction with H or whose spending, reference or collateral
+ * inputs intersect the inputs H consumes (all levels; a phase-2-invalid H transaction consumes its
+ * collateral only), minus the descendants of those conflict-removed transactions and of H's
+ * phase-2-invalid ones, whose regular outputs never exist. The descendants of the valid
+ * transactions H includes are KEPT: their parents' outputs exist on chain once H is adopted.
  *
  * <p>This is only a starting point. It is a prediction, never a validity proof: the commit gate
  * re-judges the result against the post-H state ({@code Mempool.retainForgeable}).
@@ -46,7 +47,8 @@ public final class OptimisticSet {
    *     the descendants of the conflicts
    * @param included top-level tx ids (hex) of held transactions that H itself includes; they stay
    *     in the ancestor view (the post-H chain has their outputs) but are not candidates
-   * @param conflictRemoved how many held transactions were removed by an input conflict with H
+   * @param conflictRemoved how many held transactions were removed by a conflict with H (an input
+   *     conflict; for {@link #rebaseOnto}, also a state conflict)
    */
   public record Result(Set<String> excluded, Set<String> included, int conflictRemoved) {}
 
@@ -106,13 +108,63 @@ public final class OptimisticSet {
 
   /** Compute the exclusion sets for the held set {@code held} and H's transactions. */
   public static Result compute(List<Mempool.Tx> held, List<Mempool.Tx> hTxs) {
+    return compute(held, hTxs, false);
+  }
+
+  /**
+   * The candidates of the EB a CERTIFYING RB announces: the held set rebased onto the certified
+   * closure, which the RB applies before this EB (upstream {@code partitionMempool} revalidates the
+   * mempool against parent + closure + tick, ouroboros-consensus leios-prototype eb760ad93,
+   * NodeKernel/Forge.hs:794-836). Bean has no forge-time post-closure state, so it predicts that
+   * revalidation: the closure's own transactions, every input conflict with them and the
+   * descendants of the conflicts leave, as in {@link #compute}.
+   *
+   * <p>That prediction is exact only for a transaction whose validity depends on the UTxO, the
+   * parameters and the slot alone. When the closure also touches other ledger state ({@link
+   * #stateful}), every held transaction that touches such state at any level leaves too, with its
+   * descendants.
+   */
+  public static Result rebaseOnto(List<Mempool.Tx> held, List<Mempool.Tx> closure) {
+    boolean statefulClosure = false;
+    for (Mempool.Tx tx : closure) {
+      statefulClosure |= stateful(tx);
+    }
+    return compute(held, closure, statefulClosure);
+  }
+
+  /**
+   * Whether any level of {@code tx} touches ledger state beyond the UTxO: the content {@link
+   * #noSpeculateReason} names (it also flags an unknown form), or the pass state {@link
+   * Mempool#touchesPassState} sees, which adds the Dijkstra account balance intervals (body keys 26
+   * and 27) — judged against the account balances a closure's withdrawals and deposits move.
+   */
+  static boolean stateful(Mempool.Tx tx) {
+    return noSpeculateReason(List.of(tx)) != null || Mempool.touchesPassState(tx);
+  }
+
+  private static Result compute(
+      List<Mempool.Tx> held, List<Mempool.Tx> hTxs, boolean excludeStateful) {
+    Set<String> hTopIds = new HashSet<>();
     Set<String> hIds = new HashSet<>();
     Set<String> consumed = new HashSet<>();
+    // Ids (any level) of H's phase-2-invalid transactions: they produce none of their regular
+    // outputs, so a held transaction spending one leaves like a conflict's descendant.
+    Set<String> noOutputs = new HashSet<>();
     for (Mempool.Tx tx : hTxs) {
+      hTopIds.add(hex(tx.transaction().txId()));
       addIds(tx, hIds);
-      collectConsumed(tx.transaction(), consumed);
-      for (TxLevelProjection.TxLevel level : tx.levels()) {
-        collectConsumed(level.conway(), consumed);
+      if (tx.valid()) {
+        collectConsumed(tx.transaction(), consumed);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          collectConsumed(level.conway(), consumed);
+        }
+      } else {
+        // A phase-2-invalid transaction consumes its collateral only; its spend inputs stay.
+        collectCollateral(tx.transaction(), consumed);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          collectCollateral(level.conway(), consumed);
+        }
+        addIds(tx, noOutputs);
       }
     }
     Set<String> excluded = new HashSet<>();
@@ -123,10 +175,15 @@ public final class OptimisticSet {
     for (Mempool.Tx tx : held) {
       Set<String> ids = new HashSet<>();
       addIds(tx, ids);
-      if (!Collections.disjoint(ids, hIds)) {
+      // Only the same top-level transaction is H's own. Another overlap is a shared
+      // sub-transaction (two Dijkstra batchers can wrap the same one): H applies it, so the held
+      // batch is a conflict, and it and its descendants leave.
+      if (hTopIds.contains(hex(tx.transaction().txId()))) {
         included.add(hex(tx.transaction().txId()));
         excluded.add(hex(tx.transaction().txId()));
-      } else if (touches(tx, consumed)) {
+      } else if (!Collections.disjoint(ids, hIds)
+          || touches(tx, consumed)
+          || (excludeStateful && stateful(tx))) {
         excluded.add(hex(tx.transaction().txId()));
         removedIds.addAll(ids);
         conflicts++;
@@ -134,7 +191,9 @@ public final class OptimisticSet {
         rest.add(tx);
       }
     }
-    // Descendants of the conflict-removed, to a fixpoint (a parent can follow its child).
+    // Descendants of the conflict-removed and of H's invalid transactions, to a fixpoint (a
+    // parent can follow its child).
+    removedIds.addAll(noOutputs);
     boolean changed = !removedIds.isEmpty();
     while (changed) {
       changed = false;
@@ -160,7 +219,18 @@ public final class OptimisticSet {
     }
   }
 
-  /** Inputs H consumes: spend and collateral inputs (collateral is consumed when phase 2 fails). */
+  /** A phase-2-invalid transaction's consumed inputs: its collateral. */
+  private static void collectCollateral(Transaction t, Set<String> out) {
+    if (t.collateral() != null) {
+      for (Transaction.Input in : t.collateral().inputs()) {
+        out.add(key(in));
+      }
+    }
+  }
+
+  /**
+   * Inputs a valid H transaction consumes: its spend inputs, and (conservatively) its collateral.
+   */
   private static void collectConsumed(Transaction t, Set<String> out) {
     for (Transaction.Input in : t.inputs()) {
       out.add(key(in));
