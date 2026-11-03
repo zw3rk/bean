@@ -455,13 +455,14 @@ public final class ForgeBodyPrebuild {
       if (rearm && slot <= consumedSlot) {
         return;
       }
-      if (inflightSlot.get() != NONE) {
+      final long inflight = inflightSlot.get(); // one read: the test and the log agree
+      if (inflight != NONE) {
         if (coalesce) {
           pendingSlot = slot;
           latestGen++;
           return;
         }
-        busy = inflightSlot.get();
+        busy = inflight;
         gen = NONE;
       } else {
         gen = ++latestGen;

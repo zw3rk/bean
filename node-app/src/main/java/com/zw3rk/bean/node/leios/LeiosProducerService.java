@@ -4218,6 +4218,19 @@ public final class LeiosProducerService {
           long slot,
           byte[] parentHash,
           java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto) {
+    return reserveCertifyingAnnouncement(slot, parentHash, overflowOnto, () -> false);
+  }
+
+  /**
+   * As above; {@code budgetCut}, read after {@code overflowOnto} ran, says whether the build gave
+   * its EB up because the certifying EB budget was spent (the summary line then says so).
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut) {
     RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
     List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
     String parent = parentHash == null ? "-" : shortHex(parentHash);
@@ -4245,17 +4258,18 @@ public final class LeiosProducerService {
       }
     }
     List<Mempool.Tx> overflow = overflowOnto.apply(decoded);
+    final boolean cut = budgetCut.getAsBoolean();
     Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement> reserved =
         reserveOverflowAnnouncement(slot, overflow, null);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%d → %s",
+            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%s → %s",
             slot,
             parent,
             decoded.size(),
-            overflow.size(),
-            reserved.isPresent() ? "EB announced" : "no EB"));
+            cut ? "budget-cut" : Integer.toString(overflow.size()),
+            reserved.isPresent() ? "EB announced" : cut ? "no EB (budget cut)" : "no EB"));
     return reserved;
   }
 

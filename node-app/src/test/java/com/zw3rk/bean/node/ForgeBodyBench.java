@@ -444,6 +444,8 @@ final class ForgeBodyBench {
     if (factsOn) {
       System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
     }
+    // The bench times the whole build; the certifying EB budget must never cut it short.
+    System.setProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY, "0");
     Path dir = Files.createTempDirectory("bean-forge-bench-certifying");
     List<String> phaseLines = Collections.synchronizedList(new ArrayList<>());
     ForgePhaseTimers.configureForTest(true, null, null);
@@ -556,6 +558,7 @@ final class ForgeBodyBench {
       publish(report);
     } finally {
       System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY);
       ForgePhaseTimers.resetForTest();
       LeiosPrototype.resetForTesting();
     }

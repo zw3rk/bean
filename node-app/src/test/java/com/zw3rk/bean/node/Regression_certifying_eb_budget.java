@@ -210,7 +210,7 @@ final class Regression_certifying_eb_budget {
     List<Mempool.Tx>[] eb = new List[1];
     String out = stdout(() -> eb[0] = build(f, 400, steppingTo(401_000_000L)));
     assertTrue(eb[0].isEmpty(), "no EB past the budget");
-    assertTrue(out.contains("passed its 400 ms budget after forgeState"), out);
+    assertTrue(out.contains("passed its 400 ms budget after snapshot"), out);
     assertTrue(out.contains("the RB forges the certificate alone"), out);
     assertTrue(out.contains(ForgeCertifyingEbBudget.PROPERTY), out);
     assertTrue(out.contains("mode=certify+eb"), "the tick line still reports the build: " + out);
@@ -224,6 +224,127 @@ final class Regression_certifying_eb_budget {
     assertEquals(List.of(f.b().hex(), f.z().hex()), ids(build(f, 400, steppingTo(400_000_000L))));
     assertEquals(
         List.of(f.b().hex(), f.z().hex()), ids(build(f, 0, steppingTo(Long.MAX_VALUE / 2))));
+  }
+
+  /** The build's checkpoints, in order; each reads the clock once. */
+  private static final List<String> CHECKPOINTS =
+      List.of(
+          "snapshot",
+          "rebase",
+          "forgeState",
+          "rulesForSlot",
+          "descendants",
+          "ebShare",
+          "ebRefScriptCap",
+          "ebCompose");
+
+  /** A clock at {@code 0} for its first {@code n} reads (the creation is the first), then late. */
+  private static LongSupplier lateAfter(int n, AtomicLong reads) {
+    return () -> reads.getAndIncrement() < n ? 0L : 401_000_000L;
+  }
+
+  /**
+   * (-) Every checkpoint ends a build past its budget, and it is the one the WARNING names: a clock
+   * that turns late on its k-th reading after the creation trips the k-th check. Deleting or
+   * reordering a check fails here.
+   */
+  @Test
+  void eachCheckpointEndsABuildPastItsBudget() {
+    for (int k = 1; k <= CHECKPOINTS.size(); k++) {
+      Fixture f = fixture();
+      AtomicLong reads = new AtomicLong();
+      LongSupplier clock = lateAfter(k, reads);
+      @SuppressWarnings("unchecked")
+      List<Mempool.Tx>[] eb = new List[1];
+      String out = stdout(() -> eb[0] = build(f, 400, clock));
+      String phase = CHECKPOINTS.get(k - 1);
+      assertTrue(eb[0].isEmpty(), "no EB when the budget is found spent after " + phase);
+      assertTrue(out.contains("passed its 400 ms budget after " + phase + " "), phase + ": " + out);
+      assertEquals(k + 1, reads.get(), "the build stops at the check that found it spent");
+    }
+  }
+
+  /**
+   * (+) A build that stays within its budget reads the clock once per checkpoint and no more: there
+   * is no check after the EB cut, so a clock late only after all of them still announces the EB.
+   */
+  @Test
+  void aBuildWithinItsBudgetPassesEveryCheckpoint() {
+    Fixture f = fixture();
+    AtomicLong reads = new AtomicLong();
+    List<Mempool.Tx> eb = build(f, 400, lateAfter(CHECKPOINTS.size() + 1, reads));
+    assertEquals(List.of(f.b().hex(), f.z().hex()), ids(eb));
+    assertEquals(CHECKPOINTS.size() + 1, reads.get(), "the creation plus one read per check");
+  }
+
+  /**
+   * (-) The budget counts from the slot start: time spent before the build (the certify decision,
+   * the closure decode, an earlier forge of the same slot) is spent budget, so the build is cut at
+   * its first check, and the production share reports the cut.
+   */
+  @Test
+  void theBudgetCountsFromTheSlotStart() {
+    Fixture f = fixture();
+    List<Mempool.Tx> spent =
+        ProducerWiring.certifyingEbOverflow(
+            builder(f.mempool()),
+            SLOT,
+            ProducerWiring.BodyCtx.liveCertifying(
+                ForgeTelemetrySink.DIRECT, f.closure(), 400, () -> 0L, 401_000_000L));
+    assertTrue(spent.isEmpty(), "401 ms spent before the build of a 400 ms budget");
+
+    String saved = System.getProperty(ForgeCertifyingEbBudget.PROPERTY);
+    try {
+      System.clearProperty(ForgeCertifyingEbBudget.PROPERTY); // the 400 ms default
+      ProducerWiring.CertifyingShare[] late = new ProducerWiring.CertifyingShare[1];
+      String out =
+          stdout(
+              () ->
+                  late[0] =
+                      ProducerWiring.certifyingEbShare(
+                          builder(f.mempool()),
+                          SLOT,
+                          f.closure(),
+                          null,
+                          java.time.Instant.now().minusSeconds(1)));
+      assertTrue(late[0].budgetCut(), "a slot that started a second ago has spent 400 ms");
+      assertTrue(late[0].overflow().isEmpty());
+      assertTrue(out.contains("budget after snapshot "), out);
+      // A generous budget, so the in-time half cannot flake on a slow host.
+      System.setProperty(ForgeCertifyingEbBudget.PROPERTY, "60000");
+      ProducerWiring.CertifyingShare onTime =
+          ProducerWiring.certifyingEbShare(
+              builder(f.mempool()), SLOT, f.closure(), null, java.time.Instant.now());
+      assertFalse(onTime.budgetCut());
+      assertEquals(List.of(f.b().hex(), f.z().hex()), ids(onTime.overflow()));
+    } finally {
+      if (saved == null) {
+        System.clearProperty(ForgeCertifyingEbBudget.PROPERTY);
+      } else {
+        System.setProperty(ForgeCertifyingEbBudget.PROPERTY, saved);
+      }
+    }
+  }
+
+  /** (+) A huge budget saturates instead of wrapping its deadline into the past. */
+  @Test
+  void aHugeBudgetSaturatesInsteadOfCuttingEveryEb() {
+    Fixture f = fixture();
+    assertEquals(ForgeCertifyingEbBudget.MAX_MS, ForgeCertifyingEbBudget.saturate(Long.MAX_VALUE));
+    assertEquals(
+        List.of(f.b().hex(), f.z().hex()),
+        ids(build(f, Long.MAX_VALUE, steppingTo(1_000_000_000L))));
+    String saved = System.getProperty(ForgeCertifyingEbBudget.PROPERTY);
+    try {
+      System.setProperty(ForgeCertifyingEbBudget.PROPERTY, Long.toString(Long.MAX_VALUE));
+      assertEquals(ForgeCertifyingEbBudget.MAX_MS, ForgeCertifyingEbBudget.configuredMs());
+    } finally {
+      if (saved == null) {
+        System.clearProperty(ForgeCertifyingEbBudget.PROPERTY);
+      } else {
+        System.setProperty(ForgeCertifyingEbBudget.PROPERTY, saved);
+      }
+    }
   }
 
   /** (+) The property sets the budget; 0 is off; an unparsable value keeps the default. */
