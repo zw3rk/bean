@@ -1519,6 +1519,8 @@ public final class ForgeLoop {
           leiosAnnouncement = source.announcementForCertifying(slot, parentHash);
         }
       } catch (RuntimeException ebFailed) {
+        // A node-wide failure (storage) still halts the node; anything else costs only the EB.
+        com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide("certifying EB build", ebFailed);
         announcementReservation = Optional.empty();
         leiosAnnouncement = Optional.empty();
         LOG.log(
