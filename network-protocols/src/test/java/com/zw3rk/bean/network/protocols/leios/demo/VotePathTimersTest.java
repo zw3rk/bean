@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -127,6 +128,59 @@ final class VotePathTimersTest {
     assertTrue(summary.contains("sign(ms)=p50:5/p90:9/p99:10/n:10"), summary);
     assertTrue(summary.contains("emit(ms)=p50:2/p90:2/p99:2/n:10"), summary);
     assertTrue(summary.contains("windowLate=10"), summary);
+  }
+
+  /**
+   * Regression (darwin-2, 2026-11-03): every {@code declined:tip-not-announcer} line said {@code
+   * txs=0 bytes=0} although its EB's 487-tx closure had been fetched. The decline path created the
+   * record without a size and the default int 0 was rendered as an empty closure.
+   */
+  @Test
+  void declinedWithoutAClosureSightingRendersTheSizeAsUnknownNotZero() {
+    List<String> lines = new CopyOnWriteArrayList<>();
+    VotePathTimers timers = new VotePathTimers(lines::add, () -> 1_000_000L, 1_000_000L);
+    timers.fetchRequest(rb(51), "out peer:3001", 487, 499_175L, System.nanoTime(), true);
+    timers.fetchHeld(rb(51));
+    timers.declined(rb(50), rb(51), 999_000L, 1_002_000L, "tip-not-announcer");
+    String line = lines.get(0);
+    assertTrue(line.contains(" txs=? bytes=? "), line);
+    assertFalse(line.contains(" txs=0 "), line);
+  }
+
+  @Test
+  void declinedWithAHeldClosureRendersItsRealSize() {
+    List<String> lines = new CopyOnWriteArrayList<>();
+    VotePathTimers timers = new VotePathTimers(lines::add, () -> 1_000_000L, 1_000_000L);
+    timers.declined(rb(52), rb(53), 487, 499_175L, 999_000L, 1_002_000L, "tip-not-announcer");
+    String line = lines.get(0);
+    assertTrue(line.contains(" txs=487 bytes=499175 "), line);
+    assertTrue(line.endsWith("outcome=declined:tip-not-announcer"), line);
+  }
+
+  @Test
+  void closureSeenSizeWinsAndAnEmptyClosureStaysZero() {
+    List<String> lines = new CopyOnWriteArrayList<>();
+    VotePathTimers timers = new VotePathTimers(lines::add, () -> 1_000_000L, 1_000_000L);
+    // The pulse saw the closure (real size), then ENFORCE refused it: the decline keeps the size.
+    timers.closureSeen(rb(54), rb(55), 487, 499_175L, 999_000L, 1_002_000L, 1_001_000L);
+    timers.declined(rb(54), rb(55), 999_000L, 1_002_000L, "closure-invalid");
+    // A genuinely empty closure is a known size and still renders 0.
+    timers.closureSeen(rb(56), rb(57), 0, 0L, 999_000L, 1_002_000L, 1_001_000L);
+    timers.finish(rb(56), "voted");
+    // An unknown size (closure evicted after the gate) renders "?".
+    timers.closureSeen(
+        rb(58),
+        rb(59),
+        VotePathTimers.UNKNOWN_SIZE,
+        VotePathTimers.UNKNOWN_SIZE,
+        999_000L,
+        1_002_000L,
+        1_001_000L);
+    timers.finish(rb(58), "voted");
+    assertEquals(3, lines.size(), lines.toString());
+    assertTrue(lines.get(0).contains(" txs=487 bytes=499175 "), lines.get(0));
+    assertTrue(lines.get(1).contains(" txs=0 bytes=0 "), lines.get(1));
+    assertTrue(lines.get(2).contains(" txs=? bytes=? "), lines.get(2));
   }
 
   @Test

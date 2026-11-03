@@ -2897,12 +2897,26 @@ public final class LeiosProducerService {
     }
   }
 
-  /** Vote-path timers: a window ended without our vote, for {@code reason}. */
+  /**
+   * Vote-path timers: a window ended without our vote, for {@code reason}. The closure size is read
+   * from the same store {@code 🧩 closure held} reads: a window declined before the vote pulse saw
+   * the closure (tip-not-announcer) may still hold it, and an unheld one renders as unknown.
+   */
   private void votePathDeclined(RbContext ctx, String reason) {
     VotePathTimers t = votePathTimers;
     if (t != null) {
+      List<byte[]> closure = heldClosureBytes(ctx);
+      int txs = VotePathTimers.UNKNOWN_SIZE;
+      long bytes = VotePathTimers.UNKNOWN_SIZE;
+      if (closure != null) {
+        txs = closure.size();
+        bytes = 0;
+        for (byte[] tx : closure) {
+          bytes += tx.length;
+        }
+      }
       t.declined(
-          ctx.rbHash, ctx.ebHash, ctx.announceSeenMillis, windowOpenWall(ctx), reason);
+          ctx.rbHash, ctx.ebHash, txs, bytes, ctx.announceSeenMillis, windowOpenWall(ctx), reason);
     }
   }
 
@@ -5120,8 +5134,8 @@ public final class LeiosProducerService {
         seenTimers.closureSeen(
             ctx.rbHash,
             ctx.ebHash,
-            txs,
-            bytes,
+            closure == null ? VotePathTimers.UNKNOWN_SIZE : txs, // evicted since the gate: unknown
+            closure == null ? VotePathTimers.UNKNOWN_SIZE : bytes,
             ctx.announceSeenMillis,
             windowOpenWall(ctx),
             ctx.closureHeldMillis);
