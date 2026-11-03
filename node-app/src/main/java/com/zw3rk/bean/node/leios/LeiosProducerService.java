@@ -1939,19 +1939,6 @@ public final class LeiosProducerService {
     }
 
     /**
-     * The certificate to embed at {@code currentGeneration}, or empty.
-     *
-     * <p>ONE read of {@link #gen} under the monitor, then a clone of THAT reference. The previous
-     * shape read the field twice outside any monitor — a null check and then a {@code clone()} — so
-     * the forge could pass the check and dereference null on the very next line. That is an NPE on
-     * the block-production path, which loses a leader slot, and it is exactly the failure a
-     * certificate-clearing rebind makes live.
-     *
-     * <p>All three generations must agree — the context's, the caller's and the certificate's own.
-     * The third is redundant given the first two; it is checked anyway because it is the only one
-     * that speaks about the bytes actually being handed to the forge.
-     */
-    /**
      * Whether a certificate for {@code currentGeneration} is ready or its tally has reached quorum
      * (so one can be assembled, proven or full-vote, by the slot). Read-only: unlike {@link
      * #certificateFor} it never retries the assembly, so it is safe to ask ahead of the slot.
@@ -1964,6 +1951,19 @@ public final class LeiosProducerService {
       return held.certificate() != null || (held.tally() != null && held.tally().hasQuorum());
     }
 
+    /**
+     * The certificate to embed at {@code currentGeneration}, or empty.
+     *
+     * <p>ONE read of {@link #gen} under the monitor, then a clone of THAT reference. The previous
+     * shape read the field twice outside any monitor — a null check and then a {@code clone()} — so
+     * the forge could pass the check and dereference null on the very next line. That is an NPE on
+     * the block-production path, which loses a leader slot, and it is exactly the failure a
+     * certificate-clearing rebind makes live.
+     *
+     * <p>All three generations must agree — the context's, the caller's and the certificate's own.
+     * The third is redundant given the first two; it is checked anyway because it is the only one
+     * that speaks about the bytes actually being handed to the forge.
+     */
     synchronized Optional<byte[]> certificateFor(long currentGeneration) {
       GenerationTally held = this.gen;
       ReadyCertificate ready = held.certificate();
@@ -4237,13 +4237,18 @@ public final class LeiosProducerService {
   /**
    * The certify decision of {@link #certifyFor(long, byte[], long, String)} asked AHEAD of the
    * slot, for the certifying pre-build: null when an RB at {@code slot} on {@code parentHash} is
-   * likely to certify it, else the first gate that says it will not. The same gates in the same
-   * order (closure gap, announcer, the governed gap, the W42 same-epoch rule, closure held, the
-   * committee epoch),
-   * except that the certificate gate asks only whether one is ready or its tally has quorum. It
-   * has no side effect (no counter, no log, no assembly retry, no veto, no voting suspension) and
-   * never decides anything: the slot still runs {@code certifyFor}, and a wrong guess costs an
-   * unused pre-build only.
+   * likely to certify it, else the first gate that says it will not. The gates are certifyFor's, in
+   * its order: closure gap, announcer, the governed gap, the W42 same-epoch rule, closure held, the
+   * certificate, the committee epoch. Only the certificate gate is weaker: it asks whether one is
+   * ready or its tally has quorum (so the proven or the full-vote path can embed one at the slot).
+   *
+   * <p>It decides nothing (the slot still runs {@code certifyFor}; a wrong guess costs an unused
+   * pre-build) and changes no decision state: no counter, no certify-decision line, no assembly
+   * retry, no open-EB veto, no voting suspension (the closure-gap gate reads the divergence count
+   * without {@code suspendVoting}). The one shared effect is the closure-held check itself, the
+   * same {@code LeiosRelayStore.txsFor} the slot runs: on a closure that does not match its EB it
+   * logs the same reference-mismatch WARNING the slot will log, one lead earlier; on a matching one
+   * it caches the verified closure, so the slot's own check is a lookup.
    */
   public String certifyAheadReason(long slot, byte[] parentHash, long parentSlot) {
     if (parentHash == null) {
@@ -4271,11 +4276,11 @@ public final class LeiosProducerService {
       if (!closureHeld(ctx)) {
         return "no-closure";
       }
-      if (!inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot))) {
-        return "committee-epoch";
-      }
       if (!ctx.certificateLikely(inForce.generation())) {
         return "no-quorum";
+      }
+      if (!inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot))) {
+        return "committee-epoch";
       }
       return null;
     } finally {
