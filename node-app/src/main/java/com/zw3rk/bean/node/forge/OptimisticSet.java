@@ -30,10 +30,10 @@ import java.util.Set;
  * The optimistic candidate set of a speculative build on the pending parent H (plan item 3): the
  * held set reconciled at our tip T, minus H's own transactions (the same top-level id), minus every
  * transaction that shares a sub-transaction with H or whose spending, reference or collateral
- * inputs intersect the inputs H consumes (all levels, collateral of H's phase-2-invalid
- * transactions included), minus the descendants of those conflict-removed transactions. The
- * descendants of transactions H includes are KEPT: their parents' outputs exist on chain once H is
- * adopted.
+ * inputs intersect the inputs H consumes (all levels; a phase-2-invalid H transaction consumes its
+ * collateral only), minus the descendants of those conflict-removed transactions and of H's
+ * phase-2-invalid ones, whose regular outputs never exist. The descendants of the valid
+ * transactions H includes are KEPT: their parents' outputs exist on chain once H is adopted.
  *
  * <p>This is only a starting point. It is a prediction, never a validity proof: the commit gate
  * re-judges the result against the post-H state ({@code Mempool.retainForgeable}).
@@ -147,12 +147,24 @@ public final class OptimisticSet {
     Set<String> hTopIds = new HashSet<>();
     Set<String> hIds = new HashSet<>();
     Set<String> consumed = new HashSet<>();
+    // Ids (any level) of H's phase-2-invalid transactions: they produce none of their regular
+    // outputs, so a held transaction spending one leaves like a conflict's descendant.
+    Set<String> noOutputs = new HashSet<>();
     for (Mempool.Tx tx : hTxs) {
       hTopIds.add(hex(tx.transaction().txId()));
       addIds(tx, hIds);
-      collectConsumed(tx.transaction(), consumed);
-      for (TxLevelProjection.TxLevel level : tx.levels()) {
-        collectConsumed(level.conway(), consumed);
+      if (tx.valid()) {
+        collectConsumed(tx.transaction(), consumed);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          collectConsumed(level.conway(), consumed);
+        }
+      } else {
+        // A phase-2-invalid transaction consumes its collateral only; its spend inputs stay.
+        collectCollateral(tx.transaction(), consumed);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          collectCollateral(level.conway(), consumed);
+        }
+        addIds(tx, noOutputs);
       }
     }
     Set<String> excluded = new HashSet<>();
@@ -179,7 +191,9 @@ public final class OptimisticSet {
         rest.add(tx);
       }
     }
-    // Descendants of the conflict-removed, to a fixpoint (a parent can follow its child).
+    // Descendants of the conflict-removed and of H's invalid transactions, to a fixpoint (a
+    // parent can follow its child).
+    removedIds.addAll(noOutputs);
     boolean changed = !removedIds.isEmpty();
     while (changed) {
       changed = false;
@@ -205,7 +219,18 @@ public final class OptimisticSet {
     }
   }
 
-  /** Inputs H consumes: spend and collateral inputs (collateral is consumed when phase 2 fails). */
+  /** A phase-2-invalid transaction's consumed inputs: its collateral. */
+  private static void collectCollateral(Transaction t, Set<String> out) {
+    if (t.collateral() != null) {
+      for (Transaction.Input in : t.collateral().inputs()) {
+        out.add(key(in));
+      }
+    }
+  }
+
+  /**
+   * Inputs a valid H transaction consumes: its spend inputs, and (conservatively) its collateral.
+   */
   private static void collectConsumed(Transaction t, Set<String> out) {
     for (Transaction.Input in : t.inputs()) {
       out.add(key(in));

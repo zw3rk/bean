@@ -275,6 +275,33 @@ final class OptimisticSetTest {
     }
   }
 
+  /** {@code tx} as H carries it with {@code is_valid = false}. */
+  private static Mempool.Tx invalid(Mempool.Tx tx) {
+    return new Mempool.Tx(tx.transaction(), tx.witnessSet(), null, null, null, null, false, 100);
+  }
+
+  @Test
+  void aPhase2InvalidHTxConsumesItsCollateralOnlyAndProducesNoRegularOutputs() {
+    // Review item 5: an is_valid=false transaction of H (a closure entry) spends its collateral,
+    // not its inputs, and creates no regular outputs.
+    byte[] spendInput = id(1);
+    byte[] collateralInput = id(2);
+    Mempool.Tx hHeld = tx(0, List.of(spendInput), List.of(), List.of(collateralInput), -1);
+    Mempool.Tx spendsTheSpendInput = plain(1, spendInput);
+    Mempool.Tx spendsTheCollateral = plain(2, collateralInput);
+    Mempool.Tx childOfH = plain(3, hHeld.transaction().txId());
+    for (boolean rebase : new boolean[] {false, true}) {
+      List<Mempool.Tx> held = List.of(hHeld, spendsTheSpendInput, spendsTheCollateral, childOfH);
+      List<Mempool.Tx> h = List.of(invalid(hHeld));
+      OptimisticSet.Result r =
+          rebase ? OptimisticSet.rebaseOnto(held, h) : OptimisticSet.compute(held, h);
+      assertTrue(r.included().contains(hex(hHeld)), "still H's own transaction");
+      assertFalse(r.excluded().contains(hex(spendsTheSpendInput)), "its spend input stays");
+      assertTrue(r.excluded().contains(hex(spendsTheCollateral)), "its collateral is consumed");
+      assertTrue(r.excluded().contains(hex(childOfH)), "its regular output never exists");
+    }
+  }
+
   @Test
   void eachContentKindIsNamedAndPlainContentIsSpeculable() {
     assertNull(OptimisticSet.noSpeculateReason(List.of(plain(1, id(1)))));
