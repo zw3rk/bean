@@ -199,6 +199,44 @@ final class OptimisticSetTest {
     assertEquals(1, r.conflictRemoved());
   }
 
+  /** A plain tx whose top-level body also carries Dijkstra key 26 (account balance intervals). */
+  private static Mempool.Tx withBalanceInterval(int salt, byte[] input) {
+    Mempool.Tx p = plain(salt, input);
+    byte[] raw = p.rawBody();
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+    long n = r.readMapHeader();
+    CborWriter w = new CborWriter().writeMapHeader(n + 1);
+    for (long i = 0; i < n; i++) {
+      w.writeUInt(r.readUInt());
+      w.writeEncoded(r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+    }
+    w.writeUInt(26).writeMapHeader(0);
+    return new Mempool.Tx(
+        p.transaction(), p.witnessSet(), w.toByteArray(), null, null, null, true, 100);
+  }
+
+  @Test
+  void rebaseOntoAStatefulClosureAlsoRemovesAHeldTxWithOnlyABalanceInterval() {
+    // Review item 3: key 26/27 intervals are judged against the account balances a closure's
+    // withdrawals and deposits move; Mempool.touchesPassState sees them, noSpeculateReason did not.
+    Mempool.Tx interval = withBalanceInterval(1, id(1));
+    assertTrue(Mempool.touchesPassState(interval), "fixture: the interval is pass state");
+    assertNull(OptimisticSet.noSpeculateReason(List.of(interval)), "fixture: no other content");
+    Mempool.Tx closureWithdraws = tx(0, List.of(id(2)), List.of(), List.of(), 5);
+
+    assertTrue(
+        OptimisticSet.rebaseOnto(List.of(interval), List.of(closureWithdraws))
+            .excluded()
+            .contains(hex(interval)),
+        "a stateful closure removes it");
+    assertFalse(
+        OptimisticSet.rebaseOnto(List.of(interval), List.of(plain(3, id(3))))
+            .excluded()
+            .contains(hex(interval)),
+        "control: a plain closure keeps it");
+  }
+
   @Test
   void eachContentKindIsNamedAndPlainContentIsSpeculable() {
     assertNull(OptimisticSet.noSpeculateReason(List.of(plain(1, id(1)))));

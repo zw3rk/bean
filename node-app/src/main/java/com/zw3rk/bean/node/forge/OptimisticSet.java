@@ -119,12 +119,26 @@ public final class OptimisticSet {
    * descendants of the conflicts leave, as in {@link #compute}.
    *
    * <p>That prediction is exact only for a transaction whose validity depends on the UTxO, the
-   * parameters and the slot alone. When the closure also changes other ledger state ({@link
-   * #noSpeculateReason} is non-null: certificates, withdrawals, deposits, governance, donations),
-   * every held transaction that touches such state at any level leaves too, with its descendants.
+   * parameters and the slot alone. When the closure also touches other ledger state ({@link
+   * #stateful}), every held transaction that touches such state at any level leaves too, with its
+   * descendants.
    */
   public static Result rebaseOnto(List<Mempool.Tx> held, List<Mempool.Tx> closure) {
-    return compute(held, closure, noSpeculateReason(closure) != null);
+    boolean statefulClosure = false;
+    for (Mempool.Tx tx : closure) {
+      statefulClosure |= stateful(tx);
+    }
+    return compute(held, closure, statefulClosure);
+  }
+
+  /**
+   * Whether any level of {@code tx} touches ledger state beyond the UTxO: the content {@link
+   * #noSpeculateReason} names (it also flags an unknown form), or the pass state {@link
+   * Mempool#touchesPassState} sees, which adds the Dijkstra account balance intervals (body keys 26
+   * and 27) — judged against the account balances a closure's withdrawals and deposits move.
+   */
+  static boolean stateful(Mempool.Tx tx) {
+    return noSpeculateReason(List.of(tx)) != null || Mempool.touchesPassState(tx);
   }
 
   private static Result compute(
@@ -149,8 +163,7 @@ public final class OptimisticSet {
       if (!Collections.disjoint(ids, hIds)) {
         included.add(hex(tx.transaction().txId()));
         excluded.add(hex(tx.transaction().txId()));
-      } else if (touches(tx, consumed)
-          || (excludeStateful && noSpeculateReason(List.of(tx)) != null)) {
+      } else if (touches(tx, consumed) || (excludeStateful && stateful(tx))) {
         excluded.add(hex(tx.transaction().txId()));
         removedIds.addAll(ids);
         conflicts++;

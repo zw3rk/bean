@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,7 +87,12 @@ final class Regression_certifying_rb_announces_eb {
 
   /** {@code input#0 -> one output of coin}, fee 0, key-witnessed. */
   private static Built tx(byte[] inputId, long coin) {
-    byte[] rawBody =
+    return tx(inputId, coin, null);
+  }
+
+  /** As above; a non-null {@code refScript} (a script_ref [type, script]) rides the output. */
+  private static Built tx(byte[] inputId, long coin, byte[] refScript) {
+    CborWriter out =
         new CborWriter()
             .writeMapHeader(3)
             .writeUInt(0)
@@ -96,14 +102,15 @@ final class Regression_certifying_rb_announces_eb {
             .writeUInt(0)
             .writeUInt(1)
             .writeArrayHeader(1)
-            .writeMapHeader(2)
+            .writeMapHeader(refScript == null ? 2 : 3)
             .writeUInt(0)
             .writeBytes(ADDRESS)
             .writeUInt(1)
-            .writeUInt(coin)
-            .writeUInt(2)
-            .writeUInt(0)
-            .toByteArray();
+            .writeUInt(coin);
+    if (refScript != null) {
+      out.writeUInt(3).writeTag(24).writeBytes(refScript);
+    }
+    byte[] rawBody = out.writeUInt(2).writeUInt(0).toByteArray();
     byte[] id = Blake2b.hash256(rawBody);
     byte[] wits =
         new CborWriter()
@@ -157,18 +164,28 @@ final class Regression_certifying_rb_announces_eb {
 
   private static ProducerWiring.ForgeBody forgeBody(
       Fixture f, long rbLimit, AtomicReference<List<Mempool.Tx>> captured) {
-    Set<String> reserved = Set.of(f.r().hex());
+    return forgeBody(
+        f.mempool(), Set.of(f.r().hex()), rbLimit, captured, null, Era.CONWAY.protocolMajorLow());
+  }
+
+  private static ProducerWiring.ForgeBody forgeBody(
+      Mempool mempool,
+      Set<String> reserved,
+      long rbLimit,
+      AtomicReference<List<Mempool.Tx>> captured,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      int major) {
     return ProducerWiring.productionForgeBody(
-        f.mempool(),
+        mempool,
         new AtomicBoolean(),
         () -> new BlockPacker.Limits(rbLimit, 0, 0),
-        () -> Era.CONWAY.protocolMajorLow(),
+        () -> major,
         null,
         (txId, slot) -> reserved.contains(HexFormat.of().formatHex(txId)),
         captured,
         new AtomicReference<>(ForgeTelemetrySink.DIRECT),
         null,
-        null,
+        ebRefScriptCap,
         null,
         () -> "tip",
         () -> "token",
@@ -238,5 +255,107 @@ final class Regression_certifying_rb_announces_eb {
     List<Mempool.Tx> eb = forgeBody(f, 1, captured).certifyingEb().overflowOnto(10, List.of());
 
     assertEquals(List.of(f.a().hex(), f.b().hex(), f.x().hex(), f.z().hex()), ids(eb));
+  }
+
+  /** A native all-of script over {@code n} key hashes, as a script_ref {@code [0, script]}. */
+  private static byte[] nativeRefScript(int n) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(0);
+    w.writeArrayHeader(2).writeUInt(1).writeArrayHeader(n);
+    for (int i = 0; i < n; i++) {
+      byte[] keyHash = filled(28, 0x30);
+      keyHash[27] = (byte) i;
+      w.writeArrayHeader(2).writeUInt(0).writeBytes(keyHash);
+    }
+    return w.toByteArray();
+  }
+
+  /**
+   * (-) Review item 1: a held child spending an output the certified closure creates resolves that
+   * output's reference script against the EB's own cap (key 48). Without the closure in the tally
+   * the child read as 0 bytes, so the EB could carry more reference-script bytes than its peers
+   * accept. Held: {@code Z} (plain), {@code A} (in the closure, its output carries a ~3.2 kB native
+   * reference script), {@code B} (spends A's output).
+   */
+  @Test
+  void aChildOfTheClosureCountsTheClosuresReferenceScriptAgainstTheEbCap() {
+    byte[] inZ = filled(32, 0x31);
+    byte[] inA = filled(32, 0x32);
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (byte[] in : List.of(inZ, inA)) {
+      tip.put(
+          new Transaction.Input(in, 0),
+          new UtxoEntry(1_000, Credential.keyHash(Blake2b.hash224(VKEY)), MultiAsset.EMPTY));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    mempool.setProtocolMajor(10);
+    Built z = tx(inZ, 1_000);
+    Built a = tx(inA, 1_000, nativeRefScript(100));
+    Built b = tx(a.id(), 1_000);
+    for (Built t : List.of(z, a, b)) {
+      Mempool.Result admitted = mempool.admit(t.standalone());
+      assertTrue(admitted instanceof Mempool.Accepted, "fixture admits: " + admitted);
+    }
+    List<Mempool.Tx> closure = List.of(Mempool.Tx.decode(a.standalone()));
+
+    List<Mempool.Tx> underCap =
+        forgeBody(
+                mempool,
+                Set.of(),
+                1 << 20,
+                new AtomicReference<>(List.of()),
+                slot -> 1_000L,
+                Era.DIJKSTRA.protocolMajorLow()) // the tally resolves in-block outputs from 11
+            .certifyingEb()
+            .overflowOnto(10, closure);
+    List<Mempool.Tx> uncapped =
+        forgeBody(
+                mempool,
+                Set.of(),
+                1 << 20,
+                new AtomicReference<>(List.of()),
+                null,
+                Era.DIJKSTRA.protocolMajorLow())
+            .certifyingEb()
+            .overflowOnto(10, closure);
+
+    assertEquals(List.of(z.hex()), ids(underCap), "B reads ~3.2 kB of script: past a 1 kB cap");
+    assertEquals(List.of(z.hex(), b.hex()), ids(uncapped), "control: no cap, B rides the EB");
+  }
+
+  /**
+   * (-) Review item 7: at a slot whose epoch the ledger has not reached, the certifying EB is empty
+   * (as on a plain RB), but the RB-body empty-body counter, flag and "EMPTY body" line are not
+   * touched; the tick line of a certifying build is tagged {@code mode=certify+eb}.
+   */
+  @Test
+  void theCertifyingBuildLeavesTheEmptyBodyStateAloneAndTagsItsTickLine() {
+    Fixture f = fixture();
+    f.mempool().setEpochOfSlot(slot -> slot / 100);
+    f.mempool().setLedgerEpochSource(() -> 0L);
+    ProducerWiring.CertifyingEb eb =
+        forgeBody(f, 1 << 20, new AtomicReference<>(List.of())).certifyingEb();
+
+    @SuppressWarnings("unchecked")
+    List<Mempool.Tx>[] atBoundary = new List[1];
+    String boundaryOut = stdout(() -> atBoundary[0] = eb.overflowOnto(100, f.closure()));
+    assertTrue(atBoundary[0].isEmpty(), "no EB from E-1 verdicts");
+    assertEquals(0L, f.mempool().registrationRefusals().boundaryEmptyBodies());
+    assertFalse(boundaryOut.contains("EMPTY body"), boundaryOut);
+
+    String inEpochOut = stdout(() -> eb.overflowOnto(10, f.closure()));
+    assertTrue(inEpochOut.contains("🌿 forge tick slot=10 "), inEpochOut);
+    assertTrue(inEpochOut.contains("mode=certify+eb"), inEpochOut);
+  }
+
+  private static String stdout(Runnable action) {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream saved = System.out;
+    try {
+      System.setOut(new java.io.PrintStream(out, true, java.nio.charset.StandardCharsets.UTF_8));
+      action.run();
+    } finally {
+      System.setOut(saved);
+    }
+    return out.toString(java.nio.charset.StandardCharsets.UTF_8);
   }
 }

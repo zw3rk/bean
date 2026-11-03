@@ -1623,6 +1623,16 @@ final class ProducerWiring {
       return certifiedClosure != null;
     }
 
+    /**
+     * {@link #defer} for the NDC-B22 empty-body run state, which describes RB bodies: an EB-only
+     * build leaves it alone.
+     */
+    void deferEmptyBodyState(java.util.function.Consumer<ForgeTelemetrySink> effect) {
+      if (!ebOnly()) {
+        defer(effect);
+      }
+    }
+
     /** A pre-build whose candidates are the optimistic set of the pending parent H (item 3). */
     static BodyCtx prebuildSpeculative(
         com.zw3rk.bean.node.forge.OptimisticSet.Result optimistic) {
@@ -2116,8 +2126,8 @@ final class ProducerWiring {
         return List.of();
       }
       if (heldSnapshot.isEmpty()) {
-        ctx.defer(s -> lastBoundaryEmpty.set(-1L));
-        ctx.defer(s -> consecutiveEpochUnknown.set(0L));
+        ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
+        ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, 0, 0, 0, 0, false, mempool);
         return List.of();
@@ -2194,8 +2204,8 @@ final class ProducerWiring {
       forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
       ph.mark("descendants");
       if (forgeSnapshot.isEmpty()) {
-        ctx.defer(s -> lastBoundaryEmpty.set(-1L)); // every transaction filtered: not a repeated boundary body
-        ctx.defer(s -> consecutiveEpochUnknown.set(0L));
+        ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L)); // every transaction filtered: not a repeated boundary body
+        ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
@@ -2233,6 +2243,9 @@ final class ProducerWiring {
         if (!ctx.live()) {
           ctx.abort(); // counters and warnings of this path belong to the slot
           return List.of();
+        }
+        if (ctx.ebOnly()) {
+          return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
         }
         // NDC-B22 fail closed: a source is wired but reports no epoch (the ledger tracker was
         // never seeded, or the slot-to-epoch map has none for this slot). The rule cannot be
@@ -2278,6 +2291,9 @@ final class ProducerWiring {
         if (!ctx.live()) {
           ctx.abort();
           return List.of();
+        }
+        if (ctx.ebOnly()) {
+          return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
         }
         ctx.ebOut().set(List.of());
         long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
@@ -2409,12 +2425,14 @@ final class ProducerWiring {
               new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
       ph.mark("ebShare");
       // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
-      // that fits rides the EB; the rest waits for a later block or EB.
+      // that fits rides the EB; the rest waits for a later block or EB. A certifying RB's EB
+      // follows the certified closure, not a body: the closure's outputs resolve (a reference
+      // script it creates counts for the EB transaction that reads it) but its bytes do not count.
       if (ebRefScriptCap != null) {
         overflow =
             retainWithinEbRefScriptBudget(
                 overflow,
-                packed.selected(),
+                ctx.ebOnly() ? ctx.certifiedClosure : packed.selected(),
                 major,
                 parentState,
                 ebRefScriptCap.applyAsLong(slot),
@@ -2444,8 +2462,8 @@ final class ProducerWiring {
           overflow.size(),
           false,
           mempool);
-      ctx.defer(s -> lastBoundaryEmpty.set(-1L)); // a body was packed: the next empty one is not a repeat
-      ctx.defer(s -> consecutiveEpochUnknown.set(0L));
+      ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L)); // a body was packed: the next empty one is not a repeat
+      ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
       int dropped = packed.droppedForSize() + packed.droppedForExUnits();
       if (dropped > 0) {
         sink.submit(
@@ -2471,6 +2489,9 @@ final class ProducerWiring {
       final ForgePhaseTimers.Phases phases =
           ForgePhaseTimers.start(
               ForgePhaseTimers.BODY_TAG, ForgePhaseTimers.BODY_FIELDS, slot, ctx.sink());
+      if (ctx.ebOnly()) {
+        phases.note("mode", "certify+eb"); // the certifying RB's EB build, timed like any body
+      }
       try {
         return core.build(slot, ctx);
       } finally {
@@ -2925,6 +2946,17 @@ final class ProducerWiring {
     leios.setEbAdaptive(tracker);
   }
 
+  /**
+   * An EB-only build at an epoch the ledger has not reached: no EB, as on a plain RB, but none of
+   * the empty-body counters, flags or lines, which describe RB bodies (a certifying RB carries no
+   * transaction whatever the epoch).
+   */
+  private static List<RawTx> noCertifyingEb(BodyCtx ctx, long slot, int held, Mempool mempool) {
+    ctx.ebOut().set(List.of());
+    submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+    return List.of();
+  }
+
   private static void submitForgeBodyTelemetry(
       BodyCtx ctx,
       long slot,
@@ -2948,7 +2980,7 @@ final class ProducerWiring {
                       System.Logger.Level.INFO,
                       String.format(
                           "🌿 forge tick slot=%d armed=%b mempool=%d packed=%d body=%dB"
-                              + " ebOverflow=%d%s govWithheld=%d%s%s",
+                              + " ebOverflow=%d%s govWithheld=%d%s%s%s",
                           slot,
                           armed,
                           held,
@@ -2962,6 +2994,8 @@ final class ProducerWiring {
                           mempool == null ? 0L : mempool.registrationRefusals().boundaryWithheld(),
                           // Absent entirely when pre-building is off, so that line is unchanged.
                           ctx.prebuilt() == null ? "" : " prebuilt=" + ctx.prebuilt().get(),
+                          // The EB-only build of a certifying RB: its packed/body are the RB's 0.
+                          ctx.ebOnly() ? " mode=certify+eb" : "",
                           relaxedWithTxs
                               ? " — RELAXED-WITH-TXS: forging EMPTY despite held txs (arming"
                                   + " missed)"

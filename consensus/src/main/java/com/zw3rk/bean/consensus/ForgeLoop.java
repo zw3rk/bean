@@ -1508,12 +1508,26 @@ public final class ForgeLoop {
         leiosAnnouncement = source.announcementFor(slot);
       }
     } else if (forgeLeiosHeader && !verdict.emptyBody()) {
+      // The certificate is one-shot: only this child can carry it. A failure to build the new EB
+      // must cost that EB, never the certifying RB, so it forges cert-only with a nil announcement.
       LeiosAnnounceSource source = leiosAnnounceSource;
-      if (source instanceof TransactionalLeiosAnnounceSource transactional) {
-        announcementReservation = transactional.reserveForCertifying(slot, parentHash);
-        leiosAnnouncement = announcementReservation.map(LeiosAnnouncement::encoded);
-      } else {
-        leiosAnnouncement = source.announcementForCertifying(slot, parentHash);
+      try {
+        if (source instanceof TransactionalLeiosAnnounceSource transactional) {
+          announcementReservation = transactional.reserveForCertifying(slot, parentHash);
+          leiosAnnouncement = announcementReservation.map(LeiosAnnouncement::encoded);
+        } else {
+          leiosAnnouncement = source.announcementForCertifying(slot, parentHash);
+        }
+      } catch (RuntimeException ebFailed) {
+        announcementReservation = Optional.empty();
+        leiosAnnouncement = Optional.empty();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🏅 [leios] pool=%s slot=%d certifying RB announces no EB: building it failed"
+                    + " (%s); forging the certificate alone",
+                poolLabel, slot, ebFailed),
+            ebFailed);
       }
     } else {
       leiosAnnouncement = Optional.empty();

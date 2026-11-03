@@ -131,6 +131,29 @@ final class Regression_respin_announce_arm {
   }
 
   @Test
+  void aFailingCertifyingEntryCostsTheEbNotTheCertifyingRb(@TempDir Path dir) throws IOException {
+    // Review item 2: the certificate is one-shot (only this child can carry it), so an exception
+    // while building the new EB must leave a cert-only RB with a nil announcement.
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow(); // the parent
+    byte[] certBytes =
+        new LeiosCert(LeiosCert.bitfield(3, List.of(0, 1, 2)), bytes(9, 48)).encode();
+    loop.setLeiosCertifySource((slot, parentHash, parentSlot) -> Optional.of(certBytes));
+    loop.setLeiosAnnounceSource(
+        ForgeLoop.LeiosAnnounceSource.transactional(
+            slot -> Optional.empty(),
+            (slot, parentHash) -> {
+              throw new IllegalStateException("synthetic EB build failure");
+            }));
+
+    ForgeLoop.Forged certRb =
+        loop.forgeSlot(120, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    PraosHeader header = PraosHeader.decode(certRb.header());
+    assertTrue(header.leiosCertified(), "the certificate is still forged");
+    assertTrue(header.leiosAnnouncement().isEmpty(), "and no EB is announced");
+  }
+
+  @Test
   void certifyingForgeWithoutACertifyingEntryAnnouncesNothing(@TempDir Path dir)
       throws IOException {
     // A plain functional source (byte-only fixtures) has no certifying entry: nil, as before.
