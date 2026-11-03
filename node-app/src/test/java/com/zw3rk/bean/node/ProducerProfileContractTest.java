@@ -99,7 +99,7 @@ final class ProducerProfileContractTest {
     assertEquals("true", profile.getProperty("cardano.bean.forge.poisonBench"));
     assertEquals("true", profile.getProperty("cardano.bean.forge.phaseTimers"));
     assertEquals("monitor", profile.getProperty("cardano.bean.forge.partitionVeto"));
-    assertEquals("10000", profile.getProperty("cardano.bean.mempool.txcount"));
+    assertEquals("20000", profile.getProperty("cardano.bean.mempool.txcount"));
     assertEquals("134217728", profile.getProperty("cardano.bean.mempool.bytes"));
     assertEquals("false", profile.getProperty("cardano.bean.leios.eb.enforce"));
     assertTrue(profile.getProperty("cli.forge").contains("--forge-spin-to-boundary"));
@@ -159,8 +159,9 @@ final class ProducerProfileContractTest {
             + " ebMaxTxs=2000 ebMaxClosureBytes=off"
             // OWNER 2026-10-30: size sweep, each EB draws its closure limit from [1 MB, 2 MB].
             + " ebClosureBytesRange=1000000-2000000"
-            // OWNER 2026-10-30: composition sweep, per-EB tx count 64-8500 and a mixed selection policy.
-            + " ebTxCountRange=64-8500 ebSelection=mixed",
+            // OWNER 2026-11-03: joint (count, bytes) sweep over the whole protocol space; the count
+            // range is clamped to the live references capacity (~8,555 minimum-size txs).
+            + " ebTxCountRange=64-9000 ebComposition=joint ebJointTxBytes=220-16384",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
