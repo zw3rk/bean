@@ -751,6 +751,11 @@ slot's leader.
   `the slot was taken first`), or `... not started: a build for slot S' is in flight`. A
   `miss(none)` slot with no such line was never requested (no schedule entry, or the loop reached
   the pre-build with less than half the lead time left).
+- A certifying RB builds its own EB (the held set rebased onto the certified closure) at slot
+  time, before it signs. `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off)
+  bounds that build: past the budget, at the next phase boundary, the RB announces no EB and forges
+  the certificate alone, logging `🏅 certify+announce: slot=S the EB build passed its N ms budget
+  after <phase>: no EB announced ...`. The candidates stay in the mempool.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.

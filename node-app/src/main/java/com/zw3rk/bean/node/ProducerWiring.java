@@ -1554,6 +1554,12 @@ final class ProducerWiring {
     // onto (OptimisticSet.rebaseOnto). Such a build packs no RB body; its EB share is the whole
     // rebased snapshot (null otherwise).
     private List<Mempool.Tx> certifiedClosure;
+    // Set only with certifiedClosure: that build's budget (ForgeCertifyingEbBudget; 0 = none), the
+    // clock reading past which it gives up its EB, the clock, and whether it did.
+    private long certifyingBudgetMs;
+    private long certifyingDeadlineNanos;
+    private java.util.function.LongSupplier nanoClock;
+    private boolean overBudget;
     // The transactions the body build selected (set at its end; null if it returned early).
     private List<Mempool.Tx> selected;
     // Set by another thread to make a speculative build stop at its next checkpoint.
@@ -1611,11 +1617,45 @@ final class ProducerWiring {
      * overflow lands in a private holder, never the announce source's per-tick capture.
      */
     static BodyCtx liveCertifying(ForgeTelemetrySink sink, List<Mempool.Tx> closure) {
+      return liveCertifying(
+          sink, closure, com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.configuredMs());
+    }
+
+    /** As above, giving up the EB once {@code budgetMs} have passed ({@code <= 0}: never). */
+    static BodyCtx liveCertifying(
+        ForgeTelemetrySink sink, List<Mempool.Tx> closure, long budgetMs) {
+      return liveCertifying(sink, closure, budgetMs, System::nanoTime);
+    }
+
+    /** As above, reading time from {@code nanoClock} (tests step it). */
+    static BodyCtx liveCertifying(
+        ForgeTelemetrySink sink,
+        List<Mempool.Tx> closure,
+        long budgetMs,
+        java.util.function.LongSupplier nanoClock) {
       BodyCtx ctx =
           new BodyCtx(
               new java.util.concurrent.atomic.AtomicReference<>(List.of()), sink, null, null, null);
       ctx.certifiedClosure = List.copyOf(closure);
+      if (budgetMs > 0) {
+        ctx.certifyingBudgetMs = budgetMs;
+        ctx.nanoClock = nanoClock;
+        ctx.certifyingDeadlineNanos = nanoClock.getAsLong() + budgetMs * 1_000_000L;
+      }
       return ctx;
+    }
+
+    /**
+     * Whether this is a certifying RB's EB build whose budget is spent: it then announces no EB and
+     * the RB forges cert-only. Sticky, so every later checkpoint agrees.
+     */
+    boolean certifyingOverBudget() {
+      if (!overBudget
+          && certifyingBudgetMs > 0
+          && nanoClock.getAsLong() - certifyingDeadlineNanos > 0) {
+        overBudget = true;
+      }
+      return overBudget;
     }
 
     /** Whether this build packs no RB body (the EB of a certifying RB). */
@@ -1739,9 +1779,15 @@ final class ProducerWiring {
       List<Mempool.Tx> certifiedClosure,
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
     ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
-    BodyCtx ctx =
+    return certifyingEbOverflow(
+        builder,
+        slot,
         BodyCtx.liveCertifying(
-            configured == null ? ForgeTelemetrySink.DIRECT : configured, certifiedClosure);
+            configured == null ? ForgeTelemetrySink.DIRECT : configured, certifiedClosure));
+  }
+
+  /** As above, in a caller-made {@link BodyCtx#liveCertifying} context (tests set its budget). */
+  static List<Mempool.Tx> certifyingEbOverflow(BodyBuilder builder, long slot, BodyCtx ctx) {
     builder.build(slot, ctx);
     List<Mempool.Tx> overflow = ctx.ebOut().get();
     return overflow == null ? List.of() : overflow;
@@ -2225,6 +2271,9 @@ final class ProducerWiring {
       if (ctx.stopSpeculation()) {
         return List.of();
       }
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "forgeState");
+      }
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
         ctx.ebOut().set(List.of());
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
@@ -2357,6 +2406,9 @@ final class ProducerWiring {
       if (ctx.stopSpeculation()) {
         return List.of();
       }
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "rulesForSlot");
+      }
       if (ticked != null
           && ticked.params() != null
           && parentState != null
@@ -2403,6 +2455,9 @@ final class ProducerWiring {
       if (ctx.stopSpeculation()) {
         return List.of(); // the last checkpoint before the pack and the re-judge
       }
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "descendants");
+      }
       Rechecked rechecked =
           packForForgeRecheckedReporting(
               heldSnapshot,
@@ -2425,6 +2480,9 @@ final class ProducerWiring {
           withholdDescendantsOf(
               new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
       ph.mark("ebShare");
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebShare");
+      }
       // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
       // that fits rides the EB; the rest waits for a later block or EB. A certifying RB's EB
       // follows the certified closure, not a body: the closure's outputs resolve (a reference
@@ -2443,6 +2501,9 @@ final class ProducerWiring {
                 refFacts);
       }
       ph.mark("ebRefScriptCap");
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebRefScriptCap");
+      }
       overflow = capEbOverflow(overflow, slot, sink);
       ph.mark("ebCompose");
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
@@ -2984,6 +3045,32 @@ final class ProducerWiring {
     ctx.ebOut().set(List.of());
     submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
     return List.of();
+  }
+
+  /**
+   * A certifying RB's EB build that spent its {@link
+   * com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget}: it announces no EB, so the RB
+   * forges cert-only now instead of risking the one-shot certificate on a later forge. The
+   * candidates stay in the mempool for the next RB or EB. {@code after} names the last phase run.
+   */
+  private static List<RawTx> certifyingEbOverBudget(
+      BodyCtx ctx, long slot, int held, Mempool mempool, String after) {
+    final long budget = ctx.certifyingBudgetMs;
+    ctx.sink()
+        .submit(
+            () ->
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "🏅 certify+announce: slot=%d the EB build passed its %d ms budget after"
+                            + " %s: no EB announced, the RB forges the certificate alone (%d held"
+                            + " tx(s) stay in the mempool; -D%s)",
+                        slot,
+                        budget,
+                        after,
+                        held,
+                        com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY)));
+    return noCertifyingEb(ctx, slot, held, mempool);
   }
 
   /**
