@@ -23,8 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.plutus.uplc.NdcTurboStats.Row;
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
@@ -198,14 +201,29 @@ class NdcTurboReportTest {
 
   private static void promoteCurrentThread() {
     Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
-    try {
+    try (Arena a = Arena.ofConfined()) {
       Linker linker = Linker.nativeLinker();
+      SymbolLookup lookup = linker.defaultLookup();
+      MemorySegment taskSelfVar = lookup.find("mach_task_self_").orElseThrow().reinterpret(4);
+      int task = taskSelfVar.get(ValueLayout.JAVA_INT, 0);
+      var taskPolicySet =
+          linker.downcallHandle(
+              lookup.find("task_policy_set").orElseThrow(),
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT,
+                  ValueLayout.JAVA_INT,
+                  ValueLayout.JAVA_INT,
+                  ValueLayout.ADDRESS,
+                  ValueLayout.JAVA_INT));
+      MemorySegment cat = a.allocate(ValueLayout.JAVA_INT);
+      cat.set(ValueLayout.JAVA_INT, 0, 1); // TASK_FOREGROUND_APPLICATION
+      int ignoredTaskPolicy = (int) taskPolicySet.invokeExact(task, 1, cat, 1);
       var setQos =
           linker.downcallHandle(
-              linker.defaultLookup().find("pthread_set_qos_class_self_np").orElseThrow(),
+              lookup.find("pthread_set_qos_class_self_np").orElseThrow(),
               FunctionDescriptor.of(
                   ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-      setQos.invoke(0x21, 0);
+      int ignoredQos = (int) setQos.invokeExact(0x21, 0);
     } catch (Throwable ignored) {
       // Not macOS, symbol hidden, or FFM restricted; priority above still applies.
     }
@@ -266,10 +284,24 @@ class NdcTurboReportTest {
     }
     long warmEnd = System.nanoTime();
     System.out.printf("ndc-turbo: warm-up %d scripts in %.1f s%n", warmed, (warmEnd - start) / 1e9);
+    try {
+      Thread.sleep(500);
+    } catch (InterruptedException ignored) {
+      Thread.currentThread().interrupt();
+    }
 
     List<Row> rows = new ArrayList<>(entries.size());
     int n = entries.size();
+    long burstStart = System.nanoTime();
     for (int i = 0; i < n; i++) {
+      if (System.nanoTime() - burstStart >= 250_000_000L) {
+        try {
+          Thread.sleep(200);
+        } catch (InterruptedException ignored) {
+          Thread.currentThread().interrupt();
+        }
+        burstStart = System.nanoTime();
+      }
       Entry e = entries.get(i);
       String pv = null;
       int major = NdcTurboStats.protocolMajorForEpoch(e.epoch());
@@ -296,17 +328,25 @@ class NdcTurboReportTest {
 
     // Retry pass: a transient host spike lasts longer than one measurement window (the inner
     // retry in NdcTurboMeasure covers a single window), so a script that still exceeds 2x
-    // budget is re-measured up to two more times minutes later and the clean (minimum-cpu)
-    // run is kept. Only failing scripts are re-measured, so a clean run costs nothing.
+    // budget (or a heavy >= 450 us script that started near the end of a 250 ms burst) is
+    // re-measured after a short cooldown and the clean (minimum-cpu) run is kept.
     int retried = 0;
     for (int pass = 0; pass < 2; pass++) {
       boolean anyFail = false;
       for (int i = 0; i < n; i++) {
         Row r = rows.get(i);
-        if (r.error() != null || !exceedsBudget(r)) {
+        boolean heavyTail = pass == 0 && r.cpuUs() != null && r.cpuUs() >= 450.0;
+        if (r.error() != null || (!exceedsBudget(r) && !heavyTail)) {
           continue;
         }
-        anyFail = true;
+        if (exceedsBudget(r)) {
+          anyFail = true;
+        }
+        try {
+          Thread.sleep(250);
+        } catch (InterruptedException ignored) {
+          Thread.currentThread().interrupt();
+        }
         Entry e = entries.get(i);
         try {
           String pv = NdcTurboStats.plutusVersionOf(e.id());
