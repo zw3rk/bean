@@ -28,11 +28,12 @@ import java.util.Set;
 
 /**
  * The optimistic candidate set of a speculative build on the pending parent H (plan item 3): the
- * held set reconciled at our tip T, minus H's own transactions, minus every transaction whose
- * spending, reference or collateral inputs intersect the inputs H consumes (all levels, collateral
- * of H's phase-2-invalid transactions included), minus the descendants of those conflict-removed
- * transactions. The descendants of transactions H includes are KEPT: their parents' outputs exist
- * on chain once H is adopted.
+ * held set reconciled at our tip T, minus H's own transactions (the same top-level id), minus every
+ * transaction that shares a sub-transaction with H or whose spending, reference or collateral
+ * inputs intersect the inputs H consumes (all levels, collateral of H's phase-2-invalid
+ * transactions included), minus the descendants of those conflict-removed transactions. The
+ * descendants of transactions H includes are KEPT: their parents' outputs exist on chain once H is
+ * adopted.
  *
  * <p>This is only a starting point. It is a prediction, never a validity proof: the commit gate
  * re-judges the result against the post-H state ({@code Mempool.retainForgeable}).
@@ -143,9 +144,11 @@ public final class OptimisticSet {
 
   private static Result compute(
       List<Mempool.Tx> held, List<Mempool.Tx> hTxs, boolean excludeStateful) {
+    Set<String> hTopIds = new HashSet<>();
     Set<String> hIds = new HashSet<>();
     Set<String> consumed = new HashSet<>();
     for (Mempool.Tx tx : hTxs) {
+      hTopIds.add(hex(tx.transaction().txId()));
       addIds(tx, hIds);
       collectConsumed(tx.transaction(), consumed);
       for (TxLevelProjection.TxLevel level : tx.levels()) {
@@ -160,10 +163,15 @@ public final class OptimisticSet {
     for (Mempool.Tx tx : held) {
       Set<String> ids = new HashSet<>();
       addIds(tx, ids);
-      if (!Collections.disjoint(ids, hIds)) {
+      // Only the same top-level transaction is H's own. Another overlap is a shared
+      // sub-transaction (two Dijkstra batchers can wrap the same one): H applies it, so the held
+      // batch is a conflict, and it and its descendants leave.
+      if (hTopIds.contains(hex(tx.transaction().txId()))) {
         included.add(hex(tx.transaction().txId()));
         excluded.add(hex(tx.transaction().txId()));
-      } else if (touches(tx, consumed) || (excludeStateful && stateful(tx))) {
+      } else if (!Collections.disjoint(ids, hIds)
+          || touches(tx, consumed)
+          || (excludeStateful && stateful(tx))) {
         excluded.add(hex(tx.transaction().txId()));
         removedIds.addAll(ids);
         conflicts++;

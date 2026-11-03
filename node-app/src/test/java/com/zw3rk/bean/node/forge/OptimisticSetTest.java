@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -235,6 +236,43 @@ final class OptimisticSetTest {
             .excluded()
             .contains(hex(interval)),
         "control: a plain closure keeps it");
+  }
+
+  /** A batch: top level {@code top}, with {@code sub} as a sub-transaction level. */
+  private static Mempool.Tx batch(Mempool.Tx top, Mempool.Tx sub) {
+    return new Mempool.Tx(
+        top.transaction(),
+        top.witnessSet(),
+        null,
+        null,
+        null,
+        null,
+        true,
+        100,
+        null,
+        List.of(
+            TxLevelProjection.TxLevel.of(top.transaction()),
+            TxLevelProjection.TxLevel.of(sub.transaction())));
+  }
+
+  @Test
+  void aHeldBatchSharingOnlyASubTransactionWithHIsAConflictNotHsOwn() {
+    // Review item 4: two batchers wrap the same sub-tx S. H carries T1 ⊃ S; the held T2 ⊃ S is not
+    // H's (another top-level id), and S is spent once H applies, so T2 and its child leave.
+    Mempool.Tx s = plain(0, id(1));
+    Mempool.Tx t1 = batch(plain(1, id(2)), s);
+    Mempool.Tx t2 = batch(plain(2, id(3)), s);
+    Mempool.Tx childOfT2 = plain(3, t2.transaction().txId());
+    for (boolean rebase : new boolean[] {false, true}) {
+      OptimisticSet.Result r =
+          rebase
+              ? OptimisticSet.rebaseOnto(List.of(t2, childOfT2), List.of(t1))
+              : OptimisticSet.compute(List.of(t2, childOfT2), List.of(t1));
+      assertTrue(r.excluded().contains(hex(t2)), "the shared sub-tx conflicts");
+      assertFalse(r.included().contains(hex(t2)), "T2 is not H's own transaction");
+      assertTrue(r.excluded().contains(hex(childOfT2)), "its child leaves with it");
+      assertEquals(1, r.conflictRemoved());
+    }
   }
 
   @Test
