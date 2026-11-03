@@ -161,6 +161,45 @@ final class OptimisticSetTest {
   }
 
   @Test
+  void rebaseOntoAPlainClosureIsTheOptimisticSet() {
+    // The EB of a certifying RB: the closure's own tx leaves (its child stays, its outputs exist
+    // once the closure applies), an input conflict and its child leave, a stateful held tx stays
+    // because a plain closure changes no state beyond the UTxO.
+    byte[] consumed = id(9);
+    Mempool.Tx inClosure = plain(0, id(1));
+    Mempool.Tx closureOnly = plain(1, consumed);
+    Mempool.Tx childOfClosure = plain(2, inClosure.transaction().txId());
+    Mempool.Tx conflicted = plain(3, consumed);
+    Mempool.Tx childOfConflicted = plain(4, conflicted.transaction().txId());
+    Mempool.Tx withdraws = tx(5, List.of(id(5)), List.of(), List.of(), 5);
+    OptimisticSet.Result r =
+        OptimisticSet.rebaseOnto(
+            List.of(inClosure, childOfClosure, conflicted, childOfConflicted, withdraws),
+            List.of(inClosure, closureOnly));
+    assertTrue(r.excluded().contains(hex(inClosure)), "already applied by the closure");
+    assertTrue(r.included().contains(hex(inClosure)));
+    assertFalse(r.excluded().contains(hex(childOfClosure)));
+    assertTrue(r.excluded().contains(hex(conflicted)));
+    assertTrue(r.excluded().contains(hex(childOfConflicted)));
+    assertFalse(r.excluded().contains(hex(withdraws)), "a plain closure touches no account");
+  }
+
+  @Test
+  void rebaseOntoAStatefulClosureAlsoRemovesStatefulHeldTxsAndTheirDescendants() {
+    Mempool.Tx closureWithdraws = tx(0, List.of(id(1)), List.of(), List.of(), 5);
+    Mempool.Tx certifies = tx(1, List.of(id(2)), List.of(), List.of(), 4);
+    Mempool.Tx childOfCertifies = plain(2, certifies.transaction().txId());
+    Mempool.Tx plainHeld = plain(3, id(3));
+    OptimisticSet.Result r =
+        OptimisticSet.rebaseOnto(
+            List.of(childOfCertifies, certifies, plainHeld), List.of(closureWithdraws));
+    assertTrue(r.excluded().contains(hex(certifies)), "state the closure may have changed");
+    assertTrue(r.excluded().contains(hex(childOfCertifies)));
+    assertFalse(r.excluded().contains(hex(plainHeld)));
+    assertEquals(1, r.conflictRemoved());
+  }
+
+  @Test
   void eachContentKindIsNamedAndPlainContentIsSpeculable() {
     assertNull(OptimisticSet.noSpeculateReason(List.of(plain(1, id(1)))));
     assertEquals(

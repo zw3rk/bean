@@ -1550,6 +1550,10 @@ final class ProducerWiring {
     private boolean aborted;
     // Plan item 3: set only for a speculative build on a pending parent H (null otherwise).
     private com.zw3rk.bean.node.forge.OptimisticSet.Result speculative;
+    // Set only for the EB of a certifying RB: the certified closure its candidates are rebased
+    // onto (OptimisticSet.rebaseOnto). Such a build packs no RB body; its EB share is the whole
+    // rebased snapshot (null otherwise).
+    private List<Mempool.Tx> certifiedClosure;
     // The transactions the body build selected (set at its end; null if it returned early).
     private List<Mempool.Tx> selected;
     // Set by another thread to make a speculative build stop at its next checkpoint.
@@ -1599,6 +1603,24 @@ final class ProducerWiring {
           () -> "hit",
           effects,
           new Mempool.RegistrationRefusals());
+    }
+
+    /**
+     * A live build of the EB a CERTIFYING RB announces: the held set rebased onto {@code closure},
+     * no RB body (a certifying RB carries no transactions), so every candidate is the EB's. Its
+     * overflow lands in a private holder, never the announce source's per-tick capture.
+     */
+    static BodyCtx liveCertifying(ForgeTelemetrySink sink, List<Mempool.Tx> closure) {
+      BodyCtx ctx =
+          new BodyCtx(
+              new java.util.concurrent.atomic.AtomicReference<>(List.of()), sink, null, null, null);
+      ctx.certifiedClosure = List.copyOf(closure);
+      return ctx;
+    }
+
+    /** Whether this build packs no RB body (the EB of a certifying RB). */
+    boolean ebOnly() {
+      return certifiedClosure != null;
     }
 
     /** A pre-build whose candidates are the optimistic set of the pending parent H (item 3). */
@@ -1663,25 +1685,56 @@ final class ProducerWiring {
         capturedEbOverflow, configured == null ? ForgeTelemetrySink.DIRECT : configured, prebuilt);
   }
 
-  /** The body supplier plus its pre-build cache (the cache is disabled when prebuildMs is 0). */
+  /**
+   * The EB share of a CERTIFYING RB at a slot: the held set rebased onto the certified closure
+   * (decoded), with no RB body. Same filters and EB caps as any other body build.
+   */
+  @FunctionalInterface
+  interface CertifyingEb {
+    List<Mempool.Tx> overflowOnto(long slot, List<Mempool.Tx> certifiedClosure);
+  }
+
+  /**
+   * The body supplier plus its pre-build cache (the cache is disabled when prebuildMs is 0), and
+   * the EB share of a certifying RB ({@code null} when the body has no builder).
+   */
   record ForgeBody(
       java.util.function.LongFunction<List<RawTx>> supplier,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild,
       SpeculativeShadow speculative,
-      com.zw3rk.bean.node.forge.PendingParentFeed feed) {
+      com.zw3rk.bean.node.forge.PendingParentFeed feed,
+      CertifyingEb certifyingEb) {
     ForgeBody(
         java.util.function.LongFunction<List<RawTx>> supplier,
         com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild) {
-      this(supplier, prebuild, null, null, null);
+      this(supplier, prebuild, null, null, null, null);
     }
 
     ForgeBody(
         java.util.function.LongFunction<List<RawTx>> supplier,
         com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
         com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuild) {
-      this(supplier, prebuild, ebPrebuild, null, null);
+      this(supplier, prebuild, ebPrebuild, null, null, null);
     }
+  }
+
+  /**
+   * One live EB-only build for a certifying RB at {@code slot} ({@link BodyCtx#liveCertifying}):
+   * the overflow it computed, or empty. The per-tick overflow capture is not touched.
+   */
+  static List<Mempool.Tx> certifyingEbOverflow(
+      BodyBuilder builder,
+      long slot,
+      List<Mempool.Tx> certifiedClosure,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
+    ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+    BodyCtx ctx =
+        BodyCtx.liveCertifying(
+            configured == null ? ForgeTelemetrySink.DIRECT : configured, certifiedClosure);
+    builder.build(slot, ctx);
+    List<Mempool.Tx> overflow = ctx.ebOut().get();
+    return overflow == null ? List.of() : overflow;
   }
 
   /**
@@ -1917,7 +1970,13 @@ final class ProducerWiring {
                   slot, tipId == null ? null : tipId.get(), real, capturedEbOverflow.get());
               return real;
             };
-    return new ForgeBody(supplier, prebuild, ebPrebuilder, shadow, feed);
+    return new ForgeBody(
+        supplier,
+        prebuild,
+        ebPrebuilder,
+        shadow,
+        feed,
+        (slot, closure) -> certifyingEbOverflow(builder, slot, closure, telemetry));
   }
 
   /**
@@ -2079,9 +2138,17 @@ final class ProducerWiring {
       // Item 3: a speculative build packs the optimistic set of the pending parent H. The ancestor
       // view for the withholding fixpoint drops the transactions H itself includes, so their
       // descendants (whose parents' outputs exist once H is adopted) are not withheld with them.
+      // A certifying RB's EB rebases the same way onto the certified closure, which the RB applies
+      // before this EB: its own transactions leave, and their descendants stay.
       List<Mempool.Tx> withholdBase = heldSnapshot;
-      if (ctx.speculative != null) {
-        final com.zw3rk.bean.node.forge.OptimisticSet.Result spec = ctx.speculative;
+      final com.zw3rk.bean.node.forge.OptimisticSet.Result spec =
+          ctx.speculative != null
+              ? ctx.speculative
+              : ctx.certifiedClosure != null
+                  ? com.zw3rk.bean.node.forge.OptimisticSet.rebaseOnto(
+                      heldSnapshot, ctx.certifiedClosure)
+                  : null;
+      if (spec != null) {
         final HexFormat hex = HexFormat.of();
         forgeSnapshot =
             forgeSnapshot.stream()
@@ -2296,9 +2363,13 @@ final class ProducerWiring {
       final Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> refScriptMemo =
           new java.util.HashMap<>();
       final RefScriptFacts refFacts = refScriptFacts(mempool, parentState, factsGeneration);
+      // A certifying RB carries no transactions: nothing is body-packed, so the EB share below is
+      // the whole candidate list, cut by the same EB caps as on any other RB.
       List<Mempool.Tx> bodyCandidates =
-          retainWithinRefScriptBudget(
-              forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
+          ctx.ebOnly()
+              ? List.of()
+              : retainWithinRefScriptBudget(
+                  forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
       ph.mark("refScriptBudget");
       if (ctx.stopSpeculation()) {
         return List.of();
@@ -4546,8 +4617,11 @@ final class ProducerWiring {
         // service forges the EB from the tick's captured overflow (consumed once), persists it
         // into the producer + demo stores BEFORE the header diffuses, and returns the header
         // field 11 [announced_eb, announced_eb_size]; empty overflow ⇒ nil (no EB).
+        // A certifying forge announces too, as upstream does: its EB is the held set rebased onto
+        // the certified closure, built by the same body builder with no RB body.
         if (leios != null) {
           final com.zw3rk.bean.node.leios.LeiosProducerService leiosService = leios;
+          final CertifyingEb certifyingEb = forgeBody.certifyingEb();
           poolProducer
               .loop()
               .setLeiosAnnounceSource(
@@ -4556,7 +4630,14 @@ final class ProducerWiring {
                           leiosService.reserveOverflowAnnouncement(
                               slot,
                               capturedEbOverflow.getAndSet(List.of()),
-                              preparedEbHolder.getAndSet(null))));
+                              preparedEbHolder.getAndSet(null)),
+                      (slot, parentHash) ->
+                          certifyingEb == null
+                              ? java.util.Optional.empty()
+                              : leiosService.reserveCertifyingAnnouncement(
+                                  slot,
+                                  parentHash,
+                                  closure -> certifyingEb.overflowOnto(slot, closure))));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss

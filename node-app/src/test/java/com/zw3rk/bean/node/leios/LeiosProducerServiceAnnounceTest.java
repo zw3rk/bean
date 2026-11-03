@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -209,6 +210,98 @@ final class LeiosProducerServiceAnnounceTest {
     invoke(reservation, "commit");
     assertEquals(
         1, mempool.snapshot().size(), "publishing an announcement stays non-destructive");
+  }
+
+  /**
+   * A certifying RB announces too: the service hands the decoded certified closure to the rebased
+   * EB share and reserves the EB it returns, exactly as for a plain RB's overflow.
+   */
+  @Test
+  void certifyingRbReservesTheEbOfTheRebasedShare() {
+    byte[] inClosure = filled(32, 0x13);
+    byte[] inFresh = filled(32, 0x14);
+    Mempool mempool = armedMempool(inClosure, inFresh);
+    LeiosProducerService svc = phaseTimerService(mempool);
+    LeiosRelayStore demo = svc.enableDemoWire();
+    byte[] parentHash = filled(32, 0x55);
+    byte[] closureTx = standaloneTx(inClosure);
+    com.zw3rk.bean.network.protocols.leios.EndorserBlock certified =
+        new com.zw3rk.bean.network.protocols.leios.EndorserBlock(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.EndorserBlock.TxRef(
+                    filled(32, 0x56), closureTx.length)));
+    svc.onRbAnnouncement(parentHash, 880, certified.id());
+    svc.sink()
+        .announced(
+            new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce.BlockAnnouncement(
+                880, certified.id(), 0));
+    svc.sink().ebFetched(certified, List.of(closureTx));
+
+    List<List<Mempool.Tx>> seen = new java.util.ArrayList<>();
+    var reservation =
+        svc.reserveCertifyingAnnouncement(
+                900,
+                parentHash,
+                closure -> {
+                  seen.add(closure);
+                  return mempool.snapshot().subList(1, 2); // the share: the fresh tx alone
+                })
+            .orElseThrow();
+
+    assertEquals(1, seen.size());
+    assertEquals(1, seen.get(0).size(), "the certified closure, decoded");
+    assertArrayEquals(
+        Mempool.Tx.decode(closureTx).transaction().txId(), seen.get(0).get(0).transaction().txId());
+    CborReader r = new CborReader(MemorySegment.ofArray(reservation.encoded()));
+    assertEquals(2, r.readArrayHeader());
+    byte[] announced = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    invoke(reservation, "commit");
+    var point = new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(900, announced);
+    assertEquals(1, demo.block(point).orElseThrow().references().size(), "the share's EB");
+  }
+
+  /** No held closure (an unknown parent) or an undecodable entry: no EB, the share is not built. */
+  @Test
+  void certifyingRbWithoutAUsableClosureAnnouncesNothing() {
+    Mempool mempool = armedMempool(filled(32, 0x15));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    AtomicBoolean built = new AtomicBoolean();
+
+    assertTrue(
+        svc.reserveCertifyingAnnouncement(
+                910,
+                filled(32, 0x57),
+                closure -> {
+                  built.set(true);
+                  return mempool.snapshot();
+                })
+            .isEmpty(),
+        "unknown parent: nothing to rebase onto");
+
+    byte[] parentHash = filled(32, 0x58);
+    com.zw3rk.bean.network.protocols.leios.EndorserBlock certified =
+        new com.zw3rk.bean.network.protocols.leios.EndorserBlock(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.EndorserBlock.TxRef(
+                    filled(32, 0x59), 3)));
+    svc.onRbAnnouncement(parentHash, 905, certified.id());
+    svc.sink()
+        .announced(
+            new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce.BlockAnnouncement(
+                905, certified.id(), 0));
+    svc.sink().ebFetched(certified, List.of(new byte[] {(byte) 0xFF, 0x00, 0x01}));
+    assertTrue(
+        svc.reserveCertifyingAnnouncement(
+                920,
+                parentHash,
+                closure -> {
+                  built.set(true);
+                  return mempool.snapshot();
+                })
+            .isEmpty(),
+        "an undecodable closure entry: no prediction, no EB");
+    assertFalse(built.get(), "the share is never built without a decoded closure");
   }
 
   private LeiosProducerService phaseTimerService(Mempool mempool) {

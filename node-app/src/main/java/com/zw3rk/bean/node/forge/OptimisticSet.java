@@ -46,7 +46,8 @@ public final class OptimisticSet {
    *     the descendants of the conflicts
    * @param included top-level tx ids (hex) of held transactions that H itself includes; they stay
    *     in the ancestor view (the post-H chain has their outputs) but are not candidates
-   * @param conflictRemoved how many held transactions were removed by an input conflict with H
+   * @param conflictRemoved how many held transactions were removed by a conflict with H (an input
+   *     conflict; for {@link #rebaseOnto}, also a state conflict)
    */
   public record Result(Set<String> excluded, Set<String> included, int conflictRemoved) {}
 
@@ -106,6 +107,28 @@ public final class OptimisticSet {
 
   /** Compute the exclusion sets for the held set {@code held} and H's transactions. */
   public static Result compute(List<Mempool.Tx> held, List<Mempool.Tx> hTxs) {
+    return compute(held, hTxs, false);
+  }
+
+  /**
+   * The candidates of the EB a CERTIFYING RB announces: the held set rebased onto the certified
+   * closure, which the RB applies before this EB (upstream {@code partitionMempool} revalidates the
+   * mempool against parent + closure + tick, ouroboros-consensus leios-prototype eb760ad93,
+   * NodeKernel/Forge.hs:794-836). Bean has no forge-time post-closure state, so it predicts that
+   * revalidation: the closure's own transactions, every input conflict with them and the
+   * descendants of the conflicts leave, as in {@link #compute}.
+   *
+   * <p>That prediction is exact only for a transaction whose validity depends on the UTxO, the
+   * parameters and the slot alone. When the closure also changes other ledger state ({@link
+   * #noSpeculateReason} is non-null: certificates, withdrawals, deposits, governance, donations),
+   * every held transaction that touches such state at any level leaves too, with its descendants.
+   */
+  public static Result rebaseOnto(List<Mempool.Tx> held, List<Mempool.Tx> closure) {
+    return compute(held, closure, noSpeculateReason(closure) != null);
+  }
+
+  private static Result compute(
+      List<Mempool.Tx> held, List<Mempool.Tx> hTxs, boolean excludeStateful) {
     Set<String> hIds = new HashSet<>();
     Set<String> consumed = new HashSet<>();
     for (Mempool.Tx tx : hTxs) {
@@ -126,7 +149,8 @@ public final class OptimisticSet {
       if (!Collections.disjoint(ids, hIds)) {
         included.add(hex(tx.transaction().txId()));
         excluded.add(hex(tx.transaction().txId()));
-      } else if (touches(tx, consumed)) {
+      } else if (touches(tx, consumed)
+          || (excludeStateful && noSpeculateReason(List.of(tx)) != null)) {
         excluded.add(hex(tx.transaction().txId()));
         removedIds.addAll(ids);
         conflicts++;

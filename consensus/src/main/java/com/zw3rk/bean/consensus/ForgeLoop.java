@@ -571,19 +571,35 @@ public final class ForgeLoop {
 
   /**
    * Leios-testnet respin — the <b>EB announcement</b> source consulted on every v2
-   * (12-field-header) Dijkstra forge that is NOT certifying (cert XOR announce, w28). Consulted
-   * AFTER the body snapshot: the announcing RB carries a full normal tx body (rbCap); the EB
-   * carries only the mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the pin) — so the
-   * provider forges the EB from that overflow (persisting it into the local store BEFORE this
-   * header diffuses) and returns the raw CBOR {@code leios_announcement = [announced_eb(hash32),
-   * announced_eb_size(uint32)]} to embed as header field 11, or empty when there is no overflow (no
-   * EB ⇒ nil announcement — the upstream mkAndStoreEb rule). A plain functional type so consensus
-   * takes no upward dependency on the node's EB producer.
+   * (12-field-header) Dijkstra forge. Consulted AFTER the body snapshot.
+   *
+   * <p>A non-certifying RB asks {@link #announcementFor}: the RB carries a full normal tx body
+   * (rbCap) and the EB carries only the mempool OVERFLOW beyond it (NodeKernel.hs:885-931 at the
+   * pin). The provider forges the EB from that overflow (persisting it into the local store BEFORE
+   * this header diffuses) and returns the raw CBOR {@code leios_announcement =
+   * [announced_eb(hash32), announced_eb_size(uint32)]} to embed as header field 11, or empty when
+   * there is no overflow (no EB ⇒ nil announcement — the upstream mkAndStoreEb rule).
+   *
+   * <p>A certifying RB asks {@link #announcementForCertifying}: its body carries the certificate
+   * and no transactions, and it may still announce a fresh EB, taken from the mempool rebased onto
+   * the certified EB's closure (ouroboros-consensus leios-prototype eb760ad93, NodeKernel/Forge.hs
+   * partitionMempool:794-836, Shelley/Ledger/Forge.hs:95-97). The w28 prototype's cert XOR announce
+   * shortcut is retired upstream; the testnet's Haskell producers announce in every certifying RB.
+   *
+   * <p>A plain functional type so consensus takes no upward dependency on the node's EB producer.
    */
   @FunctionalInterface
   public interface LeiosAnnounceSource {
     /** The encoded announcement for the RB being forged at {@code slot}, or empty (nil). */
     Optional<byte[]> announcementFor(long slot);
+
+    /**
+     * The encoded announcement for a CERTIFYING RB forged at {@code slot} on {@code parentHash}
+     * (the announcing RB whose EB it certifies), or empty (nil). The default announces nothing.
+     */
+    default Optional<byte[]> announcementForCertifying(long slot, byte[] parentHash) {
+      return Optional.empty();
+    }
 
     /** The default: never announce (announcement = nil; the plain-RB forge). */
     LeiosAnnounceSource NONE = slot -> Optional.empty();
@@ -591,26 +607,52 @@ public final class ForgeLoop {
     /**
      * Build a transactional source whose announcement owns an explicit reserve/commit/abort
      * lifecycle. The ordinary functional form remains available for byte-only fixtures and
-     * synthetic sources that reserve no ledger transactions.
+     * synthetic sources that reserve no ledger transactions. A certifying RB announces nothing.
      */
     static LeiosAnnounceSource transactional(
         java.util.function.LongFunction<Optional<LeiosAnnouncement>> source) {
+      return transactional(source, (slot, parentHash) -> Optional.empty());
+    }
+
+    /** As above, with {@code certifying} for a certifying RB (see the interface doc). */
+    static LeiosAnnounceSource transactional(
+        java.util.function.LongFunction<Optional<LeiosAnnouncement>> source,
+        CertifyingAnnouncement certifying) {
+      java.util.Objects.requireNonNull(certifying, "certifying");
       return new TransactionalLeiosAnnounceSource() {
         @Override
         public Optional<LeiosAnnouncement> reserveFor(long slot) {
           return source.apply(slot);
         }
+
+        @Override
+        public Optional<LeiosAnnouncement> reserveForCertifying(long slot, byte[] parentHash) {
+          return certifying.reserve(slot, parentHash);
+        }
       };
     }
+  }
+
+  /** The certifying-RB reservation of a transactional {@link LeiosAnnounceSource}. */
+  @FunctionalInterface
+  public interface CertifyingAnnouncement {
+    Optional<LeiosAnnouncement> reserve(long slot, byte[] parentHash);
   }
 
   /** Internal extension used by the live ledger-bearing announcement source. */
   private interface TransactionalLeiosAnnounceSource extends LeiosAnnounceSource {
     Optional<LeiosAnnouncement> reserveFor(long slot);
 
+    Optional<LeiosAnnouncement> reserveForCertifying(long slot, byte[] parentHash);
+
     @Override
     default Optional<byte[]> announcementFor(long slot) {
       return reserveFor(slot).map(LeiosAnnouncement::encoded);
+    }
+
+    @Override
+    default Optional<byte[]> announcementForCertifying(long slot, byte[] parentHash) {
+      return reserveForCertifying(slot, parentHash).map(LeiosAnnouncement::encoded);
     }
   }
 
@@ -649,7 +691,7 @@ public final class ForgeLoop {
     }
   }
 
-  // The respin announce decision (v2 non-certifying path only). Default NONE ⇒ nil announcement.
+  // The respin announce decision (v2 path only). Default NONE ⇒ nil announcement.
   private volatile LeiosAnnounceSource leiosAnnounceSource = LeiosAnnounceSource.NONE;
 
   // #167 (LX1) / #168 (LX2): how the Dijkstra (arm-8) forge chooses between the 10-field and
@@ -881,9 +923,9 @@ public final class ForgeLoop {
   }
 
   /**
-   * Install the respin {@link LeiosAnnounceSource} consulted on each v2 non-certifying Dijkstra
-   * forge (see the interface doc). {@code null} restores {@link LeiosAnnounceSource#NONE} (never
-   * announce). Set once at wiring; never per slot. Only the v2 path consults it.
+   * Install the respin {@link LeiosAnnounceSource} consulted on each v2 Dijkstra forge (see the
+   * interface doc). {@code null} restores {@link LeiosAnnounceSource#NONE} (never announce). Set
+   * once at wiring; never per slot. Only the v2 path consults it.
    */
   public void setLeiosAnnounceSource(LeiosAnnounceSource source) {
     this.leiosAnnounceSource = source == null ? LeiosAnnounceSource.NONE : source;
@@ -1448,11 +1490,13 @@ public final class ForgeLoop {
             ? List.of()
             : bodyTxsSupplier.bodyOn(parentHash);
     BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
-    // Respin announce (cert XOR announce): a NON-certifying v2 forge asks the announce source for
-    // this slot's EB announcement — consulted AFTER the body snapshot, because the announcing RB
-    // carries a FULL body and the EB carries only the mempool overflow the body packing left
-    // behind (the wiring computes that split in the body supplier). Present ⇒ header field 11
-    // carries [announced_eb, announced_eb_size]; empty (no overflow / not wired) ⇒ nil.
+    // Respin announce: every v2 forge asks the announce source for this slot's EB announcement —
+    // consulted AFTER the body snapshot. A non-certifying RB carries a FULL body and its EB the
+    // mempool overflow the body packing left behind (the wiring computes that split in the body
+    // supplier). A certifying RB carries the certificate and no transactions, and its EB is drawn
+    // from the mempool rebased onto the certified closure (announcementForCertifying), as upstream
+    // does. A forced empty body announces nothing on either path. Present ⇒ header field 11
+    // carries [announced_eb, announced_eb_size]; empty (no EB / not wired) ⇒ nil.
     Optional<LeiosAnnouncement> announcementReservation = Optional.empty();
     Optional<byte[]> leiosAnnouncement;
     if (forgeLeiosHeader && respinCert.isEmpty()) {
@@ -1462,6 +1506,14 @@ public final class ForgeLoop {
         leiosAnnouncement = announcementReservation.map(LeiosAnnouncement::encoded);
       } else {
         leiosAnnouncement = source.announcementFor(slot);
+      }
+    } else if (forgeLeiosHeader && !verdict.emptyBody()) {
+      LeiosAnnounceSource source = leiosAnnounceSource;
+      if (source instanceof TransactionalLeiosAnnounceSource transactional) {
+        announcementReservation = transactional.reserveForCertifying(slot, parentHash);
+        leiosAnnouncement = announcementReservation.map(LeiosAnnouncement::encoded);
+      } else {
+        leiosAnnouncement = source.announcementForCertifying(slot, parentHash);
       }
     } else {
       leiosAnnouncement = Optional.empty();
@@ -1569,10 +1621,8 @@ public final class ForgeLoop {
       //    hash changes accordingly. In AUTO the network-format detector drives it (false=10-field
       //    until the network definitively moves to 12-field), so the deployed default forges
       //    byte-identical to today (Conway forges are never 12-field). Respin: leios_certified is
-      //    true exactly when this block embeds the respin certificate (body element 3); the
-      //    announcement stays nil — bean announces no EB (pre-#115), so a certifying block
-      // trivially
-      //    never announces+certifies together (the w28 cert-XOR-announce rule).
+      //    true exactly when this block embeds the respin certificate (body element 3); field 11
+      //    carries this block's own EB announcement, which a certifying block may carry too.
       byte[] headerBody =
           forgeLeiosHeader
               ? BlockForge.headerBodyV2(

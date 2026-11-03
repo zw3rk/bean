@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -49,8 +50,11 @@ import org.junit.jupiter.api.io.TempDir;
  * (pre-#115), so bean could never put an EB on-chain. A v2 (12-field-header) NON-certifying forge
  * now consults the {@link ForgeLoop.LeiosAnnounceSource} — which forges the EB from the mempool
  * overflow and persists it before the header diffuses — and embeds its {@code [hash, size]}
- * verbatim; cert XOR announce (a certifying forge never consults it), the v1 legacy path never
- * consults it, and no overflow ⇒ nil.
+ * verbatim; the v1 legacy path never consults it, and no overflow ⇒ nil.
+ *
+ * <p>A certifying forge announces too (the w28 cert XOR announce shortcut is retired upstream,
+ * ouroboros-consensus leios-prototype eb760ad93, NodeKernel/Forge.hs:794-836): it asks the source's
+ * certifying entry, never the plain overflow entry, and its body stays certificate-only.
  */
 final class Regression_respin_announce_arm {
 
@@ -81,9 +85,55 @@ final class Regression_respin_announce_arm {
   }
 
   @Test
-  void certifyingForgeNeverConsultsTheAnnounceSource(@TempDir Path dir) throws IOException {
-    // cert XOR announce (w28): when the one-shot certify fires, the announce source must not even
-    // be consulted — never announce+certify in one block.
+  void certifyingForgeAlsoAnnouncesAnEbAndKeepsTheCertOnlyBody(@TempDir Path dir)
+      throws IOException {
+    // magic-164 2026-11-02/03: every Haskell certifying RB announced a fresh EB, bean's none. The
+    // certifying forge asks the certifying entry (with the parent it certifies), never the plain
+    // overflow entry, embeds the cert AND the announcement, and still carries no transaction.
+    ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
+    ForgeLoop.Forged parent =
+        loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    byte[] certBytes =
+        new LeiosCert(LeiosCert.bitfield(3, List.of(0, 1, 2)), bytes(9, 48)).encode();
+    loop.setLeiosCertifySource((slot, parentHash, parentSlot) -> Optional.of(certBytes));
+    byte[] announcement =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(bytes(0x40, 32))
+            .writeUInt(77)
+            .toByteArray();
+    AtomicInteger plainConsults = new AtomicInteger();
+    AtomicReference<byte[]> certifiedParent = new AtomicReference<>();
+    AtomicBoolean committed = new AtomicBoolean();
+    loop.setLeiosAnnounceSource(
+        ForgeLoop.LeiosAnnounceSource.transactional(
+            slot -> {
+              plainConsults.incrementAndGet();
+              return Optional.empty();
+            },
+            (slot, parentHash) -> {
+              certifiedParent.set(parentHash);
+              return Optional.of(
+                  new ForgeLoop.LeiosAnnouncement(
+                      announcement, () -> committed.set(true), () -> {}));
+            }));
+
+    ForgeLoop.Forged certRb =
+        loop.forgeSlot(120, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
+    PraosHeader header = PraosHeader.decode(certRb.header());
+    assertTrue(header.leiosCertified(), "certifying");
+    assertArrayEquals(
+        announcement, header.leiosAnnouncement().orElseThrow(), "and announcing its own EB");
+    assertEquals(0, certRb.txCount(), "the certifying body carries no transaction");
+    assertArrayEquals(parent.hash(), certifiedParent.get(), "asked with the certified parent");
+    assertEquals(0, plainConsults.get(), "the plain overflow entry is not consulted");
+    assertTrue(committed.get(), "the appended certifying RB commits its EB reservation");
+  }
+
+  @Test
+  void certifyingForgeWithoutACertifyingEntryAnnouncesNothing(@TempDir Path dir)
+      throws IOException {
+    // A plain functional source (byte-only fixtures) has no certifying entry: nil, as before.
     ForgeLoop loop = dijkstraLoop(dir, LeiosHeaderMode.V2);
     loop.forgeSlot(100, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow(); // the parent
     byte[] certBytes =
@@ -105,8 +155,8 @@ final class Regression_respin_announce_arm {
         loop.forgeSlot(120, NONCE, Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
     PraosHeader header = PraosHeader.decode(certRb.header());
     assertTrue(header.leiosCertified());
-    assertTrue(header.leiosAnnouncement().isEmpty(), "a certifying RB announces nothing");
-    assertEquals(0, announceConsults.get(), "the announce source was never consulted");
+    assertTrue(header.leiosAnnouncement().isEmpty(), "no certifying entry ⇒ nil announcement");
+    assertEquals(0, announceConsults.get(), "the plain overflow entry is not consulted");
   }
 
   @Test
