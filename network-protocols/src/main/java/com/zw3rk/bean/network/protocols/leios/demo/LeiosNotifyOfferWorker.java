@@ -39,13 +39,16 @@ import java.util.function.Consumer;
  *
  * <p><b>Bounded.</b> The queue holds {@link #DEFAULT_CAPACITY} offers. An offer that finds it full
  * is not queued: it is <em>spilled</em> to {@code overflow} — the same hand-off to the closure
- * ladder the inline loop makes when a fetch does not finish inside its budget — and counted. On
- * close, the offers still queued are spilled the same way, so a reconnect loses none of them.
+ * ladder the inline loop makes when a fetch does not finish inside its budget — and counted as
+ * {@code offersSpilled} (back-pressure). An offer still queued when the worker stops, or submitted
+ * after it stopped, is handed over the same way and counted apart, as {@code offersLeft}, so a
+ * reconnect loses none of them and the back-pressure count stays a count of back-pressure.
  *
  * <p><b>Failure.</b> A task that throws a {@link RuntimeException} — a body that fails its check,
  * the fetch channel ending — is handed to {@code onFailure}, which ends the connection as the
  * inline loop's throw did, and the worker stops. An {@link Error} reaches the thread's uncaught
- * handler (the caller installs the per-connection one).
+ * handler. The caller passes the policy the inline loop had: the standing link's work ran on the
+ * node-wide {@code leios-eb-fetch} thread, so the standing worker gets {@code NodeFatal.HANDLER}.
  */
 final class LeiosNotifyOfferWorker implements AutoCloseable {
 
@@ -70,12 +73,15 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
   private final Overflow overflow;
   private final Consumer<RuntimeException> onFailure;
   private final LeiosNotifyPipelineStats.Link stats;
+  private final Runnable release;
+  private final Thread.UncaughtExceptionHandler uncaught;
   private final Thread thread;
   private volatile boolean closed;
 
   /**
    * Start the worker thread. {@code stats} may be {@code null}; {@code uncaught} is the thread's
-   * handler for an {@link Error}.
+   * handler for an {@link Error}; {@code release} ends a receive a task may be blocked in (closing
+   * the connection), run by {@link #close()} before it joins.
    */
   LeiosNotifyOfferWorker(
       String name,
@@ -83,12 +89,20 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
       Overflow overflow,
       Consumer<RuntimeException> onFailure,
       LeiosNotifyPipelineStats.Link stats,
-      Thread.UncaughtExceptionHandler uncaught) {
+      Thread.UncaughtExceptionHandler uncaught,
+      Runnable release) {
     this.queue = new ArrayBlockingQueue<>(capacity);
     this.overflow = overflow;
     this.onFailure = onFailure;
     this.stats = stats;
+    this.release = release;
+    this.uncaught = uncaught;
     this.thread = Thread.ofVirtual().name(name).uncaughtExceptionHandler(uncaught).start(this::run);
+  }
+
+  /** The handler an {@link Error} on the worker thread reaches (tests). */
+  Thread.UncaughtExceptionHandler uncaughtHandler() {
+    return uncaught;
   }
 
   /**
@@ -96,11 +110,15 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
    * whether it was queued. Never blocks.
    */
   boolean submit(Task task) {
-    if (!closed && queue.offer(task)) {
+    if (closed) {
+      spill(task, false);
+      return false;
+    }
+    if (queue.offer(task)) {
       gauge();
       return true;
     }
-    spill(task);
+    spill(task, true);
     return false;
   }
 
@@ -115,7 +133,7 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
         Task task = queue.take();
         gauge();
         if (closed) {
-          spill(task);
+          spill(task, false);
           break;
         }
         try {
@@ -124,8 +142,12 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
             stats.offersHandled.increment();
           }
         } catch (RuntimeException failed) {
+          // A failure close() caused (it released the receive) is the connection ending anyway.
+          boolean ours = !closed;
           closed = true;
-          onFailure.accept(failed);
+          if (ours) {
+            onFailure.accept(failed);
+          }
           break;
         }
       }
@@ -136,9 +158,10 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
     }
   }
 
-  private void spill(Task task) {
+  /** Hand {@code task} to the ladder; {@code full} = back-pressure, else the worker stopped. */
+  private void spill(Task task, boolean full) {
     if (stats != null) {
-      stats.offersSpilled.increment();
+      (full ? stats.offersSpilled : stats.offersLeft).increment();
     }
     try {
       overflow.spill(task.point(), task.closureOffer());
@@ -154,7 +177,7 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
     queue.drainTo(left);
     gauge();
     for (Task task : left) {
-      spill(task);
+      spill(task, false);
     }
   }
 
@@ -165,13 +188,19 @@ final class LeiosNotifyOfferWorker implements AutoCloseable {
   }
 
   /**
-   * Stop: no new task starts, the thread is interrupted and joined with a bound, and every queued
-   * offer is spilled. A fetch in progress is released by the connection's mux closing, which the
-   * caller does next. Never throws.
+   * Stop: no new task starts, {@code release} ends a fetch in progress (a timed {@code MuxChannel}
+   * receive does not return on an interrupt, only on its deadline or its channel closing), the
+   * thread is interrupted (to leave the queue wait) and joined with a bound, and every queued offer
+   * is handed to the ladder. Never throws.
    */
   @Override
   public void close() {
     closed = true;
+    try {
+      release.run();
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "🌿 LeiosNotify: offer worker release failed: " + e);
+    }
     thread.interrupt();
     try {
       thread.join(JOIN_TIMEOUT_MILLIS);

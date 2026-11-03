@@ -168,7 +168,8 @@ final class LeiosNotifyPipelineWiringTest {
         assertEquals(DEPTH, requestsUntilQuiet(first.notifyChannel()));
         first.socket().close(); // the upstream drops the connection
         FakeUpstream.Accepted second = upstream.acceptOne();
-        assertEquals(DEPTH, requestsUntilQuiet(second.notifyChannel()), "a fresh window, not a top-up");
+        assertEquals(
+            DEPTH, requestsUntilQuiet(second.notifyChannel()), "a fresh window, not a top-up");
         LeiosNotifyPipelineStats.Link link =
             LeiosNotifyPipelineStats.shared().link("standing:localhost:" + upstream.port());
         assertNotNull(link);
@@ -210,6 +211,78 @@ final class LeiosNotifyPipelineWiringTest {
             LeiosNotifyPipelineStats.shared()
                 .link("intake:localhost:" + upstream.port())
                 .requests());
+      } finally {
+        running.set(false);
+        intake.interrupt();
+      }
+    }
+  }
+
+  /** A vote that differs per call: an endless W41 producer's content. */
+  private static DemoLeiosNotify.Votes nextVote(java.util.concurrent.atomic.AtomicInteger n) {
+    int k = n.incrementAndGet();
+    byte[] rb = new byte[32];
+    rb[0] = (byte) (k >> 8);
+    rb[1] = (byte) k;
+    return new DemoLeiosNotify.Votes(
+        List.of(new DemoLeiosNotify.Vote(rb, k & 0xFFFF, new byte[48])));
+  }
+
+  @Test
+  @Timeout(60)
+  @DisplayName("intake link, W41: a stop quits with the window outstanding and gets MsgDone")
+  void intakeLinkW41QuitDrainsTheWindow() throws Exception {
+    AtomicBoolean running = new AtomicBoolean(true);
+    java.util.concurrent.atomic.AtomicInteger served =
+        new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicBoolean serverEnded =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    try (FakeUpstream upstream = new FakeUpstream()) {
+      LeiosClosureSource source = new LeiosClosureSource("localhost", upstream.port(), MAGIC);
+      Thread intake =
+          Thread.ofVirtual()
+              .start(
+                  () ->
+                      LeiosOfferIntake.run(
+                          source,
+                          new LeiosRelayStore(),
+                          new LeiosOfferBook(),
+                          LeiosVoteDedupGate.DISABLED,
+                          running::get,
+                          new LeiosOfferIntake.Tuning(60_000, 50),
+                          LeiosVoteTrace.Hop.OFF,
+                          com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits
+                              .WireGeneration.W41));
+      try {
+        FakeUpstream.Accepted accepted = upstream.acceptOne();
+        // bean's own W41 producer, with endless content: it answers every pipelined request and,
+        // after MsgQuit, cancels what is still owed and ends with MsgDone.
+        Thread server =
+            Thread.ofVirtual()
+                .start(
+                    () -> {
+                      new DemoLeiosNotifyServer(
+                              accepted.notifyChannel(),
+                              () -> nextVote(served),
+                              "intake-test",
+                              com.zw3rk.bean.network.protocols.ProtocolViolationLog.shared(),
+                              com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits
+                                  .WireGeneration.W41)
+                          .serve(() -> true);
+                      serverEnded.set(true);
+                    });
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (served.get() < 300 && System.nanoTime() < deadline) {
+          Thread.sleep(5);
+        }
+        running.set(false);
+        intake.join(20_000);
+        server.join(10_000);
+        LeiosNotifyPipelineStats.Link link =
+            LeiosNotifyPipelineStats.shared().link("intake:localhost:" + upstream.port());
+        assertEquals(1, link.quits(), "the quit read every owed reply and the MsgDone");
+        assertEquals(0, link.outstanding.get());
+        assertEquals(true, serverEnded.get(), "the producer's serve() ended after MsgDone");
       } finally {
         running.set(false);
         intake.interrupt();

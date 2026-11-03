@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -767,19 +768,8 @@ public final class LeiosEbFollower {
               if (window.depth() > 1) {
                 // Pipelined: the EB-body fetch and the closure pull leave this loop, so a slow
                 // fetch no longer holds back the votes queued behind its offer.
-                String peer = activity.peerLabel;
                 offerWorker =
-                    new LeiosNotifyOfferWorker(
-                        "leios-eb-offer-worker",
-                        LeiosNotifyOfferWorker.DEFAULT_CAPACITY,
-                        (point, closureOffer) -> spillOffer(puller, store, point, closureOffer),
-                        failed -> {
-                          // As the inline loop's throw: count it (WS81) and end THIS connection.
-                          countRejected(peer, failed);
-                          mux.close();
-                        },
-                        window.stats(),
-                        PeerThreadFailures.endsConnection("leios-eb-offer-worker", mux));
+                    standingOfferWorker(puller, store, activity.peerLabel, mux, window.stats());
               }
               boolean w41 = wire.atLeast(WireGeneration.W41);
               while (running.getAsBoolean()) {
@@ -2247,6 +2237,32 @@ public final class LeiosEbFollower {
     int ebs;
     int txBatches;
     int verifiedTxs;
+  }
+
+  /**
+   * The standing link's offer worker, with the failure policy the same work has inline: a {@link
+   * RuntimeException} ends THIS connection (counted under WS81 like the inline throw, then the mux
+   * closes); an {@link Error} halts the node ({@link NodeFatal#HANDLER}), as it did on the
+   * node-wide {@code leios-eb-fetch} thread and as it does on the closure ladder's threads. Closing
+   * the worker closes the mux first, which is what ends a fetch in progress.
+   */
+  static LeiosNotifyOfferWorker standingOfferWorker(
+      LeiosClosurePuller puller,
+      LeiosRelayStore store,
+      String peer,
+      Mux mux,
+      LeiosNotifyPipelineStats.Link stats) {
+    return new LeiosNotifyOfferWorker(
+        "leios-eb-offer-worker",
+        LeiosNotifyOfferWorker.DEFAULT_CAPACITY,
+        (point, closureOffer) -> spillOffer(puller, store, point, closureOffer),
+        failed -> {
+          countRejected(peer, failed);
+          mux.close();
+        },
+        stats,
+        NodeFatal.HANDLER,
+        mux::close);
   }
 
   /**

@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -142,6 +143,55 @@ final class LeiosFollowMainNotifyW41Test {
           consume(consumer, WireGeneration.W41, running);
         });
     assertEquals(List.of("8103", "8101"), seen);
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("(+) W41 pipelined: stopping quits with the window and reads every owed reply")
+  void w41PipelinedStopQuitsWithTheWindow() throws Exception {
+    int depth = 8;
+    String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+    System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, Integer.toString(depth));
+    byte[] rb = new byte[32];
+    byte[] sig = new byte[48];
+    DemoLeiosNotify.Votes votes =
+        new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(rb, 1, sig)));
+    AtomicBoolean running = new AtomicBoolean(true);
+    List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    try {
+      withPair(
+          (consumer, producer) -> {
+            producer(
+                producer,
+                p -> {
+                  for (int i = 0; i < depth; i++) {
+                    seen.add(read(p)); // the whole window: RequestNext [3] x depth
+                  }
+                  running.set(false); // the consumer stops after this reply
+                  p.send(votes.encode(WireGeneration.W41));
+                  seen.add(read(p)); // MsgQuit [1]: no refill first
+                  for (int i = 0; i < depth - 1; i++) {
+                    p.send(HEX.parseHex("8102")); // MsgCanceled for each owed request
+                  }
+                  p.send(HEX.parseHex("8100")); // MsgDone
+                });
+            // A quit that did not read the owed replies would take a MsgCanceled for its MsgDone
+            // and throw ProtocolException here.
+            consume(consumer, WireGeneration.W41, running);
+          });
+    } finally {
+      if (before == null) {
+        System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+      } else {
+        System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      }
+    }
+    List<String> expected = new java.util.ArrayList<>();
+    for (int i = 0; i < depth; i++) {
+      expected.add("8103");
+    }
+    expected.add("8101");
+    assertEquals(expected, seen);
   }
 
   @Test

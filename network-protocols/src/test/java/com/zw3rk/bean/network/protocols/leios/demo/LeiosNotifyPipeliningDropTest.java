@@ -244,7 +244,8 @@ final class LeiosNotifyPipeliningDropTest {
                       LeiosEbFollower.spillOffer(puller, store, point, closureOffer),
                   failed -> {},
                   null,
-                  (t, e) -> {})
+                  (t, e) -> {},
+                  () -> {})
               : null;
       Thread consumer =
           Thread.ofVirtual()
@@ -322,7 +323,8 @@ final class LeiosNotifyPipeliningDropTest {
             (point, closureOffer) -> spilled.add(point.slot()),
             failed -> {},
             counters,
-            (t, e) -> {});
+            (t, e) -> {},
+            () -> {});
     // Task 0 blocks the worker; 1 and 2 fill the queue; 3 finds it full.
     assertTrue(
         worker.submit(
@@ -400,7 +402,8 @@ final class LeiosNotifyPipeliningDropTest {
               failed.countDown();
             },
             null,
-            (t, e) -> {});
+            (t, e) -> {},
+            () -> {});
     worker.submit(
         new LeiosNotifyOfferWorker.Task(
             new DemoPoint(1, new byte[32]),

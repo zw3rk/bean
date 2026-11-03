@@ -239,14 +239,16 @@ public final class LeiosOfferIntake {
     while (running.getAsBoolean()) {
       LeiosEbFollower.NotifyActivity activity = new LeiosEbFollower.NotifyActivity(peerLabel);
       LeiosFetchLinks.Link link = null;
-      // This connection's request window: a reconnect starts a new one at zero outstanding.
-      LeiosNotifyWindow window = LeiosNotifyWindow.forConnection("intake", peerLabel);
+      LeiosNotifyWindow window = null;
       try (Mux mux = Mux.connectTcp(source.host(), source.port(), CONNECT_TIMEOUT_MILLIS)) {
         // initiatorOnly=true: this link never serves. It exists to HEAR offers, and adding a
         // responder bundle to thirteen links would mean thirteen store subscriptions to leak.
         HandshakeResult hs =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), source.magic());
         if (hs instanceof HandshakeResult.Accepted) {
+          // This connection's request window, once it is established (a failed dial or a refused
+          // handshake is not a connection): a reconnect starts a new one at zero outstanding.
+          window = LeiosNotifyWindow.forConnection("intake", peerLabel);
           KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
           keepAlive.probe(KEEP_ALIVE_COOKIE);
           Thread.ofVirtual()
@@ -290,14 +292,16 @@ public final class LeiosOfferIntake {
                 offers,
                 window);
           }
-          LeiosNotifyConsumer.quit(notify, wire, window.outstanding());
+          window.quit(notify, wire);
         }
       } catch (RuntimeException disconnected) {
         // connection ended (MuxException is a RuntimeException) — back off and redial. An intake
         // that is down costs offer breadth, never correctness: the ladder's blind fallback and the
         // other twelve intakes are still there.
       } finally {
-        window.close();
+        if (window != null) {
+          window.close();
+        }
         if (links != null) {
           links.unregister(link); // the next connection starts a new link, and a new lock
         }

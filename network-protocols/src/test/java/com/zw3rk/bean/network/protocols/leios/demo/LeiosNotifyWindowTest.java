@@ -91,6 +91,9 @@ final class LeiosNotifyWindowTest {
     assertEquals(100, LeiosNotifyWindow.resolveDepth("100"));
     assertEquals(100, LeiosNotifyWindow.resolveDepth("101"));
     assertEquals(100, LeiosNotifyWindow.resolveDepth("100000"));
+    assertEquals(100, LeiosNotifyWindow.resolveDepth("99999999999999999999"), "past int range");
+    assertEquals(100, LeiosNotifyWindow.resolveDepth("+0128"));
+    assertEquals(1, LeiosNotifyWindow.resolveDepth("-99999999999999999999"));
     assertEquals(LeiosNotifyWindow.ENABLED_DEFAULT_DEPTH, LeiosNotifyWindow.resolveDepth("true"));
     assertThrows(IllegalArgumentException.class, () -> new LeiosNotifyWindow(0, null));
     assertThrows(
@@ -291,6 +294,61 @@ final class LeiosNotifyWindowTest {
       consumer.join(10_000);
       assertTrue(!consumer.isAlive(), "the quit completed");
       assertEquals(null, failed.get());
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("W41 quit: owed replies that never come time out under the MsgDone deadline")
+  void w41QuitOwedRepliesAreBounded() throws Exception {
+    try (LeiosNotifyLoopback link = new LeiosNotifyLoopback()) {
+      long start = System.nanoTime();
+      // Three requests owed; the producer reads the quit and answers nothing at all.
+      assertThrows(
+          MuxException.class,
+          () ->
+              LeiosNotifyConsumer.quit(
+                  link.consumer(), WireGeneration.W41, 3, TimeUnit.MILLISECONDS.toNanos(300)));
+      long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+      assertTrue(millis < 5_000, "bounded by the deadline, took " + millis + " ms");
+      assertEquals(W41_QUIT, readHex(link.producer()));
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("window.quit (W41) reads every owed reply, zeroes the window and counts the quit")
+  void windowQuitDrainsAndCounts() throws Exception {
+    int depth = 6;
+    try (LeiosNotifyLoopback link = new LeiosNotifyLoopback()) {
+      MuxChannel producer = link.producer();
+      LeiosNotifyPipelineStats stats = new LeiosNotifyPipelineStats();
+      LeiosNotifyWindow window = new LeiosNotifyWindow(depth, stats.connect("t:quit"));
+      java.util.concurrent.atomic.AtomicReference<Throwable> failed =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      Thread consumer =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      window.receive(link.consumer(), WireGeneration.W41);
+                      window.quit(link.consumer(), WireGeneration.W41);
+                    } catch (Throwable t) {
+                      failed.set(t);
+                    }
+                  });
+      assertEquals(depth, drainRequests(producer, W41_REQUEST_NEXT));
+      producer.send(new DemoLeiosNotify.Votes(List.of(vote(1))).encode(WireGeneration.W41));
+      assertEquals(W41_QUIT, readHex(producer));
+      for (int i = 0; i < depth - 1; i++) {
+        sendHex(producer, W41_CANCELED);
+      }
+      sendHex(producer, W41_DONE);
+      consumer.join(10_000);
+      assertEquals(null, failed.get());
+      assertEquals(0, window.outstanding());
+      assertEquals(1, stats.link("t:quit").quits());
+      assertEquals(0, stats.link("t:quit").outstanding.get());
     }
   }
 

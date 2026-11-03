@@ -640,7 +640,7 @@ public final class LeiosFollowMain {
         }
       }
     }
-    LeiosNotifyConsumer.quit(notify, wire, window.outstanding());
+    window.quit(notify, wire);
   }
 
   private static String hex(byte[] b) {

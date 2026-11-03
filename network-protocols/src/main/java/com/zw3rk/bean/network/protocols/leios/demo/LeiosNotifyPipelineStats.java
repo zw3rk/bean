@@ -39,7 +39,8 @@ import java.util.function.BooleanSupplier;
  * ann} offers and announcements, {@code busy%} the share of the interval the receive thread spent
  * between receives (handling a reply rather than waiting for one), {@code conn} connections opened,
  * and on the standing link the off-loop offer worker's {@code q} queue depth, {@code done} offers
- * handled and {@code spill} offers handed to the closure ladder because the queue was full.
+ * handled, {@code spill} offers handed to the closure ladder because the queue was full, and {@code
+ * left} offers handed to it because the worker had stopped (the connection ended).
  */
 public final class LeiosNotifyPipelineStats {
 
@@ -78,6 +79,8 @@ public final class LeiosNotifyPipelineStats {
     final AtomicInteger offerQueue = new AtomicInteger();
     final LongAdder offersHandled = new LongAdder();
     final LongAdder offersSpilled = new LongAdder();
+    final LongAdder offersLeft = new LongAdder();
+    final LongAdder quits = new LongAdder();
 
     /** The previous report's readings, for the marginal rates; touched by the reporter only. */
     private final long[] last = new long[Field.values().length];
@@ -111,6 +114,16 @@ public final class LeiosNotifyPipelineStats {
       return offersSpilled.sum();
     }
 
+    /** W41 quits that read every owed reply and the producer's {@code MsgDone} (tests/ops). */
+    public long quits() {
+      return quits.sum();
+    }
+
+    /** Offers handed to the closure ladder because the worker had stopped (tests/ops). */
+    public long offersLeft() {
+      return offersLeft.sum();
+    }
+
     long read(Field f) {
       return switch (f) {
         case REPLIES -> replies.sum();
@@ -121,6 +134,7 @@ public final class LeiosNotifyPipelineStats {
         case WAIT -> waitNanos.sum();
         case HANDLED -> offersHandled.sum();
         case SPILLED -> offersSpilled.sum();
+        case LEFT -> offersLeft.sum();
       };
     }
   }
@@ -134,7 +148,8 @@ public final class LeiosNotifyPipelineStats {
     BUSY,
     WAIT,
     HANDLED,
-    SPILLED
+    SPILLED,
+    LEFT
   }
 
   /** The counters for {@code label}, created on first use; counts one more connection. */
@@ -206,6 +221,7 @@ public final class LeiosNotifyPipelineStats {
       long dWait = now[Field.WAIT.ordinal()] - link.last[Field.WAIT.ordinal()];
       long dHandled = now[Field.HANDLED.ordinal()] - link.last[Field.HANDLED.ordinal()];
       long dSpilled = now[Field.SPILLED.ordinal()] - link.last[Field.SPILLED.ordinal()];
+      long dLeft = now[Field.LEFT.ordinal()] - link.last[Field.LEFT.ordinal()];
       System.arraycopy(now, 0, link.last, 0, now.length);
       int out = link.outstanding.get();
       totalReplies += dReplies;
@@ -229,14 +245,16 @@ public final class LeiosNotifyPipelineStats {
           .append(busyPct)
           .append("% conn=")
           .append(link.connections.sum());
-      if (dHandled != 0 || dSpilled != 0 || link.offerQueue.get() != 0) {
+      if (dHandled != 0 || dSpilled != 0 || dLeft != 0 || link.offerQueue.get() != 0) {
         perLink
             .append(" q=")
             .append(link.offerQueue.get())
             .append(" done=")
             .append(dHandled)
             .append(" spill=")
-            .append(dSpilled);
+            .append(dSpilled)
+            .append(" left=")
+            .append(dLeft);
       }
     }
     line.append("🌿 notify-pipe (per ")

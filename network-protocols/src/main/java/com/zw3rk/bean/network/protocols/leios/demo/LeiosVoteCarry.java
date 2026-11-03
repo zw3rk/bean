@@ -77,7 +77,7 @@ public final class LeiosVoteCarry {
           }
         }
       }
-      LeiosNotifyConsumer.quit(notify, wire, window.outstanding());
+      window.quit(notify, wire);
     } catch (MuxException gone) {
       // the bearer dropped — the caller's accept/dial loop re-establishes it
     } finally {

@@ -121,12 +121,19 @@ public final class LeiosNotifyWindow {
     if (v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on")) {
       return ENABLED_DEFAULT_DEPTH;
     }
-    try {
-      int n = Integer.parseInt(v);
-      return n <= 1 ? 1 : Math.min(n, MAX_DEPTH);
-    } catch (NumberFormatException notANumber) {
+    if (!v.matches("[+-]?\\d+")) {
       return 1;
     }
+    if (v.startsWith("-")) {
+      return 1;
+    }
+    // Digits only: compare as a number of any length, so a value past int range clamps too.
+    String digits = v.replaceFirst("^\\+?0*", "");
+    if (digits.length() > 3) {
+      return MAX_DEPTH;
+    }
+    int n = digits.isEmpty() ? 0 : Integer.parseInt(digits);
+    return n <= 1 ? 1 : Math.min(n, MAX_DEPTH);
   }
 
   /**
@@ -207,6 +214,23 @@ public final class LeiosNotifyWindow {
     if (stats != null) {
       stats.replies.increment();
       stats.outstanding.set(outstanding);
+    }
+  }
+
+  /**
+   * End the protocol on this connection: {@link LeiosNotifyConsumer#quit(MuxChannel,
+   * WireGeneration, int)} with every request still outstanding, so under {@link WireGeneration#W41}
+   * the quit reads each owed reply before {@code MsgDone}. W36 sends nothing (and the requests stay
+   * outstanding until the bearer closes).
+   */
+  public void quit(MuxChannel notify, WireGeneration wire) {
+    LeiosNotifyConsumer.quit(notify, wire, outstanding);
+    if (wire.atLeast(WireGeneration.W41)) {
+      outstanding = 0;
+      if (stats != null) {
+        stats.outstanding.set(0);
+        stats.quits.increment();
+      }
     }
   }
 
