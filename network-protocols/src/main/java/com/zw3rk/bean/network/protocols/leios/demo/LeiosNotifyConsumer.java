@@ -120,7 +120,9 @@ public final class LeiosNotifyConsumer {
   /**
    * End the protocol. W36: nothing. W41: send {@code MsgQuit}, read the replies to the {@code
    * outstanding} requests still in flight (content or {@code MsgCanceled}, dropped), then require
-   * {@code MsgDone} within {@link #DONE_TIMEOUT_NANOS}.
+   * {@code MsgDone} — the owed replies and {@code MsgDone} together within {@link
+   * #DONE_TIMEOUT_NANOS}, so a producer that never answers a pipelined request cannot hold the
+   * quitting consumer (whose inactivity watchdog has already stopped) for ever.
    *
    * @throws ProtocolException when the producer answers with anything else
    * @throws com.zw3rk.bean.network.mux.MuxException when the link ends or {@code MsgDone} does
@@ -139,14 +141,23 @@ public final class LeiosNotifyConsumer {
       return;
     }
     notify.send(new DemoLeiosNotify.Quit().encode(wire));
+    long deadline = System.nanoTime() + doneTimeoutNanos;
     for (int i = 0; i < outstanding; i++) {
-      busyReply(DemoLeiosNotify.decode(notify.receiveItem(), wire), true);
+      busyReply(DemoLeiosNotify.decode(notify.receiveItem(remaining(deadline)), wire), true);
     }
-    DemoLeiosNotify last = DemoLeiosNotify.decode(notify.receiveItem(doneTimeoutNanos), wire);
+    DemoLeiosNotify last = DemoLeiosNotify.decode(notify.receiveItem(remaining(deadline)), wire);
     if (!(last instanceof DemoLeiosNotify.Done)) {
       throw new ProtocolException(
           "LeiosNotify: expected MsgDone after our MsgQuit, received " + last);
     }
+  }
+
+  /**
+   * Nanoseconds left until {@code deadline}, at least 1: {@code receiveItem} reads a non-positive
+   * timeout as "wait for ever", and a spent deadline must time out instead.
+   */
+  private static long remaining(long deadline) {
+    return Math.max(1, deadline - System.nanoTime());
   }
 
   /**

@@ -43,6 +43,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyConsumer;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
@@ -563,9 +564,31 @@ public final class LeiosFollowMain {
     // immutable tip, so the too-old rule is not applied.
     LeiosOfferDiscipline.Receiver offers =
         new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
+    // One call is one connection: so is its request window (LeiosNotifyWindow).
+    LeiosNotifyWindow window = LeiosNotifyWindow.forConnection("follow", notify.mux().peerLabel());
+    try {
+      consumeNotify(
+          notify, wire, running, toFetch, votesByRb, voteVerifier, relayStore, offers, window);
+    } finally {
+      window.close();
+    }
+  }
+
+  private static void consumeNotify(
+      MuxChannel notify,
+      WireGeneration wire,
+      AtomicBoolean running,
+      LinkedBlockingQueue<FetchJob> toFetch,
+      java.util.concurrent.ConcurrentHashMap<String, Integer> votesByRb,
+      LeiosVoteVerifier voteVerifier,
+      LeiosRelayStore relayStore,
+      LeiosOfferDiscipline.Receiver offers,
+      LeiosNotifyWindow window) {
     while (running.get()) {
-      LeiosNotifyConsumer.requestNext(notify, wire);
-      switch (LeiosNotifyConsumer.reply(notify.receiveItem(), wire, offers)) {
+      DemoLeiosNotify message =
+          LeiosNotifyConsumer.reply(window.receive(notify, wire), wire, offers);
+      window.observe(message);
+      switch (message) {
         case DemoLeiosNotify.BlockOffer o -> {
           LOG.log(
               System.Logger.Level.INFO,
@@ -617,7 +640,7 @@ public final class LeiosFollowMain {
         }
       }
     }
-    LeiosNotifyConsumer.quit(notify, wire);
+    window.quit(notify, wire);
   }
 
   private static String hex(byte[] b) {
