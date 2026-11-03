@@ -2169,6 +2169,7 @@ final class ProducerWiring {
                 .filter(tx -> !spec.included().contains(hex.formatHex(tx.transaction().txId())))
                 .toList();
       }
+      ph.mark("rebase"); // the speculative or certifying rebase and its two filters (else ~0)
       // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
       // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
       // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
