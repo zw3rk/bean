@@ -173,18 +173,19 @@ public final class OptimisticSet {
     int conflicts = 0;
     List<Mempool.Tx> rest = new ArrayList<>(held.size());
     for (Mempool.Tx tx : held) {
-      Set<String> ids = new HashSet<>();
-      addIds(tx, ids);
+      final String top = hex(tx.transaction().txId());
       // Only the same top-level transaction is H's own. Another overlap is a shared
       // sub-transaction (two Dijkstra batchers can wrap the same one): H applies it, so the held
       // batch is a conflict, and it and its descendants leave.
-      if (hTopIds.contains(hex(tx.transaction().txId()))) {
-        included.add(hex(tx.transaction().txId()));
-        excluded.add(hex(tx.transaction().txId()));
-      } else if (!Collections.disjoint(ids, hIds)
-          || touches(tx, consumed)
-          || (excludeStateful && stateful(tx))) {
-        excluded.add(hex(tx.transaction().txId()));
+      if (hTopIds.contains(top)) {
+        included.add(top);
+        excluded.add(top);
+        continue;
+      }
+      Set<String> ids = new HashSet<>();
+      addIds(tx, ids);
+      if (intersects(ids, hIds) || touches(tx, consumed) || (excludeStateful && stateful(tx))) {
+        excluded.add(top);
         removedIds.addAll(ids);
         conflicts++;
       } else {
@@ -210,6 +211,21 @@ public final class OptimisticSet {
       }
     }
     return new Result(Set.copyOf(excluded), Set.copyOf(included), conflicts);
+  }
+
+  /**
+   * Whether {@code few} (one transaction's ids) and {@code many} (H's ids) share an element.
+   * Iterates {@code few} only: {@link Collections#disjoint} iterates its SECOND argument when the
+   * first is a {@link Set}, which made this O(|H|) per held transaction, O(held x closure) per
+   * rebase (712 ms on darwin-2 for a 2,565-tx closure over 20,000 held, 2026-11-03).
+   */
+  private static boolean intersects(Set<String> few, Set<String> many) {
+    for (String id : few) {
+      if (many.contains(id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static void addIds(Mempool.Tx tx, Set<String> out) {
