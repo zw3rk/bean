@@ -239,6 +239,8 @@ public final class LeiosOfferIntake {
     while (running.getAsBoolean()) {
       LeiosEbFollower.NotifyActivity activity = new LeiosEbFollower.NotifyActivity(peerLabel);
       LeiosFetchLinks.Link link = null;
+      // This connection's request window: a reconnect starts a new one at zero outstanding.
+      LeiosNotifyWindow window = LeiosNotifyWindow.forConnection("intake", peerLabel);
       try (Mux mux = Mux.connectTcp(source.host(), source.port(), CONNECT_TIMEOUT_MILLIS)) {
         // initiatorOnly=true: this link never serves. It exists to HEAR offers, and adding a
         // responder bundle to thirteen links would mean thirteen store subscriptions to leak.
@@ -285,15 +287,17 @@ public final class LeiosOfferIntake {
                 activity,
                 connectionHop,
                 wire,
-                offers);
+                offers,
+                window);
           }
-          LeiosNotifyConsumer.quit(notify, wire);
+          LeiosNotifyConsumer.quit(notify, wire, window.outstanding());
         }
       } catch (RuntimeException disconnected) {
         // connection ended (MuxException is a RuntimeException) — back off and redial. An intake
         // that is down costs offer breadth, never correctness: the ladder's blind fallback and the
         // other twelve intakes are still there.
       } finally {
+        window.close();
         if (links != null) {
           links.unregister(link); // the next connection starts a new link, and a new lock
         }
@@ -409,13 +413,43 @@ public final class LeiosOfferIntake {
       LeiosVoteTrace.Hop voteHop,
       WireGeneration wire,
       LeiosOfferDiscipline.Receiver offers) {
+    return drain(
+        notify,
+        source,
+        store,
+        book,
+        voteGate,
+        maxNotifications,
+        activity,
+        voteHop,
+        wire,
+        offers,
+        LeiosNotifyWindow.single());
+  }
+
+  /**
+   * As above on a pipelined connection: {@code window} is the connection's request window ({@link
+   * LeiosNotifyWindow}), and it spans the batches — the requests it holds outstanding at the end of
+   * one batch are answered in the next. {@link LeiosNotifyWindow#single()} is the overload above.
+   */
+  static Stats drain(
+      MuxChannel notify,
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      int maxNotifications,
+      LeiosEbFollower.NotifyActivity activity,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers,
+      LeiosNotifyWindow window) {
     int bodyOffers = 0;
     int closureOffers = 0;
     int votesAdmitted = 0;
     int announcements = 0;
     for (int i = 0; i < maxNotifications; i++) {
-      LeiosNotifyConsumer.requestNext(notify, wire);
-      byte[] item = notify.receiveItem();
+      byte[] item = window.receive(notify, wire);
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime());
         if (activity.seen.compareAndSet(false, true)) {
@@ -424,7 +458,9 @@ public final class LeiosOfferIntake {
               "🌿 offer-intake: " + activity.peerLabel + " delivered its first notification");
         }
       }
-      switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
+      DemoLeiosNotify message = LeiosNotifyConsumer.reply(item, wire, offers);
+      window.observe(message);
+      switch (message) {
         case DemoLeiosNotify.BlockOffer offer -> {
           // NO FETCH. The peer holds the body; that fact is the whole payload of this link.
           book.recordBody(offer.point(), source);

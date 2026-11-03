@@ -60,10 +60,13 @@ public final class LeiosVoteCarry {
     // immutable tip, so the too-old rule waits for the caller that has one.
     LeiosOfferDiscipline.Receiver offers =
         new LeiosOfferDiscipline.Receiver(LeiosOfferDiscipline.ORIGIN);
+    // One drain is one connection, so it holds that connection's request window too.
+    LeiosNotifyWindow window = LeiosNotifyWindow.forConnection("carry", notify.mux().peerLabel());
     try {
       while (running.getAsBoolean()) {
-        LeiosNotifyConsumer.requestNext(notify, wire);
-        DemoLeiosNotify message = LeiosNotifyConsumer.reply(notify.receiveItem(), wire, offers);
+        DemoLeiosNotify message =
+            LeiosNotifyConsumer.reply(window.receive(notify, wire), wire, offers);
+        window.observe(message);
         switch (message) {
           case DemoLeiosNotify.Votes votes -> sink.accept(votes.votes());
           case DemoLeiosNotify.Done ignored -> {
@@ -74,9 +77,11 @@ public final class LeiosVoteCarry {
           }
         }
       }
-      LeiosNotifyConsumer.quit(notify, wire);
+      LeiosNotifyConsumer.quit(notify, wire, window.outstanding());
     } catch (MuxException gone) {
       // the bearer dropped — the caller's accept/dial loop re-establishes it
+    } finally {
+      window.close();
     }
   }
 }

@@ -395,6 +395,16 @@ final class LeiosBootWiring {
       // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
       // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
       // The shared loop reconnects with backoff and stops with the node (running::get).
+      //
+      // LeiosNotify pipelining (default OFF = one outstanding request per peer, as before): the
+      // depth every notify consumer below keeps outstanding, logged once; armed, a once-a-minute
+      // per-link line reports outstanding requests, replies, votes and receive-loop busy share.
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.logEffectiveDepthOnce();
+      if (com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.configuredDepth()
+          > 1) {
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyPipelineStats.shared()
+            .startReporter(running::get);
+      }
       Thread.ofVirtual()
           .name("leios-eb-fetch")
           // WS78: node-wide: the follow reconnects on a RuntimeException; anything else halts
