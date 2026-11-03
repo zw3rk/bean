@@ -472,6 +472,37 @@ public final class Mempool {
     }
 
     /**
+     * The byte length an EB closure serves for this transaction, without copying it: under the
+     * block-inclusion form ({@code blockInclusion}, W42) the length of {@link
+     * TxEnvelope#blockInclusionOf} of the standalone bytes, else the standalone length itself. A
+     * definite 3-element envelope gains the one-byte {@code is_valid} flag; a definite 4-element
+     * one only moves it. Any other head (an indefinite list) is spliced to measure it, and an
+     * envelope the splice refuses is charged one byte more than its length (an upper bound: the
+     * splice never grows a valid envelope by more). A validation-only tx (no standalone bytes) is
+     * charged {@link #size()}; the EB never serves it.
+     */
+    public long closureSize(boolean blockInclusion) {
+      if (standalone == null || standalone.length == 0) {
+        return size;
+      }
+      if (!blockInclusion) {
+        return standalone.length;
+      }
+      int head = standalone[0] & 0xFF;
+      if (head == 0x83) {
+        return standalone.length + 1L;
+      }
+      if (head == 0x84) {
+        return standalone.length;
+      }
+      try {
+        return TxEnvelope.blockInclusionOf(standalone).length;
+      } catch (RuntimeException malformed) {
+        return standalone.length + 1L;
+      }
+    }
+
+    /**
      * The standalone tx in the native <b>Dijkstra</b> 3-element shape {@code [transaction_body,
      * transaction_witness_set, auxiliary_data/null]}, for diffusing past the Conway→Dijkstra hard
      * fork. A Conway 4-element submission ({@code [body, witness_set, is_valid,
