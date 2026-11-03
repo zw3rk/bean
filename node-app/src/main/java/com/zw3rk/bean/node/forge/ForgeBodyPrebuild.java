@@ -283,6 +283,15 @@ public final class ForgeBodyPrebuild {
   /** Called once per armed slot, right after the plain pre-build was requested; null = none. */
   private volatile ArmHook speculativeArm;
 
+  /** Called once per armed slot after the plain request: the certifying variant; null = none. */
+  private volatile ArmHook certifyingArm;
+
+  /** The certifying variant's lead (ms), folded into {@link #leadMs}; null = none wired. */
+  private volatile java.util.function.LongSupplier certifyingLeadMs;
+
+  /** The plain variant's adaptive lead (sized from this object's own builds). */
+  private volatile ForgePrebuildLead lead;
+
   /** Called when any plain build is requested (a speculative build then stops at a checkpoint). */
   private volatile Runnable plainRequestHook;
 
@@ -330,6 +339,7 @@ public final class ForgeBodyPrebuild {
       java.util.concurrent.Executor runner) {
     this.runner = runner;
     this.prebuildMs = Math.max(0L, prebuildMs);
+    this.lead = new ForgePrebuildLead(this.prebuildMs);
     this.keyAt = keyAt;
     this.compute = compute;
     this.stats = stats == null ? new Stats() : stats;
@@ -347,6 +357,35 @@ public final class ForgeBodyPrebuild {
 
   public boolean enabled() {
     return prebuildMs > 0;
+  }
+
+  /**
+   * How long before the boundary the trigger starts this slot's pre-builds (ms): the larger of the
+   * plain variant's adaptive lead and the certifying variant's, never below {@link #prebuildMs}.
+   */
+  public long leadMs() {
+    java.util.function.LongSupplier cert = certifyingLeadMs;
+    return Math.max(lead.leadMs(), cert == null ? 0L : cert.getAsLong());
+  }
+
+  /** The plain variant's lead estimator (tests and the boot line). */
+  public ForgePrebuildLead plainLead() {
+    return lead;
+  }
+
+  /** Replace the plain variant's lead estimator (tests pin its cap and adaptivity). */
+  public void useLeadForTest(ForgePrebuildLead replacement) {
+    this.lead = replacement;
+  }
+
+  /**
+   * The certifying variant (a second worker): {@code arm} is told each armed slot right after the
+   * plain request, and {@code leadMs} is folded into {@link #leadMs} so one trigger starts both in
+   * time.
+   */
+  public void onCertifyingArm(ArmHook arm, java.util.function.LongSupplier leadMs) {
+    this.certifyingArm = arm;
+    this.certifyingLeadMs = leadMs;
   }
 
   public long prebuildMs() {
@@ -432,6 +471,10 @@ public final class ForgeBodyPrebuild {
       }
     }
     request(slot, false);
+    ArmHook cert = certifyingArm;
+    if (cert != null) {
+      cert.arm(slot, slotStart, clock); // its own worker: never delays the plain build
+    }
     ArmHook arm = speculativeArm;
     if (arm != null) {
       arm.arm(slot, slotStart, clock);
@@ -559,8 +602,12 @@ public final class ForgeBodyPrebuild {
       }
       final long tBuild = System.nanoTime();
       Built built = compute.apply(slot);
+      final long buildNanos = System.nanoTime() - tBuild;
       if (rearm) {
-        lastBuildNanos = System.nanoTime() - tBuild;
+        lastBuildNanos = buildNanos;
+      }
+      if (built != null) {
+        lead.record(buildNanos); // a build discarded below ran just as long
       }
       if (built == null) {
         noteOutcome(slot, "cached nothing: not eligible (unarmed, rebuild owed or boundary)", t0);
@@ -617,7 +664,15 @@ public final class ForgeBodyPrebuild {
             ? ""
             : String.format(
                 java.util.Locale.ROOT, " in %.1f ms", (System.nanoTime() - startNanos) / 1e6);
-    LOG.log(System.Logger.Level.INFO, "⚒️  forge pre-build slot=" + slot + " " + outcome + took);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "⚒️  forge pre-build slot="
+            + slot
+            + " variant=plain lead="
+            + leadMs()
+            + "ms "
+            + outcome
+            + took);
   }
 
   // ---- item 4a: re-arm --------------------------------------------------------------------

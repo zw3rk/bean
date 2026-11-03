@@ -72,6 +72,12 @@ public final class ForgePendingWait {
     private final AtomicLong skipped = new AtomicLong();
     private final AtomicLong closed = new AtomicLong();
     private final AtomicLong waitedMs = new AtomicLong();
+    private final ForgeSlotWait slotWait = new ForgeSlotWait();
+
+    /** The waiting of the current led slot (the certifying EB budget leaves it out). */
+    public ForgeSlotWait slotWait() {
+      return slotWait;
+    }
 
     public long adopted() {
       return adopted.get();
@@ -290,8 +296,10 @@ public final class ForgePendingWait {
         chainDb.awaitTipChange(tipVersion, Duration.ofNanos(left));
       }
     }
-    long waited = (System.nanoTime() - startNanos) / 1_000_000L;
+    long waitedNanos = System.nanoTime() - startNanos;
+    long waited = waitedNanos / 1_000_000L;
     stats.waitedMs.addAndGet(waited);
+    stats.slotWait.add(leaderSlot, waitedNanos);
     if (closed) {
       stats.closed.incrementAndGet();
       LOG.log(

@@ -22,15 +22,20 @@ package com.zw3rk.bean.node.forge;
  * spent at one of its checkpoints gives up its EB, and the RB forges cert-only (nil announcement),
  * exactly as when the certified closure is not held.
  *
- * <p>The budget runs from the START OF THE SLOT (wall clock), so it covers what precedes the build:
- * the certify decision ({@code certFor}), the closure lookup and decode, and a TIP_MOVED re-forge
- * of the same slot (which does not restart it). The checks sit at the build's phase boundaries:
- * after the snapshot, the rebase, {@code forgeState}, {@code rulesForSlot}, the descendant
- * withholding, the EB share, the EB reference-script walk and the EB composition cut. The bound is
- * therefore: the EB work ends at most one check segment past the budget (the longest is the EB
- * reference-script walk, 92-209 ms on darwin-2 on 2026-11-03), plus the unbudgeted tail after the
- * last check: the EB reservation and forge in {@code reserveOverflowAnnouncement} (the {@code
- * forge-eb-phases} line, 1-32 ms live), then signing and append. It is not a hard deadline.
+ * <p>The budget runs from the START OF THE SLOT (wall clock), less the time the pending-block and
+ * mempool-reconcile gates waited in that slot ({@link ForgeSlotWait}), so it covers the forge's own
+ * work before the build: the certify decision ({@code certFor}), the closure lookup and decode, and
+ * a TIP_MOVED re-forge of the same slot (which does not restart it). The gate waits are left out
+ * because they are bounded on their own ({@code reconcileWait=600}, {@code pendingWait=400} on
+ * darwin-2): counted, a 400 ms budget would cut every certifying EB that followed a long wait. On
+ * darwin-2 neither gate waited on any led slot in 12 h (r25/r26) and a certifying parent is at
+ * least 14 slots old, so the exclusion is normally 0. The checks sit at the build's phase
+ * boundaries: after the snapshot, the rebase, {@code forgeState}, {@code rulesForSlot}, the
+ * descendant withholding, the EB share, the EB reference-script walk and the EB composition cut.
+ * The bound is therefore: the EB work ends at most one check segment past the budget (the longest
+ * is the EB reference-script walk, 92-209 ms on darwin-2 on 2026-11-03), plus the unbudgeted tail
+ * after the last check: the EB reservation and forge in {@code reserveOverflowAnnouncement} (the
+ * {@code forge-eb-phases} line, 1-32 ms live), then signing and append. It is not a hard deadline.
  *
  * <p>{@code -Dcardano.bean.forge.certifyingEbBudgetMs=<ms>}, default {@value #DEFAULT_MS}; {@code
  * 0} turns it off; larger values saturate at {@link #MAX_MS}. The default sits above every
