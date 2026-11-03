@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
+import com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -44,6 +45,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -61,6 +64,27 @@ import org.junit.jupiter.api.Test;
  * {@code Z} (unrelated).
  */
 final class Regression_certifying_rb_announces_eb {
+
+  private static String savedBudget;
+
+  /**
+   * These builds judge the EB's content, not its timing: the certifying EB budget (400 ms of wall
+   * clock by default) is off, so a slow CI host can never cut an EB here.
+   */
+  @BeforeAll
+  static void budgetOff() {
+    savedBudget = System.getProperty(ForgeCertifyingEbBudget.PROPERTY);
+    System.setProperty(ForgeCertifyingEbBudget.PROPERTY, "0");
+  }
+
+  @AfterAll
+  static void budgetRestored() {
+    if (savedBudget == null) {
+      System.clearProperty(ForgeCertifyingEbBudget.PROPERTY);
+    } else {
+      System.setProperty(ForgeCertifyingEbBudget.PROPERTY, savedBudget);
+    }
+  }
 
   private static final byte[] SECRET = filled(32, 0x07);
   private static final byte[] VKEY = Ed25519.derivePublicKey(SECRET);

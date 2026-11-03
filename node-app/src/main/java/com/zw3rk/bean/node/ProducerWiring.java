@@ -1542,7 +1542,8 @@ final class ProducerWiring {
   static final class BodyCtx {
     private final java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> ebOut;
     private final ForgeTelemetrySink sink;
-    private final java.util.function.Supplier<String> prebuilt;
+    // Not final: a slot-time certifying build is told its pre-build's miss status after creation.
+    private java.util.function.Supplier<String> prebuilt;
     // Null for a live (slot-time) build. A pre-build records its effects here instead of having
     // them, and counts refusals into a scratch instance; a hit replays both at the slot.
     private final List<java.util.function.Consumer<ForgeTelemetrySink>> deferred;
@@ -1598,6 +1599,26 @@ final class ProducerWiring {
       return new BodyCtx(ebOut, sink, prebuilt, null, null);
     }
 
+    /**
+     * A pre-build of the EB a certifying RB announces (the certifying variant): the held set
+     * rebased onto {@code closure}, no RB body, every effect deferred to the slot like any
+     * pre-build. No budget: it runs off the slot; a build still running at the slot is a miss and
+     * the slot builds fresh under the budget.
+     */
+    static BodyCtx prebuildCertifying(List<Mempool.Tx> closure) {
+      BodyCtx ctx = prebuild();
+      ctx.certifiedClosure = List.copyOf(closure);
+      return ctx;
+    }
+
+    /** Tag this build's tick line with {@code status} (a slot build after a pre-build miss). */
+    BodyCtx withPrebuiltStatus(String status) {
+      if (status != null) {
+        this.prebuilt = () -> status;
+      }
+      return this;
+    }
+
     static BodyCtx prebuild() {
       java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> out =
           new java.util.concurrent.atomic.AtomicReference<>(List.of());
@@ -1633,14 +1654,31 @@ final class ProducerWiring {
         List<Mempool.Tx> closure,
         long budgetMs,
         java.util.function.LongSupplier nanoClock) {
+      return liveCertifying(sink, closure, budgetMs, nanoClock, 0L);
+    }
+
+    /**
+     * As above, with {@code spentNanos} of the budget already used before this context exists (the
+     * time since the slot start: the certify decision and the closure decode).
+     */
+    static BodyCtx liveCertifying(
+        ForgeTelemetrySink sink,
+        List<Mempool.Tx> closure,
+        long budgetMs,
+        java.util.function.LongSupplier nanoClock,
+        long spentNanos) {
       BodyCtx ctx =
           new BodyCtx(
               new java.util.concurrent.atomic.AtomicReference<>(List.of()), sink, null, null, null);
       ctx.certifiedClosure = List.copyOf(closure);
-      if (budgetMs > 0) {
-        ctx.certifyingBudgetMs = budgetMs;
+      long budget = com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.saturate(budgetMs);
+      if (budget > 0) {
+        // Both terms are below Long.MAX_VALUE / 4: the overflow-tolerant comparison in
+        // certifyingOverBudget stays exact.
+        long spent = Math.max(0L, Math.min(spentNanos, Long.MAX_VALUE / 4));
+        ctx.certifyingBudgetMs = budget;
         ctx.nanoClock = nanoClock;
-        ctx.certifyingDeadlineNanos = nanoClock.getAsLong() + budgetMs * 1_000_000L;
+        ctx.certifyingDeadlineNanos = nanoClock.getAsLong() - spent + budget * 1_000_000L;
       }
       return ctx;
     }
@@ -1739,10 +1777,56 @@ final class ProducerWiring {
    * The EB share of a CERTIFYING RB at a slot: the held set rebased onto the certified closure
    * (decoded), with no RB body. Same filters and EB caps as any other body build.
    */
-  @FunctionalInterface
   interface CertifyingEb {
-    List<Mempool.Tx> overflowOnto(long slot, List<Mempool.Tx> certifiedClosure);
+    /**
+     * The share, its {@link com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget} counted
+     * from {@code budgetFrom} (null: from now); {@code prebuiltStatus} (may be null) tags the tick
+     * line with why the certifying pre-build was not used.
+     */
+    CertifyingShare share(
+        long slot,
+        List<Mempool.Tx> certifiedClosure,
+        java.time.Instant budgetFrom,
+        String prebuiltStatus);
+
+    /** As above, without a pre-build status. */
+    default CertifyingShare share(
+        long slot, List<Mempool.Tx> certifiedClosure, java.time.Instant budgetFrom) {
+      return share(slot, certifiedClosure, budgetFrom, null);
+    }
+
+    /** The share's candidates, the budget counted from now. */
+    default List<Mempool.Tx> overflowOnto(long slot, List<Mempool.Tx> certifiedClosure) {
+      return share(slot, certifiedClosure, null).overflow();
+    }
+
+    /**
+     * The certifying variant's pre-build: the same build, off the slot, with every effect deferred;
+     * null when the slot is not one the builder would pack for (see {@code prebuildCompute}).
+     */
+    CertifyingPrebuilt prebuild(long slot, List<Mempool.Tx> certifiedClosure);
+
+    /** Apply a used pre-build's deferred effects (refusal counts, then the logged lines) once. */
+    void replay(CertifyingPrebuilt built);
+
+    /** The dependency key of the certifying variant at {@code slot}; null when none is trusted. */
+    com.zw3rk.bean.node.forge.ForgeBodyKey keyAt(long slot);
   }
+
+  /**
+   * A pre-built certifying share: the EB candidates, the effects the build deferred and the
+   * refusals it counted. It reserves nothing; the EB is reserved at the slot.
+   */
+  record CertifyingPrebuilt(
+      List<Mempool.Tx> overflow,
+      List<java.util.function.Consumer<ForgeTelemetrySink>> effects,
+      Mempool.RegistrationRefusals refusals) {}
+
+  /**
+   * A certifying RB's EB candidates, and whether the build gave its EB up because the budget was
+   * spent (then {@code overflow} is empty).
+   */
+  record CertifyingShare(List<Mempool.Tx> overflow, boolean budgetCut) {}
 
   /**
    * The body supplier plus its pre-build cache (the cache is disabled when prebuildMs is 0), and
@@ -1788,9 +1872,90 @@ final class ProducerWiring {
 
   /** As above, in a caller-made {@link BodyCtx#liveCertifying} context (tests set its budget). */
   static List<Mempool.Tx> certifyingEbOverflow(BodyBuilder builder, long slot, BodyCtx ctx) {
+    return certifyingEbShare(builder, slot, ctx).overflow();
+  }
+
+  /** The share built in {@code ctx}, with whether its budget cut it. */
+  static CertifyingShare certifyingEbShare(BodyBuilder builder, long slot, BodyCtx ctx) {
     builder.build(slot, ctx);
     List<Mempool.Tx> overflow = ctx.ebOut().get();
-    return overflow == null ? List.of() : overflow;
+    return new CertifyingShare(overflow == null ? List.of() : overflow, ctx.overBudget);
+  }
+
+  /**
+   * The production certifying share: the configured budget, counted from {@code budgetFrom} (the
+   * slot start) on the wall clock, so the certify decision and the closure decode before this
+   * build, and a re-forge of the same slot, spend it too. Null counts from now.
+   */
+  static CertifyingShare certifyingEbShare(
+      BodyBuilder builder,
+      long slot,
+      List<Mempool.Tx> certifiedClosure,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      java.time.Instant budgetFrom) {
+    return certifyingEbShare(builder, slot, certifiedClosure, telemetry, budgetFrom, null);
+  }
+
+  /** As above, tagging the tick line with {@code prebuiltStatus} (may be null). */
+  static CertifyingShare certifyingEbShare(
+      BodyBuilder builder,
+      long slot,
+      List<Mempool.Tx> certifiedClosure,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      java.time.Instant budgetFrom,
+      String prebuiltStatus) {
+    ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+    long spent =
+        budgetFrom == null ? 0L : Duration.between(budgetFrom, java.time.Instant.now()).toNanos();
+    return certifyingEbShare(
+        builder,
+        slot,
+        BodyCtx.liveCertifying(
+                configured == null ? ForgeTelemetrySink.DIRECT : configured,
+                certifiedClosure,
+                com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.configuredMs(),
+                System::nanoTime,
+                spent)
+            .withPrebuiltStatus(prebuiltStatus));
+  }
+
+  /**
+   * The certifying variant's pre-build of {@code slot}: the same gates as {@link #prebuildCompute}
+   * (never run early what has slot-time effects), then the EB-only build in a deferring context.
+   */
+  static CertifyingPrebuilt prebuildCertifyingCompute(
+      Mempool mempool, BodyBuilder builder, long slot, List<Mempool.Tx> certifiedClosure) {
+    if (mempool == null || !mempool.isFullValidationEnabled() || mempool.forgeRebuildPending()) {
+      return null;
+    }
+    Mempool.ForgeValidationState state = mempool.forgeValidationState(slot);
+    if (state != null
+        && (Mempool.ledgerBoundaryAhead(state) || Mempool.epochUnknownOnWiredSource(state))) {
+      return null;
+    }
+    BodyCtx ctx = BodyCtx.prebuildCertifying(certifiedClosure);
+    builder.build(slot, ctx);
+    if (ctx.aborted) {
+      return null;
+    }
+    List<Mempool.Tx> overflow = ctx.ebOut().get();
+    return new CertifyingPrebuilt(
+        overflow == null ? List.of() : overflow, List.copyOf(ctx.deferred), ctx.scratch);
+  }
+
+  /** Apply {@code built}'s deferred effects through {@code telemetry}, refusals first. */
+  static void replayCertifying(
+      Mempool mempool,
+      CertifyingPrebuilt built,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry) {
+    ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
+    ForgeTelemetrySink sink = configured == null ? ForgeTelemetrySink.DIRECT : configured;
+    if (mempool != null) {
+      mempool.registrationRefusals().addAll(built.refusals());
+    }
+    for (java.util.function.Consumer<ForgeTelemetrySink> effect : built.effects()) {
+      effect.accept(sink);
+    }
   }
 
   /**
@@ -2026,13 +2191,48 @@ final class ProducerWiring {
                   slot, tipId == null ? null : tipId.get(), real, capturedEbOverflow.get());
               return real;
             };
-    return new ForgeBody(
-        supplier,
-        prebuild,
-        ebPrebuilder,
-        shadow,
-        feed,
-        (slot, closure) -> certifyingEbOverflow(builder, slot, closure, telemetry));
+    final java.util.function.LongFunction<com.zw3rk.bean.node.forge.ForgeBodyKey> keyOf =
+        slot ->
+            forgeBodyKey(
+                mempool,
+                liveLimits,
+                protocolMajor,
+                leiosCertSource,
+                ebRefScriptCap,
+                tipId,
+                reservationToken,
+                poisonBench,
+                slot);
+    final CertifyingEb certifying =
+        new CertifyingEb() {
+          @Override
+          public CertifyingShare share(
+              long slot,
+              List<Mempool.Tx> closure,
+              java.time.Instant budgetFrom,
+              String prebuiltStatus) {
+            return certifyingEbShare(
+                builder, slot, closure, telemetry, budgetFrom, prebuiltStatus);
+          }
+
+          @Override
+          public CertifyingPrebuilt prebuild(long slot, List<Mempool.Tx> closure) {
+            return prebuildCertifyingCompute(mempool, builder, slot, closure);
+          }
+
+          @Override
+          public void replay(CertifyingPrebuilt built) {
+            replayCertifying(mempool, built, telemetry);
+          }
+
+          @Override
+          public com.zw3rk.bean.node.forge.ForgeBodyKey keyAt(long slot) {
+            com.zw3rk.bean.node.forge.ForgeBodyKey key =
+                mempool == null ? null : keyOf.apply(slot);
+            return key == null ? null : key.forEbOnly();
+          }
+        };
+    return new ForgeBody(supplier, prebuild, ebPrebuilder, shadow, feed, certifying);
   }
 
   /**
@@ -2152,6 +2352,10 @@ final class ProducerWiring {
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
       ph.mark("snapshot");
       int held = heldSnapshot.size();
+      if (ctx.certifyingOverBudget()) {
+        // The certify decision and the closure decode before this build may have spent it.
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "snapshot");
+      }
       ForgeTelemetrySink sink = ctx.sink();
       if (!armed) {
         if (!ctx.live()) {
@@ -2216,6 +2420,9 @@ final class ProducerWiring {
                 .toList();
       }
       ph.mark("rebase"); // the speculative or certifying rebase and its two filters (else ~0)
+      if (ctx.certifyingOverBudget()) {
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "rebase");
+      }
       // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
       // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
       // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
@@ -2506,6 +2713,10 @@ final class ProducerWiring {
       }
       overflow = capEbOverflow(overflow, slot, sink);
       ph.mark("ebCompose");
+      if (ctx.certifyingOverBudget()) {
+        // The last check: only the EB reservation and forge, signing and append follow.
+        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebCompose");
+      }
       // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
       // inside either one has already moved the epoch; do not sign that body or its overflow.
       if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
@@ -3063,8 +3274,8 @@ final class ProducerWiring {
                     System.Logger.Level.WARNING,
                     String.format(
                         "🏅 certify+announce: slot=%d the EB build passed its %d ms budget after"
-                            + " %s: no EB announced, the RB forges the certificate alone (%d held"
-                            + " tx(s) stay in the mempool; -D%s)",
+                            + " %s (counted from the slot start): no EB announced, the RB forges"
+                            + " the certificate alone (%d held tx(s) stay in the mempool; -D%s)",
                         slot,
                         budget,
                         after,
@@ -4782,6 +4993,46 @@ final class ProducerWiring {
         if (leios != null) {
           final com.zw3rk.bean.node.leios.LeiosProducerService leiosService = leios;
           final CertifyingEb certifyingEb = forgeBody.certifyingEb();
+          // OWNER 2026-11-03: the certifying variant on a second, low-priority pre-build worker,
+          // armed with the plain one when the slot will likely certify the tip's EB.
+          final CertifyingPrebuild certifyingPrebuild =
+              certifyingEb != null
+                      && forgeBody.prebuild().enabled()
+                      && CertifyingPrebuild.configured()
+                  ? new CertifyingPrebuild(
+                      certifyingEb,
+                      new CertifyingPrebuild.Source() {
+                        @Override
+                        public CertifyingPrebuild.Candidate candidate(long slot) {
+                          Optional<StoredBlock> tip = chainDb.tip();
+                          if (tip.isEmpty()) {
+                            return CertifyingPrebuild.Candidate.skip("no tip");
+                          }
+                          byte[] parent = tip.get().hash();
+                          String why =
+                              leiosService.certifyAheadReason(slot, parent, tip.get().slotNo());
+                          return why == null
+                              ? new CertifyingPrebuild.Candidate(parent, null)
+                              : CertifyingPrebuild.Candidate.skip(why);
+                        }
+
+                        @Override
+                        public com.zw3rk.bean.node.leios.LeiosProducerService.PreparedClosure
+                            decode(byte[] parentHash) {
+                          return leiosService.prepareCertifyingClosure(parentHash);
+                        }
+                      },
+                      forgeBody.prebuild().prebuildMs(),
+                      null)
+                  : null;
+          if (certifyingPrebuild != null) {
+            forgeBody
+                .prebuild()
+                .onCertifyingArm(
+                    (slot, start, clock) -> certifyingPrebuild.arm(slot),
+                    certifyingPrebuild::leadMs);
+            forgeBody.prebuild().onClose(certifyingPrebuild::close);
+          }
           poolProducer
               .loop()
               .setLeiosAnnounceSource(
@@ -4791,13 +5042,48 @@ final class ProducerWiring {
                               slot,
                               capturedEbOverflow.getAndSet(List.of()),
                               preparedEbHolder.getAndSet(null)),
-                      (slot, parentHash) ->
-                          certifyingEb == null
-                              ? java.util.Optional.empty()
-                              : leiosService.reserveCertifyingAnnouncement(
-                                  slot,
-                                  parentHash,
-                                  closure -> certifyingEb.overflowOnto(slot, closure))));
+                      (slot, parentHash) -> {
+                        if (certifyingEb == null) {
+                          return java.util.Optional.empty();
+                        }
+                        // The certifying EB budget counts the forge's own work since the slot
+                        // start (the certify decision, the closure decode, a re-forge of this
+                        // slot), not the time the pending-block and reconcile gates held it.
+                        final Instant budgetFrom =
+                            forgeSlotClock
+                                .startOf(slot)
+                                .plusNanos(
+                                    PENDING_WAIT_STATS.slotWait().nanosFor(slot)
+                                        + RECONCILE_WAIT_STATS.slotWait().nanosFor(slot));
+                        final CertifyingPrebuild.Take take =
+                            certifyingPrebuild == null
+                                ? null
+                                : certifyingPrebuild.take(slot, parentHash);
+                        final CertifyingPrebuild.Hit hit = take == null ? null : take.hit();
+                        final boolean[] budgetCut = new boolean[1];
+                        return leiosService.reserveCertifyingAnnouncement(
+                            slot,
+                            parentHash,
+                            hit == null ? null : hit.closure(),
+                            closure -> {
+                              if (hit != null && closure == hit.closure().decoded()) {
+                                // The pre-built variant: same key, parent and closure bytes.
+                                certifyingEb.replay(hit.built());
+                                return hit.built().overflow();
+                              }
+                              CertifyingShare share =
+                                  certifyingEb.share(
+                                      slot,
+                                      closure,
+                                      budgetFrom,
+                                      take == null
+                                          ? null
+                                          : hit != null ? "miss(closure)" : take.status());
+                              budgetCut[0] = share.budgetCut();
+                              return share.overflow();
+                            },
+                            () -> budgetCut[0]);
+                      }));
         }
         poolProducers.add(poolProducer);
         // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss

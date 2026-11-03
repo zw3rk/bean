@@ -746,16 +746,42 @@ slot's leader.
   `append_ms`: backlog valve, wait for the ChainDb monitor, locked append, EB commit, JVM GC time).
   Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
   `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`, `bench`.
-- Each pre-build attempt logs `⚒️  forge pre-build slot=S cached in X ms` or `... cached nothing:
-  <why> in X ms` (`no key`, `not eligible`, `moved while building (<reason above>)`, `superseded`,
-  `the slot was taken first`), or `... not started: a build for slot S' is in flight`. A
+- Each pre-build attempt logs `⚒️  forge pre-build slot=S variant=plain|certifying lead=Lms
+  cached in X ms` or `... cached nothing: <why> in X ms` (`no key`, `not eligible`, `moved while
+  building (<reason above>)`, `superseded`, `the slot was taken first`, and for the certifying
+  variant `closure not held or not decodable`), or `... not started: a build for slot S' is in
+  flight`; the certifying variant also logs `skipped: the slot will not certify (<gate>)`. A
   `miss(none)` slot with no such line was never requested (no schedule entry, or the loop reached
   the pre-build with less than half the lead time left).
+- Adaptive lead: the trigger starts a slot's pre-builds `L` ms before its boundary, where `L` is
+  the larger of the two variants' leads: `prebuildMs` until the measured builds need more, then
+  the slowest of the last 8 builds + 20% + 50 ms, at most
+  `-Dcardano.bean.forge.prebuildMaxLeadMs` (default 1000).
+  `-Dcardano.bean.forge.prebuildAdaptiveLead=false` keeps `L = prebuildMs`.
+- Certifying variant (`-Dcardano.bean.forge.prebuildCertifying`, default `true`; needs the
+  pre-build and a Leios producer): when the tip's EB will likely be certified at the slot (the
+  certify decision's gates, asked ahead: announcer, gap, same epoch, closure held, committee
+  epoch, a ready certificate or a tally at quorum), one extra low-priority worker
+  (`forge-prebuild-certifying`) decodes the closure and builds the certifying RB's EB in
+  parallel with the plain pre-build. The slot's certify decision picks the variant; the other is
+  dropped. Neither reserves a transaction (the EB is reserved at the slot), the variant is keyed
+  like the plain one minus the RB body's limits and certificate budget, and the slot reuses the
+  decoded closure only if the closure it holds is the same bytes. A hit tags the certifying tick
+  line `prebuilt=hit mode=certify+eb`; a miss builds at the slot as before and tags it
+  `prebuilt=miss(<reason>)` (`inflight`, `not-armed`, `parent`, `closure`, or a key reason).
 - A certifying RB builds its own EB (the held set rebased onto the certified closure) at slot
-  time, before it signs. `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off)
-  bounds that build: past the budget, at the next phase boundary, the RB announces no EB and forges
-  the certificate alone, logging `🏅 certify+announce: slot=S the EB build passed its N ms budget
-  after <phase>: no EB announced ...`. The candidates stay in the mempool.
+  time, before it signs, unless the certifying variant was pre-built.
+  `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off) bounds that build,
+  counted from the slot start but leaving out the time the pending-block and mempool-reconcile
+  gates waited in that slot (so the certify decision, the closure decode and a re-forge of the
+  slot count; `reconcileWait` does not). It is checked at the build's phase boundaries (after the
+  snapshot, the rebase, `forgeState`, `rulesForSlot`, the descendant withholding, the EB share,
+  the EB reference-script walk and the EB cut); a check that finds it spent ends the build: the
+  RB announces no EB and forges the certificate alone, logging `🏅 certify+announce: slot=S the
+  EB build passed its N ms budget after <phase> ...`, and the summary line reads
+  `candidates=budget-cut → no EB (budget cut)`. The candidates stay in the mempool. Not a hard
+  deadline: the work can end one check segment past the budget (the longest is the EB
+  reference-script walk), plus the unbudgeted EB reservation and forge, signing and append.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
@@ -834,7 +860,8 @@ pre-build, which carries the pre-built slot):
   forgeState rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare
   ebRefScriptCap gc total` (ms; `rebase` is the certifying RB's rebase onto the certified closure,
   or a speculative build's onto its pending parent, ~0 on a plain body; before it existed that time
-  was charged to `poisonFilter`; `descendants` sums every withholding pass; governance withholding runs inside
+  was charged to `poisonFilter`; `descendants` sums every withholding pass; governance withholding
+  runs inside
   `retainForgeable`; `rejudge` is 0.0 unless the epoch re-judge ran; `repack` is 0.0 unless the
   re-check dropped something).
 - `forge-eb-phases slot=S ebPrep lockWait releaseExpired ebLoop ebStandalone ebClosure ebRefHash

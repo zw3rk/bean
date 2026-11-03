@@ -444,6 +444,8 @@ final class ForgeBodyBench {
     if (factsOn) {
       System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
     }
+    // The bench times the whole build; the certifying EB budget must never cut it short.
+    System.setProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY, "0");
     Path dir = Files.createTempDirectory("bean-forge-bench-certifying");
     List<String> phaseLines = Collections.synchronizedList(new ArrayList<>());
     ForgePhaseTimers.configureForTest(true, null, null);
@@ -548,7 +550,65 @@ final class ForgeBodyBench {
             split.add(lastPhases(phaseLines));
           }
         }
+        // The certifying pre-build variant: decode + build off the slot (untimed here, reported as
+        // the off-slot cost), then the slot path: take, the closure byte comparison the announce
+        // path makes before it reuses the decode, and the replay of the deferred lines.
+        final List<byte[]> heldBytes = new ArrayList<>(k);
+        for (int i = 0; i < k && i < txs; i++) {
+          heldBytes.add(fx[i].raw());
+        }
+        final byte[] parent = filled(32, 0x5A);
+        final LeiosPrototype gen = LeiosPrototype.active();
+        CertifyingPrebuild variant =
+            new CertifyingPrebuild(
+                body.certifyingEb(),
+                new CertifyingPrebuild.Source() {
+                  @Override
+                  public CertifyingPrebuild.Candidate candidate(long s) {
+                    return new CertifyingPrebuild.Candidate(parent, null);
+                  }
+
+                  @Override
+                  public LeiosProducerService.PreparedClosure decode(byte[] parentHash) {
+                    List<Mempool.Tx> decoded = new ArrayList<>(heldBytes.size());
+                    for (byte[] e : heldBytes) {
+                      decoded.add(Mempool.Tx.decode(e));
+                    }
+                    return new LeiosProducerService.PreparedClosure(
+                        parentHash.clone(), List.copyOf(heldBytes), major, gen, decoded);
+                  }
+                },
+                400L,
+                Runnable::run);
+        List<Double> offSlotMs = new ArrayList<>();
+        List<Double> slotPathMs = new ArrayList<>();
+        for (int it = 0; it < warm + n; it++) {
+          long s0 = slot++;
+          Object reservationsBefore = leios.reservationViewToken();
+          long p0 = System.nanoTime();
+          variant.arm(s0);
+          long p1 = System.nanoTime();
+          if (leios.reservationViewToken() != reservationsBefore) {
+            throw new AssertionError("the certifying pre-build reserved something");
+          }
+          CertifyingPrebuild.Take take = variant.take(s0, parent);
+          if (take.hit() == null) {
+            throw new AssertionError("certifying pre-build was not a hit: " + take.status());
+          }
+          if (!LeiosProducerService.preparedMatches(
+              take.hit().closure(), parent, heldBytes, major, gen)) {
+            throw new AssertionError("the pre-decoded closure does not match");
+          }
+          body.certifyingEb().replay(take.hit().built());
+          long p2 = System.nanoTime();
+          if (it >= warm) {
+            offSlotMs.add((p1 - p0) / 1e6);
+            slotPathMs.add((p2 - p1) / 1e6);
+          }
+        }
         row(report, "certifying EB build, closure=" + k, buildMs);
+        row(report, "  certifying pre-build, slot path", slotPathMs);
+        row(report, "  certifying pre-build (off-slot)", offSlotMs);
         row(report, "  OptimisticSet.rebaseOnto alone", rebaseMs);
         line(report, "  EB candidates after the caps: %d; median split:", candidates);
         splitRows(report, split);
@@ -556,6 +616,7 @@ final class ForgeBodyBench {
       publish(report);
     } finally {
       System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY);
       ForgePhaseTimers.resetForTest();
       LeiosPrototype.resetForTesting();
     }

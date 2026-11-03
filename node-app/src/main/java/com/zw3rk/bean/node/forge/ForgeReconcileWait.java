@@ -77,6 +77,12 @@ public final class ForgeReconcileWait {
     private final AtomicLong timeout = new AtomicLong();
     private final AtomicLong notApplicable = new AtomicLong();
     private final AtomicLong waitedMs = new AtomicLong();
+    private final ForgeSlotWait slotWait = new ForgeSlotWait();
+
+    /** The waiting of the current led slot (the certifying EB budget leaves it out). */
+    public ForgeSlotWait slotWait() {
+      return slotWait;
+    }
 
     public long passed() {
       return passed.get();
@@ -185,8 +191,10 @@ public final class ForgeReconcileWait {
       }
       cfg.readiness().await(version, Duration.ofNanos(Math.min(left, TIP_POLL.toNanos())));
     }
-    long waited = (cfg.nanoTime().getAsLong() - start) / 1_000_000L;
+    long waitedNanos = cfg.nanoTime().getAsLong() - start;
+    long waited = waitedNanos / 1_000_000L;
     cfg.stats().waitedMs.addAndGet(waited);
+    cfg.stats().slotWait.add(slot, waitedNanos);
     (ready ? cfg.stats().passed : cfg.stats().timeout).incrementAndGet();
     LOG.log(
         System.Logger.Level.INFO,

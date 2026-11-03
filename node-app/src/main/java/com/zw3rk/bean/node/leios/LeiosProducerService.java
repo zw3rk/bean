@@ -1951,6 +1951,19 @@ public final class LeiosProducerService {
      * The third is redundant given the first two; it is checked anyway because it is the only one
      * that speaks about the bytes actually being handed to the forge.
      */
+    /**
+     * Whether a certificate for {@code currentGeneration} is ready or its tally has reached quorum
+     * (so one can be assembled, proven or full-vote, by the slot). Read-only: unlike {@link
+     * #certificateFor} it never retries the assembly, so it is safe to ask ahead of the slot.
+     */
+    synchronized boolean certificateLikely(long currentGeneration) {
+      GenerationTally held = this.gen;
+      if (held == null || held.state().generation() != currentGeneration) {
+        return false;
+      }
+      return held.certificate() != null || (held.tally() != null && held.tally().hasQuorum());
+    }
+
     synchronized Optional<byte[]> certificateFor(long currentGeneration) {
       GenerationTally held = this.gen;
       ReadyCertificate ready = held.certificate();
@@ -4218,6 +4231,148 @@ public final class LeiosProducerService {
           long slot,
           byte[] parentHash,
           java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto) {
+    return reserveCertifyingAnnouncement(slot, parentHash, overflowOnto, () -> false);
+  }
+
+  /**
+   * The certify decision of {@link #certifyFor(long, byte[], long, String)} asked AHEAD of the
+   * slot, for the certifying pre-build: null when an RB at {@code slot} on {@code parentHash} is
+   * likely to certify it, else the first gate that says it will not. The same gates in the same
+   * order (closure gap, announcer, the governed gap, the W42 same-epoch rule, closure held, the
+   * committee epoch),
+   * except that the certificate gate asks only whether one is ready or its tally has quorum. It
+   * has no side effect (no counter, no log, no assembly retry, no veto, no voting suspension) and
+   * never decides anything: the slot still runs {@code certifyFor}, and a wrong guess costs an
+   * unused pre-build only.
+   */
+  public String certifyAheadReason(long slot, byte[] parentHash, long parentSlot) {
+    if (parentHash == null) {
+      return "no-parent";
+    }
+    if (unobtainableClosureGap() != null) {
+      return "closure-gap";
+    }
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState inForce = committeeState;
+      RbContext ctx = byRbHash.get(HashKey.wrap(parentHash));
+      if (ctx == null) {
+        return "parent-not-announcer";
+      }
+      long gap = slot - parentSlot;
+      long minCertificationGap = paramsAt(slot).minCertificationGap();
+      boolean w42Cert = w42CertRules();
+      if (!(w42Cert ? gap >= minCertificationGap : gap > minCertificationGap)) {
+        return (w42Cert ? "gap<" : "gap<=") + minCertificationGap;
+      }
+      if (w42Cert && slotToEpoch.applyAsLong(slot) != slotToEpoch.applyAsLong(parentSlot)) {
+        return "cross-epoch";
+      }
+      if (!closureHeld(ctx)) {
+        return "no-closure";
+      }
+      if (!inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot))) {
+        return "committee-epoch";
+      }
+      if (!ctx.certificateLikely(inForce.generation())) {
+        return "no-quorum";
+      }
+      return null;
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
+  }
+
+  /**
+   * The certified closure of {@code parentHash} decoded ahead of the slot, with what the decode
+   * depended on, so {@link #reserveCertifyingAnnouncement(long, byte[], PreparedClosure,
+   * java.util.function.Function, java.util.function.BooleanSupplier)} can reuse it when nothing
+   * moved. Holds no reservation.
+   */
+  public record PreparedClosure(
+      byte[] parentHash,
+      List<byte[]> heldBytes,
+      int major,
+      LeiosPrototype generation,
+      List<Mempool.Tx> decoded) {}
+
+  /** Decode the held closure of {@code parentHash} now; null when not held or not decodable. */
+  public PreparedClosure prepareCertifyingClosure(byte[] parentHash) {
+    RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
+    List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
+    if (closure == null) {
+      return null;
+    }
+    int major = mempool == null ? 0 : mempool.enactedProtocolMajor();
+    LeiosPrototype generation = LeiosPrototype.active();
+    List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
+    try {
+      for (byte[] entry : closure) {
+        decoded.add(closureEntryTx(entry, major, generation));
+      }
+    } catch (RuntimeException undecodable) {
+      return null; // the slot-time path decodes again and logs which entry failed
+    }
+    return new PreparedClosure(
+        parentHash.clone(), List.copyOf(closure), major, generation, List.copyOf(decoded));
+  }
+
+  /**
+   * Whether {@code prepared} decoded exactly {@code held} under {@code major} and {@code
+   * generation}: the same entries (by reference, else by content), in the same order.
+   */
+  public static boolean preparedMatches(
+      PreparedClosure prepared,
+      byte[] parentHash,
+      List<byte[]> held,
+      int major,
+      LeiosPrototype generation) {
+    if (prepared == null
+        || !java.util.Arrays.equals(prepared.parentHash(), parentHash)
+        || prepared.major() != major
+        || prepared.generation() != generation
+        || prepared.heldBytes().size() != held.size()) {
+      return false;
+    }
+    for (int i = 0; i < held.size(); i++) {
+      byte[] a = prepared.heldBytes().get(i);
+      byte[] b = held.get(i);
+      if (a != b && !java.util.Arrays.equals(a, b)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * As below, decoding the closure at the slot (no pre-built one).
+   *
+   * <p>{@code budgetCut}, read after {@code overflowOnto} ran, says whether the build gave its EB
+   * up because the certifying EB budget was spent (the summary line then says so).
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut) {
+    return reserveCertifyingAnnouncement(slot, parentHash, null, overflowOnto, budgetCut);
+  }
+
+  /**
+   * As above, reusing {@code prepared} (the certifying pre-build's decode, may be null) when it
+   * decoded exactly the closure held now; then {@code overflowOnto} receives {@code
+   * prepared.decoded()} itself, so the caller can recognise its pre-built share by identity.
+   * Otherwise the closure is decoded here, as without a pre-build. Either way the EB is reserved
+   * here, at the slot, under the notifier monitor: a pre-build never reserves.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          PreparedClosure prepared,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut) {
     RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
     List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
     String parent = parentHash == null ? "-" : shortHex(parentHash);
@@ -4230,6 +4385,10 @@ public final class LeiosProducerService {
       return Optional.empty();
     }
     int major = mempool == null ? 0 : mempool.enactedProtocolMajor();
+    if (preparedMatches(prepared, parentHash, closure, major, LeiosPrototype.active())) {
+      return reserveCertifyingShare(
+          slot, parent, prepared.decoded(), overflowOnto, budgetCut, " (closure pre-decoded)");
+    }
     List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
     for (int i = 0; i < closure.size(); i++) {
       try {
@@ -4244,18 +4403,31 @@ public final class LeiosProducerService {
         return Optional.empty();
       }
     }
+    return reserveCertifyingShare(slot, parent, decoded, overflowOnto, budgetCut, "");
+  }
+
+  private Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingShare(
+          long slot,
+          String parent,
+          List<Mempool.Tx> decoded,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut,
+          String note) {
     List<Mempool.Tx> overflow = overflowOnto.apply(decoded);
+    final boolean cut = budgetCut.getAsBoolean();
     Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement> reserved =
         reserveOverflowAnnouncement(slot, overflow, null);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%d → %s",
+            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%s → %s%s",
             slot,
             parent,
             decoded.size(),
-            overflow.size(),
-            reserved.isPresent() ? "EB announced" : "no EB"));
+            cut ? "budget-cut" : Integer.toString(overflow.size()),
+            reserved.isPresent() ? "EB announced" : cut ? "no EB (budget cut)" : "no EB",
+            note));
     return reserved;
   }
 

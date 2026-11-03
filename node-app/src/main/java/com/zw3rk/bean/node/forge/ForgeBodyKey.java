@@ -76,6 +76,31 @@ public record ForgeBodyKey(
   }
 
   /** The name of the first component that differs from {@code now}, or null when equal. */
+  /**
+   * The key of an EB-only build (the certifying RB's EB): the RB body's packing limits and its
+   * certificate segment budget do not enter that build, so they are dropped. A certificate becoming
+   * ready between the pre-build and the slot (it changes {@code extraBodyBytes}) is exactly what
+   * makes the slot certify, and must not invalidate the certifying variant.
+   */
+  public ForgeBodyKey forEbOnly() {
+    return new ForgeBodyKey(
+        slot,
+        tip,
+        reconciled,
+        publishGeneration,
+        viewEpoch,
+        sourcesGeneration,
+        ledgerEpoch,
+        ratifyEntered,
+        major,
+        pparams,
+        null,
+        0L,
+        ebRefScriptCap,
+        reservation,
+        benchGeneration);
+  }
+
   public String firstDifference(ForgeBodyKey now) {
     if (slot != now.slot) return "slot";
     if (!Objects.equals(tip, now.tip)) return "tip";

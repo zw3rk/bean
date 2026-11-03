@@ -1516,8 +1516,9 @@ public final class ProducerService {
   }
 
   /**
-   * When {@code nextSlot} is a leader slot per the precomputed schedule, sleep until {@code
-   * prebuildMs} before its boundary and start the first elected pool's body pre-build (see {@link
+   * When {@code nextSlot} is a leader slot per the precomputed schedule, sleep until its pre-build
+   * lead ({@link ForgeBodyPrebuild#leadMs}, adaptive) before its boundary and start the first
+   * elected pool's body pre-build and, when wired, its certifying variant (see {@link
    * ForgeBodyPrebuild}). The build runs on its own thread and is never awaited: the boundary wake
    * is unchanged, and a build still running there is a miss. Does nothing without a schedule, for a
    * slot nobody leads, with pre-building off, or when less than half the lead time is left (a late
@@ -1556,8 +1557,11 @@ public final class ProducerService {
         return; // the first elected pool is the one that forges; nothing to pre-build for it
       }
       long untilStartMs = Duration.between(clock.now(), nextSlotStart).toMillis();
-      long sleepMs = untilStartMs - prebuild.prebuildMs();
-      if (untilStartMs < prebuild.prebuildMs() / 2) {
+      // The adaptive lead (ForgePrebuildLead): the configured prebuildMs until the measured builds
+      // of either variant need longer, never more than the cap.
+      long leadMs = prebuild.leadMs();
+      long sleepMs = untilStartMs - leadMs;
+      if (untilStartMs < leadMs / 2) {
         return;
       }
       if (sleepMs > 0) {
