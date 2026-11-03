@@ -439,6 +439,11 @@ final class ForgeBodyBench {
             .mapToInt(c -> Integer.parseInt(c.trim()))
             .toArray();
     final StringBuilder report = new StringBuilder();
+    // BEAN_FORGE_BENCH_TX_FACTS=1: per-transaction forge facts on (plan item 1), as in bench().
+    final boolean factsOn = "1".equals(conf("_TX_FACTS"));
+    if (factsOn) {
+      System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
+    }
     Path dir = Files.createTempDirectory("bean-forge-bench-certifying");
     List<String> phaseLines = Collections.synchronizedList(new ArrayList<>());
     ForgePhaseTimers.configureForTest(true, null, null);
@@ -495,22 +500,28 @@ final class ForgeBodyBench {
       List<Mempool.Tx> held = mempool.forgeSnapshot();
       line(
           report,
-          "certifying EB bench: %d txs held; %d warmup + %d measured",
+          "certifying EB bench: %d txs held; %d warmup + %d measured; txFacts=%s",
           held.size(),
           warm,
-          n);
+          n,
+          factsOn ? "on" : "off");
       line(report, "%-40s %9s %9s %9s %5s", "scenario (ms)", "p50", "p90", "max", "n");
       long slot = SLOT;
       List<Double> plainMs = new ArrayList<>();
+      List<Map<String, Double>> plainSplit = new ArrayList<>();
       for (int it = 0; it < warm + n; it++) {
+        phaseLines.clear();
         long a0 = System.nanoTime();
         body.supplier().apply(slot++);
         long a1 = System.nanoTime();
         if (it >= warm) {
           plainMs.add((a1 - a0) / 1e6);
+          plainSplit.add(lastPhases(phaseLines));
         }
       }
       row(report, "fresh plain body (prebuild miss)", plainMs);
+      line(report, "  median split:");
+      splitRows(report, plainSplit);
       for (int k : closures) {
         List<Mempool.Tx> closure = new ArrayList<>(k);
         for (int i = 0; i < k && i < txs; i++) {
@@ -544,6 +555,7 @@ final class ForgeBodyBench {
       }
       publish(report);
     } finally {
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
       ForgePhaseTimers.resetForTest();
       LeiosPrototype.resetForTesting();
     }
