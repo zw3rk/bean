@@ -51,10 +51,12 @@ final class Regression_leios512_forge_veto_ahead_on_private_fork {
     // ago), 440s of ZERO network deliveries. Canonical (67987) is far below — bean is strictly
     // ahead.
     // expected network blocks = 0.05*440 − 15 = 7 ≥ 7 ⇒ a 0-delivery window is implausible ⇒ VETO.
+    // The canonical chain (67987, forking below bean's tip) is the peer chain off ours that E53
+    // requires as positive fork evidence.
     MultiPeerFollower.NetworkDeliveryStamp lastDelivery =
-        new MultiPeerFollower.NetworkDeliveryStamp(NOW - 440_000, 68_484);
+        new MultiPeerFollower.NetworkDeliveryStamp(NOW - 440_000, 68_484, 0L);
     assertTrue(
-        ForgeSyncGate.aheadOnPrivateFork(68_499, 67_987, lastDelivery, NOW, F),
+        ForgeSyncGate.aheadOnPrivateFork(68_499, 67_987, lastDelivery, 15, true, NOW, F),
         "the leios-512 fork signature (ahead + 440s/15-self-forge drought) MUST veto — the missing"
             + " floor");
   }
@@ -66,9 +68,9 @@ final class Regression_leios512_forge_veto_ahead_on_private_fork {
     // adopt" case). expected = 0.05*40 − 1 = 1 < 7 ⇒ no partition ⇒ forge normally. Guards the fix
     // against over-vetoing legitimate leader-slot forges.
     MultiPeerFollower.NetworkDeliveryStamp fresh =
-        new MultiPeerFollower.NetworkDeliveryStamp(NOW - 40_000, 68_484);
+        new MultiPeerFollower.NetworkDeliveryStamp(NOW - 40_000, 68_484, 0L);
     assertFalse(
-        ForgeSyncGate.aheadOnPrivateFork(68_485, 68_484, fresh, NOW, F),
+        ForgeSyncGate.aheadOnPrivateFork(68_485, 68_484, fresh, 1, true, NOW, F),
         "a healthy 1-block lead with a fresh delivery must NOT veto (no false-positive missed"
             + " forge)");
   }
