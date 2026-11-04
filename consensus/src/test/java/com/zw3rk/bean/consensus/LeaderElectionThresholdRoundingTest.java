@@ -136,7 +136,8 @@ final class LeaderElectionThresholdRoundingTest {
   }
 
   /**
-   * Additional fractional-stake boundary pairs from Amaru PR #1577's Cardano-node oracle corpus.
+   * Additional fractional-stake boundary pairs from Amaru PR #1577's Cardano reference package
+   * oracle corpus.
    * Source: pragma-org/amaru commit bac7f87f00956342a1d76b7c1ae96c9c4ccf8fb6,
    * crates/amaru-ouroboros/tests/data/leader-thresholds.tsv (Apache-2.0).
    */

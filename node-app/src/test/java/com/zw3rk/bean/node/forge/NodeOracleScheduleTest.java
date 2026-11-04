@@ -25,7 +25,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Complete short Praos schedule from jormanager's Cardano-node-derived oracle corpus. Source:
+ * Complete short Praos schedule from jormanager's Cardano reference package oracle corpus. Source:
  * AndrewWestberg/jormanager commit 85448bce84f44c7b1e097301fe6d3840316a589f,
  * src/test/resources/leaderlog/node-schedules.json (Apache-2.0); case 14. The fixture's all-zero
  * seed is expanded at runtime, so no private-key bytes are stored. Bean exposes a Praos-style VRF
