@@ -378,7 +378,10 @@ public final class CekMachine {
         this.depth = d;
         CekEnvironment j1 = tail.jump;
         CekEnvironment j2 = j1.jump;
-        this.jump = (d - j1.depth == j1.depth - j2.depth) ? j2 : tail;
+        // Skew-binary span check on the *tail's* depth: comparing the new node's own depth
+        // (d - j1.depth) can never match the lower span at the base case, so jump links stayed
+        // degenerate (jump == tail) and every deep lookup traversed linearly.
+        this.jump = (tail.depth - j1.depth == j1.depth - j2.depth) ? j2 : tail;
       }
       if (PROFILE) {
         UplcProfile.envConstructed(depth);

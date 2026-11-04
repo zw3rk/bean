@@ -568,6 +568,106 @@ class UplcProfileTest {
   }
 
   @Test
+  @DisplayName("skew-binary environment jumps resolve deep indices in O(log N) hops")
+  void environmentJumpLinksAreLogarithmic() {
+    int depth = 1024;
+    // A 1024-deep environment of distinct integer constants, built on this thread so the
+    // thread-confined window observes every direct lookup below.
+    UplcProfile.Collector c = UplcProfile.install("counts");
+    CekMachine.CekEnvironment shared = CekMachine.CekEnvironment.EMPTY;
+    CekMachine.CekValue[] vals = new CekMachine.CekValue[depth];
+    try {
+      for (int i = 0; i < depth; i++) {
+        vals[i] = CekMachine.CekValue.Con.of(new UplcAst.Const.IntegerValue(BigInteger.valueOf(i)));
+        shared = new CekMachine.CekEnvironment(vals[i], shared);
+      }
+      CekMachine.CekEnvironment env = shared;
+      // Correctness on the direct entry point for every index (holds with or without profiling).
+      for (int ix = 1; ix <= depth; ix++) {
+        assertSame(vals[depth - ix], env.lookup(ix), "direct lookup of index " + ix);
+      }
+      // Unbound indices stay null.
+      assertNull(env.lookup(0));
+      assertNull(env.lookup(-1));
+      assertNull(env.lookup(depth + 1));
+      // Branching extensions from a shared ancestor resolve on both sides, including the
+      // oldest binding through the shared spine.
+      CekMachine.CekValue aHead =
+          CekMachine.CekValue.Con.of(new UplcAst.Const.IntegerValue(BigInteger.valueOf(10000)));
+      CekMachine.CekValue bHead =
+          CekMachine.CekValue.Con.of(new UplcAst.Const.IntegerValue(BigInteger.valueOf(20000)));
+      CekMachine.CekEnvironment a = new CekMachine.CekEnvironment(aHead, shared);
+      CekMachine.CekEnvironment b = new CekMachine.CekEnvironment(bHead, shared);
+      assertSame(aHead, a.lookup(1));
+      assertSame(bHead, b.lookup(1));
+      assertSame(vals[depth - 1], a.lookup(2));
+      assertSame(vals[depth - 1], b.lookup(2));
+      assertSame(vals[0], a.lookup(depth + 1));
+      assertSame(vals[0], b.lookup(depth + 1));
+    } finally {
+      UplcProfile.remove();
+    }
+
+    // The hot lookupVar path: 1024 nested lambdas applied to 1024 constants, the body
+    // referencing the outermost binder (index 1024), which must resolve to the first argument.
+    UplcAst.Term body = var(depth);
+    for (int i = 0; i < depth; i++) {
+      body = lam(body);
+    }
+    UplcAst.Term applied = body;
+    for (int i = 0; i < depth; i++) {
+      applied = app(applied, conInt(i));
+    }
+    Box box = new Box();
+    CekMachine.EvalResult r = evalProfiled(applied, "counts", box);
+    assertEquals(0, intOf(r));
+
+    if (!UplcProfile.ENABLED) {
+      return;
+    }
+    // With degenerate jump links (jump == tail everywhere) every deep index traverses linearly
+    // — 1023 hops for index 1024 and zero genuine jump transitions. Logarithmic links keep
+    // every index within O(log N) hops on both entry points.
+    assertTrue(c.lookupJumpHops[1] > 0, "no genuine jump transition on the direct path");
+    assertTrue(c.lookupMaxHops[1] <= 20, "max direct-path hops: " + c.lookupMaxHops[1]);
+    UplcProfile.Collector d = box.collector;
+    assertNotNull(d);
+    assertTrue(d.lookupJumpHops[0] > 0, "no genuine jump transition on the hot path");
+    assertTrue(d.lookupMaxHops[0] <= 20, "max hot-path hops: " + d.lookupMaxHops[0]);
+  }
+
+  private static UplcAst.Term bytesConst(byte... bs) {
+    return new UplcAst.Term.Constant(UplcAst.Const.ByteStringValue.fromOwnedBytes(bs.clone()));
+  }
+
+  /** Evaluate a closed builder term and return its constant: the checked way to mint Data. */
+  private static UplcAst.Const evalConst(UplcAst.Term term) {
+    CekMachine.EvalResult r = evalPlain(term);
+    return ((CekMachine.CekValue.Con) r.value()).value();
+  }
+
+  private static UplcAst.Const dataOfInteger(long v) {
+    return evalConst(app(builtinFn(UplcAst.BuiltinFunction.I_DATA), conInt(v)));
+  }
+
+  private static UplcAst.Const dataOfBytes(byte... bs) {
+    return evalConst(app(builtinFn(UplcAst.BuiltinFunction.B_DATA), bytesConst(bs)));
+  }
+
+  private static UplcAst.Const dataOfConstr(long tag) {
+    UplcAst.Term emptyDataList =
+        new UplcAst.Term.Constant(new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of()));
+    return evalConst(
+        app(app(builtinFn(UplcAst.BuiltinFunction.CONSTR_DATA), conInt(tag)), emptyDataList));
+  }
+
+  private static UplcAst.Const dataOfList() {
+    UplcAst.Term emptyDataList =
+        new UplcAst.Term.Constant(new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of()));
+    return evalConst(app(builtinFn(UplcAst.BuiltinFunction.LIST_DATA), emptyDataList));
+  }
+
+  @Test
   @DisplayName("worker-thread collector is removed on the worker that installed it")
   void workerThreadCollectorCleanup() {
     // Install/remove happen on the DeepStack worker; the assertion must observe the worker
