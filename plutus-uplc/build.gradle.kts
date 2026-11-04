@@ -37,6 +37,10 @@ tasks.test {
     if (subset != null) {
         systemProperty("pluc.conformance.subset", subset)
     }
+    // Wave 9 Phase 1 profiling flags: forwarded so a `-Dcardano.bean.uplc.profile=true`
+    // (and optional `-Dcardano.bean.uplc.profile.mode=counts|timing`) Gradle invocation reaches
+    // the test JVM and its instrumented hooks.
+    forwardSystemProperties("cardano.bean.uplc.profile", "cardano.bean.uplc.profile.mode")
     // BLS12-381 builtins load libblst via FFM. The nix dev shell puts libblst on
     // the loader path (DYLD/LD); allow an explicit absolute override from -D too.
     System.getProperty("cardano.bean.libblst.path")?.let {

@@ -104,12 +104,29 @@ public final class UplcFlatDecoder {
       int protocolMajor,
       PlutusRules rules) {
     java.util.Objects.requireNonNull(rules, "rules");
-    // The term/type/value decoders below are iterative over an explicit stack (no Java call-stack
-    // recursion), so the explicit MAX_TERM_DEPTH cap — not the caller's -Xss — bounds nesting on
-    // ANY caller thread: a deeply nested adversarial script fails closed with a clean
-    // IllegalArgumentException instead of an uncatchable StackOverflowError, and no large-stack
-    // worker handoff is needed. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
-    return decodeProgram(bytes, language, protocolMajor, rules);
+    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    final boolean timed = prof != null && prof.timing;
+    final long t0 = timed ? System.nanoTime() : 0L;
+    if (prof != null) {
+      UplcProfile.decodeStarted(bytes.length);
+    }
+    try {
+      // The term/type/value decoders below are iterative over an explicit stack (no Java call-stack
+      // recursion), so the explicit MAX_TERM_DEPTH cap — not the caller's -Xss — bounds nesting on
+      // ANY caller thread: a deeply nested adversarial script fails closed with a clean
+      // IllegalArgumentException instead of an uncatchable StackOverflowError, and no large-stack
+      // worker handoff is needed. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
+      UplcAst.Program program = decodeProgram(bytes, language, protocolMajor, rules);
+      if (prof != null) {
+        UplcProfile.decodeFinished(timed ? System.nanoTime() - t0 : 0L);
+      }
+      return program;
+    } catch (RuntimeException e) {
+      if (prof != null) {
+        UplcProfile.decodeFailed();
+      }
+      throw e;
+    }
   }
 
   /**
@@ -118,6 +135,13 @@ public final class UplcFlatDecoder {
    * worker stack cannot overflow — an explicit, platform-independent boundary.
    */
   static final int MAX_TERM_DEPTH = 100_000;
+
+  /**
+   * Wave 9 Phase 1 instrumentation gate: when {@code -Dcardano.bean.uplc.profile=true}, the
+   * decode-phase hooks below record into the thread-confined {@link UplcProfile} window collector.
+   * Absent, the JIT eliminates every hook.
+   */
+  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
 
   /**
    * P-FLAT: the protocol version from which the ledger decoder bounds constr fields and constant
@@ -196,7 +220,14 @@ public final class UplcFlatDecoder {
     r.protocolMajor = protocolMajor;
     r.introducedForLang =
         language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
+    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    final boolean timed = prof != null && prof.timing;
+    long tVersion = timed ? System.nanoTime() : 0L;
     UplcAst.Version version = decodeVersion(r);
+    if (timed) {
+      prof.decodePhaseNs[UplcProfile.PHASE_VERSION] += System.nanoTime() - tVersion;
+      prof.decodePhaseCount[UplcProfile.PHASE_VERSION]++;
+    }
     if (r.versionOutOfRange != null && language == null) {
       // Ungated tooling path: no availability judgement to defer the version to, and a saturated
       // component would be a wrong version. Fail closed, as before.
@@ -250,7 +281,12 @@ public final class UplcFlatDecoder {
       throw new PlcVersionUnavailableException(unavailable);
     }
     UplcAst.Term term = decodeTerm(r);
+    long tEnd = timed ? System.nanoTime() : 0L;
     r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
+    if (timed) {
+      prof.decodePhaseNs[UplcProfile.PHASE_END_VALIDATION] += System.nanoTime() - tEnd;
+      prof.decodePhaseCount[UplcProfile.PHASE_END_VALIDATION]++;
+    }
     if (r.freeIndex != null) {
       // Decoded whole, so only now: an index too wide for the AST is a phase-2 (checkScope)
       // failure.
@@ -776,6 +812,9 @@ public final class UplcFlatDecoder {
       // End of stream in list context — malformed input
       throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
     }
+    if (PROFILE) {
+      UplcProfile.termTag(tag);
+    }
     return switch (tag) {
       case 0 -> { // VAR
         UplcAst.Term v = readVariable(r);
@@ -870,6 +909,9 @@ public final class UplcFlatDecoder {
         } catch (IllegalArgumentException e) {
           // End of stream in list context — malformed input
           throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
+        }
+        if (PROFILE) {
+          UplcProfile.termTag(tag);
         }
         switch (tag) {
           case 0 -> { // VAR
@@ -1079,7 +1121,25 @@ public final class UplcFlatDecoder {
   // PlutusCore/FlatInstances.hs:153-161 at 1.67.0.0), so that `mkCons` can check its head.
 
   private static UplcAst.Const decodeConstant(FlatReader r) {
-    return decodeConstValue(r, decodeConstType(r));
+    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    if (prof == null) {
+      return decodeConstValue(r, decodeConstType(r));
+    }
+    boolean timed = prof.timing;
+    long t0 = timed ? System.nanoTime() : 0L;
+    UplcAst.Type type = decodeConstType(r);
+    if (timed) {
+      prof.decodePhaseNs[UplcProfile.PHASE_CONSTANT_TYPE] += System.nanoTime() - t0;
+      prof.decodePhaseCount[UplcProfile.PHASE_CONSTANT_TYPE]++;
+    }
+    UplcProfile.constTypeTags(r.typeTagLen);
+    long t1 = timed ? System.nanoTime() : 0L;
+    UplcAst.Const c = decodeConstValue(r, type);
+    if (timed) {
+      prof.decodePhaseNs[UplcProfile.PHASE_CONSTANT_VALUE] += System.nanoTime() - t1;
+      prof.decodePhaseCount[UplcProfile.PHASE_CONSTANT_VALUE]++;
+    }
+    return c;
   }
 
   /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */
@@ -1364,6 +1424,9 @@ public final class UplcFlatDecoder {
 
   /** Decode one ground-typed constant value (no nesting: no call-stack recursion here). */
   private static UplcAst.Const readGroundConst(FlatReader r, UplcAst.Type.Ground ground) {
+    if (PROFILE) {
+      UplcProfile.groundConst(groundKind(ground));
+    }
     return switch (ground) {
       case INTEGER -> r.readZigzagConst();
       case BYTESTRING -> UplcAst.Const.ByteStringValue.fromOwnedBytes(readChunkedBytes(r));
@@ -1378,7 +1441,21 @@ public final class UplcFlatDecoder {
       // here while every other node refused the script outright.
       case DATA -> {
         byte[] d = readChunkedBytes(r);
-        PlutusDataValidator.validateFlatConstant(d);
+        UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+        if (prof != null) {
+          prof.dataPayloadBytes += d.length;
+        }
+        if (prof != null && prof.timing) {
+          long t0 = System.nanoTime();
+          try {
+            PlutusDataValidator.validateFlatConstant(d);
+          } finally {
+            prof.decodePhaseNs[UplcProfile.PHASE_DATA_VALIDATION] += System.nanoTime() - t0;
+            prof.decodePhaseCount[UplcProfile.PHASE_DATA_VALIDATION]++;
+          }
+        } else {
+          PlutusDataValidator.validateFlatConstant(d);
+        }
         // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
         yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
       }
@@ -1400,13 +1477,47 @@ public final class UplcFlatDecoder {
     };
   }
 
+  /** Phase 1 profiling index for {@link UplcAst.Type.Ground}: the {@code groundConsts} slot. */
+  private static int groundKind(UplcAst.Type.Ground ground) {
+    return switch (ground) {
+      case INTEGER -> 0;
+      case BYTESTRING -> 1;
+      case STRING -> 2;
+      case UNIT -> 3;
+      case BOOL -> 4;
+      case DATA -> 5;
+      case BLS12_381_G1_ELEMENT -> 6;
+      case BLS12_381_G2_ELEMENT -> 7;
+      case BLS12_381_ML_RESULT -> 8;
+      case VALUE -> 9;
+    };
+  }
+
   /**
    * Read a byte string: align to the next byte boundary, then a sequence of blocks — each a 1-byte
    * length (0–255) followed by that many bytes — terminated by a zero-length block. Used for
    * bytestring / string / data values (BLS elements have no flat literal form — their decode
    * refuses, matching upstream plutus).
    */
+  /**
+   * Timed wrapper for Phase 1 profiling: attributes chunk assembly to {@code PHASE_CHUNK_ASSEMBLY}
+   * in timing mode, passing counts through in both modes.
+   */
   private static byte[] readChunkedBytes(FlatReader r) {
+    UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    if (prof == null || !prof.timing) {
+      return readChunkedBytesBody(r);
+    }
+    long t0 = System.nanoTime();
+    try {
+      return readChunkedBytesBody(r);
+    } finally {
+      prof.decodePhaseNs[UplcProfile.PHASE_CHUNK_ASSEMBLY] += System.nanoTime() - t0;
+      prof.decodePhaseCount[UplcProfile.PHASE_CHUNK_ASSEMBLY]++;
+    }
+  }
+
+  private static byte[] readChunkedBytesBody(FlatReader r) {
     // P-FLAT: the pre-alignment is a real filler (dByteString = dFiller >> dByteString_), and the
     // chunks must then start on a byte boundary (Decoder/Prim.hs getChunksInfo: "usedBits /= 0").
     r.readFiller();
@@ -1420,6 +1531,9 @@ public final class UplcFlatDecoder {
     }
     int firstLen = r.buf[r.bytePos++] & 0xFF;
     if (firstLen == 0) {
+      if (PROFILE) {
+        UplcProfile.chunkPath(0, 0);
+      }
       return EMPTY_BYTES;
     }
     if (r.bytePos + firstLen > r.buf.length) {
@@ -1432,6 +1546,9 @@ public final class UplcFlatDecoder {
     }
     int secondLen = r.buf[r.bytePos++] & 0xFF;
     if (secondLen == 0) {
+      if (PROFILE) {
+        UplcProfile.chunkPath(1, firstLen);
+      }
       return java.util.Arrays.copyOfRange(r.buf, firstStart, firstStart + firstLen);
     }
     // Two-pass exact-size multi-chunk decode: scan the chunk lengths first (validating bounds as
@@ -1468,6 +1585,9 @@ public final class UplcFlatDecoder {
       len = r.buf[copyPos++] & 0xFF;
     }
     r.bytePos = scanPos;
+    if (PROFILE) {
+      UplcProfile.chunkPath(2, total);
+    }
     return out;
   }
 
@@ -1477,10 +1597,28 @@ public final class UplcFlatDecoder {
    * fail}) instead of substituting U+FFFD.
    */
   private static String utf8(byte[] bytes) {
+    UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    if (prof != null) {
+      prof.utf8Bytes += bytes.length;
+    }
+    if (prof == null || !prof.timing) {
+      try {
+        return Builtins.STRICT_UTF8_DECODER
+            .get()
+            .decode(java.nio.ByteBuffer.wrap(bytes))
+            .toString();
+      } catch (java.nio.charset.CharacterCodingException e) {
+        throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
+      }
+    }
+    long t0 = System.nanoTime();
     try {
       return Builtins.STRICT_UTF8_DECODER.get().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
     } catch (java.nio.charset.CharacterCodingException e) {
       throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
+    } finally {
+      prof.decodePhaseNs[UplcProfile.PHASE_UTF8] += System.nanoTime() - t0;
+      prof.decodePhaseCount[UplcProfile.PHASE_UTF8]++;
     }
   }
 

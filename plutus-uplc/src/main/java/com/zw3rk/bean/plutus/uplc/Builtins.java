@@ -36,6 +36,13 @@ public final class Builtins {
 
   private Builtins() {}
 
+  /**
+   * Wave 9 Phase 1 instrumentation gate: when {@code -Dcardano.bean.uplc.profile=true}, the
+   * list-structure hooks below record into the thread-confined {@link UplcProfile} window
+   * collector. Absent, the JIT eliminates every hook.
+   */
+  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+
   /** Shared strict UTF-8 decoder (REPORT on malformed/unmappable), also used by flat decoding. */
   static final ThreadLocal<java.nio.charset.CharsetDecoder> STRICT_UTF8_DECODER =
       ThreadLocal.withInitial(
@@ -846,6 +853,9 @@ public final class Builtins {
       this.tail = tail;
       this.tailProto = null;
       this.size = Math.addExact(1, tail.size());
+      if (PROFILE) {
+        UplcProfile.consListConstructed();
+      }
     }
 
     ConsList(UplcAst.Const head, UplcAst.Const.ProtoList tailProto) {
@@ -853,6 +863,9 @@ public final class Builtins {
       this.tailProto = tailProto;
       this.tail = tailProto.elements();
       this.size = Math.addExact(1, this.tail.size());
+      if (PROFILE) {
+        UplcProfile.consListConstructed();
+      }
     }
 
     UplcAst.Const headVal() {
@@ -964,6 +977,9 @@ public final class Builtins {
     private UplcAst.Const[] materialize() {
       UplcAst.Const[] arr = flat;
       if (arr != null) {
+        if (PROFILE) {
+          UplcProfile.consListMaterializeCached();
+        }
         return arr;
       }
       arr = new UplcAst.Const[size];
@@ -977,6 +993,9 @@ public final class Builtins {
         arr[idx++] = c;
       }
       flat = arr;
+      if (PROFILE) {
+        UplcProfile.consListMaterialized(size);
+      }
       return arr;
     }
   }
@@ -1001,6 +1020,9 @@ public final class Builtins {
       this.root = root;
       this.drop = drop;
       this.size = size;
+      if (PROFILE) {
+        UplcProfile.droppedHeadListConstructed();
+      }
     }
 
     /**
@@ -1012,7 +1034,15 @@ public final class Builtins {
       UplcAst.Const.ProtoList t = this.cachedTail;
       if (t != null
           && (t.elementType() == elementType || Objects.equals(t.elementType(), elementType))) {
+        if (PROFILE) {
+          UplcProfile.tailCacheHit();
+        }
         return t;
+      }
+      if (PROFILE) {
+        // A non-null cachedTail with a different element type is a miss, not a hit: the typed
+        // tail is recomputed and the cache overwritten below.
+        UplcProfile.tailCacheMiss();
       }
       UplcAst.Const.ProtoList p =
           (size == 1)
@@ -1166,6 +1196,8 @@ public final class Builtins {
     // tailList/dropList by construction instead of chaining JDK subList views.
     // Slice 5.3: a DroppedHeadList tail reuses (and caches) its ProtoList spine.
     if (list.elements() instanceof DroppedHeadList d) {
+      // Hit/miss accounting lives in DroppedHeadList.tailProto (the typed cache-hit branch):
+      // a non-null cachedTail alone does not establish a hit — the element type must match.
       return d.tailProto(list.elementType());
     }
     // Zero-allocation tail of a cons cell: reuse the ProtoList mkCons stored.
@@ -1173,8 +1205,14 @@ public final class Builtins {
       if (cl.tailProto() != null
           && (cl.tailProto().elementType() == list.elementType()
               || Objects.equals(cl.tailProto().elementType(), list.elementType()))) {
+        if (PROFILE) {
+          UplcProfile.tailCacheHit();
+        }
         return cl.tailProto();
       }
+    }
+    if (PROFILE) {
+      UplcProfile.tailCacheMiss();
     }
     return new UplcAst.Const.ProtoList(list.elementType(), DroppedHeadList.of(list.elements(), 1));
   }

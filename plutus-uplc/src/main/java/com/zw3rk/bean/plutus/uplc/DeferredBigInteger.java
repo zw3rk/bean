@@ -29,6 +29,13 @@ import java.math.BigInteger;
  */
 final class DeferredBigInteger {
 
+  /**
+   * Wave 9 Phase 1 instrumentation gate: when {@code -Dcardano.bean.uplc.profile=true}, the
+   * multiplication-route and materialization hooks below record into the thread-confined {@link
+   * UplcProfile} window collector. Absent, the JIT eliminates every hook.
+   */
+  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+
   static final int SENTINEL_BIT_LENGTH = 2047;
   private static final int PREC = 256;
   private static final int DEFER_BIT_THRESHOLD = 4096;
@@ -107,7 +114,14 @@ final class DeferredBigInteger {
   }
 
   static DeferredBigInteger find(BigInteger x) {
-    return x.bitLength() == SENTINEL_BIT_LENGTH ? RING.get().find(x) : null;
+    if (x.bitLength() != SENTINEL_BIT_LENGTH) {
+      return null;
+    }
+    DeferredBigInteger d = RING.get().find(x);
+    if (PROFILE) {
+      UplcProfile.deferRingSearch(d != null);
+    }
+    return d;
   }
 
   static int bitLength(BigInteger x) {
@@ -131,12 +145,21 @@ final class DeferredBigInteger {
     int sa = a.signum();
     int sb = b.signum();
     if (sa == 0 || sb == 0) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_ZERO, 0);
+      }
       return BigInteger.ZERO;
     }
     if (a.bitLength() == 1 && sa > 0) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_IDENTITY, 0);
+      }
       return b;
     }
     if (b.bitLength() == 1 && sb > 0) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_IDENTITY, 0);
+      }
       return a;
     }
 
@@ -145,6 +168,9 @@ final class DeferredBigInteger {
     int bla = da != null ? da.absBitLen : absBitLength(a);
     int blb = db != null ? db.absBitLen : absBitLength(b);
     if ((long) bla + (long) blb <= DEFER_BIT_THRESHOLD) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_EAGER, 0);
+      }
       return materialize(a, da).multiply(materialize(b, db));
     }
 
@@ -152,6 +178,9 @@ final class DeferredBigInteger {
     int lsbB = db != null ? db.lowestSetBit : b.getLowestSetBit();
     long lsbSum = (long) lsbA + (long) lsbB;
     if (lsbSum > Integer.MAX_VALUE) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_LSB_OVERFLOW, 0);
+      }
       return materialize(a, da).multiply(materialize(b, db));
     }
 
@@ -208,12 +237,18 @@ final class DeferredBigInteger {
             : maxFactorA.multiply(maxFactorB);
     int pbl = pMin.bitLength();
     if (pbl != pMax.bitLength()) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_AMBIGUOUS, 0);
+      }
       return materialize(a, da).multiply(materialize(b, db));
     }
 
     long totalShift = (long) shiftA + (long) shiftB;
     long totalBitLen = totalShift + pbl;
     if (totalBitLen > Integer.MAX_VALUE) {
+      if (PROFILE) {
+        UplcProfile.deferRoute(UplcProfile.DEFER_BITLEN_OVERFLOW, 0);
+      }
       return materialize(a, da).multiply(materialize(b, db));
     }
 
@@ -239,6 +274,9 @@ final class DeferredBigInteger {
             nextHi,
             (int) totalShift);
     RING.get().put(res);
+    if (PROFILE) {
+      UplcProfile.deferRoute(UplcProfile.DEFER_CREATED, totalBitLen);
+    }
     return res.sentinel;
   }
 
@@ -259,7 +297,13 @@ final class DeferredBigInteger {
   BigInteger materialize() {
     BigInteger m = materialized;
     if (m != null) {
+      if (PROFILE) {
+        UplcProfile.deferMaterialize(true);
+      }
       return m;
+    }
+    if (PROFILE) {
+      UplcProfile.deferMaterialize(false);
     }
     BigInteger ml = leftDef != null ? leftDef.materialize() : left;
     BigInteger mr = (left == right) ? ml : (rightDef != null ? rightDef.materialize() : right);
@@ -288,7 +332,13 @@ final class DeferredBigInteger {
     int bla = da != null ? da.absBitLen : absBitLength(a);
     int blb = db != null ? db.absBitLen : absBitLength(b);
     if (bla != blb) {
+      if (PROFILE) {
+        UplcProfile.deferCompare(false);
+      }
       return sa > 0 ? Integer.compare(bla, blb) : Integer.compare(blb, bla);
+    }
+    if (PROFILE) {
+      UplcProfile.deferCompare(true);
     }
     return materialize(a, da).compareTo(materialize(b, db));
   }
@@ -308,12 +358,21 @@ final class DeferredBigInteger {
     int bla = da != null ? da.bitLength() : a.bitLength();
     int blb = db != null ? db.bitLength() : b.bitLength();
     if (bla != blb) {
+      if (PROFILE) {
+        UplcProfile.deferEquals(false);
+      }
       return false;
     }
     int lsbA = da != null ? da.lowestSetBit : a.getLowestSetBit();
     int lsbB = db != null ? db.lowestSetBit : b.getLowestSetBit();
     if (lsbA != lsbB) {
+      if (PROFILE) {
+        UplcProfile.deferEquals(false);
+      }
       return false;
+    }
+    if (PROFILE) {
+      UplcProfile.deferEquals(true);
     }
     return materialize(a, da).equals(materialize(b, db));
   }

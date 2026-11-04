@@ -91,6 +91,14 @@ final class BuiltinCbor {
 
   private static final int CACHE_MASK = 4095;
 
+  /**
+   * Wave 9 Phase 1 instrumentation gate: when {@code -Dcardano.bean.uplc.profile=true}, the cache
+   * and copy hooks below record into the thread-confined {@link UplcProfile} window collector.
+   * Absent, the JIT eliminates every hook. Production caches are never cleared or bypassed for
+   * measurement.
+   */
+  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+
   private record SizeEntry(byte[] key, long size) {}
 
   private record DecodeEntry(byte[] key, UplcAst.Const decoded, boolean exact) {
@@ -108,14 +116,23 @@ final class BuiltinCbor {
     return (h ^ (h >>> 12)) & CACHE_MASK;
   }
 
-  private static UplcAst.Const lookupContainerCache(byte[] cbor, int slot) {
+  private static UplcAst.Const lookupContainerCache(byte[] cbor, int slot, int op) {
     DecodeEntry e0 = DECODE_CACHE[slot];
     if (e0 != null && e0.key == cbor) {
+      if (PROFILE) {
+        UplcProfile.containerPrimaryHit(op);
+      }
       return e0.decoded;
     }
     DecodeEntry e1 = DECODE_CACHE[(slot + 1) & CACHE_MASK];
     if (e1 != null && e1.key == cbor) {
+      if (PROFILE) {
+        UplcProfile.containerSecondaryHit(op);
+      }
       return e1.decoded;
+    }
+    if (PROFILE) {
+      UplcProfile.containerMiss(op);
     }
     return null;
   }
@@ -127,6 +144,9 @@ final class BuiltinCbor {
   private static void storeContainerCache(
       byte[] cbor, int slot, UplcAst.Const decoded, boolean exact) {
     DecodeEntry e0 = DECODE_CACHE[slot];
+    if (PROFILE) {
+      UplcProfile.containerStored(e0 != null && e0.key != cbor);
+    }
     if (e0 != null && e0.key != cbor) {
       DECODE_CACHE[(slot + 1) & CACHE_MASK] = e0;
     }
@@ -138,6 +158,10 @@ final class BuiltinCbor {
       int slot = cacheSlot(cbor);
       LEAF_CACHE[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
       SIZE_CACHE[slot] = new SizeEntry(cbor, sizeWords);
+      if (PROFILE) {
+        UplcProfile.leafSeeded();
+        UplcProfile.sizeSeeded();
+      }
     }
   }
 
@@ -989,13 +1013,25 @@ final class BuiltinCbor {
    */
   static UplcAst.Const.IntegerValue decodeCborIntegerConst(byte[] cbor) {
     if (walkNodes == null && cbor.length > 0) {
+      if (PROFILE) {
+        UplcProfile.leafReq(0);
+      }
       int slot = cacheSlot(cbor);
       DecodeEntry e = LEAF_CACHE[slot];
       if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.IntegerValue cached) {
+        if (PROFILE) {
+          UplcProfile.leafHit(0);
+        }
         return cached;
+      }
+      if (PROFILE) {
+        UplcProfile.leafMiss(0);
       }
       UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
       LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (PROFILE) {
+        UplcProfile.leafStore(0);
+      }
       return v;
     }
     return UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
@@ -1008,14 +1044,26 @@ final class BuiltinCbor {
    */
   static UplcAst.Const.ByteStringValue decodeCborByteStringConst(byte[] cbor) {
     if (walkNodes == null && cbor.length > 0) {
+      if (PROFILE) {
+        UplcProfile.leafReq(1);
+      }
       int slot = cacheSlot(cbor);
       DecodeEntry e = LEAF_CACHE[slot];
       if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.ByteStringValue cached) {
+        if (PROFILE) {
+          UplcProfile.leafHit(1);
+        }
         return cached;
+      }
+      if (PROFILE) {
+        UplcProfile.leafMiss(1);
       }
       UplcAst.Const.ByteStringValue v =
           UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
       LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (PROFILE) {
+        UplcProfile.leafStore(1);
+      }
       return v;
     }
     return UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
@@ -1206,10 +1254,18 @@ final class BuiltinCbor {
     }
     int slot = -1;
     if (walkNodes == null) {
+      if (PROFILE) {
+        UplcProfile.containerReq(UplcProfile.CBOR_UNCONSTR);
+      }
       slot = cacheSlot(cbor);
-      UplcAst.Const cached = lookupContainerCache(cbor, slot);
-      if (cached instanceof UplcAst.Const.ProtoPair pair) {
-        return pair;
+      UplcAst.Const cached = lookupContainerCache(cbor, slot, UplcProfile.CBOR_UNCONSTR);
+      if (cached != null) {
+        if (cached instanceof UplcAst.Const.ProtoPair pair) {
+          return pair;
+        }
+        if (PROFILE) {
+          UplcProfile.containerTypeReject(UplcProfile.CBOR_UNCONSTR);
+        }
       }
     }
 
@@ -1270,7 +1326,7 @@ final class BuiltinCbor {
 
     // Decode the list of arguments
     int[] end = {argsStart};
-    List<UplcAst.Const> args = decodeCborArrayElements(cbor, end);
+    List<UplcAst.Const> args = decodeCborArrayElements(cbor, end, UplcProfile.CBOR_UNCONSTR);
 
     if (wrapperIndefinite) {
       // decodeConstrExtended: an indefinite [i, args] wrapper must close right after the args.
@@ -1359,11 +1415,19 @@ final class BuiltinCbor {
     }
     int slot = -1;
     if (walkNodes == null) {
+      if (PROFILE) {
+        UplcProfile.containerReq(UplcProfile.CBOR_UNMAP);
+      }
       slot = cacheSlot(cbor);
-      UplcAst.Const cached = lookupContainerCache(cbor, slot);
-      if (cached instanceof UplcAst.Const.ProtoList list
-          && list.elementType() == BuiltinData.PAIR_OF_DATA) {
-        return list;
+      UplcAst.Const cached = lookupContainerCache(cbor, slot, UplcProfile.CBOR_UNMAP);
+      if (cached != null) {
+        if (cached instanceof UplcAst.Const.ProtoList list
+            && list.elementType() == BuiltinData.PAIR_OF_DATA) {
+          return list;
+        }
+        if (PROFILE) {
+          UplcProfile.containerTypeReject(UplcProfile.CBOR_UNMAP);
+        }
       }
     }
     int pos = 0;
@@ -1430,6 +1494,9 @@ final class BuiltinCbor {
       pos = posRef[0];
       int keyEnd = pos;
       byte[] keyCbor = java.util.Arrays.copyOfRange(cbor, keyStart, keyEnd);
+      if (PROFILE) {
+        UplcProfile.containerChildBytes(UplcProfile.CBOR_UNMAP, keyCbor.length);
+      }
 
       // Read value
       int valStart = pos;
@@ -1438,6 +1505,9 @@ final class BuiltinCbor {
       pos = posRef[0];
       int valEnd = pos;
       byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
+      if (PROFILE) {
+        UplcProfile.containerChildBytes(UplcProfile.CBOR_UNMAP, valCbor.length);
+      }
 
       // keyCbor/valCbor are fresh copyOfRange slices: adopt them instead of cloning again.
       pairList.add(
@@ -1467,11 +1537,19 @@ final class BuiltinCbor {
     }
     int slot = -1;
     if (walkNodes == null) {
+      if (PROFILE) {
+        UplcProfile.containerReq(UplcProfile.CBOR_UNLIST);
+      }
       slot = cacheSlot(cbor);
-      UplcAst.Const cached = lookupContainerCache(cbor, slot);
-      if (cached instanceof UplcAst.Const.ProtoList list
-          && list.elementType() == UplcAst.Type.DATA) {
-        return list;
+      UplcAst.Const cached = lookupContainerCache(cbor, slot, UplcProfile.CBOR_UNLIST);
+      if (cached != null) {
+        if (cached instanceof UplcAst.Const.ProtoList list
+            && list.elementType() == UplcAst.Type.DATA) {
+          return list;
+        }
+        if (PROFILE) {
+          UplcProfile.containerTypeReject(UplcProfile.CBOR_UNLIST);
+        }
       }
     }
     int pos = 0;
@@ -1495,6 +1573,9 @@ final class BuiltinCbor {
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
+        if (PROFILE) {
+          UplcProfile.containerChildBytes(UplcProfile.CBOR_UNLIST, itemCbor.length);
+        }
         // itemCbor is a fresh copyOfRange slice: adopt it instead of cloning again.
         elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
       }
@@ -1511,7 +1592,7 @@ final class BuiltinCbor {
       // decodeCborArrayElements re-reads the array header itself, so pass its
       // position (0), not the position past it.
       int[] arrRef = new int[] {0};
-      elements = decodeCborArrayElements(cbor, arrRef);
+      elements = decodeCborArrayElements(cbor, arrRef, UplcProfile.CBOR_UNLIST);
       pos = arrRef[0];
     }
 
@@ -1526,11 +1607,11 @@ final class BuiltinCbor {
     return listResult;
   }
 
-  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos) {
-    return decodeCborArrayElements(cbor, new int[] {pos});
+  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int pos, int op) {
+    return decodeCborArrayElements(cbor, new int[] {pos}, op);
   }
 
-  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int[] posRef) {
+  private static List<UplcAst.Const> decodeCborArrayElements(byte[] cbor, int[] posRef, int op) {
     int pos = posRef[0];
     // AR2-24: no array header at all is a decode failure, not an empty field list. `d8 79` (tag
     // 121) with nothing after it decoded as `Constr 0 []` — a Constr a script could destructure,
@@ -1559,6 +1640,9 @@ final class BuiltinCbor {
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
+        if (PROFILE) {
+          UplcProfile.containerChildBytes(op, itemCbor.length);
+        }
         elems.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
       }
       // AR2-24: the break is mandatory — see decodeCborList.
@@ -1631,6 +1715,9 @@ final class BuiltinCbor {
       int itemStart = posRef[0];
       skipCborValue(cbor, posRef);
       byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, posRef[0]);
+      if (PROFILE) {
+        UplcProfile.containerChildBytes(op, itemCbor.length);
+      }
       elems.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
     }
     return elems;
@@ -2259,13 +2346,25 @@ final class BuiltinCbor {
   /** {@link ExMemory#dataSize} in one pass: 4 per node plus each leaf's words. */
   static long dataSizeOnePass(byte[] cbor) {
     if (walkNodes == null) {
+      if (PROFILE) {
+        UplcProfile.sizeReq();
+      }
       int slot = cacheSlot(cbor);
       SizeEntry e = SIZE_CACHE[slot];
       if (e != null && e.key == cbor) {
+        if (PROFILE) {
+          UplcProfile.sizeHit();
+        }
         return e.size;
+      }
+      if (PROFILE) {
+        UplcProfile.sizeMiss();
       }
       long size = sizeAt(cbor, new int[2], 0);
       SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      if (PROFILE) {
+        UplcProfile.sizeStore();
+      }
       return size;
     }
     return sizeAt(cbor, new int[2], 0);
