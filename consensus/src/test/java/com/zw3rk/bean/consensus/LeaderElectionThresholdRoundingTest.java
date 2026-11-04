@@ -134,4 +134,26 @@ final class LeaderElectionThresholdRoundingTest {
     assertEquals(RECIP_Q_IN_BAND, recipQRaw(BAND_HI));
     assertEquals(RECIP_Q_IN_BAND.add(BigInteger.ONE), recipQRaw(BAND_HI.add(BigInteger.ONE)));
   }
+
+  /**
+   * Additional fractional-stake boundary pairs from Amaru PR #1577's Cardano-node oracle corpus.
+   * Source: pragma-org/amaru commit bac7f87f00956342a1d76b7c1ae96c9c4ccf8fb6,
+   * crates/amaru-ouroboros/tests/data/leader-thresholds.tsv (Apache-2.0).
+   */
+  @Test
+  void fractionalStakeBoundaryPairsMatchTheNodeOracle() {
+    Ratio f = Ratio.of(1, 20);
+    BigInteger oneThirdLastLeader =
+        new BigInteger(
+            "1962956998846591905535085628410160294139768371758753777856225283307809972526");
+    assertTrue(LeaderElection.isLeader(oneThirdLastLeader, Ratio.of(1, 3), f));
+    assertFalse(LeaderElection.isLeader(oneThirdLastLeader.add(BigInteger.ONE), Ratio.of(1, 3), f));
+
+    BigInteger oneTenBillionthLastLeader =
+        new BigInteger("593935772098394887207552216345326808414000023371482969336596720077");
+    Ratio oneTenBillionth = Ratio.of(1, 10_000_000_000L);
+    assertTrue(LeaderElection.isLeader(oneTenBillionthLastLeader, oneTenBillionth, f));
+    assertFalse(
+        LeaderElection.isLeader(oneTenBillionthLastLeader.add(BigInteger.ONE), oneTenBillionth, f));
+  }
 }
