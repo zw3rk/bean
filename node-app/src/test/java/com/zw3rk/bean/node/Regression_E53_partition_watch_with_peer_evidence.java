@@ -195,6 +195,13 @@ final class Regression_E53_partition_watch_with_peer_evidence {
 
   private static MultiPeerFollower follower(
       ChainDb db, Function<String, MultiPeerFollower.PeerSession> sessions) {
+    return follower(db, sessions, java.util.Set.of());
+  }
+
+  private static MultiPeerFollower follower(
+      ChainDb db,
+      Function<String, MultiPeerFollower.PeerSession> sessions,
+      java.util.Set<String> ownRelays) {
     System.setProperty(MultiPeerFollower.PARTITION_CONFIRM_FIRES_PROP, "1");
     return new MultiPeerFollower(
         db,
@@ -205,7 +212,7 @@ final class Regression_E53_partition_watch_with_peer_evidence {
         sessions::apply,
         Point.ORIGIN,
         0L,
-        MultiPeerConfig.builder().activeSlotsPerSecond(F).build());
+        MultiPeerConfig.builder().activeSlotsPerSecond(F).ownRelays(() -> ownRelays).build());
   }
 
   /** Wait (bounded) until the delivery baseline is seen and the anchor sits on block 5. */
@@ -400,6 +407,83 @@ final class Regression_E53_partition_watch_with_peer_evidence {
           follower.lastPartitionEvidence().kind());
     } finally {
       stop(follow, running, peers, fx.db());
+    }
+  }
+
+  /**
+   * Re-review (1): one of our own relays echoes our private chain (its tip is our h6, above the
+   * stamp). It must not count as "the network holds our blocks": with the upstream frozen at the
+   * stamp the drought stays PEERS_FROZEN (the 7-block bar); only an upstream that took h6 makes it
+   * PEERS_HOLD_OUR_BLOCKS. Probed through the real follower's populated fragments.
+   */
+  @Test
+  @Timeout(90)
+  void ownRelayEchoingOurChain_isNotEvidenceThatTheNetworkHoldsOurBlocks(@TempDir Path dir)
+      throws Exception {
+    for (boolean upstreamTakesOurBlock : new boolean[] {false, true}) {
+      Path run = dir.resolve(upstreamTakesOurBlock ? "held" : "frozen");
+      Fixture fx = fixture(run);
+      Point at3 = Point.at(300, fx.tip3());
+      CountDownLatch h6Go = new CountDownLatch(1);
+      AtomicInteger closes = new AtomicInteger();
+      Map<String, List<ScriptedPeer>> peers = new ConcurrentHashMap<>();
+      String relay = "x.relay.example:3003";
+      MultiPeerFollower follower =
+          follower(
+              fx.db(),
+              address -> {
+                List<ScriptedPeer> mine =
+                    peers.computeIfAbsent(
+                        address, a -> java.util.Collections.synchronizedList(new ArrayList<>()));
+                List<byte[]> after =
+                    address.equals(relay) || upstreamTakesOurBlock ? List.of(fx.h6()) : List.of();
+                ScriptedPeer p =
+                    new ScriptedPeer(at3, List.of(fx.h4(), fx.h5()), h6Go, after, closes);
+                mine.add(p);
+                return p;
+              },
+              java.util.Set.of(relay));
+      AtomicBoolean running = new AtomicBoolean(true);
+      Thread follow =
+          Thread.ofVirtual()
+              .name("e53-own-relay-follow")
+              .start(() -> follower.follow(List.of("upstream:3001", relay), running::get));
+      try {
+        awaitAnchorOnBlock5(follower);
+        MultiPeerFollower.NetworkDeliveryStamp stamp = follower.lastNetworkDeliveryStamp();
+        assertEquals(5L, stamp.tipBlockNo());
+        assertTrue(fx.db().addBlock(toBlock(fx.h6()))); // our own forge
+        h6Go.countDown();
+        int expectAt6 = upstreamTakesOurBlock ? 2 : 1;
+        long deadline = System.currentTimeMillis() + 20_000;
+        List<ForgeSyncGate.PeerChain> chains = List.of();
+        while (System.currentTimeMillis() < deadline) {
+          chains = follower.peerChains(Long.MIN_VALUE);
+          if (chains.stream().filter(c -> c.tip().view().blockNo() == 6).count() == expectAt6) {
+            break;
+          }
+          Thread.sleep(50);
+        }
+        assertEquals(
+            expectAt6,
+            chains.stream().filter(c -> c.tip().view().blockNo() == 6).count(),
+            "fixture: the fragments show h6 where expected: " + chains);
+        assertEquals(
+            1,
+            chains.stream().filter(ForgeSyncGate.PeerChain::ownRelay).count(),
+            "the follower marks exactly the configured relay as ours");
+        ForgeSyncGate.ForkEvidence ev = follower.forkEvidenceSince(stamp);
+        assertEquals(
+            upstreamTakesOurBlock
+                ? ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS
+                : ForgeSyncGate.DroughtEvidence.PEERS_FROZEN,
+            ev.kind(),
+            upstreamTakesOurBlock
+                ? "a non-relay peer holding our block is the natural gap"
+                : "our relay echoing our chain must not mask a frozen upstream");
+      } finally {
+        stop(follow, running, peers, fx.db());
+      }
     }
   }
 }

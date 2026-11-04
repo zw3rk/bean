@@ -462,9 +462,10 @@ public final class ForgeSyncGate {
    *   <li>{@link #PEERS_FROZEN}: no peer tip is above the stamp height although bean forged — the
    *       follow is frozen, every peer is silent, or none is connected (the leios-512 trigger: the
    *       candidates froze at the partition-time height). 7-block bar.
-   *   <li>{@link #PEERS_HOLD_OUR_BLOCKS}: a peer is above the stamp height and no competing chain
-   *       advanced — the peers took our forged blocks, so the gap is the network's own (the E53
-   *       natural gap). 12-block blind tail.
+   *   <li>{@link #PEERS_HOLD_OUR_BLOCKS}: a peer that is not one of our own relays holds a block of
+   *       our chain above the stamp height, and no competing chain advanced — the network took our
+   *       forged blocks, so the gap is the network's own (the E53 natural gap). 12-block blind
+   *       tail.
    * </ul>
    */
   public enum DroughtEvidence {
@@ -479,10 +480,17 @@ public final class ForgeSyncGate {
   }
 
   /**
-   * One peer's validated candidate chain as the drought classifier reads it: its tip and how many
-   * of its fragment's headers are after the drought's slot floor.
+   * One peer's validated candidate chain as the drought classifier reads it: its tip, how many of
+   * its fragment's headers are after the drought's slot floor, and whether the peer is one of our
+   * own relays (which echo our chain, so never show that the network holds our blocks).
    */
-  record PeerChain(BestCandidateTip tip, int blocksAfterFloor) {}
+  record PeerChain(BestCandidateTip tip, int blocksAfterFloor, boolean ownRelay) {
+
+    /** A peer that is not one of our relays. */
+    PeerChain(BestCandidateTip tip, int blocksAfterFloor) {
+      this(tip, blocksAfterFloor, false);
+    }
+  }
 
   /** The classification and, for {@link DroughtEvidence#COMPETING_CHAIN}, the competing tip. */
   public record ForkEvidence(DroughtEvidence kind, BestCandidateTip competing) {
@@ -519,9 +527,11 @@ public final class ForgeSyncGate {
    * afterSlot}, and it has at least two blocks after {@code afterSlot}: it has <em>advanced</em>
    * during the drought. One block is not enough: the loser of a normal height race (a sibling a
    * peer keeps until the next block) is exactly one block (F1). The highest competing chain wins.
-   * Otherwise the peers are {@link DroughtEvidence#PEERS_FROZEN} when none is above {@code
-   * stampHeight} (vacuously so with no peer), else {@link DroughtEvidence#PEERS_HOLD_OUR_BLOCKS}.
-   * Pure.
+   * Otherwise the peers are {@link DroughtEvidence#PEERS_HOLD_OUR_BLOCKS} when some peer that is
+   * not one of our own relays has a tip above {@code stampHeight} <em>on our chain</em> (it took a
+   * block of ours), else {@link DroughtEvidence#PEERS_FROZEN} (vacuously so with no peer). A tip
+   * above the stamp that is off our chain but has not advanced (a one-block sibling) holds none of
+   * our blocks; nor does our own relay echoing our private chain (the all-own-relay shape). Pure.
    */
   static ForkEvidence classifyDrought(
       java.util.Collection<PeerChain> peers,
@@ -532,7 +542,8 @@ public final class ForgeSyncGate {
     boolean anyAboveStamp = false;
     for (PeerChain p : peers) {
       BestCandidateTip t = p.tip();
-      anyAboveStamp |= t.view().blockNo() > stampHeight;
+      anyAboveStamp |=
+          !p.ownRelay() && t.view().blockNo() > stampHeight && onOurChain.test(t.tipHash());
       if (p.blocksAfterFloor() < 2
           || t.view().slot() <= afterSlot
           || onOurChain.test(t.tipHash())) {
