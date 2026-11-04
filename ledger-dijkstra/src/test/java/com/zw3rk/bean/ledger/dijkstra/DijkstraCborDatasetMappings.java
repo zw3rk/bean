@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayEncoders;
@@ -36,6 +37,7 @@ import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.lang.foreign.MemorySegment;
@@ -123,37 +125,105 @@ final class DijkstraCborDatasetMappings {
               + pv);
     }
     List<RuleMapping> m = new ArrayList<>();
+    m.add(constrPlutusData());
+    m.add(multiassetPositiveCoin());
     m.add(accountBalanceInterval());
     m.add(accountBalanceIntervals());
+    m.add(addrKeyhash());
+    m.add(address());
+    m.add(alonzoTransactionOutput());
+    m.add(anchorRule());
+    m.add(assetName());
     m.add(auxiliaryData());
+    m.add(auxiliaryDataArray());
+    m.add(auxiliaryDataHash());
+    m.add(auxiliaryDataMap());
+    m.add(auxiliaryScripts());
+    m.add(babbageTransactionOutput());
+    m.add(bigInt());
     m.add(block());
     m.add(blockBody(pv));
+    m.add(blockNumber());
+    m.add(bootstrapWitness());
+    m.add(boundedBytes());
     m.add(certificate());
-    m.add(certificates());
+    m.add(coin());
+    m.add(committeeColdCredential());
+    m.add(committeeHotCredential());
+    m.add(constitution());
     m.add(costModels());
     m.add(credential());
+    m.add(data());
     m.add(datumOption());
+    m.add(dnsName());
     m.add(drep());
+    m.add(drepCredential());
+    m.add(drepVotingThresholds());
+    m.add(ebAnnouncement());
+    m.add(epoch());
+    m.add(exUnitPrices());
+    m.add(exUnits());
     m.add(govAction());
+    m.add(govActionId());
+    m.add(guardrailsScriptHash());
+    m.add(hash28());
+    m.add(hash32());
     m.add(header());
     m.add(headerBody());
+    m.add(ipv4());
+    m.add(ipv6());
+    m.add(kesPeriod());
+    m.add(kesVkey());
+    m.add(language());
+    m.add(majorProtocolVersion());
+    m.add(metadata());
+    m.add(metadatum());
+    m.add(mint());
     m.add(nativeScript());
+    m.add(networkId());
+    m.add(nonnegativeInterval());
+    m.add(nonzeroInt64());
+    m.add(operationalCert());
     m.add(plutusData());
+    m.add(plutusV1Script());
+    m.add(plutusV2Script());
+    m.add(plutusV3Script());
+    m.add(policyId());
+    m.add(poolKeyhash());
+    m.add(poolMetadata());
+    m.add(poolVotingThresholds());
+    m.add(positiveCoin());
     m.add(proposalProcedure());
-    m.add(proposalProcedures());
     m.add(protocolParamUpdate());
+    m.add(protocolVersion());
     m.add(redeemers());
     m.add(relay());
+    m.add(rewardAccountRule());
     m.add(script());
+    m.add(scriptDataHash());
+    m.add(scriptHash());
+    m.add(signature());
+    m.add(slot());
+    m.add(stakeCredential());
     m.add(subTransactionBody());
     m.add(transaction());
     m.add(transactionBody());
+    m.add(transactionId());
     m.add(transactionInput());
     m.add(transactionOutput());
     m.add(transactionWitnessSet());
+    m.add(unitInterval());
+    m.add(url());
     m.add(value());
+    m.add(vkey());
+    m.add(vkeywitness());
+    m.add(voteRule());
+    m.add(voter());
     m.add(votingProcedure());
     m.add(votingProcedures());
+    m.add(vrfKeyhash());
+    m.add(vrfVkey());
+    m.add(withdrawals());
     return m;
   }
 
@@ -857,5 +927,760 @@ final class DijkstraCborDatasetMappings {
           return null;
         },
         REJECTS);
+  }
+
+  // ---- leaf and sub-component rules ----------------------------------------------------------
+
+  private static RuleMapping constrPlutusData() {
+    return decodeOnlyViaTx(
+        "%constr<plutus_data>",
+        TX_ENTRY + ", witness set key 4 (ledger-conway ConwayTx.java:1782)",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0xC0) {
+            throw new CborException("%constr<plutus_data> must be a CBOR tag");
+          }
+          return txWithWitnessSet(map(uint(4), arr(in)));
+        });
+  }
+
+  private static RuleMapping multiassetPositiveCoin() {
+    return decodeOnlyViaTx(
+        "%multiasset<positive_coin>",
+        TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395)",
+        NO_ENCODER,
+        in -> txWithBody(bodyWithOutput(arr(bstr(H29), arr(uint(0), in)))));
+  }
+
+  private static RuleMapping addrKeyhash() {
+    return decodeOnlyViaTx(
+        "addr_keyhash",
+        TX_ENTRY + ", ConwayCbor.readCredential (ledger-conway :143) via certificate tag 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(2), arr(uint(0), in), bstr(H28))))));
+  }
+
+  private static RuleMapping address() {
+    return decodeOnlyViaTx(
+        "address",
+        TX_ENTRY + ", Addresses.outputAddressViolation (ledger-conway :110) via output 0",
+        NO_ENCODER,
+        in -> {
+          CborReader r = new CborReader(MemorySegment.ofArray(in));
+          byte[] bytes = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          String violation = Addresses.outputAddressViolation(bytes, TxEnvelope.DIJKSTRA_DECODER_VERSION);
+          if (violation != null) {
+            throw new IllegalStateException(violation);
+          }
+          return txWithBody(bodyWithOutput(arr(in, uint(0))));
+        });
+  }
+
+  private static RuleMapping alonzoTransactionOutput() {
+    return decodeOnlyViaTx(
+        "alonzo_transaction_output",
+        TX_ENTRY + ", ConwayOutputCodec.decodeSizedOutput (ledger-conway :125, array form)",
+        NO_ENCODER,
+        in -> {
+          if (in.length > 0 && (in[0] & 0xE0) == 0xA0) {
+            throw new IllegalStateException("alonzo_transaction_output must be array form");
+          }
+          return txWithBody(bodyWithOutput(in));
+        });
+  }
+
+  private static RuleMapping anchorRule() {
+    return governance(
+        "anchor",
+        GOV_ENTRY + " -> decodeProposalProcedure (:417)",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(20, arr(arr(uint(0), bstr(H29), arr(uint(6)), in)))));
+  }
+
+  private static RuleMapping assetName() {
+    return decodeOnlyViaTx(
+        "asset_name",
+        TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395) via body key 9",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(9, map(bstr(H28), map(in, uint(1))))));
+  }
+
+  private static RuleMapping auxiliaryDataArray() {
+    return decodeOnlyViaTx(
+        "auxiliary_data_array",
+        TX_ENTRY + ", aux slot read at decoder version 12 (DijkstraTx.java:190)",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0x80) {
+            throw new IllegalStateException("auxiliary_data_array must be a CBOR array");
+          }
+          return txWithAuxiliaryData(in);
+        });
+  }
+
+  private static RuleMapping auxiliaryDataHash() {
+    return decodeOnlyViaTx(
+        "auxiliary_data_hash",
+        TX_ENTRY + ", ConwayTx.decodeBody0 (ledger-conway :823) via body key 7",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(7, in)));
+  }
+
+  private static RuleMapping auxiliaryDataMap() {
+    return decodeOnlyViaTx(
+        "auxiliary_data_map",
+        TX_ENTRY + ", aux slot read at decoder version 12 (DijkstraTx.java:190)",
+        NO_ENCODER,
+        in -> {
+          CborReader r = new CborReader(MemorySegment.ofArray(in));
+          if (r.peekMajorType() != 6 || r.readTag() != 259) {
+            throw new IllegalStateException("auxiliary_data_map must be #6.259");
+          }
+          return txWithAuxiliaryData(in);
+        });
+  }
+
+  private static RuleMapping auxiliaryScripts() {
+    return decodeOnlyViaTx(
+        "auxiliary_scripts",
+        TX_ENTRY + ", TxAuxDataGrammar (cbor TxAuxDataGrammar.java:50)",
+        NO_ENCODER,
+        in -> txWithAuxiliaryData(arr(EMPTY_MAP, in)));
+  }
+
+  private static RuleMapping babbageTransactionOutput() {
+    return decodeOnlyViaTx(
+        "babbage_transaction_output",
+        TX_ENTRY + ", ConwayOutputCodec.decodeSizedOutput (ledger-conway :125, map form)",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0xA0) {
+            throw new IllegalStateException("babbage_transaction_output must be map form");
+          }
+          return txWithBody(bodyWithOutput(in));
+        });
+  }
+
+  private static RuleMapping bigInt() {
+    return decodeOnlyViaTx(
+        "big_int",
+        TX_ENTRY + ", PlutusDataGrammar (cbor PlutusDataGrammar.java:40) via witness set key 4",
+        NO_ENCODER,
+        in -> {
+          CborReader r = new CborReader(MemorySegment.ofArray(in));
+          int mt = r.peekMajorType();
+          if (mt == 6) {
+            long tag = r.readTag();
+            if (tag != 2 && tag != 3) {
+              throw new CborException("big_int tag must be 2 or 3");
+            }
+          } else if (mt != 0 && mt != 1) {
+            throw new CborException("big_int must be an integer or bignum");
+          }
+          return txWithWitnessSet(map(uint(4), arr(in)));
+        });
+  }
+
+  private static RuleMapping blockNumber() {
+    return RuleMapping.decodeOnly(
+        "block_number",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:335"
+            + " (read -> blockNo)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithBodyField(0, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping bootstrapWitness() {
+    return decodeOnlyViaTx(
+        "bootstrap_witness",
+        TX_ENTRY + ", ConwayTx.decodeBootstrapWitnesses (ledger-conway :2063) via witness key 2",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(2), arr(in))));
+  }
+
+  private static RuleMapping boundedBytes() {
+    return decodeOnlyViaTx(
+        "bounded_bytes",
+        TX_ENTRY + ", PlutusDataGrammar (cbor PlutusDataGrammar.java:40) via witness set key 4",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0x40) {
+            throw new CborException("bounded_bytes must be a byte string");
+          }
+          return txWithWitnessSet(map(uint(4), arr(in)));
+        });
+  }
+
+  private static RuleMapping coin() {
+    return decodeOnlyViaTx(
+        "coin",
+        TX_ENTRY + ", ConwayOutputCodec.decodeValue (ledger-conway :346) via output 0",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0x00) {
+            throw new CborException("coin must be an unsigned integer");
+          }
+          return txWithBody(bodyWithOutput(arr(bstr(H29), in)));
+        });
+  }
+
+  private static RuleMapping committeeColdCredential() {
+    return decodeOnlyViaTx(
+        "committee_cold_credential",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 14",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(14), in, keyHashCredential())))));
+  }
+
+  private static RuleMapping committeeHotCredential() {
+    return decodeOnlyViaTx(
+        "committee_hot_credential",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 14",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(14), keyHashCredential(), in)))));
+  }
+
+  private static RuleMapping constitution() {
+    return governance(
+        "constitution",
+        GOV_ENTRY + " -> decodeGovAction (:470, new_constitution)",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(DijkstraDatasetWrappers.proposalProcedure(arr(uint(5), NIL, in))))));
+  }
+
+  private static RuleMapping data() {
+    return decodeOnlyViaTx(
+        "data",
+        TX_ENTRY + ", ConwayOutputCodec.decodeDatumOption (ledger-conway :150) via output key 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWithOutput(outputWith(2, arr(uint(1), in)))));
+  }
+
+  private static RuleMapping dnsName() {
+    return decodeOnlyViaTx(
+        "dns_name",
+        TX_ENTRY + ", ConwayTx.decodeRelay (ledger-conway :1236) via single_host_name relay",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(poolRegistrationWithRelay(arr(uint(1), NIL, in))))));
+  }
+
+  private static RuleMapping drepCredential() {
+    return decodeOnlyViaTx(
+        "drep_credential",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 16",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(16), in, uint(0), NIL)))));
+  }
+
+  private static RuleMapping drepVotingThresholds() {
+    return decodeOnlyViaTx(
+        "drep_voting_thresholds",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:50) key 26",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(26), in)))))));
+  }
+
+  private static RuleMapping ebAnnouncement() {
+    return RuleMapping.decodeOnly(
+        "eb_announcement",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:392"
+            + " (read -> eb_references_announcement)",
+        NO_ENCODER,
+        input -> {
+          byte[] item = oneItem(input);
+          if (item.length == 1 && (item[0] & 0xFF) == 0xF6) {
+            throw new IllegalStateException("nil is the absent slot, not an eb_announcement");
+          }
+          CborReader r = new CborReader(MemorySegment.ofArray(headerWithBodyField(11, item)));
+          PraosHeaderCodec.read(r, BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
+          if (r.hasRemaining()) {
+            throw new CborException("trailing bytes after header");
+          }
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping epoch() {
+    return decodeOnlyViaTx(
+        "epoch",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 4",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(4), bstr(H28), in)))));
+  }
+
+  private static RuleMapping exUnitPrices() {
+    return decodeOnlyViaTx(
+        "ex_unit_prices",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:50) key 19",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(19), in)))))));
+  }
+
+  private static RuleMapping exUnits() {
+    return decodeOnlyViaTx(
+        "ex_units",
+        TX_ENTRY + ", ConwayTx.decodeRedeemers (ledger-conway :1919) via witness set key 5",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(5), map(arr(uint(0), uint(0)), arr(uint(0), in)))));
+  }
+
+  private static RuleMapping govActionId() {
+    return governance(
+        "gov_action_id",
+        GOV_ENTRY + " -> decodeVotingProceduresWithAnchors (:441)",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(19, map(arr(uint(0), bstr(H28)), map(in, arr(uint(0), NIL))))));
+  }
+
+  private static RuleMapping guardrailsScriptHash() {
+    return governance(
+        "guardrails_script_hash",
+        GOV_ENTRY + " -> decodeGovAction (:470, new_constitution)",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 1 && (in[0] & 0xFF) == 0xF6) {
+            throw new IllegalStateException("nil is the absent slot, not a guardrails_script_hash");
+          }
+          return txWithBody(
+              bodyWith(
+                  20,
+                  arr(
+                      DijkstraDatasetWrappers.proposalProcedure(
+                          arr(uint(5), NIL, arr(anchor(), in))))));
+        });
+  }
+
+  private static RuleMapping hash28() {
+    return decodeOnlyViaTx(
+        "hash28",
+        TX_ENTRY + ", ConwayCbor.readCredential (ledger-conway :143) via certificate tag 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(2), arr(uint(0), in), bstr(H28))))));
+  }
+
+  private static RuleMapping hash32() {
+    return decodeOnlyViaTx(
+        "hash32",
+        TX_ENTRY + ", ConwayTx.decodeBody0 (ledger-conway :823) via body key 7",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(7, in)));
+  }
+
+  private static RuleMapping ipv4() {
+    return decodeOnlyViaTx(
+        "ipv4",
+        TX_ENTRY + ", ConwayTx.decodeRelay (ledger-conway :1236) via single_host_addr relay",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 1 && (in[0] & 0xFF) == 0xF6) {
+            throw new IllegalStateException("nil is the absent slot, not an ipv4");
+          }
+          return txWithBody(
+              bodyWith(4, arr(poolRegistrationWithRelay(arr(uint(0), NIL, in, NIL)))));
+        });
+  }
+
+  private static RuleMapping ipv6() {
+    return decodeOnlyViaTx(
+        "ipv6",
+        TX_ENTRY + ", ConwayTx.decodeRelay (ledger-conway :1236) via single_host_addr relay",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 1 && (in[0] & 0xFF) == 0xF6) {
+            throw new IllegalStateException("nil is the absent slot, not an ipv6");
+          }
+          return txWithBody(
+              bodyWith(4, arr(poolRegistrationWithRelay(arr(uint(0), NIL, NIL, in)))));
+        });
+  }
+
+  private static RuleMapping kesPeriod() {
+    return RuleMapping.decodeOnly(
+        "kes_period",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:367"
+            + " (read -> kesPeriod)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithOcertField(2, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping kesVkey() {
+    return RuleMapping.decodeOnly(
+        "kes_vkey",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:365"
+            + " (read -> hotVkey)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithOcertField(0, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping language() {
+    return decodeOnlyViaTx(
+        "language",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:50) key 18",
+        NO_ENCODER,
+        in -> {
+          CborReader r = new CborReader(MemorySegment.ofArray(in));
+          if (r.peekMajorType() != 0) {
+            throw new CborException("language must be an unsigned integer");
+          }
+          long lang = r.readUInt();
+          if (lang < 0 || lang > 3) {
+            throw new IllegalStateException("unknown Plutus language in Dijkstra: " + lang);
+          }
+          return txWithBody(
+              bodyWith(
+                  20,
+                  arr(
+                      DijkstraDatasetWrappers.proposalProcedure(
+                          parameterChange(map(uint(18), map(in, arr(uint(1)))))))));
+        });
+  }
+
+  private static RuleMapping majorProtocolVersion() {
+    return governance(
+        "major_protocol_version",
+        GOV_ENTRY + " -> decodeGovAction (:470, hard_fork_initiation_action)",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            arr(uint(1), NIL, arr(in, uint(0))))))));
+  }
+
+  private static RuleMapping metadata() {
+    return decodeOnlyViaTx(
+        "metadata",
+        TX_ENTRY + ", ConwayTx.walkMetadata (ledger-conway :389)",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 0 || (in[0] & 0xE0) != 0xA0) {
+            throw new IllegalStateException("metadata must be a CBOR map");
+          }
+          return txWithAuxiliaryData(in);
+        });
+  }
+
+  private static RuleMapping metadatum() {
+    return decodeOnlyViaTx(
+        "metadatum",
+        TX_ENTRY + ", ConwayTx.walkMetadataLeaves (ledger-conway :412)",
+        NO_ENCODER,
+        in -> txWithAuxiliaryData(map(uint(0), in)));
+  }
+
+  private static RuleMapping mint() {
+    return decodeOnlyViaTx(
+        "mint",
+        TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395) via body key 9",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(9, in)));
+  }
+
+  private static RuleMapping networkId() {
+    return decodeOnlyViaTx(
+        "network_id",
+        TX_ENTRY + ", ConwayTx.decodeBody0 (ledger-conway :843) via body key 15",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(15, in)));
+  }
+
+  private static RuleMapping nonnegativeInterval() {
+    return decodeOnlyViaTx(
+        "nonnegative_interval",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:114) key 9",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(9), in)))))));
+  }
+
+  private static RuleMapping nonzeroInt64() {
+    return decodeOnlyViaTx(
+        "nonzero_int64",
+        TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395) via body key 9",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(9, map(bstr(H28), map(bstr(new byte[0]), in)))));
+  }
+
+  private static RuleMapping operationalCert() {
+    return RuleMapping.decodeOnly(
+        "operational_cert",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:364"
+            + " (read -> operational_cert)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithBodyField(8, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping plutusV1Script() {
+    return decodeOnlyViaTx(
+        "plutus_v1_script",
+        TX_ENTRY + ", ConwayTx.decodeWitnessSet (ledger-conway :1765) via witness key 3",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(3), arr(in))));
+  }
+
+  private static RuleMapping plutusV2Script() {
+    return decodeOnlyViaTx(
+        "plutus_v2_script",
+        TX_ENTRY + ", ConwayTx.decodeWitnessSet (ledger-conway :1809) via witness key 6",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(6), arr(in))));
+  }
+
+  private static RuleMapping plutusV3Script() {
+    return decodeOnlyViaTx(
+        "plutus_v3_script",
+        TX_ENTRY + ", ConwayTx.decodeWitnessSet (ledger-conway :1810) via witness key 7",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(7), arr(in))));
+  }
+
+  private static RuleMapping policyId() {
+    return decodeOnlyViaTx(
+        "policy_id",
+        TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395) via body key 9",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(9, map(in, map(bstr(new byte[0]), uint(1))))));
+  }
+
+  private static RuleMapping poolKeyhash() {
+    return decodeOnlyViaTx(
+        "pool_keyhash",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(2), keyHashCredential(), in)))));
+  }
+
+  private static RuleMapping poolMetadata() {
+    return decodeOnlyViaTx(
+        "pool_metadata",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 3",
+        NO_ENCODER,
+        in -> {
+          if (in.length == 1 && (in[0] & 0xFF) == 0xF6) {
+            throw new IllegalStateException("nil is the absent slot, not a pool_metadata");
+          }
+          return txWithBody(bodyWith(4, arr(poolRegistrationWithField(9, in))));
+        });
+  }
+
+  private static RuleMapping poolVotingThresholds() {
+    return decodeOnlyViaTx(
+        "pool_voting_thresholds",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:50) key 25",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(25), in)))))));
+  }
+
+  private static RuleMapping positiveCoin() {
+    return decodeOnlyViaTx(
+        "positive_coin",
+        TX_ENTRY + ", ConwayTx.decodeBody0 (ledger-conway :913) via body key 22",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(22, in)));
+  }
+
+  private static RuleMapping protocolVersion() {
+    return governance(
+        "protocol_version",
+        GOV_ENTRY + " -> decodeGovAction (:470, hard_fork_initiation_action)",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(20, arr(DijkstraDatasetWrappers.proposalProcedure(arr(uint(1), NIL, in))))));
+  }
+
+  private static RuleMapping rewardAccountRule() {
+    return decodeOnlyViaTx(
+        "reward_account",
+        TX_ENTRY + ", ConwayTx.readPoolRewardAccount (ledger-conway :2006) via certificate tag 3",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(poolRegistrationWithField(6, in)))));
+  }
+
+  private static RuleMapping scriptDataHash() {
+    return decodeOnlyViaTx(
+        "script_data_hash",
+        TX_ENTRY + ", ConwayTx.decodeBody0 (ledger-conway :836) via body key 11",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(11, in)));
+  }
+
+  private static RuleMapping scriptHash() {
+    return decodeOnlyViaTx(
+        "script_hash",
+        TX_ENTRY + ", ConwayCbor.readCredential (ledger-conway :143) via certificate tag 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(2), arr(uint(1), in), bstr(H28))))));
+  }
+
+  private static RuleMapping signature() {
+    return decodeOnlyViaTx(
+        "signature",
+        TX_ENTRY + ", ConwayTx.decodeVkeyWitnesses (ledger-conway :2033) via witness key 0",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(0), arr(arr(bstr(H32), in)))));
+  }
+
+  private static RuleMapping slot() {
+    return RuleMapping.decodeOnly(
+        "slot",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:336"
+            + " (read -> slot)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithBodyField(1, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping stakeCredential() {
+    return decodeOnlyViaTx(
+        "stake_credential",
+        TX_ENTRY + ", ConwayCbor.readCredential (ledger-conway :143) via certificate tag 2",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(arr(uint(2), in, bstr(H28))))));
+  }
+
+  private static RuleMapping transactionId() {
+    return decodeOnlyViaTx(
+        "transaction_id",
+        TX_ENTRY + ", ConwayTx.decodeInputs (ledger-conway :1677) via body key 0",
+        NO_ENCODER,
+        in -> txWithBody(bodyWithInput(arr(in, uint(0)))));
+  }
+
+  private static RuleMapping unitInterval() {
+    return decodeOnlyViaTx(
+        "unit_interval",
+        GOV_ENTRY + " -> PParamUpdateGrammar (cbor PParamUpdateGrammar.java:50) key 10",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    20,
+                    arr(
+                        DijkstraDatasetWrappers.proposalProcedure(
+                            parameterChange(map(uint(10), in)))))));
+  }
+
+  private static RuleMapping url() {
+    return governance(
+        "url",
+        GOV_ENTRY + " -> decodeProposalProcedure (:417)",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(20, arr(arr(uint(0), bstr(H29), arr(uint(6)), arr(in, bstr(H32)))))));
+  }
+
+  private static RuleMapping vkey() {
+    return decodeOnlyViaTx(
+        "vkey",
+        TX_ENTRY + ", ConwayTx.decodeVkeyWitnesses (ledger-conway :2033) via witness key 0",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(0), arr(arr(in, bstr(fill(64, 0x41)))))));
+  }
+
+  private static RuleMapping vkeywitness() {
+    return decodeOnlyViaTx(
+        "vkeywitness",
+        TX_ENTRY + ", ConwayTx.decodeVkeyWitnesses (ledger-conway :2033) via witness key 0",
+        NO_ENCODER,
+        in -> txWithWitnessSet(map(uint(0), arr(in))));
+  }
+
+  private static RuleMapping voteRule() {
+    return governance(
+        "vote",
+        GOV_ENTRY + " -> decodeVotingProceduresWithAnchors (:441)",
+        NO_ENCODER,
+        in ->
+            txWithBody(
+                bodyWith(
+                    19, map(arr(uint(0), bstr(H28)), map(arr(bstr(H32), uint(0)), arr(in, NIL))))));
+  }
+
+  private static RuleMapping voter() {
+    return governance(
+        "voter",
+        GOV_ENTRY + " -> decodeVotingProceduresWithAnchors (:441)",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(19, map(in, map(arr(bstr(H32), uint(0)), arr(uint(0), NIL))))));
+  }
+
+  private static RuleMapping vrfKeyhash() {
+    return decodeOnlyViaTx(
+        "vrf_keyhash",
+        TX_ENTRY + ", ConwayTx.decodeCertificates (ledger-conway :822) via certificate tag 3",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(4, arr(poolRegistrationWithField(2, in)))));
+  }
+
+  private static RuleMapping vrfVkey() {
+    return RuleMapping.decodeOnly(
+        "vrf_vkey",
+        "network-protocols/src/main/java/com/zw3rk/bean/network/protocols/chainsync/PraosHeaderCodec.java:345"
+            + " (read -> vrfVkey)",
+        NO_ENCODER,
+        input -> {
+          BlockHeader.decodeDijkstra(headerWithBodyField(4, oneItem(input)));
+          return null;
+        },
+        REJECTS);
+  }
+
+  private static RuleMapping withdrawals() {
+    return decodeOnlyViaTx(
+        "withdrawals",
+        TX_ENTRY + ", ConwayTx.sumWithdrawals (ledger-conway :1341) via body key 5",
+        NO_ENCODER,
+        in -> txWithBody(bodyWith(5, in)));
   }
 }

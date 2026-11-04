@@ -108,12 +108,12 @@ class CborNormalizerTest {
   }
 
   @Test
-  void rationalsAreReducedToLowestTerms() {
-    norm("d8 1e 82 04 0c", "d8 1e 82 01 03");
-    norm("d8 1e 82 06 09", "d8 1e 82 02 03");
-    norm("d8 1e 82 21 06", "d8 1e 82 20 03");
-    norm("d8 1e 82 00 05", "d8 1e 82 00 01");
-    norm("d8 1e 9f 0a 18 1e ff", "d8 1e 82 01 03");
+  void rationalsNormaliseShapeWithoutAlteringTerms() {
+    unchanged("d8 1e 82 04 0c");
+    unchanged("d8 1e 82 06 09");
+    unchanged("d8 1e 82 21 06");
+    unchanged("d8 1e 82 00 05");
+    norm("d8 1e 9f 0a 18 1e ff", "d8 1e 82 0a 18 1e");
     unchanged("d8 1e 82 03 05");
   }
 

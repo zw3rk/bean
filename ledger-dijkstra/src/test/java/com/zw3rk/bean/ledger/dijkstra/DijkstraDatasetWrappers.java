@@ -166,17 +166,52 @@ final class DijkstraDatasetWrappers {
 
   /** A pool registration certificate whose {@code relays} is {@code [relay]}. */
   static byte[] poolRegistrationWithRelay(byte[] relay) {
-    return arr(
-        uint(3),
-        bstr(H28), // operator
-        bstr(H32), // vrf_keyhash
-        uint(0), // pledge
-        uint(0), // cost
-        new byte[] {(byte) 0xd8, 0x1e, (byte) 0x82, 0x00, 0x01}, // margin #6.30([0, 1])
-        bstr(H29), // reward_account
-        EMPTY_ARRAY, // pool_owners
-        arr(relay), // relays
-        NIL); // pool_metadata
+    return poolRegistrationWithField(8, arr(relay));
+  }
+
+  /** A 10-field pool registration certificate (tag 3) with field {@code index} replaced. */
+  static byte[] poolRegistrationWithField(int index, byte[] value) {
+    byte[][] fields = {
+      uint(3),
+      bstr(H28), // operator
+      bstr(H32), // vrf_keyhash
+      uint(0), // pledge
+      uint(0), // cost
+      new byte[] {(byte) 0xd8, 0x1e, (byte) 0x82, 0x00, 0x01}, // margin #6.30([0, 1])
+      bstr(H29), // reward_account
+      EMPTY_ARRAY, // pool_owners
+      EMPTY_ARRAY, // relays
+      NIL // pool_metadata
+    };
+    fields[index] = value;
+    return arr(fields);
+  }
+
+  /** A 12-field Dijkstra header with {@code header_body} field {@code index} replaced. */
+  static byte[] headerWithBodyField(int index, byte[] value) {
+    byte[][] fields = {
+      uint(1), // block_number
+      uint(2), // slot
+      NIL, // prev_hash
+      bstr(H32), // issuer_vkey
+      bstr(H32), // vrf_vkey
+      arr(bstr(fill(64, 0x43)), bstr(fill(80, 0x44))), // vrf_cert
+      uint(1), // block_body_size
+      bstr(H32), // block_body_hash
+      arr(bstr(H32), uint(0), uint(0), bstr(fill(64, 0x47))), // operational_cert
+      arr(uint(12), uint(0)), // protocol_version
+      new byte[] {(byte) 0xf4}, // block_body_contains_leios_cert = false
+      NIL // eb_announcement
+    };
+    fields[index] = value;
+    return arr(arr(fields), bstr(fill(448, 0x4b)));
+  }
+
+  /** A 12-field Dijkstra header with {@code operational_cert} field {@code index} replaced. */
+  static byte[] headerWithOcertField(int index, byte[] value) {
+    byte[][] ocert = {bstr(H32), uint(0), uint(0), bstr(fill(64, 0x47))};
+    ocert[index] = value;
+    return headerWithBodyField(8, arr(ocert));
   }
 
   /** A parameter-change {@code gov_action} carrying {@code update}. */

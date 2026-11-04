@@ -99,17 +99,20 @@ final class ReportWriter {
 
   /** The seven README counters of one rule, in README order. */
   static int[] counts(RuleResult r) {
-    int valid = r.total("valid", true);
-    int zap0 = r.total("invalid-zap-0", true);
+    int valid = r.total("valid", true) + r.total("manual-valid", true);
+    int validAgree = r.agree("valid", true) + r.agree("manual-valid", true);
+    int zap0 = r.total("invalid-zap-0", true) + r.total("manual-invalid", true);
+    int zap0Agree = r.agree("invalid-zap-0", true) + r.agree("manual-invalid", true);
     int zapAll = r.total("invalid-zap-", false);
+    int zapAllAgree = r.agree("invalid-zap-", false);
     return new int[] {
       valid + zap0,
       valid,
-      r.agree("valid", true),
+      validAgree,
       zap0,
-      r.agree("invalid-zap-0", true),
-      zapAll - zap0,
-      r.agree("invalid-zap-", false) - r.agree("invalid-zap-0", true)
+      zap0Agree,
+      zapAll - r.total("invalid-zap-0", true),
+      zapAllAgree - r.agree("invalid-zap-0", true)
     };
   }
 

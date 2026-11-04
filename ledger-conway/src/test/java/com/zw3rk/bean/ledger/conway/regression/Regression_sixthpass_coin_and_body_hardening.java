@@ -98,17 +98,15 @@ final class Regression_sixthpass_coin_and_body_hardening {
   // ---- HIGH-02: donation (the real accept-invalid) --------------------------------------------
 
   @Test
-  void donationAtTwoPow63IsRejected() {
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWithCoinKey(22, TWO_POW_63)));
-    assertTrue(e.getMessage().contains("donation"), e.getMessage());
+  void donationAtTwoPow63IsKeptAsRawBits() {
+    var tx = ConwayTx.decodeBody(bodyWithCoinKey(22, TWO_POW_63));
+    assertEquals(Long.MIN_VALUE, tx.donation());
   }
 
   @Test
-  void donationAtUint64MaxIsRejected() {
-    assertThrows(
-        IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWithCoinKey(22, UINT64_MAX)));
+  void donationAtUint64MaxIsKeptAsRawBits() {
+    var tx = ConwayTx.decodeBody(bodyWithCoinKey(22, UINT64_MAX));
+    assertEquals(-1L, tx.donation());
   }
 
   @Test
@@ -117,13 +115,12 @@ final class Regression_sixthpass_coin_and_body_hardening {
     assertEquals(0L, ConwayTx.decodeBody(bodyWithCoinKey(22, BigInteger.ZERO)).donation());
   }
 
-  // ---- HIGH-02: fee + total_collateral (both reject; consistency) ------------------------------
+  // ---- HIGH-02: fee + total_collateral (both kept as raw unsigned 64-bit bits) ------------------
 
   @Test
-  void feeAtTwoPow63IsRejected() {
-    IllegalStateException e =
-        assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWithFee(TWO_POW_63)));
-    assertTrue(e.getMessage().contains("fee"), e.getMessage());
+  void feeAtTwoPow63IsKeptAsRawBits() {
+    var tx = ConwayTx.decodeBody(bodyWithFee(TWO_POW_63));
+    assertEquals(Long.MIN_VALUE, tx.fee());
   }
 
   @Test

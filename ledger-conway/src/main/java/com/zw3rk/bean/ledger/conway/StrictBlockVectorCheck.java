@@ -177,15 +177,23 @@ public final class StrictBlockVectorCheck {
 
   /**
    * Assert every element of the {@code invalid_transactions} array (a list of {@code
-   * transaction_index}) is in {@code [0, bodyCount)}, reading each index at its full signed range
-   * (the node's {@code [Int]}).
+   * transaction_index}) is in {@code [0, bodyCount)} and strictly increasing, reading each index at
+   * its full signed range (the node's {@code [Int]} passed to {@code alignedValidFlags}, which
+   * requires {@code x >= prev + 1}).
    */
   private static void checkArrayIndicesInRange(byte[] arraySegment, long bodyCount, String what) {
     CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
     long n = r.readArrayHeader();
     boolean indefinite = n < 0;
+    long prev = -1;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      requireInRange(r.readInt(), bodyCount, what);
+      long index = r.readInt();
+      requireInRange(index, bodyCount, what);
+      if (index <= prev) {
+        throw new CborException(
+            "Some " + what + " index (" + index + ") is not strictly increasing after " + prev);
+      }
+      prev = index;
     }
   }
 

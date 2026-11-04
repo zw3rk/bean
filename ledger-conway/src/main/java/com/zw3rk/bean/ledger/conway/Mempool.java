@@ -1462,7 +1462,8 @@ public final class Mempool {
   private final java.util.TreeMap<Long, Integer> expiryBuckets = new java.util.TreeMap<>();
 
   /** Held declared {@code invalid_before} bounds, bucketed (count per slot); max = lastKey. */
-  private final java.util.TreeMap<Long, Integer> startBuckets = new java.util.TreeMap<>();
+  private final java.util.TreeMap<Long, Integer> startBuckets =
+      new java.util.TreeMap<>(Long::compareUnsigned);
 
   /** First-admission slots, bucketed — the TTL twin of {@link #admittedAtSlot}; min = firstKey. */
   private final java.util.TreeMap<Long, Integer> admittedBuckets = new java.util.TreeMap<>();
@@ -6246,7 +6247,7 @@ public final class Mempool {
     if (!expiryBuckets.isEmpty() && now >= expiryBuckets.firstKey()) {
       return false;
     }
-    if (!startBuckets.isEmpty() && now < startBuckets.lastKey()) {
+    if (!startBuckets.isEmpty() && Long.compareUnsigned(now, startBuckets.lastKey()) < 0) {
       return false;
     }
     LinkedHashSet<String> removal = new LinkedHashSet<>();
@@ -6496,7 +6497,7 @@ public final class Mempool {
       declined(R1Decline.EXPIRY_MIN_TRIPPED);
       return false; // some held invalid_hereafter trips (slot >= end)
     }
-    if (!startBuckets.isEmpty() && now < startBuckets.lastKey()) {
+    if (!startBuckets.isEmpty() && Long.compareUnsigned(now, startBuckets.lastKey()) < 0) {
       declined(R1Decline.START_MAX_TRIPPED);
       return false; // some held invalid_before trips (slot < start — a slot regression)
     }

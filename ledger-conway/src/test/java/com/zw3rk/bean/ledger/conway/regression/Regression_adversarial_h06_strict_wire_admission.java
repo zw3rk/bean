@@ -29,14 +29,18 @@ import org.junit.jupiter.api.Test;
 final class Regression_adversarial_h06_strict_wire_admission {
 
   @Test
-  void defaultOffPreservesTheExistingAdmissionOutcome() {
+  void defaultOffStillRejectsZeroDonation() {
+    // ConwayTx.decodeBody enforces decodePositiveCoin (donation > 0) unconditionally on the
+    // verdict path, as cardano-node's body decoder does, so the gate's default-off posture no
+    // longer admits a zero donation; default-off preservation is covered by
+    // defaultOffStillAcceptsTheThreeElementPrototypeEnvelope below.
     assertFalse(StrictWireValidation.enforcementConfigured());
     Mempool mempool = Mempool.witnessesValid(1 << 20);
 
     assertInstanceOf(
-        Mempool.Accepted.class,
+        Mempool.Rejected.class,
         mempool.admit(standaloneDonation(0, 4)),
-        "the new strict-wire gate must not flip an existing accept decision by default");
+        "the verdict body decoder rejects a zero donation unconditionally");
   }
 
   @Test

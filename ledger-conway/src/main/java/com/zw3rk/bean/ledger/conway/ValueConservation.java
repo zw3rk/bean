@@ -84,6 +84,9 @@ public final class ValueConservation {
   public static long produced(Transaction tx, long keyDeposit) {
     // Overflow-checked (see consumed): an int64-overflowing produced sum cannot conserve, so
     // Math.addExact throws rather than wrapping mod 2^64 into a false balance.
+    if (tx.fee() < 0 || tx.donation() < 0) {
+      throw new ArithmeticException("coin >= 2^63 overflows signed long");
+    }
     Certificates c = tx.certificates();
     long produced = Math.addExact(tx.fee(), tx.donation());
     produced = Math.addExact(produced, c.explicitDeposits());

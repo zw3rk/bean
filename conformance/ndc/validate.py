@@ -54,6 +54,7 @@ SCHEMA_KEYWORDS = {
     "properties": "map",
     "$defs": "map",
     "additionalProperties": "schema",
+    "propertyNames": "schema",
     "items": "schema",
     "not": "schema",
     "if": "schema",
@@ -338,6 +339,10 @@ class Validator:
                             errs.append((child, "additional property not allowed"))
                         else:
                             self._v(val, inst[name], child, errs)
+            elif key == "propertyNames":
+                if isinstance(inst, dict):
+                    for name in inst:
+                        self._v(val, name, "%s/%s" % (ptr, _esc(name)), errs)
             elif key == "items":
                 if isinstance(inst, list):
                     for i, item in enumerate(inst):
@@ -499,7 +504,9 @@ def validate_file(path, schemas_dir, override=None, cache=None):
     errors = []
     if not isinstance(report, dict):
         return [("", "report must be a JSON object")]
-    if report.get("scenario") != sid:
+    if "scenario" in report and report.get("scenario") != sid:
+        errors.append(("/scenario", "is %s but the file's scenario id is %r" % (_short(report.get("scenario")), sid)))
+    elif "scenario" not in report and not (sid == "cbor-decoding" and report.get("version") == "2"):
         errors.append(("/scenario", "is %s but the file's scenario id is %r" % (_short(report.get("scenario")), sid)))
     if sid not in cache:
         with open(schema_path, encoding="utf-8") as f:

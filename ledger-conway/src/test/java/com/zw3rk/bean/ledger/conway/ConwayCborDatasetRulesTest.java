@@ -97,25 +97,158 @@ class ConwayCborDatasetRulesTest {
   /** rule -> {accepted sample, rejected sample}. */
   static Map<String, byte[][]> cases() {
     Map<String, byte[][]> c = new TreeMap<>();
+    c.put("%constr<plutus_data>", new byte[][] {hex("d87980"), hex("00")});
+    c.put(
+        "%multiasset<positive_coin>",
+        new byte[][] {
+          cat(hex("a1581c"), h28(0x41), hex("a1416101")),
+          cat(hex("a1581c"), h28(0x41), hex("a1416100"))
+        });
+    c.put(
+        "addr_keyhash",
+        new byte[][] {cat(hex("581c"), h28(0x42)), cat(hex("581b"), fill(0x42, 27))});
+    c.put("address", new byte[][] {cat(hex("581d60"), h28(0x43)), hex("4100")});
+    c.put(
+        "alonzo_transaction_output",
+        new byte[][] {
+          cat(hex("82581d60"), h28(0x44), hex("0a")),
+          cat(hex("a200581d60"), h28(0x44), hex("010a"))
+        });
+    c.put(
+        "anchor",
+        new byte[][] {cat(hex("8260"), h32(0x45)), cat(hex("8200"), h32(0x45))});
+    c.put(
+        "asset_name",
+        new byte[][] {hex("43616263"), cat(hex("5821"), fill(0x46, 33))});
     c.put("auxiliary_data", new byte[][] {hex("a10763616263"), hex("63616263")});
+    c.put("auxiliary_data_array", new byte[][] {hex("82a080"), hex("a0")});
+    c.put(
+        "auxiliary_data_hash",
+        new byte[][] {h32(0x47), cat(hex("581f"), fill(0x47, 31))});
+    c.put("auxiliary_data_map", new byte[][] {hex("d90103a0"), hex("a0")});
+    c.put(
+        "auxiliary_scripts",
+        new byte[][] {cat(hex("818200581c"), h28(0x48)), hex("81820900")});
+    c.put(
+        "babbage_transaction_output",
+        new byte[][] {
+          cat(hex("a200581d60"), h28(0x49), hex("010a")),
+          cat(hex("82581d60"), h28(0x49), hex("0a"))
+        });
+    c.put("big_int", new byte[][] {hex("182a"), hex("4100")});
     c.put("block", new byte[][] {block("80"), block("8180")});
+    c.put("block_number", new byte[][] {hex("07"), hex("20")});
+    c.put(
+        "bootstrap_witness",
+        new byte[][] {
+          cat(
+              hex("845820"),
+              fill(0x4a, 32),
+              hex("5840"),
+              fill(0x4b, 64),
+              hex("5820"),
+              fill(0x4c, 32),
+              hex("41a0")),
+          hex("8400000000")
+        });
+    c.put(
+        "bounded_bytes",
+        new byte[][] {hex("420102"), cat(hex("5841"), fill(0x4d, 65))});
     c.put(
         "certificate",
         new byte[][] {
           cat(hex("8200"), keyCredential(0x31)), cat(hex("821863"), keyCredential(0x31))
         });
+    c.put(
+        "certificates",
+        new byte[][] {cat(hex("818200"), keyCredential(0x4e)), hex("80")});
+    c.put("coin", new byte[][] {hex("1864"), hex("20")});
+    c.put(
+        "committee_cold_credential",
+        new byte[][] {keyCredential(0x4f), cat(hex("8202581c"), h28(0x4f))});
+    c.put(
+        "committee_hot_credential",
+        new byte[][] {keyCredential(0x50), cat(hex("8202581c"), h28(0x50))});
+    c.put(
+        "constitution",
+        new byte[][] {cat(hex("828260"), h32(0x51), hex("f6")), hex("81f6")});
     c.put("cost_models", new byte[][] {hex("a100820b15"), hex("a1008160")});
     c.put("credential", new byte[][] {keyCredential(0x32), cat(hex("8202581c"), h28(0x32))});
+    c.put("data", new byte[][] {hex("d8184100"), hex("d81840")});
     c.put(
         "datum_option",
         new byte[][] {cat(hex("8200"), h32(0x33)), cat(hex("8200581f"), fill(0x33, 31))});
+    c.put("dns_name", new byte[][] {hex("6b6578616d706c652e6f7267"), hex("00")});
     c.put("drep", new byte[][] {cat(hex("8201581c"), h28(0x34)), hex("8105")});
+    c.put(
+        "drep_credential",
+        new byte[][] {keyCredential(0x52), cat(hex("8202581c"), h28(0x52))});
+    c.put(
+        "drep_voting_thresholds",
+        new byte[][] {
+          hex(
+              "8ad81e820102d81e820102d81e820102d81e820102d81e820102"
+                  + "d81e820102d81e820102d81e820102d81e820102d81e820102"),
+          hex("81d81e820102")
+        });
+    c.put("epoch", new byte[][] {hex("05"), hex("20")});
+    c.put(
+        "ex_unit_prices",
+        new byte[][] {hex("82d81e820102d81e820102"), hex("81d81e820102")});
+    c.put("ex_units", new byte[][] {hex("820102"), hex("8101")});
     c.put(
         "gov_action",
         new byte[][] {cat(hex("8203"), hex("82"), h32(0x35), hex("07")), hex("8109")});
+    c.put(
+        "gov_action_id",
+        new byte[][] {cat(hex("82"), h32(0x53), hex("00")), hex("820000")});
+    c.put(
+        "guardrails_script_hash",
+        new byte[][] {cat(hex("581c"), h28(0x54)), hex("f6")});
+    c.put("hash28", new byte[][] {cat(hex("581c"), h28(0x55)), hex("4100")});
+    c.put("hash32", new byte[][] {h32(0x56), hex("4100")});
     c.put("header", new byte[][] {header(), hex("8100")});
     c.put("header_body", new byte[][] {headerBody(), hex("8100")});
+    c.put("ipv4", new byte[][] {hex("4401020304"), hex("43010203")});
+    c.put("ipv6", new byte[][] {cat(hex("50"), fill(0x57, 16)), hex("4401020304")});
+    c.put("kes_period", new byte[][] {hex("03"), hex("20")});
+    c.put("kes_vkey", new byte[][] {h32(0x58), hex("4100")});
+    c.put("language", new byte[][] {hex("00"), hex("09")});
+    c.put("major_protocol_version", new byte[][] {hex("0a"), hex("1863")});
+    c.put("metadata", new byte[][] {hex("a1016161"), hex("a1616101")});
+    c.put("metadatum", new byte[][] {hex("63616263"), hex("f6")});
+    c.put(
+        "mint",
+        new byte[][] {
+          cat(hex("a1581c"), h28(0x59), hex("a1416101")),
+          cat(hex("a1581c"), h28(0x59), hex("a1416100"))
+        });
     c.put("native_script", new byte[][] {cat(hex("8200581c"), h28(0x36)), hex("820900")});
+    c.put("network_id", new byte[][] {hex("00"), hex("02")});
+    c.put(
+        "nonnegative_interval",
+        new byte[][] {hex("d81e820102"), hex("d81e820100")});
+    c.put("nonzero_int64", new byte[][] {hex("20"), hex("00")});
+    c.put(
+        "operational_cert",
+        new byte[][] {
+          cat(hex("84"), h32(0x5a), hex("01025840"), fill(0x5b, 64)), hex("8100")
+        });
+    c.put("plutus_v1_script", new byte[][] {hex("420102"), hex("00")});
+    c.put("plutus_v2_script", new byte[][] {hex("420102"), hex("00")});
+    c.put("plutus_v3_script", new byte[][] {hex("420102"), hex("00")});
+    c.put("policy_id", new byte[][] {cat(hex("581c"), h28(0x5c)), hex("4100")});
+    c.put("pool_keyhash", new byte[][] {cat(hex("581c"), h28(0x5d)), hex("4100")});
+    c.put(
+        "pool_metadata",
+        new byte[][] {cat(hex("8260"), h32(0x5e)), hex("8160")});
+    c.put(
+        "pool_voting_thresholds",
+        new byte[][] {
+          hex("85d81e820102d81e820102d81e820102d81e820102d81e820102"),
+          hex("81d81e820102")
+        });
+    c.put("positive_coin", new byte[][] {hex("01"), hex("00")});
     c.put(
         "proposal_procedure",
         new byte[][] {
@@ -136,14 +269,33 @@ class ConwayCborDatasetRulesTest {
               hex("20"),
               fill(0x38, 32))
         });
+    c.put(
+        "proposal_procedures",
+        new byte[][] {
+          cat(hex("818400581de1"), h28(0x5f), hex("81068260"), h32(0x60)), hex("80")
+        });
     c.put("protocol_param_update", new byte[][] {hex("a100182c"), hex("a1149f0102ff")});
+    c.put("protocol_version", new byte[][] {hex("820a00"), hex("82186300")});
     c.put("redeemer", new byte[][] {hex("84010207820304"), hex("84090207820304")});
     c.put("redeemers", new byte[][] {hex("a18201028205820304"), hex("a18209008200820000")});
     c.put("relay", new byte[][] {hex("82026b" + "6578616d706c652e6f7267"), hex("820200")});
+    c.put(
+        "reward_account",
+        new byte[][] {cat(hex("581de1"), h28(0x61)), hex("4100")});
     // (-) sample: an unknown script type; the transaction-part walk refuses the script_ref.
     c.put("script", new byte[][] {hex("8201410a"), hex("8209410a")});
+    c.put("script_data_hash", new byte[][] {h32(0x62), hex("4100")});
+    c.put("script_hash", new byte[][] {cat(hex("581c"), h28(0x63)), hex("4100")});
+    c.put(
+        "signature",
+        new byte[][] {cat(hex("5840"), fill(0x64, 64)), hex("4100")});
+    c.put("slot", new byte[][] {hex("09"), hex("20")});
+    c.put(
+        "stake_credential",
+        new byte[][] {keyCredential(0x65), cat(hex("8202581c"), h28(0x65))});
     c.put("transaction", new byte[][] {tx(), hex("8100")});
     c.put("transaction_body", new byte[][] {ConwayCborDatasetWrappers.MIN_BODY, hex("a10080")});
+    c.put("transaction_id", new byte[][] {h32(0x66), hex("4100")});
     c.put(
         "transaction_input",
         new byte[][] {
@@ -161,9 +313,27 @@ class ConwayCborDatasetRulesTest {
         new byte[][] {
           cat(hex("a10081825820"), fill(0x3b, 32), hex("5840"), fill(0x3c, 64)), hex("a10980")
         });
+    c.put("unit_interval", new byte[][] {hex("d81e820102"), hex("d81e820302")});
+    c.put("url", new byte[][] {hex("63616263"), hex("00")});
+    c.put("vkey", new byte[][] {h32(0x67), hex("4100")});
+    c.put(
+        "vkeywitness",
+        new byte[][] {cat(hex("82"), h32(0x68), hex("5840"), fill(0x69, 64)), hex("820000")});
+    c.put("vote", new byte[][] {hex("01"), hex("09")});
+    c.put("voter", new byte[][] {cat(hex("8200581c"), h28(0x6a)), hex("820900")});
     c.put(
         "voting_procedure",
         new byte[][] {cat(hex("8200"), ConwayCborDatasetWrappers.anchor()), hex("8209f6")});
+    c.put(
+        "voting_procedures",
+        new byte[][] {
+          cat(hex("a18200581c"), h28(0x6b), hex("a182"), h32(0x6c), hex("008200f6")), hex("a0")
+        });
+    c.put("vrf_keyhash", new byte[][] {h32(0x6d), hex("4100")});
+    c.put("vrf_vkey", new byte[][] {h32(0x6e), hex("4100")});
+    c.put(
+        "withdrawals",
+        new byte[][] {cat(hex("a1581de1"), h28(0x6f), hex("01")), hex("a0")});
     return c;
   }
 

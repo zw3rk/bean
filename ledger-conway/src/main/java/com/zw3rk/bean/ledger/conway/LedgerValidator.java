@@ -3013,7 +3013,7 @@ public final class LedgerValidator implements AdmissionRules {
     BigInteger requiredProduct =
         percentage > 0
             ? ExactCoinArithmetic.multiply(
-                ExactCoinArithmetic.coin(tx.fee(), "declared fee"),
+                u64(tx.fee()),
                 percentage,
                 "collateral percentage")
             : BigInteger.ZERO;
@@ -3271,7 +3271,7 @@ public final class LedgerValidator implements AdmissionRules {
     // follow wedge) and wrap NEGATIVE, in which case every transaction cleared the minimum. See
     // ProtocolParams.minFeeExact.
     BigInteger minFee = pparams.minFeeExact(size, refScriptsBytes, exUnitsMem, exUnitsSteps);
-    if (BigInteger.valueOf(tx.fee()).compareTo(minFee) < 0) {
+    if (u64(tx.fee()).compareTo(minFee) < 0) {
       // #42(B): carry the structured FeeTooSmallUTxO(minFee, theFee) so the N2C reject is a real
       // HardForkApplyTxErr the client can decode (the ledger order is expected-min then supplied).
       // The wire form is a uint coin, so a minimum that does not fit is reported saturated; the

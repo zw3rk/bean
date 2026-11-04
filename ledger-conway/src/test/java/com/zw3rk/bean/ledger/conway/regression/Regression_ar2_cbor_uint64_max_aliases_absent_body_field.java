@@ -163,17 +163,17 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
   // ---- key 8: invalid_before ---------------------------------------------
 
   @Test
-  void invalidBeforeAtUint64MaxIsRejected() {
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWith(8, UINT64_MAX)));
-    assertTrue(e.getMessage().contains("invalid_before"), e.getMessage());
+  void invalidBeforeAtUint64MaxIsPreservedNotDropped() {
+    Transaction tx = ConwayTx.decodeBody(bodyWith(8, UINT64_MAX));
+    assertTrue(tx.validityInterval().start().isPresent(), "declared 2^64-1 must stay present");
+    assertEquals(-1L, tx.validityInterval().start().getAsLong());
   }
 
   @Test
-  void invalidBeforeAtTwoPow63IsRejectedToo() {
-    // The whole [2^63, 2^64-1] range aliases the sentinel, not just -1.
-    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(bodyWith(8, TWO_POW_63)));
+  void invalidBeforeAtTwoPow63IsPreservedToo() {
+    Transaction tx = ConwayTx.decodeBody(bodyWith(8, TWO_POW_63));
+    assertTrue(tx.validityInterval().start().isPresent(), "declared 2^63 must stay present");
+    assertEquals(Long.MIN_VALUE, tx.validityInterval().start().getAsLong());
   }
 
   @Test

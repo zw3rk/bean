@@ -35,7 +35,14 @@ def envelope(sid, **extra):
 
 def error_report(sid):
     if sid == "cbor-decoding":
-        return envelope(sid, corpus="c", protocol_version="10.0", totals={}, rules={})
+        return {
+            "version": "2",
+            "generated_at": 1791883758603,
+            "protocol_version": "11.0",
+            "dataset_commit": "0" * 40,
+            "implementation_commit": "1" * 40,
+            "results": {"r/valid/00001.input.cbor": True},
+        }
     if sid == "uplc-turbo":
         return envelope(sid, benchmarks=[])
     return envelope(sid, scenarios=[])
@@ -60,10 +67,11 @@ class Tmp(unittest.TestCase):
 class ReferenceReports(unittest.TestCase):
     """The reference reports in scenarios/*/preview/ against the schemas next to them."""
 
-    # Measured against pragma e02a9e1: the legacy CBOR cardano-node report has no envelope and does
-    # not satisfy the suite's own schema. Pinned here so a change in either direction is noticed.
+    # Measured against pragma 00be740: both CBOR preview reports are still v1 / legacy and do
+    # not satisfy the v2 cbor-decoding schema. Pinned here so a change in either direction is noticed.
     KNOWN_INVALID = {
-        "cbor-decoding/preview/cardano-node.json": "missing required property 'generated_at'",  # legacy, no envelope
+        "cbor-decoding/preview/amaru.json": 'must be "2", got "1"',
+        "cbor-decoding/preview/cardano-node.json": "missing required property 'generated_at'",
     }
 
     def reports(self):
@@ -92,7 +100,7 @@ class ReferenceReports(unittest.TestCase):
         import io
         import contextlib
         buf = io.StringIO()
-        ok = os.path.join(SCHEMAS, "cbor-decoding", "preview", "amaru.json")
+        ok = os.path.join(SCHEMAS, "ledger-rules", "preview", "amaru.json.zst")
         with contextlib.redirect_stdout(buf):
             self.assertEqual(0, validate.main(["--schemas", SCHEMAS, ok]))
         self.assertIn("OK   " + ok, buf.getvalue())
@@ -119,9 +127,9 @@ class NegativeCases(Tmp):
         self.assertTrue(any(p == "/scenario" for p, _ in errs), errs)
 
     def test_scenario_missing_entirely(self):
-        doc = error_report("cbor-decoding")
+        doc = error_report("ledger-rules")
         del doc["scenario"]
-        self.assertTrue(self.errors("cbor-decoding", doc))
+        self.assertTrue(self.errors("ledger-rules", doc))
 
     def test_ledger_id_pattern(self):
         for bad in ("1234", "123456", "abcde", "12345\n", "00001 "):
@@ -168,7 +176,7 @@ class NegativeCases(Tmp):
 
     def test_scenario_id_comes_from_the_file_name(self):
         # a report whose file is named for another scenario is invalid even if internally consistent
-        path = self.write("ledger-rules", error_report("cbor-decoding"))
+        path = self.write("ledger-rules", error_report("uplc-conformance"))
         errs = validate.validate_file(path, SCHEMAS)
         self.assertTrue(any(p == "/scenario" for p, _ in errs), errs)
 

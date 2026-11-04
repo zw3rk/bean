@@ -24,7 +24,11 @@ package com.zw3rk.bean.testkit.cbordataset;
  * @param protocolVersion the report's {@code protocol_version}, e.g. {@code 11.0}
  * @param corpus the report's {@code corpus} name, e.g. {@code conway-123-100}
  */
-public record EraContext(String era, String protocolVersion, String corpus) {
+public record EraContext(String era, String protocolVersion, String corpus, String datasetCommit) {
+
+  public EraContext(String era, String protocolVersion, String corpus) {
+    this(era, protocolVersion, corpus, "0".repeat(40));
+  }
 
   /** The major protocol version, the number before the dot. */
   public int protocolMajor() {

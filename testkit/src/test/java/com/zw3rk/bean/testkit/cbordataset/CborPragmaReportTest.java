@@ -19,7 +19,6 @@ package com.zw3rk.bean.testkit.cbordataset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping.Codec;
@@ -35,10 +34,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * The pragma wrapper ({@link CborPragmaReport}) on a tiny hand-built corpus: the envelope and the
- * reference key names, and the strict accounting of NDC-8 with a positive and a negative case (a
- * decode-only valid sample is not counted as re-encoded; a round-trip one is). No dataset bytes. It
- * sits in this package to use {@link TinyCorpus} and to compare with {@link ReportWriter}.
+ * The pragma wrapper ({@link CborPragmaReport}) on a tiny hand-built corpus: the v2 envelope and
+ * per-sample {@code results} map, and the strict accounting of NDC-8 with a positive and a negative
+ * case (a decode-only valid sample is not counted as re-encoded; a round-trip one is). No dataset
+ * bytes. It sits in this package to use {@link TinyCorpus} and to compare with {@link ReportWriter}.
  */
 @SuppressWarnings("unchecked")
 class CborPragmaReportTest {
@@ -93,8 +92,16 @@ class CborPragmaReportTest {
     return (Map<String, Object>) MiniJson.parse(json);
   }
 
-  private static Map<String, Object> rule(Map<String, Object> report, String rule) {
-    return (Map<String, Object>) ((Map<String, Object>) report.get("rules")).get(rule);
+  private static Map<String, Object> results(Map<String, Object> report) {
+    return (Map<String, Object>) report.get("results");
+  }
+
+  private static long countPassed(Map<String, Object> report) {
+    return results(report).values().stream().filter(Boolean.TRUE::equals).count();
+  }
+
+  private static String sampleKey(String rule, String category, int serial) {
+    return String.format("%s/%s/%05d-%016x.input.cbor", rule, category, serial, serial);
   }
 
   /** Two valid samples, one generated reject and one zap, all as DECODE and IDENTITY treat them. */
@@ -110,26 +117,20 @@ class CborPragmaReportTest {
   void aDecodedValidSampleOfADecodeOnlyRuleIsNotCountedAsReencoded() {
     EraResult r = run(corpus("d"), SHORT, decodeOnly("d"));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    Map<String, Object> d = rule(rep, "d");
+    Map<String, Object> res = results(rep);
+    assertEquals(4, res.size());
     // negative: both valid samples decoded, neither was re-encoded, so neither counts
-    assertEquals(2L, d.get("generated_decoded_reencoded_expected"));
-    assertEquals(0L, d.get("generated_decoded_reencoded_actual"));
-    assertEquals("not-implemented", d.get("reencoding"));
-    assertEquals(2L, d.get("generated_decoded_not_reencoded"));
+    assertInstanceOf(String.class, res.get(sampleKey("d", "valid", 1)));
+    assertTrue(((String) res.get(sampleKey("d", "valid", 1))).startsWith("encode:"));
+    assertInstanceOf(String.class, res.get(sampleKey("d", "valid", 2)));
+    assertTrue(((String) res.get(sampleKey("d", "valid", 2))).startsWith("encode:"));
     // the rejections are still counted: they need no encoder
-    assertEquals(1L, d.get("generated_must_be_rejected_expected"));
-    assertEquals(1L, d.get("generated_must_be_rejected_actual"));
-    assertEquals(1L, d.get("zap_must_be_rejected_expected"));
-    assertEquals(1L, d.get("zap_must_be_rejected_actual"));
-    // the totals follow the rule, and the harness's own count is kept apart
-    Map<String, Object> totals = (Map<String, Object>) rep.get("totals");
-    assertEquals(0L, totals.get("generated_decoded_reencoded_actual"));
-    assertEquals(
-        2L,
-        ((Map<String, Object>) rep.get("harness_totals"))
-            .get("generated_decoded_reencoded_actual"));
-    assertEquals(Boolean.FALSE, rep.get("successful"));
-    assertEquals(List.of(), rep.get("failures"));
+    assertEquals(Boolean.TRUE, res.get(sampleKey("d", "invalid-zap-0", 3)));
+    assertEquals(Boolean.TRUE, res.get(sampleKey("d", "invalid-zap-1", 4)));
+    // the strict totals match the passed sample count, and the harness's own count is kept apart
+    assertEquals(0, CborPragmaReport.strictTotals(r).decodedReencodedActual());
+    assertEquals(2, CborPragmaReport.harnessTotals(r).decodedReencodedActual());
+    assertEquals(2L, countPassed(rep));
   }
 
   /** Accepts everything and refuses to write any re-encoding (an empty byte string). */
@@ -143,67 +144,53 @@ class CborPragmaReportTest {
   void aRefusedSampleIsBookedAsAnEncoderThatWroteNoBytes() {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", REFUSES));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    List<Object> failures = (List<Object>) rep.get("failures");
-    assertEquals(2, failures.size(), failures.toString());
-    for (Object f : failures) {
-      Map<String, Object> m = (Map<String, Object>) f;
-      assertEquals(CborPragmaReport.REFUSED_NO_BYTES_CLASS, m.get("class"));
-      String reason = (String) m.get("reason");
+    Map<String, Object> res = results(rep);
+    for (String key : List.of(sampleKey("t", "valid", 1), sampleKey("t", "valid", 2))) {
+      String reason = (String) res.get(key);
+      assertTrue(reason.startsWith("encode: " + CborPragmaReport.REFUSED_NO_BYTES_CLASS), reason);
       assertTrue(reason.contains("returned no bytes"), reason);
       assertTrue(reason.contains("not recorded for this rule"), reason);
       assertFalse(reason.contains("cannot carry"), reason);
       assertFalse(reason.contains("typed object"), reason);
     }
     // still a non-pass in the strict accounting
-    assertEquals(0L, rule(rep, "t").get("generated_decoded_reencoded_actual"));
+    assertEquals(0, CborPragmaReport.strict(r.rules().get("t")).decodedReencodedActual());
+    assertEquals(2L, countPassed(rep));
   }
 
   @Test
   void aRoundTrippedValidSampleIsCounted() {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", IDENTITY));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    Map<String, Object> t = rule(rep, "t");
-    // positive: the re-encoding equals the reference bytes
-    assertEquals(2L, t.get("generated_decoded_reencoded_expected"));
-    assertEquals(2L, t.get("generated_decoded_reencoded_actual"));
-    assertEquals("verified", t.get("reencoding"));
-    assertNull(t.get("generated_decoded_not_reencoded"));
-    assertEquals(Boolean.TRUE, rep.get("successful"));
-    assertEquals(List.of(), rep.get("failures"));
+    Map<String, Object> res = results(rep);
+    assertEquals(4, res.size());
+    assertEquals(4L, countPassed(rep));
+    assertEquals(2, CborPragmaReport.strict(r.rules().get("t")).decodedReencodedActual());
   }
 
   @Test
   void aRoundTripThatDiffersIsNotCountedAndIsAFailure() {
     EraResult r = run(corpus("w"), SHORT, roundTrip("w", WRONG));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    assertEquals(0L, rule(rep, "w").get("generated_decoded_reencoded_actual"));
-    List<?> failures = (List<?>) rep.get("failures");
-    assertEquals(2, failures.size());
-    assertEquals("w", ((Map<?, ?>) failures.get(0)).get("rule"));
-    assertEquals(Boolean.FALSE, rep.get("successful"));
+    Map<String, Object> res = results(rep);
+    assertEquals(0, CborPragmaReport.strict(r.rules().get("w")).decodedReencodedActual());
+    assertTrue(((String) res.get(sampleKey("w", "valid", 1))).startsWith("encode:"));
+    assertTrue(((String) res.get(sampleKey("w", "valid", 2))).startsWith("encode:"));
+    assertEquals(2L, countPassed(rep));
   }
 
   @Test
   void anUnmappedRuleIsNotRunKeepsItsDenominatorsAndScoresNothing() {
     EraResult r = run(corpus("u"), SHORT, RuleMapping.unmapped("u", "toy: not run"));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    Map<String, Object> u = rule(rep, "u");
-    assertEquals("not-run", u.get("reencoding"));
-    assertNull(u.get("generated_decoded_not_reencoded"));
-    // the reference counts stay in the denominators, so not running a rule cannot raise the score
-    assertEquals(3L, u.get("generated_total"));
-    assertEquals(2L, u.get("generated_decoded_reencoded_expected"));
-    assertEquals(1L, u.get("generated_must_be_rejected_expected"));
-    assertEquals(1L, u.get("zap_must_be_rejected_expected"));
-    // and nothing is booked as passed
-    assertEquals(0L, u.get("generated_decoded_reencoded_actual"));
-    assertEquals(0L, u.get("generated_must_be_rejected_actual"));
-    assertEquals(0L, u.get("zap_must_be_rejected_actual"));
-    Map<String, Object> totals = (Map<String, Object>) rep.get("totals");
-    assertEquals(0L, totals.get("generated_decoded_reencoded_actual"));
-    assertEquals(4L, CborPragmaReport.strictTotals(r).expectedSum());
+    Map<String, Object> res = results(rep);
+    assertEquals(4, res.size());
+    assertEquals(0L, countPassed(rep));
+    for (Object v : res.values()) {
+      assertTrue(v instanceof String s && s.startsWith("decode: rule not run"), String.valueOf(v));
+    }
+    assertEquals(4, CborPragmaReport.strictTotals(r).expectedSum());
     assertEquals(0, CborPragmaReport.strictTotals(r).actualSum());
-    assertEquals(Boolean.FALSE, rep.get("successful"));
   }
 
   @Test
@@ -219,37 +206,23 @@ class CborPragmaReportTest {
         };
     EraResult r = run(corpus("r"), SHORT, roundTrip("r", rejectsOne));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    Map<String, Object> rr = rule(rep, "r");
-    assertEquals(2L, rr.get("generated_decoded_reencoded_expected"));
-    assertEquals(1L, rr.get("generated_decoded_reencoded_actual"));
-    assertEquals("verified", rr.get("reencoding"));
-    List<?> failures = (List<?>) rep.get("failures");
-    assertEquals(1, failures.size());
-    Map<?, ?> f = (Map<?, ?>) failures.get(0);
-    assertEquals("r", f.get("rule"));
-    assertEquals("bean rejected a sample the reference decoder accepts", f.get("class"));
-    assertEquals(Boolean.FALSE, rep.get("successful"));
+    Map<String, Object> res = results(rep);
+    assertEquals(1, CborPragmaReport.strict(r.rules().get("r")).decodedReencodedActual());
+    String fail = (String) res.get(sampleKey("r", "valid", 1));
+    assertTrue(
+        fail.startsWith("decode: bean rejected a sample the reference decoder accepts"), fail);
+    assertEquals(Boolean.TRUE, res.get(sampleKey("r", "valid", 2)));
+    assertEquals(3L, countPassed(rep));
   }
 
   @Test
   void mixedRulesSumIntoTheTotalsAndTheSuiteScore() {
     EraResult r = run(corpus("d", "t"), SHORT, decodeOnly("d"), roundTrip("t", IDENTITY));
     Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    Map<String, Object> totals = (Map<String, Object>) rep.get("totals");
-    long expected = 0;
-    long actual = 0;
-    for (Map.Entry<String, Object> e : totals.entrySet()) {
-      if (e.getKey().endsWith("_expected")) {
-        expected += (Long) e.getValue();
-      }
-      if (e.getKey().endsWith("_actual")) {
-        actual += (Long) e.getValue();
-      }
-    }
-    // build.py report_score: sum(*_actual) / sum(*_expected) over totals; 8 samples, 2 not
-    // re-encoded
-    assertEquals(8L, expected);
-    assertEquals(6L, actual);
+    Map<String, Object> res = results(rep);
+    // 8 samples total, 2 decode-only valid samples not re-encoded -> 6 pass
+    assertEquals(8, res.size());
+    assertEquals(6L, countPassed(rep));
     CborPragmaReport.Counts strict = CborPragmaReport.strictTotals(r);
     CborPragmaReport.Counts harness = CborPragmaReport.harnessTotals(r);
     assertEquals(6, strict.actualSum());
@@ -282,48 +255,16 @@ class CborPragmaReportTest {
   }
 
   @Test
-  void theEnvelopeCarriesTheSuiteFieldsAndTakesCorpusAndVersionFromTheReference() {
+  void theEnvelopeCarriesTheV2SuiteFieldsAndTakesVersionFromTheReference() {
     EraResult r = run(corpus("t"), SHORT, roundTrip("t", IDENTITY));
-    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    assertEquals("1", rep.get("version"));
-    assertEquals("cbor-decoding", rep.get("scenario"));
-    assertEquals("2026-10-17T10:15:30Z", rep.get("generated_at"));
-    assertEquals(Map.of("name", "cardano-bean", "language", "Java"), rep.get("implementation"));
-    // TinyCorpus's reference report says tiny-1-1 / 11.0; neither string is in the wrapper
-    assertEquals("tiny-1-1", rep.get("corpus"));
+    String commit = "1234567890abcdef1234567890abcdef12345678";
+    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN, commit));
+    assertEquals("2", rep.get("version"));
+    assertEquals(WHEN.toEpochMilli(), rep.get("generated_at"));
     assertEquals("11.0", rep.get("protocol_version"));
-    assertFalse(rep.containsKey("error"));
-    assertInstanceOf(String.class, rep.get("note"));
-    assertTrue(((String) rep.get("note")).contains("Strict accounting"));
-    assertEquals(
-        List.of(
-            "generated_total",
-            "generated_decoded_reencoded_expected",
-            "generated_decoded_reencoded_actual",
-            "generated_must_be_rejected_expected",
-            "generated_must_be_rejected_actual",
-            "zap_must_be_rejected_expected",
-            "zap_must_be_rejected_actual"),
-        List.copyOf(((Map<?, ?>) rep.get("totals")).keySet()).stream()
-            .map(Object::toString)
-            .toList());
-  }
-
-  @Test
-  void everyScalarIsAnIntegerOrAStringAsTheSchemaRequires() {
-    EraResult r = run(corpus("d", "t"), SHORT, decodeOnly("d"), roundTrip("t", IDENTITY));
-    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    for (Object o : ((Map<?, ?>) rep.get("rules")).values()) {
-      for (Object v : ((Map<?, ?>) o).values()) {
-        assertTrue(v instanceof Long || v instanceof String, String.valueOf(v));
-        if (v instanceof Long n) {
-          assertTrue(n >= 0);
-        }
-      }
-    }
-    for (Object v : ((Map<?, ?>) rep.get("totals")).values()) {
-      assertTrue(v instanceof Long n && n >= 0);
-    }
+    assertEquals(TinyCorpus.PIN, rep.get("dataset_commit"));
+    assertEquals(commit, rep.get("implementation_commit"));
+    assertInstanceOf(Map.class, rep.get("results"));
   }
 
   @Test
@@ -336,30 +277,9 @@ class CborPragmaReportTest {
     RuleMapping m = RuleMapping.decodeOnly("q", EP, "toy", crashes, IllegalArgumentException.class);
     TinyCorpus c = new TinyCorpus(tmp, "tiny").valid("q", "01", "01").finish();
     Map<String, Object> rep = parse(CborPragmaReport.render(run(c, SHORT, m), WHEN));
-    List<?> failures = (List<?>) rep.get("failures");
-    assertEquals(1, failures.size());
-    assertTrue(((String) ((Map<?, ?>) failures.get(0)).get("reason")).contains("\"quote\""));
-  }
-
-  @Test
-  void aRoundTripRuleStatesItsBasisOnlyWhenItsMappingDoes() {
-    RuleMapping withBasis =
-        new RuleMapping(
-            "b",
-            RuleMapping.State.ROUND_TRIP,
-            EP,
-            "typed \"fields\" encoder",
-            List.of(IllegalArgumentException.class),
-            IDENTITY);
-    EraResult r =
-        run(corpus("b", "p", "d"), SHORT, withBasis, roundTrip("p", IDENTITY), decodeOnly("d"));
-    Map<String, Object> rep = parse(CborPragmaReport.render(r, WHEN));
-    assertEquals("verified", rule(rep, "b").get("reencoding"));
-    assertEquals("typed \"fields\" encoder", rule(rep, "b").get("reencoding_basis"));
-    assertEquals("verified", rule(rep, "p").get("reencoding"));
-    assertFalse(rule(rep, "p").containsKey("reencoding_basis"));
-    // a decode-only rule states no basis either
-    assertFalse(rule(rep, "d").containsKey("reencoding_basis"));
+    Map<String, Object> res = results(rep);
+    assertEquals(1, res.size());
+    assertTrue(((String) res.get(sampleKey("q", "valid", 1))).contains("\"quote\""));
   }
 
   @Test

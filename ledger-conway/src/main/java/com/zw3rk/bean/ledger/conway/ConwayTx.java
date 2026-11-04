@@ -707,7 +707,8 @@ public final class ConwayTx {
     Transaction.Output collateralReturn;
     long totalCollateral;
     boolean totalCollateralPresent;
-    long validityStart = -1; // invalid_before (key 8); -1 => unconstrained
+    long validityStart = -1; // invalid_before (key 8); raw bits, see validityStartPresent
+    boolean validityStartPresent;
     long validityEnd = -1; // invalid_hereafter (key 3); raw bits, see validityEndPresent
     boolean validityEndPresent;
     MultiAsset mint = MultiAsset.EMPTY;
@@ -777,15 +778,10 @@ public final class ConwayTx {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
             case 1 -> outputs.addAll(decodeOutputs(r, preConway, !word64RatioTerms));
             case 2 -> {
-              // HIGH-02: a coin >= 2^63 lands negative; no legal fee approaches max supply
-              // (~45e15 < 2^63). The node reads Coin=Word64->Integer and would reject it at
-              // balance/min-fee; reject explicitly so it can never wrap into conservation math.
-              long v = r.readUInt();
-              if (v < 0) {
-                throw new IllegalStateException(
-                    "fee coin declares >= 2^63 (above max supply): " + Long.toUnsignedString(v));
-              }
-              state.fee = v;
+              // Coin is decoded as Word64 (Coin.hs:108-112, Conway/TxBody.hs:226); a value >= 2^63
+              // is kept as raw 64 bits and treated as unsigned by LedgerValidator and
+              // ValueConservation.
+              state.fee = r.readUInt();
             }
             // invalid_hereafter (ttl). PLT2-1: a declared value in [2^63, 2^64-1]
             // lands negative as a signed long but stays a huge bound as an unsigned SlotNo.
@@ -826,20 +822,12 @@ public final class ConwayTx {
             // a fixed-size hash by packByteString, DecCBOR.hs:547-553).
             case 7 -> ConwayCbor.readHash(r, 32, "auxiliary_data_hash");
             case 8 -> { // invalid_before
-              long invalidBefore = r.readUInt();
-              if (invalidBefore < 0) {
-                // Raw value >= 2^63. Upstream keeps it (SlotNo is a Word64) and then fails the
-                // UTXO rule for every representable slot: `inInterval slot (ValidityInterval
-                // (SJust bottom) _) = bottom <= slot` (cardano-ledger 9edd1c66,
-                // eras/allegra/impl/.../Allegra/Scripts.hs:504-509) via
-                // validateOutsideValidityIntervalUTxO (.../Allegra/Rules/Utxo.hs:235-237). bean
-                // used to read it as "unconstrained" and ADMIT the transaction. Refusing it here
-                // matches upstream's verdict exactly — no chain slot can ever reach 2^63.
-                throw new IllegalStateException(
-                    "transaction_body key 8 (invalid_before) declares an unreachable slot >= 2^63:"
-                        + " the transaction can never be valid");
-              }
-              state.validityStart = invalidBefore;
+              // SlotNo is decoded as Word64 (Conway/TxBody.hs:230); presence is tracked with
+              // validityStartPresent so a value >= 2^63 (which lands negative as a signed long)
+              // is never confused with "absent" and is rejected unsigned at the UTXO validity rule
+              // (LedgerValidator.requireValidityInterval) or horizon translation.
+              state.validityStart = r.readUInt();
+              state.validityStartPresent = true;
             }
             case 9 -> // mint/burn (mint domain: empty-map rule does not apply)
                 state.mint = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
@@ -850,7 +838,8 @@ public final class ConwayTx {
             // required_signers: Set (KeyHash Guard), each a 28-byte hash (Conway/TxBody.hs:134,
             // a8202cd7f3; DecCBOR.hs:547-553).
             case 14 ->
-                requiredSigners.addAll(decodeKeyHashes(r, preConway, guardCredentials(rules)));
+                requiredSigners.addAll(
+                    decodeKeyHashes(r, preConway, guardCredentials(rules), rules.verdict()));
             case 15 -> { // network_id (0 testnet / 1 mainnet)
               long declaredNetwork = r.readUInt();
               if (declaredNetwork != 0 && declaredNetwork != 1) {
@@ -917,16 +906,14 @@ public final class ConwayTx {
               state.currentTreasuryPresent = true;
             }
             case 22 -> { // treasury donation
-              // HIGH-02 (accept-invalid): donation is on the PRODUCED side of value conservation
-              // (produced = fee + donation + ...). A value >= 2^63 wraps negative and understates
-              // produced, so an unbalanced tx could pass conservation where the node (Coin=Word64
-              // ->Integer, huge positive donation) rejects it. No legal donation nears 2^63.
-              long v = r.readUInt();
-              if (v < 0) {
-                throw new IllegalStateException(
-                    "treasury donation declares >= 2^63: " + Long.toUnsignedString(v));
+              // PositiveCoin is decoded as Word64 (Coin.hs:114-120, Conway/TxBody.hs:255); a value
+              // >= 2^63 is kept as raw 64 bits and treated as unsigned by LedgerValidator
+              // (CoinAccumulator.add -> u64) and ValueConservation.u64. Zero is refused on the
+              // verdict path (decodePositiveCoin).
+              state.donation = r.readUInt();
+              if (!preConway && rules.verdict() && state.donation == 0) {
+                throw new IllegalStateException("Expected a positive Coin. Got 0 (Coin (0))");
               }
-              state.donation = v;
             }
             // Conway's decoder is strict: an out-of-range key is a malformed body, not skippable.
             default -> throw new IllegalStateException("unknown transaction_body key " + key);
@@ -957,12 +944,12 @@ public final class ConwayTx {
     // PLT2-1: the end bound uses the explicit presence flag — a declared uint64 in
     // [2^63, 2^64-1] lands negative but is a real bound, not "unconstrained".
     Transaction.ValidityInterval validity =
-        state.validityStart < 0 && !state.validityEndPresent
+        !state.validityStartPresent && !state.validityEndPresent
             ? Transaction.ValidityInterval.ALWAYS
             : new Transaction.ValidityInterval(
-                state.validityStart < 0
-                    ? java.util.OptionalLong.empty()
-                    : java.util.OptionalLong.of(state.validityStart),
+                state.validityStartPresent
+                    ? java.util.OptionalLong.of(state.validityStart)
+                    : java.util.OptionalLong.empty(),
                 state.validityEndPresent
                     ? java.util.OptionalLong.of(state.validityEnd)
                     : java.util.OptionalLong.empty());
@@ -1039,7 +1026,7 @@ public final class ConwayTx {
    * array element is read only when {@code credentials} (see {@link #guardCredentials}).
    */
   private static List<byte[]> decodeKeyHashes(
-      CborReader r, boolean preConway, boolean credentials) {
+      CborReader r, boolean preConway, boolean credentials, boolean verdict) {
     List<byte[]> hashes = new ArrayList<>();
     Set<Credential> seen = new HashSet<>();
     forEachSetItem(
@@ -1081,6 +1068,9 @@ public final class ConwayTx {
           }
           // kind == 1: script-authorized, contributes no vkey witness. Deliberately dropped.
         });
+    if (!preConway && verdict && seen.isEmpty()) {
+      throw new IllegalStateException("required_signers cannot be empty in Conway");
+    }
     return hashes;
   }
 
@@ -1549,6 +1539,15 @@ public final class ConwayTx {
             default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
         });
+    if (!preConway && exactSize && certs.size() > 1) {
+      Set<BytesKey> seenCerts = new HashSet<>(certs.size());
+      for (Cert c : certs) {
+        if (!(c instanceof Cert.LeiosKeyRegister)
+            && !seenCerts.add(BytesKey.of(ConwayEncoders.certificate(c)))) {
+          throw new IllegalStateException("duplicate certificate in OSet");
+        }
+      }
+    }
     return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0], certs);
   }
 

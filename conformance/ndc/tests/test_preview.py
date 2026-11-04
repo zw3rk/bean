@@ -124,8 +124,14 @@ class Preview(unittest.TestCase):
         env_ = lambda sid: {"version": "1", "scenario": sid, "generated_at": "2026-10-17T12:00:00Z",
                             "implementation": dict(IMPL)}
         docs = {
-            "cbor-decoding": dict(env_("cbor-decoding"), corpus="selftest", protocol_version="10.0",
-                                  totals={"a_expected": 100, "a_actual": 100}, rules={"r": {"expected": 100, "actual": 100}}),
+            "cbor-decoding": {
+                "version": "2",
+                "generated_at": 1791883758603,
+                "protocol_version": "11.0",
+                "dataset_commit": "0" * 40,
+                "implementation_commit": head(),
+                "results": {"r/valid/%05d.input.cbor" % i: True for i in range(100)},
+            },
             "ledger-rules": dict(env_("ledger-rules"), scenarios=ledger),
             "uplc-conformance": dict(env_("uplc-conformance"), scenarios=uplc_exp[:1]),
         }
@@ -251,7 +257,8 @@ class Preview(unittest.TestCase):
             for sid in ("cbor-decoding", "ledger-rules", "uplc-conformance"):
                 src = by[sid]["source"]
                 self.assertEqual(os.path.join(rep, sid + ".json"), src["source_file"], sid)
-                self.assertEqual((head(), False, "2026-10-17T12:00:00Z", "recorded"),
+                expected_gen = 1791883758603 if sid == "cbor-decoding" else "2026-10-17T12:00:00Z"
+                self.assertEqual((head(), False, expected_gen, "recorded"),
                                  (src["commit"], src["dirty"], src["generated_at"], src["provenance"]), sid)
             self.assertIsNone(by["uplc-turbo"]["source"])  # unavailable: no report, so no source
 

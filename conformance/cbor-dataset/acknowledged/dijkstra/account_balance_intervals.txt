@@ -1,10 +1,5 @@
 # Acknowledged divergences of dijkstra/account_balance_intervals.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-# Verified credential-vs-reward_account schema mismatch (all 100 valid samples): the dataset
-# ledger (6176e413, Dijkstra/Scripts.hs:699) keys intervals by `credential` `[0/1, hash28]`
-# (CBOR major type 4), while bean under W42 reads the d93c6546/505fa722 29-byte `reward_account`
-# key (AccountBalanceIntervals.java:261); every sample fails with that exact refusal in the live
-# run. W42 is not broadened to the old credential keys.
 account_balance_intervals/valid/00001-3251ce95486f06e8	ACCEPT	REJECT	-	ACCEPTED
 account_balance_intervals/valid/00002-d5017f1ac332654c	ACCEPT	REJECT	-	ACCEPTED
 account_balance_intervals/valid/00003-0f91629cfc683943	ACCEPT	REJECT	-	ACCEPTED

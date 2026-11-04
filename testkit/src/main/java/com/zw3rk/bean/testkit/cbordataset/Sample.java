@@ -35,7 +35,7 @@ public record Sample(String rule, String category, String name, Path input) {
 
   /** Whether the Haskell decoder accepts this sample. */
   public boolean valid() {
-    return category.equals("valid");
+    return category.equals("valid") || category.equals("manual-valid");
   }
 
   /** The reference re-encoding beside a valid sample. */

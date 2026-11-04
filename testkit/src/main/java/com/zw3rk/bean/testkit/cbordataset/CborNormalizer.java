@@ -37,18 +37,14 @@ import java.util.List;
  *   <li>every integer, tag and length head is minimal;
  *   <li>a bignum ({@code #6.2} / {@code #6.3} over a byte string) whose value fits a native {@code
  *       uint} / {@code nint} head becomes that head; one that does not fit is kept, with its
- *       leading zero bytes dropped from the magnitude;
- *   <li>a rational ({@code #6.30 [num, den]}, both integers, {@code den > 0}) is reduced to lowest
- *       terms.
+ *       leading zero bytes dropped from the magnitude.
  * </ul>
  *
  * Nothing else changes: map key order and duplicate keys survive, tag numbers survive (only their
- * head is minimised), float widths are never shortened and simple values are kept.
- *
- * <p><b>Rational scope.</b> The README table says "a reduced rational with minimal numerator and
- * denominator" without defining the shape. This implementation reduces the {@code #6.30} pair, the
- * only rational encoding in the Cardano CDDL, by the greatest common divisor, and leaves a pair
- * whose denominator is not a positive integer alone (it is not a rational).
+ * head is minimised), rational terms survive (only their heads and container framing are
+ * normalised, matching {@code Generation.Normalize.normalizeShape} in {@code Normalize.hs} so
+ * memoised {@code transaction_body} bytes inside {@code transaction} and {@code block} are not
+ * altered), float widths are never shortened and simple values are kept.
  */
 public final class CborNormalizer {
 
@@ -56,7 +52,6 @@ public final class CborNormalizer {
   private static final int MAX_DEPTH = 2000;
   private static final int TAG_BIGNUM_POSITIVE = 2;
   private static final int TAG_BIGNUM_NEGATIVE = 3;
-  private static final int TAG_RATIONAL = 30;
 
   private CborNormalizer() {}
 
@@ -263,17 +258,6 @@ public final class CborNormalizer {
                   ? magnitude
                   : BigInteger.ONE.negate().subtract(magnitude));
         }
-      }
-      if (number == TAG_RATIONAL
-          && content instanceof Arr a
-          && a.items().size() == 2
-          && a.items().get(0) instanceof Int num
-          && a.items().get(1) instanceof Int den
-          && den.value().signum() > 0) {
-        BigInteger gcd = num.value().gcd(den.value());
-        return new Tag(
-            number,
-            new Arr(List.of(new Int(num.value().divide(gcd)), new Int(den.value().divide(gcd)))));
       }
       return new Tag(number, content);
     }

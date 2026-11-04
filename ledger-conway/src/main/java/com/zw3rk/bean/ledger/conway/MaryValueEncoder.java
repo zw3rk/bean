@@ -66,6 +66,13 @@ public final class MaryValueEncoder {
     return encode(value).length;
   }
 
+  /** The canonical CBOR bytes of {@code ma}, byte-identical to the reference {@code MultiAsset} encoder. */
+  static byte[] encodeMultiAsset(MultiAsset ma) {
+    CborWriter w = new CborWriter();
+    encodeMultiAsset(w, ma);
+    return w.toByteArray();
+  }
+
   static void encodeInto(CborWriter w, Transaction.Value value) {
     MultiAsset ma = value.multiAsset();
     if (ma.isEmpty()) {

@@ -159,23 +159,78 @@ for i in "${!found[@]}"; do
   cmp -s "${found[$i]}" "${dests[$i]}" || die "${found[$i]} changed while the preview was being prepared; rerun"
 done
 
-# Drop every other node that build.py would have to download (see the header).
-[ -n "${NDC_PREVIEW_KEEP_NODES:-}" ] || python3 - "$src" <<'PY'
-import json, os, shutil, sys
-src = sys.argv[1]
+# Drop every other node that build.py would have to download (see the header), and seed build_common's
+# .cache for any offline cbor-decoding v2 dataset_commit metadata lookups.
+python3 - "$src" "$repo/.cache/cbor-dataset" "${NDC_PREVIEW_KEEP_NODES:-}" <<'PY'
+import hashlib, json, os, shutil, sys
+src, cbor_cache, keep_nodes = sys.argv[1:4]
 suffixes = ("", ".zst", ".gz", ".gzip")
 for node in sorted(os.listdir(os.path.join(src, "nodes"))):
     meta = os.path.join(src, "nodes", node, "metadata.json")
     if not os.path.isfile(meta):
         continue
     declared = json.load(open(meta)).get("reports", {})
-    missing = [sid for sid in sorted(declared)
-               if not any(os.path.isfile(os.path.join(src, "scenarios", sid, "preview", node + ".json" + s))
-                          for s in suffixes)]
+    # If a node's metadata maps a scenario to a single era (e.g. amaru -> {"conway": ...}) while its
+    # preview file is still named <node>.json*, link <node>-<era>.json* so --preview finds it offline.
+    for sid, source in declared.items():
+        if isinstance(source, dict) and "github_releases" not in source and len(source) == 1:
+            era = next(iter(source))
+            pdir = os.path.join(src, "scenarios", sid, "preview")
+            if not any(os.path.isfile(os.path.join(pdir, "%s-%s.json%s" % (node, era, s))) for s in suffixes):
+                for s in suffixes:
+                    base = os.path.join(pdir, "%s.json%s" % (node, s))
+                    if os.path.isfile(base):
+                        shutil.copy(base, os.path.join(pdir, "%s-%s.json%s" % (node, era, s)))
+                        break
+    if keep_nodes:
+        continue
+    missing = []
+    for sid, source in sorted(declared.items()):
+        eras = list(source) if (isinstance(source, dict) and "github_releases" not in source) else [None]
+        for era in eras:
+            stem = node if era is None else "%s-%s" % (node, era)
+            if not any(os.path.isfile(os.path.join(src, "scenarios", sid, "preview", stem + ".json" + s))
+                       for s in suffixes):
+                missing.append(sid)
+                break
     if missing:
         shutil.rmtree(os.path.join(src, "nodes", node))
         print("ndc-preview: removed node %s: metadata declares a download source for %s but there is no local "
               "preview report, and the build must stay offline" % (node, ", ".join(missing)))
+
+# Seed build_common.CACHE (src/.cache) for scenarios/cbor-decoding/build.py's dataset_change and
+# ledger_commit lookups so v2 cbor-decoding reports build 100% offline.
+cache_dir = os.path.join(src, ".cache")
+os.makedirs(cache_dir, exist_ok=True)
+dockerfile = b""
+df_path = os.path.join(cbor_cache, "Dockerfile")
+if os.path.isfile(df_path):
+    dockerfile = open(df_path, "rb").read()
+cbor_prev = os.path.join(src, "scenarios", "cbor-decoding", "preview")
+commits = set()
+if os.path.isdir(cbor_prev):
+    for fn in os.listdir(cbor_prev):
+        if fn.endswith(".json"):
+            try:
+                dc = json.load(open(os.path.join(cbor_prev, fn))).get("dataset_commit")
+                if dc:
+                    commits.add(dc)
+            except Exception:
+                pass
+repo_slug = "r2rationality/cardano-cbor-dataset"
+for era in ("conway", "dijkstra"):
+    for c in sorted(commits):
+        for url in (
+            "https://api.github.com/repos/%s/commits?path=dataset/%s&per_page=1" % (repo_slug, era),
+            "https://api.github.com/repos/%s/commits?path=dataset/%s&per_page=1&sha=%s" % (repo_slug, era, c),
+        ):
+            h = hashlib.sha256(url.encode()).hexdigest()
+            with open(os.path.join(cache_dir, h), "wb") as f:
+                f.write(json.dumps([{"sha": c}]).encode())
+        raw_url = "https://raw.githubusercontent.com/%s/%s/Dockerfile" % (repo_slug, c)
+        h = hashlib.sha256(raw_url.encode()).hexdigest()
+        with open(os.path.join(cache_dir, h), "wb") as f:
+            f.write(dockerfile)
 PY
 
 # Build with the network blocked; build.py swallows per-node exceptions, so offline_run.py logs attempts.

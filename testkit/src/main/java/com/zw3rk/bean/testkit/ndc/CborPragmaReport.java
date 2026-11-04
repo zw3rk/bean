@@ -21,6 +21,7 @@ import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.EraResult;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import com.zw3rk.bean.testkit.cbordataset.RuleResult;
+import com.zw3rk.bean.testkit.cbordataset.Sample;
 import com.zw3rk.bean.testkit.ledgerrules.Json;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -28,7 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -98,20 +99,6 @@ public final class CborPragmaReport {
     }
   }
 
-  private static final String NOTE =
-      "Strict accounting. A valid sample counts in generated_decoded_reencoded_actual only if bean"
-          + " decoded it and its re-encoding, normalised as the dataset README prescribes (exact"
-          + " for the hashed rules), equals the reference's .expected.cbor. For a rule marked"
-          + " \"reencoding\": \"not-implemented\" bean has no encoder for the type, so nothing was"
-          + " re-encoded and no valid sample of that rule counts there;"
-          + " generated_decoded_not_reencoded is the number it decoded without re-encoding."
-          + " harness_totals holds the counts of the dataset harness, which books those decoded"
-          + " samples as re-encoded. A rule with a reencoding_basis was re-encoded by a production"
-          + " encoder (ConwayEncoders and the codec encoders named in the basis) from the typed"
-          + " object bean's production decoder built, serialised field by field (a memoised"
-          + " upstream item inside a record is bean's retained slice of it); the basis names the"
-          + " upstream type. The encoders are never a verdict input and never a hash input.";
-
   private CborPragmaReport() {}
 
   /** The strict counters of one rule (see the class comment). */
@@ -133,19 +120,20 @@ public final class CborPragmaReport {
    * sample counts when bean's decoder agreed with the reference, whether or not it was re-encoded).
    */
   public static Counts harness(RuleResult r) {
-    int valid = total(r, "valid", true);
-    int zap0 = total(r, "invalid-zap-0", true);
+    int valid = total(r, "valid", true) + total(r, "manual-valid", true);
+    int validAgree = agree(r, "valid", true) + agree(r, "manual-valid", true);
+    int zap0 = total(r, "invalid-zap-0", true) + total(r, "manual-invalid", true);
+    int zap0Agree = agree(r, "invalid-zap-0", true) + agree(r, "manual-invalid", true);
     int zapAll = total(r, "invalid-zap-", false);
     int zapAllAgree = agree(r, "invalid-zap-", false);
-    int zap0Agree = agree(r, "invalid-zap-0", true);
     return new Counts(
         valid + zap0,
         valid,
-        agree(r, "valid", true),
+        validAgree,
         zap0,
         zap0Agree,
-        zapAll - zap0,
-        zapAllAgree - zap0Agree);
+        zapAll - total(r, "invalid-zap-0", true),
+        zapAllAgree - agree(r, "invalid-zap-0", true));
   }
 
   private static int total(RuleResult r, String prefix, boolean exact) {
@@ -185,51 +173,91 @@ public final class CborPragmaReport {
     return t;
   }
 
-  /** The report as JSON text; {@code generatedAt} is rendered in UTC to the second. */
+  /** The v2 CBOR report as JSON text; {@code generatedAt} is rendered in epoch milliseconds. */
   public static String render(EraResult result, Instant generatedAt) {
+    return render(result, generatedAt, resolveImplementationCommit());
+  }
+
+  /** The v2 CBOR report as JSON text with an explicit 40-hex {@code implementationCommit}. */
+  public static String render(
+      EraResult result, Instant generatedAt, String implementationCommit) {
     EraContext ctx = result.context();
-    Counts strict = strictTotals(result);
-    Counts harness = harnessTotals(result);
-    boolean successful =
-        result.divergences().isEmpty() && strict.actualSum() == strict.expectedSum();
-    StringBuilder b = new StringBuilder(1 << 16);
+    String datasetCommit =
+        ctx.datasetCommit() != null && ctx.datasetCommit().matches("[0-9a-f]{40}")
+            ? ctx.datasetCommit()
+            : "0".repeat(40);
+    String implCommit =
+        implementationCommit != null && implementationCommit.matches("[0-9a-f]{40}")
+            ? implementationCommit
+            : "0".repeat(40);
+    StringBuilder b = new StringBuilder(1 << 20);
     b.append("{\n");
-    b.append("  \"version\": \"1\",\n");
-    b.append("  \"scenario\": ").append(quote(SCENARIO)).append(",\n");
-    b.append("  \"generated_at\": ")
-        .append(quote(generatedAt.truncatedTo(ChronoUnit.SECONDS).toString()))
-        .append(",\n");
-    b.append("  \"implementation\": {\"name\": \"cardano-bean\", \"language\": \"Java\"},\n");
-    b.append("  \"corpus\": ").append(quote(ctx.corpus())).append(",\n");
+    b.append("  \"version\": \"2\",\n");
+    b.append("  \"generated_at\": ").append(generatedAt.toEpochMilli()).append(",\n");
     b.append("  \"protocol_version\": ").append(quote(ctx.protocolVersion())).append(",\n");
-    b.append("  \"successful\": ").append(successful).append(",\n");
-    b.append("  \"note\": ").append(quote(NOTE)).append(",\n");
-    b.append("  \"totals\": ").append(counts(strict, "  ", null)).append(",\n");
-    b.append("  \"harness_totals\": ").append(counts(harness, "  ", null)).append(",\n");
-    b.append("  \"rules\": {\n");
-    int n = 0;
-    for (Map.Entry<String, RuleResult> e : result.rules().entrySet()) {
-      RuleResult r = e.getValue();
-      b.append("    ").append(quote(e.getKey())).append(": ");
-      b.append(counts(strict(r), "    ", extra(r)));
-      b.append(++n < result.rules().size() ? ",\n" : "\n");
-    }
-    b.append("  },\n");
-    b.append("  \"failures\": [");
+    b.append("  \"dataset_commit\": ").append(quote(datasetCommit)).append(",\n");
+    b.append("  \"implementation_commit\": ").append(quote(implCommit)).append(",\n");
+    b.append("  \"results\": {");
     boolean first = true;
-    for (Divergence d : result.divergences()) {
-      b.append(first ? "\n" : ",\n");
-      first = false;
-      b.append("    {\"sample\": ").append(quote(d.sampleId()));
-      b.append(", \"rule\": ").append(quote(d.rule()));
-      boolean refused = refusal(d);
-      b.append(", \"class\": ").append(quote(refused ? REFUSED_NO_BYTES_CLASS : d.label()));
-      b.append(", \"reason\": ").append(quote(refused ? refusalReason(d, result) : d.reason()));
-      b.append('}');
+    for (RuleResult r : result.rules().values()) {
+      Map<String, Divergence> divById = new HashMap<>();
+      for (Divergence d : r.divergences()) {
+        divById.put(d.sampleId(), d);
+      }
+      RuleMapping.State state = r.mapping().state();
+      for (Sample s : r.samples()) {
+        b.append(first ? "\n" : ",\n");
+        first = false;
+        b.append("    ").append(quote(s.id() + ".input.cbor")).append(": ");
+        Divergence d = divById.get(s.id());
+        if (state == RuleMapping.State.UNMAPPED) {
+          b.append(quote("decode: rule not run (UNMAPPED: " + r.mapping().reason() + ")"));
+        } else if (d != null) {
+          if (refusal(d)) {
+            b.append(
+                quote("encode: " + REFUSED_NO_BYTES_CLASS + " — " + refusalReason(d, result)));
+          } else if ("REENCODE_DIFFERS".equals(d.note())
+              || "REENCODE_UNNORMALISABLE".equals(d.note())) {
+            b.append(quote("encode: " + d.label() + " — " + d.reason()));
+          } else {
+            b.append(quote("decode: " + d.label() + " — " + d.reason()));
+          }
+        } else if (s.valid() && state == RuleMapping.State.DECODE_ONLY) {
+          b.append(
+              quote(
+                  "encode: decoded without re-encoding (DECODE_ONLY: "
+                      + r.mapping().reason()
+                      + ")"));
+        } else {
+          b.append("true");
+        }
+      }
     }
-    b.append(first ? "]\n" : "\n  ]\n");
+    b.append(first ? "}\n" : "\n  }\n");
     b.append("}\n");
     return b.toString();
+  }
+
+  private static String resolveImplementationCommit() {
+    String prop = System.getProperty("ndc.cbor.implementationCommit");
+    if (prop != null && prop.trim().matches("[0-9a-f]{40}")) {
+      return prop.trim();
+    }
+    try {
+      Process p =
+          new ProcessBuilder("git", "rev-parse", "HEAD")
+              .redirectErrorStream(true)
+              .start();
+      String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+      if (p.waitFor() == 0 && out.matches("[0-9a-f]{40}")) {
+        return out;
+      }
+    } catch (IOException | InterruptedException ignored) {
+      if (ignored instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    return "0".repeat(40);
   }
 
   /**
@@ -274,47 +302,6 @@ public final class CborPragmaReport {
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-  }
-
-  /** The scalar fields a rule carries beyond the seven counters. */
-  private static String extra(RuleResult r) {
-    RuleMapping.State state = r.mapping().state();
-    String reencoding =
-        switch (state) {
-          case ROUND_TRIP -> "verified";
-          case DECODE_ONLY -> "not-implemented";
-          case UNMAPPED -> "not-run";
-        };
-    StringBuilder b = new StringBuilder();
-    b.append("\"reencoding\": ").append(quote(reencoding));
-    if (state == RuleMapping.State.ROUND_TRIP && r.mapping().reason() != null) {
-      // a mapping that states how its re-encoding is produced (the NDC typed re-encoders)
-      b.append(", \"reencoding_basis\": ").append(quote(r.mapping().reason()));
-    }
-    if (state == RuleMapping.State.DECODE_ONLY) {
-      b.append(", \"generated_decoded_not_reencoded\": ").append(harness(r).decodedReencodedActual);
-    }
-    return b.toString();
-  }
-
-  private static String counts(Counts c, String indent, String extra) {
-    String pad = indent + "  ";
-    StringBuilder b = new StringBuilder("{\n");
-    field(b, pad, "generated_total", c.generatedTotal, true);
-    field(b, pad, "generated_decoded_reencoded_expected", c.decodedReencodedExpected, true);
-    field(b, pad, "generated_decoded_reencoded_actual", c.decodedReencodedActual, true);
-    field(b, pad, "generated_must_be_rejected_expected", c.mustBeRejectedExpected, true);
-    field(b, pad, "generated_must_be_rejected_actual", c.mustBeRejectedActual, true);
-    field(b, pad, "zap_must_be_rejected_expected", c.zapExpected, true);
-    field(b, pad, "zap_must_be_rejected_actual", c.zapActual, extra != null);
-    if (extra != null) {
-      b.append(pad).append(extra).append('\n');
-    }
-    return b.append(indent).append('}').toString();
-  }
-
-  private static void field(StringBuilder b, String pad, String key, int v, boolean comma) {
-    b.append(pad).append('"').append(key).append("\": ").append(v).append(comma ? ",\n" : "\n");
   }
 
   /** {@code s} as a quoted JSON string. */

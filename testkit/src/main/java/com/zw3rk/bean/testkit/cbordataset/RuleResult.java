@@ -40,6 +40,7 @@ public final class RuleResult {
   }
 
   private final RuleMapping mapping;
+  private final List<Sample> samples = new ArrayList<>();
   private final Map<String, Counts> byCategory = new TreeMap<>();
   private final Map<Outcome, Integer> outcomes = new EnumMap<>(Outcome.class);
   private final List<Divergence> divergences = new ArrayList<>();
@@ -53,6 +54,7 @@ public final class RuleResult {
   }
 
   void record(Sample s, Outcome outcome, Divergence divergence) {
+    samples.add(s);
     Counts c = byCategory.computeIfAbsent(s.category(), k -> new Counts());
     c.total++;
     outcomes.merge(outcome, 1, Integer::sum);
@@ -64,12 +66,18 @@ public final class RuleResult {
   }
 
   void recordNotRun(Sample s) {
+    samples.add(s);
     byCategory.computeIfAbsent(s.category(), k -> new Counts()).total++;
     notRun++;
   }
 
   public RuleMapping mapping() {
     return mapping;
+  }
+
+  /** Every sample of this rule, in corpus order. */
+  public List<Sample> samples() {
+    return samples;
   }
 
   /** Counts per category ({@code valid}, {@code invalid-zap-0}, ...). */

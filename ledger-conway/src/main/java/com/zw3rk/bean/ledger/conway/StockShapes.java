@@ -33,9 +33,11 @@ import static com.zw3rk.bean.ledger.conway.StockCbor.sum;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.StockCbor.Shape;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -174,6 +176,88 @@ public final class StockShapes {
    * Procedures.hs:574-581}).
    */
   public static final Shape PROPOSAL_PROCEDURE = rec(UINT, BYTES, GOV_ACTION, ANCHOR);
+
+  /**
+   * {@code OSet ProposalProcedure}: tag 258 (optional on input) over the sequence in insertion
+   * order ({@code Procedures.hs:574-581}, {@code Data.OSet.Strict}).
+   */
+  public static final Shape PROPOSAL_PROCEDURES = StockCbor.oset(PROPOSAL_PROCEDURE);
+
+  /**
+   * {@code Voter} ({@code Conway/Governance/Procedures.hs:166-184}): {@code CommitteeHotCredential
+   * 0/1}, {@code DRepCredential 2/3}, {@code StakePoolKeyHash 4}.
+   */
+  public static final Shape VOTER =
+      sum(
+          new Shape[] {BYTES},
+          new Shape[] {BYTES},
+          new Shape[] {BYTES},
+          new Shape[] {BYTES},
+          new Shape[] {BYTES});
+
+  /**
+   * {@code Voter} keys ({@code Procedures.hs:86-93}): derived {@code Ord} orders {@code
+   * CommitteeVoter} before {@code DRepVoter} before {@code StakePoolVoter}, and within {@code
+   * Credential} puts {@code ScriptHashObj} before {@code KeyHashObj}, so tags sort {@code 1, 0, 3,
+   * 2, 4}, then the 28-byte hash.
+   */
+  public static final Comparator<byte[]> VOTER_ORDER =
+      (a, b) -> {
+        CborReader ra = new CborReader(MemorySegment.ofArray(a));
+        CborReader rb = new CborReader(MemorySegment.ofArray(b));
+        ra.readArrayHeader();
+        rb.readArrayHeader();
+        int byTag = Integer.compare(voterRank((int) ra.readUInt()), voterRank((int) rb.readUInt()));
+        return byTag != 0
+            ? byTag
+            : Arrays.compareUnsigned(
+                CborSegments.bytes(ra.readByteString()), CborSegments.bytes(rb.readByteString()));
+      };
+
+  private static int voterRank(int tag) {
+    return switch (tag) {
+      case 1 -> 0;
+      case 0 -> 1;
+      case 3 -> 2;
+      case 2 -> 3;
+      default -> 4;
+    };
+  }
+
+  /**
+   * {@code GovActionId} keys ({@code [tx_id, index]}): derived {@code Ord} orders by the 32-byte
+   * transaction id, then the index ({@code Procedures.hs:111-116}).
+   */
+  public static final Comparator<byte[]> GOV_ACTION_ID_ORDER =
+      (a, b) -> {
+        CborReader ra = new CborReader(MemorySegment.ofArray(a));
+        CborReader rb = new CborReader(MemorySegment.ofArray(b));
+        ra.readArrayHeader();
+        rb.readArrayHeader();
+        int byTx =
+            Arrays.compareUnsigned(
+                CborSegments.bytes(ra.readByteString()), CborSegments.bytes(rb.readByteString()));
+        return byTx != 0 ? byTx : Long.compareUnsigned(ra.readUInt(), rb.readUInt());
+      };
+
+  /** {@code VotingProcedure = [vote, anchor?]} ({@code Procedures.hs:500-505}). */
+  public static final Shape VOTING_PROCEDURE = rec(UINT, nullable(ANCHOR));
+
+  /**
+   * {@code VotingProcedures = Map Voter (Map GovActionId VotingProcedure)} ({@code
+   * Procedures.hs:527-534}).
+   */
+  public static final Shape VOTING_PROCEDURES =
+      map(VOTER, map(GOV_ACTION_ID, VOTING_PROCEDURE, GOV_ACTION_ID_ORDER), VOTER_ORDER);
+
+  /** {@code Withdrawals = Map AccountAddress Coin} ({@code Core/TxCert.hs}). */
+  public static final Shape WITHDRAWALS = map(BYTES, UINT, StockCbor.ACCOUNT_ADDRESS_ORDER);
+
+  /** {@code WitVKey = [vkey, signature]} ({@code Keys/WitVKey.hs:134-138}). */
+  public static final Shape VKEYWITNESS = rec(BYTES, BYTES);
+
+  /** {@code BootstrapWitness = [vkey, signature, chain_code, attributes]}. */
+  public static final Shape BOOTSTRAP_WITNESS = rec(BYTES, BYTES, BYTES, BYTES);
 
   /**
    * {@code GovActionState = [id, committee_votes, drep_votes, pool_votes, procedure, proposed_in,

@@ -1,0 +1,3 @@
+# Acknowledged divergences of dijkstra/withdrawals.
+# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
+withdrawals/manual-invalid/empty	REJECT	ACCEPT	-	UNTRIAGED

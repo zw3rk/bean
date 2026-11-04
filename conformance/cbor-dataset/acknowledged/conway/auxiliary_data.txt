@@ -1,5 +1,16 @@
 # Acknowledged divergences of conway/auxiliary_data.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-# Annotator RecD requires header-first 9fff below v12 (Alonzo/TxAuxData.hs:218-251, Coders.hs:482); dataset used non-Annotator testlib DecCBOR (app/LedgerRules.hs:99)
-auxiliary_data/valid/00003-a457defa17a4ecca	ACCEPT	REJECT	-	ACCEPTED
-auxiliary_data/valid/00025-756519256dadb3b0	ACCEPT	REJECT	-	ACCEPTED
+auxiliary_data/valid/00002-0c539dfdbaef007a	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00005-a457defa17a4ecca	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00017-404626cf68958993	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00023-00ab0922d19c644a	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00029-6205e9711d89789d	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00041-253deb02a918fb73	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00042-d82311b80642032b	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00048-756519256dadb3b0	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00050-bb9832c1fcffbfb6	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00062-908eed8f850ccf14	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00067-43ded06814c5ed57	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00070-51e81a87bd5c2281	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00074-6316419958642947	ACCEPT	REJECT	-	UNTRIAGED
+auxiliary_data/valid/00097-520777a711fb34f9	ACCEPT	REJECT	-	UNTRIAGED

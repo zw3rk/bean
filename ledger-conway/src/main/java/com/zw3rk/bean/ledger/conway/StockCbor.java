@@ -246,6 +246,22 @@ public final class StockCbor {
     };
   }
 
+  /** {@code encodeOSet}: tag 258 (optional on input), insertion order preserved. */
+  public static Shape oset(Shape element) {
+    return (in, out) -> {
+      if (in.peekMajorType() == 6) {
+        long tag = in.readTag();
+        if (tag != SET_TAG) {
+          throw new CborException("expected set tag 258, found " + tag);
+        }
+      }
+      List<byte[]> items = new ArrayList<>();
+      forEachItem(in, in.readArrayHeader(), () -> items.add(one(element, in)));
+      out.writeTag(SET_TAG);
+      writeList(out, items);
+    };
+  }
+
   /** {@code encodeMap}: entries sorted by the key's {@code Ord} ({@code order}). */
   public static Shape map(Shape key, Shape value, Comparator<byte[]> order) {
     return (in, out) -> {

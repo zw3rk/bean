@@ -110,12 +110,39 @@ class ConwayNdcCborReportTest {
   }
 
   /**
-   * The integer fields of {@code totals} in {@code <root>/dataset/reports/<era>/latest.json}, the
-   * Haskell reference report. Plain text extraction, independent of the harness's JSON reader.
+   * The integer fields of {@code totals} in {@code <root>/dataset/reports/<era>/haskell-latest.json}
+   * (or {@code latest.json}), the Haskell reference report. Plain text extraction, independent of
+   * the harness's JSON reader.
    */
   static Map<String, Integer> referenceTotals(Path root, String era) throws IOException {
-    String text =
-        Files.readString(root.resolve("dataset/reports").resolve(era).resolve("latest.json"));
+    Path dir = root.resolve("dataset/reports").resolve(era);
+    Path haskellReport = dir.resolve("haskell-latest.json");
+    if (Files.isRegularFile(haskellReport)) {
+      String text = Files.readString(haskellReport);
+      Matcher entry =
+          Pattern.compile("\"[^\"/]+/([^\"/]+)/[^\"/]+\\.input\\.cbor\"\\s*:\\s*true")
+              .matcher(text);
+      int valid = 0;
+      int zap0 = 0;
+      int zapPlus = 0;
+      while (entry.find()) {
+        String cat = entry.group(1);
+        if ("valid".equals(cat) || "manual-valid".equals(cat)) {
+          valid++;
+        } else if ("invalid-zap-0".equals(cat) || "manual-invalid".equals(cat)) {
+          zap0++;
+        } else if (cat.startsWith("invalid-zap-")) {
+          zapPlus++;
+        }
+      }
+      assertTrue(valid + zap0 + zapPlus > 0, "the reference report has no results entries");
+      return Map.of(
+          "generated_total", valid + zap0,
+          "generated_decoded_reencoded_expected", valid,
+          "generated_must_be_rejected_expected", zap0,
+          "zap_must_be_rejected_expected", zapPlus);
+    }
+    String text = Files.readString(dir.resolve("latest.json"));
     Matcher block = Pattern.compile("\"totals\"\\s*:\\s*\\{([^}]*)\\}").matcher(text);
     assertTrue(block.find(), "the reference report has no totals block");
     Map<String, Integer> out = new HashMap<>();

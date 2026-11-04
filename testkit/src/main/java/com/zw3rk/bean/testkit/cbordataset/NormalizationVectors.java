@@ -47,11 +47,22 @@ final class NormalizationVectors {
     try (Stream<Path> files = Files.list(dir)) {
       for (Path in :
           (Iterable<Path>)
-              files.filter(p -> p.toString().endsWith(".in.cbor")).sorted()::iterator) {
+              files
+                      .filter(
+                          p -> {
+                            String fn = p.getFileName().toString();
+                            return fn.endsWith(".in.cbor") || fn.endsWith(".input.cbor");
+                          })
+                      .sorted()
+                  ::iterator) {
         String name = in.getFileName().toString();
-        Path out = in.resolveSibling(name.replace(".in.cbor", ".out.cbor"));
+        String expectedSuffix = name.endsWith(".input.cbor") ? ".expected.cbor" : ".out.cbor";
+        String inputSuffix = name.endsWith(".input.cbor") ? ".input.cbor" : ".in.cbor";
+        Path out =
+            in.resolveSibling(
+                name.substring(0, name.length() - inputSuffix.length()) + expectedSuffix);
         if (!Files.isRegularFile(out)) {
-          problems.add(name + ": no .out.cbor beside it");
+          problems.add(name + ": no " + expectedSuffix + " beside it");
           continue;
         }
         pairs++;
@@ -64,7 +75,7 @@ final class NormalizationVectors {
         }
         try {
           if (!Arrays.equals(CborNormalizer.normalize(input), want)) {
-            problems.add(name + ": normalises to different bytes than its .out.cbor");
+            problems.add(name + ": normalises to different bytes than its " + expectedSuffix);
           }
         } catch (CborNormalizer.NormalizeException e) {
           problems.add(name + ": " + e.getMessage());

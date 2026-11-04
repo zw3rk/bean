@@ -44,9 +44,10 @@ import java.util.stream.Stream;
  */
 public final class Corpus {
 
-  private static final Pattern CATEGORY = Pattern.compile("valid|invalid-zap-\\d+");
+  private static final Pattern CATEGORY =
+      Pattern.compile("valid|manual-valid|manual-invalid|invalid-zap-\\d+");
   private static final Pattern SAMPLE_FILE =
-      Pattern.compile("(\\d{5}-[0-9a-f]+)\\.(input|expected)\\.cbor");
+      Pattern.compile("([a-z0-9-]+)\\.(input|expected)\\.cbor");
   private static final String FETCH_HINT =
       "run `make cbor-dataset-fetch` (the check never fetches)";
 
@@ -76,14 +77,18 @@ public final class Corpus {
     if (!Files.isDirectory(eraDir)) {
       throw new CorpusException("CBOR dataset corpus not found at " + eraDir + "; " + FETCH_HINT);
     }
-    verifyPin(cfg);
+    String pinned = verifyPin(cfg);
     Map<String, List<Sample>> samples = new TreeMap<>();
     try (Stream<Path> rules = Files.list(eraDir)) {
       for (Path ruleDir : (Iterable<Path>) rules.sorted()::iterator) {
+        String fn = ruleDir.getFileName().toString();
+        if (Files.isRegularFile(ruleDir) && (fn.equals("corpus.json") || fn.equals("coverage.json"))) {
+          continue;
+        }
         if (!Files.isDirectory(ruleDir)) {
           throw new CorpusException("unexpected file in the corpus: " + ruleDir);
         }
-        samples.put(ruleDir.getFileName().toString(), walkRule(ruleDir));
+        samples.put(fn, walkRule(ruleDir));
       }
     } catch (IOException e) {
       throw new UncheckedIOException(e);
@@ -91,7 +96,11 @@ public final class Corpus {
     if (samples.isEmpty()) {
       throw new CorpusException("the corpus at " + eraDir + " holds no rules; " + FETCH_HINT);
     }
-    Path report = root.resolve("dataset/reports").resolve(era).resolve("latest.json");
+    Path reportDir = root.resolve("dataset/reports").resolve(era);
+    Path report = reportDir.resolve("haskell-latest.json");
+    if (!Files.isRegularFile(report)) {
+      report = reportDir.resolve("latest.json");
+    }
     if (!Files.isRegularFile(report)) {
       throw new CorpusException("the reference report " + report + " is missing; " + FETCH_HINT);
     }
@@ -99,17 +108,58 @@ public final class Corpus {
       @SuppressWarnings("unchecked")
       Map<String, Object> ref =
           (Map<String, Object>) MiniJson.parse(Files.readString(report, StandardCharsets.UTF_8));
+      String pv = (String) ref.get("protocol_version");
+      String corpusName = (String) ref.get("corpus");
       @SuppressWarnings("unchecked")
       Map<String, Object> rules = (Map<String, Object>) ref.get("rules");
-      EraContext ctx =
-          new EraContext(era, (String) ref.get("protocol_version"), (String) ref.get("corpus"));
+      if (rules == null && ref.get("results") instanceof Map<?, ?> resMap) {
+        rules = rulesFromResults(resMap);
+        if (corpusName == null) {
+          String dc = (String) ref.get("dataset_commit");
+          corpusName = era + "-" + (dc != null && dc.length() >= 7 ? dc.substring(0, 7) : pinned.substring(0, 7));
+        }
+      }
+      EraContext ctx = new EraContext(era, pv, corpusName, pinned);
       return new Corpus(root, era, samples, ctx, rules);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
   }
 
-  private static void verifyPin(DatasetConfig cfg) {
+  private static Map<String, Object> rulesFromResults(Map<?, ?> results) {
+    Map<String, long[]> counts = new TreeMap<>();
+    for (Object k : results.keySet()) {
+      String path = k.toString();
+      int s1 = path.indexOf('/');
+      int s2 = path.indexOf('/', s1 + 1);
+      if (s1 <= 0 || s2 <= s1 + 1) {
+        continue;
+      }
+      String rule = path.substring(0, s1);
+      String cat = path.substring(s1 + 1, s2);
+      long[] c = counts.computeIfAbsent(rule, r -> new long[3]);
+      if (cat.equals("valid") || cat.equals("manual-valid")) {
+        c[0]++;
+      } else if (cat.equals("invalid-zap-0") || cat.equals("manual-invalid")) {
+        c[1]++;
+      } else {
+        c[2]++;
+      }
+    }
+    Map<String, Object> out = new TreeMap<>();
+    for (Map.Entry<String, long[]> e : counts.entrySet()) {
+      long[] c = e.getValue();
+      out.put(
+          e.getKey(),
+          Map.of(
+              "generated_decoded_reencoded_expected", c[0],
+              "generated_must_be_rejected_expected", c[1],
+              "zap_must_be_rejected_expected", c[2]));
+    }
+    return out;
+  }
+
+  private static String verifyPin(DatasetConfig cfg) {
     String pinned;
     try {
       pinned = Files.readString(cfg.pinFile(), StandardCharsets.UTF_8).trim();
@@ -140,6 +190,7 @@ public final class Corpus {
               + "; "
               + FETCH_HINT);
     }
+    return pinned;
   }
 
   private static List<Sample> walkRule(Path ruleDir) throws IOException {
@@ -160,7 +211,7 @@ public final class Corpus {
             }
             String name = m.group(1);
             if (m.group(2).equals("expected")) {
-              if (!category.equals("valid")
+              if (!(category.equals("valid") || category.equals("manual-valid"))
                   || !Files.isRegularFile(f.resolveSibling(name + ".input.cbor"))) {
                 throw new CorpusException("an .expected.cbor without a valid input: " + f);
               }
@@ -195,7 +246,8 @@ public final class Corpus {
 
   /** The directory of the dataset's own normalisation vectors. */
   public Path normalizationVectors() {
-    return root.resolve("normalization-vectors");
+    Path p = root.resolve("dataset/normalization");
+    return Files.isDirectory(p) ? p : root.resolve("normalization-vectors");
   }
 
   /** The corpus era. */
@@ -217,7 +269,12 @@ public final class Corpus {
       }
       long valid = samples.get(rule).stream().filter(Sample::valid).count();
       long zap0 =
-          samples.get(rule).stream().filter(s -> s.category().equals("invalid-zap-0")).count();
+          samples.get(rule).stream()
+              .filter(
+                  s ->
+                      s.category().equals("invalid-zap-0")
+                          || s.category().equals("manual-invalid"))
+              .count();
       long zap = samples.get(rule).size() - valid - zap0;
       compare(problems, rule, "valid", valid, ref.get("generated_decoded_reencoded_expected"));
       compare(

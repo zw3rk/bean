@@ -42,7 +42,7 @@ verify() {
     echo "cbor-dataset: the cache at $cache differs from commit $pin; run \`make cbor-dataset-fetch\`" >&2
     return 1
   fi
-  for d in dataset/conway dataset/dijkstra normalization-vectors; do
+  for d in dataset/conway dataset/dijkstra dataset/normalization; do
     if [ ! -d "$cache/$d" ]; then
       echo "cbor-dataset: $cache/$d is missing; run \`make cbor-dataset-fetch\`" >&2
       return 1
