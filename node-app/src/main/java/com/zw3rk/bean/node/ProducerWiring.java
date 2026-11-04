@@ -2943,10 +2943,10 @@ final class ProducerWiring {
    * an answer is cached only when {@code epoch <= distributions.leadershipSettledEpoch()} (the
    * {@link com.zw3rk.bean.ledger.conway.PoolDistributionSource} contract: settled ⇒
    * immutable). An unsettled epoch serves its LIVE answer every slot without caching it — returning
-   * {@code null} there would starve the producer (the forge-time {@code sigmaForEpoch} maps {@code
-   * null} to {@code Ratio.ZERO}) whenever an epoch is unsettled. Only an empty distribution returns
-   * {@code null}, so the caller recomputes next slot and the memoizer ({@link EpochMemoizer}, which
-   * never caches {@code null}) stays clean. The frontier is read BEFORE the answer (the {@code
+   * {@code null} there would starve the producer (the forge-time {@code sigmaForEpoch} maps an
+   * unavailable result to {@code Ratio.ZERO}) whenever an epoch is unsettled. Unavailable
+   * distributions are never memoized; absent pools and present zero-stake members remain distinct.
+   * The frontier is read BEFORE the answer (the {@code
    * SettledDistributionCache} rule in {@code CatchUpParityComposition}): an epoch settled now was
    * settled when the answer was computed.
    *
@@ -2955,44 +2955,7 @@ final class ProducerWiring {
   static java.util.function.LongFunction<Ratio> memoizedSigmaForPool(
       com.zw3rk.bean.ledger.conway.PoolDistributionSource distributions,
       String beanPoolIdHex) {
-    // Settled epochs are immutable: safe to memoize (a settled miss stays null and recomputes;
-    // a settled present answer — or genuine ZERO when bean is absent — pins exactly once).
-    java.util.function.LongFunction<Ratio> settledMemo =
-        EpochMemoizer.memoize(
-            epoch -> {
-              java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
-                  distributions.poolDistributionForEpoch(epoch);
-              if (pd.isEmpty()) {
-                return null; // not available yet — recompute next slot, never cached
-              }
-              return sigmaFromDistribution(pd.get(), beanPoolIdHex);
-            });
-    return epoch -> {
-      // The frontier is read BEFORE the answer (the SettledDistributionCache rule in
-      // CatchUpParityComposition): an epoch settled now was settled when the answer was computed.
-      boolean immutable = epoch <= distributions.leadershipSettledEpoch();
-      if (!immutable) {
-        // Unsettled epochs are still re-orgable: serve the LIVE answer every slot without
-        // caching it (returning null here would starve the producer — the caller maps null
-        // to Ratio.ZERO — whenever an epoch is unsettled, e.g. a quiet devnet before 3k/f).
-        java.util.Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> pd =
-            distributions.poolDistributionForEpoch(epoch);
-        if (pd.isEmpty()) {
-          return null;
-        }
-        return sigmaFromDistribution(pd.get(), beanPoolIdHex);
-      }
-      return settledMemo.apply(epoch);
-    };
-  }
-
-  private static Ratio sigmaFromDistribution(
-      com.zw3rk.bean.ledger.conway.PoolDistribution pd, String beanPoolIdHex) {
-    return pd.pools().stream()
-        .filter(p -> HexFormat.of().formatHex(p.poolId()).equals(beanPoolIdHex))
-        .findFirst()
-        .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-        .orElse(Ratio.ZERO); // bean absent ⇒ genuine 0
+    return new com.zw3rk.bean.node.forge.PoolStakeLookup(distributions, beanPoolIdHex)::liveSigma;
   }
 
   static void startBlockProducer(ProducerSpec spec) {
@@ -3596,6 +3559,8 @@ final class ProducerWiring {
     java.util.List<byte[]> scheduleVrfSecretKeys = new java.util.ArrayList<>();
     java.util.List<java.util.function.LongFunction<Ratio>> scheduleSigmas =
         new java.util.ArrayList<>();
+    java.util.List<java.util.function.LongFunction<Boolean>> scheduleMembers =
+        new java.util.ArrayList<>();
     // T1.5 (#51) blockers 2 + 4: the consensus seed the snapshot would otherwise carry. On the
     // snapshot path these come from the loaded snapshot + the per-magic tables; on a snapshot-less
     // genesis devnet they are derived from the shelley-genesis instead:
@@ -3746,21 +3711,22 @@ final class ProducerWiring {
         com.zw3rk.bean.node.forge.PendingParentFeed.shared()
             .registerOwnIssuer(Blake2b.hash224(keys.coldVerificationKey()));
         watchedPools.add(beanPoolId);
-        // This pool's live relative stake σ for an epoch, from the maintained pool distribution
-        // (σ = 0 ⇒ no stake yet ⇒ leads nothing — correct before stake activation).
+        // Preserve availability, membership and σ separately. A present zero-stake member leads
+        // at f=1; absent pools and unavailable distributions do not forge.
         // Memoized per epoch (#58): σ comes from the epoch's FROZEN stake snapshot, so it is
         // epoch-invariant, yet leadership is checked every slot — the un-cached
         // poolDistributionForEpoch re-aggregates ~649 pools each call (measured ~58 ms, ~48 % of
         // forge latency). One compute per epoch per pool instead of ~86 400.
         //
         // Correctness at the catch-up edge: while the ledger lags the wall-clock slot (e.g. just
-        // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. We
-        // return null there so the memoizer does NOT cache that transient miss — otherwise the
-        // epoch would be poisoned with σ=0 and bean would not forge once it caught up. A present
-        // distribution with bean absent is a genuine 0 and IS cached — but only once the epoch is
-        // settled (CON-14).
-        java.util.function.LongFunction<Ratio> memoizedSigma =
-            memoizedSigmaForPool(tracker, beanPoolId);
+        // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. The
+        // unavailable result is not cached, while an available distribution pins membership and
+        // σ only once the epoch is settled (CON-14).
+        com.zw3rk.bean.node.forge.PoolStakeLookup stakeLookup =
+            new com.zw3rk.bean.node.forge.PoolStakeLookup(tracker, beanPoolId);
+        java.util.function.LongFunction<Ratio> memoizedSigma = stakeLookup::liveSigma;
+        java.util.function.LongFunction<Boolean> zeroStakeMembership =
+            stakeLookup::memberFromLastLookup;
         java.util.function.LongFunction<Ratio> sigmaForEpoch =
             epoch -> {
               Ratio r = memoizedSigma.apply(epoch);
@@ -3986,12 +3952,15 @@ final class ProducerWiring {
                               preparedEbHolder.getAndSet(null))));
         }
         poolProducers.add(poolProducer);
-        // #75: capture this pool's leadership-schedule inputs (same VRF key + the raw null-on-miss
-        // σ
-        // the producer's leadership uses) in producer order, so the schedule's verdict is
-        // bit-identical to the live one.
+        poolProducer
+            .producer()
+            .setZeroStakeMemberForEpoch(
+                epoch -> Boolean.TRUE.equals(zeroStakeMembership.apply(epoch)));
+        // #75: capture this pool's leadership-schedule inputs in producer order. σ and membership
+        // use the settled distribution; both must match the live producer inputs once settled.
         scheduleVrfSecretKeys.add(keys.vrfSecretKey());
-        scheduleSigmas.add(memoizedSigma);
+        scheduleSigmas.add(stakeLookup::settledSigma);
+        scheduleMembers.add(stakeLookup::memberFromLastLookup);
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -4052,7 +4021,8 @@ final class ProducerWiring {
                   followEpochNonce::forEpoch,
                   scheduleVrfSecretKeys,
                   scheduleSigmas,
-                  buildTelemetry);
+                  buildTelemetry,
+                  scheduleMembers);
       if (fastPathsLine.get() != null) {
         LOG.log(System.Logger.Level.INFO, fastPathsLine.get().apply(scheduleProvider != null));
       }

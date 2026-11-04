@@ -115,11 +115,11 @@ final class LeadershipScheduleTelemetryTest {
         ForgeLoop.VrfCacheStatus.ETA_MISMATCH,
         p.statusFor(0, slot, eta(2), k0),
         "a different η ⇒ ETA_MISMATCH");
-    // Pool 1 (σ=0) led no slot ⇒ its cert is absent ⇒ NO_CERT_FOR_SLOT.
+    // At f=1, even σ=0 passes the ledger leadership predicate, so it has a cached cert.
     assertEquals(
-        ForgeLoop.VrfCacheStatus.NO_CERT_FOR_SLOT,
+        ForgeLoop.VrfCacheStatus.HIT,
         p.statusFor(1, slot, eta(1), k1),
-        "a pool that did not lead this slot ⇒ NO_CERT_FOR_SLOT");
+        "f=1 accepts and caches the zero-stake pool's VRF cert");
     // An out-of-range pool index ⇒ UNKNOWN (the residue).
     assertEquals(
         ForgeLoop.VrfCacheStatus.UNKNOWN,
@@ -180,14 +180,51 @@ final class LeadershipScheduleTelemetryTest {
   }
 
   @Test
-  void attemptBuildCountsOnlyNonzeroSigmaPoolsInTheSweep() {
+  void fEqualsOneCountsZeroStakePoolVrfsInProveTelemetry() {
+    LeadershipScheduleProvider p = twoPool(key(10), key(20), Ratio.ZERO);
+    BuildAttempt a = p.attemptBuild(3, 155);
+    assertEquals(BuildResult.INSTALLED, a.result());
+    assertEquals(1, a.nonzeroSigmaPoolCount(), "only pool 0 has non-zero σ");
+    assertEquals(
+        100L,
+        a.vrfProvesAttempted(),
+        "f=1 sweeps both pools for 50 slots, including the zero-stake pool");
+  }
+
+  @Test
+  void scheduleBuildWaitsForMembershipStatusThenExcludesAbsentPool() {
+    boolean[] settled = {false};
+    byte[] k = key(44);
+    LeadershipScheduleProvider p =
+        new LeadershipScheduleProvider(
+            EPOCHS,
+            Ratio.ONE,
+            STABILITY_WINDOW,
+            e -> eta(8),
+            List.of(k),
+            List.of(e -> settled[0] ? Ratio.ZERO : null),
+            null,
+            List.of(e -> settled[0] ? false : null));
+
+    assertEquals(BuildResult.SIGMA_NOT_READY, p.attemptBuild(3, 155).result());
+    settled[0] = true;
+    BuildAttempt a = p.attemptBuild(3, 155);
+    assertEquals(BuildResult.INSTALLED, a.result());
+    assertEquals(0L, a.vrfProvesAttempted(), "an absent pool is not swept even at f=1");
+    for (long slot = 150; slot < 200; slot++) {
+      assertEquals(0, a.schedule().orElseThrow().leadersAt(slot).length);
+    }
+  }
+
+  @Test
+  void attemptBuildAtFOneSweepsZeroSigmaPoolsToo() {
     byte[] k0 = key(10);
     byte[] k1 = key(20);
     LeadershipScheduleProvider p = twoPool(k0, k1, Ratio.ZERO); // pool 1 unstaked
     BuildAttempt a = p.attemptBuild(3, 155);
     assertEquals(BuildResult.INSTALLED, a.result());
     assertEquals(1, a.nonzeroSigmaPoolCount(), "only pool 0 has non-zero σ");
-    assertEquals(50L, a.vrfProvesAttempted(), "the σ=0 pool's sweep is skipped");
+    assertEquals(100L, a.vrfProvesAttempted(), "f=1 sweeps both pools");
   }
 
   @Test

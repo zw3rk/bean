@@ -20,13 +20,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter.PoolLeaders;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -153,6 +159,74 @@ final class LeadershipScheduleEmitterTest {
     assertEquals(
         LeadershipScheduleEmitter.Result.EMITTED, emitted, "it generates once the target η froze");
     assertTrue(Files.exists(out), "the schedule file is written once stable");
+  }
+
+  @Test
+  void fOneEmitterSchedulesZeroStakeMemberButNotAbsentPool(@TempDir Path dir) throws Exception {
+    Path keys = dir.resolve("pool");
+    Files.createDirectories(keys);
+    byte[] vrfSecret = Vrf.keypairFromSeed(new byte[Vrf.SEED_SIZE]).secretKey();
+    byte[] coldVkey = new byte[32];
+    coldVkey[0] = 7;
+    byte[] poolId = Blake2b.hash224(coldVkey);
+    writeEnvelope(
+        keys.resolve("kes.skey"),
+        new CborWriter()
+            .writeBytes(Sum6Kes.serialize(Sum6Kes.genKey(new byte[Sum6Kes.SEED_SIZE])))
+            .toByteArray());
+    writeEnvelope(keys.resolve("vrf.skey"), new CborWriter().writeBytes(vrfSecret).toByteArray());
+    writeEnvelope(
+        keys.resolve("opcert.cert"),
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeArrayHeader(4)
+            .writeBytes(new byte[32])
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeBytes(new byte[64])
+            .writeBytes(coldVkey)
+            .toByteArray());
+
+    EpochSchedule epochs = new EpochSchedule(10, 0, 0, 10);
+    Path memberIcal = dir.resolve("member.ics");
+    PoolDistribution memberZero =
+        new PoolDistribution(
+            List.of(new PoolDistribution.PoolStake(poolId, new byte[32], 0, 1, 0)), 0);
+    LeadershipScheduleEmitter.Result memberResult =
+        LeadershipScheduleEmitter.emit(
+            memberIcal,
+            1,
+            new byte[32],
+            List.of(keys),
+            epoch -> Optional.of(memberZero),
+            epochs,
+            PREVIEW_START,
+            Ratio.ONE,
+            8,
+            2);
+    assertEquals(LeadershipScheduleEmitter.Result.EMITTED, memberResult);
+    assertEquals(10, countOccurrences(Files.readString(memberIcal), "BEGIN:VEVENT"));
+
+    Path absentIcal = dir.resolve("absent.ics");
+    PoolDistribution absent = new PoolDistribution(List.of(), 0);
+    LeadershipScheduleEmitter.Result absentResult =
+        LeadershipScheduleEmitter.emit(
+            absentIcal,
+            1,
+            new byte[32],
+            List.of(keys),
+            epoch -> Optional.of(absent),
+            epochs,
+            PREVIEW_START,
+            Ratio.ONE,
+            8,
+            2);
+    assertEquals(LeadershipScheduleEmitter.Result.EMITTED, absentResult);
+    assertEquals(0, countOccurrences(Files.readString(absentIcal), "BEGIN:VEVENT"));
+  }
+
+  private static void writeEnvelope(Path path, byte[] cbor) throws java.io.IOException {
+    Files.writeString(path, "{\"cborHex\":\"" + HexFormat.of().formatHex(cbor) + "\"}");
   }
 
   /**

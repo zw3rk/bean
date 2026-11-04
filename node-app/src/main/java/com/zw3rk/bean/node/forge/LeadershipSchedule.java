@@ -54,8 +54,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p><b>Cost.</b> Building sweeps every slot of the epoch for every pool with non-zero σ (a VRF
  * prove per slot) — the same sweep {@link com.zw3rk.bean.node.LeadershipScheduleEmitter} does
- * for the {@code .ics} — but off the critical path, once per epoch. Pools with σ=0 lead nothing, so
- * their sweep is skipped entirely. Storage is one entry per <em>leader</em> slot (≈
+ * for the {@code .ics} — but off the critical path, once per epoch. Absent pools are excluded;
+ * zero-stake members are swept only at f=1. Storage is one entry per <em>leader</em> slot (≈
  * f·σ·epochLength, a few thousand at most), not per slot.
  *
  * <p>Immutable and thread-safe: built once, then only read (via a {@code volatile} publish in
@@ -118,7 +118,11 @@ public final class LeadershipSchedule {
    * One pool's leadership inputs for the epoch: its VRF secret key and its relative active stake σ
    * for the epoch (the frozen value). The {@code vrfSecretKey} is defensively copied.
    */
-  public record PoolLeadershipInputs(byte[] vrfSecretKey, Ratio sigma) {
+  public record PoolLeadershipInputs(byte[] vrfSecretKey, Ratio sigma, boolean member) {
+    public PoolLeadershipInputs(byte[] vrfSecretKey, Ratio sigma) {
+      this(vrfSecretKey, sigma, true);
+    }
+
     public PoolLeadershipInputs {
       vrfSecretKey = vrfSecretKey.clone();
     }
@@ -135,7 +139,7 @@ public final class LeadershipSchedule {
    * = {@code epochNonce}, active-slot coefficient {@code f} = {@code activeSlotCoeff}, and the
    * given per-pool inputs (index-aligned with the producer's pool list). Pure and deterministic:
    * uses {@link BlockForge#evaluateLeadership} verbatim, so it agrees with the live leadership
-   * test. A pool with σ=0 leads nothing and its slot sweep is skipped. The VRF cert each leader
+   * test. An absent pool is excluded; a member with σ=0 leads only at f=1. The VRF cert each leader
    * slot was proved from is retained ({@link #certFor}) so the forge can reuse it rather than
    * re-prove it.
    *
@@ -267,12 +271,12 @@ public final class LeadershipSchedule {
   private record ChunkResult(Map<Long, int[]> leaders, Map<Long, BlockForge.VrfCert[]> certs) {}
 
   /**
-   * Sweep {@code [fromSlot, toSlot)} for every non-σ=0 pool and write the finalized {@code slot →
-   * ascending pool indices} / {@code slot → certs} entries into {@code outLeaders}/{@code
-   * outCerts}. The outer loop is pool-ascending so each slot's index list is already sorted; {@code
-   * certAcc} mirrors {@code acc} (same slot key, same push order) so {@code certs[slot][k]} is the
-   * cert of the pool at {@code leaders[slot][k]}. This is the exact single-threaded body — a chunk
-   * of it.
+   * Sweep {@code [fromSlot, toSlot)} for every member eligible under {@code f} and write finalized
+   * {@code slot → ascending pool indices} / {@code slot → certs} entries into {@code
+   * outLeaders}/{@code outCerts}. The outer loop is pool-ascending so each slot's index list is
+   * already sorted; {@code certAcc} mirrors {@code acc} (same slot key, same push order) so {@code
+   * certs[slot][k]} is the cert of the pool at {@code leaders[slot][k]}. This is the exact
+   * single-threaded body — a chunk of it.
    */
   private static void sweepRange(
       long fromSlot,
@@ -286,8 +290,9 @@ public final class LeadershipSchedule {
     Map<Long, List<BlockForge.VrfCert>> certAcc = new HashMap<>();
     for (int p = 0; p < pools.size(); p++) {
       PoolLeadershipInputs in = pools.get(p);
-      if (in.sigma().numerator().signum() == 0) {
-        continue; // σ=0 ⇒ leads nothing ⇒ skip the whole (expensive) VRF sweep for this pool
+      if (!in.member()
+          || (in.sigma().numerator().signum() == 0 && activeSlotCoeff.compareTo(Ratio.ONE) < 0)) {
+        continue; // Absent pools never lead; a member with σ=0 leads at f=1 only.
       }
       byte[] sk = in.vrfSecretKey();
       Ratio sigma = in.sigma();

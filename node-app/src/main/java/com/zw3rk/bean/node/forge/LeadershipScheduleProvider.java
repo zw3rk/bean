@@ -80,6 +80,7 @@ public final class LeadershipScheduleProvider {
   // defers the build instead of baking a whole-epoch "leads nothing".
   private final List<byte[]> vrfSecretKeys;
   private final List<LongFunction<Ratio>> sigmaForEpoch;
+  private final List<LongFunction<Boolean>> memberForEpoch;
 
   // Published schedules keyed by epoch (current + at most a neighbour); pruned on install. A
   // volatile-per-entry ConcurrentHashMap: the forge thread reads, the build thread publishes.
@@ -110,6 +111,27 @@ public final class LeadershipScheduleProvider {
       List<byte[]> vrfSecretKeys,
       List<LongFunction<Ratio>> sigmaForEpoch,
       Consumer<ScheduleBuild> buildTelemetry) {
+    this(
+        epochs,
+        activeSlotCoeff,
+        stabilityWindow,
+        epochNonce,
+        vrfSecretKeys,
+        sigmaForEpoch,
+        buildTelemetry,
+        java.util.Collections.nCopies(vrfSecretKeys.size(), ignored -> true));
+  }
+
+  /** As above, with an epoch membership lookup so absent pools stay excluded even when f=1. */
+  public LeadershipScheduleProvider(
+      EpochSchedule epochs,
+      Ratio activeSlotCoeff,
+      long stabilityWindow,
+      LongFunction<byte[]> epochNonce,
+      List<byte[]> vrfSecretKeys,
+      List<LongFunction<Ratio>> sigmaForEpoch,
+      Consumer<ScheduleBuild> buildTelemetry,
+      List<LongFunction<Boolean>> memberForEpoch) {
     if (vrfSecretKeys.size() != sigmaForEpoch.size()) {
       throw new IllegalArgumentException(
           "vrfSecretKeys ("
@@ -117,6 +139,9 @@ public final class LeadershipScheduleProvider {
               + ") and sigmaForEpoch ("
               + sigmaForEpoch.size()
               + ") must be index-aligned per pool");
+    }
+    if (vrfSecretKeys.size() != memberForEpoch.size()) {
+      throw new IllegalArgumentException("vrfSecretKeys and memberForEpoch must be index-aligned");
     }
     this.epochs = epochs;
     this.activeSlotCoeff = activeSlotCoeff;
@@ -129,6 +154,7 @@ public final class LeadershipScheduleProvider {
     }
     this.vrfSecretKeys = List.copyOf(keys);
     this.sigmaForEpoch = List.copyOf(sigmaForEpoch);
+    this.memberForEpoch = List.copyOf(memberForEpoch);
     this.buildTelemetry = buildTelemetry;
   }
 
@@ -390,15 +416,17 @@ public final class LeadershipScheduleProvider {
     try {
       buildTelemetry.accept(rec);
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, "leadership-schedule: build telemetry sink failed: " + e);
+      LOG.log(
+          System.Logger.Level.WARNING, "leadership-schedule: build telemetry sink failed: " + e);
     }
   }
 
   /**
    * The richer build outcome (WP2): the schedule (present iff installed) plus its classification
    * and the sweep counts, so the build thread can both install AND report. {@code
-   * nonzeroSigmaPoolCount} and {@code vrfProvesAttempted} are meaningful only for {@link
-   * BuildResult#INSTALLED} (0 when the build deferred before counting).
+   * nonzeroSigmaPoolCount} counts pools with non-zero σ; {@code vrfProvesAttempted} counts the
+   * actual slot × pool sweep (which includes zero-σ pools when f=1). Both are meaningful only for
+   * {@link BuildResult#INSTALLED} (0 when the build deferred before counting).
    */
   record BuildAttempt(
       Optional<LeadershipSchedule> schedule,
@@ -426,20 +454,29 @@ public final class LeadershipScheduleProvider {
     }
     List<LeadershipSchedule.PoolLeadershipInputs> inputs = new ArrayList<>(vrfSecretKeys.size());
     int nonzeroSigma = 0;
+    int sweptPools = 0;
     for (int i = 0; i < vrfSecretKeys.size(); i++) {
       Ratio sigma = sigmaForEpoch.get(i).apply(epoch);
       if (sigma == null) {
         return BuildAttempt.deferred(BuildResult.SIGMA_NOT_READY);
       }
-      if (sigma.numerator().signum() != 0) {
+      Boolean member = memberForEpoch.get(i).apply(epoch);
+      if (member == null) {
+        return BuildAttempt.deferred(BuildResult.SIGMA_NOT_READY);
+      }
+      if (member && sigma.numerator().signum() != 0) {
         nonzeroSigma++; // a σ=0 pool leads nothing, so its slot sweep is skipped in compute
       }
-      inputs.add(new LeadershipSchedule.PoolLeadershipInputs(vrfSecretKeys.get(i), sigma));
+      if (member
+          && (sigma.numerator().signum() != 0 || activeSlotCoeff.compareTo(Ratio.ONE) >= 0)) {
+        sweptPools++;
+      }
+      inputs.add(new LeadershipSchedule.PoolLeadershipInputs(vrfSecretKeys.get(i), sigma, member));
     }
     long from = epochs.firstSlotOf(epoch);
     long to = epochs.firstSlotOf(epoch + 1);
-    // Only the non-zero-σ pools are swept, one VRF prove per slot of the epoch each.
-    long provesAttempted = (long) nonzeroSigma * Math.max(0, to - from);
+    // Every swept pool costs one VRF prove per slot; at f=1 this includes zero-σ pools.
+    long provesAttempted = (long) sweptPools * Math.max(0, to - from);
     LeadershipSchedule sc =
         LeadershipSchedule.compute(epoch, from, to, eta, activeSlotCoeff, inputs);
     return new BuildAttempt(Optional.of(sc), BuildResult.INSTALLED, nonzeroSigma, provesAttempted);

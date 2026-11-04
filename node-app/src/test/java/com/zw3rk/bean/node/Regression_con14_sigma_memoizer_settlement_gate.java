@@ -18,9 +18,16 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.forge.BlockProducer;
+import com.zw3rk.bean.node.forge.PoolStakeLookup;
+import com.zw3rk.bean.node.forge.PoolStakeStatus;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,6 +59,7 @@ final class Regression_con14_sigma_memoizer_settlement_gate {
     final AtomicInteger lookups = new AtomicInteger();
     volatile long numerator = 1;
     volatile long denominator = 4;
+    volatile boolean poolPresent = true;
 
     @Override
     public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
@@ -59,7 +67,7 @@ final class Regression_con14_sigma_memoizer_settlement_gate {
       byte[] pid = poolId(7);
       PoolDistribution.PoolStake stake =
           new PoolDistribution.PoolStake(pid, new byte[32], numerator, denominator, 1_000L);
-      return Optional.of(new PoolDistribution(List.of(stake), 4_000L));
+      return Optional.of(new PoolDistribution(poolPresent ? List.of(stake) : List.of(), 4_000L));
     }
 
     @Override
@@ -144,5 +152,157 @@ final class Regression_con14_sigma_memoizer_settlement_gate {
     // EpochMemoizer never caches null: the miss recomputes (the outer sigmaForEpoch maps it to 0).
     assertEquals(null, sigma.apply(9));
     assertEquals(null, sigma.apply(9));
+  }
+
+  @Test
+  @DisplayName("stake status preserves unavailable, absent, and zero-stake member cases")
+  void statusDistinguishesTheThreeCases() {
+    FakeDistributions dist = new FakeDistributions();
+    dist.settledEpoch.set(5);
+    PoolStakeLookup lookup = new PoolStakeLookup(dist, hex7());
+
+    dist.numerator = 0;
+    PoolStakeStatus zeroMember = lookup.liveStatus(5);
+    assertEquals(true, zeroMember.available());
+    assertEquals(true, zeroMember.member());
+    assertEquals(Ratio.ZERO, zeroMember.sigma());
+
+    dist.settledEpoch.set(6);
+    dist.poolPresent = false;
+    PoolStakeStatus absent = lookup.liveStatus(6);
+    assertEquals(true, absent.available());
+    assertEquals(false, absent.member());
+    assertEquals(Ratio.ZERO, absent.sigma());
+
+    dist.settledEpoch.set(7);
+    PoolDistributionSource unavailable =
+        new PoolDistributionSource() {
+          @Override
+          public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
+            return Optional.empty();
+          }
+
+          @Override
+          public long leadershipSettledEpoch() {
+            return Long.MAX_VALUE;
+          }
+        };
+    PoolStakeStatus missing = new PoolStakeLookup(unavailable, hex7()).liveStatus(8);
+    assertEquals(false, missing.available());
+    assertEquals(false, missing.member());
+    assertEquals(null, missing.sigma());
+  }
+
+  @Test
+  @DisplayName("schedule lookup waits for settlement and pairs sigma with frozen membership")
+  void settledScheduleLookupWaitsThenReturnsOneFrozenStatus() {
+    FakeDistributions dist = new FakeDistributions();
+    dist.settledEpoch.set(4);
+    PoolStakeLookup lookup = new PoolStakeLookup(dist, hex7());
+
+    assertEquals(null, lookup.settledSigma(5), "unsettled epochs do not read a schedule sigma");
+    assertEquals(null, lookup.memberFromLastLookup(5), "no membership exists without a σ lookup");
+    assertEquals(0, dist.lookups.get(), "the distribution was not touched before settlement");
+
+    dist.numerator = 0;
+    dist.settledEpoch.set(5);
+    assertEquals(Ratio.ZERO, lookup.settledSigma(5));
+    assertEquals(
+        true, lookup.memberFromLastLookup(5), "the same settled result confirms membership");
+    dist.poolPresent = false; // the settled answer is pinned for the epoch
+    assertEquals(Ratio.ZERO, lookup.settledSigma(5));
+    assertEquals(true, lookup.memberFromLastLookup(5));
+    assertEquals(1, dist.lookups.get(), "the settled membership + stake pair is memoized once");
+  }
+
+  @Test
+  @DisplayName("producer consumes sigma and membership from the same distribution observation")
+  void producerOnlyUsesFOneShortcutForPresentZeroStakeMember() {
+    FakeDistributions dist = new FakeDistributions();
+    dist.settledEpoch.set(0);
+    dist.numerator = 0;
+    PoolStakeLookup lookup = new PoolStakeLookup(dist, hex7());
+    int[] forgeCalls = {0};
+    var seedNonce = new Nonce(new byte[32]);
+    var nonces = new PraosNonces(seedNonce, seedNonce, seedNonce, seedNonce, seedNonce);
+    BlockProducer producer =
+        new BlockProducer(
+            (clock, eta, sigma, f) -> {
+              forgeCalls[0]++;
+              return java.util.Optional.empty();
+            },
+            clock -> 5,
+            new EpochSchedule(10, 0, 0, 10),
+            2,
+            Ratio.ONE,
+            nonces,
+            0,
+            epoch -> {
+              Ratio sigma = lookup.liveSigma(epoch);
+              return sigma != null ? sigma : Ratio.ZERO;
+            });
+    producer.setZeroStakeMemberForEpoch(
+        epoch -> Boolean.TRUE.equals(lookup.memberFromLastLookup(epoch)));
+
+    producer.produce(Clock.systemUTC());
+    assertEquals(1, forgeCalls[0], "a present zero-stake member reaches the f=1 leadership path");
+
+    dist.poolPresent = false;
+    dist.settledEpoch.set(-1); // new lookup reads the current absent distribution live
+    PoolStakeLookup absentLookup = new PoolStakeLookup(dist, hex7());
+    BlockProducer absentProducer =
+        new BlockProducer(
+            (clock, eta, sigma, f) -> {
+              forgeCalls[0]++;
+              return java.util.Optional.empty();
+            },
+            clock -> 5,
+            new EpochSchedule(10, 0, 0, 10),
+            2,
+            Ratio.ONE,
+            nonces,
+            0,
+            epoch -> {
+              Ratio sigma = absentLookup.liveSigma(epoch);
+              return sigma != null ? sigma : Ratio.ZERO;
+            });
+    absentProducer.setZeroStakeMemberForEpoch(
+        epoch -> Boolean.TRUE.equals(absentLookup.memberFromLastLookup(epoch)));
+    absentProducer.produce(Clock.systemUTC());
+    assertEquals(1, forgeCalls[0], "an absent pool never reaches the f=1 leadership path");
+
+    PoolDistributionSource unavailable =
+        new PoolDistributionSource() {
+          @Override
+          public Optional<PoolDistribution> poolDistributionForEpoch(long epoch) {
+            return Optional.empty();
+          }
+
+          @Override
+          public long leadershipSettledEpoch() {
+            return -1;
+          }
+        };
+    PoolStakeLookup unavailableLookup = new PoolStakeLookup(unavailable, hex7());
+    BlockProducer unavailableProducer =
+        new BlockProducer(
+            (clock, eta, sigma, f) -> {
+              forgeCalls[0]++;
+              return java.util.Optional.empty();
+            },
+            clock -> 5,
+            new EpochSchedule(10, 0, 0, 10),
+            2,
+            Ratio.ONE,
+            nonces,
+            0,
+            epoch -> {
+              Ratio sigma = unavailableLookup.liveSigma(epoch);
+              return sigma != null ? sigma : Ratio.ZERO;
+            });
+    unavailableProducer.setZeroStakeMemberForEpoch(
+        epoch -> Boolean.TRUE.equals(unavailableLookup.memberFromLastLookup(epoch)));
+    unavailableProducer.produce(Clock.systemUTC());
+    assertEquals(1, forgeCalls[0], "an unavailable distribution never authorizes a forge");
   }
 }

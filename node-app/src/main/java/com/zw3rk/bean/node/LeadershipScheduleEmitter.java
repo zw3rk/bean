@@ -192,10 +192,10 @@ public final class LeadershipScheduleEmitter {
     // but
     // the distribution is unavailable, DEFER exactly like the producer's provider
     // (LeadershipScheduleProvider.attemptBuild → SIGMA_NOT_READY): compute nothing, write nothing.
-    // A
-    // pool ABSENT from an AVAILABLE distribution is a genuine σ=0 (no active stake) and is still
-    // reported below. Pool dirs are resolved first so the zero-pool case still emits an empty
-    // calendar (matching the provider's zero-pool INSTALLED and the existing emit contract).
+    // A pool ABSENT from an AVAILABLE distribution is not a member and must not be scheduled even
+    // when f=1. A present zero-stake member follows the ledger's f=1 rule below. Pool dirs are
+    // resolved first so the zero-pool case still emits an empty calendar (matching the provider's
+    // zero-pool INSTALLED and the existing emit contract).
     List<Path> poolDirs = keyDirs.stream().filter(Files::isDirectory).toList();
     Optional<PoolDistribution> distribution = sigmaSource.poolDistributionForEpoch(targetEpoch);
     if (!poolDirs.isEmpty() && distribution.isEmpty()) {
@@ -215,14 +215,22 @@ public final class LeadershipScheduleEmitter {
       String pool = dir.getFileName().toString();
       PoolKeys keys = PoolKeys.loadFrom(dir);
       String poolId = HEX.formatHex(Blake2b.hash224(keys.coldVerificationKey()));
-      Ratio sigma = sigmaFor(pd, poolId);
-      if (sigma.numerator().signum() == 0) {
-        // Genuine σ=0: the pool is absent from an AVAILABLE distribution (no active stake), so it
-        // leads no slots. Distinct from the unavailable-distribution case, which deferred above.
+      var distributionEntry = pd.poolForId(poolId);
+      if (distributionEntry == null) {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
-                "📅 epoch %d: %s (%s…) σ=0 → 0 leader slots",
+                "📅 epoch %d: %s (%s…) absent from stake distribution → 0 leader slots",
+                targetEpoch, pool, poolId.substring(0, 12)));
+        continue;
+      }
+      Ratio sigma =
+          Ratio.of(distributionEntry.stakeNumerator(), distributionEntry.stakeDenominator());
+      if (sigma.numerator().signum() == 0 && activeSlotCoeff.compareTo(Ratio.ONE) < 0) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📅 epoch %d: %s (%s…) member has σ=0 → 0 leader slots (f<1)",
                 targetEpoch, pool, poolId.substring(0, 12)));
         continue;
       }
@@ -251,20 +259,6 @@ public final class LeadershipScheduleEmitter {
             "📅 wrote leadership iCalendar for epoch %d (%d leader slot(s)): %s",
             targetEpoch, totalSlots, icalOut.toAbsolutePath()));
     return Result.EMITTED;
-  }
-
-  /**
-   * This pool's relative stake σ within an <em>available</em> distribution — identical to the
-   * producer's sigmaForEpoch. {@link Ratio#ZERO} iff the pool is absent from the distribution (a
-   * genuine σ=0: no active stake). Callers MUST gate on distribution availability first (FORGE-10);
-   * an unavailable distribution is a DEFER, never a coalesced σ=0.
-   */
-  private static Ratio sigmaFor(PoolDistribution pd, String poolIdHex) {
-    return pd.pools().stream()
-        .filter(p -> HEX.formatHex(p.poolId()).equals(poolIdHex))
-        .findFirst()
-        .map(p -> Ratio.of(p.stakeNumerator(), p.stakeDenominator()))
-        .orElse(Ratio.ZERO);
   }
 
   /** One VEVENT for a leader slot — a 2-minute calendar block at the slot's wall-clock time. */

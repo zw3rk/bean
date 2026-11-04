@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -169,5 +170,46 @@ final class BlockProducerTest {
         followEta,
         etaSeenByForge[0],
         "forges with the follow's epoch nonce (the network's η), not a self-evolved one");
+  }
+
+  @Test
+  void zeroStakeRequiresConfirmedMembershipAndFOne() {
+    int[] forgeCalls = {0};
+    BlockProducer.ForgeFn forge =
+        (clock, eta, sigma, f) -> {
+          forgeCalls[0]++;
+          return Optional.of(
+              new ForgeLoop.Forged(
+                  5, 5, filled(32, 1), new byte[] {1}, new byte[] {2}, filled(64, 1), new byte[0]));
+        };
+    BlockProducer producer =
+        new BlockProducer(
+            forge, clock -> 5, TEN_SLOT_EPOCHS, WINDOW, Ratio.ONE, seed(), 0L, epoch -> Ratio.ZERO);
+
+    assertTrue(
+        producer.produce(CLOCK).isEmpty(), "default fail-closed guard treats zero as absent");
+    assertEquals(0, forgeCalls[0], "absent or unavailable zero stake never reaches the forge");
+
+    producer.setZeroStakeMemberForEpoch(epoch -> epoch == 0);
+    assertTrue(producer.produce(CLOCK).isPresent(), "confirmed zero-stake member may lead at f=1");
+    assertEquals(1, forgeCalls[0]);
+
+    long[] lowerFCalls = {0};
+    BlockProducer belowOne =
+        new BlockProducer(
+            (clock, eta, sigma, f) -> {
+              lowerFCalls[0]++;
+              return Optional.empty();
+            },
+            clock -> 5,
+            TEN_SLOT_EPOCHS,
+            WINDOW,
+            F,
+            seed(),
+            0L,
+            epoch -> Ratio.ZERO);
+    belowOne.setZeroStakeMemberForEpoch(epoch -> true);
+    assertTrue(belowOne.produce(CLOCK).isEmpty(), "zero stake still cannot lead when f<1");
+    assertEquals(0, lowerFCalls[0]);
   }
 }

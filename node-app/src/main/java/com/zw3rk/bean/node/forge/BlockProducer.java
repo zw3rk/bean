@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import java.time.Clock;
 import java.util.Optional;
 import java.util.function.LongFunction;
+import java.util.function.LongPredicate;
 
 /**
  * The G7 producer core: drives the {@link ForgeLoop}/{@code ForgeService} per slot while
@@ -84,6 +85,7 @@ public final class BlockProducer {
   private final LongFunction<Ratio> sigmaForEpoch;
   private final FollowEpochNonce
       followEpochNonce; // null ⇒ maintain own nonces (sole-producer/test)
+  private volatile LongPredicate zeroStakeMemberForEpoch = ignored -> false;
 
   private PraosNonces nonces;
   private long currentEpoch;
@@ -189,7 +191,14 @@ public final class BlockProducer {
       epochNonce = nonces.epoch().value();
     }
     Ratio sigma = sigmaForEpoch.apply(currentEpoch);
-    if (sigma == null || sigma.numerator().signum() <= 0 || sigma.denominator().signum() <= 0) {
+    boolean memberAtZeroStakeAndFOne =
+        sigma != null
+            && sigma.numerator().signum() == 0
+            && activeSlotCoeff.compareTo(Ratio.ONE) >= 0
+            && zeroStakeMemberForEpoch.test(currentEpoch);
+    if (sigma == null
+        || (sigma.numerator().signum() <= 0 && !memberAtZeroStakeAndFOne)
+        || sigma.denominator().signum() <= 0) {
       lastOutcomeReason = OutcomeReason.NO_SIGMA;
       return Optional.empty();
     }
@@ -211,6 +220,11 @@ public final class BlockProducer {
           });
     }
     return forged;
+  }
+
+  /** Install the membership guard used only for the f=1, σ=0 ledger boundary. */
+  public void setZeroStakeMemberForEpoch(LongPredicate membership) {
+    zeroStakeMemberForEpoch = membership == null ? ignored -> false : membership;
   }
 
   /** The normalized reason from the most recent {@link #produce} call. */

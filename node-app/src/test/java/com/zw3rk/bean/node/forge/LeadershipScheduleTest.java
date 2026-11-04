@@ -117,9 +117,7 @@ final class LeadershipScheduleTest {
   void everyPoolLeadsEverySlotAtFullStakeAndFEqualsOne() {
     byte[] eta = nonce(9);
     List<byte[]> keys =
-        List.of(
-            Vrf.keypairFromSeed(seed(1)).secretKey(),
-            Vrf.keypairFromSeed(seed(2)).secretKey());
+        List.of(Vrf.keypairFromSeed(seed(1)).secretKey(), Vrf.keypairFromSeed(seed(2)).secretKey());
     List<PoolLeadershipInputs> inputs =
         List.of(
             new PoolLeadershipInputs(keys.get(0), Ratio.of(1, 1)),
@@ -128,6 +126,45 @@ final class LeadershipScheduleTest {
     for (long slot = 0; slot < 50; slot++) {
       // f=1 with positive stake ⇒ every pool leads every slot; indices ascending.
       assertArrayEquals(new int[] {0, 1}, schedule.leadersAt(slot), "both pools lead slot " + slot);
+    }
+  }
+
+  @Test
+  void zeroStakePoolLeadsAndItsCertIsCachedWhenFEqualsOne() {
+    byte[] eta = nonce(17);
+    byte[] key = Vrf.keypairFromSeed(seed(23)).secretKey();
+    LeadershipSchedule schedule =
+        LeadershipSchedule.compute(
+            4, 200, 210, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.ZERO)));
+
+    for (long slot = 200; slot < 210; slot++) {
+      assertArrayEquals(
+          new int[] {0},
+          schedule.leadersAt(slot),
+          "ledger f=1 rule schedules zero-stake pool at slot " + slot);
+      assertTrue(
+          BlockForge.leadsSlot(slot, eta, key, Ratio.ZERO, Ratio.ONE),
+          "schedule agrees with live f=1 verdict at slot " + slot);
+      BlockForge.VrfCert cached =
+          schedule
+              .certFor(0, slot, eta)
+              .orElseThrow(() -> new AssertionError("missing cached cert"));
+      BlockForge.VrfCert fresh = BlockForge.evaluateVrf(slot, eta, key);
+      assertArrayEquals(fresh.output(), cached.output());
+      assertArrayEquals(fresh.proof(), cached.proof());
+    }
+  }
+
+  @Test
+  void absentPoolNeverEntersFOneSchedule() {
+    byte[] eta = nonce(19);
+    byte[] key = Vrf.keypairFromSeed(seed(29)).secretKey();
+    LeadershipSchedule schedule =
+        LeadershipSchedule.compute(
+            4, 200, 210, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.ZERO, false)));
+    for (long slot = 200; slot < 210; slot++) {
+      assertEquals(0, schedule.leadersAt(slot).length, "absent pool excluded at slot " + slot);
+      assertTrue(schedule.certFor(0, slot, eta).isEmpty(), "absent pool has no cached cert");
     }
   }
 
