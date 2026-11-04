@@ -434,7 +434,7 @@ final class Regression_forge_tx_facts {
     base.remove(script2); // consumed behind the mempool's back; NO reconcile, NO generation bump
     assertEquals(gen, mempool.forgeFactsGeneration());
     List<Mempool.Tx> on = packedOf(supplier.apply(SLOT), admitted);
-    System.clearProperty(ForgeTxFacts.PROPERTY);
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
     List<Mempool.Tx> off = packedOf(supplier.apply(SLOT), admitted);
 
     assertTrue(!on.isEmpty(), "fixture: something is packed");
@@ -527,7 +527,7 @@ final class Regression_forge_tx_facts {
     List<String> lines = new ArrayList<>();
     ForgePhaseTimers.tapLinesForTest(lines::add);
 
-    System.clearProperty(ForgeTxFacts.PROPERTY);
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
     List<RawTx> off = rig.body.supplier().apply(SLOT);
     List<Mempool.Tx> offOverflow = rig.overflow.get();
     long offRb = lookups(lines, "rbLookups");
@@ -569,13 +569,19 @@ final class Regression_forge_tx_facts {
   }
 
   @Test
-  void theFlagIsOffByDefault() {
+  void theFlagIsOnByDefaultAndFalseRestoresTheOldPath() {
     System.clearProperty(ForgeTxFacts.PROPERTY);
-    assertEquals(false, ForgeTxFacts.enabled());
-    assertEquals("off(txFacts=false)", ForgeTxFacts.describe(true));
-    System.setProperty(ForgeTxFacts.PROPERTY, "true");
+    assertEquals(true, ForgeTxFacts.enabled());
     assertEquals("on", ForgeTxFacts.describe(true));
     assertEquals("off(no mempool)", ForgeTxFacts.describe(false));
+    System.setProperty(ForgeTxFacts.PROPERTY, "true");
+    assertEquals(true, ForgeTxFacts.enabled());
+    assertEquals("on", ForgeTxFacts.describe(true));
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
+    assertEquals(false, ForgeTxFacts.enabled());
+    assertEquals("off(txFacts=false)", ForgeTxFacts.describe(true));
+    System.setProperty(ForgeTxFacts.PROPERTY, " FALSE ");
+    assertEquals(false, ForgeTxFacts.enabled());
   }
 
   // ── helpers ───────────────────────────────────────────────────────────────────────────────────

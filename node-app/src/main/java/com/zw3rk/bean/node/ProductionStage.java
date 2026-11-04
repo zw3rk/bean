@@ -540,10 +540,7 @@ final class ProductionStage {
               // multi-peer follow isn't up yet ⇒ the veto fails open, exactly like the partition
               // watch.
               cfg.aheadForkVetoMode(),
-              () -> {
-                MultiPeerFollower f = followerRef.get();
-                return f != null ? f.lastNetworkDeliveryStamp() : null;
-              },
+              followerRef::get, // the follower is the DeliveryDroughtView (null ⇒ fail open)
               () -> {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.activeSlotsPerSecond() : 0.0;

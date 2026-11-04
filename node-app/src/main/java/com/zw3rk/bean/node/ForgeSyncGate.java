@@ -403,17 +403,19 @@ public final class ForgeSyncGate {
    * forge/fork-choice gate fails open on — {@link #behindNetworkByHeight}, {@link
    * #onBestValidatedChain} and {@link #caughtUp} all pass when bean is ahead — so once bean pulls
    * ahead it forges its own chain deeper without limit (the ~512-block leios fork → genesis
-   * resync). It fires only when bean is ahead AND a <em>sustained delivery-drought</em> proves the
-   * network is producing a competing chain bean cannot adopt (those blocks fork below bean's tip
-   * and are dropped, {@code NodeFollower} {@code inOurChain=false}), i.e. bean is deepening a
-   * private fork that will orphan.
+   * resync). It fires only when bean is ahead, has itself forged since the last network delivery,
+   * and the delivery drought is implausible for the network's density.
    *
-   * <p>Reuses {@link MultiPeerFollower#networkPartitionSuspected} — the self-forge-excluding #28
-   * delivery-drought detector: {@code delivered} is stamped ONLY by a genuine peer-fetched
-   * adoption, never by a self-forged append. So the legitimate "ahead right after forging a block
-   * the network will adopt" case restamps every block interval and can never accumulate the
-   * ≥7-expected-block deficit; only a real partition (0 peer deliveries across many block intervals
-   * while bean's own forges advance the tip) crosses the bar.
+   * <p><b>E53 (2026-11).</b> The drought alone was not evidence: a natural ≥160 s Poisson gap after
+   * one of our own forges crossed the 7-expected-block bar (7 vetoes in 4.5 days, 0 real forks).
+   * Two inputs changed. {@code selfForgedInDrought} is now the number of blocks bean itself
+   * appended since the stamp ({@link MultiPeerFollower#selfForgedSince}), not tip minus stamp
+   * height: the tip was read mid-adoption, before the delivery stamp was written, so the network's
+   * own just-adopted block counted as a self-forge. And the bar now depends on positive fork
+   * evidence ({@code competingChainSeen}): a validated peer chain whose tip is not on our chain and
+   * was forged during the drought (see {@link #competingCandidate}) keeps the 7-block bar; without
+   * one only the blind tail ({@link MultiPeerFollower#BLIND_RECOVERY_EXPECTED_BLOCKS}, 12) vetoes —
+   * the true no-delivery partition, where peers send nothing at all.
    *
    * <p><b>Fail-open:</b> a {@code null} baseline (no delivery yet — fresh boot / devnet), bean not
    * ahead ({@code ourBlockNo < bestCandidateBlockNo}, which the existing behind/worse gates own),
@@ -422,6 +424,8 @@ public final class ForgeSyncGate {
    *
    * @param delivered the last genuine peer-delivery stamp ({@link
    *     MultiPeerFollower#lastNetworkDeliveryStamp()}); {@code null} ⇒ fail open
+   * @param selfForgedInDrought blocks bean appended itself since {@code delivered}
+   * @param competingChainSeen a validated peer chain off our chain was forged during the drought
    * @param nowMillis wall-clock now (ms)
    * @param activeSlotsPerSecond the net's active-slot density (0.05 on all live nets)
    * @return true iff bean is ahead-on-a-private-fork and should stop forging, so the network
@@ -431,6 +435,8 @@ public final class ForgeSyncGate {
       long ourBlockNo,
       long bestCandidateBlockNo,
       MultiPeerFollower.NetworkDeliveryStamp delivered,
+      long selfForgedInDrought,
+      boolean competingChainSeen,
       long nowMillis,
       double activeSlotsPerSecond) {
     if (delivered == null) {
@@ -439,10 +445,145 @@ public final class ForgeSyncGate {
     if (ourBlockNo < bestCandidateBlockNo) {
       return false; // not ahead — the existing BEHIND_NETWORK / ON_WORSE_FORK gates own this
     }
-    long droughtMillis = nowMillis - delivered.atMillis();
-    long selfForgedInDrought = ourBlockNo - delivered.tipBlockNo();
     return MultiPeerFollower.networkPartitionSuspected(
-        droughtMillis, selfForgedInDrought, activeSlotsPerSecond);
+        nowMillis - delivered.atMillis(),
+        selfForgedInDrought,
+        activeSlotsPerSecond,
+        competingChainSeen);
+  }
+
+  /**
+   * E53: the positive fork evidence for a delivery drought. Of the validated peer candidate tips,
+   * the highest one that is <b>not on our selected chain</b> ({@code onOurChain} false: a sibling
+   * at our height, or a chain that forks below our tip) and whose slot is <b>after</b> {@code
+   * afterSlot} (the slot of our chain's block at the drought stamp, so the network forged it during
+   * the drought). Such a peer proves the network is extending a chain bean is not adopting. A peer
+   * whose tip is on our chain (it has our block, or our parent) is no evidence, nor is a peer
+   * parked on an old fork from before the drought. Empty when no peer qualifies. Pure.
+   */
+  static java.util.Optional<BestCandidateTip> competingCandidate(
+      java.util.Collection<BestCandidateTip> peerTips,
+      java.util.function.Predicate<byte[]> onOurChain,
+      long afterSlot) {
+    BestCandidateTip best = null;
+    for (BestCandidateTip t : peerTips) {
+      if (t.view().slot() <= afterSlot || onOurChain.test(t.tipHash())) {
+        continue;
+      }
+      if (best == null || t.view().blockNo() > best.view().blockNo()) {
+        best = t;
+      }
+    }
+    return java.util.Optional.ofNullable(best);
+  }
+
+  /**
+   * What the producer's ahead-fork forge veto ({@link ForgeSyncGate#aheadForkVeto}) reads from the
+   * follower ({@link MultiPeerFollower} implements it): the delivery stamp, bean's own forges since
+   * it, and the positive fork evidence. An interface so the veto is testable without a follower.
+   */
+  public interface DeliveryDroughtView {
+    /** The last network-delivery stamp, or {@code null} before the first one. */
+    MultiPeerFollower.NetworkDeliveryStamp lastNetworkDeliveryStamp();
+
+    /** How many blocks bean appended itself (forged) since {@code since} was stamped. */
+    long selfForgedSince(MultiPeerFollower.NetworkDeliveryStamp since);
+
+    /**
+     * The highest validated peer chain that is not on bean's chain and was forged after the block
+     * at {@code since}'s height ({@link ForgeSyncGate#competingCandidate}); empty when none.
+     */
+    java.util.Optional<BestCandidateTip> competingCandidateSince(
+        MultiPeerFollower.NetworkDeliveryStamp since);
+  }
+
+  /**
+   * What the ahead-fork veto decided to veto on, for its log line: the drought, bean's own forges
+   * in it, the expected network blocks, and the competing peer chain ({@code null} when the veto
+   * came from the blind no-delivery tail).
+   */
+  public record AheadForkVeto(
+      long droughtSeconds,
+      long selfForged,
+      double expectedNetworkBlocks,
+      BestCandidateTip competing) {
+
+    /** The evidence, in words, for the log line. */
+    public String evidence() {
+      return forkEvidence(competing);
+    }
+  }
+
+  /**
+   * The drought's fork evidence in words: the competing peer chain, or {@code null} ⇒ the blind
+   * tail. Shared by the ahead-fork veto line and the follower's PARTITION line.
+   */
+  static String forkEvidence(BestCandidateTip competing) {
+    if (competing == null) {
+      return String.format(
+          Locale.ROOT,
+          "no peer chain off ours, blind tail (>= %.0f expected network blocks)",
+          MultiPeerFollower.BLIND_RECOVERY_EXPECTED_BLOCKS);
+    }
+    String hx = java.util.HexFormat.of().formatHex(competing.tipHash());
+    return String.format(
+        Locale.ROOT,
+        "a validated peer chain off ours at block %d slot %d (%s…)",
+        competing.view().blockNo(),
+        competing.view().slot(),
+        hx.substring(0, Math.min(16, hx.length())));
+  }
+
+  /**
+   * The forge-gate evaluation of {@link #aheadOnPrivateFork}: reads the stamp and bean's own forges
+   * from {@code drought}, checks the cheap 7-block bar first, and only then asks for the competing
+   * peer chain (a registry scan plus chain lookups), so the per-slot cost stays one volatile read
+   * on a healthy net. Returns the veto, or {@code null} for no veto. A {@code null} {@code drought}
+   * (no multi-peer follower yet) fails open.
+   */
+  public static AheadForkVeto aheadForkVeto(
+      long ourBlockNo,
+      long bestCandidateBlockNo,
+      DeliveryDroughtView drought,
+      long nowMillis,
+      double activeSlotsPerSecond) {
+    if (drought == null) {
+      return null;
+    }
+    MultiPeerFollower.NetworkDeliveryStamp delivered = drought.lastNetworkDeliveryStamp();
+    if (delivered == null) {
+      return null;
+    }
+    long selfForged = drought.selfForgedSince(delivered);
+    // The 7-block bar is the lower one: failing it means no evidence could make this a veto.
+    if (!aheadOnPrivateFork(
+        ourBlockNo,
+        bestCandidateBlockNo,
+        delivered,
+        selfForged,
+        true,
+        nowMillis,
+        activeSlotsPerSecond)) {
+      return null;
+    }
+    BestCandidateTip competing = drought.competingCandidateSince(delivered).orElse(null);
+    if (competing == null
+        && !aheadOnPrivateFork(
+            ourBlockNo,
+            bestCandidateBlockNo,
+            delivered,
+            selfForged,
+            false,
+            nowMillis,
+            activeSlotsPerSecond)) {
+      return null;
+    }
+    long droughtMillis = nowMillis - delivered.atMillis();
+    return new AheadForkVeto(
+        droughtMillis / 1000,
+        selfForged,
+        activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForged,
+        competing);
   }
 
   /**

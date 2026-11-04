@@ -183,9 +183,16 @@ final class AdoptionPhaseTimersTest {
 
   /**
    * The child-JVM entry point: run the adoption, print each tapped line prefixed by {@code LINE}.
+   *
+   * <p>A first, discarded adoption on its own store warms the JVM: class loading, interpretation
+   * and JIT of the coordinator's code between phases otherwise land in {@code other} (about 20 ms
+   * cold, 0.3 ms warm), and under CPU load that cold-start cost could pass the coverage bound (a
+   * 1-in-8 flake under six busy loops: total=524 other=246). The measured adoption is the second
+   * one, on a fresh store.
    */
   public static final class Driver {
     public static void main(String[] args) {
+      runForwardAdoption(Path.of(args[0] + "-warmup"), new AtomicBoolean());
       AtomicBoolean sawTimer = new AtomicBoolean();
       List<String> lines = runForwardAdoption(Path.of(args[0]), sawTimer);
       for (String l : lines) {

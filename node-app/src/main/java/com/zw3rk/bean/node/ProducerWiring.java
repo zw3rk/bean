@@ -3957,11 +3957,11 @@ final class ProducerWiring {
       long forgeMaxSlotsBehind,
       long forgeLateSpinMillis,
       // leios-512 fix #1: the INDEPENDENT AHEAD-on-a-private-fork veto — its own rollout mode plus
-      // the
-      // self-forge-excluding delivery-drought signal it reads at forge-time (the last genuine
-      // peer-delivery stamp + the net's active-slot density). See ForgeSyncGate#aheadOnPrivateFork.
+      // the delivery-drought view it reads at forge-time (the last genuine peer-delivery stamp,
+      // bean's own forges since it, the competing peer chain — E53) and the net's active-slot
+      // density. Null view ⇒ no follower yet ⇒ fail open. See ForgeSyncGate#aheadForkVeto.
       NodeConfig.ForgeVetoMode aheadForkVetoMode,
-      java.util.function.Supplier<MultiPeerFollower.NetworkDeliveryStamp> lastNetworkDelivery,
+      java.util.function.Supplier<ForgeSyncGate.DeliveryDroughtView> deliveryDrought,
       java.util.function.DoubleSupplier activeSlotsPerSecond,
       // FAD-11: when the producer relies on an owned public relay, skip leader slots until the
       // startup health gate proves the relay fan-out carries this producer's current tip.
@@ -4117,7 +4117,7 @@ final class ProducerWiring {
     var forgeMaxSlotsBehind = spec.forgeMaxSlotsBehind();
     var forgeLateSpinMillis = spec.forgeLateSpinMillis();
     var aheadForkVetoMode = spec.aheadForkVetoMode();
-    var lastNetworkDelivery = spec.lastNetworkDelivery();
+    var deliveryDrought = spec.deliveryDrought();
     var activeSlotsPerSecond = spec.activeSlotsPerSecond();
     var relayHealthReady = spec.relayHealthReady();
     var leios = spec.leios();
@@ -4373,25 +4373,25 @@ final class ProducerWiring {
             }
           }
           // leios-512 fix #1: the AHEAD-on-a-private-fork veto (INDEPENDENT of --forge-veto: gated
-          // by
-          // its own --forge-veto-ahead-fork, default OFF). Every gate above fails open when bean is
-          // AHEAD — this is the missing floor. Fire when ahead AND a sustained delivery-drought
-          // proves
-          // the network is extending a competing chain bean can't adopt; stopping here freezes
-          // bean's
-          // tip so the network out-grows it and the longest-chain reorg reclaims bean (bounding the
-          // fork far inside k — no genesis resync). Computes its own tip/slot (those above are
-          // scoped
-          // to the legacy block) so it runs regardless of the --forge-veto mode.
+          // by its own --forge-veto-ahead-fork, default OFF). Every gate above fails open when bean
+          // is AHEAD — this is the missing floor. Fire when ahead AND a delivery drought, with
+          // positive fork evidence or past the blind tail (E53), shows the network is extending a
+          // chain bean can't adopt; stopping here freezes bean's tip so the network out-grows it
+          // and the longest-chain reorg reclaims bean (bounding the fork far inside k — no genesis
+          // resync). This runs per slot, before leadership: it is a forge-gate veto, not a
+          // leadership verdict. Computes its own tip/slot (those above are scoped to the legacy
+          // block) so it runs regardless of the --forge-veto mode.
           if (aheadForkVetoMode != NodeConfig.ForgeVetoMode.OFF) {
             long aheadOurBlockNo = chainDb.tip().map(b -> b.blockNo()).orElse(Long.MIN_VALUE);
             long aheadWallClockSlot = forgeSlotClock.currentSlot(Clock.systemUTC());
-            if (ForgeSyncGate.aheadOnPrivateFork(
-                aheadOurBlockNo,
-                bestCandidateBlockNo.getAsLong(),
-                lastNetworkDelivery.get(),
-                System.currentTimeMillis(),
-                activeSlotsPerSecond.getAsDouble())) {
+            ForgeSyncGate.AheadForkVeto aheadVeto =
+                ForgeSyncGate.aheadForkVeto(
+                    aheadOurBlockNo,
+                    bestCandidateBlockNo.getAsLong(),
+                    deliveryDrought.get(),
+                    System.currentTimeMillis(),
+                    activeSlotsPerSecond.getAsDouble());
+            if (aheadVeto != null) {
               boolean aheadEnforce = aheadForkVetoMode == NodeConfig.ForgeVetoMode.ENFORCE;
               long w = lastSyncWarnSlot.get();
               if (dueForSyncWarn(w, aheadWallClockSlot)
@@ -4399,15 +4399,21 @@ final class ProducerWiring {
                 LOG.log(
                     System.Logger.Level.WARNING,
                     String.format(
-                        "⚒️  %sslot %d: bean tip block %d is AHEAD of the network on a PRIVATE FORK"
-                            + " (sustained delivery-drought) — %s",
-                        aheadEnforce ? "not leading " : "[ahead-fork-veto MONITOR] would skip ",
+                        java.util.Locale.ROOT,
+                        "⚒️  forge-gate veto [ahead-fork-veto %s] slot %d: bean tip block %d is"
+                            + " ahead of every peer, no network block adopted for %ds while bean"
+                            + " forged %d (~%.1f network blocks expected); evidence: %s — %s",
+                        aheadEnforce ? "ENFORCE" : "MONITOR",
                         aheadWallClockSlot,
                         aheadOurBlockNo,
+                        aheadVeto.droughtSeconds(),
+                        aheadVeto.selfForged(),
+                        aheadVeto.expectedNetworkBlocks(),
+                        aheadVeto.evidence(),
                         aheadEnforce
-                            ? "skipping so the network out-grows our frozen tip and the reorg"
-                                + " reclaims us"
-                            : "forging anyway (monitor)"));
+                            ? "not forging while it holds, so the network out-grows our tip and"
+                                + " the reorg reclaims us"
+                            : "would not forge; forging anyway (monitor)"));
               }
               if (aheadEnforce) {
                 return false;

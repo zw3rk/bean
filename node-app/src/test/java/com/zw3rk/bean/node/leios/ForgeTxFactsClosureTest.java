@@ -85,7 +85,7 @@ final class ForgeTxFactsClosureTest {
     List<Mempool.Tx> txs = mempool.forgeSnapshot();
     assertEquals(6, txs.size());
     for (WireGeneration wire : new WireGeneration[] {WireGeneration.W36, WireGeneration.W42}) {
-      System.clearProperty(ForgeTxFacts.PROPERTY);
+      System.setProperty(ForgeTxFacts.PROPERTY, "false");
       Built fresh = build(mempool, txs, wire);
       System.setProperty(ForgeTxFacts.PROPERTY, "true");
       Built cold = build(mempool, txs, wire);
@@ -103,7 +103,7 @@ final class ForgeTxFactsClosureTest {
     Built w42First = build(mempool, txs, WireGeneration.W42);
     Built w36 = build(mempool, txs, WireGeneration.W36); // the cache now holds W42 entries
     Built w42Again = build(mempool, txs, WireGeneration.W42);
-    System.clearProperty(ForgeTxFacts.PROPERTY);
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
     assertSameEb(build(mempool, txs, WireGeneration.W36), w36, "W36 after W42");
     assertSameEb(build(mempool, txs, WireGeneration.W42), w42Again, "W42 after W36");
     assertSameEb(w42First, w42Again, "W42 stable");
@@ -119,7 +119,7 @@ final class ForgeTxFactsClosureTest {
     // Corrupt the first EB's served bytes: a later EB must not see it.
     a.served().get(0)[0] ^= (byte) 0xFF;
     Built b = build(mempool, txs, WireGeneration.W42);
-    System.clearProperty(ForgeTxFacts.PROPERTY);
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
     assertSameEb(
         build(mempool, txs, WireGeneration.W42), b, "after a caller mutated an earlier EB");
   }
@@ -135,7 +135,7 @@ final class ForgeTxFactsClosureTest {
     assertEquals(null, dijkstra.forgeFacts().closureEntry(WireGeneration.W42));
 
     Built onCopy = build(mempool, List.of(dijkstra), WireGeneration.W42);
-    System.clearProperty(ForgeTxFacts.PROPERTY);
+    System.setProperty(ForgeTxFacts.PROPERTY, "false");
     assertSameEb(
         build(mempool, List.of(dijkstra), WireGeneration.W42), onCopy, "re-enveloped copy");
     assertSameEb(build(mempool, List.of(conway), WireGeneration.W42), first, "original");

@@ -19,23 +19,27 @@ package com.zw3rk.bean.node.forge;
 /**
  * The switch for per-transaction forge facts (forge-precompute plan, item 1): the reference-script
  * measure and the EB closure entry are computed once per held transaction and reused by every body
- * and EB build, instead of being re-derived on each. Default off ({@code
- * -Dcardano.bean.forge.txFacts=true} turns it on); off, the old path runs unchanged. The facts live
- * in {@link com.zw3rk.bean.ledger.conway.TxForgeFacts}, one per held transaction.
+ * and EB build, instead of being re-derived on each. Default on since 2026-11-04 (a 12 h live A/B
+ * on magic-164: certifying-path forge median 305 to 199 ms, no lost forge); {@code
+ * -Dcardano.bean.forge.txFacts=false} restores the old path unchanged. The facts live in {@link
+ * com.zw3rk.bean.ledger.conway.TxForgeFacts}, one per held transaction.
  *
  * <p>The property is read at each use so a test can toggle it; production sets it once on the
  * command line.
  */
 public final class ForgeTxFacts {
 
-  /** System property that switches per-transaction forge facts on. */
+  /** System property that switches per-transaction forge facts off ({@code false}). */
   public static final String PROPERTY = "cardano.bean.forge.txFacts";
 
   private ForgeTxFacts() {}
 
-  /** Whether {@link #PROPERTY} asks for per-transaction forge facts (default false). */
+  /**
+   * Whether per-transaction forge facts are on: true unless {@link #PROPERTY} is {@code false}
+   * (case-insensitive). Unset, empty or any other value means on.
+   */
   public static boolean enabled() {
-    return Boolean.getBoolean(PROPERTY);
+    return !"false".equalsIgnoreCase(System.getProperty(PROPERTY, "true").trim());
   }
 
   /**

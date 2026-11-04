@@ -792,6 +792,16 @@ slot's leader.
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
 
+### Per-transaction forge facts (`-Dcardano.bean.forge.txFacts`)
+
+- Default on. Each held transaction caches its parent-only reference-script size and its EB
+  closure entry (keyed by wire generation); every body and EB build reuses them instead of
+  re-deriving them. Forged bodies and EBs are byte-identical to the old path.
+- `-Dcardano.bean.forge.txFacts=false` restores the old path exactly. The boot line shows
+  `txFacts=on`, `off(txFacts=false)`, or `off(no mempool)`.
+- Live A/B on magic-164 (2026-11-03/04, 12 h, 171 forges, 0 lost): certifying-path forge median
+  305 → 199 ms, prebuild-miss forge 334 → 221 ms.
+
 ### Forge benchmark and live SLO check
 
 - `make forge-bench` runs the budgeted forge-body benchmark (`ForgeBodyBench`, the `forgeBench`
@@ -832,6 +842,25 @@ slot's leader.
   with fewer columns are accepted (the affected check prints `n/a`). Tests: `make forge-slo-test`.
   Run it before and after a deploy against the producer's `forge-stage-detail-<net>.csv` with
   `SINCE` set to the restart time.
+
+## Ahead-fork forge veto (`--forge-veto-ahead-fork off|monitor|enforce`)
+
+A per-slot forge-gate check (it runs before leadership; it is not a leadership verdict). It vetoes
+forging while bean's tip is at or above every peer, bean has forged at least one block since the
+last network-delivered block, and that delivery drought is implausible at the network's density
+(f = 0.05 on the live nets). Since E53 (2026-11):
+
+- bean's own forges are counted from the chain store's appends since the delivery stamp, so a
+  network block read mid-adoption is never one of them;
+- with a competing peer chain (a validated peer tip off our chain, forged during the drought) the
+  bar is 7 expected network blocks (about 160 s with one own forge); without one it is the blind
+  tail of 12 (about 260 s). The multi-peer PARTITION watch's forced reconnect and the
+  `cardano.bean.forge.partitionVeto` anchor use the same bars.
+
+Log line: `⚒️  forge-gate veto [ahead-fork-veto ENFORCE|MONITOR] slot N: bean tip block B is ahead
+of every peer, no network block adopted for Ds while bean forged S (~E network blocks expected);
+evidence: <a validated peer chain off ours at block … | no peer chain off ours, blind tail …>`.
+The `[multipeer] PARTITION:` line carries the same `evidence:` field.
 
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
 
