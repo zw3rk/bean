@@ -331,4 +331,63 @@ final class Regression_E53_ahead_fork_veto_needs_fork_evidence {
         MultiPeerFollower.holdStrongEvidence(true, weak),
         "after a reconnect the peers may show only our chain; the held evidence stays strong");
   }
+
+  // ── re-review: own relays, and a one-block competing tip above the stamp ─────────────────────
+
+  @Test
+  void ownRelayAndOneBlockSiblings_neverCountAsPeersHoldingOurBlocks(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      List<ChainDb.Block> ours = chain(db, 5); // our private chain 0..5; stamp on block 3
+      long stampHeight = 3;
+      long afterSlot = 300;
+      ForgeSyncGate.PeerChain relayEcho =
+          new ForgeSyncGate.PeerChain(tip(5, 500, ours.get(5).hash()), 2, true);
+      ForgeSyncGate.PeerChain upstreamFrozen = chainOf(tip(3, 300, ours.get(3).hash()), 0);
+      ForgeSyncGate.PeerChain upstreamHolds = chainOf(tip(4, 400, ours.get(4).hash()), 1);
+      ForgeSyncGate.PeerChain oneBlockSibling = chainOf(tip(4, 410, hash(410, 6)), 1);
+      // (1) mirror relay + frozen upstream → frozen (the 7-block bar).
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_FROZEN,
+          ForgeSyncGate.classifyDrought(
+                  List.of(relayEcho, upstreamFrozen), db::contains, stampHeight, afterSlot)
+              .kind(),
+          "our own relay echoing our private chain must not mask a frozen upstream");
+      // (1) mirror relay + an upstream holding our block → the natural gap.
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS,
+          ForgeSyncGate.classifyDrought(
+                  List.of(relayEcho, upstreamHolds), db::contains, stampHeight, afterSlot)
+              .kind());
+      // (2) a one-block competing tip above the stamp holds none of our blocks.
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_FROZEN,
+          ForgeSyncGate.classifyDrought(
+                  List.of(upstreamFrozen, oneBlockSibling), db::contains, stampHeight, afterSlot)
+              .kind(),
+          "a one-block sibling above the stamp is neither competing nor holding our blocks");
+    }
+  }
+
+  @Test
+  void ownRelayPeers_configuredPlusOurPoolsRegisteredRelays() {
+    java.util.Set<String> own =
+        OwnRelayPeers.supplier(
+                List.of("relay.example:4003"),
+                java.util.Set.of("pool1"),
+                pool ->
+                    pool.equals("pool1")
+                        ? List.of(
+                            new com.zw3rk.bean.ledger.conway.Relay.Host(
+                                "x.relay.example", 3003),
+                            new com.zw3rk.bean.ledger.conway.Relay.Address(
+                                new byte[] {(byte) 203, 0, 113, 7}, 3003),
+                            new com.zw3rk.bean.ledger.conway.Relay.Srv("srv.relay.example"))
+                        : List.of())
+            .get();
+    assertEquals(
+        java.util.Set.of("relay.example:4003", "x.relay.example:3003", "203.0.113.7:3003"), own);
+    assertEquals(
+        java.util.Set.of("relay.example:4003"),
+        OwnRelayPeers.supplier(List.of("relay.example:4003"), java.util.Set.of(), null).get());
+  }
 }

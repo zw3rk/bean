@@ -858,7 +858,10 @@ last network-delivered block, and that delivery drought is implausible at the ne
   chain with at least two blocks forged during the drought), or no peer tip above the last
   delivered height (a frozen follow, silent peers, none connected), keeps 7 expected network
   blocks (about 160 s with one own forge). Peers that hold our own blocks with no competing chain
-  (the network simply had a long gap) need the blind tail of 12 (about 260 s). A single sibling
+  (the network simply had a long gap) need the blind tail of 12 (about 260 s). Our own relays
+  (`--relay`, `--relay-health`, and the relays our pools registered in the ledger, matched by the
+  `host:port` the follow uses) echo our chain and never count as holding our blocks, nor does a
+  one-block sibling above the last delivered height. A single sibling
   at our height (the loser of a height race) is not a competing chain. The multi-peer PARTITION
   watch's forced reconnect and the `cardano.bean.forge.partitionVeto` anchor use the same bars;
   the anchor holds strong evidence until the next network delivery, so a reconnect that drops the

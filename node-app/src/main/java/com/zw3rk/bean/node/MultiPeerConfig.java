@@ -114,6 +114,11 @@ import java.util.function.Supplier;
  * @param staleForkReanchorMode Fix 1 rollout mode from {@code
  *     -Dcardano.bean.follow.staleForkReanchor} — OFF (default) / MONITOR / ENFORCE. OFF is
  *     byte-identical to today (no adopt-side re-anchor).
+ * @param ownRelays E53: the peer addresses ({@code host:port}) of this node's own relays — the
+ *     configured {@code --relay} / {@code --relay-health} targets and our pools' registered relays.
+ *     A relay of ours echoes our own chain, so its tip is never evidence that the network holds our
+ *     blocks ({@link ForgeSyncGate#classifyDrought}). Read only when a drought is classified.
+ *     Default: none.
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -135,7 +140,8 @@ public record MultiPeerConfig(
     Optional<LivenessShedController> livenessShed,
     Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard,
     LongSupplier wallClockSlot,
-    MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode) {
+    MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode,
+    Supplier<Set<String>> ownRelays) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -187,6 +193,7 @@ public record MultiPeerConfig(
         staleForkReanchorMode == null
             ? MultiPeerSelection.StaleForkReanchorMode.OFF
             : staleForkReanchorMode;
+    ownRelays = ownRelays == null ? Set::of : ownRelays;
   }
 
   /**
@@ -231,6 +238,7 @@ public record MultiPeerConfig(
     private LongSupplier wallClockSlot = () -> Long.MIN_VALUE;
     private MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode =
         MultiPeerSelection.StaleForkReanchorMode.OFF;
+    private Supplier<Set<String>> ownRelays = Set::of;
 
     private Builder() {}
 
@@ -367,6 +375,15 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * E53: this node's own relay addresses ({@code host:port}), excluded from the "peers hold our
+     * blocks" drought evidence. A {@code null} supplier ⇒ none.
+     */
+    public Builder ownRelays(Supplier<Set<String>> ownRelays) {
+      this.ownRelays = ownRelays == null ? Set::of : ownRelays;
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -389,7 +406,8 @@ public record MultiPeerConfig(
           livenessShed,
           deepReanchorGuard,
           wallClockSlot,
-          staleForkReanchorMode);
+          staleForkReanchorMode,
+          ownRelays);
     }
   }
 }

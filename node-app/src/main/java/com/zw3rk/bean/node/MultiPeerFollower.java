@@ -699,6 +699,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private final Set<String> seedPeers;
 
+  /** E53: our own relays' peer addresses ({@link MultiPeerConfig#ownRelays}). */
+  private final Supplier<Set<String>> ownRelays;
+
   /**
    * Bean-scaled SHADOW-stage governor targets (documented constants; no CLI knob this stage). The
    * upstream caught-up "deadline" defaults are 60 root / 150 known / 30 established / 20 active
@@ -1229,10 +1232,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * Every peer's validated candidate tip with its hash and the number of its headers after {@code
-   * afterSlot}, each read under its fragment's monitor so the three agree.
+   * afterSlot}, each read under its fragment's monitor so the three agree, and whether the peer is
+   * one of our own relays ({@link MultiPeerConfig#ownRelays}).
    */
   List<ForgeSyncGate.PeerChain> peerChains(long afterSlot) {
     List<ForgeSyncGate.PeerChain> out = new ArrayList<>();
+    Set<String> ownRelays = this.ownRelays.get();
     for (String peer : registry.candidateTips().keySet()) {
       CandidateFragment fragment = registry.fragment(peer).orElse(null);
       if (fragment == null) {
@@ -1252,7 +1257,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         }
         out.add(
             new ForgeSyncGate.PeerChain(
-                new ForgeSyncGate.BestCandidateTip(view.get(), hash.get()), after));
+                new ForgeSyncGate.BestCandidateTip(view.get(), hash.get()),
+                after,
+                ownRelays.contains(peer)));
       }
     }
     return out;
@@ -1717,6 +1724,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.rttView = config.rttView();
     this.shadowLocalRoots = config.shadowLocalRoots();
     this.seedPeers = config.seedPeers();
+    this.ownRelays = config.ownRelays();
     this.warmPool = config.warmPool();
     this.hotTarget = config.hotTarget();
     this.bigLedgerView = config.bigLedgerView();
