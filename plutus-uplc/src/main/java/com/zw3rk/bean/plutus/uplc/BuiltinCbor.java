@@ -1532,23 +1532,23 @@ final class BuiltinCbor {
   }
 
   static UplcAst.Const.ProtoList decodeCborList(byte[] cbor) {
+    // Profiled runs delegate to the cold twin below so this hot method stays under C2's
+    // FreqInlineSize. The guard sits before the body: even the Wave-8 317B body would cross
+    // 325B with the guard alone, so the conditional store below is also factored out.
+    if (PROFILE) {
+      return decodeCborListProfiled(cbor);
+    }
     if (cbor.length == 0) {
       throw new IllegalArgumentException("unListData: empty data");
     }
     int slot = -1;
     if (walkNodes == null) {
-      if (PROFILE) {
-        UplcProfile.containerReq(UplcProfile.CBOR_UNLIST);
-      }
       slot = cacheSlot(cbor);
       UplcAst.Const cached = lookupContainerCache(cbor, slot, UplcProfile.CBOR_UNLIST);
       if (cached != null) {
         if (cached instanceof UplcAst.Const.ProtoList list
             && list.elementType() == UplcAst.Type.DATA) {
           return list;
-        }
-        if (PROFILE) {
-          UplcProfile.containerTypeReject(UplcProfile.CBOR_UNLIST);
         }
       }
     }
@@ -1573,9 +1573,6 @@ final class BuiltinCbor {
         skipCborValue(cbor, posRef);
         pos = posRef[0];
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        if (PROFILE) {
-          UplcProfile.containerChildBytes(UplcProfile.CBOR_UNLIST, itemCbor.length);
-        }
         // itemCbor is a fresh copyOfRange slice: adopt it instead of cloning again.
         elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
       }
@@ -1601,9 +1598,87 @@ final class BuiltinCbor {
             ? BuiltinData.NIL_DATA
             : new UplcAst.Const.ProtoList(
                 UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(elements));
+    storeCborListResult(cbor, slot, listResult, pos);
+    return listResult;
+  }
+
+  /**
+   * Conditional container-cache store shared by the hot and profiled list paths: a tiny method C2
+   * inlines everywhere, keeping the hot {@link #decodeCborList} body under FreqInlineSize.
+   */
+  private static void storeCborListResult(
+      byte[] cbor, int slot, UplcAst.Const.ProtoList listResult, int pos) {
     if (slot >= 0) {
       storeContainerCache(cbor, slot, listResult, pos == cbor.length && (cbor[0] & 0xFF) != 0xFF);
     }
+  }
+
+  /**
+   * Cold profiled twin of {@link #decodeCborList}: the same validation, charging and cache
+   * behaviour with container request/reject/child-bytes attribution. Never on the hot path.
+   */
+  private static UplcAst.Const.ProtoList decodeCborListProfiled(byte[] cbor) {
+    if (cbor.length == 0) {
+      throw new IllegalArgumentException("unListData: empty data");
+    }
+    int slot = -1;
+    if (walkNodes == null) {
+      UplcProfile.containerReq(UplcProfile.CBOR_UNLIST);
+      slot = cacheSlot(cbor);
+      UplcAst.Const cached = lookupContainerCache(cbor, slot, UplcProfile.CBOR_UNLIST);
+      if (cached != null) {
+        if (cached instanceof UplcAst.Const.ProtoList list
+            && list.elementType() == UplcAst.Type.DATA) {
+          return list;
+        }
+        UplcProfile.containerTypeReject(UplcProfile.CBOR_UNLIST);
+      }
+    }
+    int pos = 0;
+    int initial = cbor[pos++] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+
+    if (majorType != 4) {
+      throw new IllegalArgumentException(
+          "unListData: expected array (major type 4), got " + majorType);
+    }
+
+    List<UplcAst.Const> elements;
+    if (additional == 31) {
+      // Indefinite array
+      elements = new ArrayList<>();
+      int[] posRef = new int[1];
+      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
+        int itemStart = pos;
+        posRef[0] = pos;
+        skipCborValue(cbor, posRef);
+        pos = posRef[0];
+        byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
+        UplcProfile.containerChildBytes(UplcProfile.CBOR_UNLIST, itemCbor.length);
+        // itemCbor is a fresh copyOfRange slice: adopt it instead of cloning again.
+        elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
+      }
+      // AR2-24: the break is MANDATORY (see the hot path above for the full reference).
+      if (pos >= cbor.length || (cbor[pos] & 0xFF) != 0xFF) {
+        throw new IllegalArgumentException(
+            "unListData: indefinite-length array is not terminated by a break");
+      }
+      pos++; // skip break
+    } else {
+      // decodeCborArrayElements re-reads the array header itself, so pass its
+      // position (0), not the position past it.
+      int[] arrRef = new int[] {0};
+      elements = decodeCborArrayElements(cbor, arrRef, UplcProfile.CBOR_UNLIST);
+      pos = arrRef[0];
+    }
+
+    UplcAst.Const.ProtoList listResult =
+        elements.isEmpty()
+            ? BuiltinData.NIL_DATA
+            : new UplcAst.Const.ProtoList(
+                UplcAst.Type.DATA, Builtins.DroppedHeadList.wrapRoot(elements));
+    storeCborListResult(cbor, slot, listResult, pos);
     return listResult;
   }
 

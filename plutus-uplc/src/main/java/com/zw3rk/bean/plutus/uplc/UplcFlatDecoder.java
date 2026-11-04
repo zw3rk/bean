@@ -103,19 +103,36 @@ public final class UplcFlatDecoder {
       CostModelParamOrder.PlutusLanguage language,
       int protocolMajor,
       PlutusRules rules) {
+    // Profiled runs delegate to the cold twin below so this entry stays tiny (MaxInlineSize).
+    if (PROFILE) {
+      return decodeProfiled(bytes, language, protocolMajor, rules);
+    }
     java.util.Objects.requireNonNull(rules, "rules");
-    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    // The term/type/value decoders below are iterative over an explicit stack (no Java call-stack
+    // recursion), so the explicit MAX_TERM_DEPTH cap — not the caller's -Xss — bounds nesting on
+    // ANY caller thread: a deeply nested adversarial script fails closed with a clean
+    // IllegalArgumentException instead of an uncatchable StackOverflowError, and no large-stack
+    // worker handoff is needed. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
+    return decodeProgram(bytes, language, protocolMajor, rules);
+  }
+
+  /**
+   * Cold profiled twin of {@link #decode}: the same decode with started/finished/failed
+   * attribution. Never on the hot path.
+   */
+  private static UplcAst.Program decodeProfiled(
+      byte[] bytes,
+      CostModelParamOrder.PlutusLanguage language,
+      int protocolMajor,
+      PlutusRules rules) {
+    java.util.Objects.requireNonNull(rules, "rules");
+    final UplcProfile.Collector prof = UplcProfile.current();
     final boolean timed = prof != null && prof.timing;
     final long t0 = timed ? System.nanoTime() : 0L;
     if (prof != null) {
       UplcProfile.decodeStarted(bytes.length);
     }
     try {
-      // The term/type/value decoders below are iterative over an explicit stack (no Java call-stack
-      // recursion), so the explicit MAX_TERM_DEPTH cap — not the caller's -Xss — bounds nesting on
-      // ANY caller thread: a deeply nested adversarial script fails closed with a clean
-      // IllegalArgumentException instead of an uncatchable StackOverflowError, and no large-stack
-      // worker handoff is needed. (lode/research/fuzzing/uplc-attack-surface.md U-1.)
       UplcAst.Program program = decodeProgram(bytes, language, protocolMajor, rules);
       if (prof != null) {
         UplcProfile.decodeFinished(timed ? System.nanoTime() - t0 : 0L);
@@ -215,19 +232,17 @@ public final class UplcFlatDecoder {
       CostModelParamOrder.PlutusLanguage language,
       int protocolMajor,
       PlutusRules rules) {
+    // Profiled runs delegate to the cold twin below so this hot method stays under C2's
+    // FreqInlineSize.
+    if (PROFILE) {
+      return decodeProgramProfiled(bytes, language, protocolMajor, rules);
+    }
     FlatReader r = new FlatReader(bytes);
     r.language = language;
     r.protocolMajor = protocolMajor;
     r.introducedForLang =
         language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
-    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-    final boolean timed = prof != null && prof.timing;
-    long tVersion = timed ? System.nanoTime() : 0L;
     UplcAst.Version version = decodeVersion(r);
-    if (timed) {
-      prof.decodePhaseNs[UplcProfile.PHASE_VERSION] += System.nanoTime() - tVersion;
-      prof.decodePhaseCount[UplcProfile.PHASE_VERSION]++;
-    }
     if (r.versionOutOfRange != null && language == null) {
       // Ungated tooling path: no availability judgement to defer the version to, and a saturated
       // component would be a wrong version. Fail closed, as before.
@@ -261,24 +276,86 @@ public final class UplcFlatDecoder {
     // sums-of-products terms in a 1.0.0 program that cardano-node rejects.
     r.version = version;
     if (unavailable != null) {
-      // NDC-2: the version is judged in PHASE 2 upstream, but the rest of the script is judged by
-      // `deserialiseScript` in PHASE 1. Finish the decode so a caller can tell "decodes, but its
-      // declared version is unavailable" (PlcVersionUnavailableException, a well-formed script)
-      // from "does not even decode" (a plain IllegalArgumentException, a malformed one). Every
-      // caller of the unchanged contract still sees one IllegalArgumentException carrying the
-      // version message, so phase 2 behaves exactly as before.
-      try {
-        decodeTerm(r);
-        r.requireEndAfterFiller();
-      } catch (RuntimeException brokenToo) {
-        IllegalArgumentException both = new IllegalArgumentException(unavailable);
-        both.addSuppressed(brokenToo);
-        throw both;
-      }
-      if (r.freeIndex != null) {
-        unavailable += "; " + r.freeIndex;
-      }
-      throw new PlcVersionUnavailableException(unavailable);
+      // Cold failure path (only malformed-version scripts): factored out to keep this hot
+      // method small; see failVersionUnavailable for the NDC-2 contract.
+      throw failVersionUnavailable(r, unavailable);
+    }
+    UplcAst.Term term = decodeTerm(r);
+    r.requireEndAfterFiller(); // U-4: reject trailing bytes (RemainderError)
+    if (r.freeIndex != null) {
+      // Decoded whole, so only now: an index too wide for the AST is a phase-2 (checkScope)
+      // failure.
+      throw new FreeVariableException(r.freeIndex);
+    }
+    return new UplcAst.Program(version, term);
+  }
+
+  /**
+   * Cold version-unavailable failure path shared by the hot and profiled program decoders. NDC-2:
+   * the version is judged in PHASE 2 upstream, but the rest of the script is judged by
+   * `deserialiseScript` in PHASE 1. Finish the decode so a caller can tell "decodes, but its
+   * declared version is unavailable" (PlcVersionUnavailableException, a well-formed script) from
+   * "does not even decode" (a plain IllegalArgumentException, a malformed one). Every caller of the
+   * unchanged contract still sees one IllegalArgumentException carrying the version message, so
+   * phase 2 behaves exactly as before.
+   */
+  private static RuntimeException failVersionUnavailable(FlatReader r, String unavailable) {
+    try {
+      decodeTerm(r);
+      r.requireEndAfterFiller();
+    } catch (RuntimeException brokenToo) {
+      IllegalArgumentException both = new IllegalArgumentException(unavailable);
+      both.addSuppressed(brokenToo);
+      throw both;
+    }
+    if (r.freeIndex != null) {
+      unavailable += "; " + r.freeIndex;
+    }
+    return new PlcVersionUnavailableException(unavailable);
+  }
+
+  /**
+   * Cold profiled twin of {@link #decodeProgram}: the same program decode with version and
+   * end-validation phase attribution. Never on the hot path.
+   */
+  private static UplcAst.Program decodeProgramProfiled(
+      byte[] bytes,
+      CostModelParamOrder.PlutusLanguage language,
+      int protocolMajor,
+      PlutusRules rules) {
+    FlatReader r = new FlatReader(bytes);
+    r.language = language;
+    r.protocolMajor = protocolMajor;
+    r.introducedForLang =
+        language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
+    final UplcProfile.Collector prof = UplcProfile.current();
+    final boolean timed = prof != null && prof.timing;
+    long tVersion = timed ? System.nanoTime() : 0L;
+    UplcAst.Version version = decodeVersion(r);
+    if (timed) {
+      prof.decodePhaseNs[UplcProfile.PHASE_VERSION] += System.nanoTime() - tVersion;
+      prof.decodePhaseCount[UplcProfile.PHASE_VERSION]++;
+    }
+    if (r.versionOutOfRange != null && language == null) {
+      // Ungated tooling path: no availability judgement to defer the version to, and a saturated
+      // component would be a wrong version. Fail closed, as before.
+      throw new IllegalArgumentException(r.versionOutOfRange);
+    }
+    String unavailable = null;
+    if (language != null
+        && (r.versionOutOfRange != null
+            || !PlcVersionAvailability.isAvailable(version, language, protocolMajor, rules))) {
+      unavailable =
+          "flat: Plutus Core language version "
+              + r.versionText()
+              + " is not available in language "
+              + language
+              + " at protocol version "
+              + protocolMajor;
+    }
+    r.version = version;
+    if (unavailable != null) {
+      throw failVersionUnavailable(r, unavailable);
     }
     UplcAst.Term term = decodeTerm(r);
     long tEnd = timed ? System.nanoTime() : 0L;
@@ -1424,8 +1501,10 @@ public final class UplcFlatDecoder {
 
   /** Decode one ground-typed constant value (no nesting: no call-stack recursion here). */
   private static UplcAst.Const readGroundConst(FlatReader r, UplcAst.Type.Ground ground) {
+    // Profiled runs delegate to the cold twin below so this hot method stays under C2's
+    // FreqInlineSize.
     if (PROFILE) {
-      UplcProfile.groundConst(groundKind(ground));
+      return readGroundConstProfiled(r, ground);
     }
     return switch (ground) {
       case INTEGER -> r.readZigzagConst();
@@ -1441,7 +1520,43 @@ public final class UplcFlatDecoder {
       // here while every other node refused the script outright.
       case DATA -> {
         byte[] d = readChunkedBytes(r);
-        UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+        PlutusDataValidator.validateFlatConstant(d);
+        // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
+        yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
+      }
+      // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
+      // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
+      // not supported'").
+      // On-chain, BLS group elements and pairing results can only arise via builtins
+      // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
+      case BLS12_381_G1_ELEMENT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 G1 constants is not supported");
+      case BLS12_381_G2_ELEMENT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 G2 constants is not supported");
+      case BLS12_381_ML_RESULT ->
+          throw new IllegalArgumentException(
+              "flat: decoding BLS12-381 MlResult constants is not supported");
+      case VALUE -> decodeValue(r);
+    };
+  }
+
+  /**
+   * Cold profiled twin of {@link #readGroundConst}: the same constant decoding with ground-kind and
+   * data-payload attribution. Never on the hot path.
+   */
+  private static UplcAst.Const readGroundConstProfiled(FlatReader r, UplcAst.Type.Ground ground) {
+    UplcProfile.groundConst(groundKind(ground));
+    return switch (ground) {
+      case INTEGER -> r.readZigzagConst();
+      case BYTESTRING -> UplcAst.Const.ByteStringValue.fromOwnedBytes(readChunkedBytes(r));
+      case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
+      case UNIT -> UplcAst.Const.UnitValue.INSTANCE;
+      case BOOL -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
+      case DATA -> {
+        byte[] d = readChunkedBytes(r);
+        UplcProfile.Collector prof = UplcProfile.current();
         if (prof != null) {
           prof.dataPayloadBytes += d.length;
         }
@@ -1459,11 +1574,6 @@ public final class UplcFlatDecoder {
         // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
         yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
       }
-      // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
-      // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
-      // not supported'").
-      // On-chain, BLS group elements and pairing results can only arise via builtins
-      // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
       case BLS12_381_G1_ELEMENT ->
           throw new IllegalArgumentException(
               "flat: decoding BLS12-381 G1 constants is not supported");
@@ -1597,25 +1707,41 @@ public final class UplcFlatDecoder {
    * fail}) instead of substituting U+FFFD.
    */
   private static String utf8(byte[] bytes) {
-    UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-    if (prof != null) {
-      prof.utf8Bytes += bytes.length;
+    // Profiled runs delegate to the cold twin below. The plain conversion itself lives in
+    // utf8Body (shared, C2-inlined at every call site) so this dispatch stays tiny.
+    if (PROFILE) {
+      return utf8Profiled(bytes);
     }
-    if (prof == null || !prof.timing) {
-      try {
-        return Builtins.STRICT_UTF8_DECODER
-            .get()
-            .decode(java.nio.ByteBuffer.wrap(bytes))
-            .toString();
-      } catch (java.nio.charset.CharacterCodingException e) {
-        throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
-      }
-    }
-    long t0 = System.nanoTime();
+    return utf8Body(bytes);
+  }
+
+  /**
+   * Plain strict-UTF-8 conversion shared by the hot and profiled paths: a small method C2 inlines
+   * everywhere, keeping the {@link #utf8} dispatch under MaxInlineSize.
+   */
+  private static String utf8Body(byte[] bytes) {
     try {
       return Builtins.STRICT_UTF8_DECODER.get().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
     } catch (java.nio.charset.CharacterCodingException e) {
       throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
+    }
+  }
+
+  /**
+   * Cold profiled twin of {@link #utf8}: the same strict conversion with byte-count and phase
+   * attribution. Never on the hot path.
+   */
+  private static String utf8Profiled(byte[] bytes) {
+    UplcProfile.Collector prof = UplcProfile.current();
+    if (prof != null) {
+      prof.utf8Bytes += bytes.length;
+    }
+    if (prof == null || !prof.timing) {
+      return utf8Body(bytes);
+    }
+    long t0 = System.nanoTime();
+    try {
+      return utf8Body(bytes);
     } finally {
       prof.decodePhaseNs[UplcProfile.PHASE_UTF8] += System.nanoTime() - t0;
       prof.decodePhaseCount[UplcProfile.PHASE_UTF8]++;

@@ -508,15 +508,18 @@ class UplcProfileTest {
         obj.remove(BuiltinNames.of(UplcAst.BuiltinFunction.IF_THEN_ELSE)),
         "vendored table has no ifThenElse entry to remove");
     BuiltinCostModel noIte = BuiltinCostModel.fromObject(obj);
-    CostModel model =
-        new CostModel(
-            new CostModelFromFlat.CostModelParts(CostModel.MACHINE, noIte),
-            new ExBudget(1_000_000_000L, 1_000_000L),
-            CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    CostModelFromFlat.CostModelParts noIteParts =
+        new CostModelFromFlat.CostModelParts(CostModel.MACHINE, noIte);
+    CostModelFromFlat.CostModelTemplate variant = CostModelFromFlat.CostModelTemplate.VARIANT_E;
+    ExBudget huge = new ExBudget(1_000_000_000L, 1_000_000L);
+    // A CostModel frame accumulates spend across the evaluations run through it, so the plain
+    // and profiled runs below each get a fresh frame over the same immutable parts.
     // ifTrue() fuses IF_THEN_ELSE through chargeFusedChoiceBuiltin (see prefixAndChoiceRoutes).
     UplcAst.Term term = ifTrue();
     RuntimeException plainError =
-        assertThrows(RuntimeException.class, () -> CekMachine.evaluateWithinBudget(term, model));
+        assertThrows(
+            RuntimeException.class,
+            () -> CekMachine.evaluateWithinBudget(term, new CostModel(noIteParts, huge, variant)));
     Box box = new Box();
     RuntimeException profiledError =
         assertThrows(
@@ -528,7 +531,8 @@ class UplcProfileTest {
                       UplcProfile.Collector c = UplcProfile.install("counts");
                       box.collector = c;
                       try {
-                        return CekMachine.evaluateWithinBudget(term, model);
+                        return CekMachine.evaluateWithinBudget(
+                            term, new CostModel(noIteParts, huge, variant));
                       } finally {
                         UplcProfile.remove();
                       }
