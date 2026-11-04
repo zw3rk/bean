@@ -796,14 +796,36 @@ public final class Builtins {
 
   private static UplcAst.Const fstPair(List<UplcAst.Const> args) {
     checkArgCount(builtinName("fstPair"), args, 1);
-    var pair = getProtoPair(args, 0, "fstPair");
-    return pair.fst();
+    return fstPairOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same type check as {@link
+   * #getProtoPair} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const fstPairOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ProtoPair pp)) {
+      throw new IllegalArgumentException(
+          "fstPair: argument 0 must be ProtoPair, got " + arg.getClass().getSimpleName());
+    }
+    return pp.fst();
   }
 
   private static UplcAst.Const sndPair(List<UplcAst.Const> args) {
     checkArgCount(builtinName("sndPair"), args, 1);
-    var pair = getProtoPair(args, 0, "sndPair");
-    return pair.snd();
+    return sndPairOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same type check as {@link
+   * #getProtoPair} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const sndPairOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ProtoPair pp)) {
+      throw new IllegalArgumentException(
+          "sndPair: argument 0 must be ProtoPair, got " + arg.getClass().getSimpleName());
+    }
+    return pp.snd();
   }
 
   private static UplcAst.Const chooseList(List<UplcAst.Const> args) {
@@ -1184,13 +1206,42 @@ public final class Builtins {
 
   private static UplcAst.Const headList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("headList"), args, 1);
-    var list = getNonEmptyProtoList(args, 0, "headList");
-    return list.elements().get(0);
+    return headListOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same checks as {@link
+   * #getNonEmptyProtoList} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const headListOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ProtoList pl)) {
+      throw new IllegalArgumentException(
+          "headList: argument 0 must be ProtoList, got " + arg.getClass().getSimpleName());
+    }
+    if (pl.elements().isEmpty()) {
+      throw new IllegalArgumentException("headList: empty list");
+    }
+    return pl.elements().get(0);
   }
 
   private static UplcAst.Const tailList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("tailList"), args, 1);
-    var list = getNonEmptyProtoList(args, 0, "tailList");
+    return tailListOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same checks as {@link
+   * #getNonEmptyProtoList} at index 0, then the tail spine with the same cache behavior as the
+   * list-argument entry.
+   */
+  static UplcAst.Const tailListOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ProtoList list)) {
+      throw new IllegalArgumentException(
+          "tailList: argument 0 must be ProtoList, got " + arg.getClass().getSimpleName());
+    }
+    if (list.elements().isEmpty()) {
+      throw new IllegalArgumentException("tailList: empty list");
+    }
     // Preserve the element type so a later mkCons onto an emptied list still
     // unlifts its head as the right type. The drop-prefix view collapses repeated
     // tailList/dropList by construction instead of chaining JDK subList views.

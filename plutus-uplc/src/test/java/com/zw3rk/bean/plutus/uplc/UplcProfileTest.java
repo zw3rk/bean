@@ -668,6 +668,293 @@ class UplcProfileTest {
   }
 
   @Test
+  @DisplayName("direct unary helpers match the generic denotation on values and errors")
+  void unaryFastPathMatchesGenericDenotation() {
+    CostModelFromFlat.CostModelTemplate variant = CostModelFromFlat.CostModelTemplate.VARIANT_E;
+    record FastCase(
+        UplcAst.BuiltinFunction fn,
+        UplcAst.Const arg,
+        java.util.function.Function<UplcAst.Const, UplcAst.Const> fast) {}
+    // The eight Slice 2 builtins with their shared single-constant helper entry points.
+    List<FastCase> cases =
+        List.of(
+            new FastCase(
+                UplcAst.BuiltinFunction.HEAD_LIST, intListConst(1, 2, 3), Builtins::headListOf),
+            new FastCase(
+                UplcAst.BuiltinFunction.TAIL_LIST, intListConst(1, 2, 3), Builtins::tailListOf),
+            new FastCase(UplcAst.BuiltinFunction.FST_PAIR, pairOf(12, 34), Builtins::fstPairOf),
+            new FastCase(UplcAst.BuiltinFunction.SND_PAIR, pairOf(12, 34), Builtins::sndPairOf),
+            new FastCase(
+                UplcAst.BuiltinFunction.UN_I_DATA, dataOfInteger(42), BuiltinData::unIDataOf),
+            new FastCase(
+                UplcAst.BuiltinFunction.UN_B_DATA,
+                dataOfBytes((byte) 1, (byte) 2),
+                BuiltinData::unBDataOf),
+            new FastCase(
+                UplcAst.BuiltinFunction.UN_CONSTR_DATA,
+                dataOfConstr(0),
+                BuiltinData::unConstrDataOf),
+            new FastCase(
+                UplcAst.BuiltinFunction.UN_LIST_DATA, dataOfList(), BuiltinData::unListDataOf));
+    assertEquals(8, cases.size());
+    for (FastCase c : cases) {
+      UplcAst.Const expected = Builtins.evaluateBuiltin(c.fn(), List.of(c.arg()), variant);
+      assertEquals(expected, c.fast().apply(c.arg()), c.fn().name());
+    }
+    // Wrong constant types and empty lists: identical exception class and message.
+    List<UplcAst.Const> wrong =
+        List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.ONE),
+            new UplcAst.Const.BoolValue(true),
+            intListConst(),
+            pairOf(1, 2),
+            dataOfInteger(7));
+    for (FastCase c : cases) {
+      for (UplcAst.Const w : wrong) {
+        // Skip the shapes that are valid for this builtin (covered above).
+        boolean validForFn =
+            switch (c.fn()) {
+              case HEAD_LIST, TAIL_LIST ->
+                  w instanceof UplcAst.Const.ProtoList pl && !pl.elements().isEmpty();
+              case FST_PAIR, SND_PAIR -> w instanceof UplcAst.Const.ProtoPair;
+              case UN_I_DATA, UN_B_DATA, UN_CONSTR_DATA, UN_LIST_DATA ->
+                  w instanceof UplcAst.Const.DataValue;
+              default -> false;
+            };
+        if (validForFn) {
+          continue;
+        }
+        RuntimeException e1 =
+            assertThrows(
+                RuntimeException.class,
+                () -> Builtins.evaluateBuiltin(c.fn(), List.of(w), variant),
+                c.fn().name() + " on " + w.getClass().getSimpleName());
+        RuntimeException e2 =
+            assertThrows(
+                RuntimeException.class,
+                () -> c.fast().apply(w),
+                c.fn().name() + " on " + w.getClass().getSimpleName());
+        assertEquals(e1.getClass(), e2.getClass(), c.fn().name());
+        assertEquals(e1.getMessage(), e2.getMessage(), c.fn().name());
+      }
+    }
+  }
+
+  private static UplcAst.Const intListConst(long... vs) {
+    List<UplcAst.Const> elems = new ArrayList<>();
+    for (long v : vs) {
+      elems.add(new UplcAst.Const.IntegerValue(BigInteger.valueOf(v)));
+    }
+    return new UplcAst.Const.ProtoList(UplcAst.Type.INTEGER, List.copyOf(elems));
+  }
+
+  private static UplcAst.Const pairOf(long a, long b) {
+    return new UplcAst.Const.ProtoPair(
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(a)),
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(b)));
+  }
+
+  @Test
+  @DisplayName("direct unary path evaluates end to end with identical values")
+  void unaryFastPathEndToEnd() {
+    // (force headList) [1,2,3] = 1
+    assertEquals(
+        1,
+        intOf(
+            evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), intList(1, 2, 3)))));
+    // (force tailList) [1,2,3] = [2,3], head of that = 2
+    UplcAst.Term tail = app(force(builtinFn(UplcAst.BuiltinFunction.TAIL_LIST)), intList(1, 2, 3));
+    assertEquals(
+        2, intOf(evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), tail))));
+    // unIData (iData 42) = 42
+    UplcAst.Term iData = app(builtinFn(UplcAst.BuiltinFunction.I_DATA), conInt(42));
+    assertEquals(42, intOf(evalPlain(app(builtinFn(UplcAst.BuiltinFunction.UN_I_DATA), iData))));
+    // unBData (bData #0102) = #0102
+    UplcAst.Term bData =
+        app(builtinFn(UplcAst.BuiltinFunction.B_DATA), bytesConst((byte) 1, (byte) 2));
+    CekMachine.EvalResult unB = evalPlain(app(builtinFn(UplcAst.BuiltinFunction.UN_B_DATA), bData));
+    assertEquals(
+        List.of((byte) 1, (byte) 2), bytesOf(((CekMachine.CekValue.Con) unB.value()).value()));
+    // unConstrData (constrData 0 []) = (0, [])
+    UplcAst.Term emptyDataList =
+        new UplcAst.Term.Constant(new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of()));
+    UplcAst.Term constr =
+        app(app(builtinFn(UplcAst.BuiltinFunction.CONSTR_DATA), conInt(0)), emptyDataList);
+    CekMachine.EvalResult unC =
+        evalPlain(app(builtinFn(UplcAst.BuiltinFunction.UN_CONSTR_DATA), constr));
+    UplcAst.Const.ProtoPair p =
+        (UplcAst.Const.ProtoPair) ((CekMachine.CekValue.Con) unC.value()).value();
+    assertEquals(BigInteger.ZERO, ((UplcAst.Const.IntegerValue) p.fst()).value());
+    // unListData (listData []) = []
+    UplcAst.Term listData = app(builtinFn(UplcAst.BuiltinFunction.LIST_DATA), emptyDataList);
+    CekMachine.EvalResult unL =
+        evalPlain(app(builtinFn(UplcAst.BuiltinFunction.UN_LIST_DATA), listData));
+    assertTrue(
+        ((UplcAst.Const.ProtoList) ((CekMachine.CekValue.Con) unL.value()).value())
+            .elements()
+            .isEmpty());
+    // fstPair/sndPair through the machine (pairs take two forces): unConstrData of
+    // (constrData 7 []) is the pair (7, []), so fst is 7 and snd is the empty field list.
+    UplcAst.Term constr7 =
+        app(app(builtinFn(UplcAst.BuiltinFunction.CONSTR_DATA), conInt(7)), emptyDataList);
+    UplcAst.Term unConstr = app(builtinFn(UplcAst.BuiltinFunction.UN_CONSTR_DATA), constr7);
+    UplcAst.Term fst = app(force(force(builtinFn(UplcAst.BuiltinFunction.FST_PAIR))), unConstr);
+    assertEquals(7, intOf(evalPlain(fst)));
+    UplcAst.Term snd = app(force(force(builtinFn(UplcAst.BuiltinFunction.SND_PAIR))), unConstr);
+    CekMachine.EvalResult isNull =
+        evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.NULL_LIST)), snd));
+    assertEquals(UplcAst.Const.BoolValue.TRUE, ((CekMachine.CekValue.Con) isNull.value()).value());
+  }
+
+  private static List<Byte> bytesOf(UplcAst.Const c) {
+    byte[] bs = ((UplcAst.Const.ByteStringValue) c).bytes();
+    List<Byte> out = new ArrayList<>(bs.length);
+    for (byte b : bs) {
+      out.add(b);
+    }
+    return out;
+  }
+
+  @Test
+  @DisplayName("direct unary path rejects non-constants and empty lists")
+  void unaryFastPathRejectsBadArguments() {
+    // A lambda is a value but not a constant.
+    UplcAst.Term notAConst = lam(conInt(1));
+    RuntimeException nonConst =
+        assertThrows(
+            RuntimeException.class,
+            () -> evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.TAIL_LIST)), notAConst)));
+    assertInstanceOf(CekMachine.CekException.class, nonConst);
+    assertTrue(nonConst.getMessage().contains("must be a constant"), nonConst.getMessage());
+
+    RuntimeException headEmpty =
+        assertThrows(
+            RuntimeException.class,
+            () -> evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), intList())));
+    assertTrue(headEmpty.getMessage().contains("empty list"), headEmpty.getMessage());
+
+    RuntimeException tailEmpty =
+        assertThrows(
+            RuntimeException.class,
+            () -> evalPlain(app(force(builtinFn(UplcAst.BuiltinFunction.TAIL_LIST)), intList())));
+    assertTrue(tailEmpty.getMessage().contains("empty list"), tailEmpty.getMessage());
+
+    RuntimeException fstWrong =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                evalPlain(
+                    app(force(force(builtinFn(UplcAst.BuiltinFunction.FST_PAIR))), conInt(9))));
+    assertTrue(fstWrong.getMessage().contains("must be ProtoPair"), fstWrong.getMessage());
+
+    RuntimeException unIDataWrong =
+        assertThrows(
+            RuntimeException.class,
+            () -> evalPlain(app(builtinFn(UplcAst.BuiltinFunction.UN_I_DATA), conInt(9))));
+    assertTrue(unIDataWrong.getMessage().contains("must be DataValue"), unIDataWrong.getMessage());
+  }
+
+  @Test
+  @DisplayName("direct unary path enforces missing and excess forces")
+  void unaryFastPathForces() {
+    // tailList requires exactly one force: none supplied.
+    RuntimeException missing =
+        assertThrows(
+            RuntimeException.class,
+            () -> evalPlain(app(builtinFn(UplcAst.BuiltinFunction.TAIL_LIST), intList(1, 2))));
+    assertInstanceOf(CekMachine.CekException.class, missing);
+    assertTrue(missing.getMessage().contains("1 force"), missing.getMessage());
+
+    // Two forces where one is required.
+    RuntimeException excess =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                evalPlain(
+                    app(
+                        force(force(builtinFn(UplcAst.BuiltinFunction.TAIL_LIST))),
+                        intList(1, 2))));
+    assertInstanceOf(CekMachine.CekException.class, excess);
+
+    // unIData takes no forces: one supplied.
+    RuntimeException forced =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                evalPlain(
+                    app(
+                        force(builtinFn(UplcAst.BuiltinFunction.UN_I_DATA)),
+                        new UplcAst.Term.Constant(dataOfInteger(3)))));
+    assertInstanceOf(CekMachine.CekException.class, forced);
+  }
+
+  @Test
+  @DisplayName("direct unary charge precedes execution: exhaustion attributes to failedCharge")
+  void unaryFastPathBudgetExhaustion() {
+    UplcAst.Term term = app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), intList(1, 2, 3));
+    CekMachine.EvalResult exact = evalPlain(term);
+    assertEquals(1, intOf(exact));
+    ExBudget oneShort = new ExBudget(exact.budget().cpu() - 1, exact.budget().memory());
+
+    RuntimeException plainError =
+        assertThrows(RuntimeException.class, () -> CekMachine.evaluateWithinBudget(term, oneShort));
+    Box box = new Box();
+    RuntimeException profiledError =
+        assertThrows(
+            RuntimeException.class, () -> evalProfiledWithin(term, oneShort, "counts", box));
+    assertEquals(plainError.getClass(), profiledError.getClass());
+    assertEquals(plainError.getMessage(), profiledError.getMessage());
+    assertInstanceOf(CostModel.BudgetExhausted.class, profiledError);
+
+    if (!UplcProfile.ENABLED) {
+      return;
+    }
+    UplcProfile.Collector c = box.collector;
+    assertNotNull(c);
+    int ord = UplcAst.BuiltinFunction.HEAD_LIST.ordinal();
+    assertEquals(1, c.builtinChargeStarted[ord]);
+    assertEquals(1, c.builtinFailedCharge[ord]);
+    assertEquals(0, c.builtinFailedValidation[ord]);
+    assertEquals(0, c.builtinFailedDenotation[ord]);
+  }
+
+  private static CostModel customVariantDModel(ExBudget ceiling) {
+    CostModelFromFlat.CostModelTemplate variant = CostModelFromFlat.CostModelTemplate.VARIANT_D;
+    CostModelParamOrder.PlutusLanguage language = CostModelParamOrder.PlutusLanguage.PLUTUS_V2;
+    return new CostModel(
+        CostModel.fromFlatList(language, CostModelFromFlat.flatten(language, variant), variant),
+        ceiling,
+        variant);
+  }
+
+  @Test
+  @DisplayName("direct unary path charges through the active custom cost model")
+  void unaryFastPathCustomCostModel() {
+    // PlutusV2 under the variant-D tables: different builtin cost functions from the default
+    // variant-E model, so a hardcoded charge would show up as a wrong budget here.
+    ExBudget huge = new ExBudget(10_000_000_000L, 10_000_000L);
+    UplcAst.Term head = app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), intList(1, 2, 3));
+    UplcAst.Term unIData =
+        app(
+            builtinFn(UplcAst.BuiltinFunction.UN_I_DATA),
+            new UplcAst.Term.Constant(dataOfInteger(9)));
+
+    // Same values as the default model.
+    assertEquals(1, intOf(CekMachine.evaluateWithinBudget(head, customVariantDModel(huge))));
+    assertEquals(9, intOf(CekMachine.evaluateWithinBudget(unIData, customVariantDModel(huge))));
+
+    // Exhaustion still lands on the charge under the custom tables: the one-short ceiling
+    // must use the same custom model, whose charges may differ from the default tables.
+    ExBudget headBudget = CekMachine.evaluateWithinBudget(head, customVariantDModel(huge)).budget();
+    ExBudget oneShort = new ExBudget(headBudget.cpu() - 1, headBudget.memory());
+    RuntimeException exhausted =
+        assertThrows(
+            RuntimeException.class,
+            () -> CekMachine.evaluateWithinBudget(head, customVariantDModel(oneShort)));
+    assertInstanceOf(CostModel.BudgetExhausted.class, exhausted);
+  }
+
+  @Test
   @DisplayName("worker-thread collector is removed on the worker that installed it")
   void workerThreadCollectorCleanup() {
     // Install/remove happen on the DeepStack worker; the assertion must observe the worker

@@ -3176,6 +3176,15 @@ public final class CekMachine {
       n = 2;
     }
 
+    /**
+     * Fill with a single already-unwrapped constant for the direct unary builtin path. The caller
+     * established the argument is a {@code Con}; no per-element validation remains.
+     */
+    void setChecked1(UplcAst.Const arg) {
+      slots[0] = arg;
+      n = 1;
+    }
+
     @Override
     public UplcAst.Const get(int index) {
       if (index < 0 || index >= n) {
@@ -3202,6 +3211,137 @@ public final class CekMachine {
       CostModel costModel,
       SaturatedArgs scratch) {
     return evalSaturated(builtin, prefix, null, last, costModel, scratch, true, 0L, 0L);
+  }
+
+  /**
+   * The eight single-argument accessors with a direct unary execution path (Slice 2a: the pair/list
+   * accessors; Slice 2b: the Data accessors). None is special, none has integer or bytestring
+   * bounds, none is variant-sensitive, and all take exactly one force or none — so the only
+   * per-call inputs are the builtin identity and the single constant.
+   */
+  private static boolean isUnaryFastBuiltin(UplcAst.BuiltinFunction builtin) {
+    return switch (builtin) {
+      case HEAD_LIST,
+          TAIL_LIST,
+          FST_PAIR,
+          SND_PAIR,
+          UN_CONSTR_DATA,
+          UN_B_DATA,
+          UN_LIST_DATA,
+          UN_I_DATA ->
+          true;
+      default -> false;
+    };
+  }
+
+  /**
+   * Shared single-constant denotation for the direct unary path: the same helpers the generic
+   * {@link Builtins#evaluateBuiltin} dispatches to, without the giant switch, the argument-count
+   * check and the list getters. Unreachable for any other builtin (the caller selects).
+   */
+  private static UplcAst.Const evalUnaryDenotation(
+      UplcAst.BuiltinFunction builtin, UplcAst.Const arg) {
+    return switch (builtin) {
+      case HEAD_LIST -> Builtins.headListOf(arg);
+      case TAIL_LIST -> Builtins.tailListOf(arg);
+      case FST_PAIR -> Builtins.fstPairOf(arg);
+      case SND_PAIR -> Builtins.sndPairOf(arg);
+      case UN_CONSTR_DATA -> BuiltinData.unConstrDataOf(arg);
+      case UN_B_DATA -> BuiltinData.unBDataOf(arg);
+      case UN_LIST_DATA -> BuiltinData.unListDataOf(arg);
+      case UN_I_DATA -> BuiltinData.unIDataOf(arg);
+      default -> throw new IllegalStateException("not a direct unary builtin: " + builtin);
+    };
+  }
+
+  /**
+   * Direct execution of one saturated unary builtin call: charge the single constant through the
+   * active cost model, run the shared single-constant denotation, wrap the result. Phase accounting
+   * (validation/charge/denotation/wrap) and sampled durations match the generic path exactly; only
+   * the dispatch and argument plumbing differ.
+   */
+  private static CekValue evalSaturatedUnary(
+      UplcAst.BuiltinFunction builtin,
+      UplcAst.Const arg,
+      CostModel costModel,
+      SaturatedArgs scratch,
+      boolean fSlow,
+      long fCpu,
+      long fMem,
+      UplcProfile.Collector prof,
+      int ord,
+      boolean sampled) {
+    // Failure-classification phase for the catch below: 0 arg-prep, 1 charge, 2 denotation,
+    // 3 result wrapping — the same numbering the generic path reports.
+    int phase = 0;
+    if (!fSlow) {
+      costModel.fusedFlush(fCpu, fMem);
+    }
+    try {
+      // The single-constant scratch view carries the argument to the cost model with the same
+      // sizes the generic path's size-1 view would (a size-1 list holding this constant).
+      // Timed with the same sampling decision as charge, denotation and result wrapping.
+      long tPrep = sampled ? System.nanoTime() : 0L;
+      try {
+        scratch.setChecked1(arg);
+      } finally {
+        if (sampled) {
+          prof.builtinArgPrepNs[ord] += System.nanoTime() - tPrep;
+          prof.builtinArgPrepSamples[ord]++;
+        }
+      }
+      if (prof != null) {
+        prof.builtinChargeStarted[ord]++;
+      }
+      phase = 1;
+      long tCharge = sampled ? System.nanoTime() : 0L;
+      try {
+        costModel.addBuiltinCost(builtin, scratch);
+      } finally {
+        if (sampled) {
+          prof.builtinChargeNs[ord] += System.nanoTime() - tCharge;
+          prof.builtinChargeSamples[ord]++;
+        }
+      }
+      if (prof != null) {
+        prof.builtinChargeSucceeded[ord]++;
+        prof.builtinDenotationStarted[ord]++;
+      }
+      phase = 2;
+      long tDenotation = sampled ? System.nanoTime() : 0L;
+      UplcAst.Const result;
+      try {
+        result = evalUnaryDenotation(builtin, arg);
+      } finally {
+        if (sampled) {
+          prof.builtinDenotationNs[ord] += System.nanoTime() - tDenotation;
+          prof.builtinDenotationSamples[ord]++;
+        }
+      }
+      if (prof != null) {
+        prof.builtinDenotationSucceeded[ord]++;
+      }
+      phase = 3;
+      long tWrap = sampled ? System.nanoTime() : 0L;
+      try {
+        return CekValue.Con.ofBuiltinResult(result);
+      } finally {
+        if (sampled) {
+          prof.builtinWrapNs[ord] += System.nanoTime() - tWrap;
+          prof.builtinWrapSamples[ord]++;
+        }
+      }
+    } catch (RuntimeException e) {
+      if (prof != null) {
+        switch (phase) {
+          case 0 -> prof.builtinFailedValidation[ord]++;
+          case 1 -> prof.builtinFailedCharge[ord]++;
+          case 2 -> prof.builtinFailedDenotation[ord]++;
+          default -> prof.builtinFailedWrap[ord]++;
+        }
+      }
+      throw rethrowBuiltin(builtin, e);
+    }
   }
 
   /**
@@ -3235,6 +3375,25 @@ public final class CekMachine {
     } else {
       ord = -1;
       sampled = false;
+    }
+    // Slice 2 direct unary fast path (2a: pair/list accessors; 2b: Data accessors): an
+    // arity-1 builtin with an empty prefix saturates on the single argument in `last`, so no
+    // partial BuiltinApp/BuiltinArgs allocation exists to remove — the candidate overhead is
+    // the special-builtin switch, the scratch view setup, the giant denotation switch and the
+    // list getters. This path validates the single constant, charges it through the active
+    // cost model and calls the shared single-constant helpers instead — same order (reject
+    // non-Con, charge, validate/execute, wrap), same failures, same budgets. Non-constant
+    // arguments fall through to the generic path, which raises the identical error; every
+    // other builtin and every null-model (counting) call stays on the generic path.
+    if (prefix != null
+        && arg0 == null
+        && prefix.size() == 0
+        && builtin.arity() == 1
+        && isUnaryFastBuiltin(builtin)
+        && costModel != null
+        && last instanceof CekValue.Con c) {
+      return evalSaturatedUnary(
+          builtin, c.value(), costModel, scratch, fSlow, fCpu, fMem, prof, ord, sampled);
     }
     // Failure-classification phase for the catch below: 0 validation, 1 charge, 2 denotation.
     int phase = 0;

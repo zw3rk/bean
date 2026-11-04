@@ -64,14 +64,36 @@ final class BuiltinData {
 
   static UplcAst.Const unIData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unIData"), args, 1);
-    byte[] cbor = Builtins.getData(args, 0, "unIData");
-    return BuiltinCbor.decodeCborIntegerConst(cbor);
+    return unIDataOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same Data check as {@link
+   * Builtins#getData} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const unIDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
+      throw new IllegalArgumentException(
+          "unIData: argument 0 must be DataValue, got " + arg.getClass().getSimpleName());
+    }
+    return BuiltinCbor.decodeCborIntegerConst(dv.cbor());
   }
 
   static UplcAst.Const unBData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unBData"), args, 1);
-    byte[] cbor = Builtins.getData(args, 0, "unBData");
-    return BuiltinCbor.decodeCborByteStringConst(cbor);
+    return unBDataOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same Data check as {@link
+   * Builtins#getData} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const unBDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
+      throw new IllegalArgumentException(
+          "unBData: argument 0 must be DataValue, got " + arg.getClass().getSimpleName());
+    }
+    return BuiltinCbor.decodeCborByteStringConst(dv.cbor());
   }
 
   /**
@@ -193,8 +215,19 @@ final class BuiltinData {
   // later `mkCons` checks its head against it.
   static UplcAst.Const unConstrData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unConstrData"), args, 1);
-    byte[] cbor = Builtins.getData(args, 0, "unConstrData");
-    return BuiltinCbor.decodeCborConstr(cbor);
+    return unConstrDataOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same Data check as {@link
+   * Builtins#getData} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const unConstrDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
+      throw new IllegalArgumentException(
+          "unConstrData: argument 0 must be DataValue, got " + arg.getClass().getSimpleName());
+    }
+    return BuiltinCbor.decodeCborConstr(dv.cbor());
   }
 
   static UplcAst.Const unMapData(List<UplcAst.Const> args) {
@@ -205,8 +238,19 @@ final class BuiltinData {
 
   static UplcAst.Const unListData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unListData"), args, 1);
-    byte[] cbor = Builtins.getData(args, 0, "unListData");
-    return BuiltinCbor.decodeCborList(cbor);
+    return unListDataOf(args.get(0));
+  }
+
+  /**
+   * Single-constant entry for the CEK direct unary path: the same Data check as {@link
+   * Builtins#getData} at index 0, without the argument-list plumbing.
+   */
+  static UplcAst.Const unListDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
+      throw new IllegalArgumentException(
+          "unListData: argument 0 must be DataValue, got " + arg.getClass().getSimpleName());
+    }
+    return BuiltinCbor.decodeCborList(dv.cbor());
   }
 
   static UplcAst.Const equalsData(List<UplcAst.Const> args) {
