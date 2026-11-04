@@ -3256,11 +3256,45 @@ public final class CekMachine {
 
   /**
    * Direct execution of one saturated unary builtin call: charge the single constant through the
-   * active cost model, run the shared single-constant denotation, wrap the result. Phase accounting
-   * (validation/charge/denotation/wrap) and sampled durations match the generic path exactly; only
-   * the dispatch and argument plumbing differ.
+   * active cost model, run the shared single-constant denotation, wrap the result. The hot body
+   * stays minimal (no profiling timers or counters) so HotSpot C2 inlines it into {@link
+   * #evalSaturated}; when a profile window is installed the call delegates to the cold {@link
+   * #evalSaturatedUnaryProfiled}, whose phase accounting (validation/charge/denotation/wrap) and
+   * sampled durations match the generic path exactly.
    */
   private static CekValue evalSaturatedUnary(
+      UplcAst.BuiltinFunction builtin,
+      UplcAst.Const arg,
+      CostModel costModel,
+      SaturatedArgs scratch,
+      boolean fSlow,
+      long fCpu,
+      long fMem,
+      UplcProfile.Collector prof,
+      int ord,
+      boolean sampled) {
+    if (prof != null) {
+      return evalSaturatedUnaryProfiled(
+          builtin, arg, costModel, scratch, fSlow, fCpu, fMem, prof, ord, sampled);
+    }
+    if (!fSlow) {
+      costModel.fusedFlush(fCpu, fMem);
+    }
+    try {
+      scratch.setChecked1(arg);
+      costModel.addBuiltinCost(builtin, scratch);
+      return CekValue.Con.ofBuiltinResult(evalUnaryDenotation(builtin, arg));
+    } catch (RuntimeException e) {
+      throw rethrowBuiltin(builtin, e);
+    }
+  }
+
+  /**
+   * Cold profiled twin of {@link #evalSaturatedUnary}: the same charge → validate/execute → wrap
+   * order and the same failure mapping, with per-(builtin, route) call/route/sampling decisions,
+   * sampled durations and failure attribution. Never on the hot path.
+   */
+  private static CekValue evalSaturatedUnaryProfiled(
       UplcAst.BuiltinFunction builtin,
       UplcAst.Const arg,
       CostModel costModel,
@@ -3361,20 +3395,9 @@ public final class CekMachine {
       long fCpu,
       long fMem) {
     final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-    final int ord;
-    final boolean sampled;
     if (prof != null) {
-      ord = builtin.ordinal();
-      int route =
-          prefix == null
-              ? UplcProfile.ROUTE_DIRECT2
-              : UplcProfile.routeForPrefixTotal(prefix.size() + 1);
-      prof.builtinCalls[ord]++;
-      prof.builtinRoute[ord][route]++;
-      sampled = prof.nextSampled(ord, route);
-    } else {
-      ord = -1;
-      sampled = false;
+      return evalSaturatedProfiled(
+          builtin, prefix, arg0, last, costModel, scratch, fSlow, fCpu, fMem, prof);
     }
     // Slice 2 direct unary fast path (2a: pair/list accessors; 2b: Data accessors): an
     // arity-1 builtin with an empty prefix saturates on the single argument in `last`, so no
@@ -3384,7 +3407,8 @@ public final class CekMachine {
     // cost model and calls the shared single-constant helpers instead — same order (reject
     // non-Con, charge, validate/execute, wrap), same failures, same budgets. Non-constant
     // arguments fall through to the generic path, which raises the identical error; every
-    // other builtin and every null-model (counting) call stays on the generic path.
+    // other builtin and every null-model (counting) call stays on the generic path. A null
+    // profile selects the minimal hot body of evalSaturatedUnary, which C2 inlines here.
     if (prefix != null
         && arg0 == null
         && prefix.size() == 0
@@ -3393,10 +3417,8 @@ public final class CekMachine {
         && costModel != null
         && last instanceof CekValue.Con c) {
       return evalSaturatedUnary(
-          builtin, c.value(), costModel, scratch, fSlow, fCpu, fMem, prof, ord, sampled);
+          builtin, c.value(), costModel, scratch, fSlow, fCpu, fMem, null, -1, false);
     }
-    // Failure-classification phase for the catch below: 0 validation, 1 charge, 2 denotation.
-    int phase = 0;
     if (!fSlow && costModel != null) {
       costModel.fusedFlush(fCpu, fMem);
     }
@@ -3424,14 +3446,9 @@ public final class CekMachine {
       if (prefix != null) {
         int total = prefix.size() + 1;
         if (costModel != null && isSpecialBuiltin(builtin)) {
-          if (prof != null) {
-            prof.builtinChargeStarted[ord]++;
-          }
-          // Phase 1 bookkeeping: a charge failure (e.g. a budget exhausted by the constant
-          // cost) must classify as failedCharge, not failedValidation. Set the phase before
-          // charging, and record the sampled duration even when the charge throws.
-          phase = 1;
-          long tCharge0 = sampled ? System.nanoTime() : 0L;
+          // PLUTUS-5 — the constant_cost assumption is explicit and fails LOUDLY (see the
+          // block comment above): a size-dependent cost function surfaces as an invariant
+          // violation here instead of an opaque out-of-range index deep in the cost model.
           try {
             costModel.addBuiltinCost(builtin, List.of());
           } catch (IndexOutOfBoundsException e) {
@@ -3443,18 +3460,7 @@ public final class CekMachine {
                     + " (isSpecialBuiltin) is violated — route it through the generic"
                     + " const-argument cost path instead",
                 e);
-          } finally {
-            if (sampled) {
-              prof.builtinChargeNs[ord] += System.nanoTime() - tCharge0;
-              prof.builtinChargeSamples[ord]++;
-            }
           }
-          if (prof != null) {
-            prof.builtinChargeSucceeded[ord]++;
-            // Special-builtin branch selection is O(1) control flow, not a denotation call:
-            // charge counts cover specials; selection failures classify as denotation-side.
-          }
-          phase = 2;
         }
         switch (builtin) {
           // ifThenElse: select branch (returns Delayed, caller forces it)
@@ -3538,8 +3544,193 @@ public final class CekMachine {
         // Validate and expose the constants through the reusable scratch view in a single pass:
         // no per-argument ArrayList, no per-constant copy, no per-call view allocation. The failure
         // matches the old per-element unwrap exactly (first non-constant argument wins).
-        // Phase 1 bookkeeping: argument preparation is timed with the same sampling decision as
-        // charge, denotation and result wrapping; its failures stay validation failures.
+        scratch.setChecked(prefix, last, total);
+      } else {
+        scratch.setChecked2(arg0, last);
+      }
+      List<UplcAst.Const> constArgs = scratch;
+      // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
+      // forced) input arg sizes, so it is known here; charging first means a builtin whose result
+      // would exceed the budget throws BudgetExhausted before materializing that (potentially
+      // large)
+      // result on the heap — closing the allocate-then-charge gap and matching the reference
+      // machine's
+      // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
+      // spend
+      // for a successful evaluation is unchanged.
+      if (costModel != null) {
+        costModel.addBuiltinCost(builtin, constArgs);
+      }
+      // Thread the active model's builtin-semantics variant into the denotation: variant-sensitive
+      // builtins (currently consByteString — wrap mod 256 under PlutusV1/V2 vs strict under
+      // PlutusV3)
+      // must use the variant the chain evaluated under. A null cost model (the bare conformance/
+      // counting path) defaults to the strict variant E, exactly as the variant-less entry does.
+      CostModelFromFlat.CostModelTemplate variant =
+          costModel != null
+              ? costModel.semanticsVariant()
+              : CostModelFromFlat.CostModelTemplate.VARIANT_E;
+      UplcAst.Const result = Builtins.evaluateBuiltin(builtin, constArgs, variant);
+      return CekValue.Con.ofBuiltinResult(result);
+    } catch (RuntimeException e) {
+      throw rethrowBuiltin(builtin, e);
+    }
+  }
+
+  /**
+   * Cold profiled twin of {@link #evalSaturated}: the same saturated-builtin semantics with
+   * per-(builtin, route) call/route/sampling decisions, sampled durations and failure attribution.
+   * Never on the hot path: {@link #evalSaturated} delegates here only when a profile window is
+   * installed.
+   */
+  private static CekValue evalSaturatedProfiled(
+      UplcAst.BuiltinFunction builtin,
+      BuiltinArgs prefix,
+      CekValue arg0,
+      CekValue last,
+      CostModel costModel,
+      SaturatedArgs scratch,
+      boolean fSlow,
+      long fCpu,
+      long fMem,
+      UplcProfile.Collector prof) {
+    final int ord = builtin.ordinal();
+    final int route =
+        prefix == null
+            ? UplcProfile.ROUTE_DIRECT2
+            : UplcProfile.routeForPrefixTotal(prefix.size() + 1);
+    prof.builtinCalls[ord]++;
+    prof.builtinRoute[ord][route]++;
+    final boolean sampled = prof.nextSampled(ord, route);
+    // Slice 2 direct unary fast path (2a: pair/list accessors; 2b: Data accessors): the same
+    // gate as the hot path, but the profiled call records preparation/charge/denotation/wrap
+    // attribution through evalSaturatedUnaryProfiled.
+    if (prefix != null
+        && arg0 == null
+        && prefix.size() == 0
+        && builtin.arity() == 1
+        && isUnaryFastBuiltin(builtin)
+        && costModel != null
+        && last instanceof CekValue.Con c) {
+      return evalSaturatedUnary(
+          builtin, c.value(), costModel, scratch, fSlow, fCpu, fMem, prof, ord, sampled);
+    }
+    // Failure-classification phase for the catch below: 0 validation, 1 charge, 2 denotation.
+    int phase = 0;
+    if (!fSlow && costModel != null) {
+      costModel.fusedFlush(fCpu, fMem);
+    }
+    try {
+      // The "special" builtins below may return non-constant values (a branch,
+      // a function, the second argument), so they bypass the generic
+      // const-argument path that charges builtin cost. Each is constant_cost in
+      // the cost model, so its cost is independent of argument sizes and is safe to
+      // charge here from an EMPTY argument-size vector.
+      //
+      // PLUTUS-5 — make that constant_cost assumption explicit and fail LOUDLY. A
+      // non-constant cost function evaluated on an empty size vector indexes sizes[i]
+      // out of range, which would otherwise surface as an opaque
+      // ArrayIndexOutOfBoundsException deep in the cost model. If a future model
+      // change (or a new entry added to isSpecialBuiltin) makes a special builtin
+      // size-dependent, convert that into a clear invariant violation here instead.
+      // The try/catch is free on the happy path (constant_cost never throws), so the
+      // hot path stays cheap.
+      //
+      // A null prefix is the fused 2-arg path (see invokeSaturated2): both arguments
+      // arrive directly and the prefix copy is skipped. The special-builtin switch is
+      // skipped too: both 2-arg fusion probes (fusedApplyBuiltin2, fusedBuiltin2) reject
+      // special builtins, so this path never meets one — exactly as the old
+      // invokeSaturated2 body, which went straight to the generic const-argument path.
+      if (prefix != null) {
+        int total = prefix.size() + 1;
+        if (costModel != null && isSpecialBuiltin(builtin)) {
+          prof.builtinChargeStarted[ord]++;
+          // A charge failure (e.g. a budget exhausted by the constant cost) must classify
+          // as failedCharge, not failedValidation. Set the phase before charging, and record
+          // the sampled duration even when the charge throws.
+          phase = 1;
+          long tCharge0 = sampled ? System.nanoTime() : 0L;
+          try {
+            costModel.addBuiltinCost(builtin, List.of());
+          } catch (IndexOutOfBoundsException e) {
+            throw new IllegalStateException(
+                "special builtin "
+                    + builtin
+                    + " has a size-dependent cost function but is charged with an empty size"
+                    + " vector; the constant_cost invariant for the special-builtin set"
+                    + " (isSpecialBuiltin) is violated — route it through the generic"
+                    + " const-argument cost path instead",
+                e);
+          } finally {
+            if (sampled) {
+              prof.builtinChargeNs[ord] += System.nanoTime() - tCharge0;
+              prof.builtinChargeSamples[ord]++;
+            }
+          }
+          prof.builtinChargeSucceeded[ord]++;
+          // Special-builtin branch selection is O(1) control flow, not a denotation call:
+          // charge counts cover specials; selection failures classify as denotation-side.
+          phase = 2;
+        }
+        switch (builtin) {
+          // ifThenElse: select branch (returns Delayed, caller forces it)
+          case IF_THEN_ELSE -> {
+            if (total != 3) throw new CekException("ifThenElse expects 3 args");
+            boolean cond =
+                switch (satArg(prefix, last, 0)) {
+                  case CekValue.Con(UplcAst.Const.BoolValue(var b)) -> b;
+                  default -> throw new CekException("ifThenElse condition must be BoolValue");
+                };
+            return cond ? satArg(prefix, last, 1) : satArg(prefix, last, 2);
+          }
+          // chooseUnit: the second argument is returned as-is (may be non-constant)
+          case CHOOSE_UNIT -> {
+            if (total != 2) throw new CekException("chooseUnit expects 2 args");
+            UplcAst.Const u = forceToConst(satArg(prefix, last, 0));
+            if (!(u instanceof UplcAst.Const.UnitValue))
+              throw new CekException("chooseUnit first arg must be unit");
+            return satArg(prefix, last, 1);
+          }
+          // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
+          // the second is returned as-is (may be non-constant)
+          case TRACE -> {
+            if (total != 2) throw new CekException("trace expects 2 args");
+            UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
+            if (!(msg instanceof UplcAst.Const.StringValue))
+              throw new CekException("trace first arg must be string");
+            return satArg(prefix, last, 1);
+          }
+          // chooseList: may have non-constant arguments
+          case CHOOSE_LIST -> {
+            if (total != 3) throw new CekException("chooseList expects 3 args");
+            var list = forceToConst(satArg(prefix, last, 0));
+            if (!(list instanceof UplcAst.Const.ProtoList))
+              throw new CekException("chooseList first arg must be list");
+            var pList = (UplcAst.Const.ProtoList) list;
+            if (pList.elements().isEmpty()) return satArg(prefix, last, 1); // nil case
+            return satArg(prefix, last, 2); // cons case
+          }
+          // chooseData: may have non-constant arguments (case functions)
+          case CHOOSE_DATA -> {
+            if (total != 6) throw new CekException("chooseData expects 6 args");
+            var data = forceToConst(satArg(prefix, last, 0));
+            // Upstream types this as `chooseDataDenotation :: Data -> a -> ...` — the first
+            // argument is unlifted AS Data; a non-Data constant is an evaluation failure
+            // (BEAN-AR-20260818-06). Classify by the *Plutus* Data shape via
+            // Builtins.classifyData (see lode/research/plutus/choosedata-bignum-misclassify.md).
+            if (!(data instanceof UplcAst.Const.DataValue dv))
+              throw new CekException("chooseData first arg must be Data");
+            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+          }
+          default -> {
+            // not special — fall through to the generic const-argument path below
+          }
+        }
+        // Validate and expose the constants through the reusable scratch view in a single pass:
+        // no per-argument ArrayList, no per-constant copy, no per-call view allocation. The failure
+        // matches the old per-element unwrap exactly (first non-constant argument wins).
+        // Argument preparation is timed with the same sampling decision as charge, denotation
+        // and result wrapping; its failures stay validation failures.
         long tPrep = sampled ? System.nanoTime() : 0L;
         try {
           scratch.setChecked(prefix, last, total);
@@ -3561,18 +3752,10 @@ public final class CekMachine {
         }
       }
       List<UplcAst.Const> constArgs = scratch;
-      // U-5: charge the builtin's cost BEFORE executing it. The cost is a function of the (already
-      // forced) input arg sizes, so it is known here; charging first means a builtin whose result
-      // would exceed the budget throws BudgetExhausted before materializing that (potentially
-      // large)
-      // result on the heap — closing the allocate-then-charge gap and matching the reference
-      // machine's
-      // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
-      // spend
-      // for a successful evaluation is unchanged.
-      if (prof != null) {
-        prof.builtinChargeStarted[ord]++;
-      }
+      // U-5: charge the builtin's cost BEFORE executing it (see
+      // lode/research/fuzzing/uplc-attack-surface.md). The total spend for a successful evaluation
+      // is unchanged.
+      prof.builtinChargeStarted[ord]++;
       phase = 1;
       long tCharge1 = sampled ? System.nanoTime() : 0L;
       try {
@@ -3585,15 +3768,11 @@ public final class CekMachine {
           prof.builtinChargeSamples[ord]++;
         }
       }
-      if (prof != null) {
-        prof.builtinChargeSucceeded[ord]++;
-        prof.builtinDenotationStarted[ord]++;
-      }
-      // Thread the active model's builtin-semantics variant into the denotation: variant-sensitive
-      // builtins (currently consByteString — wrap mod 256 under PlutusV1/V2 vs strict under
-      // PlutusV3)
-      // must use the variant the chain evaluated under. A null cost model (the bare conformance/
-      // counting path) defaults to the strict variant E, exactly as the variant-less entry does.
+      prof.builtinChargeSucceeded[ord]++;
+      prof.builtinDenotationStarted[ord]++;
+      // Thread the active model's builtin-semantics variant into the denotation (currently
+      // consByteString wrap mod 256 under PlutusV1/V2 vs strict under PlutusV3). A null cost
+      // model defaults to the strict variant E, exactly as the variant-less entry does.
       CostModelFromFlat.CostModelTemplate variant =
           costModel != null
               ? costModel.semanticsVariant()
@@ -3609,11 +3788,9 @@ public final class CekMachine {
           prof.builtinDenotationSamples[ord]++;
         }
       }
-      if (prof != null) {
-        prof.builtinDenotationSucceeded[ord]++;
-      }
-      // Phase 1 bookkeeping: interning the result into a Con is result wrapping, not denotation.
-      // Its failures (practically unreachable) classify as failedWrap, separately timed.
+      prof.builtinDenotationSucceeded[ord]++;
+      // Interning the result into a Con is result wrapping, not denotation. Its failures
+      // (practically unreachable) classify as failedWrap, separately timed.
       phase = 3;
       long tWrap = sampled ? System.nanoTime() : 0L;
       try {
@@ -3625,13 +3802,11 @@ public final class CekMachine {
         }
       }
     } catch (RuntimeException e) {
-      if (prof != null) {
-        switch (phase) {
-          case 0 -> prof.builtinFailedValidation[ord]++;
-          case 1 -> prof.builtinFailedCharge[ord]++;
-          case 2 -> prof.builtinFailedDenotation[ord]++;
-          default -> prof.builtinFailedWrap[ord]++;
-        }
+      switch (phase) {
+        case 0 -> prof.builtinFailedValidation[ord]++;
+        case 1 -> prof.builtinFailedCharge[ord]++;
+        case 2 -> prof.builtinFailedDenotation[ord]++;
+        default -> prof.builtinFailedWrap[ord]++;
       }
       throw rethrowBuiltin(builtin, e);
     }
@@ -3813,18 +3988,126 @@ public final class CekMachine {
       Object[] contNext,
       byte[] fk,
       int sp) {
+    // Windowed runs delegate to the cold twin below so this hot method carries zero
+    // try/finally profiling bloat. Without a window (or with profiling compiled out) the
+    // branch folds away and evaluation proceeds exactly as before.
     final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-    final int ord;
-    final boolean sampled;
     if (prof != null) {
-      ord = builtin.ordinal();
-      prof.builtinCalls[ord]++;
-      prof.builtinRoute[ord][UplcProfile.ROUTE_FUSED_CHOICE]++;
-      sampled = prof.nextSampled(ord, UplcProfile.ROUTE_FUSED_CHOICE);
-    } else {
-      ord = -1;
-      sampled = false;
+      return chargeFusedChoiceBuiltinProfiled(
+          costModel, builtin, arg, top, fa, fb, n, track, contNext, fk, sp, prof);
     }
+    try {
+      for (int i = 1; i <= n; i++) {
+        UplcAst.Term t = (UplcAst.Term) fb[top - i];
+        CekEnvironment e = (CekEnvironment) fa[top - i];
+        if (track) {
+          costModel.addTermCost(leafStepKind(t));
+        }
+        if (t instanceof UplcAst.Term.Variable v) {
+          int ix = v.name().deBruijnIndex();
+          if (e == null || e.lookup(ix) == null) {
+            throw CekErrors.unboundVariable(ix);
+          }
+        } else if (t instanceof UplcAst.Term.Builtin b) {
+          UplcAst.BuiltinFunction.byIndex(b.index());
+        }
+      }
+    } catch (RuntimeException e) {
+      // Branch-leaf validation runs before any builtin charge: a failure here (unbound branch
+      // variable, unknown builtin, exhausted term budget) is a validation failure. Rethrown
+      // unchanged.
+      throw e;
+    }
+    UplcAst.Term winTerm;
+    CekEnvironment winEnv;
+    try {
+      if (track) {
+        try {
+          costModel.addBuiltinCost(builtin, List.of());
+        } catch (IndexOutOfBoundsException e) {
+          throw new IllegalStateException(
+              "special builtin "
+                  + builtin
+                  + " has a size-dependent cost function but is charged with an empty size vector;"
+                  + " the constant_cost invariant for the special-builtin set (isSpecialBuiltin) is"
+                  + " violated — route it through the generic const-argument cost path instead",
+              e);
+        }
+      }
+      UplcAst.Const c = ((CekValue.Con) arg).value();
+      int winIdx =
+          switch (builtin) {
+            case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
+            case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
+            case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+            default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
+          };
+      winTerm = (UplcAst.Term) fb[top - winIdx];
+      winEnv = (CekEnvironment) fa[top - winIdx];
+      for (int i = 1; i <= n; i++) {
+        fa[top - i] = null;
+        fb[top - i] = null;
+      }
+    } catch (PrefixTemplate.LogCapExceeded | CostModel.BudgetExhausted e) {
+      throw e;
+    } catch (UnsupportedOperationException e) {
+      throw CekErrors.builtinNotImplemented(builtin.name());
+    } catch (RuntimeException e) {
+      throw CekErrors.builtinFailed(builtin.name(), e.getMessage());
+    }
+    sp = top - n;
+    if (winTerm instanceof UplcAst.Term.Delay d && sp > 0 && fk[sp - 1] == FK_FORCE) {
+      contNext[0] = d.term();
+      contNext[1] = winEnv;
+      return sp - 1;
+    }
+    if (winTerm instanceof UplcAst.Term.Lambda lam && sp > 0 && fk[sp - 1] == FK_APPLY_FUN) {
+      CekEnvironment aEnv = (CekEnvironment) fa[sp - 1];
+      UplcAst.Term aTerm = (UplcAst.Term) fb[sp - 1];
+      fk[sp - 1] = FK_LET;
+      fa[sp - 1] = winEnv;
+      fb[sp - 1] = lam.body();
+      contNext[0] = aTerm;
+      contNext[1] = aEnv;
+      return sp;
+    }
+    CekValue winVal = resolveLeaf(winTerm, winEnv);
+    if (sp > 0
+        && fk[sp - 1] == FK_FORCE
+        && winVal instanceof CekValue.Delayed dd
+        && dd.fromDelay()) {
+      contNext[0] = dd.body();
+      contNext[1] = dd.env();
+      return sp - 1;
+    }
+    contNext[0] = winVal;
+    contNext[1] = null;
+    return sp;
+  }
+
+  /**
+   * Cold profiled twin of {@link #chargeFusedChoiceBuiltin}: the same fused-choice validation,
+   * charging and branch selection with per-(builtin, route) call/route/sampling decisions, sampled
+   * durations and failure attribution. Never on the hot path: the hot method delegates here only
+   * when profiling is compiled in.
+   */
+  private static int chargeFusedChoiceBuiltinProfiled(
+      CostModel costModel,
+      UplcAst.BuiltinFunction builtin,
+      CekValue arg,
+      int top,
+      Object[] fa,
+      Object[] fb,
+      int n,
+      boolean track,
+      Object[] contNext,
+      byte[] fk,
+      int sp,
+      UplcProfile.Collector prof) {
+    final int ord = builtin.ordinal();
+    prof.builtinCalls[ord]++;
+    prof.builtinRoute[ord][UplcProfile.ROUTE_FUSED_CHOICE]++;
+    final boolean sampled = prof.nextSampled(ord, UplcProfile.ROUTE_FUSED_CHOICE);
     int phase = 0;
     try {
       for (int i = 1; i <= n; i++) {
@@ -3846,9 +4129,7 @@ public final class CekMachine {
       // Branch-leaf validation runs before any builtin charge: a failure here (unbound branch
       // variable, unknown builtin, exhausted term budget) is a validation failure. Rethrown
       // unchanged — only the counter is new.
-      if (prof != null) {
-        prof.builtinFailedValidation[ord]++;
-      }
+      prof.builtinFailedValidation[ord]++;
       throw e;
     }
     UplcAst.Term winTerm;
@@ -3857,9 +4138,7 @@ public final class CekMachine {
       if (track) {
         // chargeStarted immediately before the actual builtin charge, after branch-leaf
         // validation: no charge has happened yet if validation threw.
-        if (prof != null) {
-          prof.builtinChargeStarted[ord]++;
-        }
+        prof.builtinChargeStarted[ord]++;
         phase = 1;
         long tCharge0 = sampled ? System.nanoTime() : 0L;
         try {
@@ -3878,14 +4157,10 @@ public final class CekMachine {
             prof.builtinChargeSamples[ord]++;
           }
         }
-        if (prof != null) {
-          prof.builtinChargeSucceeded[ord]++;
-        }
+        prof.builtinChargeSucceeded[ord]++;
       }
       phase = 2;
-      if (prof != null) {
-        prof.builtinDenotationStarted[ord]++;
-      }
+      prof.builtinDenotationStarted[ord]++;
       long tDenotation = sampled ? System.nanoTime() : 0L;
       try {
         UplcAst.Const c = ((CekValue.Con) arg).value();
@@ -3909,28 +4184,34 @@ public final class CekMachine {
         }
       }
     } catch (PrefixTemplate.LogCapExceeded | CostModel.BudgetExhausted e) {
-      if (prof != null) {
-        if (phase == 1) {
-          prof.builtinFailedCharge[ord]++;
-        } else {
-          prof.builtinFailedDenotation[ord]++;
-        }
+      if (phase == 1) {
+        prof.builtinFailedCharge[ord]++;
+      } else {
+        prof.builtinFailedDenotation[ord]++;
       }
       throw e;
     } catch (UnsupportedOperationException e) {
-      if (prof != null) {
-        prof.builtinFailedDenotation[ord]++;
+      // Classify by phase while preserving the mapping: a charge-time failure (e.g. a cost
+      // model with no entry for this builtin, or a budget exhausted by the constant cost)
+      // records failedCharge; only genuine selection failures record failedDenotation.
+      switch (phase) {
+        case 0 -> prof.builtinFailedValidation[ord]++;
+        case 1 -> prof.builtinFailedCharge[ord]++;
+        case 2 -> prof.builtinFailedDenotation[ord]++;
+        default -> prof.builtinFailedWrap[ord]++;
       }
       throw CekErrors.builtinNotImplemented(builtin.name());
     } catch (RuntimeException e) {
-      if (prof != null) {
-        prof.builtinFailedDenotation[ord]++;
+      // Same phase classification, preserving the generic failure mapping.
+      switch (phase) {
+        case 0 -> prof.builtinFailedValidation[ord]++;
+        case 1 -> prof.builtinFailedCharge[ord]++;
+        case 2 -> prof.builtinFailedDenotation[ord]++;
+        default -> prof.builtinFailedWrap[ord]++;
       }
       throw CekErrors.builtinFailed(builtin.name(), e.getMessage());
     }
-    if (prof != null) {
-      prof.builtinDenotationSucceeded[ord]++;
-    }
+    prof.builtinDenotationSucceeded[ord]++;
     sp = top - n;
     if (winTerm instanceof UplcAst.Term.Delay d && sp > 0 && fk[sp - 1] == FK_FORCE) {
       contNext[0] = d.term();

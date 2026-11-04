@@ -6,9 +6,11 @@ package com.zw3rk.bean.plutus.uplc;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.DisplayName;
@@ -131,6 +133,21 @@ class UplcProfileTest {
 
   private static CekMachine.EvalResult evalPlain(UplcAst.Term term) {
     return CekMachine.evaluateWithBudget(term);
+  }
+
+  private static CekMachine.EvalResult evalProfiledWithModel(
+      UplcAst.Term term, CostModel cost, String mode, Box box) {
+    return DeepStack.run(
+        "uplc-profile-test",
+        () -> {
+          UplcProfile.Collector c = UplcProfile.install(mode);
+          box.collector = c;
+          try {
+            return CekMachine.evaluateWithinBudget(term, cost);
+          } finally {
+            UplcProfile.remove();
+          }
+        });
   }
 
   @Test
@@ -475,6 +492,64 @@ class UplcProfileTest {
   }
 
   @Test
+  @DisplayName("fused choice missing builtin cost entry attributes to failedCharge")
+  void fusedChoiceMissingCostEntryIsChargeFailure() throws Exception {
+    // Rebuild the default builtin table without IF_THEN_ELSE: charging it throws
+    // CekException("missing cost model entry ...") while phase == 1, i.e. a charge failure,
+    // not a denotation failure. Guards the CekMachine.java:3920 handler classification.
+    String json;
+    try (var in =
+        BuiltinCostModel.class.getResourceAsStream("/cost-model/builtinCostModelE.json")) {
+      assertNotNull(in, "vendored variant-E builtin cost model missing");
+      json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    Map<String, Object> obj = MiniJson.parseObject(json);
+    assertNotNull(
+        obj.remove(BuiltinNames.of(UplcAst.BuiltinFunction.IF_THEN_ELSE)),
+        "vendored table has no ifThenElse entry to remove");
+    BuiltinCostModel noIte = BuiltinCostModel.fromObject(obj);
+    CostModel model =
+        new CostModel(
+            new CostModelFromFlat.CostModelParts(CostModel.MACHINE, noIte),
+            new ExBudget(1_000_000_000L, 1_000_000L),
+            CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    // ifTrue() fuses IF_THEN_ELSE through chargeFusedChoiceBuiltin (see prefixAndChoiceRoutes).
+    UplcAst.Term term = ifTrue();
+    RuntimeException plainError =
+        assertThrows(RuntimeException.class, () -> CekMachine.evaluateWithinBudget(term, model));
+    Box box = new Box();
+    RuntimeException profiledError =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                DeepStack.run(
+                    "uplc-profile-test",
+                    () -> {
+                      UplcProfile.Collector c = UplcProfile.install("counts");
+                      box.collector = c;
+                      try {
+                        return CekMachine.evaluateWithinBudget(term, model);
+                      } finally {
+                        UplcProfile.remove();
+                      }
+                    }));
+    assertEquals(plainError.getClass(), profiledError.getClass());
+    assertEquals(plainError.getMessage(), profiledError.getMessage());
+
+    if (!UplcProfile.ENABLED) {
+      return;
+    }
+    UplcProfile.Collector c = box.collector;
+    assertNotNull(c);
+    int ord = UplcAst.BuiltinFunction.IF_THEN_ELSE.ordinal();
+    assertEquals(1, c.choiceFused);
+    assertEquals(1, c.builtinChargeStarted[ord]);
+    assertEquals(1, c.builtinFailedCharge[ord]);
+    assertEquals(0, c.builtinFailedValidation[ord]);
+    assertEquals(0, c.builtinFailedDenotation[ord]);
+  }
+
+  @Test
   @DisplayName("direct addInteger records its transient spine push in stackMaxDepth")
   void directAddIntegerRecordsStackDepth() {
     Box box = new Box();
@@ -740,6 +815,72 @@ class UplcProfileTest {
     }
   }
 
+  @Test
+  @DisplayName("direct unary helpers pin independent expected values and errors")
+  void unaryHelpersPinContract() {
+    // Independent of the generic denotation: exact values for valid inputs.
+    assertEquals(
+        new UplcAst.Const.IntegerValue(BigInteger.ONE), Builtins.headListOf(intListConst(1, 2, 3)));
+    assertEquals(
+        List.of(
+            new UplcAst.Const.IntegerValue(BigInteger.TWO),
+            new UplcAst.Const.IntegerValue(BigInteger.valueOf(3))),
+        ((UplcAst.Const.ProtoList) Builtins.tailListOf(intListConst(1, 2, 3))).elements());
+    assertEquals(
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(12)), Builtins.fstPairOf(pairOf(12, 34)));
+    assertEquals(
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(34)), Builtins.sndPairOf(pairOf(12, 34)));
+    assertEquals(
+        new UplcAst.Const.IntegerValue(BigInteger.valueOf(42)),
+        BuiltinData.unIDataOf(dataOfInteger(42)));
+    assertArrayEquals(
+        new byte[] {(byte) 1, (byte) 2},
+        ((UplcAst.Const.ByteStringValue) BuiltinData.unBDataOf(dataOfBytes((byte) 1, (byte) 2)))
+            .bytes());
+    UplcAst.Const.ProtoPair constr =
+        (UplcAst.Const.ProtoPair) BuiltinData.unConstrDataOf(dataOfConstr(0));
+    assertEquals(new UplcAst.Const.IntegerValue(BigInteger.ZERO), constr.fst());
+    assertTrue(
+        ((UplcAst.Const.ProtoList) constr.snd()).elements().isEmpty()
+            && ((UplcAst.Const.ProtoList) constr.snd()).elementType() == UplcAst.Type.DATA);
+    assertTrue(
+        ((UplcAst.Const.ProtoList) BuiltinData.unListDataOf(dataOfList())).elements().isEmpty());
+    // Independent of the generic denotation: exact error messages for invalid inputs. The
+    // simple names below are the nested Const record names, not derived from any candidate.
+    assertHelperError(
+        () -> Builtins.headListOf(new UplcAst.Const.IntegerValue(BigInteger.ONE)),
+        "headList: argument 0 must be ProtoList, got IntegerValue");
+    assertHelperError(() -> Builtins.headListOf(intListConst()), "headList: empty list");
+    assertHelperError(
+        () -> Builtins.tailListOf(new UplcAst.Const.IntegerValue(BigInteger.ONE)),
+        "tailList: argument 0 must be ProtoList, got IntegerValue");
+    assertHelperError(() -> Builtins.tailListOf(intListConst()), "tailList: empty list");
+    assertHelperError(
+        () -> Builtins.fstPairOf(new UplcAst.Const.IntegerValue(BigInteger.ONE)),
+        "fstPair: argument 0 must be ProtoPair, got IntegerValue");
+    assertHelperError(
+        () -> Builtins.sndPairOf(new UplcAst.Const.IntegerValue(BigInteger.ONE)),
+        "sndPair: argument 0 must be ProtoPair, got IntegerValue");
+    assertHelperError(
+        () -> BuiltinData.unIDataOf(new UplcAst.Const.IntegerValue(BigInteger.valueOf(7))),
+        "unIData: argument 0 must be DataValue, got IntegerValue");
+    assertHelperError(
+        () -> BuiltinData.unBDataOf(new UplcAst.Const.IntegerValue(BigInteger.valueOf(7))),
+        "unBData: argument 0 must be DataValue, got IntegerValue");
+    assertHelperError(
+        () -> BuiltinData.unConstrDataOf(new UplcAst.Const.IntegerValue(BigInteger.valueOf(7))),
+        "unConstrData: argument 0 must be DataValue, got IntegerValue");
+    assertHelperError(
+        () -> BuiltinData.unListDataOf(new UplcAst.Const.IntegerValue(BigInteger.valueOf(7))),
+        "unListData: argument 0 must be DataValue, got IntegerValue");
+  }
+
+  private static void assertHelperError(Runnable call, String expectedMessage) {
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, call::run, expectedMessage);
+    assertEquals(expectedMessage, e.getMessage());
+  }
+
   private static UplcAst.Const intListConst(long... vs) {
     List<UplcAst.Const> elems = new ArrayList<>();
     for (long v : vs) {
@@ -918,40 +1059,143 @@ class UplcProfileTest {
     assertEquals(0, c.builtinFailedDenotation[ord]);
   }
 
-  private static CostModel customVariantDModel(ExBudget ceiling) {
-    CostModelFromFlat.CostModelTemplate variant = CostModelFromFlat.CostModelTemplate.VARIANT_D;
-    CostModelParamOrder.PlutusLanguage language = CostModelParamOrder.PlutusLanguage.PLUTUS_V2;
-    return new CostModel(
-        CostModel.fromFlatList(language, CostModelFromFlat.flatten(language, variant), variant),
-        ceiling,
-        variant);
-  }
-
   @Test
-  @DisplayName("direct unary path charges through the active custom cost model")
+  @DisplayName("direct unary path charges the active custom cost model with sentinel values")
   void unaryFastPathCustomCostModel() {
-    // PlutusV2 under the variant-D tables: different builtin cost functions from the default
-    // variant-E model, so a hardcoded charge would show up as a wrong budget here.
+    // PlutusV2 under the variant-D tables, with the headList charges replaced by sentinels.
+    // The sentinel literals below are asserted exactly in the measured delta; the base-table
+    // values come from the static flat vector, never from the candidate under test.
+    CostModelParamOrder.PlutusLanguage language = CostModelParamOrder.PlutusLanguage.PLUTUS_V2;
+    CostModelFromFlat.CostModelTemplate variant = CostModelFromFlat.CostModelTemplate.VARIANT_D;
+    long[] baseVec = CostModelFromFlat.flatten(language, variant);
+    int cpuIdx = CostModelParamOrder.names(language).indexOf("headList-cpu-arguments");
+    int memIdx = CostModelParamOrder.names(language).indexOf("headList-memory-arguments");
+    assertTrue(cpuIdx >= 0, "no headList-cpu-arguments param");
+    assertTrue(memIdx >= 0, "no headList-memory-arguments param");
+    long baseCpu = baseVec[cpuIdx];
+    long baseMem = baseVec[memIdx];
+    final long sentinelCpu = 1_234_567L;
+    final long sentinelMem = 37L;
+    long[] sentinelVec = baseVec.clone();
+    sentinelVec[cpuIdx] = sentinelCpu;
+    sentinelVec[memIdx] = sentinelMem;
     ExBudget huge = new ExBudget(10_000_000_000L, 10_000_000L);
+    CostModelFromFlat.CostModelParts baseParts = CostModel.fromFlatList(language, baseVec, variant);
+    CostModelFromFlat.CostModelParts sentinelParts =
+        CostModel.fromFlatList(language, sentinelVec, variant);
+    // A CostModel frame accumulates spend across the evaluations run through it, so every
+    // measurement below uses a fresh frame over the same immutable parts.
     UplcAst.Term head = app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), intList(1, 2, 3));
     UplcAst.Term unIData =
         app(
             builtinFn(UplcAst.BuiltinFunction.UN_I_DATA),
             new UplcAst.Term.Constant(dataOfInteger(9)));
 
-    // Same values as the default model.
-    assertEquals(1, intOf(CekMachine.evaluateWithinBudget(head, customVariantDModel(huge))));
-    assertEquals(9, intOf(CekMachine.evaluateWithinBudget(unIData, customVariantDModel(huge))));
+    // Same values under both models (unIData is untouched by the sentinel).
+    assertEquals(
+        1,
+        intOf(CekMachine.evaluateWithinBudget(head, new CostModel(sentinelParts, huge, variant))));
+    assertEquals(
+        9,
+        intOf(
+            CekMachine.evaluateWithinBudget(unIData, new CostModel(sentinelParts, huge, variant))));
 
-    // Exhaustion still lands on the charge under the custom tables: the one-short ceiling
-    // must use the same custom model, whose charges may differ from the default tables.
-    ExBudget headBudget = CekMachine.evaluateWithinBudget(head, customVariantDModel(huge)).budget();
-    ExBudget oneShort = new ExBudget(headBudget.cpu() - 1, headBudget.memory());
-    RuntimeException exhausted =
+    // The measured delta is exactly the sentinel replacement: machine steps are identical
+    // (same term, same machine table), so only the headList charge differs.
+    ExBudget baseBudget =
+        CekMachine.evaluateWithinBudget(head, new CostModel(baseParts, huge, variant)).budget();
+    ExBudget sentinelBudget =
+        CekMachine.evaluateWithinBudget(head, new CostModel(sentinelParts, huge, variant)).budget();
+    assertEquals(sentinelCpu - baseCpu, sentinelBudget.cpu() - baseBudget.cpu());
+    assertEquals(sentinelMem - baseMem, sentinelBudget.memory() - baseBudget.memory());
+
+    // Charge precedes argument type/shape validation on both budget dimensions: a mistyped
+    // argument (integer, not a list) still exhausts when the ceiling covers the machine steps
+    // but not the sentinel charge. The CPU margin dwarfs these tiny terms' steps; the memory
+    // margin is calibrated below, so exhaustion can only land on the headList charge itself.
+    UplcAst.Term badHead = app(force(builtinFn(UplcAst.BuiltinFunction.HEAD_LIST)), conInt(9));
+    ExBudget cpuShortCeiling =
+        new ExBudget(sentinelBudget.cpu() - 100_000L, sentinelBudget.memory());
+    // Calibrate the memory margin from the machine-step difference between pushing the
+    // 3-element list and pushing the bare integer: both arguments ride the same Apply spine,
+    // so only the Constant step differs. The valid window for the margin M is
+    // (L, L + sentinelMemCharge]; L + 18 sits in its middle deterministically.
+    long listPushMem =
+        CekMachine.evaluateWithinBudget(intList(1, 2, 3), new CostModel(baseParts, huge, variant))
+            .budget()
+            .memory();
+    long intPushMem =
+        CekMachine.evaluateWithinBudget(conInt(9), new CostModel(baseParts, huge, variant))
+            .budget()
+            .memory();
+    long memMargin = (listPushMem - intPushMem) + 18;
+    assertTrue(memMargin > 0 && memMargin < sentinelBudget.memory(), "margin=" + memMargin);
+    ExBudget memShortCeiling =
+        new ExBudget(sentinelBudget.cpu(), sentinelBudget.memory() - memMargin);
+    RuntimeException cpuExhausted =
         assertThrows(
             RuntimeException.class,
-            () -> CekMachine.evaluateWithinBudget(head, customVariantDModel(oneShort)));
-    assertInstanceOf(CostModel.BudgetExhausted.class, exhausted);
+            () ->
+                CekMachine.evaluateWithinBudget(
+                    badHead, new CostModel(sentinelParts, cpuShortCeiling, variant)));
+    assertInstanceOf(CostModel.BudgetExhausted.class, cpuExhausted);
+    RuntimeException memExhausted =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                CekMachine.evaluateWithinBudget(
+                    badHead, new CostModel(sentinelParts, memShortCeiling, variant)));
+    assertInstanceOf(CostModel.BudgetExhausted.class, memExhausted);
+    // The profiled counters prove both exhaustions landed on the charge (started, failed
+    // on charge, never on validation or denotation) — i.e. charge precedes validation.
+    if (UplcProfile.ENABLED) {
+      int ord = UplcAst.BuiltinFunction.HEAD_LIST.ordinal();
+      Box cpuBox = new Box();
+      RuntimeException cpuProfiledError =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  evalProfiledWithModel(
+                      badHead,
+                      new CostModel(sentinelParts, cpuShortCeiling, variant),
+                      "counts",
+                      cpuBox));
+      assertEquals(cpuExhausted.getClass(), cpuProfiledError.getClass());
+      assertEquals(cpuExhausted.getMessage(), cpuProfiledError.getMessage());
+      UplcProfile.Collector cpuCollector = cpuBox.collector;
+      assertNotNull(cpuCollector);
+      assertEquals(1, cpuCollector.builtinChargeStarted[ord]);
+      assertEquals(1, cpuCollector.builtinFailedCharge[ord]);
+      assertEquals(0, cpuCollector.builtinFailedValidation[ord]);
+      assertEquals(0, cpuCollector.builtinFailedDenotation[ord]);
+      Box memBox = new Box();
+      RuntimeException memProfiledError =
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  evalProfiledWithModel(
+                      badHead,
+                      new CostModel(sentinelParts, memShortCeiling, variant),
+                      "counts",
+                      memBox));
+      assertEquals(memExhausted.getClass(), memProfiledError.getClass());
+      assertEquals(memExhausted.getMessage(), memProfiledError.getMessage());
+      UplcProfile.Collector memCollector = memBox.collector;
+      assertNotNull(memCollector);
+      assertEquals(1, memCollector.builtinChargeStarted[ord]);
+      assertEquals(1, memCollector.builtinFailedCharge[ord]);
+      assertEquals(0, memCollector.builtinFailedValidation[ord]);
+      assertEquals(0, memCollector.builtinFailedDenotation[ord]);
+    }
+    // With a payable charge the same mistyped argument reaches the type error instead.
+    RuntimeException typeError =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                CekMachine.evaluateWithinBudget(
+                    badHead, new CostModel(sentinelParts, huge, variant)));
+    assertTrue(typeError.getMessage().contains("headList"), typeError.getMessage());
+    assertTrue(typeError.getMessage().contains("ProtoList"), typeError.getMessage());
   }
 
   @Test
