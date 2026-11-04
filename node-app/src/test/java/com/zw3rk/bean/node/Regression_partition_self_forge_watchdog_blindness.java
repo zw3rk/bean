@@ -80,7 +80,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class Regression_partition_self_forge_watchdog_blindness {
 
   private static final byte[] ISSUER = filled(32, 0xA0);
-  private static final Tip ANY_TIP = new Tip(Point.ORIGIN, 0);
+  static final Tip ANY_TIP = new Tip(Point.ORIGIN, 0);
   private static final List<byte[]> EMPTY_BODY_SEGMENTS =
       List.of(
           new byte[] {(byte) 0x80},
@@ -129,7 +129,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
         .toByteArray();
   }
 
-  private static byte[] hdr(long blockNo, long slot, byte[] prevHash, int vrf) {
+  static byte[] hdr(long blockNo, long slot, byte[] prevHash, int vrf) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(BlockHeader.CONWAY_ERA)
@@ -137,13 +137,13 @@ final class Regression_partition_self_forge_watchdog_blindness {
         .toByteArray();
   }
 
-  private static ChainDb.Block toBlock(byte[] ns8) {
+  static ChainDb.Block toBlock(byte[] ns8) {
     BlockHeader h = BlockHeader.decode(ns8);
     return new ChainDb.Block(
         h.blockNo(), h.slot(), h.headerHash(), h.prevHash(), ns8, new byte[] {0x01});
   }
 
-  private static Supplier<PeerHeaderValidator> validatorFactory() {
+  static Supplier<PeerHeaderValidator> validatorFactory() {
     return () ->
         new PeerHeaderValidator(
             new PraosNonces(
@@ -162,7 +162,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
             2160);
   }
 
-  private static final class NoopSink implements BlockSink {
+  static final class NoopSink implements BlockSink {
     @Override
     public void applyBlock(LedgerPoint point, byte[] rawBlock) {}
 
@@ -279,6 +279,11 @@ final class Regression_partition_self_forge_watchdog_blindness {
         Thread.sleep(1_000);
       }
 
+      // F2 (b): silent peers show no candidate tip at all — the frozen class, the 7-block bar.
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_FROZEN,
+          follower.lastPartitionEvidence() == null ? null : follower.lastPartitionEvidence().kind(),
+          "the silent-peer partition fires on the frozen-peers evidence");
       assertTrue(
           closes.get() >= 1,
           "PARTITION BLIND SPOT: zero network blocks were delivered for an implausible window"

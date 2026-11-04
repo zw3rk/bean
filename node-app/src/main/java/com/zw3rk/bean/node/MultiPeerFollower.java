@@ -1186,7 +1186,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return lastNetworkDelivery;
   }
 
-  /** A stamp taken now: wall-clock {@code atMillis}, tip height and the store's append count. */
+  /**
+   * A stamp taken now: wall-clock {@code atMillis}, tip height and the store's append count.
+   *
+   * <p>The append count is read lock-free after the caller read the tip, so a forge append that
+   * lands in between is folded into the baseline: {@link #selfForgedSince} then undercounts by at
+   * most that one block (the window is the few instructions between the two reads, and forges are
+   * at least a slot apart). The error only ever delays a veto or a reconnect, never adds one.
+   */
   private NetworkDeliveryStamp stampAt(long atMillis, long tipBlockNo) {
     return new NetworkDeliveryStamp(atMillis, tipBlockNo, chainDb.appendCount());
   }
@@ -1202,14 +1209,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * E53 positive fork evidence: the highest validated peer candidate whose tip is off our chain and
-   * was forged after our block at {@code since}'s height. Scans the registry and looks each tip up
-   * in the chain store, so callers ask only after the cheap drought bar has already passed. An
-   * unknown height (no block there any more) sets no slot floor.
+   * E53: what the validated peer chains show about the drought since {@code since} ({@link
+   * ForgeSyncGate#classifyDrought}). Scans the registry and looks each tip up in the chain store,
+   * so callers ask only after the cheap drought bar has already passed. An unknown stamp height (no
+   * block there any more) sets no slot floor.
    */
   @Override
-  public Optional<ForgeSyncGate.BestCandidateTip> competingCandidateSince(
-      NetworkDeliveryStamp since) {
+  public ForgeSyncGate.ForkEvidence forkEvidenceSince(NetworkDeliveryStamp since) {
     long afterSlot =
         since.tipBlockNo() < 0
             ? Long.MIN_VALUE
@@ -1217,12 +1223,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 .atNumberHeader(since.tipBlockNo())
                 .map(com.zw3rk.bean.storage.ImmutableDb.StoredHeader::slotNo)
                 .orElse(Long.MIN_VALUE);
-    return ForgeSyncGate.competingCandidate(peerCandidateTips(), chainDb::contains, afterSlot);
+    return ForgeSyncGate.classifyDrought(
+        peerChains(afterSlot), chainDb::contains, since.tipBlockNo(), afterSlot);
   }
 
-  /** Every peer's validated candidate tip with its hash, each pair read under its fragment. */
-  private List<ForgeSyncGate.BestCandidateTip> peerCandidateTips() {
-    List<ForgeSyncGate.BestCandidateTip> out = new ArrayList<>();
+  /**
+   * Every peer's validated candidate tip with its hash and the number of its headers after {@code
+   * afterSlot}, each read under its fragment's monitor so the three agree.
+   */
+  List<ForgeSyncGate.PeerChain> peerChains(long afterSlot) {
+    List<ForgeSyncGate.PeerChain> out = new ArrayList<>();
     for (String peer : registry.candidateTips().keySet()) {
       CandidateFragment fragment = registry.fragment(peer).orElse(null);
       if (fragment == null) {
@@ -1231,12 +1241,37 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       synchronized (fragment) {
         Optional<SelectView> view = fragment.tip();
         Optional<byte[]> hash = fragment.tipHash();
-        if (view.isPresent() && hash.isPresent()) {
-          out.add(new ForgeSyncGate.BestCandidateTip(view.get(), hash.get()));
+        if (view.isEmpty() || hash.isEmpty()) {
+          continue;
         }
+        List<com.zw3rk.bean.network.protocols.chainsync.BlockHeader> headers =
+            fragment.headers();
+        int after = 0;
+        for (int i = headers.size() - 1; i >= 0 && headers.get(i).slot() > afterSlot; i--) {
+          after++;
+        }
+        out.add(
+            new ForgeSyncGate.PeerChain(
+                new ForgeSyncGate.BestCandidateTip(view.get(), hash.get()), after));
       }
     }
     return out;
+  }
+
+  /**
+   * The evidence the last PARTITION fire judged on ({@code null} before the first fire). Written by
+   * the follow loop; read by tests and diagnostics.
+   */
+  private volatile ForgeSyncGate.ForkEvidence lastPartitionEvidence;
+
+  /** Test seam: the partition-veto anchor (the delivery-anchored drought clock), or null. */
+  NetworkDeliveryStamp vetoDeliveryAnchorForTest() {
+    return vetoDeliveryAnchor;
+  }
+
+  /** Test seam: the evidence of the last PARTITION fire, or {@code null}. */
+  ForgeSyncGate.ForkEvidence lastPartitionEvidence() {
+    return lastPartitionEvidence;
   }
 
   /**
@@ -1370,6 +1405,21 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * baseline.
    */
   private volatile NetworkDeliveryStamp vetoDeliveryAnchor;
+
+  /**
+   * F3: whether the current {@link #vetoDeliveryAnchor} drought has seen strong evidence ({@link
+   * ForgeSyncGate.DroughtEvidence#strong()}). Held until the delivery epoch changes. Follow-loop
+   * local.
+   */
+  private boolean vetoAnchorStrongEvidence;
+
+  /**
+   * F3: the anchor's held evidence after this tick: once strong, strong until a new network
+   * delivery resets it (the caller clears it on a delivery-epoch change). Pure.
+   */
+  static boolean holdStrongEvidence(boolean held, ForgeSyncGate.ForkEvidence now) {
+    return held || now.kind().strong();
+  }
 
   /**
    * Partition forge-veto baseline (PROBLEM-1 fix): has at least ONE genuine network delivery been
@@ -2319,6 +2369,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         lastSeenDeliveryEpoch = deliveryEpochNow;
         consecutivePartitionFires = 0;
         vetoDeliveryAnchor = stampAt(now, beanTipBlockNoNow);
+        vetoAnchorStrongEvidence = false; // F3: a new delivery ends the held evidence
       }
       NetworkDeliveryStamp delivered = lastNetworkDelivery;
       if (delivered == null
@@ -2333,15 +2384,24 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       } else {
         long droughtMillis = now - delivered.atMillis();
         // E53: bean's own appends since the stamp (not tip − stamp height, which counted a
-        // network block read mid-adoption), and the bar from positive fork evidence: a peer chain
-        // off ours keeps the e⁻⁷ bar, none (silent peers, or a natural gap) needs the blind tail.
+        // network block read mid-adoption), and the bar from what the peers show: a competing
+        // chain or frozen peers keep the e⁻⁷ bar; peers holding our blocks need the blind tail.
         long selfForgedInDrought = selfForgedSince(delivered);
-        Optional<ForgeSyncGate.BestCandidateTip> competing =
+        ForgeSyncGate.ForkEvidence evidence =
             networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)
-                ? competingCandidateSince(delivered)
-                : Optional.empty();
-        if (networkPartitionSuspected(
-            droughtMillis, selfForgedInDrought, activeSlotsPerSecond, competing.isPresent())) {
+                ? forkEvidenceSince(delivered)
+                : null;
+        if (evidence != null
+            && networkPartitionSuspected(
+                droughtMillis,
+                selfForgedInDrought,
+                activeSlotsPerSecond,
+                evidence.kind().strong())) {
+          lastPartitionEvidence = evidence;
+          // F3: the fire's evidence belongs to the same delivery drought as the veto anchor (both
+          // clocks restart only on a delivery), and the reconnect below drops every fragment, so
+          // hold it for the anchor before it is gone.
+          vetoAnchorStrongEvidence = holdStrongEvidence(vetoAnchorStrongEvidence, evidence);
           // The reconnect cadence (unchanged): the fire rebases lastNetworkDelivery below, so on a
           // low-density net a single self-curing episode yields at most ONE bar-crossing here — the
           // whole reason the OLD confirm bar (which needed ≥confirmFires SEPARATE rebased-drought
@@ -2364,7 +2424,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                   droughtMillis / 1000,
                   selfForgedInDrought,
                   activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
-                  ForgeSyncGate.forkEvidence(competing.orElse(null)),
+                  evidence.describe(),
                   consecutivePartitionFires,
                   partitionConfirmFires,
                   armedNow
@@ -2479,13 +2539,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         long vetoDroughtMillis = now - vetoAnchor.atMillis();
         vetoSelfForged = selfForgedSince(vetoAnchor); // E53: own appends, as in the watch above
         vetoDroughtSeconds = vetoDroughtMillis / 1000;
-        vetoDroughtPastBar =
-            networkPartitionSuspected(vetoDroughtMillis, vetoSelfForged, activeSlotsPerSecond)
-                && networkPartitionSuspected(
-                    vetoDroughtMillis,
-                    vetoSelfForged,
-                    activeSlotsPerSecond,
-                    competingCandidateSince(vetoAnchor).isPresent());
+        if (networkPartitionSuspected(vetoDroughtMillis, vetoSelfForged, activeSlotsPerSecond)) {
+          // F3: once the anchor has seen strong evidence, hold it until the next network delivery.
+          // A PARTITION fire's forceReconnectAll drops every peer fragment; the reconnected peers
+          // may show only our own chain for a while, and the veto must not lift on that.
+          vetoAnchorStrongEvidence =
+              holdStrongEvidence(vetoAnchorStrongEvidence, forkEvidenceSince(vetoAnchor));
+          vetoDroughtPastBar =
+              networkPartitionSuspected(
+                  vetoDroughtMillis,
+                  vetoSelfForged,
+                  activeSlotsPerSecond,
+                  vetoAnchorStrongEvidence);
+        }
       }
       boolean vetoArmed =
           partitionVetoArmed(
@@ -3784,25 +3850,25 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * E53: {@link #networkPartitionSuspected(long, long, double)} with the bar set by positive fork
-   * evidence. {@code competingChainSeen} (a validated peer chain off ours, forged during the
-   * drought — {@link ForgeSyncGate#competingCandidate}) keeps the e⁻⁷ bar ({@link
-   * #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS}); without it the drought is judged blind, at {@link
-   * #BLIND_RECOVERY_EXPECTED_BLOCKS}. At f=0.05 and one self-forge that is 160 s versus 260 s: a
-   * natural Poisson gap after our own block no longer reads as a partition, while a silent-peer
-   * partition still does, one tail later.
+   * E53: {@link #networkPartitionSuspected(long, long, double)} with the bar set by the peers'
+   * evidence ({@link ForgeSyncGate#classifyDrought}). {@code strongEvidence} (a competing chain, or
+   * peers frozen at or below the stamp height) keeps the e⁻⁷ bar ({@link
+   * #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS}); peers that hold our own blocks with no competing chain
+   * are judged on the blind tail ({@link #BLIND_RECOVERY_EXPECTED_BLOCKS}). At f=0.05 and one
+   * self-forge that is 160 s versus 260 s: a natural Poisson gap after our own block no longer
+   * reads as a partition, while a frozen follow or a fork still does at the old bar.
    */
   static boolean networkPartitionSuspected(
       long droughtMillis,
       long selfForgedInDrought,
       double activeSlotsPerSecond,
-      boolean competingChainSeen) {
+      boolean strongEvidence) {
     if (activeSlotsPerSecond <= 0.0 || selfForgedInDrought < 1) {
       return false;
     }
     double expectedNetworkBlocks =
         activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought;
-    return competingChainSeen
+    return strongEvidence
         ? quietWindowImplausible(expectedNetworkBlocks)
         : blindRecoveryWarranted(expectedNetworkBlocks);
   }

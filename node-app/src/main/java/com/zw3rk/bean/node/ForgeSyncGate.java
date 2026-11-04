@@ -411,11 +411,11 @@ public final class ForgeSyncGate {
    * Two inputs changed. {@code selfForgedInDrought} is now the number of blocks bean itself
    * appended since the stamp ({@link MultiPeerFollower#selfForgedSince}), not tip minus stamp
    * height: the tip was read mid-adoption, before the delivery stamp was written, so the network's
-   * own just-adopted block counted as a self-forge. And the bar now depends on positive fork
-   * evidence ({@code competingChainSeen}): a validated peer chain whose tip is not on our chain and
-   * was forged during the drought (see {@link #competingCandidate}) keeps the 7-block bar; without
-   * one only the blind tail ({@link MultiPeerFollower#BLIND_RECOVERY_EXPECTED_BLOCKS}, 12) vetoes —
-   * the true no-delivery partition, where peers send nothing at all.
+   * own just-adopted block counted as a self-forge. And the bar now depends on what the peers show
+   * ({@link #classifyDrought}): a competing chain, or peers frozen at or below the stamp height,
+   * keep the 7-block bar ({@code strongEvidence}); peers that hold our own blocks with no competing
+   * chain (the natural gap) need the blind tail ({@link
+   * MultiPeerFollower#BLIND_RECOVERY_EXPECTED_BLOCKS}, 12).
    *
    * <p><b>Fail-open:</b> a {@code null} baseline (no delivery yet — fresh boot / devnet), bean not
    * ahead ({@code ourBlockNo < bestCandidateBlockNo}, which the existing behind/worse gates own),
@@ -425,7 +425,8 @@ public final class ForgeSyncGate {
    * @param delivered the last genuine peer-delivery stamp ({@link
    *     MultiPeerFollower#lastNetworkDeliveryStamp()}); {@code null} ⇒ fail open
    * @param selfForgedInDrought blocks bean appended itself since {@code delivered}
-   * @param competingChainSeen a validated peer chain off our chain was forged during the drought
+   * @param strongEvidence the peers show a competing chain or are frozen ({@link
+   *     DroughtEvidence#strong()}): the 7-block bar, else the 12-block blind tail
    * @param nowMillis wall-clock now (ms)
    * @param activeSlotsPerSecond the net's active-slot density (0.05 on all live nets)
    * @return true iff bean is ahead-on-a-private-fork and should stop forging, so the network
@@ -436,7 +437,7 @@ public final class ForgeSyncGate {
       long bestCandidateBlockNo,
       MultiPeerFollower.NetworkDeliveryStamp delivered,
       long selfForgedInDrought,
-      boolean competingChainSeen,
+      boolean strongEvidence,
       long nowMillis,
       double activeSlotsPerSecond) {
     if (delivered == null) {
@@ -449,38 +450,109 @@ public final class ForgeSyncGate {
         nowMillis - delivered.atMillis(),
         selfForgedInDrought,
         activeSlotsPerSecond,
-        competingChainSeen);
+        strongEvidence);
   }
 
   /**
-   * E53: the positive fork evidence for a delivery drought. Of the validated peer candidate tips,
-   * the highest one that is <b>not on our selected chain</b> ({@code onOurChain} false: a sibling
-   * at our height, or a chain that forks below our tip) and whose slot is <b>after</b> {@code
-   * afterSlot} (the slot of our chain's block at the drought stamp, so the network forged it during
-   * the drought). Such a peer proves the network is extending a chain bean is not adopting. A peer
-   * whose tip is on our chain (it has our block, or our parent) is no evidence, nor is a peer
-   * parked on an old fork from before the drought. Empty when no peer qualifies. Pure.
+   * What the peers show about a delivery drought (E53), and which bar it sets.
+   *
+   * <ul>
+   *   <li>{@link #COMPETING_CHAIN}: a validated peer chain off ours advanced during the drought —
+   *       positive fork evidence. 7-block bar.
+   *   <li>{@link #PEERS_FROZEN}: no peer tip is above the stamp height although bean forged — the
+   *       follow is frozen, every peer is silent, or none is connected (the leios-512 trigger: the
+   *       candidates froze at the partition-time height). 7-block bar.
+   *   <li>{@link #PEERS_HOLD_OUR_BLOCKS}: a peer is above the stamp height and no competing chain
+   *       advanced — the peers took our forged blocks, so the gap is the network's own (the E53
+   *       natural gap). 12-block blind tail.
+   * </ul>
    */
-  static java.util.Optional<BestCandidateTip> competingCandidate(
-      java.util.Collection<BestCandidateTip> peerTips,
+  public enum DroughtEvidence {
+    COMPETING_CHAIN,
+    PEERS_FROZEN,
+    PEERS_HOLD_OUR_BLOCKS;
+
+    /** Whether this evidence keeps the 7-block bar (else the 12-block blind tail). */
+    public boolean strong() {
+      return this != PEERS_HOLD_OUR_BLOCKS;
+    }
+  }
+
+  /**
+   * One peer's validated candidate chain as the drought classifier reads it: its tip and how many
+   * of its fragment's headers are after the drought's slot floor.
+   */
+  record PeerChain(BestCandidateTip tip, int blocksAfterFloor) {}
+
+  /** The classification and, for {@link DroughtEvidence#COMPETING_CHAIN}, the competing tip. */
+  public record ForkEvidence(DroughtEvidence kind, BestCandidateTip competing) {
+
+    /** The evidence, in words, for the veto and PARTITION log lines. */
+    public String describe() {
+      return switch (kind) {
+        case COMPETING_CHAIN -> {
+          String hx = java.util.HexFormat.of().formatHex(competing.tipHash());
+          yield String.format(
+              Locale.ROOT,
+              "a validated peer chain off ours advanced to block %d slot %d (%s…)",
+              competing.view().blockNo(),
+              competing.view().slot(),
+              hx.substring(0, Math.min(16, hx.length())));
+        }
+        case PEERS_FROZEN -> "no peer tip above the last delivered height (follow frozen)";
+        case PEERS_HOLD_OUR_BLOCKS ->
+            String.format(
+                Locale.ROOT,
+                "peers hold our blocks, no competing chain: blind tail (>= %.0f expected network"
+                    + " blocks)",
+                MultiPeerFollower.BLIND_RECOVERY_EXPECTED_BLOCKS);
+      };
+    }
+  }
+
+  /**
+   * E53: classify a delivery drought from the validated peer chains. {@code stampHeight} is the
+   * drought stamp's tip height; {@code afterSlot} is the slot of our chain's block at that height.
+   *
+   * <p>A peer chain is <b>competing</b> when its tip is not on our selected chain ({@code
+   * onOurChain} false: a sibling, or a chain forking below our tip), its tip is after {@code
+   * afterSlot}, and it has at least two blocks after {@code afterSlot}: it has <em>advanced</em>
+   * during the drought. One block is not enough: the loser of a normal height race (a sibling a
+   * peer keeps until the next block) is exactly one block (F1). The highest competing chain wins.
+   * Otherwise the peers are {@link DroughtEvidence#PEERS_FROZEN} when none is above {@code
+   * stampHeight} (vacuously so with no peer), else {@link DroughtEvidence#PEERS_HOLD_OUR_BLOCKS}.
+   * Pure.
+   */
+  static ForkEvidence classifyDrought(
+      java.util.Collection<PeerChain> peers,
       java.util.function.Predicate<byte[]> onOurChain,
+      long stampHeight,
       long afterSlot) {
-    BestCandidateTip best = null;
-    for (BestCandidateTip t : peerTips) {
-      if (t.view().slot() <= afterSlot || onOurChain.test(t.tipHash())) {
+    BestCandidateTip competing = null;
+    boolean anyAboveStamp = false;
+    for (PeerChain p : peers) {
+      BestCandidateTip t = p.tip();
+      anyAboveStamp |= t.view().blockNo() > stampHeight;
+      if (p.blocksAfterFloor() < 2
+          || t.view().slot() <= afterSlot
+          || onOurChain.test(t.tipHash())) {
         continue;
       }
-      if (best == null || t.view().blockNo() > best.view().blockNo()) {
-        best = t;
+      if (competing == null || t.view().blockNo() > competing.view().blockNo()) {
+        competing = t;
       }
     }
-    return java.util.Optional.ofNullable(best);
+    if (competing != null) {
+      return new ForkEvidence(DroughtEvidence.COMPETING_CHAIN, competing);
+    }
+    return new ForkEvidence(
+        anyAboveStamp ? DroughtEvidence.PEERS_HOLD_OUR_BLOCKS : DroughtEvidence.PEERS_FROZEN, null);
   }
 
   /**
    * What the producer's ahead-fork forge veto ({@link ForgeSyncGate#aheadForkVeto}) reads from the
    * follower ({@link MultiPeerFollower} implements it): the delivery stamp, bean's own forges since
-   * it, and the positive fork evidence. An interface so the veto is testable without a follower.
+   * it, and the drought's fork evidence. An interface so the veto is testable without a follower.
    */
   public interface DeliveryDroughtView {
     /** The last network-delivery stamp, or {@code null} before the first one. */
@@ -489,57 +561,23 @@ public final class ForgeSyncGate {
     /** How many blocks bean appended itself (forged) since {@code since} was stamped. */
     long selfForgedSince(MultiPeerFollower.NetworkDeliveryStamp since);
 
-    /**
-     * The highest validated peer chain that is not on bean's chain and was forged after the block
-     * at {@code since}'s height ({@link ForgeSyncGate#competingCandidate}); empty when none.
-     */
-    java.util.Optional<BestCandidateTip> competingCandidateSince(
-        MultiPeerFollower.NetworkDeliveryStamp since);
+    /** The drought's evidence since {@code since} ({@link ForgeSyncGate#classifyDrought}). */
+    ForkEvidence forkEvidenceSince(MultiPeerFollower.NetworkDeliveryStamp since);
   }
 
   /**
    * What the ahead-fork veto decided to veto on, for its log line: the drought, bean's own forges
-   * in it, the expected network blocks, and the competing peer chain ({@code null} when the veto
-   * came from the blind no-delivery tail).
+   * in it, the expected network blocks, and the peers' evidence.
    */
   public record AheadForkVeto(
-      long droughtSeconds,
-      long selfForged,
-      double expectedNetworkBlocks,
-      BestCandidateTip competing) {
-
-    /** The evidence, in words, for the log line. */
-    public String evidence() {
-      return forkEvidence(competing);
-    }
-  }
-
-  /**
-   * The drought's fork evidence in words: the competing peer chain, or {@code null} ⇒ the blind
-   * tail. Shared by the ahead-fork veto line and the follower's PARTITION line.
-   */
-  static String forkEvidence(BestCandidateTip competing) {
-    if (competing == null) {
-      return String.format(
-          Locale.ROOT,
-          "no peer chain off ours, blind tail (>= %.0f expected network blocks)",
-          MultiPeerFollower.BLIND_RECOVERY_EXPECTED_BLOCKS);
-    }
-    String hx = java.util.HexFormat.of().formatHex(competing.tipHash());
-    return String.format(
-        Locale.ROOT,
-        "a validated peer chain off ours at block %d slot %d (%s…)",
-        competing.view().blockNo(),
-        competing.view().slot(),
-        hx.substring(0, Math.min(16, hx.length())));
-  }
+      long droughtSeconds, long selfForged, double expectedNetworkBlocks, ForkEvidence evidence) {}
 
   /**
    * The forge-gate evaluation of {@link #aheadOnPrivateFork}: reads the stamp and bean's own forges
-   * from {@code drought}, checks the cheap 7-block bar first, and only then asks for the competing
-   * peer chain (a registry scan plus chain lookups), so the per-slot cost stays one volatile read
-   * on a healthy net. Returns the veto, or {@code null} for no veto. A {@code null} {@code drought}
-   * (no multi-peer follower yet) fails open.
+   * from {@code drought}, checks the cheap 7-block bar first, and only then asks for the evidence
+   * (a registry scan plus chain lookups), so the per-slot cost stays one volatile read on a healthy
+   * net. Returns the veto, or {@code null} for no veto. A {@code null} {@code drought} (no
+   * multi-peer follower yet) fails open.
    */
   public static AheadForkVeto aheadForkVeto(
       long ourBlockNo,
@@ -566,8 +604,8 @@ public final class ForgeSyncGate {
         activeSlotsPerSecond)) {
       return null;
     }
-    BestCandidateTip competing = drought.competingCandidateSince(delivered).orElse(null);
-    if (competing == null
+    ForkEvidence evidence = drought.forkEvidenceSince(delivered);
+    if (!evidence.kind().strong()
         && !aheadOnPrivateFork(
             ourBlockNo,
             bestCandidateBlockNo,
@@ -583,7 +621,7 @@ public final class ForgeSyncGate {
         droughtMillis / 1000,
         selfForged,
         activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForged,
-        competing);
+        evidence);
   }
 
   /**
