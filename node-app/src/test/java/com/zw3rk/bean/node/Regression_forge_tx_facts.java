@@ -572,16 +572,23 @@ final class Regression_forge_tx_facts {
   void theFlagIsOnByDefaultAndFalseRestoresTheOldPath() {
     System.clearProperty(ForgeTxFacts.PROPERTY);
     assertEquals(true, ForgeTxFacts.enabled());
-    assertEquals("on", ForgeTxFacts.describe(true));
+    assertEquals("on(default)", ForgeTxFacts.describe(true));
     assertEquals("off(no mempool)", ForgeTxFacts.describe(false));
     System.setProperty(ForgeTxFacts.PROPERTY, "true");
     assertEquals(true, ForgeTxFacts.enabled());
-    assertEquals("on", ForgeTxFacts.describe(true));
+    assertEquals("on(explicit)", ForgeTxFacts.describe(true));
     System.setProperty(ForgeTxFacts.PROPERTY, "false");
     assertEquals(false, ForgeTxFacts.enabled());
     assertEquals("off(txFacts=false)", ForgeTxFacts.describe(true));
     System.setProperty(ForgeTxFacts.PROPERTY, " FALSE ");
     assertEquals(false, ForgeTxFacts.enabled());
+    // Strict parse (F6): anything but true/false is the default, never a silent "on" by accident
+    // of spelling and never a silent "off" either.
+    for (String other : new String[] {"0", "off", "no", "1", ""}) {
+      System.setProperty(ForgeTxFacts.PROPERTY, other);
+      assertEquals(true, ForgeTxFacts.enabled(), other);
+      assertEquals("on(default)", ForgeTxFacts.describe(true), other);
+    }
   }
 
   // ── helpers ───────────────────────────────────────────────────────────────────────────────────

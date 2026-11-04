@@ -150,7 +150,7 @@ final class ProducerProfileContractTest {
             // Item 4a: likewise off until measured.
             + " prebuildRearm=off(prebuildRearm=false)"
             // Plan item 1: OWNER 2026-11-03 A/B on the live line (ref-script lookups ~20k -> ~2k).
-            + " txFacts=on"
+            + " txFacts=on(explicit)"
             // Item 3 + 4b: shadow on the live line to count agreement on real data (never forges).
             + " speculative=shadow"
             // E27: on at 600 ms in the live profile (Fable-approved).

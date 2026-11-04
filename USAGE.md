@@ -797,8 +797,10 @@ slot's leader.
 - Default on. Each held transaction caches its parent-only reference-script size and its EB
   closure entry (keyed by wire generation); every body and EB build reuses them instead of
   re-deriving them. Forged bodies and EBs are byte-identical to the old path.
-- `-Dcardano.bean.forge.txFacts=false` restores the old path exactly. The boot line shows
-  `txFacts=on`, `off(txFacts=false)`, or `off(no mempool)`.
+- `-Dcardano.bean.forge.txFacts=false` restores the old path exactly. Only `true` and `false`
+  are read; any other value keeps the default and logs one WARNING. The boot line shows
+  `txFacts=on(default)` (unset), `on(explicit)` (`=true`), `off(txFacts=false)`, or
+  `off(no mempool)`. The default applies on every network (mainnet, preview, preprod, leios).
 - Live A/B on magic-164 (2026-11-03/04, 12 h, 171 forges, 0 lost): certifying-path forge median
   305 → 199 ms, prebuild-miss forge 334 → 221 ms.
 
