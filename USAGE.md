@@ -854,14 +854,20 @@ last network-delivered block, and that delivery drought is implausible at the ne
 
 - bean's own forges are counted from the chain store's appends since the delivery stamp, so a
   network block read mid-adoption is never one of them;
-- with a competing peer chain (a validated peer tip off our chain, forged during the drought) the
-  bar is 7 expected network blocks (about 160 s with one own forge); without one it is the blind
-  tail of 12 (about 260 s). The multi-peer PARTITION watch's forced reconnect and the
-  `cardano.bean.forge.partitionVeto` anchor use the same bars.
+- the bar depends on what the validated peer chains show. A competing chain (a peer tip off our
+  chain with at least two blocks forged during the drought), or no peer tip above the last
+  delivered height (a frozen follow, silent peers, none connected), keeps 7 expected network
+  blocks (about 160 s with one own forge). Peers that hold our own blocks with no competing chain
+  (the network simply had a long gap) need the blind tail of 12 (about 260 s). A single sibling
+  at our height (the loser of a height race) is not a competing chain. The multi-peer PARTITION
+  watch's forced reconnect and the `cardano.bean.forge.partitionVeto` anchor use the same bars;
+  the anchor holds strong evidence until the next network delivery, so a reconnect that drops the
+  peers' fragments cannot lift it.
 
 Log line: `⚒️  forge-gate veto [ahead-fork-veto ENFORCE|MONITOR] slot N: bean tip block B is ahead
 of every peer, no network block adopted for Ds while bean forged S (~E network blocks expected);
-evidence: <a validated peer chain off ours at block … | no peer chain off ours, blind tail …>`.
+evidence: <a validated peer chain off ours advanced to block … | no peer tip above the last
+delivered height … | peers hold our blocks, no competing chain: blind tail …>`.
 The `[multipeer] PARTITION:` line carries the same `evidence:` field.
 
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)

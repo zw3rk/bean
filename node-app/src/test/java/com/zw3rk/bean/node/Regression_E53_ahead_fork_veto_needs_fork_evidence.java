@@ -32,7 +32,6 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -51,14 +50,16 @@ import org.junit.jupiter.api.io.TempDir;
  *       the 7-expected-block bar on time alone.
  * </ul>
  *
- * <p>The fix counts bean's own appends since the stamp ({@link ChainDb#appendCount()}) and keeps
- * the 7-block bar only with a competing peer chain ({@link ForgeSyncGate#competingCandidate}); the
- * blind tail is 12 expected blocks. Covered here: (i) a natural long gap neither vetoes nor
- * reconnects, (ii) the mid-bracket race does not veto, (iii) a real fork vetoes as before, (iv) a
- * true no-delivery partition vetoes and reconnects at the blind tail. The end-to-end reconnect over
- * silent peers is {@link
- * Regression_partition_self_forge_watchdog_blindness#partitionedProducerEscalatesDespiteItsOwnForgesAdvancingTheTip}
- * (no candidates, so it runs on the blind tail).
+ * <p>The fix counts bean's own appends since the stamp ({@link ChainDb#appendCount()}) and sets the
+ * bar from what the peers show ({@link ForgeSyncGate#classifyDrought}): a competing chain that
+ * advanced during the drought, or peers frozen at or below the stamp height (the leios-512
+ * trigger), keep 7 expected blocks; peers that hold our blocks with no competing chain (the natural
+ * gap) need the blind tail of 12. Covered here, pure and against a chain store: (i) a natural gap
+ * neither vetoes nor reconnects, (ii) the mid-bracket race does not veto, (iii) a real fork vetoes
+ * as before, at 7, including a frozen follow, (iv) the blind tail, and the review follow-ups F1
+ * (the loser of a height race is not a competing chain) and F3 (held anchor evidence). The
+ * follow-loop runs with populated peer fragments are in {@link
+ * Regression_E53_partition_watch_with_peer_evidence}.
  */
 final class Regression_E53_ahead_fork_veto_needs_fork_evidence {
 
@@ -134,17 +135,25 @@ final class Regression_E53_ahead_fork_veto_needs_fork_evidence {
     return new ForgeSyncGate.BestCandidateTip(view(blockNo, slot), hash);
   }
 
+  private static ForgeSyncGate.PeerChain chainOf(ForgeSyncGate.BestCandidateTip t, int after) {
+    return new ForgeSyncGate.PeerChain(t, after);
+  }
+
+  private static ForgeSyncGate.ForkEvidence evidence(ForgeSyncGate.DroughtEvidence kind) {
+    return new ForgeSyncGate.ForkEvidence(kind, null);
+  }
+
   /** A drought view with fixed answers; counts the evidence lookups. */
   private static final class FakeDrought implements ForgeSyncGate.DeliveryDroughtView {
     final MultiPeerFollower.NetworkDeliveryStamp stamp;
     final long selfForged;
-    final ForgeSyncGate.BestCandidateTip competing;
+    final ForgeSyncGate.ForkEvidence evidence;
     final AtomicInteger evidenceLookups = new AtomicInteger();
 
-    FakeDrought(long tipBlockNo, long selfForged, ForgeSyncGate.BestCandidateTip competing) {
+    FakeDrought(long tipBlockNo, long selfForged, ForgeSyncGate.ForkEvidence evidence) {
       this.stamp = new MultiPeerFollower.NetworkDeliveryStamp(T0, tipBlockNo, 0L);
       this.selfForged = selfForged;
-      this.competing = competing;
+      this.evidence = evidence;
     }
 
     @Override
@@ -158,44 +167,83 @@ final class Regression_E53_ahead_fork_veto_needs_fork_evidence {
     }
 
     @Override
-    public Optional<ForgeSyncGate.BestCandidateTip> competingCandidateSince(
+    public ForgeSyncGate.ForkEvidence forkEvidenceSince(
         MultiPeerFollower.NetworkDeliveryStamp since) {
       evidenceLookups.incrementAndGet();
-      return Optional.ofNullable(competing);
+      return evidence;
+    }
+  }
+
+  // ── classification ────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void classifyDrought_separatesCompetingFrozenAndPeersHoldingOurBlocks(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      List<ChainDb.Block> ours = chain(db, 5); // blocks 0..5 at slots 0..500; stamp on block 3
+      long stampHeight = 3;
+      long afterSlot = 300;
+      ForgeSyncGate.PeerChain atOurTip = chainOf(tip(5, 500, ours.get(5).hash()), 2);
+      ForgeSyncGate.PeerChain atStamp = chainOf(tip(3, 300, ours.get(3).hash()), 0);
+      ForgeSyncGate.PeerChain advancedFork = chainOf(tip(4, 450, hash(450, 3)), 2); // 410, 450
+      ForgeSyncGate.PeerChain heightRaceLoser = chainOf(tip(5, 520, hash(520, 3)), 1); // F1
+      ForgeSyncGate.PeerChain oldFork = chainOf(tip(2, 250, hash(250, 3)), 0);
+      ForgeSyncGate.PeerChain oldForkLong = chainOf(tip(2, 250, hash(250, 4)), 5); // all <= floor
+      // A competing chain that advanced in the drought: strong, and named.
+      ForgeSyncGate.ForkEvidence c =
+          ForgeSyncGate.classifyDrought(
+              List.of(atOurTip, advancedFork, oldFork), db::contains, stampHeight, afterSlot);
+      assertEquals(ForgeSyncGate.DroughtEvidence.COMPETING_CHAIN, c.kind());
+      assertEquals(4L, c.competing().view().blockNo());
+      assertTrue(c.describe().contains("advanced to block 4"), c.describe());
+      // (a) F2: a peer holds our blocks above the stamp, no competing chain: the natural gap.
+      ForgeSyncGate.ForkEvidence held =
+          ForgeSyncGate.classifyDrought(
+              List.of(atOurTip, oldFork), db::contains, stampHeight, afterSlot);
+      assertEquals(ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS, held.kind());
+      assertFalse(held.kind().strong());
+      // F1: the loser of a height race (one sibling block a peer keeps) is not a competing chain.
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS,
+          ForgeSyncGate.classifyDrought(
+                  List.of(atOurTip, heightRaceLoser), db::contains, stampHeight, afterSlot)
+              .kind(),
+          "a single sibling at our height is a stale race loser, not a chain that advanced");
+      // (b) F2: every peer tip at or below the stamp height while we forged: frozen, strong.
+      ForgeSyncGate.ForkEvidence frozen =
+          ForgeSyncGate.classifyDrought(
+              List.of(atStamp, oldFork, oldForkLong), db::contains, stampHeight, afterSlot);
+      assertEquals(ForgeSyncGate.DroughtEvidence.PEERS_FROZEN, frozen.kind());
+      assertTrue(frozen.kind().strong());
+      assertEquals(
+          ForgeSyncGate.DroughtEvidence.PEERS_FROZEN,
+          ForgeSyncGate.classifyDrought(List.of(), db::contains, stampHeight, afterSlot).kind(),
+          "no peer at all (a reconnect just dropped every fragment) is frozen, not a natural gap");
     }
   }
 
   // ── (i) a natural long gap: no veto, no reconnect ─────────────────────────────────────────────
 
   @Test
-  void naturalLongGapAfterOurOwnForge_neitherVetoesNorReconnects(@TempDir Path dir) {
-    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
-      List<ChainDb.Block> ours = chain(db, 3);
-      MultiPeerFollower f = follower(db);
-      f.primeDeliveryDroughtForTest(T0, 3); // the last network delivery: block 3
-      // We forge block 4; every peer then holds it (no peer chain off ours). 163 s pass.
-      assertTrue(db.addBlock(blk(4, 400, 0, ours.get(3).hash())));
-      MultiPeerFollower.NetworkDeliveryStamp stamp = f.lastNetworkDeliveryStamp();
-      assertEquals(1L, f.selfForgedSince(stamp), "one block of our own since the delivery");
-      assertEquals(Optional.empty(), f.competingCandidateSince(stamp), "no peer chain off ours");
-      long now = T0 + 163_000; // the live 2026-11-01 17:14 shape: 163 s, 1 self-forge
-      // Before E53 the time-only bar fired here: 0.05*163 − 1 = 7.15 ≥ 7.
-      assertTrue(MultiPeerFollower.networkPartitionSuspected(163_000, 1, F, true));
-      assertNull(
-          ForgeSyncGate.aheadForkVeto(4, 4, f, now, F),
-          "a natural 163 s gap after our own forge must NOT veto the forge");
-      assertFalse(
-          MultiPeerFollower.networkPartitionSuspected(163_000, 1, F, false),
-          "nor force the PARTITION reconnect (the watch's predicate without fork evidence)");
-      // The 2026-11-02 16:42 shape: 182 s, 2 self-forges (~7.1 expected) — also below the tail.
-      assertFalse(MultiPeerFollower.networkPartitionSuspected(182_000, 2, F, false));
-    }
+  void naturalLongGapWhilePeersHoldOurBlock_neitherVetoesNorReconnects() {
+    long now = T0 + 163_000; // the live 2026-11-01 17:14 shape: 163 s, 1 self-forge
+    // Before E53 the time-only bar fired here: 0.05*163 − 1 = 7.15 ≥ 7.
+    assertTrue(MultiPeerFollower.networkPartitionSuspected(163_000, 1, F, true));
+    FakeDrought d =
+        new FakeDrought(10, 1, evidence(ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS));
+    assertNull(
+        ForgeSyncGate.aheadForkVeto(11, 11, d, now, F),
+        "a natural 163 s gap while the peers hold our block must NOT veto the forge");
+    assertFalse(
+        MultiPeerFollower.networkPartitionSuspected(163_000, 1, F, false),
+        "nor force the PARTITION reconnect (the watch's predicate on that evidence)");
+    // The 2026-11-02 16:42 shape: 182 s, 2 self-forges (~7.1 expected) — also below the tail.
+    assertFalse(MultiPeerFollower.networkPartitionSuspected(182_000, 2, F, false));
   }
 
   @Test
   void theCheapBarIsCheckedBeforeTheEvidenceScan() {
     // A healthy drought (40 s) must not scan the registry on the per-slot forge path.
-    FakeDrought d = new FakeDrought(10, 1, null);
+    FakeDrought d = new FakeDrought(10, 1, evidence(ForgeSyncGate.DroughtEvidence.PEERS_FROZEN));
     assertNull(ForgeSyncGate.aheadForkVeto(11, 11, d, T0 + 40_000, F));
     assertEquals(0, d.evidenceLookups.get(), "no evidence scan below the 7-block bar");
   }
@@ -217,84 +265,70 @@ final class Regression_E53_ahead_fork_veto_needs_fork_evidence {
       assertEquals(1L, tipBlockNo - stale.tipBlockNo(), "the old count: tip − stamp height = 1");
       assertEquals(0L, f.selfForgedSince(stale), "E53: bean appended nothing since the stamp");
       long now = T0 + 163_000;
-      // The best peer holds the block we just adopted, so bean is "level", i.e. not behind.
+      // No peer is registered, so the evidence is PEERS_FROZEN (strong): only selfForged = 0
+      // keeps this from vetoing — exactly the defect.
+      assertEquals(ForgeSyncGate.DroughtEvidence.PEERS_FROZEN, f.forkEvidenceSince(stale).kind());
       assertNull(
           ForgeSyncGate.aheadForkVeto(tipBlockNo, tipBlockNo, f, now, F),
           "the network's own block read mid-adoption must NOT veto the forge");
-      // Even with a competing chain in view, zero self-forges never vetoes.
-      FakeDrought withFork =
-          new FakeDrought(3, f.selfForgedSince(stale), tip(4, 1_620, hash(1_620, 9)));
-      assertNull(ForgeSyncGate.aheadForkVeto(tipBlockNo, tipBlockNo, withFork, now, F));
-      // An own forge on top now counts as exactly one.
+      // An own forge on top now counts as exactly one, and then the frozen evidence vetoes.
       assertTrue(db.addBlock(blk(5, 1_640, 0, network.hash())));
       assertEquals(1L, f.selfForgedSince(stale));
+      assertNotNull(ForgeSyncGate.aheadForkVeto(5, 4, f, now, F));
     }
   }
 
   // ── (iii) a real fork: veto as before ─────────────────────────────────────────────────────────
 
   @Test
-  void competingCandidate_isAPeerChainOffOursForgedDuringTheDrought(@TempDir Path dir) {
-    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
-      List<ChainDb.Block> ours = chain(db, 5); // blocks 0..5 at slots 0..500
-      long afterSlot = 300; // the stamp sat on block 3
-      ForgeSyncGate.BestCandidateTip atOurTip = tip(5, 500, ours.get(5).hash());
-      ForgeSyncGate.BestCandidateTip atOurParent = tip(4, 400, ours.get(4).hash());
-      ForgeSyncGate.BestCandidateTip sibling = tip(5, 520, hash(520, 3)); // same height, not ours
-      ForgeSyncGate.BestCandidateTip lowerFork = tip(4, 450, hash(450, 3)); // forks below our tip
-      ForgeSyncGate.BestCandidateTip oldFork = tip(2, 250, hash(250, 3)); // before the drought
-      assertEquals(
-          Optional.empty(),
-          ForgeSyncGate.competingCandidate(
-              List.of(atOurTip, atOurParent, oldFork), db::contains, afterSlot),
-          "peers on our chain, or parked on a fork older than the drought, are no evidence");
-      assertEquals(
-          Optional.of(lowerFork),
-          ForgeSyncGate.competingCandidate(
-              List.of(atOurTip, lowerFork, oldFork), db::contains, afterSlot),
-          "a chain forking below our tip, forged during the drought, is evidence");
-      assertEquals(
-          Optional.of(sibling),
-          ForgeSyncGate.competingCandidate(
-              List.of(atOurTip, lowerFork, sibling), db::contains, afterSlot),
-          "the highest competing peer chain is reported");
-    }
-  }
-
-  @Test
-  void realFork_sameHeightSiblingOrALowerCompetingChain_vetoesAtTheSevenBlockBar() {
+  void realFork_competingOrFrozen_vetoesAtTheSevenBlockBar() {
     long now = T0 + 165_000; // 0.05*165 − 1 = 7.25: past 7, below the blind tail
-    // A validated peer at our height with a different hash (the sibling chain the network builds).
-    FakeDrought sibling = new FakeDrought(10, 1, tip(11, 2_000, hash(2_000, 4)));
-    ForgeSyncGate.AheadForkVeto v = ForgeSyncGate.aheadForkVeto(11, 11, sibling, now, F);
-    assertNotNull(v, "a peer chain off ours + a ≥7-expected-block drought must veto, as before");
+    ForgeSyncGate.ForkEvidence competing =
+        new ForgeSyncGate.ForkEvidence(
+            ForgeSyncGate.DroughtEvidence.COMPETING_CHAIN, tip(11, 2_000, hash(2_000, 4)));
+    ForgeSyncGate.AheadForkVeto v =
+        ForgeSyncGate.aheadForkVeto(11, 11, new FakeDrought(10, 1, competing), now, F);
+    assertNotNull(v, "a competing chain + a ≥7-expected-block drought must veto, as before");
     assertEquals(165L, v.droughtSeconds());
     assertEquals(1L, v.selfForged());
     assertEquals(7.25, v.expectedNetworkBlocks(), 1e-9);
-    assertTrue(v.evidence().contains("peer chain off ours at block 11"), v.evidence());
-    // The leios-512 shape: bean far ahead, the network's chain forks below our tip.
-    FakeDrought lower = new FakeDrought(68_484, 15, tip(67_987, 3_000, hash(3_000, 5)));
-    assertNotNull(ForgeSyncGate.aheadForkVeto(68_499, 67_987, lower, T0 + 440_000, F));
+    assertTrue(v.evidence().describe().contains("advanced to block 11"), v.evidence().describe());
+    // F2 (b): the leios-512 trigger — every peer froze at or below the stamp while bean forged.
+    // σ≈0.68 there: the 7-block bar vetoes at 440 s / 15 blocks, not ~750 s / ~25.
+    FakeDrought frozen =
+        new FakeDrought(68_484, 15, evidence(ForgeSyncGate.DroughtEvidence.PEERS_FROZEN));
+    assertNotNull(ForgeSyncGate.aheadForkVeto(68_499, 67_987, frozen, T0 + 440_000, F));
+    assertNull(ForgeSyncGate.aheadForkVeto(68_499, 67_987, frozen, T0 + 439_000, F));
     // A peer at a GREATER height is not this gate's case: bean is behind, the legacy gate skips.
-    FakeDrought higher = new FakeDrought(10, 1, tip(12, 2_000, hash(2_000, 6)));
-    assertNull(ForgeSyncGate.aheadForkVeto(11, 12, higher, now, F));
+    assertNull(ForgeSyncGate.aheadForkVeto(11, 12, new FakeDrought(10, 1, competing), now, F));
   }
 
-  // ── (iv) a true no-delivery partition: the blind tail ─────────────────────────────────────────
+  // ── (iv) the blind tail ───────────────────────────────────────────────────────────────────────
 
   @Test
-  void truePartition_noPeerChainAtAll_vetoesAndReconnectsAtTheBlindTail() {
-    FakeDrought silent = new FakeDrought(10, 1, null); // peers connected, deliver nothing
+  void peersHoldOurBlocks_vetoesAndReconnectsOnlyAtTheBlindTail() {
+    FakeDrought d =
+        new FakeDrought(10, 1, evidence(ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS));
     // 0.05*259 − 1 = 11.95 < 12: not yet.
-    assertNull(ForgeSyncGate.aheadForkVeto(11, 10, silent, T0 + 259_000, F));
+    assertNull(ForgeSyncGate.aheadForkVeto(11, 10, d, T0 + 259_000, F));
     assertFalse(MultiPeerFollower.networkPartitionSuspected(259_000, 1, F, false));
     // 0.05*260 − 1 = 12: the blind tail — veto the forge and force the reconnect.
-    ForgeSyncGate.AheadForkVeto v = ForgeSyncGate.aheadForkVeto(11, 10, silent, T0 + 260_000, F);
-    assertNotNull(v, "a true partition must still veto, one tail later");
-    assertNull(v.competing());
-    assertTrue(v.evidence().contains("blind tail"), v.evidence());
+    ForgeSyncGate.AheadForkVeto v = ForgeSyncGate.aheadForkVeto(11, 10, d, T0 + 260_000, F);
+    assertNotNull(v, "a drought this long vetoes whatever the peers show");
+    assertTrue(v.evidence().describe().contains("blind tail"), v.evidence().describe());
+    assertTrue(MultiPeerFollower.networkPartitionSuspected(260_000, 1, F, false));
+  }
+
+  // ── F3: the partition-veto anchor holds strong evidence until a new delivery ─────────────────
+
+  @Test
+  void anchorEvidence_onceStrongIsHeldUntilTheCallerClearsItOnADelivery() {
+    ForgeSyncGate.ForkEvidence weak = evidence(ForgeSyncGate.DroughtEvidence.PEERS_HOLD_OUR_BLOCKS);
+    ForgeSyncGate.ForkEvidence strong = evidence(ForgeSyncGate.DroughtEvidence.COMPETING_CHAIN);
+    assertFalse(MultiPeerFollower.holdStrongEvidence(false, weak));
+    assertTrue(MultiPeerFollower.holdStrongEvidence(false, strong));
     assertTrue(
-        MultiPeerFollower.networkPartitionSuspected(260_000, 1, F, false),
-        "and the PARTITION watch must force its reconnect");
+        MultiPeerFollower.holdStrongEvidence(true, weak),
+        "after a reconnect the peers may show only our chain; the held evidence stays strong");
   }
 }

@@ -4409,7 +4409,7 @@ final class ProducerWiring {
                         aheadVeto.droughtSeconds(),
                         aheadVeto.selfForged(),
                         aheadVeto.expectedNetworkBlocks(),
-                        aheadVeto.evidence(),
+                        aheadVeto.evidence().describe(),
                         aheadEnforce
                             ? "not forging while it holds, so the network out-grows our tip and"
                                 + " the reorg reclaims us"
