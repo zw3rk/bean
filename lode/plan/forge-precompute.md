@@ -276,7 +276,9 @@ it; there is no global cache.
 - With the flag on, the `forge-eb-phases` `ebStandalone` mark disappears: the cost moves to
   `ebClosure` and `ebRefHash`.
 
-**Flag.** `cardano.bean.forge.txFacts` (default off; the old path runs when off).
+**Flag.** `cardano.bean.forge.txFacts` (default on since 2026-11-04 after a 12 h live A/B on
+magic-164: 171 forges, 0 lost, certifying-path forge median 305 → 199 ms, prebuild-miss
+334 → 221 ms; `=false` restores the old path exactly).
 
 **Hypothesis (provisional).** The fresh `body_build_ms` drops by the share Step 0 attributes to
 size/lookup/encode work, at an admission cost that Step 0 also measures.

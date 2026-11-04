@@ -792,6 +792,16 @@ slot's leader.
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
 
+### Per-transaction forge facts (`-Dcardano.bean.forge.txFacts`)
+
+- Default on. Each held transaction caches its parent-only reference-script size and its EB
+  closure entry (keyed by wire generation); every body and EB build reuses them instead of
+  re-deriving them. Forged bodies and EBs are byte-identical to the old path.
+- `-Dcardano.bean.forge.txFacts=false` restores the old path exactly. The boot line shows
+  `txFacts=on`, `off(txFacts=false)`, or `off(no mempool)`.
+- Live A/B on magic-164 (2026-11-03/04, 12 h, 171 forges, 0 lost): certifying-path forge median
+  305 → 199 ms, prebuild-miss forge 334 → 221 ms.
+
 ### Forge benchmark and live SLO check
 
 - `make forge-bench` runs the budgeted forge-body benchmark (`ForgeBodyBench`, the `forgeBench`

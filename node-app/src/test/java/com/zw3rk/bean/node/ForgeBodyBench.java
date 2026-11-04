@@ -204,11 +204,11 @@ final class ForgeBodyBench {
       ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L, null);
       // BEAN_FORGE_BENCH_TX_FACTS=1 turns per-transaction forge facts on (plan item 1): the first
       // iteration measures every tx, later ones reuse the facts, so the report splits cold from
-      // warm and shows the lookup counts. Off, the run is today's bench exactly.
+      // warm and shows the lookup counts. Off (set explicitly, the production default is on), the
+      // run is the old-path bench exactly.
       final boolean factsOn = "1".equals(conf("_TX_FACTS"));
-      if (factsOn) {
-        System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
-      }
+      System.setProperty(
+          com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, Boolean.toString(factsOn));
       // BEAN_FORGE_BENCH_PREBUILD_EB=1 also pre-builds the EB with the hit body (plan item 2).
       final boolean ebOn = "1".equals(conf("_PREBUILD_EB"));
       final AtomicReference<LeiosProducerService.PreparedEb> delivered = new AtomicReference<>();
@@ -441,9 +441,8 @@ final class ForgeBodyBench {
     final StringBuilder report = new StringBuilder();
     // BEAN_FORGE_BENCH_TX_FACTS=1: per-transaction forge facts on (plan item 1), as in bench().
     final boolean factsOn = "1".equals(conf("_TX_FACTS"));
-    if (factsOn) {
-      System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
-    }
+    System.setProperty(
+        com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, Boolean.toString(factsOn));
     // The bench times the whole build; the certifying EB budget must never cut it short.
     System.setProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY, "0");
     Path dir = Files.createTempDirectory("bean-forge-bench-certifying");
