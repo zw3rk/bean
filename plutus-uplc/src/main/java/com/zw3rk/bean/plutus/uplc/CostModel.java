@@ -716,13 +716,31 @@ public final class CostModel {
       long[] stepCpu,
       long[] stepMem) {
     public CekMachineCosts {
-      stepCpu = Arrays.copyOf(stepCpu, 10);
-      stepMem = Arrays.copyOf(stepMem, 10);
+      stepCpu = extendSteps(stepCpu);
+      stepMem = extendSteps(stepMem);
+    }
+
+    /**
+     * Extend a 10-slot step table to the 12-slot fused form: slots {@code 0..9} are the existing
+     * step kinds ({@code STEP_VAR} .. {@code STEP_ERROR}), slot 10 ({@code Force(Builtin)}) costs
+     * {@code STEP_FORCE + STEP_BUILTIN} and slot 11 ({@code Force(Force(Builtin))}) costs {@code 2
+     * * STEP_FORCE + STEP_BUILTIN}, so every leaf site in {@code CekMachine.runCore} charges
+     * uniformly from one table for {@code 0 <= lk <= 11}.
+     */
+    private static long[] extendSteps(long[] steps) {
+      long[] full = Arrays.copyOf(steps, 12);
+      if (steps.length > CostModel.STEP_BUILTIN && steps.length > CostModel.STEP_FORCE) {
+        full[10] = steps[CostModel.STEP_FORCE] + steps[CostModel.STEP_BUILTIN];
+        full[11] = 2 * steps[CostModel.STEP_FORCE] + steps[CostModel.STEP_BUILTIN];
+      }
+      return full;
     }
 
     /**
      * The tally category per step kind, indexed by {@link CekMachine#stepKind} — including the
-     * leading {@code "BStep "}.
+     * leading {@code "BStep "}. The two trailing entries cover the fused force-builtin leaves,
+     * which never reach the tally path (choice fusion rejects them) but must not index out of
+     * bounds if a future caller tallies a composite kind.
      */
     static final String[] TallyStrings = {
       "BStep BVar",
@@ -734,7 +752,9 @@ public final class CostModel {
       "BStep BForce",
       "BStep BConstr",
       "BStep BCase",
-      "BStep BError"
+      "BStep BError",
+      "BStep BForceBuiltin",
+      "BStep BForceForceBuiltin"
     };
 
     @Override
@@ -794,7 +814,9 @@ public final class CostModel {
       ExBudget constr = budget(o, "cekConstrCost");
       ExBudget cas = budget(o, "cekCaseCost");
       // Canonical step-kind order: Variable=0, Lambda=1, Apply=2, Constant=3, Builtin=4,
-      // Delay=5, Force=6, Constr=7, Case=8, Error=9 (which charges nothing).
+      // Delay=5, Force=6, Constr=7, Case=8, Error=9 (which charges nothing). Slots 10 and 11 are
+      // the fused force-builtin leaves: Force(Builtin) = Force + Builtin, Force(Force(Builtin)) =
+      // 2 * Force + Builtin.
       long[] stepCpu =
           new long[] {
             var.cpu(),
@@ -806,7 +828,9 @@ public final class CostModel {
             force.cpu(),
             constr.cpu(),
             cas.cpu(),
-            0
+            0,
+            force.cpu() + builtin.cpu(),
+            2 * force.cpu() + builtin.cpu()
           };
       long[] stepMem =
           new long[] {
@@ -819,7 +843,9 @@ public final class CostModel {
             force.memory(),
             constr.memory(),
             cas.memory(),
-            0
+            0,
+            force.memory() + builtin.memory(),
+            2 * force.memory() + builtin.memory()
           };
       return new CekMachineCosts(
           startup, var, constant, lambda, delay, force, apply, builtin, constr, cas, stepCpu,

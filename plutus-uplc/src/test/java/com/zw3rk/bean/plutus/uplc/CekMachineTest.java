@@ -335,6 +335,36 @@ class CekMachineTest {
         ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(1)).value()).value());
   }
 
+  @Test
+  @DisplayName("Constructor fuses leading and trailing leaf fields around a non-leaf")
+  void constructorFusesLeafRuns() {
+    // (constr 1 (con integer 10) (force (delay (con integer 20))) (con integer 30)):
+    // the leading constant exercises the inline head drain, the trailing constant
+    // exercises the FK_CONSTR_ARG fast drain after the non-leaf field returns.
+    var term =
+        new UplcAst.Term.Constr(
+            java.math.BigInteger.ONE, List.of(conInt(10), force(delay(conInt(20))), conInt(30)));
+    var r = eval(term);
+    assertInstanceOf(CekMachine.CekValue.ConstrApp.class, r);
+    var c = (CekMachine.CekValue.ConstrApp) r;
+    assertEquals(java.math.BigInteger.ONE, c.tag());
+    assertEquals(3, c.args().size());
+    assertEquals(
+        BigInteger.valueOf(10),
+        ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(0)).value()).value());
+    assertEquals(
+        BigInteger.valueOf(20),
+        ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(1)).value()).value());
+    assertEquals(
+        BigInteger.valueOf(30),
+        ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) c.args().get(2)).value()).value());
+    var budgeted = CekMachine.evaluateWithBudget(term);
+    var bc = (CekMachine.CekValue.ConstrApp) budgeted.value();
+    assertEquals(3, bc.args().size());
+    assertTrue(budgeted.budget().cpu() > 0);
+    assertTrue(budgeted.budget().memory() > 0);
+  }
+
   // ── evaluateOrThrow ────────────────────────────────────────────────────
 
   @Test
