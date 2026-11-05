@@ -243,6 +243,91 @@ final class Regression_p2ref_eb_closure_reference_script_phase2 {
   }
 
   @Test
+  void subLevelReferenceScriptFailureIsRefused(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] subInput = filled(32, 0xA2);
+    Map<Integer, byte[]> subFields = new HashMap<>();
+    subFields.put(0, inputSet(subInput));
+    subFields.put(
+        1,
+        encoded(
+            w ->
+                w.writeArrayHeader(1)
+                    .writeMapHeader(2)
+                    .writeUInt(0)
+                    .writeBytes(address())
+                    .writeUInt(1)
+                    .writeUInt(2_000_000)));
+    subFields.put(14, guards(false, KH, true, FAILS.scriptHash()));
+    subFields.put(18, inputSet(REFERENCE));
+    byte[] subBody = map(subFields);
+    byte[] subWitness = map(Map.of(0, vkeyWitnesses(Blake2b.hash256(subBody)), 5, redeemers(6, 1)));
+    byte[] sub = DijkstraSubTxWire.tx3(subBody, subWitness);
+    Map<Integer, byte[]> topFields = new HashMap<>();
+    topFields.put(0, inputSet(INPUT));
+    topFields.put(1, outputs());
+    topFields.put(2, encoded(w -> w.writeUInt(200_000)));
+    topFields.put(13, inputSet(COLLATERAL));
+    topFields.put(23, DijkstraSubTxWire.subTransactionSet(java.util.List.of(sub)));
+    byte[] top = map(topFields);
+    byte[] witnesses = map(Map.of(0, vkeyWitnesses(Blake2b.hash256(top))));
+    byte[] entry =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(top)
+            .writeEncoded(witnesses)
+            .writeNull()
+            .writeBool(true)
+            .toByteArray();
+    try (LsmUtxoStore store = seededBase(dir, FAILS)) {
+      store.put(subInput, 0, DijkstraSubTxWire.txOut(address(), 2_000_000), 6);
+      LedgerHandle base = LedgerHandle.base(store);
+      ValidationException refused =
+          assertThrows(ValidationException.class, () -> liveApplier().apply(base, entry));
+      assertTrue(refused.getMessage().contains("Phase-2"), refused.getMessage());
+      assertTrue(base.get(subInput, 0).isPresent());
+    }
+  }
+
+  @Test
+  void failingScriptCreatesOnlyCollateralReturn(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    Map<Integer, byte[]> fields = new HashMap<>();
+    fields.put(0, inputSet(INPUT));
+    fields.put(1, outputs());
+    fields.put(2, encoded(w -> w.writeUInt(200_000)));
+    fields.put(13, inputSet(COLLATERAL));
+    fields.put(14, guards(false, KH, true, FAILS.scriptHash()));
+    fields.put(16, DijkstraSubTxWire.txOut(address(), 4_000_000));
+    fields.put(17, encoded(w -> w.writeUInt(1_000_000)));
+    fields.put(18, inputSet(REFERENCE));
+    byte[] body = map(fields);
+    byte[] entry = signed(body, null, false);
+    try (LsmUtxoStore store = seededBase(dir, FAILS)) {
+      LedgerHandle next = liveApplier().apply(LedgerHandle.base(store), entry);
+      byte[] txid = Blake2b.hash256(body);
+      assertTrue(next.get(INPUT, 0).isPresent());
+      assertTrue(next.get(COLLATERAL, 0).isEmpty());
+      assertTrue(next.get(txid, 0).isEmpty());
+      assertTrue(next.get(txid, 1).isPresent());
+    }
+  }
+
+  @Test
+  void missingCollateralIsRefused(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] entry = signed(guardedBody(FAILS, true), null, false);
+    try (LsmUtxoStore store = LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      store.put(INPUT, 0, DijkstraSubTxWire.txOut(address(), 2_000_000), 5);
+      store.put(REFERENCE, 0, referenceScriptTxOut(FAILS), 5);
+      store.flush(5);
+      LedgerHandle base = LedgerHandle.base(store);
+      assertThrows(ValidationException.class, () -> liveApplier().apply(base, entry));
+      assertTrue(base.get(INPUT, 0).isPresent());
+    }
+  }
+
+  @Test
   void missingReferenceInputIsRefused(@TempDir Path dir) throws Exception {
     LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] entry = signed(guardedBody(SUCCEEDS, true), null, true);
