@@ -200,9 +200,44 @@ final class Regression_p2ref_eb_closure_reference_script_phase2 {
             .writeNull()
             .writeBool(false)
             .toByteArray();
+    long before = LedgerHandleTxApplier.phase2RefusalCount();
     try (LsmUtxoStore store = seededBase(dir, null)) {
       assertThrows(
           ValidationException.class, () -> liveApplier().apply(LedgerHandle.base(store), entry));
+    }
+    assertTrue(LedgerHandleTxApplier.phase2RefusalCount() > before);
+  }
+
+  @Test
+  void missingReferenceInputIsRefused(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] entry = signed(guardedBody(SUCCEEDS, true), null, true);
+    try (LsmUtxoStore store = seededBase(dir, null)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      assertThrows(ValidationException.class, () -> liveApplier().apply(base, entry));
+      assertTrue(base.get(INPUT, 0).isPresent());
+      assertTrue(base.get(COLLATERAL, 0).isPresent());
+    }
+  }
+
+  @Test
+  void missingRedeemerCannotBecomeEmptySuccessfulCollection(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] body = guardedBody(SUCCEEDS, true);
+    byte[] witnesses = map(Map.of(0, vkeyWitnesses(Blake2b.hash256(body))));
+    byte[] entry =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeNull()
+            .writeBool(false)
+            .toByteArray();
+    try (LsmUtxoStore store = seededBase(dir, SUCCEEDS)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      assertThrows(ValidationException.class, () -> liveApplier().apply(base, entry));
+      assertTrue(base.get(INPUT, 0).isPresent());
+      assertTrue(base.get(COLLATERAL, 0).isPresent());
     }
   }
 
