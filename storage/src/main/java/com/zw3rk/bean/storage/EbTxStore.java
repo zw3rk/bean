@@ -102,7 +102,9 @@ import java.util.zip.CRC32;
  *
  * <p><b>Retention (S-EBTX-GROW).</b> Every observed EB is persisted, and most are never certified.
  * Two collections bound the file and its in-memory index; both reclaim the disk by rewriting the
- * survivors, one record at a time (nothing rounds up to a segment).
+ * survivors, one record at a time (nothing rounds up to a segment). The rewrite copies in bulk
+ * without the monitor, so writers are held only for the short tail and publish, and it is deferred
+ * when the survivors would not fit on the volume with headroom to spare ({@link #compact}).
  *
  * <ul>
  *   <li>{@link #pruneUncertifiedBelow} runs under <b>every</b> retention policy, including the
@@ -124,15 +126,16 @@ import java.util.zip.CRC32;
  * chain holds and marks each certified EB. Legacy (slot-only) records are never collected by it:
  * their certification cannot be told.
  *
- * <p><b>Concurrency.</b> {@link #put} and {@link #pruneBelow} are {@code synchronized} (append /
- * rewrite + fsync + index publish under the monitor); {@link #get} is lock-free — it reads the
- * {@code (channel, index)} pair as ONE immutable snapshot (so it can never pair a rewritten file
- * with pre-rewrite offsets), takes an index entry (published only after the record's {@code fsync})
- * and does a positional {@link FileChannel} read, which does not disturb the append offset. A read
- * that lands on the channel a concurrent prune has just replaced retries against the fresh
- * snapshot, bounded so a real bug cannot spin. {@code byte[]} in and out are defensively copied by
- * construction: {@code put} serialises the caller's bytes into the record, and {@code get}
- * materialises fresh arrays from disk.
+ * <p><b>Concurrency.</b> {@link #put} is {@code synchronized} (append + fsync + index publish under
+ * the monitor); a prune holds the monitor only for its cut and its tail-and-publish step ({@link
+ * #compact}); {@link #get} is lock-free — it reads the {@code (channel, index)} pair as ONE
+ * immutable snapshot (so it can never pair a rewritten file with pre-rewrite offsets), takes an
+ * index entry (published only after the record's {@code fsync}) and does a positional {@link
+ * FileChannel} read, which does not disturb the append offset. A read that lands on the channel a
+ * concurrent prune has just replaced retries against the fresh snapshot, bounded so a real bug
+ * cannot spin. {@code byte[]} in and out are defensively copied by construction: {@code put}
+ * serialises the caller's bytes into the record, and {@code get} materialises fresh arrays from
+ * disk.
  *
  * <p><b>Store-owned I/O threads (interrupt immunity).</b> A {@link FileChannel} is an {@link
  * java.nio.channels.InterruptibleChannel}: if the thread inside a read, write or force is
@@ -155,11 +158,12 @@ import java.util.zip.CRC32;
  * finished. What the interrupt can no longer do is close the shared channel or cut a record short.
  *
  * <ul>
- *   <li><b>Ordering and durability are unchanged.</b> {@code put}, {@code putIfAbsent}, the prunes
- *       and {@code close} still hold this monitor for the whole call, and they wait for their task,
- *       so the I/O thread runs at most one task at a time, in monitor order. The bytes, the fsync
- *       before the index publish, and the heal-once-on-a-closed-channel path are the same code as
- *       before; only the thread that runs it changed.
+ *   <li><b>Ordering and durability are unchanged.</b> {@code put}, {@code putIfAbsent} and {@code
+ *       close} still hold this monitor for the whole call, and they wait for their task, so the I/O
+ *       thread runs at most one task at a time, in monitor order. A prune's publish step does the
+ *       same; its bulk copy runs on a separate compaction thread without the monitor. The bytes,
+ *       the fsync before the index publish, and the heal-once-on-a-closed-channel path are the same
+ *       code as before; only the thread that runs it changed.
  *   <li><b>Back-pressure is unchanged.</b> A writer still blocks for its own write and fsync, and
  *       the I/O queue never holds more than one task. A reader blocks for its own read.
  *   <li><b>Real I/O failures still surface.</b> An exception on a store thread is rethrown on the
@@ -201,7 +205,7 @@ public final class EbTxStore implements AutoCloseable {
 
   /**
    * Cap on consecutive zero-progress channel operations in the read/write loops ({@link #append},
-   * {@link #read}, {@link #retainAll}, {@link #readAt}): a channel that returns {@code 0} forever
+   * {@link #read}, {@link #copyRecord}, {@link #readAt}): a channel that returns {@code 0} forever
    * without making progress would otherwise wedge the calling thread in an unbounded busy-spin.
    * Past the cap the operation fails loudly instead (same posture as {@code VolatileDb}).
    */
@@ -217,14 +221,42 @@ public final class EbTxStore implements AutoCloseable {
   static final int READER_THREADS = 2;
 
   /**
-   * Test-only post-rename fault hook for the {@link #retainAll} publish path (T102, S3-R7-C3): when
-   * non-null it is thrown right after the staging rename publishes and before the directory force,
-   * so a test can simulate a post-rename directory-force or reopen failure without filesystem
-   * privileges. An {@link UncheckedIOException} or {@link java.io.IOException} thrown here takes
-   * the same self-heal path as a real failure. Null in production; tests must clear it in a {@code
-   * finally}.
+   * Test-only post-rename fault hook for the {@link #publishCompaction} publish path (T102,
+   * S3-R7-C3): when non-null it is thrown right after the staging rename publishes and before the
+   * directory force, so a test can simulate a post-rename directory-force or reopen failure without
+   * filesystem privileges. An {@link UncheckedIOException} or {@link java.io.IOException} thrown
+   * here takes the same self-heal path as a real failure. Null in production; tests must clear it
+   * in a {@code finally}.
    */
   static volatile RuntimeException postRenameFailureForTest;
+
+  /**
+   * Bytes that must stay free on the store's volume after a rewrite has written its survivors (see
+   * {@link #compact}); a rewrite that would leave less is deferred. A system property so an
+   * operator can tune it without a rebuild.
+   */
+  static final String COMPACT_MIN_FREE_PROPERTY = "cardano.bean.ebTxs.compactMinFreeBytes";
+
+  /** Default for {@link #COMPACT_MIN_FREE_PROPERTY}: 4 GiB, so the host keeps headroom. */
+  static final long DEFAULT_COMPACT_MIN_FREE_BYTES = 4L << 30;
+
+  /** Pace of a rewrite's unlocked bulk copy, in bytes per second; {@code 0} or less is unpaced. */
+  static final String COMPACT_RATE_PROPERTY = "cardano.bean.ebTxs.compactBytesPerSecond";
+
+  /**
+   * Default for {@link #COMPACT_RATE_PROPERTY}: 128 MiB/s, read and write each. The copy holds no
+   * lock, so pacing costs only wall time, and it keeps the disk available to the chain store and
+   * the UTxO LSM beside it.
+   */
+  static final long DEFAULT_COMPACT_BYTES_PER_SECOND = 128L << 20;
+
+  /** A rewrite that moved at least this many bytes logs its size and timings. */
+  static final long LOG_COMPACTION_ABOVE_BYTES = 64L << 20;
+
+  /** Test-only override of the volume's usable bytes for the disk guard; null in production. */
+  static volatile java.util.function.LongSupplier usableSpaceForTest;
+
+  private static final System.Logger LOG = System.getLogger(EbTxStore.class.getName());
 
   /**
    * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
@@ -285,6 +317,15 @@ public final class EbTxStore implements AutoCloseable {
   private final ThreadPoolExecutor readerThreads;
 
   /**
+   * The thread a rewrite's bulk copy runs on, without the monitor (see {@link #compact}). Never
+   * interrupted (see the class doc).
+   */
+  private final ThreadPoolExecutor compactThread;
+
+  /** Serialises rewrites: {@link #pruneBelow} and {@link #pruneUncertifiedBelow} take turns. */
+  private final Object compactionLock = new Object();
+
+  /**
    * EBs the fold has asked for as certified closures in this process (S-EBTX-GROW). A key may be
    * marked before its record exists (the fold asks, a repair delivers later); it still protects the
    * record once it lands. Trimmed by {@link #pruneBelow}.
@@ -312,6 +353,7 @@ public final class EbTxStore implements AutoCloseable {
     this.dataFile = dir.resolve(DATA_FILE);
     this.ioThread = storeThreads(1, "eb-tx-store-io");
     this.readerThreads = storeThreads(READER_THREADS, "eb-tx-store-read");
+    this.compactThread = storeThreads(1, "eb-tx-store-compact");
     try {
       onStoreThread(ioThread, this::openAndScan);
     } catch (IOException e) {
@@ -767,9 +809,8 @@ public final class EbTxStore implements AutoCloseable {
    * retries. A prune that would remove nothing is a no-op (no rewrite, no fsync), so ticking often
    * is cheap.
    */
-  public synchronized long pruneBelow(long horizonSlot) {
-    long removed =
-        retainAllOnIoThread(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
+  public long pruneBelow(long horizonSlot) {
+    long removed = compact(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
     certified.removeIf(key -> key.slot() < horizonSlot); // keeps the mark set bounded too
     return removed;
   }
@@ -808,11 +849,11 @@ public final class EbTxStore implements AutoCloseable {
    * folded (and so marked); the node uses {@code min(settled tip slot, fold frontier)}. Same crash
    * behaviour as {@link #pruneBelow}: the previous complete file survives a crash mid-rewrite.
    */
-  public synchronized long pruneUncertifiedBelow(long frontierSlot) {
+  public long pruneUncertifiedBelow(long frontierSlot) {
     if (!certifiedSetComplete) {
       return 0;
     }
-    return retainAllOnIoThread(
+    return compact(
         key ->
             key.slot() < frontierSlot
                 && key.ebHash().length != 0 // a legacy record's certification cannot be told
@@ -820,144 +861,323 @@ public final class EbTxStore implements AutoCloseable {
         "uncertified below slot " + frontierSlot);
   }
 
-  /** {@link #retainAll} on the I/O thread. Caller holds the monitor. */
-  private long retainAllOnIoThread(Predicate<EbKey> drop, String what) {
-    try {
-      return onStoreThread(ioThread, () -> retainAll(drop, what));
-    } catch (IOException unexpected) {
-      // retainAll() wraps its own I/O failures; this is only the checked signature of the hand-off.
-      throw new StorageException("pruning EB tx bodies " + what + " in " + dir, unexpected);
+  /**
+   * Drop every record whose key matches {@code drop}, rewriting the survivors into a staging file
+   * that an atomic rename publishes. Returns the number of records removed; {@code 0} when nothing
+   * matched or the rewrite was deferred (see below).
+   *
+   * <p><b>Two phases, so a large rewrite never holds the writers (E34).</b> The first collection on
+   * darwin-2 rewrites tens of GB. The old rewrite ran entirely under the monitor on the I/O thread,
+   * so every {@link #put} — including the live fold's write-through — waited for the whole copy.
+   * Now:
+   *
+   * <ol>
+   *   <li><b>Bulk copy, unlocked.</b> Under the monitor, take the snapshot and the append cursor
+   *       (the cut). Then, without the monitor and on the store's own compaction thread, copy every
+   *       surviving record below the cut into the staging file and fsync it, paced at {@link
+   *       #COMPACT_RATE_PROPERTY}. The file is append-only, so those bytes do not change while
+   *       {@link #put} keeps appending past the cut and {@link #get} keeps reading.
+   *   <li><b>Tail and publish, locked.</b> Under the monitor, on the I/O thread: re-read the index
+   *       (now stable). Each survivor the bulk copy moved keeps its new offset; anything else that
+   *       survives — records appended past the cut, or a record that became certified meanwhile —
+   *       is copied now. Then fsync, rename, directory fsync, reopen and publish, as before. This
+   *       phase copies only what arrived during the bulk copy.
+   * </ol>
+   *
+   * If the snapshot changed between the phases (a closed-channel heal reopened the file) or the
+   * bulk copy's channel closed under it, the staging file is dropped and the rewrite is retried on
+   * the next tick.
+   *
+   * <p><b>Disk guard.</b> The rewrite needs the survivors' bytes of extra space until the rename
+   * frees the old file. It is deferred, with a warning, unless the volume keeps at least {@link
+   * #COMPACT_MIN_FREE_PROPERTY} free after writing them. A rewrite never fills the disk.
+   */
+  private long compact(Predicate<EbKey> drop, String what) {
+    synchronized (compactionLock) {
+      requireOpen("prune");
+      final Snapshot base;
+      final long cut;
+      synchronized (this) {
+        base = snapshot;
+        cut = writeOffset;
+      }
+      // Weakly consistent while put() appends; anything at or past the cut waits for phase 2.
+      List<Map.Entry<EbKey, long[]>> bulk = new ArrayList<>();
+      long dropping = 0;
+      long bulkBytes = 0;
+      for (Map.Entry<EbKey, long[]> entry : base.index().entrySet()) {
+        long[] loc = entry.getValue();
+        if (loc[0] + loc[1] > cut) {
+          continue;
+        }
+        if (drop.test(entry.getKey())) {
+          dropping++;
+        } else {
+          bulk.add(Map.entry(entry.getKey(), loc));
+          bulkBytes += loc[1];
+        }
+      }
+      if (dropping == 0) {
+        return 0;
+      }
+      long usable = usableSpace();
+      long minFree = longProperty(COMPACT_MIN_FREE_PROPERTY, DEFAULT_COMPACT_MIN_FREE_BYTES);
+      if (usable - bulkBytes < minFree) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠️ eb-txs: deferring the rewrite that drops %d record(s) %s: it must write %d"
+                    + " survivor byte(s) of %d first, but only %d byte(s) are free and %d must"
+                    + " stay free (%s). Nothing is dropped; free disk space to let it run.",
+                dropping, what, bulkBytes, cut, usable, minFree, COMPACT_MIN_FREE_PROPERTY));
+        return 0;
+      }
+      Path staging = dir.resolve(COMPACTING_FILE);
+      boolean published = false;
+      try {
+        long started = System.nanoTime();
+        Map<Long, Long> moved = new java.util.HashMap<>();
+        long bulkEnd;
+        try {
+          bulkEnd = onStoreThread(compactThread, () -> copyBulk(base, bulk, staging, moved, what));
+        } catch (ClosedChannelException channelReplaced) {
+          return 0; // a heal or close replaced the channel under the bulk copy; retry next tick
+        }
+        long bulkNanos = System.nanoTime() - started;
+        long removed;
+        synchronized (this) {
+          removed =
+              onStoreThread(
+                  ioThread,
+                  () -> publishCompaction(base, cut, staging, bulkEnd, moved, drop, what));
+        }
+        published = removed >= 0;
+        if (removed > 0 && bulkBytes >= LOG_COMPACTION_ABOVE_BYTES) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🧹 eb-txs: rewrote %d survivor byte(s) of %d (%s) in %.1f s unlocked + %.1f s"
+                      + " locked; dropped %d record(s)",
+                  bulkBytes,
+                  cut,
+                  what,
+                  bulkNanos / 1e9,
+                  (System.nanoTime() - started - bulkNanos) / 1e9,
+                  removed));
+        }
+        return Math.max(removed, 0);
+      } catch (IOException e) {
+        throw new StorageException("pruning EB tx bodies " + what + " in " + dir, e);
+      } finally {
+        if (!published) {
+          try {
+            Files.deleteIfExists(staging); // a symlink is unlinked, never followed
+          } catch (IOException ignored) {
+            // The next open deletes it too.
+          }
+        }
+      }
     }
   }
 
   /**
-   * Drop every record whose key matches {@code drop}, rewriting the survivors (see {@link
-   * #pruneBelow}). Returns the number removed. Runs on the I/O thread; the submitting caller holds
-   * the monitor.
+   * Phase 1 of {@link #compact}: copy {@code bulk} (in file order) from {@code base} into a fresh
+   * {@code staging} file, CRC-checking each record, recording old → new offsets in {@code moved},
+   * and fsync. Runs on the compaction thread without the monitor. Returns the staging length.
    */
-  private long retainAll(Predicate<EbKey> drop, String what) {
+  private long copyBulk(
+      Snapshot base,
+      List<Map.Entry<EbKey, long[]>> bulk,
+      Path staging,
+      Map<Long, Long> moved,
+      String what)
+      throws IOException {
+    bulk.sort(Comparator.comparingLong(e -> e.getValue()[0])); // preserve file order
+    long bytesPerSecond = longProperty(COMPACT_RATE_PROPERTY, DEFAULT_COMPACT_BYTES_PER_SECOND);
+    long started = System.nanoTime();
+    long at = 0;
+    try (FileChannel out =
+        FileChannel.open(
+            staging,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            LinkOption.NOFOLLOW_LINKS)) {
+      for (Map.Entry<EbKey, long[]> survivor : bulk) {
+        long from = survivor.getValue()[0];
+        moved.put(from, at);
+        at = copyRecord(base.channel(), from, (int) survivor.getValue()[1], out, at, what);
+        pace(started, at, bytesPerSecond);
+      }
+      out.force(true);
+    }
+    return at;
+  }
+
+  /**
+   * Phase 2 of {@link #compact}, on the I/O thread under the monitor: copy the survivors the bulk
+   * copy did not move, then fsync, rename and publish. Returns the number of records removed, or
+   * {@code -1} when the snapshot changed since the cut (nothing published; retry next tick).
+   */
+  private long publishCompaction(
+      Snapshot base,
+      long cut,
+      Path staging,
+      long bulkEnd,
+      Map<Long, Long> moved,
+      Predicate<EbKey> drop,
+      String what)
+      throws IOException {
     requireOpen("prune");
-    Snapshot current = snapshot;
-    List<Map.Entry<EbKey, long[]>> survivors = new ArrayList<>();
+    if (snapshot != base) {
+      return -1;
+    }
+    ConcurrentHashMap<EbKey, long[]> index = new ConcurrentHashMap<>();
+    List<Map.Entry<EbKey, long[]>> late = new ArrayList<>();
     long removed = 0;
-    for (Map.Entry<EbKey, long[]> entry : current.index().entrySet()) {
+    for (Map.Entry<EbKey, long[]> entry : base.index().entrySet()) {
+      long[] loc = entry.getValue();
       if (drop.test(entry.getKey())) {
         removed++;
+        continue;
+      }
+      Long movedTo = loc[0] + loc[1] <= cut ? moved.get(loc[0]) : null;
+      if (movedTo != null) {
+        index.put(entry.getKey(), new long[] {movedTo, loc[1]});
       } else {
-        survivors.add(entry);
+        late.add(entry);
       }
     }
-    if (removed == 0) {
-      return 0;
+    late.sort(Comparator.comparingLong(e -> e.getValue()[0]));
+    long at = bulkEnd;
+    try (FileChannel out =
+        FileChannel.open(staging, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+      for (Map.Entry<EbKey, long[]> survivor : late) {
+        long from = survivor.getValue()[0];
+        long len = survivor.getValue()[1];
+        index.put(survivor.getKey(), new long[] {at, len});
+        at = copyRecord(base.channel(), from, (int) len, out, at, what);
+      }
+      // A bulk-copied record can be superseded by a later put of the same key (identical bytes,
+      // an EB is immutable); the copy appended above comes later, so a rescan's last-write-wins
+      // resolves it the same way this index does.
+      out.truncate(at);
+      out.force(true); // the survivors must be durable before the rename that publishes them
     }
-    survivors.sort(Comparator.comparingLong(e -> e.getValue()[0])); // preserve file order
-    Path staging = dir.resolve(COMPACTING_FILE);
-    long at = 0;
+    Files.move(
+        staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    final FileChannel reopened;
     try {
-      try (FileChannel out =
+      // The rename's durability is unproven until the directory force lands; like the reopen
+      // below, a failure here must take the self-heal path, not leave the snapshot pointing at
+      // the unlinked pre-prune inode.
+      if (postRenameFailureForTest != null) {
+        throw postRenameFailureForTest;
+      }
+      forceDirectory(dir);
+      reopened =
           FileChannel.open(
-              staging,
-              StandardOpenOption.CREATE,
+              dataFile,
+              StandardOpenOption.READ,
               StandardOpenOption.WRITE,
-              StandardOpenOption.TRUNCATE_EXISTING,
-              LinkOption.NOFOLLOW_LINKS)) {
-        for (Map.Entry<EbKey, long[]> survivor : survivors) {
-          long from = survivor.getValue()[0];
-          int byteLen = (int) survivor.getValue()[1];
-          ByteBuffer record = readAt(current.channel(), from, byteLen);
-          if (record == null) {
-            throw new StorageException(
-                "EB record at offset " + from + " vanished during prune in " + dir);
-          }
-          // MEDIUM-12: verify the CRC before copying the survivor VERBATIM. Otherwise a
-          // bit-rotted survivor's bad checksum is propagated, and the next open's scan() truncates
-          // at it — losing that record AND every survivor written after it. Mirror scan()'s check
-          // (CRC-32 over slot..last-tx-byte) and refuse to prune a store that is already corrupt.
-          // The record is already fully in memory, so validate it in place instead of issuing
-          // two more disk reads for its body and checksum.
-          if (!crcMatches(record)) {
-            throw new StorageException(
-                "EB record CRC mismatch at offset "
-                    + from
-                    + " during prune in "
-                    + dir
-                    + " — refusing to propagate a corrupt record");
-          }
-          int zeroProgress = 0;
-          while (record.hasRemaining()) {
-            int n = out.write(record, at);
-            if (n < 0) {
-              throw new IOException("unexpected end of file at " + at);
-            }
-            if (n == 0) {
-              if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
-                throw new IOException("channel made no write progress at " + at);
-              }
-              Thread.onSpinWait();
-            } else {
-              zeroProgress = 0;
-            }
-            at += n;
-          }
-        }
-        out.force(true); // the survivors must be durable before the rename that publishes them
-      }
-      Files.move(
-          staging, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      final FileChannel reopened;
-      try {
-        // The rename's durability is unproven until the directory force lands; like the reopen
-        // below, a failure here must take the self-heal path, not leave the snapshot pointing at
-        // the unlinked pre-prune inode.
-        if (postRenameFailureForTest != null) {
-          throw postRenameFailureForTest;
-        }
-        forceDirectory(dir);
-        reopened =
-            FileChannel.open(
-                dataFile,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE,
-                LinkOption.NOFOLLOW_LINKS);
-      } catch (UncheckedIOException | IOException publishFailed) {
-        // The rename above already published the compacted file, so the old channel now dangles
-        // on the unlinked inode: any later put through it would vanish silently. Close it — but
-        // keep the survivors' (recomputed, post-compaction) index, so contains/size/get still see
-        // the records the published file holds: the next put (or read, on its
-        // ClosedChannelException) self-heals by reopening the live file (reopenAfterClose).
-        closeQuietly(current.channel());
-        snapshot = new Snapshot(current.channel(), kept(survivors));
-        throw new StorageException("pruning EB tx bodies " + what + " in " + dir, publishFailed);
-      }
-      // The survivors were written sequentially from offset 0 in file order, so the running
-      // `at` already is the new write offset and kept(survivors) is the post-compaction index —
-      // no redundant full-file scan(rewritten) before publishing.
-      writeOffset = at;
-      snapshot = new Snapshot(reopened, kept(survivors));
-      // Only now: a reader caught on the old channel retries on the fresh snapshot. Quiet: the
-      // prune already succeeded, so a close failure must not fail it.
-      closeQuietly(current.channel());
-    } catch (IOException e) {
-      throw new StorageException("pruning EB tx bodies " + what + " in " + dir, e);
+              LinkOption.NOFOLLOW_LINKS);
+    } catch (UncheckedIOException | IOException publishFailed) {
+      // The rename above already published the compacted file, so the old channel now dangles
+      // on the unlinked inode: any later put through it would vanish silently. Close it — but
+      // keep the survivors' (post-compaction) index, so contains/size/get still see the records
+      // the published file holds: the next put (or read, on its ClosedChannelException)
+      // self-heals by reopening the live file (reopenAfterClose).
+      closeQuietly(base.channel());
+      snapshot = new Snapshot(base.channel(), index);
+      throw new StorageException("pruning EB tx bodies " + what + " in " + dir, publishFailed);
     }
+    writeOffset = at;
+    snapshot = new Snapshot(reopened, index);
+    // Only now: a reader caught on the old channel retries on the fresh snapshot. Quiet: the
+    // prune already succeeded, so a close failure must not fail it.
+    closeQuietly(base.channel());
     return removed;
   }
 
   /**
-   * The post-compaction index of {@code survivors}: they were written sequentially from offset 0 in
-   * file order, so the offsets are recomputed cumulatively. Used when the post-move reopen fails —
-   * the snapshot keeps pointing at the surviving records the published compacted file holds (SEC
-   * D-3).
+   * Copy the record of {@code len} bytes at {@code from} in {@code in} verbatim to {@code out} at
+   * {@code at}, returning the new end. Verifies the CRC first (MEDIUM-12): a bit-rotted survivor
+   * copied verbatim would make the next open's scan truncate at it, losing it AND every survivor
+   * after it, so a store that is already corrupt is refused instead.
    */
-  private static ConcurrentHashMap<EbKey, long[]> kept(List<Map.Entry<EbKey, long[]>> survivors) {
-    ConcurrentHashMap<EbKey, long[]> index = new ConcurrentHashMap<>();
-    long at = 0;
-    for (Map.Entry<EbKey, long[]> survivor : survivors) {
-      long len = survivor.getValue()[1];
-      index.put(survivor.getKey(), new long[] {at, len});
-      at += len;
+  private long copyRecord(FileChannel in, long from, int len, FileChannel out, long at, String what)
+      throws IOException {
+    ByteBuffer record = readAt(in, from, len);
+    if (record == null) {
+      throw new StorageException(
+          "EB record at offset " + from + " vanished during prune " + what + " in " + dir);
     }
-    return index;
+    if (!crcMatches(record)) {
+      throw new StorageException(
+          "EB record CRC mismatch at offset "
+              + from
+              + " during prune in "
+              + dir
+              + " — refusing to propagate a corrupt record");
+    }
+    int zeroProgress = 0;
+    while (record.hasRemaining()) {
+      int n = out.write(record, at);
+      if (n < 0) {
+        throw new IOException("unexpected end of file at " + at);
+      }
+      if (n == 0) {
+        if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+          throw new IOException("channel made no write progress at " + at);
+        }
+        Thread.onSpinWait();
+      } else {
+        zeroProgress = 0;
+      }
+      at += n;
+    }
+    return at;
+  }
+
+  /** Sleep so that {@code bytes} since {@code startedNanos} stay at or under the given rate. */
+  private static void pace(long startedNanos, long bytes, long bytesPerSecond) {
+    if (bytesPerSecond <= 0) {
+      return; // unpaced
+    }
+    long dueNanos = (long) (bytes * 1e9 / bytesPerSecond);
+    long aheadMillis = (dueNanos - (System.nanoTime() - startedNanos)) / 1_000_000;
+    if (aheadMillis > 0) {
+      try {
+        Thread.sleep(aheadMillis);
+      } catch (InterruptedException never) {
+        Thread.currentThread().interrupt(); // store threads are never interrupted
+      }
+    }
+  }
+
+  /** Usable bytes on the store's volume (or the test override). */
+  private long usableSpace() {
+    java.util.function.LongSupplier override = usableSpaceForTest;
+    if (override != null) {
+      return override.getAsLong();
+    }
+    try {
+      return Files.getFileStore(dir).getUsableSpace();
+    } catch (IOException e) {
+      throw new StorageException("reading the free space of " + dir, e);
+    }
+  }
+
+  private static long longProperty(String name, long fallback) {
+    String value = System.getProperty(name);
+    if (value == null || value.isBlank()) {
+      return fallback;
+    }
+    try {
+      return Long.parseLong(value.trim());
+    } catch (NumberFormatException e) {
+      return fallback;
+    }
   }
 
   private void requireOpen(String operation) {
