@@ -193,6 +193,23 @@ public interface RewardAccountView {
       this.base = java.util.Objects.requireNonNull(base, "base");
     }
 
+    /** Publish a direct scratch child's effects after the transaction has fully succeeded. */
+    public void commitChild(Overlay child) {
+      if (child.base != this) {
+        throw new IllegalArgumentException("account overlay is not a direct child");
+      }
+      balances.putAll(child.balances);
+      for (Credential credential : child.registered) {
+        deregistered.remove(credential);
+        registered.add(credential);
+      }
+      for (Credential credential : child.deregistered) {
+        balances.remove(credential);
+        registered.remove(credential);
+        deregistered.add(credential);
+      }
+    }
+
     /**
      * Fold this overlay's withdrawals with {@code prototype}'s arithmetic instead of the
      * process-wide armed generation. {@code null} restores the armed one. Tests only; production

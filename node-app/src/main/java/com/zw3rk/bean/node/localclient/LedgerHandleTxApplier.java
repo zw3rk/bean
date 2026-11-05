@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxInputPlan;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -98,6 +99,14 @@ import java.util.Objects;
  * handles it returns remain immutable; a rejection publishes no partial overlay or handle.
  */
 public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<LedgerHandle> {
+
+  private static final System.Logger LOG = System.getLogger(LedgerHandleTxApplier.class.getName());
+  private static final java.util.concurrent.atomic.LongAdder PHASE2_REFUSALS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  public static long phase2RefusalCount() {
+    return PHASE2_REFUSALS.sum();
+  }
 
   private final long slot;
   private final ProtocolParams pparams; // null ⇒ skip fee/size/min-UTxO rules (bare validation)
@@ -305,7 +314,21 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // and the state application at the end resolve and fold the same levels.
     DijkstraLedgerValidator.UtxoView view = viewOf(state);
     List<TxLevelProjection.TxLevel> levels = DijkstraLedgerValidator.conwayLevels(decoded);
-    DijkstraLedgerValidator validator = new DijkstraLedgerValidator(view, pparams, networkId);
+    boolean strictPhase2 =
+        requireLiveState && decoded.body().prototype().atLeast(LeiosPrototype.W42);
+    TxInputPlan.Resolved resolved =
+        strictPhase2
+            ? new TxInputPlan(levels, decoded.body().conway().collateral()).resolve(view::resolve)
+            : null;
+    DijkstraLedgerValidator.UtxoView validationView =
+        resolved == null
+            ? view
+            : input -> {
+              var known = resolved.entries().get(input);
+              return known == null ? view.resolve(input) : known;
+            };
+    DijkstraLedgerValidator validator =
+        new DijkstraLedgerValidator(validationView, pparams, networkId);
     validator.setCertState(certState);
     validator.setGovState(govState);
     // The Dijkstra tag-19 rule needs a BLS proof-of-possession check, and ledger-dijkstra must not
@@ -326,8 +349,10 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // refuses withdrawal-bearing transactions rather than applying one whose withdrawal is short.
     // Inside a pass the shared overlay is pinned instead, so this transaction is judged against the
     // pass's instant plus the effects of the closure transactions already applied.
-    if (accountsPass != null) {
-      validator.pinAccounts(accountsPass);
+    RewardAccountView.Overlay stagedAccounts =
+        accountsPass == null ? null : new RewardAccountView.Overlay(accountsPass);
+    if (stagedAccounts != null) {
+      validator.pinAccounts(stagedAccounts);
     } else {
       validator.setRewardAccounts(rewardAccounts);
     }
@@ -364,28 +389,15 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // live-state (ledger-bearing) applier therefore also runs Dijkstra Phase-2 over the same
     // inputs phase-1 resolved, with this applier's cost models, protocol major and slot schedule
     // — the same judgement the mempool and block paths apply.
-    if (requireLiveState && decoded.body().prototype().atLeast(LeiosPrototype.W42)) {
-      Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
-      for (TxLevelProjection.TxLevel level : levels) {
-        for (Transaction.Input input : level.inputs()) {
-          view.resolve(input).ifPresent(entry -> resolved.putIfAbsent(input, entry));
-        }
+    if (strictPhase2) {
+      resolved.requireComplete();
+      if (pparams == null && DijkstraPhase2.hasPlutus(decoded, resolved.scriptInputs())) {
+        throw phase2Refusal("protocol parameters are unavailable");
       }
-      if (DijkstraPhase2.hasPlutus(decoded, resolved)) {
-        if (pparams == null) {
-          throw new ValidationException(
-              "EB closure transaction carries Plutus scripts but no protocol parameters are wired"
-                  + " for Dijkstra Phase-2 validation");
-        }
-        // Dijkstra pins its era to protocol major 12
-        // (DijkstraLedgerValidator.DIJKSTRA_PROTOCOL_MAJOR).
-        DijkstraPhase2.Result phase2 =
-            DijkstraPhase2.evaluate(decoded, resolved, pparams, slotTime, 12);
-        if (!phase2.collected() || phase2.valid() != decoded.valid()) {
-          throw new ValidationException(
-              "EB closure transaction failed Dijkstra Phase-2 validation: "
-                  + phase2FailureDetail(phase2, decoded.valid()));
-        }
+      DijkstraPhase2.Result phase2 =
+          DijkstraPhase2.evaluate(decoded, resolved.scriptInputs(), pparams, slotTime, 12);
+      if (!phase2.collected() || phase2.valid() != decoded.valid()) {
+        throw phase2Refusal(phase2FailureDetail(phase2, decoded.valid()));
       }
     }
 
@@ -445,6 +457,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         nextGovState = nextGovState.applyTx(projected.txId(), projected.governance());
       }
     }
+    if (stagedAccounts != null) {
+      accountsPass.commitChild(stagedAccounts);
+    }
     certState = nextCertState;
     govState = nextGovState;
     return next;
@@ -465,6 +480,15 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         memo.computeIfAbsent(
             input,
             key -> state.get(key.txIdReadOnly(), key.index()).map(ConwayTx::decodeTxOutEntry));
+  }
+
+  private static ValidationException phase2Refusal(String detail) {
+    PHASE2_REFUSALS.increment();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "EB closure phase-2 refusal: " + detail.replace('\n', ' ').replace('\r', ' '));
+    return new ValidationException(
+        "EB closure transaction failed Dijkstra Phase-2 validation: " + detail);
   }
 
   /** Human-readable detail for a failing CON7-1 Phase-2 outcome (collect errors or failed runs). */

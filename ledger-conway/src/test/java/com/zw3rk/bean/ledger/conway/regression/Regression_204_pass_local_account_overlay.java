@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -399,5 +400,29 @@ class Regression_204_pass_local_account_overlay {
     // Never asked about: answering "unregistered" here would be a wrong verdict dressed up as a
     // rule outcome, so the rule raises it as the caller bug it is instead.
     assertFalse(overlay.covers(key(0xB4)), "not in the pass's credential union");
+  }
+
+  @Test
+  void stagedChildPublishesWithdrawalAndDeregistrationOnlyOnCommit() {
+    Credential credential = key(0xB0);
+    RewardAccountView.Overlay parent =
+        new RewardAccountView.Overlay(stateWith(0xB0, FUNDED).lookup(List.of(credential)));
+    RewardAccountView.Overlay child = new RewardAccountView.Overlay(parent);
+    child.applyValidated(withdrawTx(0x1B, input(0x0B), rewardAccount(0xB0), FUNDED).transaction());
+    assertEquals(FUNDED, parent.balanceOf(credential));
+    parent.commitChild(child);
+    assertEquals(0L, parent.balanceOf(credential));
+
+    RewardAccountView.Overlay deregistration = new RewardAccountView.Overlay(parent);
+    Certificates certs =
+        new Certificates(
+            0, 1, false, 0, 0, List.of(new Cert.UnRegStaking(credential, OptionalLong.empty())));
+    deregistration.applyValidated(
+        new Transaction(txId(0x21), List.of(), List.of(), 0, 0, 0, certs));
+    assertTrue(parent.isRegistered(credential));
+    parent.commitChild(deregistration);
+    assertFalse(parent.isRegistered(credential));
+    // The overlay no longer overrides the base after deregistration.
+    assertEquals(FUNDED, parent.balanceOf(credential));
   }
 }
