@@ -20,7 +20,14 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Default-off, thread-confined work counters and inclusive phase timers for validation probes. */
+/**
+ * Default-off, thread-confined work counters and inclusive phase timers for validation probes.
+ *
+ * <p>The gate is a {@code static final} read once from {@code cardano.bean.validationCostProbe} at
+ * class initialisation. With the property unset the hot path ({@code AssetId.equals} / {@code
+ * hashCode}) pays nothing: C2 folds the check away, including the volatile session read. A session
+ * records only when the JVM was started with {@code -Dcardano.bean.validationCostProbe=true}.
+ */
 public final class ValidationCostProbe {
   public enum Work {
     RAW_LOOKUP,
@@ -37,26 +44,37 @@ public final class ValidationCostProbe {
   private static final ThreadLocal<Session> CURRENT = new ThreadLocal<>();
   private static final AtomicInteger ACTIVE = new AtomicInteger();
 
+  /** {@code -Dcardano.bean.validationCostProbe=true} at JVM start. Folded when false. */
+  private static final boolean ENABLED =
+      Boolean.parseBoolean(System.getProperty("cardano.bean.validationCostProbe", "false"));
+
   private ValidationCostProbe() {}
+
+  /** Whether this JVM was started with the probe enabled. */
+  public static boolean enabled() {
+    return ENABLED;
+  }
 
   /** Begin an independent measurement on the current thread. Sessions cannot be nested. */
   public static Session begin() {
     if (CURRENT.get() != null) throw new IllegalStateException("validation probe already active");
     Session session = new Session(Thread.currentThread());
     CURRENT.set(session);
-    ACTIVE.incrementAndGet();
+    if (ENABLED) {
+      ACTIVE.incrementAndGet();
+    }
     return session;
   }
 
   /** Return a timer token; zero when this thread is not being measured. */
   public static long startTimer() {
-    if (ACTIVE.get() == 0 || CURRENT.get() == null) return 0;
+    if (!ENABLED || ACTIVE.get() == 0 || CURRENT.get() == null) return 0;
     return System.nanoTime();
   }
 
   /** Attribute an inclusive timer and one operation to this thread's session. */
   public static void endTimer(Work work, long started) {
-    if (started == 0) return;
+    if (!ENABLED || started == 0) return;
     Session session = CURRENT.get();
     if (session != null) {
       session.nanos.merge(work, System.nanoTime() - started, Long::sum);
@@ -66,7 +84,7 @@ public final class ValidationCostProbe {
 
   /** Count a single operation without starting a timer. */
   public static void count(Work work) {
-    if (ACTIVE.get() == 0) return;
+    if (!ENABLED || ACTIVE.get() == 0) return;
     Session session = CURRENT.get();
     if (session != null) session.counts.merge(work, 1L, Long::sum);
   }
@@ -96,7 +114,9 @@ public final class ValidationCostProbe {
         throw new IllegalStateException("invalid validation probe close");
       closed = true;
       CURRENT.remove();
-      ACTIVE.decrementAndGet();
+      if (ENABLED) {
+        ACTIVE.decrementAndGet();
+      }
     }
   }
 }
