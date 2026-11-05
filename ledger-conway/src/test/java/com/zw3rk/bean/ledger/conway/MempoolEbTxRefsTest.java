@@ -113,6 +113,56 @@ final class MempoolEbTxRefsTest {
   }
 
   @Test
+  void forgeRejudgeReadsReferenceFromThePublishedBase() {
+    byte[] spendId = filled(32, 0x2A);
+    byte[] referenceId = filled(32, 0x2B);
+    Transaction.Input spend = new Transaction.Input(spendId, 0);
+    Transaction.Input reference = new Transaction.Input(referenceId, 0);
+    Map<Transaction.Input, UtxoEntry> base = new HashMap<>();
+    base.put(spend, UtxoEntry.ofCoin(1000));
+    base.put(reference, UtxoEntry.ofCoin(2000));
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(spendId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(filled(29, 0x10))
+            .writeUInt(1)
+            .writeUInt(1000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(18)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(referenceId)
+            .writeUInt(0)
+            .toByteArray();
+    byte[] tx =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeMapHeader(0)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+    ProtocolParams params = new ProtocolParams(0, 0);
+    Mempool pool = new Mempool(base, params, -1, 1 << 20);
+    assertTrue(pool.add(Mempool.Tx.decode(tx)));
+    assertEquals(1, pool.forgeSnapshotUnder(42, params, 9).size());
+    base.remove(reference);
+    assertTrue(pool.forgeSnapshotUnder(42, params, 9).isEmpty());
+    base.put(reference, UtxoEntry.ofCoin(2000));
+    assertEquals(1, pool.forgeSnapshotUnder(42, params, 9).size());
+  }
+
+  @Test
   void emptyMempoolYieldsNoReferences() {
     Mempool mempool = new Mempool(new HashMap<>(), null, -1, 1 << 20);
     assertTrue(mempool.transactionRefs().isEmpty(), "empty mempool → no references");
