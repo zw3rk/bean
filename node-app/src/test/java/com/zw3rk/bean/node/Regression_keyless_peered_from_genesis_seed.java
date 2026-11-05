@@ -222,6 +222,7 @@ final class Regression_keyless_peered_from_genesis_seed {
                     1, // followPipelineDepth
                     null, // peerRank
                     false, // abandonOwnForkAtEqualHeight
+                    null, // ownRelays (E53): unread; the seed refusal throws before it
                     null, // fromGenesisSeed
                     Optional.empty(), // shelleyGenesis
                     praos(),
