@@ -12,6 +12,16 @@ private fork it forges deeper without limit (→ the ~512-block leios fork → g
 the missing floor: **stop forging when bean is ahead AND a sustained delivery-drought proves the
 network is producing a competing chain bean can't adopt.**
 
+> **E53 amendment (2026-11-04).** The time-only predicate below fired on natural ≥160 s gaps (7 vetoes
+> in 4.5 days on magic-164, 0 real forks) and on a mid-adoption race (the tip read before the delivery
+> stamp, so the network's block counted as a self-forge). `selfForged` is now `ChainDb.appendCount()`
+> since the stamp, and `ForgeSyncGate.classifyDrought` sets the bar: a competing peer chain that
+> advanced ≥2 blocks in the drought, or no peer tip above the stamp height (frozen follow — the
+> leios-512 trigger), keeps 7 expected blocks; peers holding our own blocks with no competing chain
+> (the natural gap) need the blind tail of 12. The PARTITION reconnect and the partition-veto
+> anchor use the same bars; the anchor holds strong evidence until the next delivery.
+> Tests: `Regression_E53_ahead_fork_veto_needs_fork_evidence`.
+
 ## Design
 
 ### The predicate (reuses existing, proven state — no new math)

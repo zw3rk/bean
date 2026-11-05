@@ -283,7 +283,7 @@ public record BlockHeader(
    * one typed header reader, so it takes every header form the ChainSync and BlockFetch paths take
    * (including the Leios outer form {@code 9f ff body sig}). It is Blake2b-224 of the issuer cold
    * verification key (header_body field 3). The era is not known here: the Conway reader is tried
-   * first, then the Dijkstra one. A caller that holds a decoded {@link BlockView} or {@link
+   * first, then the Dijkstra one. A caller that holds a decoded {@code BlockView} or {@link
    * BlockHeader} reads {@link #issuerVkeyHash} instead.
    */
   public static byte[] issuerPoolId(byte[] headerBytes) {

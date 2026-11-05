@@ -70,7 +70,7 @@ final class GenesisParamsBootHarnessTest {
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  private record Booted(String out, String err, Mempool mempool, String metrics) {
+  private record Booted(String out, String err, Mempool mempool, String metrics, BootProbe probe) {
     String all() {
       return out + "\n" + err;
     }
@@ -83,16 +83,17 @@ final class GenesisParamsBootHarnessTest {
     String line = lineWith(b.all(), "GENESIS-PARAMS: built=1");
     assertTrue(line.contains("width=54"), line);
     assertTrue(line.contains("authoritative=true"), line);
+    // OWNER 2026-11-02: the mempool runs on B1 (it disagreed in 14 keys while it ran on the
+    // shelley-genesis scalars).
     assertTrue(
         line.contains(
-            "ratify=4+23absent mempool=14 n2c=9+23absent leios=0 ref_script_caps=0"
+            "ratify=4+23absent mempool=0 n2c=9+23absent leios=0 ref_script_caps=0"
                 + " mempool_major=0"),
         line);
     assertTrue(b.all().contains("GENESIS-PARAMS assumes every hard fork happens at epoch 0"));
     String all = b.all();
     assertTrue(all.contains("consumer=ratify key=8 (nOpt) epoch=0: b1=150 consumer=500"), all);
-    assertTrue(
-        all.contains("consumer=mempool key=17 (coinsPerUTxOByte) epoch=0: b1=4310 consumer=0"));
+    assertFalse(all.contains("consumer=mempool"), all);
     assertTrue(
         all.contains("consumer=n2c key=12 (key 12) epoch=0")
             || all.contains("consumer=n2c key=14"));
@@ -102,7 +103,8 @@ final class GenesisParamsBootHarnessTest {
     String m = b.metrics();
     assertTrue(m.contains("bean_genesis_params_built 1"), m);
     assertTrue(m.contains("bean_genesis_params_width 54"), m);
-    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"mempool\"} 14"), m);
+    assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"mempool\"} 0"), m);
+    assertTrue(m.contains("bean_genesis_params_compared{consumer=\"mempool\"} 1"), m);
     assertTrue(m.contains("bean_genesis_params_disagreements_total{consumer=\"ratify\"} 27"), m);
     assertTrue(m.contains("bean_genesis_params_stale_keys_total 0"), m);
   }
@@ -188,6 +190,75 @@ final class GenesisParamsBootHarnessTest {
         extras.all());
   }
 
+  /**
+   * OWNER 2026-11-02: the real from-genesis boot hands the mempool the network's parameters (B1's
+   * enacted view) and says so with the source and the hash; the frozen-at-genesis warning is gone.
+   */
+  @Test
+  void t11TheBootRunsTheMempoolOnTheNetworkParameters() throws Exception {
+    Booted b = boot(live(dir.resolve("p")), dir.resolve("p"));
+    String line = lineWith(b.all(), "PPARAMS-SOURCE from-genesis mempool:");
+    assertTrue(line.contains("source=network") && line.contains("epoch=0"), line);
+    assertTrue(line.matches(".*hash=[0-9a-f]{64} .*"), line);
+    assertTrue(line.contains("coinsPerUTxOByte 4310"), line);
+    assertFalse(b.all().contains("frozen at GENESIS"), b.all());
+    assertFalse(b.all().contains("source=genesis-scalars"), b.all());
+    com.zw3rk.bean.ledger.conway.ProtocolParams network =
+        com.zw3rk.bean.ledger.conway.SnapshotLoader.protocolParamsFromArray(
+            B4Rig.b1State().enactedArrayFor(0));
+    assertEquals(network, mempoolParams(b.mempool()), "admission runs on the network's set");
+    assertEquals(network, b.mempool().publishedProtocolParams(), "and the forge view with it");
+    // OWNER 2026-11-02, "align to tip+1": no wall clock; an empty chain is Origin, judged at 0.
+    assertFalse(b.mempool().wallClockWired());
+    assertEquals(0L, b.mempool().currentSlot(), "Origin judges at minimumPossibleSlotNo");
+  }
+
+  /**
+   * Review Low (5): the production wiring, pinned at the real boot. The enacted-updates sink the
+   * boot installed on its RATIFY monitor reaches the mempool through the follower, and the rollback
+   * sink it installed undoes the change (LedgerStage's {@code withFollowerRollback}). The metric
+   * section is registered.
+   */
+  @Test
+  void t13TheBootWiresTheFollowerIntoTheMonitorsEnactAndRollbackSinks() throws Exception {
+    Booted b = boot(live(dir.resolve("w")), dir.resolve("w"));
+    RatifyMonitor monitor = b.probe().fromGenesisRatifyMonitor();
+    FromGenesisParamFollower follower = b.probe().paramFollower();
+    assertTrue(monitor != null && follower != null, "the from-genesis pair reaches the seam");
+    assertEquals(16_384L, b.mempool().publishedProtocolParams().maxTxSize());
+    byte[] lower =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(3)
+            .writeUInt(8_192)
+            .toByteArray();
+    monitor.enactedParameterUpdatesSinkForTesting().accept(2L, List.of(lower));
+    assertEquals(
+        8_192L, b.mempool().publishedProtocolParams().maxTxSize(), "the installed enact sink");
+    assertEquals(2L, follower.currentEpoch());
+    monitor.rolledBackToEpochSinkForTesting().accept(1L);
+    assertEquals(
+        16_384L, b.mempool().publishedProtocolParams().maxTxSize(), "the installed rollback sink");
+    assertTrue(b.metrics().contains("bean_fromgenesis_pparams_changes_total 1"), b.metrics());
+  }
+
+  /** The explicit override keeps the frozen scalars, and the boot says why. */
+  @Test
+  void t12TheOverrideKeepsTheShelleyScalarsAndSaysSo() throws Exception {
+    System.setProperty(FromGenesisParamFollower.PROPERTY, FromGenesisParamFollower.GENESIS_SCALARS);
+    try {
+      Booted b = boot(live(dir.resolve("o")), dir.resolve("o"));
+      String line = lineWith(b.all(), "PPARAMS-SOURCE from-genesis mempool:");
+      assertTrue(line.contains("source=genesis-scalars") && line.contains("overridden"), line);
+      assertEquals(
+          B4Rig.shelley().protocolParams().maxTxSize(),
+          b.mempool().publishedProtocolParams().maxTxSize());
+      assertEquals(0L, b.mempool().publishedProtocolParams().coinsPerUtxoByte(), "the old posture");
+    } finally {
+      System.clearProperty(FromGenesisParamFollower.PROPERTY);
+    }
+  }
+
   // ----- helpers
 
   private static String lineWith(String text, String needle) {
@@ -214,10 +285,13 @@ final class GenesisParamsBootHarnessTest {
     return text.lines()
         .filter(l -> !l.contains("GENESIS-PARAMS") && !l.contains("genesis-params"))
         .filter(l -> !l.contains("MEMPOOL-PARAM-SHADOW") && !l.contains("mempool-param-shadow"))
+        .filter(l -> !l.contains("PHASE2-ORACLE")) // armed with the B4 shadow, off by default
         .filter(l -> !l.contains("mem: rss="))
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))
         .map(l -> l.replace(boot.toString(), "<D>"))
+        // the PPARAMS-SOURCE line carries the rebuild's wall-clock time
+        .map(l -> l.replaceAll("took=[0-9.]+ ms", "took=<t> ms"))
         .collect(Collectors.toList());
   }
 
@@ -226,6 +300,9 @@ final class GenesisParamsBootHarnessTest {
         .lines()
         .filter(l -> !l.contains("bean_genesis_params"))
         .filter(l -> !l.contains("bean_mempool_param_shadow"))
+        .filter(l -> !l.contains("bean_phase2_differential"))
+        // the follower's rebuild timers are wall-clock durations: they differ between two boots
+        .filter(l -> !l.startsWith("bean_fromgenesis_pparams_") || !l.contains("rebuild_nanos"))
         .collect(Collectors.joining("\n"));
   }
 
@@ -285,6 +362,7 @@ final class GenesisParamsBootHarnessTest {
     PrintStream savedOut = System.out;
     PrintStream savedErr = System.err;
     Mempool[] mempool = new Mempool[1];
+    BootProbe[] probe = new BootProbe[1];
     List<String> stages = new ArrayList<>();
     Throwable thrown;
     try {
@@ -303,8 +381,9 @@ final class GenesisParamsBootHarnessTest {
                         }
 
                         @Override
-                        public void onWired(BootProbe probe) {
-                          mempool[0] = probe.mempool();
+                        public void onWired(BootProbe wired) {
+                          mempool[0] = wired.mempool();
+                          probe[0] = wired;
                           throw new Wired();
                         }
                       }));
@@ -316,6 +395,6 @@ final class GenesisParamsBootHarnessTest {
         thrown instanceof Wired,
         "boot did not reach the follow seam: " + thrown + "; stages " + stages + "\n" + out + err);
     return new Booted(
-        out.toString(), err.toString(), mempool[0], MetricsSections.shared().render());
+        out.toString(), err.toString(), mempool[0], MetricsSections.shared().render(), probe[0]);
   }
 }

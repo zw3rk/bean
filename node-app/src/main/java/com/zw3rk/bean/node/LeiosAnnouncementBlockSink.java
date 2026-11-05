@@ -151,7 +151,7 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       return;
     }
     observe(svc, slot, headerHash, rawBlock);
-    svc.announceForgedBlock(rawBlock);
+    svc.announceForgedBlock(rawBlock, headerHash);
   }
 
   /**

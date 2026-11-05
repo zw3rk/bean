@@ -235,6 +235,15 @@ final class FollowStage {
           // the leios/magic-164 net that orphans bean's forge regardless — see
           // NodeConfig#abandonOwnForkAtEqualHeight.
           cfg.abandonOwnForkAtEqualHeight(),
+          // E53: our own relays (--relay, --relay-health, our pools' registered relays) echo our
+          // chain and must never read as "the network holds our blocks" in the drought evidence.
+          OwnRelayPeers.supplier(
+              java.util.stream.Stream.concat(cfg.relays().stream(), cfg.relayHealth().stream())
+                  .toList(),
+              bootConfig.producerMode()
+                  ? NodeBootstrap.ownPoolIds(cfg.poolKeysDirs(), network)
+                  : java.util.Set.of(),
+              ledgerStateTracker == null ? null : ledgerStateTracker::relaysOf),
           // From-genesis multi-peer seed: on a snapshot-less net (magic-164/leios) the per-peer
           // validators seed from the producer's own #119 nonce fold + #117 live distribution.
           // Non-null only when producing from genesis; on the snapshot path both are ignored.

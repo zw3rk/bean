@@ -478,21 +478,46 @@ public final class StatefulValidationWiring {
                   .orElse(() -> null);
       // H-09 / #204: ledger-bearing CIP construction. Every live dependency is wired before
       // missing-state/undecodable paths fail the closure. MONITOR remains default.
-      return new LeiosEbValidatingGate(
-          liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-          ebMode,
-          liveEbProtocolParams,
-          networkId,
-          ledgerStateTracker,
-          ledgerStateTracker::certStateForValidation,
-          governanceTracker != null ? governanceTracker::govState : () -> null);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+              ebMode,
+              liveEbProtocolParams,
+              networkId,
+              ledgerStateTracker,
+              ledgerStateTracker::certStateForValidation,
+              governanceTracker != null ? governanceTracker::govState : () -> null);
+      if (ledgerStateTracker != null) {
+        // The fold path's account/certificate views are this tracker's LIVE state; its applied
+        // point tells Gate B when a boot replay judges a CertRB the tracker is already past.
+        gate.setAccountStateApplied(ledgerStateTracker::appliedPointLockFree);
+      }
+      if (liveForkSink != null) {
+        gate.setExactBase(liveForkSink::handleAt); // vote-time check reads the exact RB point
+        // ...and only once σ and governance have folded that same block (they fold after the UTxO).
+        java.util.List<java.util.function.Supplier<Optional<com.zw3rk.bean.ledger.conway.LedgerPoint>>>
+            trackers = new java.util.ArrayList<>();
+        if (ledgerStateTracker != null) {
+          trackers.add(ledgerStateTracker::appliedPointLockFree);
+        }
+        if (governanceTracker != null) {
+          trackers.add(governanceTracker::lastFoldedPoint);
+        }
+        gate.setAppliedTrackers(trackers);
+      }
+      return gate;
     } else {
       // The DEMO wire carries synthetic load entries that are not standalone transactions.
       // Name that capability explicitly; it retains #204 reward wiring for any decodable tx.
-      return new LeiosEbValidatingGate(
-          liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-          ebMode,
-          ledgerStateTracker);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
+              ebMode,
+              ledgerStateTracker);
+      if (liveForkSink != null) {
+        gate.setExactBase(liveForkSink::handleAt);
+      }
+      return gate;
     }
   }
 }

@@ -36,7 +36,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.zip.CRC32;
 
@@ -125,6 +133,43 @@ import java.util.zip.CRC32;
  * snapshot, bounded so a real bug cannot spin. {@code byte[]} in and out are defensively copied by
  * construction: {@code put} serialises the caller's bytes into the record, and {@code get}
  * materialises fresh arrays from disk.
+ *
+ * <p><b>Store-owned I/O threads (interrupt immunity).</b> A {@link FileChannel} is an {@link
+ * java.nio.channels.InterruptibleChannel}: if the thread inside a read, write or force is
+ * interrupted, the JDK <em>closes the channel</em> for every user and throws {@link
+ * java.nio.channels.ClosedByInterruptException}. Callers of this store include Leios closure-race
+ * attempts, whose virtual threads {@code LeiosClosureSources.Attempt.cancel()} interrupts when
+ * another source wins. magic-164, 2026-11-01 07:06Z and 09:31Z: a cancelled loser was inside {@code
+ * put}'s write, the channel closed under it, the {@code StorageException} was node-wide, and the
+ * producer exited 70 twice. Parking the caller's flag (the earlier fix) does not help: the cancel
+ * arrives <em>during</em> the write, after the flag was parked. The reopen-and-retry heal runs on
+ * the same interruptible thread, so a further interrupt during the reopen's scan or the retried
+ * write is fatal too; {@code Regression_eb_tx_store_interrupt_does_not_close_channel} reproduces
+ * that against the old code with an interrupt storm.
+ *
+ * <p>So no caller thread ever touches the channel. Every channel operation runs on a thread this
+ * store owns and never interrupts: one I/O thread for open/scan, append, heal, prune and close, and
+ * a small reader pool for {@link #get}. The caller submits the work and waits for it
+ * <em>uninterruptibly</em>; an interrupt that arrives meanwhile is remembered and re-asserted on
+ * the caller when the wait ends, so cancellation still reaches the caller, after the operation
+ * finished. What the interrupt can no longer do is close the shared channel or cut a record short.
+ *
+ * <ul>
+ *   <li><b>Ordering and durability are unchanged.</b> {@code put}, {@code putIfAbsent}, the prunes
+ *       and {@code close} still hold this monitor for the whole call, and they wait for their task,
+ *       so the I/O thread runs at most one task at a time, in monitor order. The bytes, the fsync
+ *       before the index publish, and the heal-once-on-a-closed-channel path are the same code as
+ *       before; only the thread that runs it changed.
+ *   <li><b>Back-pressure is unchanged.</b> A writer still blocks for its own write and fsync, and
+ *       the I/O queue never holds more than one task. A reader blocks for its own read.
+ *   <li><b>Real I/O failures still surface.</b> An exception on a store thread is rethrown on the
+ *       caller unchanged: a disk failure is still a {@link StorageException}, so it stays as fatal
+ *       as before. A suppressed marker records the caller's stack for the log.
+ *   <li><b>Threads.</b> Platform daemon threads, created on demand and retired after {@link
+ *       #IDLE_THREAD_KEEPALIVE_SECONDS} idle, so an unclosed or closed store holds no thread for
+ *       long. The pools are never shut down: nothing can be rejected, and a {@link #get} after
+ *       {@link #close} behaves as it always did.
+ * </ul>
  */
 public final class EbTxStore implements AutoCloseable {
 
@@ -161,6 +206,15 @@ public final class EbTxStore implements AutoCloseable {
    * Past the cap the operation fails loudly instead (same posture as {@code VolatileDb}).
    */
   static final int MAX_CONSECUTIVE_ZERO_PROGRESS = 1024;
+
+  /** How long an idle store thread lives before it retires (a new one starts on demand). */
+  static final long IDLE_THREAD_KEEPALIVE_SECONDS = 30;
+
+  /**
+   * Reader threads: reads are positional and lock-free, so a few run side by side and a read does
+   * not wait for a concurrent append's fsync on the I/O thread.
+   */
+  static final int READER_THREADS = 2;
 
   /**
    * Test-only post-rename fault hook for the {@link #retainAll} publish path (T102, S3-R7-C3): when
@@ -219,6 +273,18 @@ public final class EbTxStore implements AutoCloseable {
   private final Path dataFile;
 
   /**
+   * The one thread that writes: open/scan, append (and its heal), prune and close. Never
+   * interrupted (see the class doc). Every task is submitted by a caller that holds {@code this}
+   * and waits for it, so tasks run one at a time, in monitor order, and may touch the
+   * monitor-guarded fields ({@link #writeOffset}, {@link #snapshot}) without taking it themselves —
+   * they must not take it: the waiting caller holds it.
+   */
+  private final ThreadPoolExecutor ioThread;
+
+  /** The threads {@link #get} reads on. Never interrupted (see the class doc). */
+  private final ThreadPoolExecutor readerThreads;
+
+  /**
    * EBs the fold has asked for as certified closures in this process (S-EBTX-GROW). A key may be
    * marked before its record exists (the fold asks, a repair delivers later); it still protects the
    * record once it lands. Trimmed by {@link #pruneBelow}.
@@ -244,27 +310,129 @@ public final class EbTxStore implements AutoCloseable {
   public EbTxStore(Path dir) {
     this.dir = dir;
     this.dataFile = dir.resolve(DATA_FILE);
+    this.ioThread = storeThreads(1, "eb-tx-store-io");
+    this.readerThreads = storeThreads(READER_THREADS, "eb-tx-store-read");
     try {
-      Files.createDirectories(dir);
-      // A prune interrupted before its atomic publish leaves this staging file behind; it is never
-      // a read target, so drop it before opening (the live file is still the pre-prune one).
-      Files.deleteIfExists(dir.resolve(COMPACTING_FILE));
-      // NOFOLLOW_LINKS on every open of a store-owned file (STORE-01, as ImmutableDb's segments and
-      // sidecar already do). A symlink standing where the data file belongs is a redirection
-      // attempt, not a layout: without this the store would append EB bodies, and later TRUNCATE,
-      // wherever the link points. CREATE still creates a genuinely absent file.
-      FileChannel opened =
-          FileChannel.open(
-              dataFile,
-              StandardOpenOption.CREATE,
-              StandardOpenOption.READ,
-              StandardOpenOption.WRITE,
-              LinkOption.NOFOLLOW_LINKS);
-      Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>());
-      this.writeOffset = scan(opening);
-      this.snapshot = opening;
+      onStoreThread(ioThread, this::openAndScan);
     } catch (IOException e) {
       throw new StorageException("opening EbTxStore at " + dir + " failed", e);
+    }
+  }
+
+  /** The constructor's body, on the I/O thread. */
+  private Void openAndScan() throws IOException {
+    Files.createDirectories(dir);
+    // A prune interrupted before its atomic publish leaves this staging file behind; it is never
+    // a read target, so drop it before opening (the live file is still the pre-prune one).
+    Files.deleteIfExists(dir.resolve(COMPACTING_FILE));
+    // NOFOLLOW_LINKS on every open of a store-owned file (STORE-01, as ImmutableDb's segments and
+    // sidecar already do). A symlink standing where the data file belongs is a redirection
+    // attempt, not a layout: without this the store would append EB bodies, and later TRUNCATE,
+    // wherever the link points. CREATE still creates a genuinely absent file.
+    FileChannel opened =
+        FileChannel.open(
+            dataFile,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS);
+    Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>());
+    this.writeOffset = scan(opening);
+    this.snapshot = opening;
+    return null;
+  }
+
+  /**
+   * A pool of {@code threads} platform daemon threads named {@code name-N}, created on demand and
+   * retired after {@link #IDLE_THREAD_KEEPALIVE_SECONDS} idle. FIFO, so a one-thread pool runs its
+   * tasks in submission order.
+   */
+  private static ThreadPoolExecutor storeThreads(int threads, String name) {
+    AtomicInteger seq = new AtomicInteger();
+    ThreadFactory factory =
+        task -> {
+          Thread t = new Thread(task, name + "-" + seq.incrementAndGet());
+          t.setDaemon(true);
+          // WS78: every store task goes through submit(), so FutureTask captures any Throwable and
+          // the waiting caller rethrows it under its own failure policy (a StorageException stays
+          // node-wide there). Only an executor-internal failure could reach this handler; log it
+          // loudly rather than let the worker die silently.
+          t.setUncaughtExceptionHandler(
+              (thread, e) ->
+                  System.getLogger(EbTxStore.class.getName())
+                      .log(
+                          System.Logger.Level.ERROR,
+                          "EbTxStore worker " + thread.getName() + " died outside a store task",
+                          e));
+          return t;
+        };
+    ThreadPoolExecutor pool =
+        new ThreadPoolExecutor(
+            threads,
+            threads,
+            IDLE_THREAD_KEEPALIVE_SECONDS,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            factory);
+    pool.allowCoreThreadTimeOut(true);
+    return pool;
+  }
+
+  /** A unit of channel work that may fail with an {@link IOException}. */
+  @FunctionalInterface
+  private interface ChannelWork<T> {
+    T run() throws IOException;
+  }
+
+  /**
+   * Run {@code work} on one of the store's own threads and wait for it <b>uninterruptibly</b>. An
+   * interrupt that reaches the caller meanwhile — or was already set on entry — is remembered and
+   * re-asserted when the wait ends; it never reaches the channel. The work's own exception is
+   * rethrown unchanged (an {@link IOException}, a {@link StorageException}, any other {@link
+   * RuntimeException} or {@link Error}), carrying the caller's stack as a suppressed marker.
+   *
+   * <p>Never call this from a store thread: the work would wait for its own pool.
+   */
+  private static <T> T onStoreThread(ThreadPoolExecutor pool, ChannelWork<T> work)
+      throws IOException {
+    Callable<T> task = work::run;
+    Future<T> pending = pool.submit(task);
+    boolean interrupted = false;
+    try {
+      while (true) {
+        try {
+          return pending.get();
+        } catch (InterruptedException remembered) {
+          interrupted = true; // the work is still running; let it finish, keep the request
+        } catch (ExecutionException failed) {
+          Throwable cause = failed.getCause();
+          if (cause instanceof Error error) {
+            throw error; // unchanged, no marker: a VM error may be a shared preallocated instance
+          }
+          cause.addSuppressed(
+              new StorageCallSite("EbTxStore call from thread " + Thread.currentThread()));
+          if (cause instanceof IOException io) {
+            throw io;
+          }
+          if (cause instanceof RuntimeException runtime) {
+            throw runtime;
+          }
+          throw new StorageException("EbTxStore work failed", cause);
+        }
+      }
+    } finally {
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  /** Marks, in a rethrown store-thread failure, the caller's stack. Diagnostic only. */
+  private static final class StorageCallSite extends Exception {
+    private static final long serialVersionUID = 1L;
+
+    StorageCallSite(String message) {
+      super(message);
     }
   }
 
@@ -314,6 +482,18 @@ public final class EbTxStore implements AutoCloseable {
     }
     byte[] record = encode(slot, hash, txBodies);
     try {
+      onStoreThread(ioThread, () -> appendHealingOnce(record, slot, hash));
+    } catch (IOException e) {
+      throw new StorageException("appending EB tx bodies at slot " + slot + " to " + dir, e);
+    }
+  }
+
+  /**
+   * {@link #append}, healing a closed channel once. Runs on the I/O thread while the caller of
+   * {@link #put} holds the monitor.
+   */
+  private Void appendHealingOnce(byte[] record, long slot, byte[] hash) throws IOException {
+    try {
       append(record, slot, hash);
     } catch (ClosedChannelException channelDied) {
       // A FileChannel is an InterruptibleChannel: the JDK CLOSES it, permanently, if the calling
@@ -332,6 +512,9 @@ public final class EbTxStore implements AutoCloseable {
       // So: reopen and retry exactly once. The trigger does not need to be known to make the
       // recovery correct — whatever closed the channel, a store that heals is strictly better than
       // one that wedges a consensus path. A second failure is real and propagates.
+      //
+      // Since 2026-11-01 the store's own I/O thread runs this, so a caller's interrupt can no
+      // longer be the trigger. The heal stays for every other cause.
       reopenAfterClose(snapshot, channelDied, slot);
       try {
         append(record, slot, hash);
@@ -339,77 +522,64 @@ public final class EbTxStore implements AutoCloseable {
         throw new StorageException(
             "appending EB tx bodies at slot " + slot + " to " + dir + " after reopen", stillBroken);
       }
-    } catch (IOException e) {
-      throw new StorageException("appending EB tx bodies at slot " + slot + " to " + dir, e);
     }
+    return null;
   }
 
   /**
    * One append at the current cursor, fsynced, with the index entry published only once the bytes
-   * are durable.
-   *
-   * <p>The caller's interrupt status is parked for the duration and restored on the way out. An
-   * interrupt is a request to stop doing work, not a licence to destroy a channel other callers
-   * share — and honouring it mid-write is exactly what closes this one. Parking it here keeps
-   * cancellation semantics for the caller (it still sees the flag afterwards) while denying the
-   * channel-closing side effect.
+   * are durable. Runs on the I/O thread, which is never interrupted (see the class doc); the
+   * caller's interrupt status is handled by {@link #onStoreThread}.
    */
   private void append(byte[] record, long slot, byte[] hash) throws IOException {
     Snapshot current = snapshot;
-    boolean wasInterrupted = Thread.interrupted(); // clears the flag; restored in the finally
+    long startOffset = writeOffset;
+    long offset = startOffset;
+    ByteBuffer buf = ByteBuffer.wrap(record);
+    int zeroProgress = 0;
     try {
-      long startOffset = writeOffset;
-      long offset = startOffset;
-      ByteBuffer buf = ByteBuffer.wrap(record);
-      int zeroProgress = 0;
-      try {
-        while (buf.hasRemaining()) {
-          int n = current.channel().write(buf, offset);
-          if (n < 0) {
-            throw new IOException("unexpected end of file at " + offset);
-          }
-          if (n == 0) {
-            if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
-              throw new IOException("channel made no write progress at " + offset);
-            }
-            Thread.onSpinWait();
-          } else {
-            zeroProgress = 0;
-          }
-          offset += n;
+      while (buf.hasRemaining()) {
+        int n = current.channel().write(buf, offset);
+        if (n < 0) {
+          throw new IOException("unexpected end of file at " + offset);
         }
-        current.channel().force(true); // durability is the point — the record must survive a crash
-      } catch (ClosedChannelException closedChannel) {
-        throw closedChannel;
-      } catch (IOException | RuntimeException writeOrForceFailed) {
-        if (offset > startOffset && current.channel().isOpen()) {
-          try {
-            current.channel().truncate(startOffset);
-            current.channel().force(true);
-          } catch (IOException | RuntimeException healFailed) {
-            writeOrForceFailed.addSuppressed(healFailed);
+        if (n == 0) {
+          if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+            throw new IOException("channel made no write progress at " + offset);
           }
+          Thread.onSpinWait();
+        } else {
+          zeroProgress = 0;
         }
-        throw writeOrForceFailed;
+        offset += n;
       }
-      writeOffset = offset;
-      // put() already cloned hash, so reference it directly instead of cloning it a second time.
-      current
-          .index()
-          .put(new EbKey(slot, hash), new long[] {writeOffset - record.length, record.length});
-    } finally {
-      if (wasInterrupted) {
-        Thread.currentThread().interrupt();
+      current.channel().force(true); // durability is the point — the record must survive a crash
+    } catch (ClosedChannelException closedChannel) {
+      throw closedChannel;
+    } catch (IOException | RuntimeException writeOrForceFailed) {
+      if (offset > startOffset && current.channel().isOpen()) {
+        try {
+          current.channel().truncate(startOffset);
+          current.channel().force(true);
+        } catch (IOException | RuntimeException healFailed) {
+          writeOrForceFailed.addSuppressed(healFailed);
+        }
       }
+      throw writeOrForceFailed;
     }
+    writeOffset = offset;
+    // put() already cloned hash, so reference it directly instead of cloning it a second time.
+    current
+        .index()
+        .put(new EbKey(slot, hash), new long[] {writeOffset - record.length, record.length});
   }
 
   /**
    * Replace a closed channel with a freshly opened one over the same file, re-deriving the append
-   * cursor and index by scanning what is durably on disk. {@code synchronized} so a concurrent
-   * {@link #put} / {@link #retainAll} self-heal and a {@link #read} self-heal (WS96 b) can never
-   * reopen the file at the same time; reentrant, so {@link #put}'s own (already-synchronized) call
-   * site is unaffected.
+   * cursor and index by scanning what is durably on disk. Not {@code synchronized} itself: it runs
+   * on a store thread while the monitor is held for it — on the I/O thread under {@link #put}'s
+   * monitor, or on a reader thread inside {@code synchronized (this)} in {@link #read} (WS96 b). So
+   * a write-side heal and a read-side heal can never reopen the file at the same time.
    *
    * <p>Scanning rather than trusting {@link #writeOffset} is deliberate: the channel died mid-write
    * for all we know, so the last record may be torn. {@link #scan} stops at the last intact record,
@@ -421,21 +591,13 @@ public final class EbTxStore implements AutoCloseable {
    *     past it by the time this acquires the monitor, another thread's self-heal (or a prune)
    *     already republished a fresh one — nothing to redo.
    */
-  private synchronized void reopenAfterClose(
-      Snapshot observed, ClosedChannelException cause, long slot) {
+  private void reopenAfterClose(Snapshot observed, ClosedChannelException cause, long slot) {
     if (closed) {
       throw new StorageException("EbTxStore at " + dir + " is closed", cause);
     }
     if (snapshot != observed) {
       return;
     }
-    // The interrupt that closed the old channel is still asserted: FileChannel sets the flag as it
-    // throws ClosedByInterruptException, and append() only restores a flag that was already set on
-    // entry. scan() starts with channel.size(), which is itself interruptible, so a heal that does
-    // not park the flag dies on that first call. The resulting StorageException is node-wide
-    // (exit 70). magic-164 hit this on 2026-10-15 at slots 3343878 and 3351145, both from a closure
-    // race cancelling the virtual thread inside put(). Park the flag for the reopen only.
-    boolean wasInterrupted = Thread.interrupted();
     try {
       FileChannel reopened =
           FileChannel.open(
@@ -452,10 +614,6 @@ public final class EbTxStore implements AutoCloseable {
       throw new StorageException(
           "reopening EbTxStore at " + dir + " after a closed channel at slot " + slot,
           reopenFailed);
-    } finally {
-      if (wasInterrupted) {
-        Thread.currentThread().interrupt();
-      }
     }
   }
 
@@ -465,7 +623,7 @@ public final class EbTxStore implements AutoCloseable {
    * immutable and each {@code byte[]} is a fresh copy (safe to hand to a fold).
    */
   public Optional<List<byte[]>> get(long slot, byte[] ebHash) {
-    return read(lookupKey(slot, ebHash), slot);
+    return readOnStoreThread(lookupKey(slot, ebHash), slot);
   }
 
   /**
@@ -475,91 +633,90 @@ public final class EbTxStore implements AutoCloseable {
    * same slot, which is exactly the defect the hash key closes.
    */
   public Optional<List<byte[]>> getLegacyBySlot(long slot) {
-    return read(new EbKey(slot, EMPTY_HASH), slot);
+    return readOnStoreThread(new EbKey(slot, EMPTY_HASH), slot);
   }
 
-  private Optional<List<byte[]>> read(EbKey key, long slot) {
-    boolean wasInterrupted = Thread.interrupted();
+  /** {@link #read} on a reader thread (see the class doc); the caller waits uninterruptibly. */
+  private Optional<List<byte[]>> readOnStoreThread(EbKey key, long slot) {
     try {
-      for (int attempt = 0; ; attempt++) {
-        Snapshot current = snapshot; // the (channel, offsets) pair — always read as one
-        long[] loc = current.index().get(key);
-        if (loc == null) {
+      return onStoreThread(readerThreads, () -> read(key, slot));
+    } catch (IOException unexpected) {
+      // read() wraps its own I/O failures; this is only the checked signature of the hand-off.
+      throw new StorageException(
+          "reading EB tx bodies at slot " + slot + " from " + dir, unexpected);
+    }
+  }
+
+  /** The read itself; runs on a reader thread, never on the caller's. */
+  private Optional<List<byte[]>> read(EbKey key, long slot) {
+    for (int attempt = 0; ; attempt++) {
+      Snapshot current = snapshot; // the (channel, offsets) pair — always read as one
+      long[] loc = current.index().get(key);
+      if (loc == null) {
+        return Optional.empty();
+      }
+      try {
+        if (loc[1] < 0 || loc[1] > MAX_RECORD_BYTES) {
           return Optional.empty();
         }
-        try {
-          // Head bound: the length comes from the scan-time index, but a record rewritten or a
-          // file grown past 2^31 since would make the (int) cast wrap (or demand a hopeless
-          // allocation). Absent, not corrupt: the resolver re-acquires from the network.
-          if (loc[1] < 0 || loc[1] > MAX_RECORD_BYTES) {
-            return Optional.empty();
+        ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
+        long pos = loc[0];
+        int zeroProgress = 0;
+        while (buf.hasRemaining()) {
+          int n = current.channel().read(buf, pos);
+          if (n < 0) {
+            return Optional.empty(); // truncated under us — treat as absent
           }
-          ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
-          long pos = loc[0];
-          int zeroProgress = 0;
-          while (buf.hasRemaining()) {
-            int n = current.channel().read(buf, pos);
-            if (n < 0) {
-              return Optional.empty(); // truncated under us — treat as absent
+          if (n == 0) {
+            if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
+              throw new IOException("channel made no read progress at " + pos);
             }
-            if (n == 0) {
-              if (++zeroProgress > MAX_CONSECUTIVE_ZERO_PROGRESS) {
-                throw new IOException("channel made no read progress at " + pos);
-              }
-              Thread.onSpinWait();
-            } else {
-              zeroProgress = 0;
-            }
-            pos += n;
+            Thread.onSpinWait();
+          } else {
+            zeroProgress = 0;
           }
-          buf.flip();
-          // A6: verify the record CRC on every fresh read. scan() checks it at open and
-          // pruneBelow() checks it when copying survivors, but neither covers corruption that
-          // arrives BETWEEN open and use — bit rot, a stray write — and a changed transaction body
-          // stays structurally parseable, so decode() will not necessarily notice. Returning an
-          // unverified closure to the fold is the failure this closes.
-          //
-          // Empty, not an exception: the resolver contract (LeiosSidecarClosures.live) reads empty
-          // as "not held", which makes the fold re-acquire authenticated bytes from the network.
-          // That is the recovery this caller wants; a throw would take the node down instead.
-          if (!crcMatches(buf)) {
-            return Optional.empty();
-          }
-          return Optional.of(decode(buf, key.ebHash(), slot));
-        } catch (java.nio.channels.ClosedChannelException replaced) {
-          // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
-          // a fresh snapshot to retry against — e.g. this reader's OWN thread was interrupted while
-          // blocked on this InterruptibleChannel, which closes it for every caller, and a read-only
-          // boot replay (SettledSinkReplay#rebuild) never calls put(), so nothing else was ever
-          // going
-          // to self-heal it the way put() already does (the documented 2026-09-03 fix, "a store
-          // that
-          // heals is strictly better than one that wedges a consensus path"). An unchanged snapshot
-          // (current == snapshot) used to be read as "the store itself was closed" and refuse
-          // immediately; it actually just means nobody has reopened it YET — so reopen it here,
-          // exactly as put() would, before giving up. Proven: a WS92 refold's fast-restart replay
-          // hit
-          // this exact StorageException for an EB body an independent out-of-band scan showed was
-          // present, complete and CRC-valid on disk (7346 records, clean EOF, no torn tail) — data
-          // this bug refused to serve back.
-          wasInterrupted |= Thread.interrupted();
-          if (attempt >= 16) {
-            throw new StorageException(
-                "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
-          }
-          if (current == snapshot) {
-            reopenAfterClose(current, replaced, slot);
-            wasInterrupted |= Thread.interrupted();
-          }
-          // else: a concurrent self-heal/prune already republished a fresh snapshot; the next loop
-          // iteration re-reads `snapshot` and retries against it.
-        } catch (IOException e) {
-          throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
+          pos += n;
         }
-      }
-    } finally {
-      if (wasInterrupted) {
-        Thread.currentThread().interrupt();
+        buf.flip();
+        // A6: verify the record CRC on every fresh read. scan() checks it at open and
+        // pruneBelow() checks it when copying survivors, but neither covers corruption that
+        // arrives BETWEEN open and use — bit rot, a stray write — and a changed transaction body
+        // stays structurally parseable, so decode() will not necessarily notice. Returning an
+        // unverified closure to the fold is the failure this closes.
+        //
+        // Empty, not an exception: the resolver contract (LeiosSidecarClosures.live) reads empty
+        // as "not held", which makes the fold re-acquire authenticated bytes from the network.
+        // That is the recovery this caller wants; a throw would take the node down instead.
+        if (!crcMatches(buf)) {
+          return Optional.empty();
+        }
+        return Optional.of(decode(buf, key.ebHash(), slot));
+      } catch (java.nio.channels.ClosedChannelException replaced) {
+        // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
+        // a fresh snapshot to retry against. Before reads moved onto the store's reader threads,
+        // a reader's OWN interrupt closed the channel for every caller; a read-only boot replay
+        // (SettledSinkReplay#rebuild) never calls put(), so nothing else was ever going to
+        // self-heal it the way put() does (the 2026-09-03 fix, "a store that heals is strictly
+        // better than one that wedges a consensus path"). An unchanged snapshot (current ==
+        // snapshot) used to be read as "the store itself was closed" and refuse immediately; it
+        // actually just means nobody has reopened it YET — so reopen it here, exactly as put()
+        // would, before giving up. Proven: a WS92 refold's fast-restart replay hit this exact
+        // StorageException for an EB body an independent out-of-band scan showed was present,
+        // complete and CRC-valid on disk (7346 records, clean EOF, no torn tail). The heal stays
+        // for any other cause of a closed channel.
+        if (attempt >= 16) {
+          throw new StorageException(
+              "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
+        }
+        if (current == snapshot) {
+          synchronized (this) { // exclusive with a writer's task, which runs under the monitor
+            reopenAfterClose(current, replaced, slot);
+          }
+        }
+        // else: a concurrent self-heal/prune already republished a fresh snapshot; the next loop
+        // iteration re-reads `snapshot` and retries against it.
+      } catch (IOException e) {
+        throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
       }
     }
   }
@@ -611,7 +768,8 @@ public final class EbTxStore implements AutoCloseable {
    * is cheap.
    */
   public synchronized long pruneBelow(long horizonSlot) {
-    long removed = retainAll(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
+    long removed =
+        retainAllOnIoThread(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
     certified.removeIf(key -> key.slot() < horizonSlot); // keeps the mark set bounded too
     return removed;
   }
@@ -654,7 +812,7 @@ public final class EbTxStore implements AutoCloseable {
     if (!certifiedSetComplete) {
       return 0;
     }
-    return retainAll(
+    return retainAllOnIoThread(
         key ->
             key.slot() < frontierSlot
                 && key.ebHash().length != 0 // a legacy record's certification cannot be told
@@ -662,9 +820,20 @@ public final class EbTxStore implements AutoCloseable {
         "uncertified below slot " + frontierSlot);
   }
 
+  /** {@link #retainAll} on the I/O thread. Caller holds the monitor. */
+  private long retainAllOnIoThread(Predicate<EbKey> drop, String what) {
+    try {
+      return onStoreThread(ioThread, () -> retainAll(drop, what));
+    } catch (IOException unexpected) {
+      // retainAll() wraps its own I/O failures; this is only the checked signature of the hand-off.
+      throw new StorageException("pruning EB tx bodies " + what + " in " + dir, unexpected);
+    }
+  }
+
   /**
    * Drop every record whose key matches {@code drop}, rewriting the survivors (see {@link
-   * #pruneBelow}). Returns the number removed. Caller holds the monitor.
+   * #pruneBelow}). Returns the number removed. Runs on the I/O thread; the submitting caller holds
+   * the monitor.
    */
   private long retainAll(Predicate<EbKey> drop, String what) {
     requireOpen("prune");
@@ -822,8 +991,13 @@ public final class EbTxStore implements AutoCloseable {
     closed = true; // before the channel goes: a later put must refuse, not heal the store open
     Snapshot current = snapshot;
     try {
-      current.channel().force(true);
-      current.channel().close();
+      onStoreThread(
+          ioThread,
+          () -> {
+            current.channel().force(true);
+            current.channel().close();
+            return null;
+          });
     } catch (IOException e) {
       throw new StorageException("closing EbTxStore at " + dir + " failed", e);
     }

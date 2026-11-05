@@ -83,7 +83,10 @@ final class LocalServicesStage {
       SnapshotNodeQueryState snapshotQueryState,
       // E33: set by ProductionStage when a Leios producer mirrors forged EBs into the demo store;
       // ServeStage's shutdown drains it BEFORE the EB tx sidecar closes. Empty otherwise.
-      java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain) {}
+      java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain,
+      // rc-2026w44: how far the certified-EB fold has got, written by FoldSinkStage's UTxO fold
+      // and read by the N2C LocalChainSync CertRB source (N2cCertRbClosures).
+      CertRbFoldProgress certRbFoldProgress) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -243,6 +246,9 @@ final class LocalServicesStage {
     // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
     // RequestNext interval=… — observability only, throttled, no behaviour change.
     ConsumerSummaryLogger.start(consumers, running::get);
+    // Prompt TTL eviction (2026-11-02): one tick per slot removes held txs whose invalid_hereafter
+    // the wall clock has passed, when no admission does it first. Logs its switch once.
+    MempoolExpiryTicker.start(bootStorage.mempool(), running::get);
     // A2.4 of the de-static plan: the process-wide tx-ingest registry, passed explicitly to every
     // owner that used to hardwire TxIngestActivity.shared() internally (RelayServer, MetricsServer)
     // — always shared() here, so behaviour is byte-identical; a fresh instance would split the
@@ -263,6 +269,7 @@ final class LocalServicesStage {
         sigmaFoldReport,
         committeeStatus,
         snapshotQueryState,
-        new java.util.concurrent.atomic.AtomicReference<>());
+        new java.util.concurrent.atomic.AtomicReference<>(),
+        new CertRbFoldProgress());
   }
 }

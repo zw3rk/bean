@@ -316,10 +316,13 @@ Mempool capacity, in bytes:
 Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 - `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
-  `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43` and `rc-2026w43` are aliases
-  for the same assertion: rc-2026w43 is byte- and rule-identical to the W42 line, so there is no
-  separate W43 generation. `w43` against a genesis of any other shape refuses boot, like a
-  contradicting `w42`; an unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
+  `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43`, `rc-2026w43`, `w44`,
+  `2026w44` and `rc-2026w44` are aliases for the same assertion: rc-2026w43 is byte- and
+  rule-identical to the W42 line, and rc-2026w44 changes no genesis, wire or ledger rule (no
+  respin), so there is no separate W43 or W44 generation. What rc-2026w44 changed in behaviour, the
+  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`
+  or `w44` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
+  unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
   assert the 16-key W36 document. The property does not select a generation: unset, the key count
   decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
   of this build. `-Dcardano.bean.leios.w42.allowIncomplete` is ignored. W42 arms from a 24-key
@@ -338,18 +341,66 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
-  (rc-2026w42 line (w42, w43) · …)`.
+  (rc-2026w42 line (w42, w43, w44) · …)`.
 
-### Vote window, governed EB limits and closure latency (rc-2026w43)
+### Vote window, governed EB limits and closure latency (rc-2026w44)
 
-- **Vote window.** Bean casts and judges votes inside upstream's fixed window: it opens at
-  `announce + 3 s` and its deadline is `announce + 3 s + 4 s` (3 and 4 slots on the 1 s Leios
-  slot; `LeiosVoting.hs` `lHdrWait`/`lVoteWindow`, which ignore the governed keys 40 and 41).
-  The deadline slot is inside bean's window; announce+8 is TooLate. On the live parameters
-  (key 40 = 1000 ms, key 41 = 4000 ms) the governed and the fixed window are the same. When they
-  differ (a governed change of key 40 or 41, for example graduation step F6/F7), bean logs one
-  WARNING per epoch and sets the gauge `bean_leios_vote_window_param_differs` to 1 (counter
-  `bean_leios_vote_window_param_differs_epochs_total`). It still votes by the fixed window.
+- **Vote window.** Bean casts by the window the protocol parameters set, as upstream does from
+  rc-2026w44 (`LeiosVoteTiming` in `LeiosDemoTypes.hs`, `LeiosVoting.hs`). It opens `3 × key 40`
+  (`leiosAnnouncementPeriodLength`) after the onset of the announcing slot and its deadline is
+  `key 41` (`leiosVotePeriodLength`) later, both in milliseconds and compared as wall-clock
+  instants. A vote at the deadline instant is in time; one millisecond later is TooLate. The keys
+  are read from the tip's parameters when the EB's closure arrives (upstream reads
+  `ChainDB.getCurrentLedger` on `AcquiredEbTxs`); before that, the announcing epoch's are used.
+  - On the live parameters (key 40 = 1000 ms, key 41 = 4000 ms, 1 s slots) the window is
+    `[onset + 3 s, onset + 7 s]`. It opens at `announce+3`, as before. The one change from the
+    fixed rc-2026w43 window bean used until now is the end: that window accepted all of slot
+    `announce+7` (up to onset + 8 s), and now a vote after onset + 7 s is TooLate, as upstream's.
+  - A governed change moves it exactly: key 41 = 3800 ms (graduation F6) ends it at onset + 6.8 s,
+    key 41 = 1100 ms (F7/F8) at onset + 4.1 s, and a raised key 40 opens it later.
+  - Slot-granular consumers (the missed-window sweep, the vote ledger, the announcement-triggered
+    acquisition, the E35 tracker, `bean_leios_vote_deadline_margin_slots`) use the last slot whose
+    onset is not past the deadline, `announce + ⌊(3 × key40 + key41) / slot length⌋`
+    (`announce+7` on the live parameters, `announce+6` at F6).
+  - **Override (default off).** `-Dcardano.bean.leios.vote.opensMs=<ms>` pins the opening and
+    `-Dcardano.bean.leios.vote.windowMs=<ms>` the length; an unset one stays governed. The opening
+    can only be delayed: a value below `3 × key 40` is not used, because it would vote inside the
+    equivocation wait, and bean logs one WARNING per epoch saying so. Each value must be a whole
+    number of milliseconds in `[0, 4 294 967 295]` (the range of the governed `Milliseconds32` keys);
+    anything else refuses boot with exit code 1, under `--leios` or `--leios-produce`, before
+    anything is armed. The boot logs the setting (`🌿 [leios] vote window: governed …` or `… vote
+    window OVERRIDE …`). While the pinned window differs from the governed one bean logs one
+    WARNING per epoch and sets the gauge
+    `bean_leios_vote_window_param_differs` to 1 (counter
+    `bean_leios_vote_window_param_differs_epochs_total`). Without an override both stay 0. Until
+    this release the gauge meant the opposite: the governed window differing from the fixed one.
+  - The vote pulse still runs at most every 250 ms, aligned to slot boundaries, so a window that
+    opens or closes inside a slot (a key 40 or 41 that is not a whole number of seconds) is judged
+    up to 250 ms late at its opening.
+- **Where each Leios parameter comes from** (audited against ouroboros-consensus `2416493b`,
+  cardano-ledger `9df9f98c`, cardano-node `b004fe0c`). "Governed" means the enacted Dijkstra
+  update key, per epoch (`LeiosParamsSchedule`: the dijkstra-genesis plus every enacted
+  `ParameterChange` on keys 40-48).
+
+  | Parameter | Upstream source | bean | Override |
+  |---|---|---|---|
+  | Vote window (keys 40, 41) | protocol parameter, tip ledger at closure acquisition | governed, ms instants, tip at acquisition (rc-2026w44; before: fixed 3 s + 4 s) | `-Dcardano.bean.leios.vote.opensMs` / `.windowMs` (off) |
+  | Key 42, diffusion period | protocol parameter (certification gap only) | governed | none |
+  | Certification gap | `⌈(3·k40 + k41 + k42) / slot length⌉` | same formula | none |
+  | Key 43, committee size | protocol parameter, on the mark snapshot | governed (seated from epoch e−1's size) | none |
+  | Key 44, quorum τ | protocol parameter, via the ledger view | governed, announcing RB's epoch | none |
+  | Key 45, EB references size | protocol parameter; above 600 000 B the node stops | governed; above the ceiling the last valid value is kept (see below) | none |
+  | Key 46, EB txs size | protocol parameter | governed | `-Dcardano.bean.forge.ebClosureBytesRange` / `ebMaxClosureBytes` (can only lower it) |
+  | Key 47, EB execution units | protocol parameter | governed; a value ≤ 0 means no budget (upstream: zero capacity) | none |
+  | Key 48, EB ref-script size | protocol parameter | governed | none |
+  | `maxLeiosEbBytesSize` | constant 600 000 | same constant | none |
+  | EB reference count | constant 17 142 | 17 142 on receive; the forge caps at 13 888 | `-Dcardano.bean.forge.ebMaxTxs`, `ebTxCountRange` |
+  | `LeiosMinOfferLead` | node config, default 3600 | default 3600 | `--leios-min-offer-lead` |
+  | Mempool capacity | `2 × (block + EB capacity)` from the current ledger | `max(24 090 112, 2·(S_RB + S_EB-tx))`, fixed at boot | `--mempool-capacity-bytes` |
+  | Voting-key max age | derived from the KES genesis constants | same derivation | none |
+
+  The remaining differences (key 45 above the ceiling, the forge's reference cap, the mempool fixed
+  at boot, key 47 ≤ 0) are known and deliberate or harmless on today's parameters.
 - **Key 45 above 600,000 B.** An enacted `maxEndorserBlockReferencesSize` above the wire ceiling
   (graduation steps F4/F5) does not stop the node, unlike the stock node. The EB limits (keys 45
   and 46) stay at the last valid values from that epoch on, the other keys follow, and bean logs an
@@ -379,6 +430,278 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_closure_validation_micros` (the vote-time closure check),
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
+
+### Closure-pull timers (`-Dcardano.bean.leios.closurePullTimers=true`, rc-2026w44)
+
+rc-2026w44 (ouroboros-network `2f1c154f`) serves peers by egress tier, and a stranger connection
+gets no credit for its first 887 s (`esStrangerLock`). These timers show which connection each
+closure pull used and how old it was. Off (the default), nothing is recorded. The boot log prints
+the setting (`🌿 closure pulls: cardano.bean.leios.closurePullTimers=...`).
+
+One line per pull, for example:
+
+```
+⏱️ closure-pull path=RACE rung=0 src=host:3001:164 eb=0123456789ab slot=1581003 conn=FRESH age_ms=84 locked=yes setup_ms=84 ms=412 outcome=SERVED bytes=183422 txs=120 fallback=-
+```
+
+- `path`: `RACE`/`ROTATE` (ladder rungs), `DIRECTED` (the offer-directed dial), `OFFER` (the
+  standing link's on-offer pull), `SWEEP` (the CertRB backstop). `rung` is `-` off the ladder.
+- `conn`: `FRESH` (dialled for this pull), `LINK` (a reused long-lived intake link), `STANDING`
+  (the standing EB connection), `NONE` (no request went out, for example `CONNECT_FAILED`).
+- `age_ms`: the connection's age at its first request. `locked=yes` means it is under 887,000 ms,
+  inside upstream's stranger lock. `setup_ms` is the dial and handshake time (0 when reused).
+- `ms`: the whole pull. `bytes`: LeiosFetch reply bytes. `txs`: bodies verified.
+- `fallback`: `LINK` when a link pull fell short and the pull went on over a fresh dial (`conn`
+  then names the fresh dial and `ms` covers both); `-` otherwise.
+
+Every 5 minutes a `⏱️ closure-pull-summary` line gives, per `conn/locked|aged`, the count, held
+count, p50/p90/max ms, bytes and outcomes, and the held pulls per path and rung. To aggregate a
+bounded log tail offline:
+
+```
+tail -n 2000000 node.log | grep '⏱️ closure-pull ' | awk '{for(i=1;i<=NF;i++){split($i,kv,"=");f[kv[1]]=kv[2]} k=f["path"]"/"f["conn"]"/"f["locked"]"/"f["outcome"]; n[k]++; s[k]+=f["ms"]} END{for(k in n) printf "%s n=%d mean_ms=%.0f\n", k, n[k], s[k]/n[k]}' | sort
+```
+
+With fetch links armed, the summary ends with `fetch-links: n=<links> aged=<past 887 s>
+pulls=<link pulls> held=<served> busy=<busy misses> owed-skips=<not lent: a reply still owed>
+fallbacks=<link fell short, dialled fresh> unanswered=<reply timeouts> overdue=<owed past 120 s>
+retired=<links retired>`.
+
+### Closure pulls over long-lived links (`-Dcardano.bean.leios.closure.reuseLinks`, default on)
+
+With the offer intake on (`-Dcardano.bean.leios.offer.intake=true`), each intake connection to a
+ring peer lends its LeiosFetch channel (mux 19) for closure pulls. A pull (directed, racing or
+rotating rung) whose peer OFFERED the complete closure (`BlockTxsOffer`) runs on that connection
+instead of a fresh dial. The intake connections live for hours, so they are past upstream's 887 s
+stranger lock; a fresh dial never is. The boot log says which mode runs
+(`🌿 closure pulls: cardano.bean.leios.closure.reuseLinks=...`).
+
+- Only closure offerers: upstream ends the whole connection on a request for an EB or tx it does
+  not hold (`ExnLeiosUnknownBlockRequested`/`ExnLeiosUnknownTxsRequested`), and a closure offer
+  means it holds both. Blind and body-only pulls dial fresh as before.
+- One pull at a time per link; a busy link is not waited for (fresh dial). The notify stream runs
+  on its own mini-protocol and thread, so a pull does not hold it up.
+- A link pull that does not complete the closure (unless another source already won) is followed at
+  once by the fresh dial. Each link counts the requests whose reply it has not read (a reply
+  timeout). Upstream's W42 `MsgLeiosBlockTxs` carries no request echo, so a link that owes a reply
+  is not lent: each later borrow first reads off, without waiting, as many complete owed replies as
+  have arrived, and lends the link only when none is owed. A link still owed after 120 s is logged
+  overdue and keeps reading its replies off, so it is lent again once they arrive. Only a link whose
+  count became unknown (an unexpected failure mid-pull) is retired: never lent again, its intake
+  kept until it reconnects. A body that fails its check closes that intake connection (WS81), which
+  redials.
+- A lost race gives the source back to the racer at once (a later rung may dial it again, fresh
+  while the link is still busy); the cancelled link pull reads its owed reply off itself.
+- The pulling thread writes to the intake's socket, and on JDK 25 an interrupted virtual thread in
+  a socket write closes it. So a link pull never starts on an interrupted thread, stops before every
+  request once interrupted, and a lost race cancels it by flag, never by interrupt.
+- The intake still handshakes `initiatorOnly=true`: such a link can reach the stranger tier with
+  credit, not partner (partner needs a duplex connection that upstream holds hot for about 2 h).
+- `-Dcardano.bean.leios.closure.reuseLinks=false` restores the old behaviour: no link is
+  registered and every closure pull dials fresh.
+
+### EB sizing and adaptive endorsements (rc-2026w44)
+
+The upstream controller (ouroboros-consensus `2416493b`, `LeiosAdaptiveEndorsements.hs`) scales
+every EB capacity component this node forges under: `maxEndorserBlockTxsSize`, both
+`maxEndorserBlockExUnits` budgets, `maxRefScriptSizePerEndorserBlock` and the references capacity
+of `maxEndorserBlockReferencesSize`. Each sample is the next block after an announcement, while
+caught up. The error is `max(-1, (participation - alive) / (alive - tau))`. The filter uses gain 2,
+attack 0.1, release 0.03 and min scale 0.1 over a 20-sample alive window. Validation, the mempool
+and voting keep the unscaled parameters.
+
+- **The network decides whether it runs.** bean reads `LeiosAdaptiveEndorsements` from the node
+  config (see "Which config" under tx-submission below: `--node-config`, else
+  `-Dcardano.bean.nodeConfig=<file>`, else `config.json` beside the shelley genesis). An absent
+  key, `null` or `Enabled: false` forges as before. Any other object turns the controller on.
+  `Enabled` defaults to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default
+  to upstream's; a `null` field takes its default. The w44 testnet config turns it on. A malformed
+  section refuses boot, as cardano-node does: a non-object section, a non-boolean `Enabled`, a
+  non-number field, or a non-integer `AliveWindow`. An `AliveWindow` at or below 0 is accepted, as
+  upstream accepts it: the window stays empty, so every certifiable sample reads the whole margin
+  lost. A `config.json` that bean cannot parse at all, or a named node config that is not a
+  readable file, reads as off with a WARNING (tx-submission then refuses boot on the same file).
+- **Deviation: shadow until opt-in.** With the config on and no flag (or `ebAdaptive=auto`), bean
+  runs the controller in SHADOW and logs a WARNING. It samples and logs, and never scales. bean
+  hears votes from far fewer peers than a Haskell node. A Haskell certificate names only the votes
+  that first crossed tau. So bean's participation reads low, and applying it would forge EBs
+  smaller than upstream does (a review simulation at tau 0.75 and alive 0.97: upstream settles at
+  0.83, bean at 0.26-0.70 depending on coverage). Compare `scale` with `estScale` in the shadow data
+  before turning it on (count first, then flip).
+- **Explicit flags win.** `-Dcardano.bean.forge.ebAdaptive=upstream` applies the controller
+  whatever the config says. Explicit caps then still bind, and the smaller limit wins.
+  `ebAdaptive=apply|shadow|off` keep the E35 modes. Without the flag, fixed caps keep the forge
+  unchanged: `ebMaxTxs`, `ebMaxClosureBytes`, `ebClosureBytesRange` and `ebTxCountRange`. When the
+  config turns the controller on and a flag overrides it, the controller runs in SHADOW.
+- **Boot line.** `📐 eb-sizing: effective=<upstream|upstream+caps|fixed-caps|e35-apply|protocol>
+  upstream=<apply|shadow|off> … — <why>`. It is a WARNING whenever the network config asks for the
+  controller and bean does not apply it.
+- **Once per forge.** The scale is read once per forge slot and kept for that slot, as upstream
+  reads it once per forge. The pre-build, the forge and a re-forge of a slot therefore cut against
+  the same capacity, and a sample that lands between the pre-build and the slot does not invalidate
+  a pre-built EB. When the pre-build reads it first, the factor can be up to the pre-build lead
+  older than a forge-time read.
+- **Votes.** bean's participation for an RB is the union, per pool, of the votes bean accepted
+  itself and the signers of any valid certificate for that RB seen on the chain. Both are lower
+  bounds on what the network saw. Caught up means the tip is within `…upstream.caughtUpSlots`
+  (default 1200) slots of the wall clock. The certificate in the block that triggers a sample is
+  waited for up to `…upstream.certWaitMs` (default 1500 ms).
+- **Estimate.** `coverage` is the mean share of a certificate's signer weight that bean heard
+  itself, over the last 20 certified samples. `estParticipation` is `min(alive, max(union, own /
+  coverage))`, `estMargin` the margin share on it, and `estScale` the scale the controller would
+  reach on `estMargin`. It is an estimate of what a well-connected node reads, not a measurement.
+- **Instrumentation.** `-Dcardano.bean.forge.ebAdaptive.upstream.trace=true` logs one
+  `📐 eb-upstream:` line per sample: participation (the union), own, cert, alive, tau, margin,
+  filtered, scale, coverage, estParticipation, estMargin and estScale. It also logs one
+  `📐 eb-upstream forge:` line per body build while the scale is below 1. A summary line is always
+  logged every 5 minutes. The `forge-eb-upstream` metrics section is always on:
+  `bean_forge_eb_upstream_{scale,would_scale,filtered_error,participation,alive,margin_share}`,
+  `bean_forge_eb_upstream_participation_{own,cert,union}`,
+  `bean_forge_eb_upstream_{coverage,est_participation,est_margin_share,est_scale}`,
+  `bean_forge_eb_upstream_samples_total{certifiable}`, `bean_forge_eb_upstream_cert_waits_total`
+  and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
+  `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
+
+### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
+
+- A local client following the node socket (LocalChainSync, every N2C version) gets each
+  certifying RB with the certified EB's transactions in its body, as the stock node sends it
+  (ouroboros-consensus `ef057f7b`). The body then holds both transactions and the certificate, so
+  it no longer matches the header's `block_body_hash`. Other blocks are sent as stored.
+- The transactions come from the `eb-txs` store, keyed by the parent's announcement. bean stores a
+  block before its fold has fetched the closure, so a client at the tip may meet a CertRB early.
+  The server then waits (the client just gets a later reply) until the fold has finished that
+  block, at most `-Dcardano.bean.n2c.certRbClosureWaitMillis` (default 120000). Blocks the fold
+  finished earlier are answered at once.
+- If bean does not hold the transactions once the fold is done (a closure conceded body-only), the
+  node ends that client's whole connection instead of sending the block without them. It counts
+  this in `bean_n2c_certrb_without_eb_txs_total{reason}` (`no_announcement`, `undecodable`,
+  `eb_txs_unavailable`, as upstream; bean only: `timed_out` when the fold did not finish the block
+  within the wait, `interrupted` at shutdown, `left_chain` when the block kept leaving the chain) and
+  logs one WARNING per block and reason per 10 minutes. The client reconnects and gets the same
+  answer until the closure is held (the closure repair may fetch it).
+- A CertRB that leaves the chain during the wait (for example the fold parked it) is not sent; the
+  client gets the ordinary ChainSync answer from the chain as it now is. A client that disconnects
+  during the wait ends it at once; nothing is counted.
+- With the Dijkstra era on but no `eb-txs` store (`--leios-wire none`), bean holds no closure, so
+  every CertRB ends the connection; the boot logs a WARNING saying so.
+- `-Dcardano.bean.n2c.certRbTimers=true` (default off) exports `bean_n2c_certrb_serve_micros`,
+  `bean_n2c_certrb_closure_lookup_micros` (wait plus store read) and `bean_n2c_certrb_served_bytes`.
+- `-Dcardano.bean.n2c.inlineCertifiedEbTxs=false` restores the earlier behaviour: every block as
+  stored, no disconnect.
+
+## N2N egress scheduling (rc-2026w44)
+
+bean serves its N2N peers the way a w44 cardano-node does (ouroboros-network `2f1c154f`
+scheduled egress, cardano-node `b004fe0c`): one node-wide budget shared by every N2N connection,
+dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > rest`.
+
+- **Budget.** `EgressBudgetMbps` from the network's published node config (see "Which config"
+  under tx-submission below; usually the `config.json` beside `--shelley-genesis`). Without the
+  key: 250 Mb/s, upstream's node default. A value `<= 0` turns scheduling off. A non-number value
+  refuses boot. `-Dcardano.bean.egress.budgetMbps=<Mb/s>` overrides; `=off` (or `0`) is
+  unscheduled egress, the behaviour before this change. With the override set the budget ignores
+  the node config; with it off and the meter off, nothing is installed. The boot log names the effective setting:
+
+  ```
+  egress scheduling ON (budget 250.0 Mb/s from upstream default (.../config.json has no EgressBudgetMbps); localRootExpress=true; meter=off) [budget=250.0Mb/s capacity=262144B slice=15% floor=10% rotation=599s localRootExpress=true]; local roots [...]
+  ```
+- **Lanes.** What we serve (responder side) is ranked. Our own requests (initiator side, including
+  the forged-block push) are written at once and charged to the budget afterwards. The tx bodies
+  peers pull from us use a 15% slice. The handshake is never scheduled.
+- **Tiers.** `localRoot`: the configured peers (see the meter section below). `partner`: a peer
+  on a connection where our ChainSync client has run for 8100 s (upstream's tenure) and the peer's
+  ChainSync client follows us too. `pool`: the peer's IP (port ignored) is a resolved relay of a
+  big-ledger pool (top 90% of stake, re-read every 1871 s). `stranger`: anyone else, once its own
+  credit bucket opens 887 s after the connection started. `rest`: no credit; served only from
+  what the tiers above leave.
+- **Credit.** Partner, pool and stranger standing need credit. It refills at 1.5 × the bytes the
+  chain freshly announces (each adopted block and its announced EB, and each EB closure, within
+  300 s of the slot's onset) and holds at most 3 × the most one announcement can carry (the RB
+  body plus the EB and its closure at the governed maxima). Keep-alive and the Leios notifications
+  are never charged; everything else served is. The notifications depend on the wire: on
+  `--leios-wire demo` LeiosNotify is 18 (LeiosFetch 19 is charged); on `--leios-wire cip` they are
+  16, 17 and 19 (the fetch, 18, is charged).
+- **The floor.** 10% of the budget is shared fairly in bytes between partners, pools and
+  strangers that have credit, so the strict order cannot starve them completely. Peers at rest get
+  nothing from it.
+- **Local-root express (bean only).** `-Dcardano.bean.egress.localRootExpress` (default `true`):
+  what we serve to a local root does not wait for the budget, so our own blocks and EBs reach our
+  relays and `--target` without delay. It still counts against the budget, and only while the
+  budget is at most 4 bucket capacities (1 MiB, about 34 ms at 250 Mb/s) in debt. Past that a
+  local root queues at the head of the cascade, as upstream, so a local root sending above the
+  budget cannot hold everyone else back for long. `false` always queues local roots at the head.
+- **Keep-alive bound (bean only).** A keep-alive reply that has waited 10 s goes out on credit.
+  The peer allows 60 s for it (`KeepAlive/Codec.hs` `StServer = Just 60`; upstream's TODO #2505
+  wants 10 s). Upstream lets a rest peer's keep-alive lapse under saturation; bean does not.
+- Without the meter, the node still logs one `egress-budget` line a minute while scheduling is on:
+  utilisation, per tier the bytes, floor bytes, grants, mean wait and queue, then express, direct
+  and slice bytes. Every number covers the interval only.
+
+### Egress meter (`-Dcardano.bean.egress.meter=true`)
+
+Default off. Every N2N connection, dialled or accepted, reports its writes to one node-wide meter,
+and the node logs one line every `-Dcardano.bean.egress.meterIntervalSeconds` (default 60):
+
+```
+egress interval=60s bytes=48211230 rate=6.43Mb/s util=2.6% localRoot={b=40112003 msg{n=812 gate=0.04ms budget=0.00ms over[1ms:12,10ms:0,100ms:0,1s:0,10s:0]} sdu{n=2210 gate=0.01ms budget=0.02ms over[...]}} unranked={b=8099227 ...} lanes={direct:310221,slice:2210443,scheduled:45690566} protocols={cs:..,bf:..,tx:..,ka:..,notify:..,fetch:..}
+```
+
+- Every number is for the interval only (the difference of two snapshots), never cumulative.
+  Bytes include the 8-byte SDU header.
+- `util` is the interval's bytes against the egress budget (see below), whether or not it is
+  enforced, so a run without the scheduler shows what the budget would have to carry.
+- Per tier: bytes, then for whole messages (`msg`, the mux's atomic consensus path) and single
+  SDUs (`sdu`, its yielding path and every scheduled write) apart: how many were written, their
+  mean queueing delay at the mux's own priority gate (`gate`) and at the node budget (`budget`),
+  and how many waited longer than each bound. The two are not comparable: a message waits once for
+  all its SDUs.
+- Tiers are upstream's (`localRoot`, `partner`, `pool`, `stranger`, `rest`), as the schedule
+  ranked the connection at its last grant. With scheduling off only the standing is known, so a
+  connection is `localRoot`, `partner` or `unranked`.
+- Lanes are upstream's: `direct` (our own requests, initiator side), `slice` (the tx bodies peers
+  pull from us), `scheduled` (everything we serve, responder side).
+
+Local roots are the configured peers: `--target`, `--peers`, `--relay`, `--relay-health` and
+`-Dcardano.bean.leios.closure.peers`. A connection is a local root when its IP is one of theirs
+(port ignored) or it was dialled by one of their names; names are resolved again every 1871 s.
+
+## Tx-submission inbound logic (rc-2026w44, FullNodeMain)
+
+rc-2026w44's published testnet config sets `TxSubmissionLogicVersion: TxSubmissionLogicV2`. bean
+reads the same key and runs the matching inbound (bean pulling txs from peers):
+
+- **Which config.** `--node-config <config.json>`, else `-Dcardano.bean.nodeConfig=<file>`, else
+  the `config.json` beside `--shelley-genesis`, else none. The boot reads this file once
+  (`node config: <file>` at INFO) and every node setting bean honours from it reads the same
+  document: `TxSubmissionLogicVersion`, `TxSubmissionInitDelay`, `EgressBudgetMbps` and
+  `LeiosAdaptiveEndorsements`. A named file that is not readable, or a file that is not a JSON
+  object, refuses boot here.
+- **Which version.** `--txsub-logic v1|v2` (or `TxSubmissionLogicV1|V2`), else
+  `-Dcardano.bean.txsub.logic`, else the config's `TxSubmissionLogicVersion`, else
+  `TxSubmissionLogicV1`, upstream's default when the key is absent (cardano-node `POM.hs:873`).
+  An unknown value refuses boot. The boot line is
+  `📨 tx-submission inbound logic: TxSubmissionLogicV2 (source: …) maxNumTxIdsToRequest=10 initDelay=60.0s (source: …)`.
+- **V1** is bean's inbound as before w44 (10 txids per blocking request, serial or
+  `-Dcardano.bean.txsub2.ingest.pipeline`).
+- **V2** follows ouroboros-network `2f1c154f` `TxSubmission/Inbound/V2*`. Before its first
+  request it waits `-Dcardano.bean.txsub.initDelay.seconds`, else the config's
+  `TxSubmissionInitDelay`, else 60 s. It asks for 10 txids per request. A tx that
+  several peers advertise is fetched from one, and from a second only after that peer's 250 ms lease
+  (at most 2 at once). Local roots (`--peers`, `--target`, `--relay`), 20 salted-random peers and peers that
+  deliver at least 1 novel accepted tx/s over 10 s are polled at once. Other peers wait 0.4–0.6 s
+  between txid requests. A reply body for a txid not requested, a txid twice, more txids than
+  requested, or a size more than 32 bytes off the advertised one ends that peer's tx-submission
+  (`ProtocolErrorTxNotRequested`, `…TxIdsNotRequested`, `…TxSizeError`); block diffusion on the
+  bearer is unaffected. A forensic capture consumer keeps V1. Body and txid requests are
+  pipelined as upstream's (`V2.hs:89-131`): a txid is acknowledged once resolved, and a
+  non-blocking request acknowledges a resolved prefix while bodies are in flight.
+  `-Dcardano.bean.txsub2.ingest.pipeline=true` (the live producer's setting) also acknowledges a
+  txid whose body request is already on the wire, so the acknowledging blocking request travels
+  with the body request: one round trip per 10-txid batch of novel txs, as V1 pipelined, where
+  upstream's rule costs two. The boot line shows `pipeline=`.
+- **Advertised size.** Since w44 bean advertises the HardFork `GenTx` size (era arm included), byte
+  for byte what cardano-node advertises. bean's V1 inbound accepts both that and the older size.
 
 ## Pre-built forge body (`-Dcardano.bean.forge.prebuildMs`)
 
@@ -425,9 +748,63 @@ slot's leader.
   `append_ms`: backlog valve, wait for the ChainDb monitor, locked append, EB commit, JVM GC time).
   Reasons: `none`, `inflight`, `slot`, `tip`, `reconciled`, `mempool`, `view-epoch`, `sources`,
   `epoch`, `rules`, `limits`, `cert-bytes`, `eb-cap`, `reservation`, `bench`.
+- Each pre-build attempt logs `⚒️  forge pre-build slot=S variant=plain|certifying lead=Lms
+  cached in X ms` or `... cached nothing: <why> in X ms` (`no key`, `not eligible`, `moved while
+  building (<reason above>)`, `superseded`, `the slot was taken first`, and for the certifying
+  variant `closure not held or not decodable`), or `... not started: a build for slot S' is in
+  flight`; the certifying variant also logs `skipped: the slot will not certify (<gate>)`. A
+  `miss(none)` slot with no such line was never requested (no schedule entry, or the loop reached
+  the pre-build with less than half the lead time left).
+- Adaptive lead: each variant (plain, certifying) starts at its own lead `L`, the longer one
+  first: `prebuildMs` until the measured builds need more, then the 75th percentile of the last 8
+  builds + 20% + 50 ms (fewer than 4 builds keep `prebuildMs`; one slow build does not move it),
+  at most `-Dcardano.bean.forge.prebuildMaxLeadMs` (default 1000) and never more than one slot
+  less 250 ms. `-Dcardano.bean.forge.prebuildAdaptiveLead=false` keeps `L = prebuildMs`. A pass
+  that reaches the slot with less than `prebuildMs / 2` left starts nothing, whatever `L` is.
+- Certifying variant (`-Dcardano.bean.forge.prebuildCertifying`, default `true`; needs the
+  pre-build and a Leios producer): when the tip's EB will likely be certified at the slot (the
+  certify decision's gates, asked ahead: announcer, gap, same epoch, closure held, committee
+  epoch, a ready certificate or a tally at quorum), one extra low-priority worker
+  (`forge-prebuild-certifying`) decodes the closure and builds the certifying RB's EB in
+  parallel with the plain pre-build. The slot's certify decision picks the variant; the other is
+  dropped. Neither reserves a transaction (the EB is reserved at the slot), the variant is keyed
+  like the plain one minus the RB body's limits and certificate budget, and the slot reuses the
+  decoded closure only if the closure it holds is the same bytes. A hit tags the certifying tick
+  line `prebuilt=hit mode=certify+eb`; a miss builds at the slot as before and tags it
+  `prebuilt=miss(<reason>)` (`inflight`, `not-armed`, `parent`, `closure`, or a key reason).
+  The variant is armed only for the tip it was asked about, and a build whose slot was taken
+  meanwhile stops at its next checkpoint and publishes nothing. Metrics:
+  `bean_forge_prebuild_certifying_hits_total` (the pre-built share was used) and
+  `bean_forge_prebuild_certifying_misses_total{reason}`. The per-slot EB size/composition records
+  the `eb-announced` line reads are written by the variant the slot uses, at the slot.
+- A certifying RB builds its own EB (the held set rebased onto the certified closure) at slot
+  time, before it signs, unless the certifying variant was pre-built.
+  `-Dcardano.bean.forge.certifyingEbBudgetMs=<ms>` (default 400, `0` = off) bounds that build,
+  counted from the slot start but leaving out the time the pending-block and mempool-reconcile
+  gates waited in that slot (so the certify decision, the closure decode and a re-forge of the
+  slot count; `reconcileWait` does not). It is checked at the build's phase boundaries (after the
+  snapshot, the rebase, `forgeState`, `rulesForSlot`, the descendant withholding, the EB share,
+  the EB reference-script walk and the EB cut); a check that finds it spent ends the build: the
+  RB announces no EB and forges the certificate alone, logging `🏅 certify+announce: slot=S the
+  EB build passed its N ms budget after <phase> ...`, and the summary line reads
+  `candidates=budget-cut → no EB (budget cut)`. The candidates stay in the mempool. Not a hard
+  deadline: the work can end one check segment past the budget (the longest is the EB
+  reference-script walk), plus the unbudgeted EB reservation and forge, signing and append.
 - Metrics: `bean_forge_prebuild_hits_total` and `bean_forge_prebuild_misses_total{reason}`. On a hit
   `body_build_ms` should be near 0. An old CSV keeps its old header; start a new file after the
   upgrade.
+
+### Per-transaction forge facts (`-Dcardano.bean.forge.txFacts`)
+
+- Default on. Each held transaction caches its parent-only reference-script size and its EB
+  closure entry (keyed by wire generation); every body and EB build reuses them instead of
+  re-deriving them. Forged bodies and EBs are byte-identical to the old path.
+- `-Dcardano.bean.forge.txFacts=false` restores the old path exactly. Only `true` and `false`
+  are read; any other value keeps the default and logs one WARNING. The boot line shows
+  `txFacts=on(default)` (unset), `on(explicit)` (`=true`), `off(txFacts=false)`, or
+  `off(no mempool)`. The default applies on every network (mainnet, preview, preprod, leios).
+- Live A/B on magic-164 (2026-11-03/04, 12 h, 171 forges, 0 lost): certifying-path forge median
+  305 → 199 ms, prebuild-miss forge 334 → 221 ms.
 
 ### Forge benchmark and live SLO check
 
@@ -470,6 +847,34 @@ slot's leader.
   Run it before and after a deploy against the producer's `forge-stage-detail-<net>.csv` with
   `SINCE` set to the restart time.
 
+## Ahead-fork forge veto (`--forge-veto-ahead-fork off|monitor|enforce`)
+
+A per-slot forge-gate check (it runs before leadership; it is not a leadership verdict). It vetoes
+forging while bean's tip is at or above every peer, bean has forged at least one block since the
+last network-delivered block, and that delivery drought is implausible at the network's density
+(f = 0.05 on the live nets). Since E53 (2026-11):
+
+- bean's own forges are counted from the chain store's appends since the delivery stamp, so a
+  network block read mid-adoption is never one of them;
+- the bar depends on what the validated peer chains show. A competing chain (a peer tip off our
+  chain with at least two blocks forged during the drought), or no peer tip above the last
+  delivered height (a frozen follow, silent peers, none connected), keeps 7 expected network
+  blocks (about 160 s with one own forge). Peers that hold our own blocks with no competing chain
+  (the network simply had a long gap) need the blind tail of 12 (about 260 s). Our own relays
+  (`--relay`, `--relay-health`, and the relays our pools registered in the ledger, matched by the
+  `host:port` the follow uses) echo our chain and never count as holding our blocks, nor does a
+  one-block sibling above the last delivered height. A single sibling
+  at our height (the loser of a height race) is not a competing chain. The multi-peer PARTITION
+  watch's forced reconnect and the `cardano.bean.forge.partitionVeto` anchor use the same bars;
+  the anchor holds strong evidence until the next network delivery, so a reconnect that drops the
+  peers' fragments cannot lift it.
+
+Log line: `⚒️  forge-gate veto [ahead-fork-veto ENFORCE|MONITOR] slot N: bean tip block B is ahead
+of every peer, no network block adopted for Ds while bean forged S (~E network blocks expected);
+evidence: <a validated peer chain off ours advanced to block … | no peer tip above the last
+delivered height … | peers hold our blocks, no competing chain: blind tail …>`.
+The `[multipeer] PARTITION:` line carries the same `evidence:` field.
+
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
 
 With the body pre-built, our block leaves about 10 ms after the slot starts, while other pools'
@@ -499,9 +904,12 @@ clock or GC counter is read. On, each body build logs one line through the async
 sink and each EB reservation logs one line through its own daemon sink (both also run for a
 pre-build, which carries the pre-built slot):
 
-- `forge-phases slot=S snapshot reservedFilter poisonFilter validAtSlot descendants forgeState
-  rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare ebRefScriptCap gc
-  total` (ms; `descendants` sums every withholding pass; governance withholding runs inside
+- `forge-phases slot=S snapshot reservedFilter rebase poisonFilter validAtSlot descendants
+  forgeState rejudge refScriptBudget packPre pack retainForgeable repack packTail ebShare
+  ebRefScriptCap gc total` (ms; `rebase` is the certifying RB's rebase onto the certified closure,
+  or a speculative build's onto its pending parent, ~0 on a plain body; before it existed that time
+  was charged to `poisonFilter`; `descendants` sums every withholding pass; governance withholding
+  runs inside
   `retainForgeable`; `rejudge` is 0.0 unless the epoch re-judge ran; `repack` is 0.0 unless the
   re-check dropped something).
 - `forge-eb-phases slot=S ebPrep lockWait releaseExpired ebLoop ebStandalone ebClosure ebRefHash
@@ -514,20 +922,109 @@ pre-build, which carries the pre-built slot):
 Fields partition the run (each is the time since the previous mark); `total` also counts the
 untimed remainder.
 
+## From-genesis mempool parameters (network by default)
+
+On a from-genesis boot of a chain born in the Dijkstra era (the boot that builds B1 below), the
+mempool runs on the network's protocol parameters: the 54 parameters the four genesis files give,
+with every enacted `ParameterChange` folded in per entering epoch (B1's enacted view: every enacted
+key, as the ledger holds them). The forge packs its body against the same set (maxBlockBodySize),
+but see the ranking-block execution budget below. An enactment reaches the mempool while the first
+block of its epoch is folded (upstream's mempool ticks its tip to the successor slot, so it sees the
+new epoch at the same tip) and rebuilds the held set: a held tx the new values make invalid is
+dropped. A boundary that changes no mempool parameter does not touch the mempool.
+
+- Log: `🌿 PPARAMS-SOURCE from-genesis mempool: source=network (...) epoch=<e> hash=<blake2b-256 of
+  the enacted parameter array> rebuild held=<n>-><m> took=<ms> ms; minFee ... maxTxExUnits ...
+  coinsPerUTxOByte ...` at boot (epoch 0, before the re-fold), and again at each change (the
+  re-fold replays the historical ones). The rebuild runs on the fold thread under the RATIFY
+  monitor's lock; a leader slot during it forges an empty body.
+- The window before the first block of an enacting epoch: from the epoch's wall-clock start until
+  its first block is folded the mempool still judges under the previous epoch's values (as upstream:
+  its tip is still in the old epoch). A tx valid only under the new values is refused there and is
+  admitted when resubmitted after the first block; one the new values make invalid is dropped by the
+  rebuild at the first block; bean's own forge in the window signs an empty body (ledger behind the
+  forge epoch).
+- A parameter set that does not decode is logged at ERROR (`❌ PPARAMS-SOURCE ... do not decode`) and
+  the mempool keeps the previous set; a change the mempool cannot take (not under full validation)
+  is logged and retried at the next boundary.
+- Metrics: `bean_fromgenesis_pparams_changes_total`, `bean_fromgenesis_pparams_epoch`,
+  `bean_fromgenesis_pparams_decode_failures_total` (must be 0),
+  `bean_fromgenesis_pparams_not_applied_total`, `bean_fromgenesis_pparams_last_rebuild_nanos`,
+  `bean_fromgenesis_pparams_rebuild_nanos_total`.
+- Ranking-block execution budget (H1, count first, then flip): a from-genesis producer has no block
+  validator, so a phase-2 verdict that differed from Haskell's would sign an invalid ranking block.
+  Until that is counted, script-bearing txs stay OUT of its ranking blocks (execution budget 0; they
+  go to the EB overflow, which the network's voters judge before certifying), while the mempool
+  judges them under the network's parameters. `-Dcardano.bean.fromgenesis.rbPlutus=true` allows
+  them (the network's maxBlockExUnits). Boot line (producer): `⚒️ from-genesis RB packing:
+  script-bearing txs kept OUT of ranking blocks ...`.
+- The phase-2 differential that gates that flip, on the B4 shadow: every script-bearing admission
+  verdict (admitted, `phase-2 script validation failed`, `phase-2 evaluation error`) is compared with
+  what the network then carries: a tx in an adopted ranking block (its `invalid_transactions` marks
+  a script failure) or in a certified EB closure (valid: every W42 voter applies the closure with
+  `applyTx ... Intervene`, scripts run, before it votes; ouroboros-consensus `2416493b`
+  `LeiosVoting.hs` `validateEbClosure`). The network's producers and voters (Haskell) are the
+  oracle. The bad case, bean admitting what the network refuses, mostly does NOT come back as a
+  carried-invalid tx: a Dijkstra mempool tx cannot declare `is_valid = false` (cardano-ledger
+  `9df9f98c` `decodeDijkstraTopTx`) and a Haskell mempool refuses a failing script, so the tx is
+  simply never carried. That is `admitted_never_carried`: a script tx bean admitted that left its
+  mempool (expiry, eviction, capacity, a double spend) with no adopted block carrying it. Leaving is
+  provisional (a Haskell node that still holds the tx may carry it later, as a rollback drop showed):
+  the txid is parked (`bean_phase2_differential_pending_departed` gauge, bounded at 16384, oldest
+  finalised first, `_pending_capped_total`) and counted only when no adopted block carried it within
+  `-Dcardano.bean.phase2.differential.neverCarriedHorizonSlots` slots (default 4200); carried inside
+  the horizon it counts `agree` instead, each txid once. The first
+  20 are logged (`[phase2-differential] ADMITTED_NEVER_CARRIED tx=...`) for triage. Metrics
+  `bean_phase2_differential_total{outcome="agree|dangerous|safe_direction|admitted_never_carried"}`,
+  `bean_phase2_differential_unseen_total`, `_recarried_total` (carried again after a rollback, not
+  counted twice), `_book_evicted_total`, `bean_phase2_differential_judged_total{verdict}`; one
+  `PHASE2-DIFFERENTIAL epoch=<e> ...` line per epoch. Fed by the multi-peer prune sink (with EB
+  closures) and the single-peer follow (ranking blocks).
+- Optional direct oracle, OFF by default: `-Dcardano.bean.phase2.oracle.socket=<unix socket>` with
+  `-Dcardano.bean.phase2.oracle.magic=<magic>` submits every script-bearing tx the mempool judged to
+  that Haskell node over LocalTxSubmission (a real submission: an accepted tx enters its mempool) and
+  crosses its verdict with bean's: `bean_phase2_oracle_total{cross="agree_valid|agree_invalid|
+  bean_admits_node_refuses|bean_refuses_node_admits|node_lacks_inputs"}`, `_dropped_total`, `_failures_total`,
+  `_timeouts_total` (no reply within `-Dcardano.bean.phase2.oracle.timeoutMs`, default 10000; the
+  connection is closed and reopened), `_connect_failures_total`, `_backoff_skipped_total` (1 s..60 s
+  backoff after either; failure logs rate limited to one per 60 s); the
+  first 20 disagreements are logged with the node's reason (hex CBOR; an already-held or spent-input
+  tx is refused too, so triage the reason). `node_lacks_inputs` is a refusal that says only that the
+  node lacks the tx's inputs (its parent was not carried there yet under congestion): the era-7
+  reason is `AllInputsAreSpent` (`818207818103`), or a `BadInputsUTxO` whose other failures are all
+  consequences of the missing input (value-not-conserved, insufficient collateral, incorrect total
+  collateral, scripts-not-paid); anything else, or any decode doubt, stays a disagreement. Such a tx
+  is re-submitted once after `-Dcardano.bean.phase2.oracle.retryDelayMs` (default 20 min, 0 = off;
+  256 queued at most; `_retries_scheduled_total`, `_retries_dropped_total`,
+  `_retries_still_lacking_total`) and the retry's verdict is counted as its own cross. The
+  differential counts each txid `admitted_never_carried` at most once. For magic 164 the darwin-5 reference node is the
+  candidate (reach its socket by an operator tunnel; nothing here wires a host).
+- Flip criterion for `rbPlutus`: over at least 3 consecutive epoch boundaries, a large `agree` from
+  network blocks and certified closures, `dangerous` = 0 and `safe_direction` = 0, AND
+  `admitted_never_carried` near 0 with every sampled entry triaged to a non-script cause (and, when
+  the oracle runs, `bean_admits_node_refuses` triaged to already-held / spent inputs only). Not
+  `dangerous = 0` alone: that count cannot see the bad case. Then the owner flips. A ranking block
+  bean forged itself is not evidence: keep the flag off while counting.
+- `-Dcardano.bean.fromgenesis.pparams=genesis-scalars` is the explicit override back to the old
+  frozen posture (the shelley-genesis scalars plus the reference-script caps). Then, and on any
+  from-genesis boot whose network parameters cannot be built, the boot logs `⚠️ PPARAMS-SOURCE
+  from-genesis mempool: source=genesis-scalars (frozen ...) because <reason>`.
+
 ## From-genesis parameter shadow (B1)
 
 A from-genesis boot of a chain born in the Dijkstra era (shelley-genesis protocol major 12, a 24-key
 `dijkstra-genesis.json`) builds the 54 initial parameters from `shelley-genesis.json`,
 `alonzo-genesis.json`, `conway-genesis.json` and `dijkstra-genesis.json` (all beside the shelley
 genesis; `alonzo-genesis.json` is read only for this) and compares them with what the mempool, the
-RATIFY monitor, N2C, the Leios schedule and the reference-script cap schedule use. It only logs and
-counts. Nothing reads its result.
+RATIFY monitor, N2C, the Leios schedule and the reference-script cap schedule use. The shadow only
+logs and counts; the mempool runs on the same state (section above), and is compared with its
+enacted view.
 
 - `-Dcardano.bean.genesisparams.shadow=false` switches it off (default on).
 - It assumes every hard fork happens at epoch 0: bean does not read `Test*HardForkAtEpoch`. Any other
   chain logs `GENESIS-PARAMS not built: <reason>`.
-- Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=14
-  ...` at boot; `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
+- Log: `GENESIS-PARAMS: built=1 width=54 ... disagreements at genesis ratify=4+23absent mempool=0
+  ...` at boot (`mempool=14` under the `genesis-scalars` override); `[genesis-params] DISAGREE consumer=<c> key=<k> (<name>) epoch=<e>: b1=<v>
   consumer=<v>` when a (consumer, key) first differs or its two values change (a repeat of the same two values is not logged again: during the boot re-fold it is folded into one
   `re-fold:` summary line per consumer and key when the re-fold ends; a difference that goes away is
   logged once as `now agrees`); `[genesis-params] key <k> (<name>) enacted
@@ -544,16 +1041,17 @@ counts. Nothing reads its result.
 
 ## Mempool parameter shadow (B4, count only)
 
-On a from-genesis boot (the same boot that builds B1) the mempool admits transactions under the
-shelley-genesis scalars, which leave 14 parameters at 0 or empty (min-UTxO, prices, the reference-script
-fee, ExUnits caps, collateral, value size, governance deposits, cost models). The shadow counts what
-the mempool ADMITS that it would reject if it ran on B1's parameters. Admission does not change: the
-mempool offers each first-time admission verdict to a bounded queue, and a daemon thread
-(`mempool-param-shadow`) judges it. Nothing reads the result. The flip of the mempool onto B1 is a
-separate owner decision taken on these counts.
+The shadow counts what the from-genesis mempool ADMITS that it would reject if it ran on B1's
+parameters. Since the mempool runs on B1 by default (OWNER 2026-11-02, section above) its
+would-reject counts should stay 0; they measure something only under the `genesis-scalars`
+override, where the mempool admits under the shelley-genesis scalars, which leave 14 parameters at 0
+or empty (min-UTxO, prices, the reference-script fee, ExUnits caps, collateral, value size,
+governance deposits, cost models). Admission does not change: the mempool offers each first-time
+admission verdict to a bounded queue, and a daemon thread (`mempool-param-shadow`) judges it.
+Nothing reads the result.
 
 - `-Dcardano.bean.mempool.paramshadow=false` switches it off (default on). Boot line:
-  `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=off
+  `MEMPOOL-PARAM-SHADOW armed: view=enacted evaluator=probe queue=4096 sample=1 phase2=inclusion-differential
   origin-split=on`, or `MEMPOOL-PARAM-SHADOW not armed: <reason>` (switched off, a boot that did not
   arm the mempool from genesis, no B1).
 - `-Dcardano.bean.mempool.paramshadow.sample=N` judges one tx in N (default 1). A sampled run cannot
@@ -563,7 +1061,7 @@ separate owner decision taken on these counts.
 - Rules (metric label `rule`): `min_utxo`, `value_size`, `min_fee_script`, `min_fee_refscript`,
   `ex_units_tx`, `collateral_percent`, `collateral_inputs`, `script_integrity`,
   `gov_proposal_deposit`, `drep_deposit`, `deposit_conservation`; controls that must stay 0:
-  `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged (B5). A tx the
+  `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged by these rules (B5; G and B1 are the same set now, so it would compare a verdict with itself): it is counted against the network instead (the phase-2 differential above). A tx the
   Dijkstra seam judges (hierarchy, guard, PlutusV4) or one refused before its reference scripts were measured, is skipped (`skipped{reason="unmeasured"}`). An admitted tx with a rule failing under both the mempool's parameters and B1 is a probe artefact (the probe has no cert state): `probe_disagrees_total{rule}`, not a would-reject.
 - Log: the first 5 examples per rule and origin, `[mempool-param-shadow] WOULD-REJECT rule=<r> tx=<id>
   epoch=<e> origin=<local|relayed> real=ADMITTED g=pass b1=<reason>` (and `WOULD-ADMIT`), and one
@@ -590,6 +1088,107 @@ separate owner decision taken on these counts.
   first scrapes after that reload.
 - Local A/B: `B4_BENCH=1 nix develop -c gradle :node-app:test --tests '*B4AdmissionBenchTest*'`
   (about 8 minutes, prints and writes the table to `B4_BENCH_OUT`); it self-skips without `B4_BENCH`.
+
+## RATIFY-enact shadow (count, then flip)
+
+On a snapshot boot (mainnet, preview, preprod) without `-Dcardano.bean.ratify.enact=true`, the
+RATIFY monitor's enacted parameters reach the served pparams (N2C `GetCurrentPParams`), the block
+validator, the mempool and the forge only for the protocol major. The other parameters stay at the
+snapshot's values. With the flag the whole array is applied (and σ takes the reward parameters).
+The flag is to become the default only after this shadow shows zero disagreements with the chain
+over at least 3 consecutive epoch boundaries.
+
+At each boundary the shadow records the array the flag would apply (the array the monitor hands its
+enact consumer), whether it decodes as the flag's sink decodes it, the positions whose value differs
+from the served array (`flip_changes`: what the flip changes today; positions that differ only in
+encoding, such as an indefinite against a definite cost-model list, are listed apart as
+`encoding_only`), the enacted and expired ids, the enacted roots, the committee, the constitution's
+guardrails and the treasury of the boundary's freeze. It then judges every adopted Conway block of
+that epoch against that array. Nothing reads its result: the enactment is unchanged (major only
+unless the flag is set).
+
+- `-Dcardano.bean.ratify.shadow=false` switches it off (default on). Boot line:
+  `RATIFY-ENACT-SHADOW armed: ratify.enact=<flag> served=n2c evidence=... csv=<path>`, or
+  `RATIFY-ENACT-SHADOW not armed: <reason>`.
+- `-Dcardano.bean.ratify.shadow.csv=<path>` sets the CSV path (default `<db>/ratify-enact-shadow.csv`).
+- Chain evidence, per transaction of an adopted block (each block passed the network's own rules):
+  - `cost_models` (exact, per language): the shadow's cost models reproduce a Plutus transaction's
+    `script_data_hash` for some language set, which confirms those languages. `mismatch` counts only
+    when the served cost models reproduce it and the shadow's do not; `unresolved` is neither
+    reproducing it. A transaction without redeemers binds no cost model and is not counted.
+  - `deposits` (exact, per parameter): Conway stake registrations, DRep registrations and proposals
+    (valid transactions) declare exactly `keyDeposit`, `dRepDeposit` and `govActionDeposit`.
+  - `bounds` (one-sided): fee at least `minFeeA * size + minFeeB` plus the execution-unit price; size,
+    execution units and collateral inputs within their caps. A violation that the served array shares
+    is counted as `control` (a probe artefact); without a served array a violation is `unresolved`.
+    A too-loose shadow is not seen.
+- Only `keyDeposit`, `costModels`, `govActionDeposit` and `dRepDeposit` can be confirmed in the node.
+  Every other changed key, including the one-sided ones, is listed as `offline_only` and is
+  confirmed only by the offline check.
+- Log at each boundary: `RATIFY-ENACT-SHADOW boundary epoch=<e> slot=<s> pparams=<hash> pv=<m.n>
+  enacted=<n> expired=<n> flip_changes=<keys|none> offline_only=<keys|none> encoding_only=<keys|none>
+  treasury=<t> committee=<hash> constitution=<guardrails|none|unknown> decode=ok`.
+- Log when an epoch closes (at the next boundary): `RATIFY-ENACT-SHADOW epoch=<e> verdict=<v>
+  cost_models=<v>(match/mismatch/unresolved) deposits=<v>(agree/disagree)
+  bounds=<v>(ok/violation/control/unresolved) decode=ok blocks=<n> txs=<n> undecoded_blocks=<n>
+  dropped=<n> flip_changes=<keys> uncovered=<keys|none> pparams=<hash> clean_epochs=<n>`, WARNING with
+  up to 5 `[ratify-enact-shadow]` examples when it disagrees. A boundary the monitor did not tally
+  logs `RATIFY-ENACT-SHADOW epoch=<e> SKIPPED`.
+- Epoch verdict: `disagree` if any component disagrees or the array does not decode; else
+  `unresolved` if a cost model or a bound was unresolved, or a block of the epoch was dropped or
+  undecodable; else `agree` when there is exact evidence (cost models or deposits) AND every changed
+  key the node can confirm was confirmed in that epoch (each changed cost-model language by a
+  reproduced Plutus hash using it, each changed deposit by a declaration; `uncovered` names the ones
+  that were not); else `unobserved`.
+- `clean_epochs` is strict: it counts consecutive `agree` epochs. Any other verdict, a skipped
+  boundary or a gap in the epochs resets it to 0.
+- Metrics (`bean_ratify_enact_shadow_`): `enabled`, `disabled`, `ratify_enact`, `boundaries_total`,
+  `skipped_boundaries_total`, `rolled_back_epochs_total`, `decode_failures_total`,
+  `epochs_total{verdict}`, `component_epochs_total{component,verdict}`,
+  `evidence_total{check,result}`, `clean_epochs`, `last_disagree_epoch`, `last_closed_epoch`,
+  `flip_changes_keys`, `flip_change_epochs_total`, `flip_offline_only_epochs_total`,
+  `uncovered_epochs_total`, `encoding_only_epochs_total`, `blocks_judged_total`,
+  `blocks_skipped_total{reason}`, `dropped_total`, `errors_total`, `queue_depth`, and the cost
+  counters `tap_nanos_total` and `boundary_tap_nanos_total` (follow thread),
+  `worker_block_nanos_total` and `worker_boundary_nanos_total` (worker). Counters are cumulative:
+  read marginal rates between scrapes.
+- The worker holds at most 256 blocks. A drop is charged to the epoch whose block was dropped (the
+  count is read on the follow thread at each boundary) and leaves that epoch `unresolved`. A
+  rollback inside an epoch keeps the evidence of the rolled-back blocks (each passed the rules of the
+  node that made it); a rollback below the open epoch discards that epoch, and the re-crossing records
+  it again.
+- A diagnostic never takes the node down: any throwable in the shadow except a `VirtualMachineError`
+  (out of memory, stack overflow, internal error) disables it, logs `RATIFY-ENACT-SHADOW disabled`
+  at ERROR with the stack, and sets `disabled 1`. The node carries on; the shadow counts nothing more
+  until a restart.
+- CSV: one row per epoch (a re-closed epoch, after a rollback or a restart, replaces its row; a file
+  with another header is moved to `<name>.1`) with the verdicts, the evidence counts, the hashes,
+  `flip_changes`, `flip_changes_columns`, `flip_offline_only`, `flip_encoding_only`, `uncovered`,
+  the enacted ids, the treasury, every parameter in its Koios `epoch_params` column (rationals as
+  `n/d`, cost models as space-separated coefficients) and the full array as `pparams_cbor`.
+- Offline check against Koios (run by an operator, never by the node):
+  `make ratify-shadow-check CSV=<db>/ratify-enact-shadow.csv NET=<mainnet|preprod|preview>`
+  (`KOIOS_DIR=<dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and `proposal_list.json`
+  instead; tests: `make ratify-shadow-check-test`). Per epoch it prints `AGREE`, `DISAGREE` (a
+  compared column or the enacted ids differ) or `UNCHECKED` (nothing differs, but a column the flip
+  changes was not compared), with the differing columns and every parameter column Koios did not
+  return as `unchecked=`. Cost models are matched by language key, never by dict order. Exit 0 all
+  agree, 1 a disagreement, 3 an unchecked epoch. The treasury compare is a lead, not a verdict: the
+  CSV's treasury is the boundary freeze's.
+- Truth source per network. Mainnet, preview, preprod: no Haskell node is wired for an automatic
+  comparison; the in-node chain evidence above plus the offline Koios check. magic-164 (Leios):
+  Dijkstra blocks are not judged (`blocks_skipped_total{reason="not_conway"}`) and `cardano-cli`
+  cannot query a Dijkstra ledger, so only the CSV is checked there; the flag does not apply to a
+  from-genesis boot (no served state; boot line `served=none`).
+- Cost, measured locally (laptop; `RatifyEnactShadowTest`, mainnet block 12760446, 29 txs, 11
+  Plutus, 50 runs, both cost-model sides unresolved, so every language subset was tried): follow
+  thread about 7 us per block (copy and enqueue), worker about 5.8 ms per block, about 0.7 ms per
+  boundary. Not measured on a live node yet: read the cost counters from the first scrapes.
+- **Flip criterion.** `clean_epochs >= 3` (strictly consecutive `agree` epochs); in those epochs
+  `dropped_total`, `decode_failures_total`, `skipped_boundaries_total` and `disabled` unchanged and
+  every `evidence_total{result=~"mismatch|disagree|violation"}` unchanged; and
+  `make ratify-shadow-check` `AGREE` (exit 0) for the same epochs, which also covers every
+  `offline_only` key. The flip itself is an owner decision.
 
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 

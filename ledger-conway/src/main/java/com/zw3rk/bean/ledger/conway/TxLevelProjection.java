@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
  *   <li><b>Order</b> — sub levels run FIRST, sequentially, in CBOR wire order, then the parent
  *       ({@code Dijkstra/Rules/Ledger.hs:373-387}, {@code Rules/SubLedgers.hs:128-135}). Depth is
  *       exactly two: a {@code sub_transaction_body} carries no key 23.
- *   <li><b>Identity</b> — a sub level's outputs key under the <b>SUB body's own</b> {@link #txId},
+ *   <li><b>Identity</b> — a sub level's outputs key under the <b>SUB body's own</b> {@code txId},
  *       never the parent's ({@code Rules/SubUtxo.hs:268} → {@code Shelley/Rules/Utxo.hs:621} →
  *       {@code State/UTxO.hs:158} → {@code Core.hs:656}: {@code txouts} hashes the level's own
  *       annotated body). Getting this wrong is a silent chain divergence that only surfaces when

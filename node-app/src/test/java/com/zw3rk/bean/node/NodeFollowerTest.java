@@ -219,10 +219,15 @@ final class NodeFollowerTest {
             List.of(
                 new ConwayBlockBody.BlockTransaction(
                     tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true)));
-    NodeFollower.pruneMempool(mempool, block);
+    mempool.setCurrentSlot(31L); // as adoptDecodedBlock does before the prune
+    NodeFollower.pruneMempool(mempool, block, 31L);
 
     assertEquals(0, mempool.size(), "the confirmed transaction is pruned");
     assertFalse(mempool.hasTx(txId), "and is no longer held");
+    // Recorded under the confirming block's slot (31), not the judged slot (32): a rollback to
+    // that block itself keeps it drained.
+    assertEquals(0, mempool.reAdmitDrainedAbove(31L), "the block at 31 is still on chain");
+    assertEquals(1, mempool.reAdmitDrainedAbove(30L), "a rollback below it re-admits");
   }
 
   // ---- CONS-3: a fetched block's body must match the header's committed block_body_hash --------
@@ -451,7 +456,9 @@ final class NodeFollowerTest {
     NodeFollower.adoptDecodedBlock(
         chainDb, new RecordingSink(), mempool, null, header, decoded, timer);
 
-    assertEquals(31, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
+    // The tip moved to the adopted block (31); the mempool judges at its successor (tip+1, OWNER
+    // 2026-11-02, as cardano-node's tickLedgerState).
+    assertEquals(32, mempool.currentSlot(), "mempool slot advanced to the adopted block's slot");
     assertEquals(1, timer.count(StageTimer.Stage.MEMPOOL), "mempool maintenance timed once");
     chainDb.close();
   }

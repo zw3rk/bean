@@ -70,6 +70,16 @@ final class ProductionStage {
 
   private ProductionStage() {}
 
+  /**
+   * w44 egress: hand the demo store's first-held closures to the egress credit (inert unless a
+   * scheduled egress policy is installed). Package-visible for the wiring regression.
+   */
+  static boolean egressClosures(
+      LeiosRelayStore store, java.util.function.LongUnaryOperator onsetMillis) {
+    return com.zw3rk.bean.node.egress.EgressFreshBlockSink.attachClosures(
+        store, onsetMillis, System::currentTimeMillis);
+  }
+
   /** The context this stage hands to the stages after it. */
   record Production(
       LeiosRelayStore demoLeiosStore,
@@ -230,6 +240,14 @@ final class ProductionStage {
       // announcing RB — wire the ChainDb tip hash as the selected-tip source.
       leiosProducer.setSelectedTipSupplier(
           () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
+      // rc-2026w44: the vote timing (keys 40/41) is read from the tip's parameters when an EB's
+      // closure arrives, as upstream reads ChainDB.getCurrentLedger on AcquiredEbTxs.
+      leiosProducer.setSelectedTipSlotSupplier(
+          () ->
+              chainDb
+                  .tip()
+                  .map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::slotNo)
+                  .orElse(-1L));
       // WS93: certify only bits that network-adopted certificates in IMMUTABLE blocks prove (the
       // own-bit fix of L-VOTEID). Without a certificate verifier there is no evidence, so this
       // node certifies nothing rather than embed a bean-local bitfield.
@@ -261,6 +279,42 @@ final class ProductionStage {
         foldSinks.ledgerCertVerifier().setCertShadow(certShadow);
         leiosProducer.setCertShadow(certShadow);
       }
+      // Opt-in full-vote certificate embed (default proven = off): the judge is the ledger
+      // committee of the parent's epoch, the same check a peer applies (verifyShadow records no
+      // network evidence).
+      final com.zw3rk.bean.node.leios.LeiosCertEmbed certEmbed =
+          com.zw3rk.bean.node.leios.LeiosCertEmbed.fromProperties(System::getProperty);
+      leiosProducer.setCertEmbed(certEmbed);
+      if (foldSinks.ledgerCertVerifier() != null) {
+        final com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier embedVerifier =
+            foldSinks.ledgerCertVerifier();
+        leiosProducer.setFullCertVerifier(
+            new EbFoldingBlockSink.CertVerifier() {
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(byte[] cert, byte[] parent) {
+                return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+              }
+
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] cert, byte[] parent, long parentSlot) {
+                return embedVerifier.verifyShadow(cert, parent, parentSlot);
+              }
+            });
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🏅 cert: certShadow={0} {1}",
+          com.zw3rk.bean.node.leios.LeiosProducerService.CERT_SHADOW,
+          certEmbed.bootLine());
+      // E35: the network's certificates are the adaptive EB cap's primary signal.
+      if (foldSinks.ledgerCertVerifier() != null) {
+        foldSinks.ledgerCertVerifier().setCertifiedListener(leiosProducer::onNetworkCertificate);
+        // w44 adaptive endorsements: the certificate's signers widen bean's view of the voters.
+        foldSinks
+            .ledgerCertVerifier()
+            .setSignersListener(leiosProducer::onNetworkCertificateSigners);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
@@ -277,6 +331,7 @@ final class ProductionStage {
             ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, leiosParams)
             : null;
     if (voteLedger != null) {
+      voteLedger.setDeadlineSource(leiosProducer::voteDeadlineSlot); // the gate's governed window
       leiosProducer.setVoteAccounting(voteLedger);
       LOG.log(System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
     }
@@ -311,6 +366,9 @@ final class ProductionStage {
       // subscriber reads neither.
       demoLeiosStore.setOfferLead(
           () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+      // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
+      // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
+      egressClosures(demoLeiosStore, FollowSinkStage.egressOnsetMillis(bootConfig));
     }
     // B3.4b: publish the demo store to the EB-fold source — the dedicated EB fetch (below)
     // deposits
@@ -338,6 +396,11 @@ final class ProductionStage {
         demoLeiosStore == null
             ? null
             : (serveFull ? demoLeiosStore : demoLeiosStore.votesOnlyLayer()));
+    if (demoLeiosStore != null) {
+      // Backhaul replay: an own announcement is re-offered on a reconnect only while its RB is
+      // still in our chain (not an orphan).
+      demoLeiosStore.setReplayRbOnChain(chainDb::contains);
+    }
     if (demoLeiosStore != null && serveFull) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -477,10 +540,7 @@ final class ProductionStage {
               // multi-peer follow isn't up yet ⇒ the veto fails open, exactly like the partition
               // watch.
               cfg.aheadForkVetoMode(),
-              () -> {
-                MultiPeerFollower f = followerRef.get();
-                return f != null ? f.lastNetworkDeliveryStamp() : null;
-              },
+              followerRef::get, // the follower is the DeliveryDroughtView (null ⇒ fail open)
               () -> {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.activeSlotsPerSecond() : 0.0;

@@ -146,6 +146,9 @@ public final class Mempool {
    */
   private final TraceThrottle atCapEvictTraces = new TraceThrottle();
 
+  /** Prompt expiry eviction summary lines ({@code EVICT(expired)}); one per pass that removed. */
+  private final TraceThrottle expiryEvictTraces = new TraceThrottle();
+
   /**
    * Single-victim capacity eviction trace lines (tx-count cap, byte-budget pressure). One per
    * evicted transaction. A <em>local-origin</em> victim is never throttled — losing a submitted
@@ -466,6 +469,37 @@ public final class Mempool {
      */
     public Optional<byte[]> standaloneCbor() {
       return Optional.ofNullable(standalone());
+    }
+
+    /**
+     * The byte length an EB closure serves for this transaction, without copying it: under the
+     * block-inclusion form ({@code blockInclusion}, W42) the length of {@link
+     * TxEnvelope#blockInclusionOf} of the standalone bytes, else the standalone length itself. A
+     * definite 3-element envelope gains the one-byte {@code is_valid} flag; a definite 4-element
+     * one only moves it. Any other head (an indefinite list) is spliced to measure it, and an
+     * envelope the splice refuses is charged one byte more than its length (an upper bound: the
+     * splice never grows a valid envelope by more). A validation-only tx (no standalone bytes) is
+     * charged {@link #size()}; the EB never serves it.
+     */
+    public long closureSize(boolean blockInclusion) {
+      if (standalone == null || standalone.length == 0) {
+        return size;
+      }
+      if (!blockInclusion) {
+        return standalone.length;
+      }
+      int head = standalone[0] & 0xFF;
+      if (head == 0x83) {
+        return standalone.length + 1L;
+      }
+      if (head == 0x84) {
+        return standalone.length;
+      }
+      try {
+        return TxEnvelope.blockInclusionOf(standalone).length;
+      } catch (RuntimeException malformed) {
+        return standalone.length + 1L;
+      }
     }
 
     /**
@@ -1572,6 +1606,8 @@ public final class Mempool {
     // WS54/M2: the WS43 drift the no-op fast path must not certify a held set under — see
     // pruneConfirmedFast's arm-and-decline block.
     MAJOR_DRIFTED,
+    // Unreachable since "align to tip+1" (OWNER 2026-11-02): Origin judges at slot 0, so the judged
+    // slot is never negative. Kept as a guard, and so the counter partition keeps its labels.
     NEGATIVE_SLOT,
     ACCOUNT_RELEVANT,
     TTL_MIN_TRIPPED,
@@ -1869,20 +1905,19 @@ public final class Mempool {
   private Map<Transaction.Input, UtxoEntry> validationBase;
 
   /**
-   * The tip slot, advanced by the follow loop on each adopted block; -1 until the first tip. Used
-   * as the validity-interval slot only when no wall-clock source is wired (see {@link
-   * #wallClockSlot}).
+   * The tip slot, advanced by the follow loop on each adopted block; -1 at Origin (the empty chain,
+   * {@link #ORIGIN}) and before the boot seeds the tip. The slot every slot-judged rule uses is
+   * derived from it by {@link #tickedSlot} (upstream: the successor of the tip).
    */
   private long currentSlot = -1;
 
   /**
-   * A wall-clock slot source for validity-interval admission (TX-4). cardano-node's mempool ticks
-   * the ledger to the <em>current</em> (wall-clock) slot, not the chain tip, so a transaction's
-   * {@code [invalid_before, invalid_hereafter)} is judged against now — otherwise a follower
-   * lagging the tip would admit transactions already expired network-wide and reject ones whose
-   * start slot has passed in real time. When set, the effective slot is {@code max(tipSlot,
-   * wallClock)} (never below the tip, in case of clock skew). Null on paths with no reliable
-   * wall-clock-to-slot mapping (e.g. mainnet's Byron slot offset), which fall back to the tip slot.
+   * TX-4 test seam, no production caller (OWNER 2026-11-02, "align to tip+1"). cardano-node's
+   * mempool does NOT read the wall clock: it judges every transaction against its tip's ledger
+   * state ticked to the successor slot ({@link #tickedSlot}). When a source is wired anyway the
+   * effective slot is {@code max(tickedSlot, wallClock)}, and the E44 prompt expiry eviction
+   * ({@link #evictExpiredLocked}) runs; with none wired (every boot) that eviction is inert and an
+   * expired transaction leaves at the next adopted block, as upstream.
    */
   private java.util.function.LongSupplier wallClockSlot;
 
@@ -2707,6 +2742,17 @@ public final class Mempool {
   }
 
   /**
+   * The protocol parameters the published forge view was judged under, or {@code null} before full
+   * validation. Lock-free (the forge must not take this monitor, T22). While a rebuild is owed this
+   * is still the previous set, which is what the published (withheld) view was judged under. The
+   * from-genesis forge sizes its block body from it, so packing and admission share one source.
+   */
+  public ProtocolParams publishedProtocolParams() {
+    ForgeValidationSources sources = forgeValidationSources;
+    return sources == null ? null : sources.pparams();
+  }
+
+  /**
    * X45: {@link #forgeValidationState()} for a block forged at {@code slot}, carrying that slot's
    * epoch, so the forge re-check judges a declared {@code current_treasury_value} against the
    * treasury in force in the block's own epoch ({@link ForgeRetention#retainForgeable}). Upstream
@@ -2794,6 +2840,31 @@ public final class Mempool {
 
   public boolean reorgInFlight() {
     return reorgInFlight;
+  }
+
+  /**
+   * True while the open adoption bracket is known to be a pure forward extension: the chain store
+   * has already switched to the branch, and the bracket's rollback was a no-op at exactly the point
+   * this mempool was reconciled with, so no derived state is being rolled back. Qualifies {@link
+   * #reorgInFlight()} for the forge's empty-body decision only: the chain is moving forward and
+   * only the mempool lags, which is the case the empty body exists for. It does not mean readiness
+   * will come back sooner, so the E27 wait still keys on {@link #reorgInFlight()}. Published by the
+   * prune sink, cleared on any rollback of derived state, at the end of the batch and when the scope
+   * closes.
+   *
+   * <p>"Forward" is judged against this mempool's reconciled point, not the chain store: when the
+   * store displaces a block bean forged but had not yet self-adopted (the sinks still sit at its
+   * parent), the switch rolls the store back yet counts as forward here. That is safe — the
+   * selected branch is the store's, and the derived state only moves forward.
+   */
+  private volatile boolean forwardAdoptionInFlight;
+
+  public void publishForwardAdoptionInFlight(boolean forward) {
+    this.forwardAdoptionInFlight = forward;
+  }
+
+  public boolean forwardAdoptionInFlight() {
+    return forwardAdoptionInFlight;
   }
 
   /**
@@ -3535,6 +3606,7 @@ public final class Mempool {
         byte[] duplicateTxId = duplicateTxIdOf(rawTxHashHex);
         if (duplicateTxId != null && hasTxLockFree(duplicateTxId)) {
           synchronized (this) {
+            evictExpiredLocked(false); // an expired held copy is not a duplicate to re-accept
             String idHex = HEX.formatHex(duplicateTxId);
             if (accepted.containsKey(idHex)) {
               if (localOrigin && localOriginIds.add(idHex)) {
@@ -3690,6 +3762,9 @@ public final class Mempool {
       Tx preDecoded,
       RuntimeException preDecodeError) {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PREAMBLE); // WS74-B: default-off probe
+    // Prompt TTL eviction: judge the candidate against a held set with nothing expired in it. The
+    // caller's finally republishes the forge snapshot.
+    evictExpiredLocked(false);
     shadowLocalOrigin = localOrigin; // B4: read by validateForAdmission, nothing else
     if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
       return observed(
@@ -4333,42 +4408,7 @@ public final class Mempool {
     Optional<Result> rejected;
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_UNDO);
     try {
-      // 2a. The members' produced outputs vanish: revert each to base visibility.
-      Set<String> removedLevelIds = new HashSet<>(removal.size() * 2);
-      for (String idHex : removal) {
-        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-          byte[] memberId = level.txId();
-          removedLevelIds.add(HEX.formatHex(memberId));
-          int outs = level.outputs().size();
-          for (int i = 0; i < outs; i++) {
-            Transaction.Input out = new Transaction.Input(memberId, i);
-            journal.add(new OverlayRestore(out, overlay.get(out)));
-            overlay.erase(out);
-          }
-        }
-      }
-      // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
-      //     that producer's output (what a fresh replay would put — LedgerValidator.entryOf);
-      //     anything else reverts to base visibility (the base entry shows again, or stays gone
-      //     with the chain). A key produced within the removal set was already handled in 2a.
-      for (String idHex : removal) {
-        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-          for (Transaction.Input in : level.inputs()) {
-            byte[] producerId = in.txIdReadOnly();
-            String producerHex = HEX.formatHex(producerId);
-            if (removedLevelIds.contains(producerHex)) {
-              continue; // an intra-closure or intra-hierarchy spend — erased in 2a
-            }
-            journal.add(new OverlayRestore(in, overlay.get(in)));
-            UtxoEntry surviving = survivingHeldOutput(producerHex, producerId, (int) in.index());
-            if (surviving != null) {
-              overlay.put(in, surviving);
-            } else {
-              overlay.erase(in);
-            }
-          }
-        }
-      }
+      undoOverlayContributions(overlay, removal, journal);
       // 3. Judge the candidate against the reduced overlay (validate() applies its delta on
       //    success, exactly like the fits path). rejectionOf already surfaces an internal
       //    validation error as a Rejected; the catch below covers the undo itself.
@@ -4408,6 +4448,53 @@ public final class Mempool {
     }
     store(tx, txId, localOrigin);
     return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * I6 step 2, shared with the prompt expiry eviction ({@link #evictExpiredLocked}): undo exactly
+   * {@code removal}'s working-overlay contributions, journaling each touched key's prior visible
+   * value into {@code journal}. {@code removal} must still be held and input-closed (every held
+   * reader of a member's output is itself a member, as {@link #collectDependentClosure} builds it).
+   * O(closure inputs + outputs).
+   */
+  private void undoOverlayContributions(
+      OverlayUtxoMap overlay, Set<String> removal, List<OverlayRestore> journal) {
+    // 2a. The members' produced outputs vanish: revert each to base visibility.
+    Set<String> removedLevelIds = new HashSet<>(removal.size() * 2);
+    for (String idHex : removal) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        byte[] memberId = level.txId();
+        removedLevelIds.add(HEX.formatHex(memberId));
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          Transaction.Input out = new Transaction.Input(memberId, i);
+          journal.add(new OverlayRestore(out, overlay.get(out)));
+          overlay.erase(out);
+        }
+      }
+    }
+    // 2b. The members' spends are released: a key produced by a SURVIVING held tx is re-put from
+    //     that producer's output (what a fresh replay would put — LedgerValidator.entryOf);
+    //     anything else reverts to base visibility (the base entry shows again, or stays gone
+    //     with the chain). A key produced within the removal set was already handled in 2a.
+    for (String idHex : removal) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        for (Transaction.Input in : level.inputs()) {
+          byte[] producerId = in.txIdReadOnly();
+          String producerHex = HEX.formatHex(producerId);
+          if (removedLevelIds.contains(producerHex)) {
+            continue; // an intra-closure or intra-hierarchy spend — erased in 2a
+          }
+          journal.add(new OverlayRestore(in, overlay.get(in)));
+          UtxoEntry surviving = survivingHeldOutput(producerHex, producerId, (int) in.index());
+          if (surviving != null) {
+            overlay.put(in, surviving);
+          } else {
+            overlay.erase(in);
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -4626,13 +4713,57 @@ public final class Mempool {
     return true;
   }
 
-  private static boolean touchesPassState(Tx tx) {
+  /**
+   * Whether any level of {@code tx} contributes non-UTxO pass state (certificates, withdrawals,
+   * direct deposits, proposals or votes): such transactions are only valid in the order the
+   * admission pass folded them, so a forge that reorders an EB must keep their relative order.
+   */
+  public static boolean touchesPassState(Tx tx) {
     for (TxLevelProjection.TxLevel level : tx.levels()) {
-      if (touchesPassState(level.conway())) {
+      if (touchesPassState(level.conway()) || carriesAccountBalanceIntervals(level.rawBody())) {
         return true;
       }
     }
     return false;
+  }
+
+  /** Dijkstra body key 26 {@code account_balance_intervals}. */
+  private static final long KEY_ACCOUNT_BALANCE_INTERVALS = 26;
+
+  /** Dijkstra body key 27 {@code starting_account_balance_intervals}. */
+  private static final long KEY_STARTING_ACCOUNT_BALANCE_INTERVALS = 27;
+
+  /**
+   * Whether {@code rawBody}'s top-level map has key 26 or 27. Those intervals are judged against
+   * the reward-account overlay as of the transaction's place in the pass (it already includes the
+   * earlier direct deposits and withdrawals), so such a transaction is order-sensitive pass state
+   * though it has no certificate, withdrawal or deposit of its own. A key scan, never throws: a
+   * missing or malformed body has no such key (the same contract as {@code
+   * TxLevelProjection.foldsAsLevels}).
+   */
+  static boolean carriesAccountBalanceIntervals(byte[] rawBody) {
+    if (rawBody == null) {
+      return false;
+    }
+    try {
+      com.zw3rk.bean.cbor.CborReader r =
+          new com.zw3rk.bean.cbor.CborReader(
+              java.lang.foreign.MemorySegment.ofArray(
+                  com.zw3rk.bean.cbor.TxPartGrammar.normalize(
+                      rawBody, com.zw3rk.bean.cbor.TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indefinite = n < 0;
+      for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+        long key = r.readUInt();
+        if (key == KEY_ACCOUNT_BALANCE_INTERVALS || key == KEY_STARTING_ACCOUNT_BALANCE_INTERVALS) {
+          return true;
+        }
+        r.skipValue();
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
   }
 
   /**
@@ -4670,6 +4801,273 @@ public final class Mempool {
         overlay.remove(restore.key());
       }
     }
+  }
+
+  // ---- Prompt TTL eviction (owner decision 2026-11-02: "fix the gap generally") -----------------
+  //
+  // A held tx whose invalid_hereafter the wall clock has passed used to stay held until the next
+  // revalidation (an adoption): it kept its inputs spent in the working overlay, so a valid new tx
+  // spending the same input was refused BadInputs for up to a whole inter-block gap, and it kept
+  // being diffused. E42 Fix 2 lengthened that window inside the adoption bracket (N3b). Now every
+  // admission first removes what has expired, and a node-side tick (MempoolExpiryTicker) does the
+  // same with no admission traffic. The removal is the one a revalidate at that slot makes for
+  // those txs: each expired tx plus its transitive input-graph dependents, through the I6 overlay
+  // undo and the store funnels.
+
+  /** Kill switch, default ON: {@code -Dcardano.bean.mempool.evictExpiredPromptly=false}. */
+  public static final String EVICT_EXPIRED_PROMPTLY_PROP =
+      "cardano.bean.mempool.evictExpiredPromptly";
+
+  /** The boot-time value of {@link #EVICT_EXPIRED_PROMPTLY_PROP}; the node logs it once. */
+  public static final boolean EVICT_EXPIRED_PROMPTLY_DEFAULT =
+      !"false".equalsIgnoreCase(System.getProperty(EVICT_EXPIRED_PROMPTLY_PROP, "true"));
+
+  /** This mempool's switch; {@link #setEvictExpiredPromptly} is its test seam. */
+  private boolean evictExpiredPromptly = EVICT_EXPIRED_PROMPTLY_DEFAULT;
+
+  // Instrumentation (always counted, under the monitor; the node prints them only under
+  // -Dcardano.bean.mempool.reconcileTimers). The clock is read only when something has expired,
+  // so the nothing-expired check stays a TreeMap.firstKey compare.
+  private long expiryEvictions; // eviction passes that removed at least one tx
+  private long expiryEvictionsByTick; // ... of which the tick (not an admission) ran
+  private long expiryEvictedTxs; // txs removed: expired roots plus their dependents
+  private long expiryEvictNanos; // time spent in passes that found something expired
+  private long expiryDeferredRoots; // expired roots left to the next revalidate (see below)
+  private long expiryScans; // pool scans for expired roots (each one O(pool))
+
+  /**
+   * The deferral floor. An expired root whose closure cannot be removed in place (it touches pass
+   * state, exceeds {@link #MAX_EVICTIONS}, or is already on chain) stays held for the next
+   * revalidate, which drops it with the account cascade the input graph cannot see. Until that
+   * revalidate runs ({@link #revalidationPasses} moves) a new scan is needed only once a bucket
+   * past {@link #expiryDeferredThroughSlot} expires, so a deferred root does not turn every
+   * admission into a pool scan. A scan that finds nothing to remove at all (the buckets say
+   * something expired, the held set disagrees) sets the same floor, for the same reason. {@code
+   * -1}: no floor.
+   */
+  private long expiryDeferredAtPasses = -1;
+
+  private long expiryDeferredThroughSlot;
+
+  /** Test seam for {@link #EVICT_EXPIRED_PROMPTLY_PROP}. */
+  synchronized void setEvictExpiredPromptly(boolean enabled) {
+    this.evictExpiredPromptly = enabled;
+  }
+
+  /**
+   * Remove every held tx whose {@code invalid_hereafter} has passed at the effective slot, with its
+   * dependents — the entry point of the node's slot tick. O(1) when nothing has expired. Returns
+   * the number of txs removed.
+   */
+  public synchronized int evictExpired() {
+    return evictExpiredLocked(true);
+  }
+
+  /**
+   * The prompt expiry eviction, under the monitor. Called first by every admission ({@link
+   * #addLocked}, {@link #admitInternal}, the duplicate fast path) and by {@link #evictExpired}.
+   *
+   * <p><b>What it removes, and why that is exactly the revalidate's removal.</b> A revalidate at
+   * slot {@code now} drops a held tx whose interval check fails at {@code now} (the same {@link
+   * LedgerValidator#expiredAt} comparison, per level, {@code invalid_hereafter} exclusive and
+   * unsigned) and then, in arrival order, every tx that read one of a dropped tx's outputs (spend,
+   * reference or collateral: {@code BadInputsUTxO}). That is the transitive reader closure over
+   * {@link #watchedInputRefs}, built by {@link #collectDependentClosure}. The I6 soundness argument
+   * (see {@link #admitAtCapShedOldest}) then says removing that closure in place leaves every other
+   * verdict, and the overlay, as a fresh replay would have them, PROVIDED no member contributes
+   * account/cert/gov pass state and no member is already on chain. A root whose closure fails
+   * either premise is not touched here (counted in {@link #expiryDeferredRoots}); the next
+   * revalidate drops it with the cascade only a full pass can see. Removing nothing is the old
+   * behaviour, so the deferral is never wrong, only late.
+   *
+   * <p>The on-chain refusal covers the window in which a block has been folded into the live base
+   * but the prune sink has not drained it yet (a reorg bracket, or the composite sink between the
+   * UTxO fold and the prune): there a held tx's outputs are already base entries, its dependents
+   * stay valid, and the drain, not this, must remove it.
+   *
+   * <p>Only with a wired wall clock ({@link #setWallClockSlot}), which since OWNER 2026-11-02
+   * ("align to tip+1") is the test seam only: on every boot this is inert, because validity is
+   * judged at the successor of the tip like upstream and no clock is read. The effective slot then
+   * moves only with an adopted block, and the prune and revalidate that follow it remove the same
+   * txs; evicting first, in the window between the slot advance and
+   * the prune, could take a tx the folded block carried but has not yet been drained (all outputs
+   * spent, or none, so {@link #anyOnChain} cannot see it) and leave it out of the re-admit buffer.
+   * With a wall clock that loss is moot: a re-admit is judged at a slot at or past the wall clock,
+   * where the tx is expired anyway.
+   *
+   * <p>Relaxed mode (no validator) judges no validity interval on revalidate either, so this is a
+   * no-op there. The forge's scratch re-judge never calls it, so forge semantics are unchanged.
+   * Inside a reorg bracket it runs as anywhere else: it only removes what the bracket's own
+   * deferred revalidate (E42 Fix 2) would remove, and it does not count as that revalidate.
+   */
+  private int evictExpiredLocked(boolean tick) {
+    if (!evictExpiredPromptly || wallClockSlot == null || expiryBuckets.isEmpty()) {
+      return 0; // off, no wall clock (the next block's revalidate does it), or nothing bounded
+    }
+    long now = effectiveSlot();
+    if (now < 0 || now < expiryBuckets.firstKey()) {
+      return 0; // nothing held has expired: the O(1) admission path
+    }
+    if (expiryDeferredAtPasses == revalidationPasses) {
+      Long next = expiryBuckets.higherKey(expiryDeferredThroughSlot);
+      if (next == null || now < next) {
+        return 0; // only deferred roots have expired since the last scan
+      }
+    }
+    if (!fullValidation || validator == null || !(working instanceof OverlayUtxoMap overlay)) {
+      return 0; // relaxed mode: the revalidate judges no validity interval
+    }
+    long started = System.nanoTime();
+    expiryScans++;
+    LinkedHashSet<String> removal = new LinkedHashSet<>();
+    int deferred = 0;
+    for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
+      String idHex = entry.getKey();
+      if (removal.contains(idHex) || !expiredAt(entry.getValue(), now)) {
+        continue;
+      }
+      LinkedHashSet<String> closure = new LinkedHashSet<>();
+      if (collectDependentClosure(idHex, closure) && !anyOnChain(closure)) {
+        removal.addAll(closure);
+      } else {
+        deferred++;
+      }
+    }
+    expiryDeferredRoots += deferred;
+    if (deferred > 0 || removal.isEmpty()) {
+      // Something expired stays held (deferred), or the scan found nothing the buckets promised:
+      // either way a rescan before a newer bucket expires (or a revalidate) would find the same.
+      expiryDeferredAtPasses = revalidationPasses;
+      expiryDeferredThroughSlot = now;
+    } else {
+      expiryDeferredAtPasses = -1;
+    }
+    if (removal.isEmpty()) {
+      expiryEvictNanos += System.nanoTime() - started;
+      return 0;
+    }
+    List<OverlayRestore> journal = new ArrayList<>();
+    try {
+      undoOverlayContributions(overlay, removal, journal);
+    } catch (RuntimeException e) {
+      // Never commit a half-undone overlay: restore it and leave the removal to the revalidate.
+      restoreOverlay(overlay, journal);
+      expiryDeferredAtPasses = revalidationPasses;
+      expiryDeferredThroughSlot = now;
+      expiryEvictNanos += System.nanoTime() - started;
+      if (TRACE) {
+        trace("EVICT(expired) undo failed, left to the next revalidate: " + e.getMessage());
+      }
+      return 0;
+    }
+    for (String idHex : removal) {
+      Tx evicted = removeAccepted(idHex);
+      boolean wasLocal = localOriginIds.remove(idHex);
+      diffusedIds.remove(idHex);
+      unstampAdmitted(idHex);
+      bytes -= evicted.size();
+      if (TRACE && (wasLocal || relayedDropTraces.due())) {
+        trace("DROP-ON-EXPIRY txid=" + shortId(idHex) + " slot=" + now);
+      }
+    }
+    refreshForgeSnapshot(); // T22: publish the shrunk held set to the lock-free forge reader
+    expiryEvictions++;
+    if (tick) {
+      expiryEvictionsByTick++;
+    }
+    expiryEvictedTxs += removal.size();
+    expiryEvictNanos += System.nanoTime() - started;
+    if (TRACE && expiryEvictTraces.due()) {
+      trace(
+          "EVICT(expired) evicted="
+              + removal.size()
+              + " deferredRoots="
+              + deferred
+              + " slot="
+              + now
+              + (tick ? " (tick)" : " (admission)")
+              + " size→"
+              + accepted.size());
+    }
+    return removal.size();
+  }
+
+  /** Whether any level of {@code tx} has expired at {@code now} — revalidate's interval check. */
+  private static boolean expiredAt(Tx tx, long now) {
+    for (TxLevelProjection.TxLevel level : tx.levels()) {
+      if (LedgerValidator.expiredAt(level.conway().validityInterval(), now)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a member of {@code closure} is already on chain: one of its outputs is a base entry. A
+   * tx id names one body, so a base entry under it means a folded block carried the tx.
+   */
+  private boolean anyOnChain(Set<String> closure) {
+    if (validationBase == null) {
+      return false;
+    }
+    for (String idHex : closure) {
+      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
+        byte[] memberId = level.txId();
+        int outs = level.outputs().size();
+        for (int i = 0; i < outs; i++) {
+          if (validationBase.containsKey(new Transaction.Input(memberId, i))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The prompt expiry eviction's counters since boot, one line: {@code evictions} passes that
+   * removed something ({@code tick} of them from the slot tick), {@code txs} removed, {@code ms}
+   * spent in passes that found an expired tx, {@code scans} of the pool for expired roots, {@code
+   * deferredRoots} left to a revalidate (counted once per scan that left them).
+   */
+  public synchronized String expiryEvictionSummary() {
+    return String.format(
+        "evictions=%d (tick=%d) txs=%d scans=%d ms=%.3f deferredRoots=%d on=%s",
+        expiryEvictions,
+        expiryEvictionsByTick,
+        expiryEvictedTxs,
+        expiryScans,
+        expiryEvictNanos / 1e6,
+        expiryDeferredRoots,
+        evictExpiredPromptly);
+  }
+
+  /** Eviction passes that removed at least one tx (tests). */
+  public synchronized long expiryEvictions() {
+    return expiryEvictions;
+  }
+
+  /** Txs the prompt expiry eviction removed (tests). */
+  public synchronized long expiryEvictedTxs() {
+    return expiryEvictedTxs;
+  }
+
+  /** Expired roots left to the next revalidate (tests). */
+  public synchronized long expiryDeferredRoots() {
+    return expiryDeferredRoots;
+  }
+
+  /** Pool scans for expired roots (tests). */
+  synchronized long expiryScansForTest() {
+    return expiryScans;
+  }
+
+  /**
+   * Test seam: bucket a bound no held tx carries, the drift the anti-rescan floor must absorb.
+   * Never called by product code; the funnels are the only writers of the buckets otherwise.
+   */
+  synchronized void driftExpiryBucketForTest(long slot) {
+    bump(expiryBuckets, slot);
   }
 
   /**
@@ -4771,6 +5169,7 @@ public final class Mempool {
   }
 
   private boolean addLocked(Tx tx, byte[] txId) {
+    evictExpiredLocked(false); // prompt TTL eviction; it republishes the forge snapshot itself
     if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
       return false;
     }
@@ -4870,6 +5269,7 @@ public final class Mempool {
    */
   public synchronized void setCurrentSlot(long slot) {
     this.currentSlot = slot;
+    expiryDeferredAtPasses = -1; // the slot may have moved back: rescan rather than trust the floor
   }
 
   /**
@@ -5016,13 +5416,19 @@ public final class Mempool {
   }
 
   /**
-   * Wire a wall-clock slot source for validity-interval admission (TX-4). Pass a supplier of the
-   * current slot derived from the wall clock; admission then judges validity intervals against
-   * {@code max(tipSlot, wallClock)}, matching cardano-node's mempool. Pass {@code null} to fall
-   * back to the tip slot.
+   * Test seam only: wire a wall-clock slot source, so slot-judged rules run at {@code
+   * max(tickedSlot, wallClock)} and the E44 prompt expiry eviction is live. No boot calls it since
+   * OWNER 2026-11-02 ("align to tip+1"): cardano-node's mempool judges at the successor of its tip
+   * and never reads the clock (ouroboros-consensus {@code 2416493b}, {@code Mempool/Impl/Common.hs}
+   * {@code tickLedgerState}). Pass {@code null} to clear.
    */
   public synchronized void setWallClockSlot(java.util.function.LongSupplier slotSource) {
     this.wallClockSlot = slotSource;
+  }
+
+  /** Whether a wall-clock slot source is wired; the prompt expiry eviction needs one. */
+  public synchronized boolean wallClockWired() {
+    return wallClockSlot != null;
   }
 
   /**
@@ -5066,8 +5472,9 @@ public final class Mempool {
   }
 
   /**
-   * The slot the mempool considers current: the wall-clock slot (clamped to be at least the tip)
-   * when a wall-clock source is wired, else the tip slot, or -1 before any tip is known.
+   * The slot the mempool judges at ({@link #effectiveSlot}): the successor of the tip, the forging
+   * slot on a forge-time scratch mempool. Upstream's {@code snapshotSlotNo} (LocalTxMonitor) is
+   * the same {@code isSlotNo}.
    */
   public synchronized long currentSlot() {
     return effectiveSlot();
@@ -5079,26 +5486,49 @@ public final class Mempool {
    */
   private boolean forgeSlotKnown;
 
+  /** The slot upstream's minimumPossibleSlotNo gives a Shelley-based (HFC) block at Origin. */
+  static final long MINIMUM_POSSIBLE_SLOT = 0L;
+
   /**
-   * The slot {@code VotingOnExpiredGovAction} is judged at. Upstream's mempool ticks the ledger to
-   * {@code succ (ledgerTipSlot st)} (ouroboros-consensus {@code
-   * release-ouroboros-consensus-4.2.0.0}, {@code Mempool/Impl/Common.hs:326-338}, {@code
-   * tickLedgerState (ForgeInUnknownSlot st)}), and GOV reads the epoch of that ticked state ({@code
-   * Rules/Ledger.hs:428-431}); the wall clock plays no part. When a block is being forged in a
-   * known slot ({@code ForgeInKnownSlot}) that slot itself is the judgement slot. Negative: no tip
-   * is known, so expiry is unjudged.
+   * The one rule every slot-judged admission and revalidation check uses (OWNER 2026-11-02, "align
+   * to tip+1"), as upstream's {@code tickLedgerState} (ouroboros-consensus {@code 2416493b}, {@code
+   * Mempool/Impl/Common.hs}):
+   *
+   * <pre>{@code
+   * tickLedgerState _cfg (ForgeInKnownSlot slot st) = (slot, st)
+   * tickLedgerState cfg (ForgeInUnknownSlot st) = (slot, applyChainTick ... slot st)
+   *   where slot = case ledgerTipSlot st of
+   *     Origin -> minimumPossibleSlotNo (Proxy @blk)
+   *     NotOrigin s -> succ s
+   * }</pre>
+   *
+   * The mempool syncs only when the tip changes ({@code implSyncWithLedger}, {@code
+   * ForgeInUnknownSlot}) and reads no clock. The forge ticks to its own slot ({@code
+   * ForgeInKnownSlot}): that is {@link #forgeSlotKnown}. {@code tip} is a block slot, or -1 at
+   * Origin.
    */
-  private long admissionExpirySlot() {
-    long tip = currentSlot; // read once, unlocked like effectiveSlot: a stale slot is one tip old
-    if (tip < 0) {
-      return -1L;
+  private long tickedSlot(long tip) {
+    if (forgeSlotKnown) {
+      return tip;
     }
-    return forgeSlotKnown ? tip : tip + 1;
+    return tip < 0 ? MINIMUM_POSSIBLE_SLOT : tip + 1;
   }
 
-  /** The validity-interval slot: max(tip, wall-clock) when a wall-clock source is set, else tip. */
+  /**
+   * The slot {@code VotingOnExpiredGovAction} is judged at: {@link #tickedSlot} of the tip. GOV
+   * reads the epoch of that ticked state ({@code Rules/Ledger.hs:428-431}); the wall clock plays no
+   * part, even where the test seam wires one.
+   */
+  private long admissionExpirySlot() {
+    return tickedSlot(currentSlot); // read once, unlocked like effectiveSlot: one tip old at worst
+  }
+
+  /**
+   * The validity-interval slot (TX-4), the TTL clock and every revalidation predicate: {@link
+   * #tickedSlot} of the tip ({@code max} with the test seam's wall clock when one is wired).
+   */
   private long effectiveSlot() {
-    return wallClockSlot == null ? currentSlot : Math.max(currentSlot, wallClockSlot.getAsLong());
+    return effectiveNow(currentSlot);
   }
 
   /**
@@ -6045,12 +6475,13 @@ public final class Mempool {
 
   /**
    * Drop the given transactions once a block confirmed them, recording each into the volatile-tip
-   * re-admit buffer under the current effective slot. Prefer {@link #remove(Collection, long)} on
-   * the block-adoption / forge paths, which pass the confirming block's exact slot so a later
-   * rollback can tell whether the confirming block was reorged away (defect B).
+   * re-admit buffer under the current TIP slot (the block that confirmed them, not the slot the
+   * mempool judges at, which is its successor). Prefer {@link #remove(Collection, long)} on the
+   * block-adoption / forge paths, which pass the confirming block's exact slot so a later rollback
+   * can tell whether the confirming block was reorged away (defect B).
    */
   public synchronized void remove(Collection<byte[]> ids) {
-    remove(ids, effectiveSlot());
+    remove(ids, currentSlot);
   }
 
   /**
@@ -6337,10 +6768,7 @@ public final class Mempool {
     if (!(working instanceof OverlayUtxoMap overlay)) {
       return false; // relaxed mode / no overlay installed — correctness beats the bound
     }
-    long now =
-        wallClockSlot == null
-            ? confirmingSlot
-            : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+    long now = effectiveNow(confirmingSlot);
     if (now < 0 || accountRelevantHeld > 0) {
       return false;
     }
@@ -6468,11 +6896,15 @@ public final class Mempool {
   /** Cap on {@code (shortId:reason)} pairs carried in one divergence log line. */
   private static final int SHADOW_DETAIL_MAX = 16;
 
-  /** The slot the reconcile predicates judge at — the exact expression both fast paths use. */
-  private long effectiveNow(long confirmingSlot) {
-    return wallClockSlot == null
-        ? confirmingSlot
-        : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+  /**
+   * The slot a tip at {@code tipSlot} judges at — {@link #tickedSlot}, with the test seam's wall
+   * clock when wired. {@link #effectiveSlot} is this of the current tip, and the reconcile fast
+   * paths (R1, R7) and their shadow classifier apply it to the confirming block's slot, which is
+   * the tip the full pass then judges at.
+   */
+  private long effectiveNow(long tipSlot) {
+    long ticked = tickedSlot(tipSlot);
+    return wallClockSlot == null ? ticked : Math.max(ticked, wallClockSlot.getAsLong());
   }
 
   /**
@@ -6517,7 +6949,11 @@ public final class Mempool {
       ClockFrontier frontier,
       int droppedCount,
       java.util.List<String> detail) {
-    long shadowNow = effectiveNow(decisionNow);
+    // Only the test seam's wall clock can move the judged slot between the decision and the shadow
+    // pass: both judge the same tip. With no clock wired (every boot) nothing flips, so any
+    // disagreement is a real one.
+    long shadowNow =
+        wallClockSlot == null ? decisionNow : Math.max(decisionNow, wallClockSlot.getAsLong());
     boolean clockFlipped =
         shadowNow != decisionNow
             && !frontier.wouldRefuseAt(decisionNow, maxAgeSlots)
@@ -6586,10 +7022,7 @@ public final class Mempool {
    */
   private boolean reconciliationIsNoOp(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    long now =
-        wallClockSlot == null
-            ? confirmingSlot
-            : Math.max(confirmingSlot, wallClockSlot.getAsLong());
+    long now = effectiveNow(confirmingSlot);
     if (now < 0) {
       declined(R1Decline.NEGATIVE_SLOT);
       return false; // interval semantics change at negative slots — let the full pass decide
@@ -6668,6 +7101,21 @@ public final class Mempool {
     this.reconcileConfirmedSet = enabled;
   }
 
+  /**
+   * E42 Fix 2: whether a forward adoption's rollback may leave the held set's {@link #revalidate()}
+   * to the batch flush. True only when that revalidate would be the incremental pass ({@link
+   * #incrementalRevalidationSafe()}, no unseen major drift) <em>and</em> the flush's {@link
+   * #pruneConfirmed(Collection, Collection, long)} is certain to run the full pass: R1 ({@link
+   * #revalNoopDetector}) and R7 ({@link #reconcileConfirmedSet}) are both off, so neither can
+   * short-circuit it. Anything else keeps the rollback-time revalidate.
+   */
+  public synchronized boolean rollbackRevalidateDeferrable() {
+    return incrementalRevalidationSafe()
+        && !majorDriftedSinceLastJudged()
+        && !revalNoopDetector
+        && !reconcileConfirmedSet;
+  }
+
   /** Monotone count of R7 bounded (confirmed-set) reconciliations. */
   public synchronized long revalBoundedVerdicts() {
     return revalBoundedVerdicts;
@@ -6694,6 +7142,14 @@ public final class Mempool {
    * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees
    * the restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
    * #remove(Collection, long)}.
+   *
+   * <p><b>Nothing above the slot (the forward-adoption case).</b> When no buffered entry's
+   * confirming block sits above {@code rolledBackToSlot}, the pass returns 0 without the phase-2
+   * capture, the overlay rebuild, the held-set replay or the accounts pass — each {@code
+   * O(mempool)}, together p50 475 ms on a 10,000-tx live producer, and every one of them with
+   * nothing to judge. A forward adoption's rollback names the tip the held set is reconciled with,
+   * so this is every such adoption. See {@link #reAdmitDrainedAboveLocked} for which side effects
+   * that return keeps and why dropping the rest changes nothing.
    */
   public int reAdmitDrainedAbove(long rolledBackToSlot) {
     // M-GOD2-RESIDUE: evaluate the candidates' scripts off the monitor, against the restored base
@@ -6706,13 +7162,22 @@ public final class Mempool {
           candidates.add(e.getValue().tx());
         }
       }
-      jobs =
-          capturePass(
-              fullValidation ? validationBase : null,
-              pparams,
-              slotTime,
-              accepted.values(),
-              candidates);
+      // capturePass captures jobs only for `candidates`, so with none it returns nothing — but
+      // only after replaying every held tx onto a scratch overlay. Skip it. This is a hint, not a
+      // decision: the locked pass below recomputes the candidates under its own monitor, and a
+      // candidate that appeared in between is evaluated there, under the monitor, as today.
+      if (candidates.isEmpty()) {
+        jobs = List.of();
+      } else {
+        reAdmitCapturePasses++;
+        jobs =
+            capturePass(
+                fullValidation ? validationBase : null,
+                pparams,
+                slotTime,
+                accepted.values(),
+                candidates);
+      }
     }
     Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
     synchronized (this) {
@@ -6725,13 +7190,54 @@ public final class Mempool {
     }
   }
 
-  /** {@link #reAdmitDrainedAbove}'s pass, under the monitor. */
+  /**
+   * {@link #reAdmitDrainedAbove}'s pass, under the monitor.
+   *
+   * <p><b>Nothing above the slot.</b> The candidate test is repeated here, under this monitor
+   * section, so an entry drained between the two sections is never missed. When no entry sits above
+   * {@code rolledBackToSlot} the pass keeps exactly the side effects that do not depend on there
+   * being a candidate, and skips the rest:
+   *
+   * <ul>
+   *   <li><b>Kept:</b> {@link #invalidateForgeFacts()} (a rollback restored outputs, whatever the
+   *       buffer holds) and {@link #evictSettledDrained()} (buffer housekeeping), both before the
+   *       test, exactly as before; and {@link #refreshForgeSnapshot()}, which the old no-candidate
+   *       path also ran (guarded, so a no-op unless an earlier mutation left it owed).
+   *   <li><b>Not needed:</b> the buffer cleanup of entries above the slot that are already held.
+   *       There are none: such an entry sits above the slot, so it takes the full pass below.
+   *   <li><b>Skipped:</b> replacing {@link #working} and {@link #validator} and replaying the held
+   *       set, and the accounts pass. With no candidate the replay rebuilt {@code working ==
+   *       replay(accepted over validationBase)}, the POOL-01 invariant every held-set mutation
+   *       already maintains over the same live base, and the accounts pass judged nothing. That
+   *       invariant is kept only in full validation over a live base ({@link
+   *       #rebuildWorkingOverlay} is a no-op in relaxed mode), so the skip is confined to that
+   *       mode; relaxed mode keeps the full pass and its incidental rebuild unchanged. The rebuild
+   *       was also never a guarantee anyone could rely on: an empty buffer has always returned
+   *       without it. The one production caller, {@code MempoolPruneBlockSink.rollbackToUntimed},
+   *       usually calls {@link #revalidate()} next, and both of its branches replace {@code
+   *       working} and {@code validator} before reading them ({@link #revalidateIncremental} and
+   *       {@link #rebuild}). On a forward adoption that re-admitted nothing it may leave that pass
+   *       to the batch flush (E42 Fix 2, {@link #rollbackRevalidateDeferrable()}); that needs full
+   *       validation over a live base, where the kept overlay already satisfies POOL-01.
+   * </ul>
+   */
   private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
+    // Prompt TTL eviction first: a candidate whose input an expired held tx still spends would be
+    // refused below and dropped from the buffer for good.
+    evictExpiredLocked(false);
     invalidateForgeFacts(); // a rollback restored outputs the held set may now produce itself
     evictSettledDrained();
     if (drainedAtTip.isEmpty()) {
       return 0;
     }
+    if (reAdmitSkipWhenNothingAbove
+        && fullValidation
+        && validationBase != null
+        && !anyDrainedAbove(rolledBackToSlot)) {
+      refreshForgeSnapshot(); // as the full pass's tail; guarded, so normally a no-op
+      return 0;
+    }
+    reAdmitPasses++; // instrumentation: one O(mempool) overlay rebuild + held-set replay
     // Rebuild the working overlay over the current (rolled-back) live base and replay the
     // still-held
     // txs, so a re-admitted (possibly chained) tx validates against the restored UTxO plus held
@@ -6809,6 +7315,53 @@ public final class Mempool {
     // store does not admit-observe, so this is the AddedTx for the txs actually stored.
     fireReadmitted(traced);
     return readmitted;
+  }
+
+  /** Whether any {@link #drainedAtTip} entry's confirming block sits above {@code slot}. */
+  private boolean anyDrainedAbove(long slot) {
+    for (Drained d : drainedAtTip.values()) {
+      if (d.confirmingSlot() > slot) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Off only for the differential test, which drives the full re-admit pass where the skip in
+   * {@link #reAdmitDrainedAboveLocked} would apply, to show both leave the same state. Guarded by
+   * the monitor.
+   */
+  private boolean reAdmitSkipWhenNothingAbove = true;
+
+  synchronized void setReAdmitSkipWhenNothingAbove(boolean skip) {
+    this.reAdmitSkipWhenNothingAbove = skip;
+  }
+
+  /**
+   * Instrumentation: monotone counts of {@link #reAdmitDrainedAbove}'s two {@code O(mempool)}
+   * replays — the off-monitor phase-2 capture and the locked overlay rebuild. Guarded by the
+   * monitor.
+   */
+  private long reAdmitCapturePasses;
+
+  private long reAdmitPasses;
+
+  synchronized long reAdmitCapturePasses() {
+    return reAdmitCapturePasses;
+  }
+
+  synchronized long reAdmitPasses() {
+    return reAdmitPasses;
+  }
+
+  /** The re-admit buffer as {@code txid-hex@confirming-slot}, oldest first. For tests. */
+  synchronized List<String> drainedBufferForTest() {
+    List<String> out = new ArrayList<>(drainedAtTip.size());
+    for (Map.Entry<String, Drained> e : drainedAtTip.entrySet()) {
+      out.add(e.getKey() + "@" + e.getValue().confirmingSlot());
+    }
+    return out;
   }
 
   /**

@@ -240,6 +240,74 @@ final class MultiForkUtxoSinkTest {
   }
 
   /**
+   * The vote-time exact announcer base through the REAL sink: a CertRB (applyCertifiedBlock) folds
+   * the certified parent EB's closure; an EB announced by that CertRB spends an output of the
+   * closure. The output resolves on the exact handle and not on the selected handle captured before
+   * the fold (the 129 live "input not found" refusals); a wrong hash gives no handle; and the base
+   * is not offered until every tracker (sigma, governance) has applied the same point.
+   */
+  @Test
+  void exactAnnouncerBaseOfACertRbHoldsTheCertifiedClosureOutputs(@TempDir Path dir)
+      throws Exception {
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    try (RawUtxoStore base = seedBase(dir.resolve("base"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      LedgerPoint basePoint = new LedgerPoint(100, hashFor(0));
+      SnapshotUtxoLsm liveView =
+          new SnapshotUtxoLsm(tables, NET, base, overlay, basePoint, 16, 8, null);
+      MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+      MultiForkUtxoSink sink = new MultiForkUtxoSink(forks, "main", liveView, basePoint, 16, 8);
+      com.zw3rk.bean.node.leios.LeiosEbValidatingGate gate =
+          new com.zw3rk.bean.node.leios.LeiosEbValidatingGate(
+              sink::selectedHandle,
+              com.zw3rk.bean.node.leios.LeiosEbValidatingGate.Mode.MONITOR);
+      gate.setExactBase(sink::handleAt);
+      java.util.concurrent.atomic.AtomicReference<Optional<LedgerPoint>> sigma =
+          new java.util.concurrent.atomic.AtomicReference<>(Optional.empty());
+      java.util.concurrent.atomic.AtomicReference<Optional<LedgerPoint>> gov =
+          new java.util.concurrent.atomic.AtomicReference<>(Optional.empty());
+      gate.setAppliedTrackers(List.of(sigma::get, gov::get));
+
+      // The parent EB's closure tx, certified by the CertRB at slot 102.
+      byte[] closureOut = conwayTxOut(enterpriseAddr(7), 5000);
+      byte[] closureBody =
+          txBody(List.of(new Transaction.Input(txid(0xAA), 0)), List.of(closureOut));
+      byte[] closureTxId = com.zw3rk.bean.ledger.conway.ConwayTx.txId(closureBody);
+      // The CertRB's own body spends something unrelated.
+      byte[] rbBody =
+          txBody(
+              List.of(new Transaction.Input(txid(0xBB), 1)),
+              List.of(conwayTxOut(enterpriseAddr(8), 6000)));
+      LedgerPoint certRb = new LedgerPoint(102, hashFor(2));
+
+      sink.applyBlock(
+          new LedgerPoint(101, hashFor(1)), conwayBlockWithTx(txBody(List.of(), List.of())));
+      var parentState = sink.selectedHandle(); // what the old capture pinned: before the fold
+      assertTrue(gate.exactBaseForVote(102, hashFor(2)) == null, "RB not folded: not ready");
+
+      sink.applyCertifiedBlock(certRb, conwayBlockWithTx(rbBody), List.of(closureBody));
+
+      // UTxO folded but sigma/governance not yet: not ready.
+      assertTrue(gate.exactBaseForVote(102, hashFor(2)) == null, "sigma and gov not folded");
+      sigma.set(Optional.of(certRb));
+      assertTrue(gate.exactBaseForVote(102, hashFor(2)) == null, "gov not folded");
+      gov.set(Optional.of(certRb));
+
+      var exact = gate.exactBaseForVote(102, hashFor(2));
+      assertTrue(exact != null, "all folded: the exact handle is offered");
+      assertTrue(
+          exact.get(closureTxId, 0).isPresent(), "closure output resolves on the exact base");
+      assertFalse(
+          parentState.get(closureTxId, 0).isPresent(),
+          "the selected handle before the fold (old capture) would report input not found");
+      assertTrue(gate.exactBaseForVote(102, hashFor(77)) == null, "wrong hash: no handle");
+    }
+  }
+
+  /**
    * Option C (follow-up to #131) on the leios producer path: {@link MultiForkUtxoSink#persistUpTo}
    * bounds the durable checkpoint to the chain store's DURABLE (immutable) tip, never the live tip.
    * The {@code ChainDb} volatile fragment (&lt; k) is in-memory only, so its durable tip is

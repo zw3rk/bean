@@ -136,7 +136,18 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   @Override
   public EbFoldingBlockSink.CertVerdict verify(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, true);
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, null, true);
+  }
+
+  /** As above, naming the certifying block, so a {@link CertifiedListener} can match by hash. */
+  @Override
+  public EbFoldingBlockSink.CertVerdict verify(
+      byte[] certBytes,
+      byte[] parentAnnounceHash,
+      long parentSlot,
+      long certifyingSlot,
+      byte[] certifyingHash) {
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, certifyingHash, true);
   }
 
   /**
@@ -146,7 +157,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    */
   public EbFoldingBlockSink.CertVerdict verifyShadow(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, -1, false);
+    return check(certBytes, parentAnnounceHash, parentSlot, -1, null, false);
   }
 
   private EbFoldingBlockSink.CertVerdict check(
@@ -154,6 +165,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       byte[] parentAnnounceHash,
       long parentSlot,
       long certifyingSlot,
+      byte[] certifyingHash,
       boolean network) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
@@ -233,6 +245,24 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         // undecodable: nothing to compare
       }
     }
+    CertifiedListener certified = certifiedListener;
+    if (certified != null && network && valid && certifyingSlot >= 0 && certifyingHash != null) {
+      try { // E35: the network's verdict on the announcing RB; never alters the verdict
+        certified.certified(parentAnnounceHash, certifyingSlot, certifyingHash);
+      } catch (RuntimeException ignored) {
+        // observation only
+      }
+    }
+    SignersListener signers = signersListener;
+    if (signers != null && network && valid && certifyingSlot >= 0) {
+      try { // w44 adaptive endorsements: who signed, as votes bean may not have heard itself
+        List<Integer> ids =
+            signerIds != null ? signerIds : signerIdsOf(certBytes, c.committee().size());
+        signers.signers(parentAnnounceHash, signerWeights(c.committee(), ids));
+      } catch (RuntimeException ignored) {
+        // observation only
+      }
+    }
     return network
         ? journaled(epoch, parentSlot, parentAnnounceHash, certBytes, c, verdict)
         : verdict;
@@ -272,6 +302,40 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         "unsupported leios certificate arity " + arity);
   }
 
+  /** The signers' pool ids (hex) to their weight, a share of total active stake. */
+  static java.util.Map<String, Double> signerWeights(
+      com.zw3rk.bean.consensus.leios.LeiosCommittee committee, List<Integer> ids) {
+    java.util.Map<String, Double> out = new java.util.HashMap<>();
+    long total = committee.totalActiveStake();
+    if (total <= 0) {
+      return out;
+    }
+    for (int id : ids) {
+      committee
+          .member(id)
+          .ifPresent(
+              m ->
+                  out.putIfAbsent(
+                      java.util.HexFormat.of().formatHex(m.poolId()),
+                      (double) m.stake() / (double) total));
+    }
+    return out;
+  }
+
+  /** w44 adaptive endorsements: told of the signers of every VALID network certificate. */
+  private volatile SignersListener signersListener;
+
+  /** Told of a VALID network certificate's signers: pool id hex to weight. */
+  @FunctionalInterface
+  public interface SignersListener {
+    void signers(byte[] announcerHash, java.util.Map<String, Double> weights);
+  }
+
+  /** Attach the listener ({@code null} turns it off). Observation only. */
+  public void setSignersListener(SignersListener listener) {
+    this.signersListener = listener;
+  }
+
   /** WS93: forget the evidence from certificates in blocks after {@code slot}. */
   @Override
   public void rollbackTo(long slot) {
@@ -291,6 +355,20 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
 
   /** SHADOW: network certificates are compared with the ones the producer would embed. */
   private volatile LeiosCertShadow certShadow;
+
+  /** E35: told of every VALID network certificate (announcing RB hash, certifying slot). */
+  private volatile CertifiedListener certifiedListener;
+
+  /** Told of a VALID network certificate: the announcing RB and the block that carried it. */
+  @FunctionalInterface
+  public interface CertifiedListener {
+    void certified(byte[] announcerHash, long certifyingSlot, byte[] certifyingHash);
+  }
+
+  /** Attach the listener ({@code null} turns it off). Observation only. */
+  public void setCertifiedListener(CertifiedListener listener) {
+    this.certifiedListener = listener;
+  }
 
   /** Attach the cert shadow ({@code null} turns it off). Observation only. */
   public void setCertShadow(LeiosCertShadow shadow) {

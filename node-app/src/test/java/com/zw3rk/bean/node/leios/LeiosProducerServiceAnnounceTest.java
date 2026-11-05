@@ -18,12 +18,15 @@ package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -209,6 +212,151 @@ final class LeiosProducerServiceAnnounceTest {
     invoke(reservation, "commit");
     assertEquals(
         1, mempool.snapshot().size(), "publishing an announcement stays non-destructive");
+  }
+
+  /**
+   * A certifying RB announces too: the service hands the decoded certified closure to the rebased
+   * EB share and reserves the EB it returns, exactly as for a plain RB's overflow.
+   */
+  @Test
+  void certifyingRbReservesTheEbOfTheRebasedShare() {
+    // Live r24 (2026-11-03): every certifying forge logged "closure entry 0/379 does not decode
+    // (... 4 elements; expected 3 ...)". A W42 store holds each closure entry in the served
+    // block-inclusion form [body, wits, aux/nil, is_valid], so the closure is built that way here.
+    byte[] inClosure = filled(32, 0x13);
+    byte[] inFresh = filled(32, 0x14);
+    Mempool mempool = armedMempool(inClosure, inFresh);
+    LeiosProducerService svc = phaseTimerService(mempool);
+    LeiosRelayStore demo = svc.enableDemoWire();
+    LeiosPrototype.arm(LeiosPrototype.W42); // the closure decode reads the generation at the forge
+    byte[] parentHash = filled(32, 0x55);
+    byte[] closureTx = TxEnvelope.blockInclusionOf(standaloneTx(inClosure));
+    assertEquals(0x84, closureTx[0] & 0xFF, "fixture: the W42 4-element served form");
+    com.zw3rk.bean.network.protocols.leios.EndorserBlock certified =
+        new com.zw3rk.bean.network.protocols.leios.EndorserBlock(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.EndorserBlock.TxRef(
+                    filled(32, 0x56), closureTx.length)));
+    svc.onRbAnnouncement(parentHash, 880, certified.id());
+    svc.sink()
+        .announced(
+            new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce.BlockAnnouncement(
+                880, certified.id(), 0));
+    svc.sink().ebFetched(certified, List.of(closureTx));
+
+    List<List<Mempool.Tx>> seen = new java.util.ArrayList<>();
+    var reservation =
+        svc.reserveCertifyingAnnouncement(
+                900,
+                parentHash,
+                closure -> {
+                  seen.add(closure);
+                  // The rebase recognises the held copy of the closure's transaction.
+                  java.util.Set<String> out =
+                      com.zw3rk.bean.node.forge.OptimisticSet.rebaseOnto(
+                              mempool.snapshot(), closure)
+                          .excluded();
+                  return mempool.snapshot().stream()
+                      .filter(
+                          t ->
+                              !out.contains(
+                                  java.util.HexFormat.of().formatHex(t.transaction().txId())))
+                      .toList();
+                })
+            .orElseThrow();
+
+    assertEquals(1, seen.size());
+    assertEquals(1, seen.get(0).size(), "the certified closure, decoded");
+    assertArrayEquals(
+        Mempool.Tx.decode(standaloneTx(inClosure)).transaction().txId(),
+        seen.get(0).get(0).transaction().txId());
+    assertTrue(seen.get(0).get(0).valid());
+    CborReader r = new CborReader(MemorySegment.ofArray(reservation.encoded()));
+    assertEquals(2, r.readArrayHeader());
+    byte[] announced = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    invoke(reservation, "commit");
+    var point = new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(900, announced);
+    assertEquals(1, demo.block(point).orElseThrow().references().size(), "the share's EB");
+  }
+
+  @org.junit.jupiter.api.AfterEach
+  void resetLeiosPrototype() {
+    LeiosPrototype.resetForTesting();
+  }
+
+  /**
+   * The closure entry decoder reads the forms a store holds: the W42 block-inclusion form keeps its
+   * {@code is_valid} (a {@code false} entry is collateral-only for the rebase), and a 3-element
+   * mempool envelope and a pre-W42 entry decode as mempool envelopes.
+   */
+  @Test
+  void closureEntriesDecodeInEveryStoredFormAndKeepIsValid() {
+    LeiosPrototype.arm(LeiosPrototype.W42); // the live admission seam at major 12
+    byte[] standalone = standaloneTx(filled(32, 0x16));
+    byte[] id = Mempool.Tx.decode(standalone).transaction().txId();
+    byte[] parts = TxEnvelope.blockInclusionOf(standalone);
+    TxEnvelope.Parts p = TxEnvelope.read(standalone);
+    byte[] invalidEntry =
+        TxEnvelope.blockInclusion(p.body(), p.witnessSet(), p.auxiliaryData(), false);
+    byte[] threeElement = TxEnvelope.dijkstra(p.body(), p.witnessSet(), p.auxiliaryData());
+
+    Mempool.Tx valid = LeiosProducerService.closureEntryTx(parts, 12, LeiosPrototype.W42);
+    Mempool.Tx invalid = LeiosProducerService.closureEntryTx(invalidEntry, 12, LeiosPrototype.W42);
+    Mempool.Tx mempoolForm =
+        LeiosProducerService.closureEntryTx(threeElement, 12, LeiosPrototype.W42);
+    Mempool.Tx preW42 = LeiosProducerService.closureEntryTx(standalone, 9, LeiosPrototype.NONE);
+
+    for (Mempool.Tx tx : List.of(valid, invalid, mempoolForm, preW42)) {
+      assertArrayEquals(id, tx.transaction().txId(), "the same transaction in every form");
+    }
+    assertTrue(valid.valid());
+    assertFalse(invalid.valid(), "is_valid=false is read from the W42 entry, not defaulted");
+    assertTrue(mempoolForm.valid());
+    assertTrue(preW42.valid());
+  }
+
+  /** No held closure (an unknown parent) or an undecodable entry: no EB, the share is not built. */
+  @Test
+  void certifyingRbWithoutAUsableClosureAnnouncesNothing() {
+    Mempool mempool = armedMempool(filled(32, 0x15));
+    LeiosProducerService svc = phaseTimerService(mempool);
+    svc.enableDemoWire();
+    AtomicBoolean built = new AtomicBoolean();
+
+    assertTrue(
+        svc.reserveCertifyingAnnouncement(
+                910,
+                filled(32, 0x57),
+                closure -> {
+                  built.set(true);
+                  return mempool.snapshot();
+                })
+            .isEmpty(),
+        "unknown parent: nothing to rebase onto");
+
+    byte[] parentHash = filled(32, 0x58);
+    com.zw3rk.bean.network.protocols.leios.EndorserBlock certified =
+        new com.zw3rk.bean.network.protocols.leios.EndorserBlock(
+            List.of(
+                new com.zw3rk.bean.network.protocols.leios.EndorserBlock.TxRef(
+                    filled(32, 0x59), 3)));
+    svc.onRbAnnouncement(parentHash, 905, certified.id());
+    svc.sink()
+        .announced(
+            new com.zw3rk.bean.network.protocols.leios.LeiosAnnounce.BlockAnnouncement(
+                905, certified.id(), 0));
+    svc.sink().ebFetched(certified, List.of(new byte[] {(byte) 0xFF, 0x00, 0x01}));
+    assertTrue(
+        svc.reserveCertifyingAnnouncement(
+                920,
+                parentHash,
+                closure -> {
+                  built.set(true);
+                  return mempool.snapshot();
+                })
+            .isEmpty(),
+        "an undecodable closure entry: no prediction, no EB");
+    assertFalse(built.get(), "the share is never built without a decoded closure");
   }
 
   private LeiosProducerService phaseTimerService(Mempool mempool) {

@@ -49,6 +49,9 @@ import java.util.List;
  *     booting again over the same {@code --db-dir}: {@code LsmUtxoStore} refuses a second open
  *     while the lock is held (RCA a09faa6f), and {@code Stores.close()} is the production-ordered
  *     close (overlay + lock first, then the raw base)
+ * @param fromGenesisRatifyMonitor the RATIFY monitor a from-genesis boot armed before its re-fold
+ *     (it carries the enacted-updates and rollback sinks LedgerStage installed), or {@code null}
+ * @param paramFollower the from-genesis mempool's parameter follower, or {@code null}
  */
 public record BootProbe(
     ChainDb chainDb,
@@ -59,4 +62,32 @@ public record BootProbe(
     boolean producerMode,
     BlockValidator blockValidator,
     HeaderMonitor headerMonitor,
-    SnapshotUtxoStores.Stores stores) {}
+    SnapshotUtxoStores.Stores stores,
+    RatifyMonitor fromGenesisRatifyMonitor,
+    FromGenesisParamFollower paramFollower) {
+
+  /** Without the from-genesis governance pair (both {@code null}). */
+  public BootProbe(
+      ChainDb chainDb,
+      Mempool mempool,
+      LedgerStateTracker ledgerStateTracker,
+      LiveUtxo snapshotUtxo,
+      List<String> peers,
+      boolean producerMode,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      SnapshotUtxoStores.Stores stores) {
+    this(
+        chainDb,
+        mempool,
+        ledgerStateTracker,
+        snapshotUtxo,
+        peers,
+        producerMode,
+        blockValidator,
+        headerMonitor,
+        stores,
+        null,
+        null);
+  }
+}

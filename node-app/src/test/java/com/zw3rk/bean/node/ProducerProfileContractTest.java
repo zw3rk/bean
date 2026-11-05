@@ -48,6 +48,12 @@ final class ProducerProfileContractTest {
 
   private static final String PROFILE = "/producer-profiles/darwin2-leios.properties";
 
+  private static final String COMPOSITION_SEED =
+      com.zw3rk.bean.node.forge.ForgeEbComposition.SEED_PROPERTY;
+
+  /** A seed whose first draw gives the fixture a non-trivial EB share. */
+  private static final String FIXTURE_SEED = "1";
+
   private final Map<String, String> saved = new HashMap<>();
   private Properties profile;
 
@@ -65,6 +71,11 @@ final class ProducerProfileContractTest {
       saved.put(key, System.getProperty(key));
       System.setProperty(key, profile.getProperty(key));
     }
+    // Fixture repair: the profile's ebTxCountRange draws each EB's target tx count from a
+    // SecureRandom, and a small draw left the walk-budget fixture's EB share trivial in ~9% of
+    // runs. A fixed seed makes the draw (and the test) deterministic; the live flags are unchanged.
+    saved.put(COMPOSITION_SEED, System.getProperty(COMPOSITION_SEED));
+    System.setProperty(COMPOSITION_SEED, FIXTURE_SEED);
     ForgePhaseTimers.resetForTest(); // re-read cardano.bean.forge.phaseTimers
   }
 
@@ -88,7 +99,7 @@ final class ProducerProfileContractTest {
     assertEquals("true", profile.getProperty("cardano.bean.forge.poisonBench"));
     assertEquals("true", profile.getProperty("cardano.bean.forge.phaseTimers"));
     assertEquals("monitor", profile.getProperty("cardano.bean.forge.partitionVeto"));
-    assertEquals("10000", profile.getProperty("cardano.bean.mempool.txcount"));
+    assertEquals("20000", profile.getProperty("cardano.bean.mempool.txcount"));
     assertEquals("134217728", profile.getProperty("cardano.bean.mempool.bytes"));
     assertEquals("false", profile.getProperty("cardano.bean.leios.eb.enforce"));
     assertTrue(profile.getProperty("cli.forge").contains("--forge-spin-to-boundary"));
@@ -106,9 +117,9 @@ final class ProducerProfileContractTest {
     assertEquals(400L, prebuildMs, "the pre-build lead is not overridden by the profile");
     assertEquals(400L, waitMs, "the pending wait is not overridden by the profile");
     assertEquals(
-        0L,
+        600L,
         ForgeReconcileWait.configuredWaitMs(),
-        "the E27 reconcile wait is off in the live profile");
+        "the E27 reconcile wait is 600 ms in the live profile");
 
     // Pre-build: the production body wiring, with the poison bench present, keeps it enabled.
     Regression_forge_work_budget.Rig rig =
@@ -138,12 +149,19 @@ final class ProducerProfileContractTest {
             + " prebuildEb=off(prebuildEb=false)"
             // Item 4a: likewise off until measured.
             + " prebuildRearm=off(prebuildRearm=false)"
-            // Plan item 1: off in the live profile until a measured deploy turns it on.
-            + " txFacts=off(txFacts=false)"
-            // Item 3 + 4b: default off; shadow is a measured step, not part of the live profile.
-            + " speculative=off"
-            // E27: off in the live profile until a measured deploy turns it on.
-            + " reconcileWait=off ebMaxTxs=off ebMaxClosureBytes=off",
+            // Plan item 1: OWNER 2026-11-03 A/B on the live line (ref-script lookups ~20k -> ~2k).
+            + " txFacts=on(explicit)"
+            // Item 3 + 4b: shadow on the live line to count agreement on real data (never forges).
+            + " speculative=shadow"
+            // E27: on at 600 ms in the live profile (Fable-approved).
+            + " reconcileWait=on(600ms)"
+            // E32 A/B: EB capped at 2000 txs so Haskell voters can validate it inside the vote window.
+            + " ebMaxTxs=2000 ebMaxClosureBytes=off"
+            // OWNER 2026-10-30: size sweep, each EB draws its closure limit from [1 MB, 2 MB].
+            + " ebClosureBytesRange=1000000-2000000"
+            // OWNER 2026-11-03: joint (count, bytes) sweep over the whole protocol space; the count
+            // range is clamped to the live references capacity (~8,555 minimum-size txs).
+            + " ebTxCountRange=64-9000 ebComposition=joint ebJointTxBytes=220-16384",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,

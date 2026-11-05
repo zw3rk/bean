@@ -683,4 +683,43 @@ final class LeiosVoteLedgerTest {
     String summary = h.ledger.summaryLine();
     assertTrue(summary.contains("closure-check: checked=2 would-refuse=1"), summary);
   }
+
+  /**
+   * rc-2026w44: a row closes when the vote gate's governed window does. With key 41 = 3800 ms the
+   * deadline slot is announce+6 (onset + 6.8 s), so the row finalizes at announce+7 — the slot the
+   * fixed rc-2026w43 window still counted as open.
+   */
+  @Test
+  void aRowClosesWithTheGovernedWindowTheProducerJudges() {
+    Harness h = new Harness();
+    LeiosParams f6 =
+        LeiosParams.fromDijkstraGenesis(
+            1000, 3800, 6800, 500, 3, 4, 308_000, 2_000_000, 90_112, 1000);
+    java.util.List<Long> asked = new CopyOnWriteArrayList<>();
+    h.ledger.setDeadlineSource(
+        (announceSlot, ebHash) -> {
+          asked.add(announceSlot);
+          return f6.voteDeadlineSlot(announceSlot);
+        });
+    byte[] rbHash = rb(900);
+    h.ledger.onSlot(100);
+    h.ledger.onAnnouncement(rbHash, eb(900), 100);
+    h.ledger.closureAcquired(new DemoPoint(100, eb(900)), "OFFER");
+    h.ledger.onSlot(106);
+    assertTrue(h.rows.isEmpty(), "announce+6 is still the window: " + h.rows);
+    h.ledger.onSlot(107);
+    assertEquals("100", h.onlyRowFor(rbHash)[ANNOUNCE_SLOT], "closed at announce+7");
+    assertTrue(asked.contains(100L), "the ledger asked the producer's window");
+
+    // (−) the default source, the boot parameters' governed window [announce+3, announce+7]
+    Harness d = new Harness();
+    byte[] rb2 = rb(901);
+    d.ledger.onSlot(100);
+    d.ledger.onAnnouncement(rb2, eb(901), 100);
+    d.ledger.closureAcquired(new DemoPoint(100, eb(901)), "OFFER");
+    d.ledger.onSlot(107);
+    assertTrue(d.rows.isEmpty(), "the live window still holds at announce+7: " + d.rows);
+    d.ledger.onSlot(108);
+    assertEquals("100", d.onlyRowFor(rb2)[ANNOUNCE_SLOT]);
+  }
 }

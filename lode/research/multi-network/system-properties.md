@@ -175,6 +175,8 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.stake.check` | `FullNodeMain.java:1336` | LIVE (boot) | (iii) | #159 σ-exactness diagnostic, off by default |
 | `bean.dns.nonblocking`, `bean.dns.lookup.timeout.ms` | `FullNodeMain.java:1505,1507` | see network-protocols rows | | |
 | `cardano.bean.ratify.enact` | `FullNodeMain.java:1819` | LIVE (boot) | (ii) | HE-B1 rollout flip, gated on a soak per its own comment; since WS76 the protocol MAJOR the RATIFY monitor enacts reaches the served pparams, validator, mempool and forge without it (only the other parameters stay gated) |
+| `cardano.bean.ratify.shadow` | `RatifyEnactShadow.java` (`PROPERTY`, read once in `attach`, called from `ValidationStage.arm`) | LIVE (boot) | (iii) | RATIFY-enact shadow ("count, then flip", owner 2026-11-02): records the full enactment `ratify.enact` would apply at each boundary and checks it against chain evidence; count only, default on, `=false` is the kill-switch; see `USAGE.md` |
+| `cardano.bean.ratify.shadow.csv` | `RatifyEnactShadow.java` (`CSV_PROPERTY`, read once in `attach`) | LIVE (boot) | (iii) | where the shadow's per-epoch CSV goes (default `<db>/ratify-enact-shadow.csv`), the input of `scripts/ratify-shadow-check.py` |
 | `cardano.bean.leios.closure.stallMillis` | `FullNodeMain.java:2107` (`liveClosureStallMillis`) | LIVE (boot) | (ii) | Leios-only, current active work area (leios-closure-multisource-repair) |
 | `cardano.bean.leios.closure.prefetch.parallelism` | `LeiosClosurePrefetchPool.java` (`PARALLELISM_PROPERTY`, read in `resolveParallelism()`, called once per pool at `FoldSinkStage.build`) | LIVE (boot, effectively FROZEN per pool instance) | (i) | WS85: global bound on concurrent background EB-closure prefetches (default 4) — a throughput/concurrency knob, not a network-correctness one |
 | `cardano.bean.leios.closure.prefetch.perPeer` | `LeiosClosurePrefetchPool.java` (`PER_PEER_PROPERTY`, read in `resolvePerPeer()`, same call site) | LIVE (boot, effectively FROZEN per pool instance) | (i) | WS85: bound on concurrent prefetches toward the primary closure source (default 2); same category as above |
@@ -321,6 +323,26 @@ once per call site (each a one-shot path-resolution, not a hot path).
 
 (`bean.diffusion.csv` listed once here and once under node-diffusion — same key,
 consolidated.)
+
+## node-app: N2N egress (rc-2026w44 scheduler parity)
+
+Read once at boot by `EgressSettings.resolve` (`node-app/.../egress/EgressSettings.java`). The
+budget itself follows the network's node config key `EgressBudgetMbps` (upstream default 250 Mb/s
+when absent); the property only overrides it. See USAGE.md "N2N egress scheduling".
+
+The node config is found and parsed once by `NodeConfigFile.locate` in `BootConfigStage.resolve`
+(`node-app/.../NodeConfigFile.java`): `--node-config`, else `cardano.bean.nodeConfig`, else the
+`config.json` beside `--shelley-genesis`. The egress budget, the tx-submission logic
+(`TxSubmissionLogicVersion`, `TxSubmissionInitDelay`) and the EB sizing
+(`LeiosAdaptiveEndorsements`) all read that one document.
+
+| Property | Owner | Freeze | Cat |
+|---|---|---|---|
+| `cardano.bean.egress.budgetMbps` | `EgressSettings.BUDGET_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.meter` | `EgressSettings.METER_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.meterIntervalSeconds` | `EgressSettings.METER_INTERVAL_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.egress.localRootExpress` | `EgressSettings.EXPRESS_PROPERTY` | LIVE (once, boot) | (i) |
+| `cardano.bean.nodeConfig` | `NodeConfigFile.PROPERTY` | LIVE (once, boot) | (i) |
 
 ---
 

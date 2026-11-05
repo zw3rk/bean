@@ -558,6 +558,8 @@ final class MultiPeerFollowBoot {
       // MultiPeerSelection). OFF for a pure follower and for a relayed producer (preview/preprod),
       // whose forges reach the network and must keep the tiebreak they legitimately win.
       boolean abandonOwnForkAtEqualHeight,
+      // E53: our own relays' peer addresses, never evidence that the network holds our blocks.
+      java.util.function.Supplier<java.util.Set<String>> ownRelays,
       // From-genesis multi-peer seed (magic-164/leios): there is NO Mithril snapshot to load the
       // per-peer validators from, so on a snapshot-less net the seed comes from the producer's own
       // trusted from-genesis nonce fold (#119) + live pool distribution (#117 CertState) instead —
@@ -931,6 +933,7 @@ final class MultiPeerFollowBoot {
             // Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock source + rollout mode.
             .wallClockSlot(followWallClockSlot)
             .staleForkReanchor(staleForkReanchorMode)
+            .ownRelays(ownRelays)
             .build();
     // CON-2: the same wall-clock slot ceilings every per-peer header validator — a pre-mined
     // future chain is refused before it can enter a candidate fragment (or evolve its nonce).

@@ -98,7 +98,9 @@ public final class LedgerStateTracker
    */
   private long securityParamK = -1;
 
-  private LedgerPoint currentPoint;
+  // Volatile: written only under this monitor (at commit / rollback), but read lock-free by
+  // appliedPointLockFree() so a forge-thread pulse never waits for a fold.
+  private volatile LedgerPoint currentPoint;
 
   /**
    * The chain point this tracker's reward and registration state has actually been folded to, or
@@ -110,6 +112,15 @@ public final class LedgerStateTracker
    * accounts have not reached (#204). {@code synchronized} like every other accessor here: the
    * follow thread advances {@code currentPoint} under this same monitor.
    */
+  /**
+   * As {@link #appliedPoint()} but without the monitor: the volatile point published at each block
+   * commit and rollback. Never blocks behind a fold, so the Leios vote pulse (which also runs on the
+   * forge thread) can use it.
+   */
+  public Optional<LedgerPoint> appliedPointLockFree() {
+    return Optional.ofNullable(currentPoint);
+  }
+
   @Override
   public synchronized Optional<LedgerPoint> appliedPoint() {
     return Optional.ofNullable(currentPoint);

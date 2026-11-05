@@ -204,11 +204,11 @@ final class ForgeBodyBench {
       ProducerWiring.ForgeBody fresh = body(mempool, limits, major, leios, captured, 0L, null);
       // BEAN_FORGE_BENCH_TX_FACTS=1 turns per-transaction forge facts on (plan item 1): the first
       // iteration measures every tx, later ones reuse the facts, so the report splits cold from
-      // warm and shows the lookup counts. Off, the run is today's bench exactly.
+      // warm and shows the lookup counts. Off (set explicitly, the production default is on), the
+      // run is the old-path bench exactly.
       final boolean factsOn = "1".equals(conf("_TX_FACTS"));
-      if (factsOn) {
-        System.setProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, "true");
-      }
+      System.setProperty(
+          com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, Boolean.toString(factsOn));
       // BEAN_FORGE_BENCH_PREBUILD_EB=1 also pre-builds the EB with the hit body (plan item 2).
       final boolean ebOn = "1".equals(conf("_PREBUILD_EB"));
       final AtomicReference<LeiosProducerService.PreparedEb> delivered = new AtomicReference<>();
@@ -408,6 +408,214 @@ final class ForgeBodyBench {
       }
     } finally {
       System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
+      ForgePhaseTimers.resetForTest();
+      LeiosPrototype.resetForTesting();
+    }
+  }
+
+  /**
+   * The EB build of a CERTIFYING RB at the live producer's scale ({@code
+   * BEAN_FORGE_BENCH_CERTIFYING=1}; {@code _TXS} defaults to 20,000 here): the same fixture shape
+   * as {@link #bench}, the certified closure is the first {@code K} held transactions (decoded
+   * afresh, as the announce path decodes the held closure), for each {@code K} in {@code _CLOSURES}
+   * (default 700,2000,2600, the darwin-2 range on 2026-11-03). Times {@code
+   * certifyingEb().overflowOnto} (what {@code reserveCertifyingAnnouncement} runs before it
+   * reserves) and {@link com.zw3rk.bean.node.forge.OptimisticSet#rebaseOnto} alone, next to a
+   * fresh plain body on the same mempool, and prints the median phase split. Informational: no
+   * budget, nothing is asserted beyond the build returning candidates.
+   */
+  @Test
+  void certifyingEb() throws Exception {
+    assumeTrue("1".equals(conf("")), "set BEAN_FORGE_BENCH=1 (make forge-bench)");
+    assumeTrue("1".equals(conf("_CERTIFYING")), "set BEAN_FORGE_BENCH_CERTIFYING=1");
+    final int txs = (int) conf("_TXS", 20_000);
+    final int n = (int) conf("_N", 15);
+    final int warm = (int) conf("_WARMUP", 5);
+    String closuresConf = conf("_CLOSURES");
+    final int[] closures =
+        Arrays.stream(
+                (closuresConf == null || closuresConf.isBlank() ? "700,2000,2600" : closuresConf)
+                    .split(","))
+            .mapToInt(c -> Integer.parseInt(c.trim()))
+            .toArray();
+    final StringBuilder report = new StringBuilder();
+    // BEAN_FORGE_BENCH_TX_FACTS=1: per-transaction forge facts on (plan item 1), as in bench().
+    final boolean factsOn = "1".equals(conf("_TX_FACTS"));
+    System.setProperty(
+        com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY, Boolean.toString(factsOn));
+    // The bench times the whole build; the certifying EB budget must never cut it short.
+    System.setProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY, "0");
+    Path dir = Files.createTempDirectory("bean-forge-bench-certifying");
+    List<String> phaseLines = Collections.synchronizedList(new ArrayList<>());
+    ForgePhaseTimers.configureForTest(true, null, null);
+    ForgePhaseTimers.tapLinesForTest(phaseLines::add);
+    try (LsmUtxoStore store = LsmUtxoStore.create(dir, BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      byte[] vkey = Ed25519.derivePublicKey(SEED);
+      byte[] addr = enterprise(Blake2b.hash224(vkey));
+      for (int i = 0; i < txs; i++) {
+        store.put(inputTxId(i), 0, txOut(addr, INPUT_COIN), 5);
+      }
+      for (int r = 0; r < REF_SCRIPT_OUTPUTS; r++) {
+        store.put(refTxId(r), 0, refScriptOut(addr, r), 5);
+      }
+      store.flush(5);
+      Map<Transaction.Input, UtxoEntry> base = viewOf(LedgerHandle.base(store));
+      Fixture[] fx = new Fixture[txs];
+      for (int i = 0; i < txs; i++) {
+        boolean chain = i % 10 == 9;
+        int ref = !chain && i % 200 == 5 ? (i / 200) % REF_SCRIPT_OUTPUTS : -1;
+        fx[i] =
+            chain
+                ? spendTx(fx[i - 1].txId(), INPUT_COIN - FEE - 2_000_000, -1, vkey, addr)
+                : spendTx(inputTxId(i), INPUT_COIN, ref, vkey, addr);
+      }
+      Mempool mempool = new Mempool(base, PPARAMS, -1, 1L << 28);
+      for (Fixture f : fx) {
+        if (!(mempool.admit(f.raw()) instanceof Mempool.Accepted)) {
+          throw new IllegalStateException("fixture tx refused at " + mempool.size());
+        }
+      }
+      byte[] pool = new byte[28];
+      for (int i = 0; i < 28; i++) {
+        pool[i] = (byte) (1 + i);
+      }
+      LeiosParams params = new LeiosParams(1, 4, 40, 90_000, 312_000, 12_000_000, 1, 1, 3, 4);
+      LeiosProducerService leios =
+          LeiosProducerService.build(
+                  0,
+                  LeiosTestStake.DEVNET_EPOCHS,
+                  LeiosTestStake.keyed(List.of(new PoolStake(pool, 100))),
+                  LeiosTestStake.operators(List.of(pool)),
+                  List.of(pool),
+                  params,
+                  mempool,
+                  new LeiosProducerStore())
+              .orElseThrow();
+      LeiosPrototype.arm(LeiosPrototype.W42);
+      leios.enableDemoWire();
+      leios.setDemoWireGeneration(WireGeneration.W42);
+      BlockPacker.Limits limits = new BlockPacker.Limits(90_112, 62_000_000L, 20_000_000_000L);
+      int major = Era.DIJKSTRA.protocolMajorLow();
+      AtomicReference<List<Mempool.Tx>> captured = new AtomicReference<>(List.of());
+      ProducerWiring.ForgeBody body = body(mempool, limits, major, leios, captured, 0L, null);
+      List<Mempool.Tx> held = mempool.forgeSnapshot();
+      line(
+          report,
+          "certifying EB bench: %d txs held; %d warmup + %d measured; txFacts=%s",
+          held.size(),
+          warm,
+          n,
+          factsOn ? "on" : "off");
+      line(report, "%-40s %9s %9s %9s %5s", "scenario (ms)", "p50", "p90", "max", "n");
+      long slot = SLOT;
+      List<Double> plainMs = new ArrayList<>();
+      List<Map<String, Double>> plainSplit = new ArrayList<>();
+      for (int it = 0; it < warm + n; it++) {
+        phaseLines.clear();
+        long a0 = System.nanoTime();
+        body.supplier().apply(slot++);
+        long a1 = System.nanoTime();
+        if (it >= warm) {
+          plainMs.add((a1 - a0) / 1e6);
+          plainSplit.add(lastPhases(phaseLines));
+        }
+      }
+      row(report, "fresh plain body (prebuild miss)", plainMs);
+      line(report, "  median split:");
+      splitRows(report, plainSplit);
+      for (int k : closures) {
+        List<Mempool.Tx> closure = new ArrayList<>(k);
+        for (int i = 0; i < k && i < txs; i++) {
+          closure.add(Mempool.Tx.decode(fx[i].raw()));
+        }
+        List<Double> buildMs = new ArrayList<>();
+        List<Double> rebaseMs = new ArrayList<>();
+        List<Map<String, Double>> split = new ArrayList<>();
+        int candidates = 0;
+        for (int it = 0; it < warm + n; it++) {
+          phaseLines.clear();
+          long a0 = System.nanoTime();
+          List<Mempool.Tx> overflow = body.certifyingEb().overflowOnto(slot++, closure);
+          long a1 = System.nanoTime();
+          com.zw3rk.bean.node.forge.OptimisticSet.rebaseOnto(held, closure);
+          long a2 = System.nanoTime();
+          if (overflow.isEmpty()) {
+            throw new AssertionError("certifying EB build returned no candidates (K=" + k + ")");
+          }
+          candidates = overflow.size();
+          if (it >= warm) {
+            buildMs.add((a1 - a0) / 1e6);
+            rebaseMs.add((a2 - a1) / 1e6);
+            split.add(lastPhases(phaseLines));
+          }
+        }
+        // The certifying pre-build variant: decode + build off the slot (untimed here, reported as
+        // the off-slot cost), then the slot path: take, the closure byte comparison the announce
+        // path makes before it reuses the decode, and the replay of the deferred lines.
+        final List<byte[]> heldBytes = new ArrayList<>(k);
+        for (int i = 0; i < k && i < txs; i++) {
+          heldBytes.add(fx[i].raw());
+        }
+        final byte[] parent = filled(32, 0x5A);
+        final LeiosPrototype gen = LeiosPrototype.active();
+        CertifyingPrebuild variant =
+            new CertifyingPrebuild(
+                body.certifyingEb(),
+                new CertifyingPrebuild.Source() {
+                  @Override
+                  public CertifyingPrebuild.Candidate candidate(long s) {
+                    return new CertifyingPrebuild.Candidate(parent, null);
+                  }
+
+                  @Override
+                  public LeiosProducerService.PreparedClosure decode(byte[] parentHash) {
+                    List<Mempool.Tx> decoded = new ArrayList<>(heldBytes.size());
+                    for (byte[] e : heldBytes) {
+                      decoded.add(Mempool.Tx.decode(e));
+                    }
+                    return new LeiosProducerService.PreparedClosure(
+                        parentHash.clone(), List.copyOf(heldBytes), major, gen, decoded);
+                  }
+                },
+                400L,
+                Runnable::run);
+        List<Double> offSlotMs = new ArrayList<>();
+        List<Double> slotPathMs = new ArrayList<>();
+        for (int it = 0; it < warm + n; it++) {
+          long s0 = slot++;
+          Object reservationsBefore = leios.reservationViewToken();
+          long p0 = System.nanoTime();
+          variant.arm(s0);
+          long p1 = System.nanoTime();
+          if (leios.reservationViewToken() != reservationsBefore) {
+            throw new AssertionError("the certifying pre-build reserved something");
+          }
+          CertifyingPrebuild.Take take = variant.take(s0, parent);
+          if (take.hit() == null) {
+            throw new AssertionError("certifying pre-build was not a hit: " + take.status());
+          }
+          if (!LeiosProducerService.preparedMatches(
+              take.hit().closure(), parent, heldBytes, major, gen)) {
+            throw new AssertionError("the pre-decoded closure does not match");
+          }
+          body.certifyingEb().replay(take.hit().built());
+          long p2 = System.nanoTime();
+          if (it >= warm) {
+            offSlotMs.add((p1 - p0) / 1e6);
+            slotPathMs.add((p2 - p1) / 1e6);
+          }
+        }
+        row(report, "certifying EB build, closure=" + k, buildMs);
+        row(report, "  certifying pre-build, slot path", slotPathMs);
+        row(report, "  certifying pre-build (off-slot)", offSlotMs);
+        row(report, "  OptimisticSet.rebaseOnto alone", rebaseMs);
+        line(report, "  EB candidates after the caps: %d; median split:", candidates);
+        splitRows(report, split);
+      }
+      publish(report);
+    } finally {
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeTxFacts.PROPERTY);
+      System.clearProperty(com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget.PROPERTY);
       ForgePhaseTimers.resetForTest();
       LeiosPrototype.resetForTesting();
     }

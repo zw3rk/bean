@@ -100,6 +100,11 @@ final class LeiosBootWiring {
             }
 
             @Override
+            public LedgerHandle announcerLedgerAt(long announceSlot, byte[] rbHash) {
+              return voteGate.exactBaseForVote(announceSlot, rbHash);
+            }
+
+            @Override
             public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
               return check(announceSlot, ebHash, closure, null);
             }
@@ -290,6 +295,15 @@ final class LeiosBootWiring {
           System.Logger.Level.INFO,
           "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19), generation "
               + wire);
+      // rc-2026w44 egress tiers: measure closure pulls by connection and connection age first.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 closure pulls: "
+              + com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers.PROPERTY
+              + "="
+              + com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers
+                  .installFromProperty()
+              + " (default false: one ⏱️ closure-pull line per pull, by connection and its age)");
       // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
       // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
       // handle is captured here, published once the follow loop constructs it (pullerReady),
@@ -327,6 +341,30 @@ final class LeiosBootWiring {
                       com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
                           .DEFAULT_CAPACITY))
               : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
+      // rc-2026w44 egress tiers: closure pulls for a closure a ring peer OFFERED reuse that peer's
+      // long-lived intake connection (past upstream's 887 s stranger lock) instead of a fresh
+      // dial. Needs the intake (the links ARE its connections); reuseLinks=false is the override.
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks fetchLinks =
+          offerIntakeArmed
+                  && com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.reuseEnabled()
+              ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks()
+              : null;
+      com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers pullTimers =
+          com.zw3rk.bean.network.protocols.leios.demo.ClosurePullTimers.active();
+      if (pullTimers != null && fetchLinks != null) {
+        pullTimers.setStatus(fetchLinks::status); // the link counters ride the 5-min summary
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 closure pulls: "
+              + com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.REUSE_PROPERTY
+              + "="
+              + com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchLinks.reuseEnabled()
+              + (fetchLinks != null
+                  ? " — a closure a ring peer offered is pulled over that peer's intake link"
+                  : offerIntakeArmed
+                      ? " — every closure pull dials fresh (override)"
+                      : " — every closure pull dials fresh (needs the offer intake)"));
       final long announceClosureDeferMillis =
           announceClosureDeferMillis(
               System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
@@ -357,6 +395,16 @@ final class LeiosBootWiring {
       // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
       // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
       // The shared loop reconnects with backoff and stops with the node (running::get).
+      //
+      // LeiosNotify pipelining (default OFF = one outstanding request per peer, as before): the
+      // depth every notify consumer below keeps outstanding, logged once; armed, a once-a-minute
+      // per-link line reports outstanding requests, replies, votes and receive-loop busy share.
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.logEffectiveDepthOnce();
+      if (com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.configuredDepth()
+          > 1) {
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyPipelineStats.shared()
+            .startReporter(running::get);
+      }
       Thread.ofVirtual()
           .name("leios-eb-fetch")
           // WS78: node-wide: the follow reconnects on a RuntimeException; anything else halts
@@ -388,7 +436,7 @@ final class LeiosBootWiring {
                       // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
                       // DISABLED) — byte-identical to the pre-offer-graph follow.
                       new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                          .OfferGraph(offerBook, voteDedupGate),
+                          .OfferGraph(offerBook, voteDedupGate, fetchLinks),
                       wire,
                       maxEbTxBytesAt));
       LOG.log(
@@ -424,7 +472,8 @@ final class LeiosBootWiring {
                           offerBook,
                           voteDedupGate,
                           running::get,
-                          wire));
+                          wire,
+                          fetchLinks));
           intakes++;
         }
         LOG.log(

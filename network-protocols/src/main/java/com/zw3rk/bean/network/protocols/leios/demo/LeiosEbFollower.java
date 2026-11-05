@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -238,9 +239,18 @@ public final class LeiosEbFollower {
    * the relay's echo of votes bean itself cast, and re-broadcasting those to every downstream
    * subscriber is the same amplification the intake links would cause.
    */
-  public record OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+  public record OfferGraph(
+      LeiosOfferBook book, LeiosVoteDedupGate voteGate, LeiosFetchLinks links) {
     public OfferGraph {
       voteGate = voteGate == null ? LeiosVoteDedupGate.DISABLED : voteGate;
+    }
+
+    /**
+     * No long-lived fetch links: every closure pull dials fresh (the pre-rc-2026w44 behaviour, and
+     * {@code -Dcardano.bean.leios.closure.reuseLinks=false}).
+     */
+    public OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+      this(book, voteGate, null);
     }
 
     /** The unarmed default — no book, no gate. */
@@ -565,20 +575,18 @@ public final class LeiosEbFollower {
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
     // a defer/ladder in flight survives a standing-link drop.
     //
+    // rc-2026w44: every closure fetch below goes through ONE fetcher. With links armed
+    // (offerGraph.links(), see LeiosFetchLinks) it uses the peer's long-lived intake link when that
+    // peer offered the complete closure, so the upstream egress scheduler serves it at the tier an
+    // aged connection has earned instead of a fresh connection's 887 s stranger lock; any other
+    // pull, and any link pull that falls short, dials fresh exactly as before.
+    LeiosClosureSources.RacingSourceFetcher closureFetcher =
+        closureFetcher(store, wire, maxEbTxsSizeAt, offerGraph);
     // Salvage rungs (past the vote window) keep the cheap one-source-per-rung rotation.
     LeiosClosurePuller.Dialer salvageDialer =
         sources.rotatingDialer(
             (source, point, replyTimeoutNanos) ->
-                fetchClosureOutcome(
-                    source.host(),
-                    source.port(),
-                    source.magic(),
-                    point,
-                    store,
-                    replyTimeoutNanos,
-                    connection -> {},
-                    wire,
-                    maxEbTxsSizeAt),
+                closureFetcher.fetch(source, point, replyTimeoutNanos, connection -> {}),
             attemptObserver);
     // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
     // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
@@ -589,17 +597,7 @@ public final class LeiosEbFollower {
     LeiosClosurePuller.Dialer inWindowDialer =
         raceWidth > 1 && sources.size() > 1
             ? sources.racingDialer(
-                (source, point, replyTimeoutNanos, connection) ->
-                    fetchClosureOutcome(
-                        source.host(),
-                        source.port(),
-                        source.magic(),
-                        point,
-                        store,
-                        replyTimeoutNanos,
-                        connection,
-                        wire,
-                        maxEbTxsSizeAt),
+                closureFetcher,
                 attemptObserver,
                 raceWidth,
                 // Offer terms lead the wave when the book is armed; null/empty = today's wave.
@@ -629,22 +627,12 @@ public final class LeiosEbFollower {
       if (offerGraph.book() != null) {
         // The offer graph's two live edges, both owned by the puller so there is still exactly ONE
         // component deciding when a closure is dialled:
-        //   1. a directed dialer — the same throwaway fetch every rung uses, aimed at ONE peer;
+        //   1. a directed dialer — the same fetch every rung uses, aimed at ONE peer;
         //   2. the book, read only to split a rung's label (OFFERED_<n> vs LADDER_<n>).
         puller.armOfferGraph(
             offerGraph.book(),
             (point, source, replyTimeoutNanos) ->
-                fetchClosureOutcome(
-                        source.host(),
-                        source.port(),
-                        source.magic(),
-                        point,
-                        store,
-                        replyTimeoutNanos,
-                        connection -> {},
-                        wire,
-                        maxEbTxsSizeAt)
-                    .held());
+                closureFetcher.fetch(source, point, replyTimeoutNanos, connection -> {}).held());
         // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
         // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
         // simply records offers until the follow loop is up.
@@ -725,6 +713,8 @@ public final class LeiosEbFollower {
                     ? UpstreamServe.start(
                         mux, store, dial.host() + ":" + dial.port(), running, wire)
                     : null;
+            LeiosNotifyWindow window = null;
+            LeiosNotifyOfferWorker offerWorker = null;
             try {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
               MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
@@ -771,49 +761,43 @@ public final class LeiosEbFollower {
                         }
                       });
               // followInto returns after a Done or the batch cap; loop it so a long-lived follow
-              // keeps draining the EB layer into the store.
+              // keeps draining the EB layer into the store. The request window spans the batches:
+              // it is this connection's, and the requests it holds outstanding stay outstanding
+              // from one batch to the next.
+              window = LeiosNotifyWindow.forConnection("standing", activity.peerLabel);
+              if (window.depth() > 1) {
+                // Pipelined: the EB-body fetch and the closure pull leave this loop, so a slow
+                // fetch no longer holds back the votes queued behind its offer.
+                offerWorker =
+                    standingOfferWorker(puller, store, activity.peerLabel, mux, window.stats());
+              }
+              boolean w41 = wire.atLeast(WireGeneration.W41);
               while (running.getAsBoolean()) {
-                if (!wire.atLeast(WireGeneration.W41)) {
-                  followInto(
-                      notify,
-                      fetch,
-                      store,
-                      NOTIFICATIONS_PER_BATCH,
-                      TARGETED_REPLY_TIMEOUT_NANOS,
-                      puller,
-                      activity,
-                      offerGraph.voteGate(),
-                      connectionHop);
-                } else if (maxEbTxsSizeAt == null) {
-                  followInto(
-                      notify,
-                      fetch,
-                      store,
-                      NOTIFICATIONS_PER_BATCH,
-                      TARGETED_REPLY_TIMEOUT_NANOS,
-                      puller,
-                      activity,
-                      offerGraph.voteGate(),
-                      connectionHop,
-                      wire,
-                      connectionOffers);
-                } else {
-                  followInto(
-                      notify,
-                      fetch,
-                      store,
-                      NOTIFICATIONS_PER_BATCH,
-                      TARGETED_REPLY_TIMEOUT_NANOS,
-                      puller,
-                      activity,
-                      offerGraph.voteGate(),
-                      connectionHop,
-                      wire,
-                      connectionOffers,
-                      maxEbTxsSizeAt);
-                }
+                followIntoImpl(
+                    notify,
+                    fetch,
+                    store,
+                    NOTIFICATIONS_PER_BATCH,
+                    TARGETED_REPLY_TIMEOUT_NANOS,
+                    puller,
+                    activity,
+                    offerGraph.voteGate(),
+                    connectionHop,
+                    wire,
+                    w41 ? connectionOffers : null,
+                    w41 ? maxEbTxsSizeAt : null,
+                    window,
+                    offerWorker);
               }
             } finally {
+              // The offer worker first: it stops taking offers and hands the queued ones to the
+              // ladder, so a reconnect loses none of them.
+              if (offerWorker != null) {
+                offerWorker.close();
+              }
+              if (window != null) {
+                window.close();
+              }
               // The servers die with the connection: interrupt (task #26 — a notify server
               // parked in Source.next() is OFF the mux, so mux.close() alone does not release
               // it) + bounded join, BEFORE the rotation decision below runs, so no subscription
@@ -851,6 +835,44 @@ public final class LeiosEbFollower {
         }
       }
     }
+  }
+
+  /**
+   * The one closure fetcher a follow's puller uses: the fresh dial ({@link #fetchClosureOutcome}),
+   * or, with {@link OfferGraph#links()} armed, {@link LeiosFetchLinks#fetch} in front of it.
+   */
+  static LeiosClosureSources.RacingSourceFetcher closureFetcher(
+      LeiosRelayStore store,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferGraph offerGraph) {
+    LeiosFetchLinks.FreshFetch fresh =
+        (source, point, replyTimeoutNanos, connection) ->
+            fetchClosureOutcome(
+                source.host(),
+                source.port(),
+                source.magic(),
+                point,
+                store,
+                replyTimeoutNanos,
+                connection,
+                wire,
+                maxEbTxsSizeAt);
+    LeiosFetchLinks links = offerGraph.links();
+    if (links == null) {
+      return fresh::fetch;
+    }
+    return (source, point, replyTimeoutNanos, connection) ->
+        links.fetch(
+            source,
+            point,
+            store,
+            replyTimeoutNanos,
+            connection,
+            wire,
+            maxEbTxsSizeAt,
+            offerGraph.book(),
+            fresh);
   }
 
   /**
@@ -916,6 +938,9 @@ public final class LeiosEbFollower {
     final java.util.concurrent.atomic.AtomicBoolean halfQuiet =
         new java.util.concurrent.atomic.AtomicBoolean();
     final String peerLabel;
+
+    /** Taken just before the dial: the connection's age for {@link ClosurePullTimers}. */
+    final long createdNanos = System.nanoTime();
 
     NotifyActivity(String peerLabel) {
       this.peerLabel = peerLabel;
@@ -1259,9 +1284,31 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<AutoCloseable> connection,
       WireGeneration wire,
       java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
+    ClosureFetchOutcome outcome =
+        dialAndFetchClosure(
+            host, port, magic, point, store, replyTimeoutNanos, connection, wire, maxEbTxsSizeAt);
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    if (pull != null) {
+      pull.reported(outcome); // for an asker that only sees held/missed
+    }
+    return outcome;
+  }
+
+  /** The body of {@link #fetchClosureOutcome}: dial, handshake, fetch, close. Never throws. */
+  private static ClosureFetchOutcome dialAndFetchClosure(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
+    long dialStartNanos = System.nanoTime();
     Mux mux;
     try {
       mux = Mux.connectTcp(host, port, CONNECT_TIMEOUT_MILLIS);
@@ -1283,68 +1330,108 @@ public final class LeiosEbFollower {
       if (!(hs instanceof HandshakeResult.Accepted)) {
         return ClosureFetchOutcome.HANDSHAKE_REJECTED;
       }
-      MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-      DemoLeiosFetch.Block eb =
-          store
-              .block(point)
-              .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire));
-      if (eb == null) {
-        // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
-        // wire from an unresponsive peer, so the outcome says both.
-        return ClosureFetchOutcome.NO_EB_REPLY;
+      ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+      if (pull != null) {
+        // A fresh connection's age at its first request is its dial + handshake time.
+        long setupNanos = System.nanoTime() - dialStartNanos;
+        pull.connection(ClosurePullTimers.Conn.FRESH, setupNanos / 1_000_000L, setupNanos);
       }
-      byte[] served = ebHashOf(point, eb);
-      if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
-        // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
-        // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
-        // asked for and never reach here, so an empty body under a non-matching hash is always the
-        // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
-        return ClosureFetchOutcome.EB_ABSENT;
-      }
-      if (!Arrays.equals(served, point.ebHash())) {
-        // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
-        // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
-        // means they agree on some other EB for this slot, one that differs per peer means each
-        // served its own, and either would be a protocol finding rather than a timing one.
-        LOG.log(
-            System.Logger.Level.INFO,
-            () ->
-                "🔍 eb-mismatch want="
-                    + hex12(point.ebHash())
-                    + " got="
-                    + hex12(served)
-                    + " slot="
-                    + point.slot()
-                    + " refs="
-                    + eb.references().size()
-                    + " bytes="
-                    + eb.ebBytes().length
-                    + " peer="
-                    + host
-                    + ":"
-                    + port);
-        return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
-      }
-      if (wire.atLeast(WireGeneration.W41)) {
-        if (maxEbTxsSizeAt == null) {
-          skipWithoutClosureBound(point);
-          return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
-        }
-        // A dial states no offer size. The closure bound is the check upstream makes on every
-        // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
-        checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
-      }
-      if (store.block(point).isEmpty()) {
-        store.putEb(point, eb);
-      }
-      pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
-      return store.hasTxs(point)
-          ? ClosureFetchOutcome.SERVED
-          : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+      return fetchClosureOnChannel(
+          mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+          host + ":" + port,
+          point,
+          store,
+          replyTimeoutNanos,
+          wire,
+          maxEbTxsSizeAt,
+          null);
     } catch (RuntimeException failed) {
       countRejected(host + ":" + port, failed); // WS81: a body that failed its check, counted
       return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
+  }
+
+  /**
+   * One closure fetch over an already-open LeiosFetch channel: the EB body (unless the store holds
+   * it), its hash and size checks, then the full closure pull. The fresh dial ({@link
+   * #fetchClosureOutcome}) and a reused intake link ({@link LeiosFetchLinks}) both run exactly
+   * this, so a reused connection verifies a closure the same way a fresh one does.
+   *
+   * <p>{@code control} (nullable) lets the caller stop between requests and learn whether a request
+   * was left unanswered; the fresh dial passes {@code null}, because it closes the connection
+   * afterwards. A body that fails its check throws {@link EbBodyRejected}; the caller ends the
+   * connection, as WS81 requires.
+   */
+  static ClosureFetchOutcome fetchClosureOnChannel(
+      MuxChannel fetch,
+      String peerLabel,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      PullControl control) {
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    DemoLeiosFetch.Block eb =
+        store
+            .block(point)
+            .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, control));
+    if (eb == null) {
+      // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
+      // wire from an unresponsive peer, so the outcome says both.
+      return ClosureFetchOutcome.NO_EB_REPLY;
+    }
+    byte[] served = ebHashOf(point, eb);
+    if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
+      // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
+      // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
+      // asked for and never reach here, so an empty body under a non-matching hash is always the
+      // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
+      return ClosureFetchOutcome.EB_ABSENT;
+    }
+    if (!Arrays.equals(served, point.ebHash())) {
+      // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
+      // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
+      // means they agree on some other EB for this slot, one that differs per peer means each
+      // served its own, and either would be a protocol finding rather than a timing one.
+      LOG.log(
+          System.Logger.Level.INFO,
+          () ->
+              "🔍 eb-mismatch want="
+                  + hex12(point.ebHash())
+                  + " got="
+                  + hex12(served)
+                  + " slot="
+                  + point.slot()
+                  + " refs="
+                  + eb.references().size()
+                  + " bytes="
+                  + eb.ebBytes().length
+                  + " peer="
+                  + peerLabel);
+      return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
+    }
+    if (wire.atLeast(WireGeneration.W41)) {
+      if (maxEbTxsSizeAt == null) {
+        skipWithoutClosureBound(point);
+        return ClosureFetchOutcome.CLOSURE_INCOMPLETE;
+      }
+      // A dial states no offer size. The closure bound is the check upstream makes on every
+      // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
+      checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
+    }
+    if (store.block(point).isEmpty()) {
+      store.putEb(point, eb);
+    }
+    int pulled =
+        pullClosure(
+            fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire, control);
+    if (pull != null) {
+      pull.verified(pulled);
+    }
+    return store.hasTxs(point)
+        ? ClosureFetchOutcome.SERVED
+        : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
   }
 
   /** First 12 hex chars of a hash — enough to join records, short enough to grep. */
@@ -1548,7 +1635,7 @@ public final class LeiosEbFollower {
   }
 
   /** Count and log a per-connection body-check failure; the connection is already closed. */
-  private static void countRejected(String peer, RuntimeException failed) {
+  static void countRejected(String peer, RuntimeException failed) {
     if (failed instanceof EbBodyRejected rejected) {
       PeerThreadFailures.connectionFailed(EB_BODY_CHECK_ROLE, peer, rejected.getCause(), () -> {});
     }
@@ -1588,12 +1675,36 @@ public final class LeiosEbFollower {
 
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos, WireGeneration wire) {
+    return fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, null);
+  }
+
+  private static DemoLeiosFetch.Block fetchBlockOrNull(
+      MuxChannel fetch,
+      DemoPoint point,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      PullControl control) {
     byte[] reply;
+    if (control != null && control.stop.getAsBoolean()) {
+      control.stopped = true; // nothing sent: a kept channel stays in step
+      return null;
+    }
     try {
       fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
-      reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
       return null;
+    }
+    try {
+      reply = fetch.receiveItem(replyTimeoutNanos);
+    } catch (RuntimeException e) {
+      if (control != null) {
+        control.owedReplies++; // the request went out; its reply may still come
+      }
+      return null;
+    }
+    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+    if (pull != null) {
+      pull.received(reply.length);
     }
     return checkBody(point, () -> decodeFetchReply(reply, wire))
             instanceof DemoLeiosFetch.Block block
@@ -1922,7 +2033,8 @@ public final class LeiosEbFollower {
    * Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. {@code
    * offers} and {@code maxEbTxsSizeAt} are read only under {@link WireGeneration#W41}; the W36
    * callers pass {@code null}. A null {@code maxEbTxsSizeAt} under W41 means no closure bound is
-   * known for any slot.
+   * known for any slot. One request outstanding and every offer handled inline: the loop as it
+   * always was.
    */
   private static Stats followIntoImpl(
       MuxChannel notify,
@@ -1937,10 +2049,50 @@ public final class LeiosEbFollower {
       WireGeneration wire,
       LeiosOfferDiscipline.Receiver offers,
       java.util.function.LongUnaryOperator maxEbTxsSizeAt) {
-    int ebs = 0;
-    int txBatches = 0;
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop,
+        wire,
+        offers,
+        maxEbTxsSizeAt,
+        LeiosNotifyWindow.single(),
+        null);
+  }
+
+  /**
+   * As above on a pipelined connection: {@code window} is the connection's request window ({@link
+   * LeiosNotifyWindow}, spanning its batches) and {@code offerWorker}, when non-null, takes every
+   * offer that would fetch off this loop ({@link LeiosNotifyOfferWorker}); it needs a {@code
+   * puller}, the ladder a spilled offer goes to. With a worker, the {@link Stats} of a batch count
+   * its votes only: the offers' EBs and closures are stored by the worker, after the batch.
+   */
+  static Stats followIntoImpl(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop,
+      WireGeneration wire,
+      LeiosOfferDiscipline.Receiver offers,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      LeiosNotifyWindow window,
+      LeiosNotifyOfferWorker offerWorker) {
+    if (offerWorker != null) {
+      java.util.Objects.requireNonNull(puller, "an offer worker spills to the puller");
+    }
+    OfferTally tally = new OfferTally();
     int votes = 0;
-    int verifiedTxs = 0;
     // L-BODY10S: the EB BODY fetch runs on this same standing thread, ahead of the closure pull
     // N-TXS budgeted, so the 10 s per-reply deadline kept the hole that budget was meant to close:
     // a peer that offers a point and never answers MsgLeiosBlockRequest stalls every item queued
@@ -1955,8 +2107,7 @@ public final class LeiosEbFollower {
             ? replyTimeoutNanos
             : Math.min(replyTimeoutNanos, STANDING_OFFER_PULL_BUDGET_NANOS);
     for (int i = 0; i < maxNotifications; i++) {
-      LeiosNotifyConsumer.requestNext(notify, wire);
-      byte[] item = notify.receiveItem();
+      byte[] item = window.receive(notify, wire);
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
         if (activity.seen.compareAndSet(false, true)) {
@@ -1967,63 +2118,42 @@ public final class LeiosEbFollower {
                   + " delivered its first notification");
         }
       }
-      switch (LeiosNotifyConsumer.reply(item, wire, offers)) {
+      DemoLeiosNotify message = LeiosNotifyConsumer.reply(item, wire, offers);
+      window.observe(message);
+      switch (message) {
         case DemoLeiosNotify.BlockOffer offer -> {
           if (wire.atLeast(WireGeneration.W41) && maxEbTxsSizeAt == null) {
             skipWithoutClosureBound(offer.point());
             break;
           }
-          DemoLeiosFetch.Block eb =
-              fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos, wire);
-          if (eb == null) {
-            LOG.log(
-                System.Logger.Level.WARNING,
-                "🌿 LeiosFetch: no EB-body reply for offered " + offer.point() + " — skipping");
-            if (puller != null && !store.hasTxs(offer.point())) {
-              // L-BODY10S: the body did not arrive inside the standing budget. Hand the point to
-              // the throwaway ladder (which fetches the body itself before the closure) rather
-              // than dropping it — otherwise the tighter budget would trade vote latency for lost
-              // EBs. Deferred, exactly as a served bare offer is: an offer is not proof that any
-              // peer holds the body yet.
-              puller.ebOffered(offer.point());
-            }
-          } else if (Arrays.equals(ebHashOf(offer.point(), eb), offer.point().ebHash())) {
-            if (wire.atLeast(WireGeneration.W41)) {
-              checkW41Body(
-                  offer.point(),
-                  eb,
-                  offer.ebSize(),
-                  maxEbTxsSizeAt.applyAsLong(offer.point().slot()),
-                  store);
-            }
-            store.putEb(offer.point(), eb);
-            ebs++;
-            if (puller != null) {
-              // 2026-07-17 RCA: a bare BlockOffer does NOT imply the peer completed the closure
-              // (missingEbTxs offers early); pulling it here can hit the upstream error-kill and
-              // reset THIS standing link. Hand it to the puller: defer for the BlockTxsOffer,
-              // then ladder on throwaway connections.
-              if (!store.hasTxs(offer.point())) {
-                puller.ebOffered(offer.point());
-              }
-            } else {
-              // WP4 (legacy inline path — deep catch-up / loopback consumers without a dial
-              // target): pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+
-              // peer sends only once its own closure completed (never, on a degraded net).
-              int pulled =
-                  pullClosure(
-                      fetch,
-                      offer.point(),
-                      eb,
-                      store,
-                      replyTimeoutNanos,
-                      NO_PULL_BUDGET_NANOS,
-                      wire);
-              verifiedTxs += pulled;
-              if (pulled > 0 && store.hasTxs(offer.point())) {
-                txBatches++;
-              }
-            }
+          if (offerWorker != null) {
+            // Off the loop: the worker's counts reach the link stats, not this batch's Stats.
+            offerWorker.submit(
+                new LeiosNotifyOfferWorker.Task(
+                    offer.point(),
+                    false,
+                    () ->
+                        onBlockOffer(
+                            offer,
+                            fetch,
+                            store,
+                            replyTimeoutNanos,
+                            bodyReplyTimeoutNanos,
+                            puller,
+                            wire,
+                            maxEbTxsSizeAt,
+                            new OfferTally())));
+          } else {
+            onBlockOffer(
+                offer,
+                fetch,
+                store,
+                replyTimeoutNanos,
+                bodyReplyTimeoutNanos,
+                puller,
+                wire,
+                maxEbTxsSizeAt,
+                tally);
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
@@ -2031,91 +2161,36 @@ public final class LeiosEbFollower {
             skipWithoutClosureBound(txOffer.point());
             break;
           }
-          // Reuse a body the store already holds (hash-verified at insert, like the
-          // BlockOffer branch): the old path re-fetched it over the network every offer.
-          DemoLeiosFetch.Block eb = store.block(txOffer.point()).orElse(null);
-          boolean fromStore = (eb != null);
-          if (!fromStore) {
-            eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
-            if (eb == null) {
-              LOG.log(
-                  System.Logger.Level.WARNING,
-                  "🌿 LeiosFetch: no EB-body reply for tx-offered "
-                      + txOffer.point()
-                      + " — skipping");
-              if (puller != null && !store.hasTxs(txOffer.point())) {
-                // L-BODY10S: as in the BlockOffer branch, but the peer has already declared the
-                // closure complete, so there is nothing left to wait for — engage the ladder at
-                // once (escalate, not ebOffered) on a throwaway connection, off this thread.
-                puller.escalate(txOffer.point());
-              }
-              break;
-            }
-          }
-          // One hash computation per offer: ebHashOf re-encodes and hashes the whole body.
-          // The W41 gate stays on the sizing check only, as before. A stored body hashed to
-          // this point at insert, so it matches without recomputing.
-          boolean ebHashMatches =
-              fromStore || Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash());
-          if (wire.atLeast(WireGeneration.W41) && ebHashMatches) {
-            // A closure offer states no size, so only the closure bound applies to this body.
-            checkW41Body(
-                txOffer.point(),
-                eb,
-                NO_OFFERED_SIZE,
-                maxEbTxsSizeAt.applyAsLong(txOffer.point().slot()),
-                store);
-          }
-          // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
-          // the relay store is self-consistent. A BlockTxsOffer can arrive without a preceding
-          // BlockOffer, which used to leave the store with txs but no body; a downstream fetch (or
-          // the EbFoldingBlockSink fold via txsForSlot) would then request a body we never stored,
-          // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
-          // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
-          // BlockOffer-discovered EBs; this is a store-consistency repair.
-          if (!fromStore && ebHashMatches && store.block(txOffer.point()).isEmpty()) {
-            store.putEb(txOffer.point(), eb);
-          }
-          if (ebHashMatches) {
-            if (puller != null) {
-              // The offer is the peer's completeness signal — a deferred ladder stands down and
-              // the pull happens HERE on the standing link (it cannot hit the error-kill).
-              puller.closureOffered(txOffer.point());
-            }
-            // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
-            // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
-            // bigger EBs).
-            //
-            // N-TXS: capped at STANDING_OFFER_PULL_BUDGET_NANOS whenever there IS a ladder to hand
-            // the remainder to. This thread also drains the Votes items, and a vote is worth
-            // nothing outside its ~4s window, so the standing link gets ONE window-sized attempt
-            // and everything past it belongs to the throwaway ladder below. A puller-less caller
-            // (deep catch-up / loopback) has no ladder and no vote window, so it keeps the full
-            // per-reply deadline: budgeting it would only lose closures.
-            int pulled =
-                pullClosure(
-                    fetch,
+          if (offerWorker != null) {
+            // Off the loop: the worker's counts reach the link stats, not this batch's Stats.
+            offerWorker.submit(
+                new LeiosNotifyOfferWorker.Task(
                     txOffer.point(),
-                    eb,
-                    store,
-                    replyTimeoutNanos,
-                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS,
-                    wire);
-            verifiedTxs += pulled;
-            if (pulled > 0 && store.hasTxs(txOffer.point())) {
-              txBatches++;
-              if (puller != null) {
-                // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
-                // the OFFER acquisition path (routed through the puller's single listener).
-                puller.listener().closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
-              }
-            }
-            if (puller != null && !store.hasTxs(txOffer.point())) {
-              // The peer offered but the standing pull still came up short (partial replies, a
-              // WP15 reply timeout, or the N-TXS budget) — salvage on throwaway connections, no
-              // defer. This is the half of the acquisition that is now OFF the notify thread.
-              puller.escalate(txOffer.point());
-            }
+                    true,
+                    () ->
+                        onBlockTxsOffer(
+                            txOffer,
+                            fetch,
+                            store,
+                            replyTimeoutNanos,
+                            bodyReplyTimeoutNanos,
+                            puller,
+                            activity,
+                            wire,
+                            maxEbTxsSizeAt,
+                            new OfferTally())));
+          } else {
+            onBlockTxsOffer(
+                txOffer,
+                fetch,
+                store,
+                replyTimeoutNanos,
+                bodyReplyTimeoutNanos,
+                puller,
+                activity,
+                wire,
+                maxEbTxsSizeAt,
+                tally);
           }
         }
         case DemoLeiosNotify.Votes v -> {
@@ -2136,7 +2211,7 @@ public final class LeiosEbFollower {
         }
         case DemoLeiosNotify.Done ignored -> {
           // W36 only: under W41 a Done without our MsgQuit does not reach here.
-          return new Stats(ebs, txBatches, votes, verifiedTxs);
+          return new Stats(tally.ebs, tally.txBatches, votes, tally.verifiedTxs);
         }
         case DemoLeiosNotify.BlockAnnouncement announcement -> {
           if (wire.atLeast(WireGeneration.W41)) {
@@ -2154,7 +2229,242 @@ public final class LeiosEbFollower {
         }
       }
     }
-    return new Stats(ebs, txBatches, votes, verifiedTxs);
+    return new Stats(tally.ebs, tally.txBatches, votes, tally.verifiedTxs);
+  }
+
+  /** What the offers of one batch (or one off-loop offer) stored, for {@link Stats}. */
+  private static final class OfferTally {
+    int ebs;
+    int txBatches;
+    int verifiedTxs;
+  }
+
+  /**
+   * The standing link's offer worker, with the failure policy the same work has inline: a {@link
+   * RuntimeException} ends THIS connection (counted under WS81 like the inline throw, then the mux
+   * closes); an {@link Error} halts the node ({@link NodeFatal#HANDLER}), as it did on the
+   * node-wide {@code leios-eb-fetch} thread and as it does on the closure ladder's threads. Closing
+   * the worker closes the mux first, which is what ends a fetch in progress.
+   */
+  static LeiosNotifyOfferWorker standingOfferWorker(
+      LeiosClosurePuller puller,
+      LeiosRelayStore store,
+      String peer,
+      Mux mux,
+      LeiosNotifyPipelineStats.Link stats) {
+    return new LeiosNotifyOfferWorker(
+        "leios-eb-offer-worker",
+        LeiosNotifyOfferWorker.DEFAULT_CAPACITY,
+        (point, closureOffer) -> spillOffer(puller, store, point, closureOffer),
+        failed -> {
+          countRejected(peer, failed);
+          mux.close();
+        },
+        stats,
+        NodeFatal.HANDLER,
+        mux::close);
+  }
+
+  /**
+   * The spill of an offer the standing link will not fetch itself ({@link LeiosNotifyOfferWorker}):
+   * exactly the hand-off the inline loop makes when the body does not arrive inside its budget — a
+   * bare offer is deferred ({@code ebOffered}), a closure offer goes to the ladder at once ({@code
+   * escalate}).
+   */
+  static void spillOffer(
+      LeiosClosurePuller puller, LeiosRelayStore store, DemoPoint point, boolean closureOffer) {
+    if (store.hasTxs(point)) {
+      return;
+    }
+    if (closureOffer) {
+      puller.escalate(point);
+    } else {
+      puller.ebOffered(point);
+    }
+  }
+
+  /** One {@code BlockOffer}: fetch the body on {@code fetch}, store it, hand the closure on. */
+  private static void onBlockOffer(
+      DemoLeiosNotify.BlockOffer offer,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long bodyReplyTimeoutNanos,
+      LeiosClosurePuller puller,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferTally tally) {
+    DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos, wire);
+    if (eb == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosFetch: no EB-body reply for offered " + offer.point() + " — skipping");
+      if (puller != null && !store.hasTxs(offer.point())) {
+        // L-BODY10S: the body did not arrive inside the standing budget. Hand the point to
+        // the throwaway ladder (which fetches the body itself before the closure) rather
+        // than dropping it — otherwise the tighter budget would trade vote latency for lost
+        // EBs. Deferred, exactly as a served bare offer is: an offer is not proof that any
+        // peer holds the body yet.
+        puller.ebOffered(offer.point());
+      }
+    } else if (Arrays.equals(ebHashOf(offer.point(), eb), offer.point().ebHash())) {
+      if (wire.atLeast(WireGeneration.W41)) {
+        checkW41Body(
+            offer.point(),
+            eb,
+            offer.ebSize(),
+            maxEbTxsSizeAt.applyAsLong(offer.point().slot()),
+            store);
+      }
+      store.putEb(offer.point(), eb);
+      tally.ebs++;
+      if (puller != null) {
+        // 2026-07-17 RCA: a bare BlockOffer does NOT imply the peer completed the closure
+        // (missingEbTxs offers early); pulling it here can hit the upstream error-kill and
+        // reset THIS standing link. Hand it to the puller: defer for the BlockTxsOffer,
+        // then ladder on throwaway connections.
+        if (!store.hasTxs(offer.point())) {
+          puller.ebOffered(offer.point());
+        }
+      } else {
+        // WP4 (legacy inline path — deep catch-up / loopback consumers without a dial
+        // target): pull the FULL closure NOW — do not wait for a BlockTxsOffer that a w27+
+        // peer sends only once its own closure completed (never, on a degraded net).
+        int pulled =
+            pullClosure(
+                fetch, offer.point(), eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
+        tally.verifiedTxs += pulled;
+        if (pulled > 0 && store.hasTxs(offer.point())) {
+          tally.txBatches++;
+        }
+      }
+    }
+  }
+
+  /** One {@code BlockTxsOffer}: the body (stored or fetched), then the closure pull. */
+  private static void onBlockTxsOffer(
+      DemoLeiosNotify.BlockTxsOffer txOffer,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long bodyReplyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferTally tally) {
+    // Reuse a body the store already holds (hash-verified at insert, like the
+    // BlockOffer branch): the old path re-fetched it over the network every offer.
+    DemoLeiosFetch.Block eb = store.block(txOffer.point()).orElse(null);
+    boolean fromStore = (eb != null);
+    if (!fromStore) {
+      eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
+      if (eb == null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 LeiosFetch: no EB-body reply for tx-offered " + txOffer.point() + " — skipping");
+        if (puller != null && !store.hasTxs(txOffer.point())) {
+          // L-BODY10S: as in the BlockOffer branch, but the peer has already declared the
+          // closure complete, so there is nothing left to wait for — engage the ladder at
+          // once (escalate, not ebOffered) on a throwaway connection, off this thread.
+          puller.escalate(txOffer.point());
+        }
+        return;
+      }
+    }
+    // One hash computation per offer: ebHashOf re-encodes and hashes the whole body.
+    // The W41 gate stays on the sizing check only, as before. A stored body hashed to
+    // this point at insert, so it matches without recomputing.
+    boolean ebHashMatches =
+        fromStore || Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash());
+    if (wire.atLeast(WireGeneration.W41) && ebHashMatches) {
+      // A closure offer states no size, so only the closure bound applies to this body.
+      checkW41Body(
+          txOffer.point(),
+          eb,
+          NO_OFFERED_SIZE,
+          maxEbTxsSizeAt.applyAsLong(txOffer.point().slot()),
+          store);
+    }
+    // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
+    // the relay store is self-consistent. A BlockTxsOffer can arrive without a preceding
+    // BlockOffer, which used to leave the store with txs but no body; a downstream fetch (or
+    // the EbFoldingBlockSink fold via txsForSlot) would then request a body we never stored,
+    // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
+    // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
+    // BlockOffer-discovered EBs; this is a store-consistency repair.
+    if (!fromStore && ebHashMatches && store.block(txOffer.point()).isEmpty()) {
+      store.putEb(txOffer.point(), eb);
+    }
+    if (!ebHashMatches) {
+      return;
+    }
+    if (puller != null) {
+      // The offer is the peer's completeness signal — a deferred ladder stands down and
+      // the pull happens HERE on the standing link (it cannot hit the error-kill).
+      puller.closureOffered(txOffer.point());
+    }
+    // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
+    // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
+    // bigger EBs).
+    //
+    // N-TXS: capped at STANDING_OFFER_PULL_BUDGET_NANOS whenever there IS a ladder to hand
+    // the remainder to. This thread also drains the Votes items, and a vote is worth
+    // nothing outside its ~4s window, so the standing link gets ONE window-sized attempt
+    // and everything past it belongs to the throwaway ladder below. A puller-less caller
+    // (deep catch-up / loopback) has no ladder and no vote window, so it keeps the full
+    // per-reply deadline: budgeting it would only lose closures.
+    final DemoLeiosFetch.Block offeredEb = eb;
+    ClosurePullTimers.Pull offerPull =
+        ClosurePullTimers.begin(
+            ClosurePullTimers.PATH_OFFER,
+            ClosurePullTimers.NO_RUNG,
+            activity != null ? activity.peerLabel : fetch.mux().peerLabel(),
+            txOffer.point());
+    boolean heldBeforePull = offerPull != null && store.hasTxs(txOffer.point());
+    if (offerPull != null) {
+      offerPull.connection(
+          ClosurePullTimers.Conn.STANDING,
+          activity != null ? (System.nanoTime() - activity.createdNanos) / 1_000_000L : -1,
+          0);
+    }
+    int pulled =
+        ClosurePullTimers.within(
+            offerPull,
+            () ->
+                pullClosure(
+                    fetch,
+                    txOffer.point(),
+                    offeredEb,
+                    store,
+                    replyTimeoutNanos,
+                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS,
+                    wire));
+    if (offerPull != null) {
+      offerPull.verified(pulled);
+      ClosurePullTimers.finish(
+          offerPull,
+          heldBeforePull
+              ? ClosureFetchOutcome.ALREADY_HELD
+              : store.hasTxs(txOffer.point())
+                  ? ClosureFetchOutcome.SERVED
+                  : ClosureFetchOutcome.CLOSURE_INCOMPLETE);
+    }
+    tally.verifiedTxs += pulled;
+    if (pulled > 0 && store.hasTxs(txOffer.point())) {
+      tally.txBatches++;
+      if (puller != null) {
+        // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
+        // the OFFER acquisition path (routed through the puller's single listener).
+        puller.listener().closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
+      }
+    }
+    if (puller != null && !store.hasTxs(txOffer.point())) {
+      // The peer offered but the standing pull still came up short (partial replies, a
+      // WP15 reply timeout, or the N-TXS budget) — salvage on throwaway connections, no
+      // defer. This is the half of the acquisition that is now OFF the notify thread.
+      puller.escalate(txOffer.point());
+    }
   }
 
   /**
@@ -2214,6 +2524,43 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       long budgetNanos,
       WireGeneration wire) {
+    return pullClosure(fetch, point, eb, store, replyTimeoutNanos, budgetNanos, wire, null);
+  }
+
+  /**
+   * Lets a caller that keeps the channel after the pull (a reused intake link, {@link
+   * LeiosFetchLinks}) stop between requests and learn whether a request was left unanswered.
+   * Confined to the pulling thread; {@code stop} may be read from it at any time.
+   */
+  static final class PullControl {
+    /** Checked before each request goes out; true ends the pull there, channel in sync. */
+    final java.util.function.BooleanSupplier stop;
+
+    /**
+     * Requests that went out and whose reply was not read. Upstream answers every valid request, in
+     * order, or drops the connection, so a kept channel is in step again exactly when this many
+     * reply items have been read off it ({@link LeiosFetchLinks}).
+     */
+    int owedReplies;
+
+    /** The pull ended because {@link #stop} said so. */
+    boolean stopped;
+
+    PullControl(java.util.function.BooleanSupplier stop) {
+      this.stop = java.util.Objects.requireNonNull(stop, "stop");
+    }
+  }
+
+  /** As above; {@code control} (nullable) is {@link PullControl}. Null is the method above. */
+  static int pullClosure(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos,
+      WireGeneration wire,
+      PullControl control) {
     int n = eb.references().size();
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
@@ -2265,6 +2612,13 @@ public final class LeiosEbFollower {
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the vote drain resumes at once
         }
+        if (control != null && control.stop.getAsBoolean()) {
+          // The caller no longer needs this closure (another source won, or it landed). No
+          // request is outstanding here, so a kept channel stays in step.
+          control.stopped = true;
+          logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
+          return verified;
+        }
         requested += batch.length;
         batchSeq++;
         long batchBytes = 0;
@@ -2283,6 +2637,10 @@ public final class LeiosEbFollower {
           replyItem = fetch.receiveItem(Math.min(replyTimeoutNanos, budgetLeftNanos));
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
+          if (control != null) {
+            control.owedReplies++; // the reply may still arrive on a kept channel
+          }
+          traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, false);
           logCloseShape(
               fetch,
               point,
@@ -2302,6 +2660,11 @@ public final class LeiosEbFollower {
                   + ") — skipping this EB, follow continues");
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
+        }
+        traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, true);
+        ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+        if (pull != null) {
+          pull.received(replyItem.length);
         }
         // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
         if (!(checkBody(point, () -> decodeFetchReply(replyItem, wire))
@@ -2406,6 +2769,10 @@ public final class LeiosEbFollower {
       // `bodies` is freshly filled here from this pull's decoded replies, which nothing else
       // retains — hand it over without re-cloning every body.
       store.putTxsOwned(point, bodies);
+      VotePathTimers held = VotePathTimers.active();
+      if (held != null) {
+        held.fetchHeld(point.ebHash()); // the last byte is held: the end of the fetch phase
+      }
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
@@ -2699,6 +3066,22 @@ public final class LeiosEbFollower {
             + fetch.isOpen()
             + " cause="
             + cause.getMessage());
+  }
+
+  /** Vote-path timers (default off): one sub-request of a closure pull finished. */
+  private static void traceRequest(
+      MuxChannel fetch, DemoPoint point, int txs, long bytes, long startNanos, boolean ok) {
+    VotePathTimers t = VotePathTimers.active();
+    if (t == null) {
+      return;
+    }
+    String peer;
+    try {
+      peer = fetch.mux().peerLabel();
+    } catch (RuntimeException unavailable) {
+      peer = "?"; // a diagnostic never throws into the fetch path
+    }
+    t.fetchRequest(point.ebHash(), peer, txs, bytes, startNanos, ok);
   }
 
   /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */

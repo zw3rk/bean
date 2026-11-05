@@ -87,7 +87,8 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
         mempool.revalidationPasses(),
         "an untouched pool must not be re-scanned — this was 377,908 re-validations for 30 drops");
     assertEquals(5, mempool.size(), "nothing held was touched, nothing drops");
-    assertEquals(11, mempool.currentSlot(), "the validity-interval clock still advances");
+    // Judged at the successor of the new tip (tip+1, OWNER 2026-11-02).
+    assertEquals(12, mempool.currentSlot(), "the validity-interval clock still advances");
 
     // The soundness claim itself: the base is the LIVE view, so the un-rebuilt overlay already
     // sees the block's spends and produces.
@@ -248,12 +249,13 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
     byte[] expiring = standaloneTx(input(0), -1, 100); // invalid_hereafter 100
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(expiring));
 
+    // Judged at tip+1 (OWNER 2026-11-02): a block at 98 judges at 99, one at 99 judges at 100.
     long before = mempool.revalidationPasses();
-    mempool.pruneConfirmed(List.of(input(99)), List.of(), 99);
+    mempool.pruneConfirmed(List.of(input(99)), List.of(), 98);
     assertEquals(before, mempool.revalidationPasses(), "at slot 99 the bound has not hit");
     assertTrue(mempool.hasTx(txidOf(expiring)));
 
-    mempool.pruneConfirmed(List.of(input(98)), List.of(), 100);
+    mempool.pruneConfirmed(List.of(input(98)), List.of(), 99);
     assertEquals(before + 1, mempool.revalidationPasses(), "slot >= invalid_hereafter ⇒ full pass");
     assertFalse(mempool.hasTx(txidOf(expiring)), "expired exactly as the full pass decides");
   }

@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -222,9 +223,13 @@ public final class LeiosClosureSources {
       AttemptObserver observer) {
     for (LeiosClosureSource source : sources) {
       long startNanos = System.nanoTime();
+      ClosurePullTimers.Pull pull =
+          ClosurePullTimers.begin(
+              ClosurePullTimers.PATH_SWEEP, ClosurePullTimers.NO_RUNG, source, point);
       ClosureFetchOutcome outcome;
       try {
-        outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+        outcome =
+            ClosurePullTimers.within(pull, () -> fetcher.fetch(source, point, replyTimeoutNanos));
         if (outcome == null) {
           outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
         }
@@ -233,6 +238,7 @@ public final class LeiosClosureSources {
         // this class exists to fix was one bad source ending the acquisition entirely.
         outcome = ClosureFetchOutcome.FETCH_FAILED;
       }
+      ClosurePullTimers.finish(pull, outcome);
       long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
       try {
         observer.attempted(source, point, outcome, elapsedMillis);
@@ -277,7 +283,8 @@ public final class LeiosClosureSources {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         LeiosClosureSource source = sources.get(Math.floorMod(attempt, sources.size()));
-        return LeiosClosureSources.this.attempt(source, point, replyTimeoutNanos, fetcher, observer);
+        return LeiosClosureSources.this.attempt(
+            source, point, attempt, replyTimeoutNanos, fetcher, observer);
       }
     };
   }
@@ -325,7 +332,7 @@ public final class LeiosClosureSources {
    * <em>serial</em> sweep ("N × 1.5 s eats the next rung's slot"); a concurrent fan-out costs ~1
    * RTT, not N × 1.5 s, so that argument never reached racing.
    *
-   * <h2>Shape</h2>
+   * <h4>Shape</h4>
    *
    * <ul>
    *   <li><b>Wave.</b> Rung {@code r} dials the {@code maxInFlight}-wide window starting at ring
@@ -373,7 +380,7 @@ public final class LeiosClosureSources {
       LeiosOfferBook offerBook) {
     Objects.requireNonNull(fetcher, "racing fetcher");
     // One dial per source at a time, across every rung and every concurrently-racing EB ladder.
-    Set<LeiosClosureSource> inFlight = ConcurrentHashMap.newKeySet();
+    ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight = new ConcurrentHashMap<>();
     int width = Math.max(1, Math.min(maxInFlight, sources.size()));
     AbsentMemory absent = new AbsentMemory();
     // Read once per dialer, not per rung: the wave path runs inside the vote window.
@@ -448,13 +455,28 @@ public final class LeiosClosureSources {
      */
     final boolean claimed;
 
+    /** The claim map this attempt's claim lives in; {@code null} when it holds none. */
+    private final ConcurrentHashMap<LeiosClosureSource, Attempt> claims;
+
+    private final AtomicBoolean claimReleased = new AtomicBoolean();
     private final AtomicInteger state = new AtomicInteger(RUNNING);
     private volatile AutoCloseable connection;
     private volatile Thread thread;
 
-    Attempt(LeiosClosureSource source, boolean claimed) {
+    Attempt(LeiosClosureSource source, ConcurrentHashMap<LeiosClosureSource, Attempt> claims) {
       this.source = source;
-      this.claimed = claimed;
+      this.claimed = claims != null;
+      this.claims = claims;
+    }
+
+    /**
+     * Give the source's claim back, once. {@code remove(key, this)} so a newer attempt's claim on
+     * the same source is never released by an older one.
+     */
+    void releaseClaim() {
+      if (claims != null && claimReleased.compareAndSet(false, true)) {
+        claims.remove(source, this);
+      }
     }
 
     /** The fetcher published its live connection; close it right away if we already lost. */
@@ -470,7 +492,18 @@ public final class LeiosClosureSources {
       if (!state.compareAndSet(RUNNING, CANCELLED)) {
         return; // already settled or already cancelled
       }
-      closeQuietly(connection); // the ONLY thing that unblocks an uninterruptible mux receive
+      AutoCloseable live = connection;
+      closeQuietly(live); // the ONLY thing that unblocks an uninterruptible mux receive
+      if (live instanceof LeiosFetchLinks.SharedHandle) {
+        // A pull over a shared intake link: closing the handle only asks it to stop before its
+        // next request. No interrupt — on JDK 25 an interrupt reaching a virtual thread blocked
+        // in a socket write closes the socket, and that socket is the intake's, not ours.
+        // The pull may still wait for an in-flight reply; the link reads that off itself, so the
+        // source's claim goes back now and a later rung may use the source again (a busy link
+        // then dials fresh).
+        releaseClaim();
+        return;
+      }
       Thread t = thread;
       if (t != null) {
         t.interrupt(); // ...and the thing that unblocks everything else
@@ -501,7 +534,7 @@ public final class LeiosClosureSources {
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
       int width,
-      Set<LeiosClosureSource> inFlight,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
       AbsentMemory absent,
       LeiosOfferBook offerBook,
       boolean offerExclusive,
@@ -526,8 +559,8 @@ public final class LeiosClosureSources {
               .unstarted(
                   () ->
                       runAttempt(
-                          a, point, replyTimeoutNanos, fetcher, observer, inFlight, verdicts,
-                          absent));
+                          a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight,
+                          verdicts, absent));
       a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
       t.start();
     }
@@ -598,7 +631,7 @@ public final class LeiosClosureSources {
       DemoPoint point,
       int rung,
       int width,
-      Set<LeiosClosureSource> inFlight,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
       AbsentMemory absent,
       LeiosOfferBook offerBook,
       boolean offerExclusive,
@@ -644,9 +677,7 @@ public final class LeiosClosureSources {
       if (wave.size() >= redialQuota) {
         break;
       }
-      if (inFlight.add(source)) {
-        wave.add(new Attempt(source, true));
-      }
+      claim(source, inFlight, wave);
     }
 
     // Fresh half: rotate by rung as before, skipping anything already asked for THIS EB.
@@ -656,9 +687,7 @@ public final class LeiosClosureSources {
       if (saidAbsent.contains(source)) {
         continue; // belongs to the redial half; do not spend a fresh slot on it
       }
-      if (inFlight.add(source)) {
-        wave.add(new Attempt(source, true));
-      }
+      claim(source, inFlight, wave);
     }
 
     // Neither half starves the other: if fresh ran out, let re-dials take the remaining width.
@@ -666,13 +695,11 @@ public final class LeiosClosureSources {
       if (wave.size() >= width) {
         break;
       }
-      if (inFlight.add(source)) {
-        wave.add(new Attempt(source, true));
-      }
+      claim(source, inFlight, wave);
     }
 
     if (wave.isEmpty()) {
-      wave.add(new Attempt(sources.get(base), false)); // saturated — never dial nothing
+      wave.add(new Attempt(sources.get(base), null)); // saturated — never dial nothing
     }
     return wave;
   }
@@ -687,30 +714,46 @@ public final class LeiosClosureSources {
       List<LeiosClosureSource> offerers,
       List<Attempt> wave,
       int width,
-      Set<LeiosClosureSource> inFlight) {
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight) {
     for (LeiosClosureSource source : offerers) {
       if (wave.size() >= width) {
         return;
       }
-      if (inFlight.add(source)) {
-        wave.add(new Attempt(source, true));
-      }
+      claim(source, inFlight, wave);
     }
+  }
+
+  /** Claim {@code source} for one dial and add its attempt to {@code wave}; false if taken. */
+  private static boolean claim(
+      LeiosClosureSource source,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
+      List<Attempt> wave) {
+    Attempt attempt = new Attempt(source, inFlight);
+    if (inFlight.putIfAbsent(source, attempt) != null) {
+      return false;
+    }
+    wave.add(attempt);
+    return true;
   }
 
   private void runAttempt(
       Attempt a,
       DemoPoint point,
+      int rung,
       long replyTimeoutNanos,
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
-      Set<LeiosClosureSource> inFlight,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
       ArrayBlockingQueue<Boolean> verdicts,
       AbsentMemory absent) {
     long startNanos = System.nanoTime();
+    ClosurePullTimers.Pull pull =
+        ClosurePullTimers.begin(ClosurePullTimers.PATH_RACE, rung, a.source, point);
     ClosureFetchOutcome outcome;
     try {
-      outcome = fetcher.fetch(a.source, point, replyTimeoutNanos, a::register);
+      outcome =
+          ClosurePullTimers.within(
+              pull, () -> fetcher.fetch(a.source, point, replyTimeoutNanos, a::register));
       if (outcome == null) {
         outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
       }
@@ -724,13 +767,14 @@ public final class LeiosClosureSources {
       // WE ended this dial; whatever it reported afterwards is our teardown, not the peer's health.
       outcome = ClosureFetchOutcome.RACE_ABANDONED;
     }
+    ClosurePullTimers.finish(pull, outcome);
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
     if (outcome == ClosureFetchOutcome.EB_ABSENT) {
       // "Not yet" — remember it, because this is the source worth asking AGAIN a moment later.
       absent.record(point, a.source);
     }
     if (a.claimed) {
-      inFlight.remove(a.source); // only the claimant releases the claim
+      a.releaseClaim(); // only the claimant releases the claim, and only once
     }
     try {
       observer.attempted(a.source, point, outcome, elapsedMillis);
@@ -743,13 +787,17 @@ public final class LeiosClosureSources {
   private boolean attempt(
       LeiosClosureSource source,
       DemoPoint point,
+      int rung,
       long replyTimeoutNanos,
       OutcomeSourceFetcher fetcher,
       AttemptObserver observer) {
     long startNanos = System.nanoTime();
+    ClosurePullTimers.Pull pull =
+        ClosurePullTimers.begin(ClosurePullTimers.PATH_ROTATE, rung, source, point);
     ClosureFetchOutcome outcome;
     try {
-      outcome = fetcher.fetch(source, point, replyTimeoutNanos);
+      outcome =
+          ClosurePullTimers.within(pull, () -> fetcher.fetch(source, point, replyTimeoutNanos));
       if (outcome == null) {
         outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
       }
@@ -758,6 +806,7 @@ public final class LeiosClosureSources {
       // this class exists to fix was one bad source ending the acquisition entirely.
       outcome = ClosureFetchOutcome.FETCH_FAILED;
     }
+    ClosurePullTimers.finish(pull, outcome);
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
     try {
       observer.attempted(source, point, outcome, elapsedMillis);

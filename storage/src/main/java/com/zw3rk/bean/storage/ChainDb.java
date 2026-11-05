@@ -240,6 +240,10 @@ public final class ChainDb implements AutoCloseable {
   // dedicated tip-change waiters below can read it WITHOUT the `this` monitor. `closed` is likewise
   // written once under `this` and read volatile off it.
   private volatile long tipVersion;
+
+  // Successful public appends (addBlock / addBlockTimed), never a fork switch, rollback or
+  // re-append. Written only under `this`; volatile so appendCount() reads it lock-free.
+  private volatile long appends;
   private volatile boolean closed;
 
   // PERF-15 — a DEDICATED tip-change condition, separate from the `this` monitor. Parked ChainSync
@@ -632,8 +636,28 @@ public final class ChainDb implements AutoCloseable {
     // 4096-block watermark.
     awaitBacklogRoom(null);
     synchronized (this) {
-      return addBlockLocked(block);
+      return countAppend(addBlockLocked(block));
     }
+  }
+
+  /**
+   * How many blocks the public {@link #addBlock} / {@link #addBlockTimed} appends have linked since
+   * this store opened. A fork switch, a rollback or an internal re-append never counts. On the
+   * multi-peer producer path network blocks arrive only through the fork-switch methods ({@link
+   * #switchToFork}, {@link #switchToForkGuarded}), so this counts the producer's own forges (the
+   * ahead-fork forge veto and the partition watch read it to tell "bean forged" from "the network
+   * delivered"). Lock-free volatile read.
+   */
+  public long appendCount() {
+    return appends;
+  }
+
+  /** Called under {@code this}: count a successful public append. */
+  private boolean countAppend(boolean linked) {
+    if (linked) {
+      appends++;
+    }
+    return linked;
   }
 
   /** Index of the backlog-valve wait (ns) in the array filled by {@link #addBlockTimed}. */
@@ -672,7 +696,7 @@ public final class ChainDb implements AutoCloseable {
     synchronized (this) {
       long t2 = System.nanoTime();
       try {
-        return addBlockLocked(block);
+        return countAppend(addBlockLocked(block));
       } finally {
         long t3 = System.nanoTime();
         out[TIMED_BACKLOG] = Math.max(0L, t1 - t0 - valveMonitor);

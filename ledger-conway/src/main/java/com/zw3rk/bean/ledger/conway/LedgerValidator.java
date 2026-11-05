@@ -5104,6 +5104,17 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * The expiry half of {@link #requireValidityInterval(Transaction, long)}: whether {@code at} is
+   * at or past {@code interval}'s {@code invalid_hereafter}. The bound is exclusive ({@code slot <
+   * invalid_hereafter} is valid) and compared unsigned (PLT2-1). The mempool's prompt expiry
+   * eviction calls this so it removes exactly what the revalidate's interval check drops; the
+   * caller skips a negative {@code at} (no tip known), as the public check does.
+   */
+  static boolean expiredAt(Transaction.ValidityInterval interval, long at) {
+    return interval.end().isPresent() && Long.compareUnsigned(at, interval.end().getAsLong()) >= 0;
+  }
+
+  /**
    * The containing block's slot must lie within the transaction's validity interval: {@code
    * invalid_before <= slot < invalid_hereafter}. Skipped when no slot context is supplied (bare
    * unit-test path).
@@ -5132,7 +5143,7 @@ public final class LedgerValidator implements AdmissionRules {
               + id(tx),
           new ConwayApplyTxErr.OutsideValidityInterval(interval.start(), interval.end(), at));
     }
-    if (interval.end().isPresent() && Long.compareUnsigned(at, interval.end().getAsLong()) >= 0) {
+    if (expiredAt(interval, at)) {
       throw new ValidationException(
           "tx expired (slot "
               + at

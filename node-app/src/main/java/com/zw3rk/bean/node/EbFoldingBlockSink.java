@@ -295,6 +295,20 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
 
     /**
+     * As above, also naming the certifying block by hash: a slot does not identify a block (two
+     * forks can both have one at the slot), so an observer of which block carried a certificate
+     * needs the hash. The sink calls this form.
+     */
+    default CertVerdict verify(
+        byte[] certBytes,
+        byte[] parentAnnounceHash,
+        long parentSlot,
+        long certifyingSlot,
+        byte[] certifyingHash) {
+      return verify(certBytes, parentAnnounceHash, parentSlot, certifyingSlot);
+    }
+
+    /**
      * The sink rolled back to {@code slot}: certificates in blocks after it are no longer on the
      * chain (WS93: they stop being network evidence). Stateless verifiers ignore it.
      */
@@ -383,7 +397,15 @@ public final class EbFoldingBlockSink implements BlockSink {
        */
       BODY_ONLY,
       /** An EB tx failed phase-1 in ENFORCE mode — park the CertRB (owner-gated, do not fold). */
-      PARK
+      PARK,
+      /**
+       * Fold path only: an EB tx failed a rule that read account/certificate state, and that live
+       * state had already folded a block at or after this certifying RB (a boot replay below a
+       * re-folded σ tracker), so the failure is about another ledger instant. Neither agreement nor
+       * disagreement: the closure FOLDS on the certificate's authority, in either mode, and the
+       * event is counted as {@code LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD}.
+       */
+      UNJUDGED_ACCOUNT_STATE_AHEAD
     }
 
     /** All txs valid — fold the closure. */
@@ -407,6 +429,11 @@ public final class EbFoldingBlockSink implements BlockSink {
     /** As above, carrying the measurement {@code detail}. */
     public static Verdict park(String reason, String detail) {
       return new Verdict(Decision.PARK, reason, detail);
+    }
+
+    /** The failure read account state already past this CertRB — not judged; fold. */
+    public static Verdict unjudgedAccountStateAhead(String reason, String detail) {
+      return new Verdict(Decision.UNJUDGED_ACCOUNT_STATE_AHEAD, reason, detail);
     }
   }
 
@@ -1000,7 +1027,8 @@ public final class EbFoldingBlockSink implements BlockSink {
               if (certJournal != null) {
                 certJournal.certBlock(point.hash(), point.slot(), parentHash);
               }
-              return certVerifier.verify(certBytes, parentHash, parentSlot, point.slot());
+              return certVerifier.verify(
+                  certBytes, parentHash, parentSlot, point.slot(), point.hash());
             });
     if (certEnforce && verdict != CertVerdict.VALID) {
       throw new LeiosCertValidationException(
@@ -1017,9 +1045,39 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * Told when this fold has finished a block (applied it, with its closure or conceded body-only)
+   * and when it rolled back. Not told when an apply throws (a park): that block is not finished.
+   * Must not throw. Used by the N2C LocalChainSync server, which must not judge a CertRB's closure
+   * missing before the fold is done with it (rc-2026w44, {@link N2cCertRbClosures}).
+   */
+  public interface FoldObserver {
+    void folded(LedgerPoint point);
+
+    void rolledBack(LedgerPoint point);
+
+    /** Observes nothing. */
+    FoldObserver NONE =
+        new FoldObserver() {
+          @Override
+          public void folded(LedgerPoint point) {}
+
+          @Override
+          public void rolledBack(LedgerPoint point) {}
+        };
+  }
+
+  private volatile FoldObserver foldObserver = FoldObserver.NONE;
+
+  /** Tell {@code observer} about every finished block and every rollback of this fold. */
+  public void setFoldObserver(FoldObserver observer) {
+    this.foldObserver = observer == null ? FoldObserver.NONE : observer;
+  }
+
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     applyWithFacts(point, rawBlock, leiosHeaderFacts(rawBlock), null);
+    foldObserver.folded(point);
   }
 
   private void applyWithFacts(
@@ -1186,6 +1244,9 @@ public final class EbFoldingBlockSink implements BlockSink {
         case PARK ->
             parkOrFallback(
                 point, rawBlock, parent, verdict.reason(), verdict.detail(), toApply, unseen);
+        case UNJUDGED_ACCOUNT_STATE_AHEAD ->
+            foldUnjudged(
+                point, rawBlock, parent, toApply, unseen, verdict.reason(), verdict.detail());
       }
       return;
     }
@@ -1199,6 +1260,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     delegate.applyBlock(point, rawBlock, endorserBlockTxBodies); // pre-resolved — pass through
+    foldObserver.folded(point);
   }
 
   /**
@@ -1246,6 +1308,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       if (facts != null
           && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
         applyWithFacts(pre.point(), pre.rawBlock(), facts, pre);
+        foldObserver.folded(pre.point());
         return;
       }
     } else {
@@ -1262,6 +1325,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       }
     }
     delegate.applyDecoded(pre);
+    foldObserver.folded(pre.point());
   }
 
   /**
@@ -1275,6 +1339,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   public void rollbackForRederive(LedgerPoint point) {
     unwind(point);
     delegate.rollbackTo(point);
+    foldObserver.rolledBack(point);
   }
 
   @Override
@@ -1293,6 +1358,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       certObservation.rollbackAbove(point.slot());
     }
     delegate.rollbackTo(point);
+    foldObserver.rolledBack(point);
   }
 
   private void unwind(LedgerPoint point) {
@@ -1320,7 +1386,11 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   @Override
   public boolean realignTo(LedgerPoint resumePoint) {
-    return delegate.realignTo(resumePoint);
+    boolean rewound = delegate.realignTo(resumePoint);
+    if (rewound) {
+      foldObserver.rolledBack(resumePoint); // the blocks above it will be folded again
+    }
+    return rewound;
   }
 
   // Fix A: forward the reorg-batch bracket to the wrapped sink (harmless — the mempool prune sits
@@ -1692,6 +1762,44 @@ public final class EbFoldingBlockSink implements BlockSink {
                   + " Investigate bean's phase-1 — a real disagreement here is a bean bug or a"
                   + " hostile net.",
               n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reported));
+    }
+  }
+
+  /**
+   * Gate B could not judge this closure: the rule a transaction failed read account/certificate
+   * state that had already folded a block at or after this CertRB (Gate B's {@code
+   * setAccountStateApplied}). Fold exactly as {@link #foldOnCertificate} does — the certificate is
+   * the authority either way — but record the event under its own kind, never as a DISAGREEMENT,
+   * and log every newly counted event with both points.
+   *
+   * <p>Like {@link #foldOnCertificate}, the record is written after the fold, so a delegate that
+   * throws leaves the re-presented retry countable.
+   */
+  private void foldUnjudged(
+      LedgerPoint point,
+      byte[] rawBlock,
+      Announced parent,
+      List<byte[]> toApply,
+      LeiosEbReuseSet.Unseen unseen,
+      String reason,
+      String detail) {
+    delegate.applyCertifiedBlock(point, rawBlock, toApply);
+    markFolded(point, unseen);
+    String reported = withDetail(reason, detail);
+    long n =
+        divergence.record(
+            LeiosClosureDivergence.Kind.UNJUDGED_ACCOUNT_STATE_AHEAD,
+            point,
+            parent.ebHash(),
+            reported);
+    if (n > 0) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌿 Leios Gate B UNJUDGED (#%d): cert block %s (slot %d) / EB %s — the failing rule"
+                  + " read account/certificate state that is already at or past this block, so it"
+                  + " is not a disagreement; FOLDED on the certificate's authority [%s]",
+              n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), reported));
     }
   }
 

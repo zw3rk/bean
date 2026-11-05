@@ -98,7 +98,7 @@ import java.util.stream.Collectors;
  * {@link #tcpFactory} is the live mux-backed factory. The single-peer {@link NodeFollower} stays
  * the default follow path until this is proven on a live multi-peer soak (Stage F3, owner-gated).
  */
-public final class MultiPeerFollower {
+public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtView {
 
   private static final System.Logger LOG = System.getLogger(MultiPeerFollower.class.getName());
 
@@ -745,6 +745,9 @@ public final class MultiPeerFollower {
    */
   private final Set<String> seedPeers;
 
+  /** E53: our own relays' peer addresses ({@link MultiPeerConfig#ownRelays}). */
+  private final Supplier<Set<String>> ownRelays;
+
   /**
    * Bean-scaled SHADOW-stage governor targets (documented constants; no CLI knob this stage). The
    * upstream caught-up "deadline" defaults are 60 root / 150 known / 30 established / 20 active
@@ -1210,8 +1213,13 @@ public final class MultiPeerFollower {
    * bump, so a partitioned producer (peers connected, zero deliveries) reset the stall clock with
    * its own solo forges forever. The follow loop reads this stamp to judge the network-delivery
    * DROUGHT independently of tip movement (see the partition-watch block in {@link #follow}).
+   *
+   * <p>{@code appendsAtStamp} is {@link ChainDb#appendCount()} when the stamp was taken, so bean's
+   * own forges since then are counted directly ({@link #selfForgedSince}) instead of as tip height
+   * minus {@code tipBlockNo}. The height difference was wrong when the tip was read between an
+   * adoption's commit and its stamp (E53: the network's own block counted as a self-forge).
    */
-  public record NetworkDeliveryStamp(long atMillis, long tipBlockNo) {}
+  public record NetworkDeliveryStamp(long atMillis, long tipBlockNo, long appendsAtStamp) {}
 
   /**
    * Null until the follow loop bases the drought observation (or the first SWITCHED stamps it).
@@ -1221,9 +1229,102 @@ public final class MultiPeerFollower {
    */
   private volatile NetworkDeliveryStamp lastNetworkDelivery;
 
-  /** Test seam: the current network-delivery stamp (null ⇒ not yet based/stamped). */
-  NetworkDeliveryStamp lastNetworkDeliveryStamp() {
+  /** The current network-delivery stamp (null ⇒ not yet based/stamped). */
+  @Override
+  public NetworkDeliveryStamp lastNetworkDeliveryStamp() {
     return lastNetworkDelivery;
+  }
+
+  /**
+   * A stamp taken now: wall-clock {@code atMillis}, tip height and the store's append count.
+   *
+   * <p>The append count is read lock-free after the caller read the tip, so a forge append that
+   * lands in between is folded into the baseline: {@link #selfForgedSince} then undercounts by at
+   * most that one block (the window is the few instructions between the two reads, and forges are
+   * at least a slot apart). The error only ever delays a veto or a reconnect, never adds one.
+   */
+  private NetworkDeliveryStamp stampAt(long atMillis, long tipBlockNo) {
+    return new NetworkDeliveryStamp(atMillis, tipBlockNo, chainDb.appendCount());
+  }
+
+  /**
+   * Blocks bean appended itself since {@code since}: {@link ChainDb#appendCount()} minus the
+   * stamp's. Network blocks reach the chain through fork switches, which never count, so a tip read
+   * mid-adoption cannot inflate it.
+   */
+  @Override
+  public long selfForgedSince(NetworkDeliveryStamp since) {
+    return Math.max(0L, chainDb.appendCount() - since.appendsAtStamp());
+  }
+
+  /**
+   * E53: what the validated peer chains show about the drought since {@code since} ({@link
+   * ForgeSyncGate#classifyDrought}). Scans the registry and looks each tip up in the chain store,
+   * so callers ask only after the cheap drought bar has already passed. An unknown stamp height (no
+   * block there any more) sets no slot floor.
+   */
+  @Override
+  public ForgeSyncGate.ForkEvidence forkEvidenceSince(NetworkDeliveryStamp since) {
+    long afterSlot =
+        since.tipBlockNo() < 0
+            ? Long.MIN_VALUE
+            : chainDb
+                .atNumberHeader(since.tipBlockNo())
+                .map(com.zw3rk.bean.storage.ImmutableDb.StoredHeader::slotNo)
+                .orElse(Long.MIN_VALUE);
+    return ForgeSyncGate.classifyDrought(
+        peerChains(afterSlot), chainDb::contains, since.tipBlockNo(), afterSlot);
+  }
+
+  /**
+   * Every peer's validated candidate tip with its hash and the number of its headers after {@code
+   * afterSlot}, each read under its fragment's monitor so the three agree, and whether the peer is
+   * one of our own relays ({@link MultiPeerConfig#ownRelays}).
+   */
+  List<ForgeSyncGate.PeerChain> peerChains(long afterSlot) {
+    List<ForgeSyncGate.PeerChain> out = new ArrayList<>();
+    Set<String> ownRelays = this.ownRelays.get();
+    for (String peer : registry.candidateTips().keySet()) {
+      CandidateFragment fragment = registry.fragment(peer).orElse(null);
+      if (fragment == null) {
+        continue;
+      }
+      synchronized (fragment) {
+        Optional<SelectView> view = fragment.tip();
+        Optional<byte[]> hash = fragment.tipHash();
+        if (view.isEmpty() || hash.isEmpty()) {
+          continue;
+        }
+        List<com.zw3rk.bean.network.protocols.chainsync.BlockHeader> headers =
+            fragment.headers();
+        int after = 0;
+        for (int i = headers.size() - 1; i >= 0 && headers.get(i).slot() > afterSlot; i--) {
+          after++;
+        }
+        out.add(
+            new ForgeSyncGate.PeerChain(
+                new ForgeSyncGate.BestCandidateTip(view.get(), hash.get()),
+                after,
+                ownRelays.contains(peer)));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The evidence the last PARTITION fire judged on ({@code null} before the first fire). Written by
+   * the follow loop; read by tests and diagnostics.
+   */
+  private volatile ForgeSyncGate.ForkEvidence lastPartitionEvidence;
+
+  /** Test seam: the partition-veto anchor (the delivery-anchored drought clock), or null. */
+  NetworkDeliveryStamp vetoDeliveryAnchorForTest() {
+    return vetoDeliveryAnchor;
+  }
+
+  /** Test seam: the evidence of the last PARTITION fire, or {@code null}. */
+  ForgeSyncGate.ForkEvidence lastPartitionEvidence() {
+    return lastPartitionEvidence;
   }
 
   /**
@@ -1357,6 +1458,21 @@ public final class MultiPeerFollower {
    * baseline.
    */
   private volatile NetworkDeliveryStamp vetoDeliveryAnchor;
+
+  /**
+   * F3: whether the current {@link #vetoDeliveryAnchor} drought has seen strong evidence ({@link
+   * ForgeSyncGate.DroughtEvidence#strong()}). Held until the delivery epoch changes. Follow-loop
+   * local.
+   */
+  private boolean vetoAnchorStrongEvidence;
+
+  /**
+   * F3: the anchor's held evidence after this tick: once strong, strong until a new network
+   * delivery resets it (the caller clears it on a delivery-epoch change). Pure.
+   */
+  static boolean holdStrongEvidence(boolean held, ForgeSyncGate.ForkEvidence now) {
+    return held || now.kind().strong();
+  }
 
   /**
    * Partition forge-veto baseline (PROBLEM-1 fix): has at least ONE genuine network delivery been
@@ -1654,6 +1770,7 @@ public final class MultiPeerFollower {
     this.rttView = config.rttView();
     this.shadowLocalRoots = config.shadowLocalRoots();
     this.seedPeers = config.seedPeers();
+    this.ownRelays = config.ownRelays();
     this.warmPool = config.warmPool();
     this.hotTarget = config.hotTarget();
     this.bigLedgerView = config.bigLedgerView();
@@ -2305,7 +2422,8 @@ public final class MultiPeerFollower {
         // then lifts the veto at once (the anchor's drought resets to ~0 ⇒ not past the bar).
         lastSeenDeliveryEpoch = deliveryEpochNow;
         consecutivePartitionFires = 0;
-        vetoDeliveryAnchor = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
+        vetoDeliveryAnchor = stampAt(now, beanTipBlockNoNow);
+        vetoAnchorStrongEvidence = false; // F3: a new delivery ends the held evidence
       }
       NetworkDeliveryStamp delivered = lastNetworkDelivery;
       if (delivered == null
@@ -2316,11 +2434,28 @@ public final class MultiPeerFollower {
         // (Re)base the drought observation: nothing observed yet, no peers to deliver, no tip to
         // measure self-forges against, or the tip moved below the baseline (a reorg landed — a
         // SWITCHED stamp races this benignly; either write restarts the window).
-        lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
+        lastNetworkDelivery = stampAt(now, beanTipBlockNoNow);
       } else {
         long droughtMillis = now - delivered.atMillis();
-        long selfForgedInDrought = beanTipBlockNoNow - delivered.tipBlockNo();
-        if (networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)) {
+        // E53: bean's own appends since the stamp (not tip − stamp height, which counted a
+        // network block read mid-adoption), and the bar from what the peers show: a competing
+        // chain or frozen peers keep the e⁻⁷ bar; peers holding our blocks need the blind tail.
+        long selfForgedInDrought = selfForgedSince(delivered);
+        ForgeSyncGate.ForkEvidence evidence =
+            networkPartitionSuspected(droughtMillis, selfForgedInDrought, activeSlotsPerSecond)
+                ? forkEvidenceSince(delivered)
+                : null;
+        if (evidence != null
+            && networkPartitionSuspected(
+                droughtMillis,
+                selfForgedInDrought,
+                activeSlotsPerSecond,
+                evidence.kind().strong())) {
+          lastPartitionEvidence = evidence;
+          // F3: the fire's evidence belongs to the same delivery drought as the veto anchor (both
+          // clocks restart only on a delivery), and the reconnect below drops every fragment, so
+          // hold it for the anchor before it is gone.
+          vetoAnchorStrongEvidence = holdStrongEvidence(vetoAnchorStrongEvidence, evidence);
           // The reconnect cadence (unchanged): the fire rebases lastNetworkDelivery below, so on a
           // low-density net a single self-curing episode yields at most ONE bar-crossing here — the
           // whole reason the OLD confirm bar (which needed ≥confirmFires SEPARATE rebased-drought
@@ -2338,11 +2473,12 @@ public final class MultiPeerFollower {
                   "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
                       + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
                       + " window, 0 seen — self-forges were masking the stall watchdogs'"
-                      + " tip-advance reset); fire #%d/%d%s, forcing reconnect to re-anchor before"
-                      + " the solo fork deepens",
+                      + " tip-advance reset); evidence: %s; fire #%d/%d%s, forcing reconnect to"
+                      + " re-anchor before the solo fork deepens",
                   droughtMillis / 1000,
                   selfForgedInDrought,
                   activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
+                  evidence.describe(),
                   consecutivePartitionFires,
                   partitionConfirmFires,
                   armedNow
@@ -2353,7 +2489,7 @@ public final class MultiPeerFollower {
           forceReconnectAll();
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
-          lastNetworkDelivery = new NetworkDeliveryStamp(now, beanTipBlockNoNow);
+          lastNetworkDelivery = stampAt(now, beanTipBlockNoNow);
           watchdog.restartWindow(watchdogNow);
           fastPeerAheadWatchdog.restartWindow(watchdogNow);
         }
@@ -2455,10 +2591,21 @@ public final class MultiPeerFollower {
           && vetoAnchor.tipBlockNo() != Long.MIN_VALUE
           && beanTipBlockNoNow >= vetoAnchor.tipBlockNo()) {
         long vetoDroughtMillis = now - vetoAnchor.atMillis();
-        vetoSelfForged = beanTipBlockNoNow - vetoAnchor.tipBlockNo();
+        vetoSelfForged = selfForgedSince(vetoAnchor); // E53: own appends, as in the watch above
         vetoDroughtSeconds = vetoDroughtMillis / 1000;
-        vetoDroughtPastBar =
-            networkPartitionSuspected(vetoDroughtMillis, vetoSelfForged, activeSlotsPerSecond);
+        if (networkPartitionSuspected(vetoDroughtMillis, vetoSelfForged, activeSlotsPerSecond)) {
+          // F3: once the anchor has seen strong evidence, hold it until the next network delivery.
+          // A PARTITION fire's forceReconnectAll drops every peer fragment; the reconnected peers
+          // may show only our own chain for a while, and the veto must not lift on that.
+          vetoAnchorStrongEvidence =
+              holdStrongEvidence(vetoAnchorStrongEvidence, forkEvidenceSince(vetoAnchor));
+          vetoDroughtPastBar =
+              networkPartitionSuspected(
+                  vetoDroughtMillis,
+                  vetoSelfForged,
+                  activeSlotsPerSecond,
+                  vetoAnchorStrongEvidence);
+        }
       }
       boolean vetoArmed =
           partitionVetoArmed(
@@ -3753,12 +3900,32 @@ public final class MultiPeerFollower {
    */
   static boolean networkPartitionSuspected(
       long droughtMillis, long selfForgedInDrought, double activeSlotsPerSecond) {
+    return networkPartitionSuspected(
+        droughtMillis, selfForgedInDrought, activeSlotsPerSecond, true);
+  }
+
+  /**
+   * E53: {@link #networkPartitionSuspected(long, long, double)} with the bar set by the peers'
+   * evidence ({@link ForgeSyncGate#classifyDrought}). {@code strongEvidence} (a competing chain, or
+   * peers frozen at or below the stamp height) keeps the e⁻⁷ bar ({@link
+   * #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS}); peers that hold our own blocks with no competing chain
+   * are judged on the blind tail ({@link #BLIND_RECOVERY_EXPECTED_BLOCKS}). At f=0.05 and one
+   * self-forge that is 160 s versus 260 s: a natural Poisson gap after our own block no longer
+   * reads as a partition, while a frozen follow or a fork still does at the old bar.
+   */
+  static boolean networkPartitionSuspected(
+      long droughtMillis,
+      long selfForgedInDrought,
+      double activeSlotsPerSecond,
+      boolean strongEvidence) {
     if (activeSlotsPerSecond <= 0.0 || selfForgedInDrought < 1) {
       return false;
     }
     double expectedNetworkBlocks =
         activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought;
-    return quietWindowImplausible(expectedNetworkBlocks);
+    return strongEvidence
+        ? quietWindowImplausible(expectedNetworkBlocks)
+        : blindRecoveryWarranted(expectedNetworkBlocks);
   }
 
   /**
@@ -4994,8 +5161,7 @@ public final class MultiPeerFollower {
                   // NETWORK delivery. Stamp wall-clock + adopted height so the follow loop's
                   // delivery-drought clock restarts; self-forged appends (ForgeLoop.addBlock)
                   // never stamp this, which is the whole point of the blind-spot fix.
-                  lastNetworkDelivery =
-                      new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
+                  lastNetworkDelivery = stampAt(System.currentTimeMillis(), t.blockNo());
                   // Partition forge-veto: bump the monotonic delivery epoch so the follow loop
                   // clears any partition-confirmation streak and lifts the forge veto at once.
                   networkDeliveryEpoch.incrementAndGet();
@@ -5137,8 +5303,7 @@ public final class MultiPeerFollower {
               // This re-anchor IS a network delivery — restart the delivery-drought clock so the
               // escape does not re-fire every tick, and bump the delivery epoch so the forge veto's
               // partition-confirmation streak clears at once.
-              lastNetworkDelivery =
-                  new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
+              lastNetworkDelivery = stampAt(System.currentTimeMillis(), t.blockNo());
               networkDeliveryEpoch.incrementAndGet();
               LOG.log(
                   System.Logger.Level.INFO,
@@ -5160,7 +5325,7 @@ public final class MultiPeerFollower {
    * path stamps this only on a genuine SWITCHED network delivery.
    */
   void primeDeliveryDroughtForTest(long atMillis, long tipBlockNo) {
-    lastNetworkDelivery = new NetworkDeliveryStamp(atMillis, tipBlockNo);
+    lastNetworkDelivery = stampAt(atMillis, tipBlockNo);
   }
 
   /**

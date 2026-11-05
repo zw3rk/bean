@@ -122,7 +122,7 @@ import java.util.Set;
  * {@code Dijkstra/Tx.hs:417-422}). {@link DijkstraExUnits} is that sum; bean checks it in {@code
  * LedgerValidator.requireExUnits}, not here. {@code TimeTranslationPastHorizon} (a validity bound
  * past the hard-fork horizon) is checked during context translation when the supplied {@link
- * SlotTime} carries a {@link ForecastHorizon} (X67).
+ * SlotTime} carries a {@code ForecastHorizon} (X67).
  *
  * <p><b>Generation.</b> A rule of {@link LeiosPrototype#W42}. The live testnet's {@code d93c6546}
  * runs no V4 script ({@code eraMaxLanguage = PlutusV3}, {@code Dijkstra/Scripts.hs:469}) and keeps

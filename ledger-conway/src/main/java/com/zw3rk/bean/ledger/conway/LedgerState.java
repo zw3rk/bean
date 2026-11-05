@@ -3845,7 +3845,7 @@ public final class LedgerState implements RewardAccountView {
    * Cross an epoch boundary, returning the deposits of the gov actions {@code enactedGovActionIds}
    * names in the position the network's {@linkplain LeiosPrototype generation} puts them.
    *
-   * <h2>Two EPOCH rules, one method</h2>
+   * <h4>Two EPOCH rules, one method</h4>
    *
    * <p>The two magic-164 generations pin DIFFERENT cardano-ledger revisions, and the boundary order
    * is not the same in both:

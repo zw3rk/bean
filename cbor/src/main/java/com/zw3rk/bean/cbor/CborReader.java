@@ -69,7 +69,7 @@ import java.util.Arrays;
  * actually uses. The off-heap readers map their source through an {@link java.lang.foreign.Arena}
  * scoped to a try-with-resources block (the snapshot-table and LSM scans), so a retained slice
  * throws {@link IllegalStateException} once the arena closes and {@link
- * java.lang.foreign.WrongThreadException} if touched from another thread — the JDK's foreign-memory
+ * java.lang.WrongThreadException} if touched from another thread — the JDK's foreign-memory
  * safety net, which the L-03 note predates. Silent corruption would require a heap array that is
  * <em>reused</em> under a live slice; no decode path in this repository reuses one, and adding a
  * buffer pool in front of a decoder would reintroduce exactly that hazard.

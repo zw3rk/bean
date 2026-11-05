@@ -301,6 +301,115 @@ final class RelayUpstreamClientLeiosServeTest {
     }
   }
 
+  private static DemoLeiosNotify.BlockAnnouncement ownAnnouncement() throws Exception {
+    try (java.io.InputStream in =
+        RelayUpstreamClientLeiosServeTest.class.getResourceAsStream(
+            "/leios/notify-w32-announcement-rb51942.cbor")) {
+      return (DemoLeiosNotify.BlockAnnouncement) DemoLeiosNotify.decode(in.readAllBytes());
+    }
+  }
+
+  /** The relay's side of one fresh session: ask for {@code n} notifications, one per round trip. */
+  private static List<DemoLeiosNotify> pull(Mux relay, WireGeneration wire, int n)
+      throws Exception {
+    Thread.ofVirtual()
+        .start(
+            new com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer(
+                    relay.responderChannel(MiniProtocolId.KEEP_ALIVE))
+                ::run);
+    MuxChannel notify = relay.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+    List<DemoLeiosNotify> got = new java.util.ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      LeiosNotifyConsumer.requestNext(notify, wire);
+      got.add(
+          LeiosNotifyConsumer.reply(notify.receiveItem(Duration.ofSeconds(15).toNanos()), wire));
+    }
+    return got;
+  }
+
+  /**
+   * A drop and a redial with an EB forged and a vote cast DURING the outage: the new session
+   * announces and offers that EB and carries that vote. Without the replay the new subscription
+   * starts at the log tail and the EB (W42 seeds votes only) is never announced on it.
+   */
+  @Test
+  @Timeout(60)
+  void aBackhaulReconnectReOffersTheEbAndTheVoteFromTheOutage() throws Exception {
+    System.setProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY, "true");
+    try {
+      relayListener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+      LeiosRelayStore store = new LeiosRelayStore();
+      Thread.ofVirtual()
+          .start(
+              () ->
+                  RelayUpstreamClient.serve(
+                      spec(relayListener.getLocalPort(), () -> store), WireGeneration.W42));
+      try (Mux first = acceptAndAuthenticate()) {
+        // connected, then dropped from the relay side
+      }
+      // THE OUTAGE: nothing is subscribed. Forge an EB (body, closure, announcement) and cast.
+      var point =
+          new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+              1_126_429L,
+              java.util.HexFormat.of()
+                  .parseHex("659c6a286cffe25ad0a187ee606f413a2fd912e2815488315009b4a34d556ce0"));
+      store.putEb(
+          point,
+          new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.Block(
+              List.of(
+                  new com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch.TxRef(
+                      seed(0xA1), 100))));
+      store.putTxs(point, List.of(new byte[100]));
+      store.putOwnAnnouncement(ownAnnouncement(), seed(0x77));
+      store.publishOwnVotes(
+          List.of(new DemoLeiosNotify.Vote(seed(5), 5, new byte[48])), null);
+      store.drainRemainder();
+
+      try (Mux second = acceptAndAuthenticate()) {
+        List<DemoLeiosNotify> got = pull(second, WireGeneration.W42, 4);
+        assertTrue(got.get(0) instanceof DemoLeiosNotify.BlockAnnouncement, got.toString());
+        assertTrue(got.get(1) instanceof DemoLeiosNotify.BlockOffer, got.toString());
+        assertEquals(new DemoLeiosNotify.BlockTxsOffer(point), got.get(2), got.toString());
+        assertTrue(got.get(3) instanceof DemoLeiosNotify.Votes, got.toString());
+      }
+    } finally {
+      System.clearProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY);
+    }
+  }
+
+  /** The switch: {@code -Dcardano.bean.leios.relay.replayOnReconnect=false} restores the old seed. */
+  @Test
+  @Timeout(60)
+  void replayCanBeDisabledAndThenOnlyTheVoteSeedIsServed() throws Exception {
+    System.setProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY, "true");
+    System.setProperty(RelayUpstreamClient.REPLAY_ON_RECONNECT_PROPERTY, "false");
+    try {
+      relayListener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+      LeiosRelayStore store = new LeiosRelayStore();
+      Thread.ofVirtual()
+          .start(
+              () ->
+                  RelayUpstreamClient.serve(
+                      spec(relayListener.getLocalPort(), () -> store), WireGeneration.W42));
+      try (Mux first = acceptAndAuthenticate()) {
+        // dropped
+      }
+      store.putOwnAnnouncement(ownAnnouncement(), seed(0x77));
+      store.publishOwnVotes(
+          List.of(new DemoLeiosNotify.Vote(seed(5), 5, new byte[48])), null);
+      store.drainRemainder();
+      try (Mux second = acceptAndAuthenticate()) {
+        List<DemoLeiosNotify> got = pull(second, WireGeneration.W42, 1);
+        assertTrue(
+            got.get(0) instanceof DemoLeiosNotify.Votes,
+            "replay off: the first thing served is the 8 s vote seed, not an announcement: " + got);
+      }
+    } finally {
+      System.clearProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY);
+      System.clearProperty(RelayUpstreamClient.REPLAY_ON_RECONNECT_PROPERTY);
+    }
+  }
+
   /**
    * E29: the producer dials its relay seconds after boot, but the Leios store is built over a
    * minute later. A connection made while the supplier still returns null must start serving the

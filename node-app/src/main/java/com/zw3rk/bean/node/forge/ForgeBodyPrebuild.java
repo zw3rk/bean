@@ -283,6 +283,15 @@ public final class ForgeBodyPrebuild {
   /** Called once per armed slot, right after the plain pre-build was requested; null = none. */
   private volatile ArmHook speculativeArm;
 
+  /** The certifying variant, armed by {@link #armCertifying}; null = none. */
+  private volatile ArmHook certifyingArm;
+
+  /** The certifying variant's lead (ms); null = none wired. */
+  private volatile java.util.function.LongSupplier certifyingLeadMs;
+
+  /** The plain variant's adaptive lead (sized from this object's own builds). */
+  private volatile ForgePrebuildLead lead;
+
   /** Called when any plain build is requested (a speculative build then stops at a checkpoint). */
   private volatile Runnable plainRequestHook;
 
@@ -330,6 +339,7 @@ public final class ForgeBodyPrebuild {
       java.util.concurrent.Executor runner) {
     this.runner = runner;
     this.prebuildMs = Math.max(0L, prebuildMs);
+    this.lead = new ForgePrebuildLead(this.prebuildMs);
     this.keyAt = keyAt;
     this.compute = compute;
     this.stats = stats == null ? new Stats() : stats;
@@ -347,6 +357,56 @@ public final class ForgeBodyPrebuild {
 
   public boolean enabled() {
     return prebuildMs > 0;
+  }
+
+  /**
+   * How long before the boundary the trigger starts the PLAIN pre-build (ms): its own adaptive
+   * lead, never below {@link #prebuildMs}. The certifying variant has its own ({@link
+   * #certifyingLeadMs}) and never moves this one.
+   */
+  public long leadMs() {
+    return lead.leadMs();
+  }
+
+  /** The certifying variant's lead (ms), or 0 when none is wired. */
+  public long certifyingLeadMs() {
+    java.util.function.LongSupplier cert = certifyingLeadMs;
+    return cert == null ? 0L : cert.getAsLong();
+  }
+
+  /** Whether a certifying variant is wired ({@link #onCertifyingArm}). */
+  public boolean certifyingWired() {
+    return certifyingArm != null;
+  }
+
+  /**
+   * Arm the certifying variant for {@code slot} (the trigger calls this at the variant's own lead;
+   * the variant decides whether the slot is certifiable). Nothing when none is wired or off.
+   */
+  public void armCertifying(long slot, java.time.Instant slotStart, java.time.InstantSource clock) {
+    ArmHook cert = certifyingArm;
+    if (enabled() && cert != null) {
+      cert.arm(slot, slotStart, clock);
+    }
+  }
+
+  /** The plain variant's lead estimator (tests and the boot line). */
+  public ForgePrebuildLead plainLead() {
+    return lead;
+  }
+
+  /** Replace the plain variant's lead estimator (tests pin its cap and adaptivity). */
+  public void useLeadForTest(ForgePrebuildLead replacement) {
+    this.lead = replacement;
+  }
+
+  /**
+   * The certifying variant (a second worker): {@code arm} is what {@link #armCertifying} runs, and
+   * {@code leadMs} its lead, which the trigger uses for that call only.
+   */
+  public void onCertifyingArm(ArmHook arm, java.util.function.LongSupplier leadMs) {
+    this.certifyingArm = arm;
+    this.certifyingLeadMs = leadMs;
   }
 
   public long prebuildMs() {
@@ -449,20 +509,29 @@ public final class ForgeBodyPrebuild {
       yield.run(); // a speculative build in flight stops at its next checkpoint
     }
     long gen;
+    long busy = NONE;
     final boolean rearm = rearmActive();
     synchronized (lock) {
       if (rearm && slot <= consumedSlot) {
         return;
       }
-      if (inflightSlot.get() != NONE) {
+      final long inflight = inflightSlot.get(); // one read: the test and the log agree
+      if (inflight != NONE) {
         if (coalesce) {
           pendingSlot = slot;
           latestGen++;
+          return;
         }
-        return;
+        busy = inflight;
+        gen = NONE;
+      } else {
+        gen = ++latestGen;
+        inflightSlot.set(slot);
       }
-      gen = ++latestGen;
-      inflightSlot.set(slot);
+    }
+    if (busy != NONE) {
+      noteOutcome(slot, "not started: a build for slot " + busy + " is in flight", NONE);
+      return;
     }
     try {
       long g = gen;
@@ -538,48 +607,89 @@ public final class ForgeBodyPrebuild {
   private void buildOnce(long slot, long gen) {
     final boolean rearm = rearmActive();
     long takesAtStart = takeSeq.get();
+    final long t0 = System.nanoTime();
     try {
       ForgeBodyKey before = keyAt.apply(slot);
       if (before == null) {
+        noteOutcome(slot, "cached nothing: no key (rebuild owed or no tip)", t0);
         return;
       }
-      long t0 = 0L;
       if (rearm) {
         inflightKey = before;
-        t0 = System.nanoTime();
       }
+      final long tBuild = System.nanoTime();
       Built built = compute.apply(slot);
+      final long buildNanos = System.nanoTime() - tBuild;
       if (rearm) {
-        lastBuildNanos = System.nanoTime() - t0;
+        lastBuildNanos = buildNanos;
+      }
+      if (built != null) {
+        lead.record(buildNanos); // a build discarded below ran just as long
       }
       if (built == null) {
+        noteOutcome(slot, "cached nothing: not eligible (unarmed, rebuild owed or boundary)", t0);
         return;
       }
       // The world may have moved while we packed: store only a body whose inputs are unchanged.
-      if (!before.equals(keyAt.apply(slot))) {
+      ForgeBodyKey after = keyAt.apply(slot);
+      if (!before.equals(after)) {
+        noteOutcome(
+            slot,
+            "cached nothing: moved while building ("
+                + (after == null ? "no-key" : before.firstDifference(after))
+                + ")",
+            t0);
         return;
       }
       if (!rearm) {
         entry.set(new Entry(slot, before, built));
+        noteOutcome(slot, "cached", t0);
         return;
       }
       synchronized (lock) {
         if (gen != NONE && gen != latestGen) {
+          noteOutcome(slot, "cached nothing: superseded by a newer request", t0);
           return; // a newer request owns this slot's entry
         }
         // Tombstone. A requested build (gen set) never publishes for a consumed slot, even when the
         // take landed before this build read its start state; a direct call keeps the weaker rule
         // (only a take that happened while it ran).
         if (slot <= consumedSlot && (gen != NONE || takeSeq.get() != takesAtStart)) {
+          noteOutcome(slot, "cached nothing: the slot was taken first", t0);
           return;
         }
         entry.set(new Entry(slot, before, built));
       }
+      noteOutcome(slot, "cached", t0);
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "forge pre-build for slot " + slot + " failed: " + e);
     } finally {
       inflightKey = null;
     }
+  }
+
+  /**
+   * Measure-first instrumentation of the {@code miss(none)} case: one line per pre-build attempt
+   * saying whether it cached a body and, if not, why (no key, not eligible, a key component that
+   * moved while it built, superseded, overtaken, or never started), with the build time. A slot
+   * whose forge says {@code prebuilt=miss(none)} and that has no such line was never requested.
+   * Logged on the pre-build thread (or the requester's for "not started"), never the forge thread.
+   */
+  private void noteOutcome(long slot, String outcome, long startNanos) {
+    String took =
+        startNanos == NONE
+            ? ""
+            : String.format(
+                java.util.Locale.ROOT, " in %.1f ms", (System.nanoTime() - startNanos) / 1e6);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "⚒️  forge pre-build slot="
+            + slot
+            + " variant=plain lead="
+            + leadMs()
+            + "ms "
+            + outcome
+            + took);
   }
 
   // ---- item 4a: re-arm --------------------------------------------------------------------

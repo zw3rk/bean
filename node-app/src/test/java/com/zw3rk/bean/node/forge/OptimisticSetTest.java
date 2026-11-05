@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -158,6 +159,216 @@ final class OptimisticSetTest {
     assertFalse(
         r.excluded().contains(hex(childOfIncluded)),
         "its parent's outputs exist on chain once H is adopted");
+  }
+
+  @Test
+  void rebaseOntoAPlainClosureIsTheOptimisticSet() {
+    // The EB of a certifying RB: the closure's own tx leaves (its child stays, its outputs exist
+    // once the closure applies), an input conflict and its child leave, a stateful held tx stays
+    // because a plain closure changes no state beyond the UTxO.
+    byte[] consumed = id(9);
+    Mempool.Tx inClosure = plain(0, id(1));
+    Mempool.Tx closureOnly = plain(1, consumed);
+    Mempool.Tx childOfClosure = plain(2, inClosure.transaction().txId());
+    Mempool.Tx conflicted = plain(3, consumed);
+    Mempool.Tx childOfConflicted = plain(4, conflicted.transaction().txId());
+    Mempool.Tx withdraws = tx(5, List.of(id(5)), List.of(), List.of(), 5);
+    OptimisticSet.Result r =
+        OptimisticSet.rebaseOnto(
+            List.of(inClosure, childOfClosure, conflicted, childOfConflicted, withdraws),
+            List.of(inClosure, closureOnly));
+    assertTrue(r.excluded().contains(hex(inClosure)), "already applied by the closure");
+    assertTrue(r.included().contains(hex(inClosure)));
+    assertFalse(r.excluded().contains(hex(childOfClosure)));
+    assertTrue(r.excluded().contains(hex(conflicted)));
+    assertTrue(r.excluded().contains(hex(childOfConflicted)));
+    assertFalse(r.excluded().contains(hex(withdraws)), "a plain closure touches no account");
+  }
+
+  /** A distinct 32-byte input id for any {@code n} (the {@link #id} family has only 256). */
+  private static byte[] wide(int n) {
+    byte[] a = new byte[32];
+    Arrays.fill(a, (byte) 0x51);
+    a[28] = (byte) (n >>> 24);
+    a[29] = (byte) (n >>> 16);
+    a[30] = (byte) (n >>> 8);
+    a[31] = (byte) n;
+    return a;
+  }
+
+  /** The fastest of {@code runs} rebases, in nanoseconds (the first ones warm the JIT). */
+  private static long fastestRebase(List<Mempool.Tx> held, List<Mempool.Tx> closure, int runs) {
+    long best = Long.MAX_VALUE;
+    for (int i = 0; i < runs; i++) {
+      long t0 = System.nanoTime();
+      OptimisticSet.rebaseOnto(held, closure);
+      best = Math.min(best, System.nanoTime() - t0);
+    }
+    return best;
+  }
+
+  /**
+   * Regression (darwin-2, 2026-11-03): the certifying RB's rebase took 108-712 ms, in proportion to
+   * the certified closure, because the per-held-tx shared-id test ({@code Collections.disjoint(ids,
+   * hIds)}) iterated H's whole id set. Positive: over 20,000 held transactions the closure's own
+   * transactions are included, their children kept, and a 4,000-tx closure costs about what a 40-tx
+   * one does (it was ~100x). Negative: an input conflict with the closure, and its child, still
+   * leave.
+   */
+  @Test
+  void rebaseOntoALargeClosureIsLinearAndStillRemovesConflicts() {
+    final int heldCount = 20_000;
+    List<Mempool.Tx> held = new java.util.ArrayList<>(heldCount + 2);
+    for (int i = 0; i < heldCount; i++) {
+      // One in ten spends output 0 of the previous held transaction (the flood's chains).
+      byte[] input = i % 10 == 9 ? held.get(i - 1).transaction().txId() : wide(i);
+      held.add(plain(i, input));
+    }
+    byte[] consumedByClosure = wide(1_000_000);
+    Mempool.Tx closureOnly = plain(-1, consumedByClosure);
+    Mempool.Tx conflicted = plain(heldCount, consumedByClosure);
+    Mempool.Tx childOfConflicted = plain(heldCount + 1, conflicted.transaction().txId());
+    held.add(conflicted);
+    held.add(childOfConflicted);
+    List<Mempool.Tx> big = new java.util.ArrayList<>(held.subList(0, 3_999));
+    big.add(closureOnly);
+    List<Mempool.Tx> small = new java.util.ArrayList<>(held.subList(0, 40));
+    small.add(closureOnly);
+
+    OptimisticSet.Result r = OptimisticSet.rebaseOnto(held, big);
+    assertEquals(3_999, r.included().size(), "the closure's held transactions are its own");
+    assertTrue(r.excluded().contains(hex(held.get(3_998))));
+    assertFalse(r.excluded().contains(hex(held.get(3_999))), "a child of the closure stays");
+    assertFalse(r.excluded().contains(hex(held.get(4_001))), "an unrelated tx stays");
+    assertTrue(r.excluded().contains(hex(conflicted)), "an input conflict with the closure");
+    assertTrue(r.excluded().contains(hex(childOfConflicted)), "and its descendant");
+    assertEquals(1, r.conflictRemoved());
+    assertEquals(4_001, r.excluded().size());
+
+    long smallNanos = fastestRebase(held, small, 5);
+    long bigNanos = fastestRebase(held, big, 5);
+    assertTrue(
+        bigNanos < 4 * smallNanos + 20_000_000L,
+        String.format(
+            "a 4,000-tx closure took %.1f ms vs %.1f ms for a 40-tx one: the rebase is not linear",
+            bigNanos / 1e6, smallNanos / 1e6));
+  }
+
+  @Test
+  void rebaseOntoAStatefulClosureAlsoRemovesStatefulHeldTxsAndTheirDescendants() {
+    Mempool.Tx closureWithdraws = tx(0, List.of(id(1)), List.of(), List.of(), 5);
+    Mempool.Tx certifies = tx(1, List.of(id(2)), List.of(), List.of(), 4);
+    Mempool.Tx childOfCertifies = plain(2, certifies.transaction().txId());
+    Mempool.Tx plainHeld = plain(3, id(3));
+    OptimisticSet.Result r =
+        OptimisticSet.rebaseOnto(
+            List.of(childOfCertifies, certifies, plainHeld), List.of(closureWithdraws));
+    assertTrue(r.excluded().contains(hex(certifies)), "state the closure may have changed");
+    assertTrue(r.excluded().contains(hex(childOfCertifies)));
+    assertFalse(r.excluded().contains(hex(plainHeld)));
+    assertEquals(1, r.conflictRemoved());
+  }
+
+  /** A plain tx whose top-level body also carries Dijkstra key 26 (account balance intervals). */
+  private static Mempool.Tx withBalanceInterval(int salt, byte[] input) {
+    Mempool.Tx p = plain(salt, input);
+    byte[] raw = p.rawBody();
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+    long n = r.readMapHeader();
+    CborWriter w = new CborWriter().writeMapHeader(n + 1);
+    for (long i = 0; i < n; i++) {
+      w.writeUInt(r.readUInt());
+      w.writeEncoded(r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+    }
+    w.writeUInt(26).writeMapHeader(0);
+    return new Mempool.Tx(
+        p.transaction(), p.witnessSet(), w.toByteArray(), null, null, null, true, 100);
+  }
+
+  @Test
+  void rebaseOntoAStatefulClosureAlsoRemovesAHeldTxWithOnlyABalanceInterval() {
+    // Review item 3: key 26/27 intervals are judged against the account balances a closure's
+    // withdrawals and deposits move; Mempool.touchesPassState sees them, noSpeculateReason did not.
+    Mempool.Tx interval = withBalanceInterval(1, id(1));
+    assertTrue(Mempool.touchesPassState(interval), "fixture: the interval is pass state");
+    assertNull(OptimisticSet.noSpeculateReason(List.of(interval)), "fixture: no other content");
+    Mempool.Tx closureWithdraws = tx(0, List.of(id(2)), List.of(), List.of(), 5);
+
+    assertTrue(
+        OptimisticSet.rebaseOnto(List.of(interval), List.of(closureWithdraws))
+            .excluded()
+            .contains(hex(interval)),
+        "a stateful closure removes it");
+    assertFalse(
+        OptimisticSet.rebaseOnto(List.of(interval), List.of(plain(3, id(3))))
+            .excluded()
+            .contains(hex(interval)),
+        "control: a plain closure keeps it");
+  }
+
+  /** A batch: top level {@code top}, with {@code sub} as a sub-transaction level. */
+  private static Mempool.Tx batch(Mempool.Tx top, Mempool.Tx sub) {
+    return new Mempool.Tx(
+        top.transaction(),
+        top.witnessSet(),
+        null,
+        null,
+        null,
+        null,
+        true,
+        100,
+        null,
+        List.of(
+            TxLevelProjection.TxLevel.of(top.transaction()),
+            TxLevelProjection.TxLevel.of(sub.transaction())));
+  }
+
+  @Test
+  void aHeldBatchSharingOnlyASubTransactionWithHIsAConflictNotHsOwn() {
+    // Review item 4: two batchers wrap the same sub-tx S. H carries T1 ⊃ S; the held T2 ⊃ S is not
+    // H's (another top-level id), and S is spent once H applies, so T2 and its child leave.
+    Mempool.Tx s = plain(0, id(1));
+    Mempool.Tx t1 = batch(plain(1, id(2)), s);
+    Mempool.Tx t2 = batch(plain(2, id(3)), s);
+    Mempool.Tx childOfT2 = plain(3, t2.transaction().txId());
+    for (boolean rebase : new boolean[] {false, true}) {
+      OptimisticSet.Result r =
+          rebase
+              ? OptimisticSet.rebaseOnto(List.of(t2, childOfT2), List.of(t1))
+              : OptimisticSet.compute(List.of(t2, childOfT2), List.of(t1));
+      assertTrue(r.excluded().contains(hex(t2)), "the shared sub-tx conflicts");
+      assertFalse(r.included().contains(hex(t2)), "T2 is not H's own transaction");
+      assertTrue(r.excluded().contains(hex(childOfT2)), "its child leaves with it");
+      assertEquals(1, r.conflictRemoved());
+    }
+  }
+
+  /** {@code tx} as H carries it with {@code is_valid = false}. */
+  private static Mempool.Tx invalid(Mempool.Tx tx) {
+    return new Mempool.Tx(tx.transaction(), tx.witnessSet(), null, null, null, null, false, 100);
+  }
+
+  @Test
+  void aPhase2InvalidHTxConsumesItsCollateralOnlyAndProducesNoRegularOutputs() {
+    // Review item 5: an is_valid=false transaction of H (a closure entry) spends its collateral,
+    // not its inputs, and creates no regular outputs.
+    byte[] spendInput = id(1);
+    byte[] collateralInput = id(2);
+    Mempool.Tx hHeld = tx(0, List.of(spendInput), List.of(), List.of(collateralInput), -1);
+    Mempool.Tx spendsTheSpendInput = plain(1, spendInput);
+    Mempool.Tx spendsTheCollateral = plain(2, collateralInput);
+    Mempool.Tx childOfH = plain(3, hHeld.transaction().txId());
+    for (boolean rebase : new boolean[] {false, true}) {
+      List<Mempool.Tx> held = List.of(hHeld, spendsTheSpendInput, spendsTheCollateral, childOfH);
+      List<Mempool.Tx> h = List.of(invalid(hHeld));
+      OptimisticSet.Result r =
+          rebase ? OptimisticSet.rebaseOnto(held, h) : OptimisticSet.compute(held, h);
+      assertTrue(r.included().contains(hex(hHeld)), "still H's own transaction");
+      assertFalse(r.excluded().contains(hex(spendsTheSpendInput)), "its spend input stays");
+      assertTrue(r.excluded().contains(hex(spendsTheCollateral)), "its collateral is consumed");
+      assertTrue(r.excluded().contains(hex(childOfH)), "its regular output never exists");
+    }
   }
 
   @Test

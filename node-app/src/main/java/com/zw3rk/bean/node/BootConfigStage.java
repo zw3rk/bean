@@ -142,7 +142,10 @@ final class BootConfigStage {
       // Fast-sync plan W0: the per-phase sync timers, read ONCE here (-Dcardano.bean.sync.timers,
       // default off) and handed to the boot replay, the follow composite and the checkpoint loop.
       // SyncTimers.OFF unless the flag is set.
-      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {}
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers,
+      // rc-2026w44: the network's node config, read ONCE here (NodeConfigFile); the egress budget
+      // and the other node settings bean honours read it.
+      NodeConfigFile nodeConfig) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -177,6 +180,14 @@ final class BootConfigStage {
     // source of everything RATIFY needs that is not folded off the chain, and without it the
     // recurring monitor -- and with it the ENACTMENT deposit return -- could never be armed.
     Optional<ConwayGenesis> conwayGenesis = loadConwayGenesis(shelleyGenesisFile);
+    // rc-2026w44: the network's published node config (--node-config, else
+    // -Dcardano.bean.nodeConfig, else the config.json beside the shelley genesis), found and parsed
+    // ONCE here. Every node setting bean honours from it reads this document, each with its own
+    // refusal rule: LeiosAdaptiveEndorsements (EB sizing, off with a WARNING on an unusable file),
+    // TxSubmissionLogicVersion / TxSubmissionInitDelay and EgressBudgetMbps (refuse boot).
+    final NodeConfigFile nodeConfig =
+        NodeConfigFile.locate(cfg.nodeConfigFile(), System::getProperty, shelleyGenesisFile);
+    LOG.log(System.Logger.Level.INFO, nodeConfig.describe());
     java.util.OptionalLong genesisGovActionLifetime =
         conwayGenesis
             .map(ConwayGenesis::govActionLifetimeIfPresent)
@@ -206,6 +217,15 @@ final class BootConfigStage {
     // state (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so atLeast(W42) stays
     // false. The level projection stays the Conway identity,
     // and no BLS backend is needed.
+    // rc-2026w44: the vote-window override (-Dcardano.bean.leios.vote.opensMs / .windowMs) is
+    // parsed HERE, at boot, so a malformed, negative or oversized value refuses to start. The
+    // producer build reads the same properties, but it runs inside a catch that only disables Leios
+    // production, which would turn a typo into a silently non-voting node.
+    if (cfg.leios() || cfg.leiosProduce()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          com.zw3rk.bean.node.leios.LeiosVoteWindowWatch.fromSystemProperties().describe());
+    }
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {
@@ -242,6 +262,10 @@ final class BootConfigStage {
       // certificate.
       leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
       BootConfigStage.armTransactionLevelProjection();
+      // rc-2026w44: the network's node config says whether a producer scales its EBs
+      // (LeiosAdaptiveEndorsements); the producer wiring resolves it.
+      com.zw3rk.bean.node.forge.ForgeEbSizing.installNetworkConfig(
+          com.zw3rk.bean.node.forge.ForgeEbSizing.fromNodeConfig(nodeConfig));
     } else {
       leiosPrototype = LeiosPrototype.NONE; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;
@@ -341,6 +365,18 @@ final class BootConfigStage {
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+    // w44 (rc-2026w44 publishes TxSubmissionLogicV2): which tx-submission inbound logic every
+    // responder runs, from the network's node config (read once above), overridable by
+    // --txsub-logic / -Dcardano.bean.txsub.logic; upstream's default V1 when the key is absent.
+    // Installed before any responder starts; the boot line names the version and its source. The configured roots — --peers, --target, and the --relay
+    // backhaul links to our own relays — are V2's local roots (fast tier).
+    java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
+    txSubmissionRoots.addAll(cfg.relays());
+    if (targetSpec != null) {
+      txSubmissionRoots.add(target.host() + ":" + target.port());
+    }
+    com.zw3rk.bean.node.relay.TxSubmissionLogicSelection.install(
+        cfg.txSubmissionLogic(), nodeConfig, txSubmissionRoots);
     // K-KPARAM: the Ouroboros security parameter k of the network we are ACTUALLY on. Read from
     // the supplied shelley-genesis, else from the published table for a public Cardano magic, else
     // the boot fails closed — see SecurityParam. It bounds the committed store's deep-rollback
@@ -420,6 +456,7 @@ final class BootConfigStage {
         target,
         warmPool,
         vrfKeyBinding,
-        com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty());
+        com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
+        nodeConfig);
   }
 }

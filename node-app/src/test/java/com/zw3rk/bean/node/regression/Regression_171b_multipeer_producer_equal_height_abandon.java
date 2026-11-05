@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -70,10 +71,12 @@ final class Regression_171b_multipeer_producer_equal_height_abandon {
     // WINS the strict Praos tiebreak. The network produced its own block at the same height on a
     // competing fork (a different issuer, higher VRF) — the branch our peers are actually on.
     SelectView ourForge = tip(4_410_509L, 115_555_946L, 0xBE, 0x11);
-    Map<String, SelectView> peersOnNetworkFork =
-        Map.of(
-            "peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90),
-            "peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
+    // Insertion-ordered (peerA first): the abandon race ranks same-height peers with the
+    // unrestricted order, which ties on identical issuer+VRF, and a tie keeps the first entry
+    // iterated. Map.of randomises iteration per JVM, which made the winner flip between runs.
+    Map<String, SelectView> peersOnNetworkFork = new LinkedHashMap<>();
+    peersOnNetworkFork.put("peerA", tip(4_410_509L, 115_555_949L, 0x77, 0x90));
+    peersOnNetworkFork.put("peerB", tip(4_410_509L, 115_555_950L, 0x77, 0x90));
 
     // Pre-#171 (strict): our fork wins the tiebreak, so bean keeps it — the orphan strand. bean
     // would re-forge on top and never rejoin the network. This is the fatal behaviour.

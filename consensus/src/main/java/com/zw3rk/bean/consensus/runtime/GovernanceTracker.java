@@ -433,7 +433,9 @@ public final class GovernanceTracker implements BlockSink {
 
   private GovState govState;
   private VoteDelegationState delegationState;
-  private LedgerPoint currentPoint;
+  // Volatile: written only under this monitor (commit / rollback), read lock-free by
+  // lastFoldedPoint() so the Leios vote pulse never waits for a fold.
+  private volatile LedgerPoint currentPoint;
 
   /**
    * The TRUST-resume seed point (the checkpoint's settled point) this tracker was seeded from, or
@@ -2131,6 +2133,15 @@ public final class GovernanceTracker implements BlockSink {
   public synchronized void seedSnapshotRatify(
       com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState state) {
     this.snapshotRatify = java.util.Objects.requireNonNull(state, "state");
+  }
+
+  /**
+   * The point of the last folded block, empty before the first fold. Deliberately not {@link
+   * BlockSink#appliedPoint()}: that one is the follow loop's resume point and this tracker has
+   * never taken part in it. Lock-free: reads the volatile point published at commit and rollback.
+   */
+  public java.util.Optional<LedgerPoint> lastFoldedPoint() {
+    return java.util.Optional.ofNullable(currentPoint);
   }
 
   /** The governance state (tabled proposals + votes) as of the last applied block. */

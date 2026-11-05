@@ -126,6 +126,20 @@ public final class RelayUpstreamClient {
    */
   public static final String SERVE_LEIOS_VOTES_PROPERTY = "cardano.bean.leios.relay.serveVotes";
 
+  /**
+   * Default ON ({@code -Dcardano.bean.leios.relay.replayOnReconnect=false} disables): every backhaul
+   * (re)connect re-offers our own recent announcements (with their body/closure offers) and own
+   * vote batches, bounded, on the new session's LeiosNotify. The relay is our only path out, and a
+   * session that dropped may have swallowed what was handed to it (EBs forged and votes cast in or
+   * just before the gap never reached the network).
+   */
+  public static final String REPLAY_ON_RECONNECT_PROPERTY =
+      "cardano.bean.leios.relay.replayOnReconnect";
+
+  static boolean replayOnReconnect() {
+    return !"false".equalsIgnoreCase(System.getProperty(REPLAY_ON_RECONNECT_PROPERTY));
+  }
+
   /** N-PROMO: override for the promotion-wait failure bound (ms); see {@link #awaitPromotion}. */
   public static final String PROMOTION_TIMEOUT_PROPERTY =
       "cardano.bean.relay.promotionTimeoutMillis";
@@ -354,7 +368,7 @@ public final class RelayUpstreamClient {
           if (serveLeios) {
             LeiosServable layer = leiosVotes.get();
             if (layer != null) {
-              leios = N2nResponders.startLeios(mux, layer, running, leiosWire);
+              leios = N2nResponders.startLeios(mux, layer, running, leiosWire, replayOnReconnect());
             }
           }
           // N-PROMO: every INITIATOR below sends first (MsgInit on 4, the KeepAlive probe on 8, a
@@ -411,7 +425,8 @@ public final class RelayUpstreamClient {
             if (serveLeios && leios == null && !mux.isClosed()) {
               LeiosServable late = leiosVotes.get();
               if (late != null) {
-                leios = N2nResponders.startLeios(mux, late, running, leiosWire);
+                leios =
+                    N2nResponders.startLeios(mux, late, running, leiosWire, replayOnReconnect());
                 LOG.log(
                     System.Logger.Level.INFO,
                     String.format(

@@ -44,4 +44,15 @@ public interface LeiosServable extends DemoLeiosFetchServer.Store {
   default DemoLeiosNotifyServer.Source notificationSource(WireGeneration wire) {
     return notificationSource();
   }
+
+  /**
+   * As {@link #notificationSource(WireGeneration)} for the producer's backhaul to its relay: with
+   * {@code replayOwn}, a layer that originates Leios traffic re-offers what the previous session may
+   * have lost (see {@link LeiosRelayStore#notificationSource(WireGeneration, boolean)}). The default
+   * ignores the flag.
+   */
+  default DemoLeiosNotifyServer.Source notificationSource(
+      WireGeneration wire, boolean replayOwn) {
+    return notificationSource(wire);
+  }
 }

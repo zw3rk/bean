@@ -50,8 +50,9 @@ import java.util.TreeMap;
  *
  * <p>An enactment that touches a deferred key leaves a stale record (epoch, key), logged once.
  *
- * <p>B1 is shadow only: nothing reads these arrays to decide anything. Thread-safe (the follow
- * thread writes, the shadow and metrics read).
+ * <p>The from-genesis mempool runs on {@link #enactedArrayFor} ({@link FromGenesisParamFollower},
+ * OWNER 2026-11-02: the network's parameters); {@link #servedArrayFor} is read by the shadow only.
+ * Thread-safe (the follow thread writes, the mempool follower, the shadow and metrics read).
  */
 public final class GenesisParamState {
 

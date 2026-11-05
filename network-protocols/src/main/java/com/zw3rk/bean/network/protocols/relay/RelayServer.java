@@ -1413,6 +1413,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     // per-IP slot is acquired for that real client IP and released alongside peerIp in the finally.
     InetAddress peerIp = socket.getInetAddress(); // captured before close (for the per-IP release)
     InetAddress proxiedIp = null;
+    // The address egress scheduling ranks this peer by: the socket's, or the real client a trusted
+    // PROXY header names.
+    InetAddress egressIp = peerIp;
     String peer = "inbound:" + socket.getRemoteSocketAddress();
     // #48: track this connection as a chain consumer only once it has actually handshaked and is
     // serving (set below). Paired with onPeerDisconnected in the finally so it fires exactly once.
@@ -1462,6 +1465,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
             peer = "inbound:/" + proxied.source().getHostAddress() + ":" + proxied.sourcePort();
             InetAddress candidateIp = proxied.source();
+            egressIp = candidateIp; // the real client ranks for egress, not the forwarder
             if (candidateIp != null && !ipCapKey(candidateIp).equals(ipCapKey(peerIp))) {
               if (tryAcquireIp(candidateIp, false)) {
                 proxiedIp = candidateIp;
@@ -1505,6 +1509,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // M=0 requests with M=1 — so an inbound SDU carrying M=1 addresses an initiator channel this
       // bearer never reads. Refuse it at the framing layer instead of buffering into a sink.
       mux.servedRole(Mux.ServedRole.RESPONDER);
+      // Egress: meter and, when scheduled, rank this peer by the node-wide policy (no-op without).
+      mux.attachEgress(egressIp, null);
       // Register before serving so close() can find and tear down this connection. The `!running`
       // re-check closes the race with a concurrent close(): close() sets running=false then closes
       // every tracked mux, so either it sees ours (and closes it) or we see running==false here

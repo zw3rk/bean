@@ -26,7 +26,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * rc-2026w43 is byte- and rule-identical to the W42 line (owner decision 2026-10-26): {@code w43},
- * {@code 2026w43} and {@code rc-2026w43} are aliases that assert the W42 line, nothing more.
+ * {@code 2026w43} and {@code rc-2026w43} are aliases that assert the W42 line, nothing more. So are
+ * {@code w44}, {@code 2026w44} and {@code rc-2026w44}: rc-2026w44 changes no genesis, wire or
+ * ledger rule (no respin), and before the alias {@code -Dcardano.bean.leios.prototype=w44} refused
+ * the boot.
  */
 final class LeiosPrototypeW43AliasTest {
 
@@ -64,9 +67,30 @@ final class LeiosPrototypeW43AliasTest {
   }
 
   @Test
+  void w44NamesResolveToTheW42Line() {
+    for (String name : new String[] {"w44", "2026w44", "rc-2026w44", " W44 ", "RC-2026W44"}) {
+      assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride(name).orElseThrow(), name);
+    }
+  }
+
+  @Test
+  void w44AgainstA24KeyGenesisBootsAndAgainstNoLeiosIsRefused() {
+    System.setProperty(LeiosPrototype.PROPERTY, "rc-2026w44");
+    assertDoesNotThrow(
+        () -> LeiosPrototype.requireAssertionAgrees(LeiosPrototype.forDijkstraKeyCount(24)));
+    assertThrows(
+        IllegalStateException.class,
+        () -> LeiosPrototype.requireAssertionAgrees(LeiosPrototype.NONE));
+  }
+
+  @Test
   void unknownNamesStillThrow() {
-    for (String name : new String[] {"w44", "w43x", "2026w44", "rc-2026w44", "w41", "w36"}) {
-      assertThrows(IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride(name), name);
+    for (String name :
+        new String[] {
+          "w45", "w43x", "w44x", "2026w45", "rc-2026w45", "rc-2026w44-1", "w41", "w36"
+        }) {
+      assertThrows(
+          IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride(name), name);
     }
   }
 }

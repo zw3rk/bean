@@ -50,6 +50,7 @@ public final class ForgePhaseTimers {
   public static final String[] BODY_FIELDS = {
     "snapshot",
     "reservedFilter",
+    "rebase",
     "poisonFilter",
     "validAtSlot",
     "descendants",
@@ -63,7 +64,8 @@ public final class ForgePhaseTimers {
     "repack",
     "packTail",
     "ebShare",
-    "ebRefScriptCap"
+    "ebRefScriptCap",
+    "ebCompose"
   };
 
   /**
@@ -112,6 +114,14 @@ public final class ForgePhaseTimers {
    * {@code notifierHolder=} (see {@link Phases#note}), then {@code gc} and {@code total}.
    */
   public static final String COMMIT_TAG = "forge-eb-commit";
+
+  /**
+   * Line tag and field of the opt-in full-vote certificate embed ({@code LeiosCertEmbed}): {@code
+   * certFull} is the forge-thread wall time of snapshot assembly plus synchronous verification.
+   */
+  public static final String CERT_TAG = "forge-cert-embed";
+
+  public static final String[] CERT_FIELDS = {"certFull"};
 
   public static final String[] COMMIT_FIELDS = {
     "storeEncode",
@@ -237,7 +247,11 @@ public final class ForgePhaseTimers {
     };
   }
 
-  private static long jvmGcMillis() {
+  /**
+   * Cumulative JVM collection time in ms over every collector. Also the {@code gc=} source of the
+   * adoption-bracket phase line ({@code AdoptionPhaseTimers}), so both lines count GC alike.
+   */
+  public static long jvmGcMillis() {
     long total = 0;
     for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
       long t = b.getCollectionTime();

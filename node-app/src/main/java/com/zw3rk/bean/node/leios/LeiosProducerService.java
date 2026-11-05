@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosSeatEvidence;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTiming;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -40,6 +41,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -76,8 +78,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * <ol>
  *   <li>bean's <b>currently selected tip IS the announcing RB</b> ({@link
  *       #setSelectedTipSupplier});
- *   <li>the slot is inside the vote window {@code [announce+3, announce+7]} ({@link
- *       LeiosParams#withinVoteWindow});
+ *   <li>the clock is inside the vote window the governed keys 40/41 set, {@code [onset + 3·key40,
+ *       onset + 3·key40 + key41]} in wall-clock milliseconds from the announcing slot's onset
+ *       ({@link #withinVoteWindow}; {@code [announce+3, announce+7]} in slots on the live
+ *       parameters);
  *   <li>the announced EB's <b>closure is held</b> (its tx bodies were fetched — the CIP sink
  *       retention or the demo-wire relay store);
  *   <li>at most once per (pool, announcing RB).
@@ -112,10 +116,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * delivery may be run by another publisher's thread, so an own vote can enter the tally a moment
  * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
- * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
- * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36; {@code >=} when W42 is armed), so the vote
- * window still closes before the first slot that could carry its certificate.
+ * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} on the live
+ * parameters (it follows keys 40/41, {@link #withinVoteWindow}) while certification needs {@code
+ * gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under prototype-2026w35, governed
+ * from prototype-2026w36; {@code >=} when W42 is armed), so the vote window still closes before the
+ * first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -505,6 +510,45 @@ public final class LeiosProducerService {
   /** The shadow, or {@code null} (unwired or {@link #CERT_SHADOW} off). */
   private volatile LeiosCertShadow certShadow;
 
+  /**
+   * The full-vote certificate opt-in (default {@code proven}: today's behaviour). See {@link
+   * LeiosCertEmbed}. Read from the system properties once; tests replace it.
+   */
+  private volatile LeiosCertEmbed certEmbed =
+      LeiosCertEmbed.fromProperties(System::getProperty);
+
+  /** The judge of a full-vote certificate (the ledger committee of the parent's epoch), or null. */
+  private volatile com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier fullCertVerifier;
+
+  /** Runs the full-vote assemble+verify under the forge budget; one thread, daemon. */
+  private final java.util.concurrent.ExecutorService fullEmbedExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "leios-cert-embed");
+            t.setDaemon(true);
+            t.setUncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER);
+            return t;
+          });
+
+  /** Replace the embed policy (boot wiring and tests). */
+  public void setCertEmbed(LeiosCertEmbed embed) {
+    this.certEmbed = embed == null ? LeiosCertEmbed.proven() : embed;
+    this.certEmbed.register();
+  }
+
+  public LeiosCertEmbed certEmbed() {
+    return certEmbed;
+  }
+
+  /**
+   * The verifier a full-vote certificate must pass before it is embedded: the SAME check a peer
+   * applies, against the ledger committee of the parent's epoch. {@code null} detaches it, and the
+   * full path then always falls back to a plain RB.
+   */
+  public void setFullCertVerifier(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v) {
+    this.fullCertVerifier = v;
+  }
+
   /** The last led slot the shadow evaluated; a re-forge of the same slot is not recounted. */
   private final AtomicLong lastShadowSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -519,6 +563,146 @@ public final class LeiosProducerService {
     if (certShadow != null) {
       certShadow.register();
     }
+  }
+
+  /** E35: the adaptive EB cap's input tracker, or {@code null} (off). Observation only. */
+  private volatile LeiosEbAdaptiveTracker ebAdaptive;
+
+  /** Attach the E35 tracker ({@code null} detaches). It never changes a decision or a byte. */
+  public void setEbAdaptive(LeiosEbAdaptiveTracker tracker) {
+    this.ebAdaptive = tracker;
+  }
+
+  /** E35: this node forged the block {@code hash} (any RB); a child of ours proves nothing. */
+  public void noteForgedBlock(byte[] hash, long slot) {
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteForged(hash, slot);
+    }
+  }
+
+  /** E35: a VALID certificate for {@code announcerHash} was seen in the RB at {@code slot}. */
+  public void onNetworkCertificate(
+      byte[] announcerHash, long certifyingSlot, byte[] certifyingHash) {
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteCertified(announcerHash, certifyingSlot, certifyingHash);
+    }
+  }
+
+  /** The E35 window arithmetic: the vote deadline and certification gap in force per slot. */
+  public LeiosEbAdaptiveTracker.Window ebAdaptiveWindow() {
+    return new LeiosEbAdaptiveTracker.Window() {
+      @Override
+      public long deadlineSlot(long announceSlot) {
+        // The governed window, as the cast gate: the EB's own (acquisition-pinned) timing when
+        // its context is known, else the announcing epoch's.
+        RbContext ctx = contextAtSlot(announceSlot);
+        return ctx != null ? voteDeadlineSlot(ctx) : voteDeadlineSlot(announceSlot, null);
+      }
+
+      @Override
+      public long certificationGap(long announceSlot) {
+        return paramsAt(announceSlot).minCertificationGap();
+      }
+
+      @Override
+      public boolean mayCertify(long announceSlot, long childSlot) {
+        long gap = childSlot - announceSlot;
+        long min = paramsAt(announceSlot).minCertificationGap();
+        // The same rule as certifyFor: inclusive under W42, strict before; W42 also keeps the
+        // certifying block in the announcing RB's epoch.
+        if (w42CertRules()) {
+          return gap >= min
+              && slotToEpoch.applyAsLong(childSlot) == slotToEpoch.applyAsLong(announceSlot);
+        }
+        return gap > min;
+      }
+    };
+  }
+
+  /**
+   * The E35 size probe for an EB that is not ours: the transactions and closure bytes of the
+   * closure this node holds for the announcing RB's EB. Empty while it is not held.
+   */
+  public Optional<LeiosEbAdaptiveTracker.Size> ebAdaptiveSize(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    if (ctx == null) {
+      return Optional.empty();
+    }
+    // Size only: the demo store's closureSize does no reference hashing (txsFor does), so this is
+    // cheap enough for the vote pulse.
+    List<byte[]> closure = ebTxsByHash.get(ctx.ebHash);
+    if (closure == null) {
+      LeiosRelayStore ds = this.demoStore;
+      Optional<long[]> sized = ds == null ? Optional.empty() : ds.closureSize(ctx.announceSlot, ctx.ebHash);
+      return sized.map(s -> new LeiosEbAdaptiveTracker.Size((int) s[0], s[1]));
+    }
+    long bytes = 0;
+    for (byte[] tx : closure) {
+      bytes += tx.length;
+    }
+    return Optional.of(new LeiosEbAdaptiveTracker.Size(closure.size(), bytes));
+  }
+
+  /**
+   * w44 adaptive endorsements ({@code LeiosVoteState.queryVoters}): bean's own accepted voters of
+   * the announcing RB, pool id hex to weight (share of total stake). Empty when the RB is unknown
+   * or has no votes.
+   */
+  public Map<String, Double> ebVoterWeights(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    return ctx == null ? Map.of() : ctx.voterWeights();
+  }
+
+  /** w44 adaptive endorsements: whether the block {@code rbHash} announced an EB. */
+  public boolean announcesEb(byte[] rbHash) {
+    return byRbHash.containsKey(HashKey.wrap(rbHash));
+  }
+
+  /** w44 adaptive endorsements: {@code minCertificationGap} in force at {@code slot}, in slots. */
+  public long minCertificationGapAt(long slot) {
+    return paramsAt(slot).minCertificationGap();
+  }
+
+  /**
+   * w44 adaptive endorsements: the quorum threshold τ in force at {@code slot}, or empty while no
+   * committee is seated (upstream {@code leiosCommitteeOfTip} is then {@code Nothing}).
+   */
+  public java.util.OptionalDouble quorumThresholdAt(long slot) {
+    if (committeeState.committee().size() == 0) {
+      return java.util.OptionalDouble.empty();
+    }
+    LeiosParams p = paramsAt(slot);
+    return java.util.OptionalDouble.of((double) p.tauNum() / (double) p.tauDen());
+  }
+
+  /** w44 adaptive endorsements: told of the signers of every VALID network certificate. */
+  private volatile java.util.function.BiConsumer<byte[], Map<String, Double>> certSignersSink;
+
+  /** Attach the certificate-signer sink ({@code null} detaches). Observation only. */
+  public void setCertSignersSink(java.util.function.BiConsumer<byte[], Map<String, Double>> sink) {
+    this.certSignersSink = sink;
+  }
+
+  /** A VALID network certificate for {@code announcerHash} named these signers (pool to weight). */
+  public void onNetworkCertificateSigners(byte[] announcerHash, Map<String, Double> signers) {
+    java.util.function.BiConsumer<byte[], Map<String, Double>> sink = certSignersSink;
+    if (sink != null) {
+      sink.accept(announcerHash, signers);
+    }
+  }
+
+  /** The E35 tally probe: the announcing RB's signed-weight fraction and tau. */
+  public Optional<LeiosEbAdaptiveTracker.Tally> ebAdaptiveTally(byte[] rbHash) {
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    if (ctx == null) {
+      return Optional.empty();
+    }
+    TallyStat s = ctx.tallyStat();
+    return Optional.of(
+        new LeiosEbAdaptiveTracker.Tally(
+            s.signers(), s.fraction(), (double) ctx.tauNum / (double) ctx.tauDen));
   }
 
   /**
@@ -640,6 +824,23 @@ public final class LeiosProducerService {
 
     synchronized void put(String key, V value) {
       put(HashKey.of(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)), value);
+    }
+
+    /**
+     * Put {@code value.get()} unless {@code key} is present. The supplier runs OUTSIDE this map's
+     * monitor (it may read the chain tip, and a thread holding a chain lock may be waiting on this
+     * map), so two racing callers may both compute; the first put wins.
+     */
+    void putIfAbsent(byte[] key, java.util.function.Supplier<V> value) {
+      if (containsKey(key)) {
+        return;
+      }
+      V computed = value.get();
+      synchronized (this) {
+        if (!entries.containsKey(HashKey.wrap(key))) {
+          put(HashKey.of(key), computed);
+        }
+      }
     }
 
     private void put(HashKey key, V value) {
@@ -883,6 +1084,14 @@ public final class LeiosProducerService {
 
   /** How many vote-time closure checks have run (across all RBs, all outcomes). */
   private final AtomicLong voteChecksRun = new AtomicLong();
+  // Announcer-state readiness (the exact point the announcing RB was folded at). A pulse that finds
+  // the state not yet there does not check and caches nothing; these say how often that happens.
+  private final AtomicLong announcerNotReadyRbs = new AtomicLong(); // RBs that needed >= 1 retry
+  private final AtomicLong announcerNotReadyPulses = new AtomicLong(); // pulses that found no state
+  private final AtomicLong announcerReadyAfterWait = new AtomicLong(); // waited, then obtained
+  private final AtomicLong announcerWaitMillisTotal = new AtomicLong();
+  private final AtomicLong announcerWaitMillisMax = new AtomicLong();
+  private final AtomicLong announcerNeverReady = new AtomicLong(); // window closed without it
 
   /** How many vote-time closure checks found the closure INVALID. */
   private final AtomicLong voteChecksInvalid = new AtomicLong();
@@ -1407,6 +1616,20 @@ public final class LeiosProducerService {
      */
     volatile LedgerHandle voteLedger;
 
+    /** Wall-clock millis of the first in-window pulse that found no announcer state; 0 if none. */
+    volatile long announcerWaitStartMillis;
+
+    /** Set once the window closed with the announcer state never available (counted once). */
+    /**
+     * Sticky: the selected tip left this announcer while the exact state was still awaited. Taken
+     * during the wait (each sweep tick), not at classification time, when the tip may have moved
+     * for unrelated reasons long after.
+     */
+    volatile boolean tipMovedWhileAwaitingState;
+
+    final java.util.concurrent.atomic.AtomicBoolean announcerNeverReadyCounted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
     // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
     // we may have learned in time but waited on the EB closure, or both may have been ready and the
@@ -1415,6 +1638,13 @@ public final class LeiosProducerService {
     // first-writer-wins; 0 means "not yet".
     volatile long announceSeenMillis;
     volatile long closureHeldMillis;
+
+    /**
+     * The governed vote timing this EB was acquired under ({@link #voteTimingFor}): read from the
+     * tip's parameters when its closure arrived, as upstream arms its vote timer on {@code
+     * AcquiredEbTxs}. {@code null} until the closure is known to be acquired; first writer wins.
+     */
+    volatile LeiosVoteTiming acquiredVoteTiming;
 
     RbContext(
         long announceSlot,
@@ -1487,6 +1717,11 @@ public final class LeiosProducerService {
     /** Whether a certificate is assembled for the generation this context currently holds. */
     synchronized boolean hasCertificate() {
       return gen.certificate() != null;
+    }
+
+    /** w44 adaptive endorsements: the accepted signers' weights, read under the monitor. */
+    synchronized Map<String, Double> voterWeights() {
+      return gen.tally().signerWeights();
     }
 
     /** WP16-instr: a torn-free snapshot of this RB's tally counters (read under the monitor). */
@@ -1686,6 +1921,36 @@ public final class LeiosProducerService {
       return new ShadowInput(snap, local, System.nanoTime() - t0);
     }
 
+    /** The full-vote snapshot for an opt-in embed, plus the signed-stake fraction at that instant. */
+    record FullEmbedInput(LeiosVoteTally.FullSnapshot snapshot, double signedFraction) {}
+
+    /**
+     * The full-vote snapshot, only while this context still holds {@code currentGeneration}. A copy
+     * under the monitor; the BLS aggregation and the verification run later, outside it.
+     */
+    synchronized FullEmbedInput fullEmbedInput(long currentGeneration) {
+      GenerationTally held = this.gen;
+      if (held == null
+          || held.tally() == null
+          || held.state().generation() != currentGeneration) {
+        return null;
+      }
+      return new FullEmbedInput(held.tally().fullSnapshot(), held.tally().signedWeightFraction());
+    }
+
+    /**
+     * Whether a certificate for {@code currentGeneration} is ready or its tally has reached quorum
+     * (so one can be assembled, proven or full-vote, by the slot). Read-only: unlike {@link
+     * #certificateFor} it never retries the assembly, so it is safe to ask ahead of the slot.
+     */
+    synchronized boolean certificateLikely(long currentGeneration) {
+      GenerationTally held = this.gen;
+      if (held == null || held.state().generation() != currentGeneration) {
+        return false;
+      }
+      return held.certificate() != null || (held.tally() != null && held.tally().hasQuorum());
+    }
+
     /**
      * The certificate to embed at {@code currentGeneration}, or empty.
      *
@@ -1736,6 +2001,19 @@ public final class LeiosProducerService {
         "leios forge: cardano.bean.leios.certShadow={0} (default true: count the full-vote"
             + " certificate off the forge thread, never embed it)",
         CERT_SHADOW);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios forge: {0} (default certEmbed=proven: embed only the WS93-proven bits)",
+        certEmbed.bootLine());
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios vote path: {0}={1} (default false: split announce-to-vote time into fetch,"
+            + " validate, window wait, sign and emit; one vote-path line per EB)",
+        VotePathTimers.PROPERTY,
+        VotePathTimers.propertyOn());
+    if (VotePathTimers.propertyOn()) {
+      setVotePathTimers(new VotePathTimers());
+    }
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -1805,7 +2083,11 @@ public final class LeiosProducerService {
         capturedSize,
         inForce.minCertificationGap(),
         inForce.slotLengthMs(),
-        inForce.enactedSizeEb());
+        inForce.enactedSizeEb(),
+        // The governed keys 40/41 as enacted, not rebuilt from the rounded slot counts (key 41 =
+        // 3800 ms would come back as 4000).
+        inForce.announcementPeriodMs(),
+        inForce.votePeriodMs());
   }
 
   /**
@@ -2481,6 +2763,15 @@ public final class LeiosProducerService {
    * @return whether an announcement was published
    */
   public boolean announceForgedBlock(byte[] rawBlock) {
+    return announceForgedBlock(rawBlock, null);
+  }
+
+  /**
+   * As {@link #announceForgedBlock(byte[])}, with the forged RB's header hash: the announcement is
+   * also remembered for replay on a backhaul reconnect, and only while that RB is still on our
+   * chain ({@link LeiosRelayStore#setReplayRbOnChain}).
+   */
+  public boolean announceForgedBlock(byte[] rawBlock, byte[] rbHash) {
     LeiosRelayStore ds = this.demoStore;
     if (ds == null || !demoWire.atLeast(WireGeneration.W41)) {
       return false;
@@ -2510,9 +2801,10 @@ public final class LeiosProducerService {
               .writeTag(24)
               .writeBytes(header)
               .toByteArray();
-      return ds.putAnnouncement(
+      return ds.putOwnAnnouncement(
           new DemoLeiosNotify.BlockAnnouncement(
-              new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged));
+              new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged),
+          rbHash);
     } catch (RuntimeException failed) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -2549,6 +2841,7 @@ public final class LeiosProducerService {
           && trackAnnounceSlot(demoClosureCountedSlots, slot)) {
         ebsReceived.incrementAndGet();
       }
+      noteClosureAcquired(slot, ebHash); // upstream reads the vote timing at AcquiredEbTxs
       next.onEbTxs(slot, ebHash, txs);
     };
   }
@@ -2560,8 +2853,84 @@ public final class LeiosProducerService {
    */
   public void setParamsSource(java.util.function.LongFunction<LeiosParams> source) {
     this.paramsForEpoch = java.util.Objects.requireNonNull(source, "source");
-    voteWindowWatch.register();
+    LeiosVoteWindowWatch watch = voteWindowWatch;
+    watch.register();
+    LOG.log(
+        watch.overridden() ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        watch.describe());
     closureLatency.register();
+  }
+
+  /** Vote-path timers (see {@link VotePathTimers}); {@code null} = off, the default. */
+  private volatile VotePathTimers votePathTimers;
+
+  /** Slot to wall-clock start in epoch milliseconds, for the window-open stamp; null = unknown. */
+  private volatile java.util.function.LongUnaryOperator slotStartMillis;
+
+  /** Install (or, with {@code null}, remove) the vote-path timers, also process-wide for fetch. */
+  void setVotePathTimers(VotePathTimers timers) {
+    this.votePathTimers = timers;
+    VotePathTimers.install(timers);
+  }
+
+  /** Wire the slot-start clock the vote-path timers use to date the vote-window open. */
+  public void setSlotStartMillis(java.util.function.LongUnaryOperator slotStart) {
+    this.slotStartMillis = slotStart;
+  }
+
+  /** The wall-clock instant {@code ctx}'s vote window opens; 0 = unknown. */
+  private long windowOpenWall(RbContext ctx) {
+    long announceSlot = ctx.announceSlot;
+    java.util.function.LongUnaryOperator clock = slotStartMillis;
+    if (clock == null) {
+      return 0L;
+    }
+    try {
+      long onset = clock.applyAsLong(announceSlot);
+      return onset == 0L ? 0L : voteTimingFor(ctx).opensAtMillis(onset);
+    } catch (RuntimeException unknown) {
+      return 0L; // a diagnostic never throws into the vote path: readyBeforeWindow reads n/a
+    }
+  }
+
+  /**
+   * Vote-path timers: the vote batch was handed to the relay store. ENFORCE (or no check) has
+   * validated before this point, so the line is final; under MONITOR the validation runs after the
+   * window and the sweep finishes the line.
+   */
+  private void votePathVoted(RbContext ctx, long emitStartNanos) {
+    VotePathTimers t = votePathTimers;
+    if (t == null) {
+      return;
+    }
+    t.emitted(ctx.rbHash, System.nanoTime() - emitStartNanos);
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null || check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+      t.finish(ctx.rbHash, "voted");
+    }
+  }
+
+  /**
+   * Vote-path timers: a window ended without our vote, for {@code reason}. The closure size is read
+   * from the same store {@code 🧩 closure held} reads: a window declined before the vote pulse saw
+   * the closure (tip-not-announcer) may still hold it, and an unheld one renders as unknown.
+   */
+  private void votePathDeclined(RbContext ctx, String reason) {
+    VotePathTimers t = votePathTimers;
+    if (t != null) {
+      List<byte[]> closure = heldClosureBytes(ctx);
+      int txs = VotePathTimers.UNKNOWN_SIZE;
+      long bytes = VotePathTimers.UNKNOWN_SIZE;
+      if (closure != null) {
+        txs = closure.size();
+        bytes = 0;
+        for (byte[] tx : closure) {
+          bytes += tx.length;
+        }
+      }
+      t.declined(
+          ctx.rbHash, ctx.ebHash, txs, bytes, ctx.announceSeenMillis, windowOpenWall(ctx), reason);
+    }
   }
 
   /** W43-2: default-off closure-latency timers (see {@link LeiosClosureLatency}). */
@@ -2572,12 +2941,199 @@ public final class LeiosProducerService {
     return closureLatency;
   }
 
-  /** Says once per epoch when the governed vote window differs from the fixed one voted by. */
-  private final LeiosVoteWindowWatch voteWindowWatch = new LeiosVoteWindowWatch();
+  /**
+   * The vote-window override ({@value LeiosVoteWindowWatch#OPENS_PROPERTY}, {@value
+   * LeiosVoteWindowWatch#WINDOW_PROPERTY}; both unset by default, so the governed window is voted
+   * by) and its once-per-epoch report when it differs from the governed one.
+   */
+  private volatile LeiosVoteWindowWatch voteWindowWatch =
+      LeiosVoteWindowWatch.fromSystemProperties();
+
+  /** Test seam: replace the vote-window override (production reads the system properties). */
+  void setVoteWindowWatch(LeiosVoteWindowWatch watch) {
+    this.voteWindowWatch = java.util.Objects.requireNonNull(watch, "watch");
+  }
+
+  /**
+   * The wall clock the vote window is judged by, in epoch milliseconds, or {@code null}: then a
+   * decision is judged at the onset of the slot it is made in ({@link
+   * LeiosVoteTiming#withinAtSlotOnset}). Production installs it with {@link #setSlotStartMillis}'s
+   * slot clock ({@link #setVoteWallClock}); the window is then compared as instants, as upstream.
+   */
+  private volatile java.util.function.LongSupplier voteWallClock;
+
+  /** The selected tip's slot, or {@code -1} when unknown ({@link #setSelectedTipSlotSupplier}). */
+  private volatile java.util.function.LongSupplier selectedTipSlot = () -> -1L;
+
+  /**
+   * EB hash → the governed vote timing in force at the tip when its closure arrived (first arrival
+   * wins). Upstream arms each EB's vote timer when the closure is acquired ({@code AcquiredEbTxs})
+   * and reads the timing from {@code ChainDB.getCurrentLedger} at that moment ({@code
+   * LeiosVoting.hs:179-196}), so an EB announced by the first block of an epoch whose closure was
+   * already here while the tip was the last block of the previous epoch keeps the previous epoch's
+   * keys 40/41. Count-bounded like the other EB-keyed maps.
+   */
+  private final BoundedEbMap<LeiosVoteTiming> acquiredVoteTiming = new BoundedEbMap<>();
+
+  /** Install the wall clock the vote window is judged by ({@code null}: slot-onset judging). */
+  public void setVoteWallClock(java.util.function.LongSupplier wallMillis) {
+    this.voteWallClock = wallMillis;
+  }
+
+  /** Wire the selected tip's slot ({@code -1} = unknown); the acquisition timing reads it. */
+  public void setSelectedTipSlotSupplier(java.util.function.LongSupplier tipSlot) {
+    this.selectedTipSlot = tipSlot == null ? () -> -1L : tipSlot;
+  }
+
+  /**
+   * The governed vote timing in force at the selected tip, or in {@code fallbackSlot}'s epoch when
+   * the tip is unknown: {@code getLeiosVoteTiming (ledgerState tip)}. The tip ledger's parameters
+   * are those of the tip block's epoch (enactment happens at the boundary into it).
+   */
+  private LeiosVoteTiming governedTimingAtTip(long fallbackSlot) {
+    long tip;
+    try {
+      tip = selectedTipSlot.getAsLong();
+    } catch (RuntimeException unknown) {
+      tip = -1L;
+    }
+    return paramsAt(tip >= 0 ? tip : fallbackSlot).voteTiming();
+  }
+
+  /**
+   * The closure of the EB {@code ebHash} announced at {@code announceSlot} has arrived: record the
+   * timing at the tip now, once. Called on every arrival path (the CIP sink, the relay-store
+   * deposit) and, as a backstop, the first time a vote gate finds the closure held.
+   */
+  void noteClosureAcquired(long announceSlot, byte[] ebHash) {
+    if (ebHash == null) {
+      return;
+    }
+    acquiredVoteTiming.putIfAbsent(ebHash, () -> governedTimingAtTip(announceSlot));
+  }
+
+  /**
+   * The governed vote timing for {@code ctx} (before any override): the timing recorded when its
+   * closure was acquired, pinned on the context; until then the timing in force in the announcing
+   * slot's epoch, which is what it will be unless the tip crosses an epoch boundary that changed
+   * keys 40/41 before the closure arrives.
+   */
+  LeiosVoteTiming governedVoteTiming(RbContext ctx) {
+    LeiosVoteTiming pinned = ctx.acquiredVoteTiming;
+    if (pinned != null) {
+      return pinned;
+    }
+    LeiosVoteTiming acquired = acquiredVoteTiming.get(ctx.ebHash);
+    if (acquired != null) {
+      ctx.acquiredVoteTiming = acquired;
+      return acquired;
+    }
+    return paramsAt(ctx.announceSlot).voteTiming();
+  }
+
+  /** The vote timing {@code ctx} is voted by: the governed one unless the override pins it. */
+  LeiosVoteTiming voteTimingFor(RbContext ctx) {
+    return voteWindowWatch.effective(governedVoteTiming(ctx));
+  }
+
+  /**
+   * As {@link #voteTimingFor} where no context exists yet (the announcement intake, the E35
+   * tracker): the acquisition timing if the closure is already here, else the announcing epoch's.
+   */
+  private LeiosVoteTiming voteTimingAt(long announceSlot, byte[] ebHash) {
+    LeiosVoteTiming acquired = ebHash == null ? null : acquiredVoteTiming.get(ebHash);
+    return voteWindowWatch.effective(
+        acquired != null ? acquired : paramsAt(announceSlot).voteTiming());
+  }
+
+  /**
+   * The live context announced at {@code announceSlot}, or {@code null} when there is none or more
+   * than one (an equivocating slot: then no single EB's timing speaks for the slot).
+   */
+  private RbContext contextAtSlot(long announceSlot) {
+    RbContext found = null;
+    for (RbContext ctx : byRbHash.values()) {
+      if (ctx.announceSlot == announceSlot) {
+        if (found != null) {
+          return null;
+        }
+        found = ctx;
+      }
+    }
+    return found;
+  }
+
+  /** The last slot whose onset is not past {@code ctx}'s vote deadline (sweeps, diagnostics). */
+  long voteDeadlineSlot(RbContext ctx) {
+    return voteTimingFor(ctx).deadlineSlot(ctx.announceSlot, slotLengthAt(ctx.announceSlot));
+  }
+
+  /**
+   * As {@link #voteDeadlineSlot(RbContext)} by announce slot and EB hash ({@code null}: unknown).
+   */
+  public long voteDeadlineSlot(long announceSlot, byte[] ebHash) {
+    return voteTimingAt(announceSlot, ebHash)
+        .deadlineSlot(announceSlot, slotLengthAt(announceSlot));
+  }
+
+  private long slotLengthAt(long slot) {
+    return paramsAt(slot).slotLengthMs();
+  }
+
+  /**
+   * Whether a vote for {@code ctx} may be cast now, judged at the slot {@code nowSlot}: with a wall
+   * clock wired, {@code opensAt <= now <= deadline} on the instants ({@code LeiosVoting.hs}: the
+   * timer fires at {@code voteAt}, {@code now > deadline} is TooLate); without one, at the onset of
+   * {@code nowSlot}. On the live parameters (1000/4000 ms) both open at {@code announce+3} and both
+   * accept a decision at the onset of {@code announce+7}; the instant rule refuses one later inside
+   * that slot (upstream's deadline is onset + 7 s), which the fixed rc-2026w43 slot window bean
+   * used before accepted.
+   */
+  boolean withinVoteWindow(RbContext ctx, long nowSlot) {
+    LeiosVoteTiming timing = voteTimingFor(ctx);
+    java.util.function.LongSupplier wall = voteWallClock;
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (wall != null && start != null) {
+      long onset;
+      try {
+        onset = start.applyAsLong(ctx.announceSlot);
+      } catch (RuntimeException unknown) {
+        onset = 0L;
+      }
+      if (onset > 0) {
+        return timing.within(onset, wall.getAsLong());
+      }
+    }
+    return timing.withinAtSlotOnset(ctx.announceSlot, nowSlot, slotLengthAt(ctx.announceSlot));
+  }
 
   /** The Leios parameters in force at {@code slot} — those of its epoch (L-GOVPARAM). */
   LeiosParams paramsAt(long slot) {
     return paramsForEpoch.apply(slotToEpoch.applyAsLong(slot));
+  }
+
+  /**
+   * The bytes the EB reference list may take at {@code slot} (the W41+ references capacity of the
+   * {@code maxEndorserBlockReferencesSize} in force, clamped to the wire ceiling), or 0 when the
+   * forge generation reads no such bound (W36).
+   */
+  public long ebReferencesCapacityAt(long slot) {
+    return forgeGeneration().atLeast(WireGeneration.W41)
+        ? com.zw3rk.bean.consensus.leios.EbForge.w41ReferencesCapacity(paramsAt(slot).sizeEb())
+        : 0L;
+  }
+
+  /**
+   * Whether the forge's EB closure serves the W42 block-inclusion form ({@link
+   * LeiosProducerNotifier#closureBytes}), so the EB caps can count the bytes the references charge.
+   */
+  public boolean forgeServesBlockInclusion() {
+    return forgeGeneration().atLeast(WireGeneration.W42);
+  }
+
+  /** The EB transaction-bytes limit (sizeEbTx) in force at {@code slot}'s epoch. */
+  public long sizeEbTxAt(long slot) {
+    return paramsAt(slot).sizeEbTx();
   }
 
   /**
@@ -2925,6 +3481,9 @@ public final class LeiosProducerService {
         // only for voting) so the RB-adoption path can fold this EB's carried spends into the
         // producer UTxO. Keyed by EB hash + announce slot; the list is snapshotted immutable.
         List<byte[]> captured = List.copyOf(referencedTxs);
+        // Upstream reads the vote timing at AcquiredEbTxs: pin it before the closure becomes
+        // visible, so no cast gate can see the closure held without its acquisition timing.
+        noteClosureAcquired(slot, ebId);
         ebTxsByHash.put(ebId, captured);
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
@@ -3036,6 +3595,10 @@ public final class LeiosProducerService {
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
     announceSlotByEbHash.put(announcedEbHash, rbSlot);
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      adaptive.noteAnnounced(rbHash, rbSlot, announcedEbHash);
+    }
     // Registration is a READ-side lifecycle operation: under the lock, the state this context is
     // born under is the state a concurrent refresh would have to replace, so the refresh either
     // runs first (and this context is born on the new generation) or second (and finds this context
@@ -3062,7 +3625,7 @@ public final class LeiosProducerService {
             long sweptSlot = lastSweptSlot.get();
             if (acquirer != null
                 && sweptSlot != Long.MIN_VALUE
-                && sweptSlot <= paramsAt(rbSlot).fixedVoteDeadlineSlot(rbSlot)
+                && sweptSlot <= voteDeadlineSlot(rbSlot, announcedEbHash)
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
@@ -3193,6 +3756,14 @@ public final class LeiosProducerService {
     // Vote-ledger: the slot tick AFTER the sweep, so a same-tick miss classification (the sweep
     // fires at window close, exactly when the ledger finalizes) reaches the row before its write.
     voteAccounting.onSlot(now);
+    LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+    if (adaptive != null) {
+      try { // observation only: it must never stop the status, tally or summary lines after it
+        adaptive.tick(now);
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "📐 eb-adaptive: tick failed (continuing): " + e);
+      }
+    }
   }
 
   /**
@@ -3249,6 +3820,14 @@ public final class LeiosProducerService {
                       if (!voteSummary.isEmpty()) {
                         LOG.log(System.Logger.Level.INFO, voteSummary);
                       }
+                      LeiosEbAdaptiveTracker adaptiveNow = ebAdaptive;
+                      if (adaptiveNow != null) {
+                        adaptiveNow.summaryDue(lastPulseTickMillis)
+                            .ifPresent(line -> LOG.log(System.Logger.Level.INFO, line));
+                        adaptiveNow
+                            .networkSummaryDue(lastPulseTickMillis)
+                            .ifPresent(line -> LOG.log(System.Logger.Level.INFO, line));
+                      }
                       LeiosCertShadow shadowNow = certShadow;
                       if (shadowNow != null
                           && lastPulseTickMillis - lastShadowLogMillis >= SHADOW_LOG_EVERY_MILLIS) {
@@ -3288,6 +3867,11 @@ public final class LeiosProducerService {
                 // The pulse is the last voting driver — once it exits (stop OR interrupt), no
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
                 voteAccounting.onShutdown();
+                LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
+                if (adaptiveStop != null) {
+                  adaptiveStop.controller().flush(); // the last queued state write reaches disk
+                  adaptiveStop.flushNetwork();
+                }
               }
             });
   }
@@ -3304,7 +3888,14 @@ public final class LeiosProducerService {
         .values()
         .forEach(
             ctx -> {
-              long deadline = paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot);
+              long deadline = voteDeadlineSlot(ctx);
+              if (now <= deadline
+                  && ctx.voteLedger == null
+                  && ctx.announcerWaitStartMillis != 0
+                  && !ctx.tipMovedWhileAwaitingState
+                  && tipMovedOffAnnouncer(ctx)) {
+                ctx.tipMovedWhileAwaitingState = true;
+              }
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
               // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin. A
@@ -3316,7 +3907,34 @@ public final class LeiosProducerService {
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
                   && now > deadline
                   && ctx.votedLocally) {
-                closureCheckOnce(ctx);
+                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
+                VotePathTimers t = votePathTimers;
+                if (t != null && checked != null && t.pending(ctx.rbHash)) {
+                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
+                }
+              }
+              if (now > deadline
+                  && ctx.voteLedger == null
+                  && ctx.announcerWaitStartMillis != 0
+                  && ctx.announcerNeverReadyCounted.compareAndSet(false, true)) {
+                announcerNeverReady.incrementAndGet();
+                // MONITOR casts without the state, so "no vote" would be false for a voted context.
+                boolean noVote =
+                    ctx.voteLedger == null
+                        && (!ctx.votedLocally
+                            || (check != null
+                                && check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE));
+                LOG.log(
+                    noVote ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+                    String.format(
+                        "🗳 no-announcer-state: the ledger state at the announcing RB never became"
+                            + " available in the vote window, no closure check%s: rb=%s"
+                            + " announceSlot=%d voted=%b waitMs=%d",
+                        noVote ? ", no vote" : "",
+                        shortHex(ctx.rbHash),
+                        ctx.announceSlot,
+                        ctx.votedLocally,
+                        System.currentTimeMillis() - ctx.announcerWaitStartMillis));
               }
               if (now > deadline
                   && !ctx.votedLocally
@@ -3327,6 +3945,18 @@ public final class LeiosProducerService {
                   // counters (which they drowned live) and off the first-3 diagnostics budget.
                   skipExpiredBacklog.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "expired-backlog");
+                } else if (ctx.voteLedger == null
+                    && ctx.announcerWaitStartMillis != 0
+                    && !ctx.noLocalSeatObserved) {
+                  if (ctx.tipMovedWhileAwaitingState) {
+                    // The chain moved past before the announcer folded: a legitimate non-vote
+                    // (ChainTipDoesNotAnnounce), not a state fault and not votable.
+                    skipWindowMissed.incrementAndGet();
+                    voteAccounting.onMissClassified(ctx.rbHash, "window-missed-tip-moved");
+                  } else {
+                    // The exact announcer state never arrived: not a refusal, not an INVALID.
+                    voteAccounting.onMissClassified(ctx.rbHash, "no-announcer-state");
+                  }
                 } else if (ctx.closureInvalidObserved) {
                   // ENFORCE refused this window before the seat gate ever ran — name that gate,
                   // never mislabel it as no-local-seat.
@@ -3336,9 +3966,11 @@ public final class LeiosProducerService {
                   // tip miss.
                   skipNoLocalSeat.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "no-local-seat");
+                  votePathDeclined(ctx, "no-local-seat");
                 } else if (!ctx.sawTipMatchInWindow) {
                   long n = skipTipNotAnnouncer.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "tip-not-announcer");
+                  votePathDeclined(ctx, "tip-not-announcer");
                   if (n <= 3) {
                     // WP8 diagnostics: the first few FRESH misses carry enough to pinpoint a live
                     // freeze (which RB, when, and what the tip was at classification).
@@ -3358,6 +3990,7 @@ public final class LeiosProducerService {
                 } else if (!ctx.sawClosureInWindow && !closureHeld(ctx)) {
                   skipNoClosure.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "no-closure");
+                  votePathDeclined(ctx, "no-closure");
                 } else if (!ctx.sawClosureInWindow && tipMovedOffAnnouncer(ctx)) {
                   // Observability-only label refinement (the 🌿 counter is IDENTICAL): the tip
                   // matched in-window but the chain moved past the announcer before closure+tip
@@ -3365,9 +3998,11 @@ public final class LeiosProducerService {
                   // legitimate enumerated non-vote the ledger accounts as CHAIN_MOVED_PAST.
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed-tip-moved");
+                  votePathDeclined(ctx, "window-missed-tip-moved");
                 } else {
                   skipWindowMissed.incrementAndGet();
                   voteAccounting.onMissClassified(ctx.rbHash, "window-missed");
+                  votePathDeclined(ctx, "window-missed");
                 }
                 // Vote-ledger: this rb's network tally at deadline passage — rides NO_CLOSURE
                 // rows so a network-wide diffusion failure self-documents (observability only).
@@ -3459,11 +4094,21 @@ public final class LeiosProducerService {
       // and a whole MsgLeiosVotes batch behind one read lock would hold an epoch boundary off for
       // the length of the batch. WP8: verify against the committee in force at THIS vote.
       boolean quorum;
+      // E35: for a vote on an announcing RB the tracker follows (ours, and with the network
+      // estimator on any fresh one), note the arrival when the tally accepted it (the signer
+      // count grew). Read-only on the tally; other RBs pay one map lookup.
+      LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+      boolean ownRb = adaptive != null && adaptive.follows(vote.rbHash());
+      int signersBefore = ownRb ? ctx.tallyStat().signers() : 0;
+      long arrivalMillis = ownRb ? System.currentTimeMillis() : 0L;
       committeeLifecycle.readLock().lock();
       try {
         quorum = ctx.offer(vote, committeeState);
       } finally {
         committeeLifecycle.readLock().unlock();
+      }
+      if (ownRb && ctx.tallyStat().signers() > signersBefore) {
+        adaptive.noteVote(vote.rbHash(), arrivalMillis);
       }
       if (quorum) {
         long n = certsFinalized.incrementAndGet();
@@ -3570,6 +4215,265 @@ public final class LeiosProducerService {
                     () -> notifier.abort(prepared.ebId())));
   }
 
+  /**
+   * The EB a CERTIFYING RB on {@code parentHash} announces at {@code slot}, reserved exactly as
+   * {@link #reserveOverflowAnnouncement(long, List, PreparedEb)} reserves a plain RB's.
+   *
+   * <p>Upstream forges an RB that both certifies the parent's EB and announces a fresh one: the
+   * body carries only the certificate, and the new EB takes the mempool rebased onto the certified
+   * closure (ouroboros-consensus leios-prototype eb760ad93, NodeKernel/Forge.hs:794-836). {@code
+   * overflowOnto} is that rebased EB share (the forge body build with no RB body); this method
+   * supplies the certified closure, decoded. A closure that is not held or does not decode
+   * announces nothing — the RB still certifies, as it did before this path existed.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto) {
+    return reserveCertifyingAnnouncement(slot, parentHash, overflowOnto, () -> false);
+  }
+
+  /**
+   * The certify decision of {@link #certifyFor(long, byte[], long, String)} asked AHEAD of the
+   * slot, for the certifying pre-build: null when an RB at {@code slot} on {@code parentHash} is
+   * likely to certify it, else the first gate that says it will not. The gates are certifyFor's, in
+   * its order: closure gap, announcer, the governed gap, the W42 same-epoch rule, closure held, the
+   * certificate, the committee epoch. Only the certificate gate is weaker: it asks whether one is
+   * ready or its tally has quorum (so the proven or the full-vote path can embed one at the slot).
+   *
+   * <p>It decides nothing (the slot still runs {@code certifyFor}; a wrong guess costs an unused
+   * pre-build) and changes no decision state: no counter, no certify-decision line, no assembly
+   * retry, no open-EB veto, no voting suspension (the closure-gap gate reads the divergence count
+   * without {@code suspendVoting}). The one shared effect is the closure-held check itself, the
+   * same {@code LeiosRelayStore.txsFor} the slot runs: on a closure that does not match its EB it
+   * logs the same reference-mismatch WARNING the slot will log, one lead earlier; on a matching one
+   * it caches the verified closure, so the slot's own check is a lookup.
+   */
+  public String certifyAheadReason(long slot, byte[] parentHash, long parentSlot) {
+    if (parentHash == null) {
+      return "no-parent";
+    }
+    if (unobtainableClosureGap() != null) {
+      return "closure-gap";
+    }
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState inForce = committeeState;
+      RbContext ctx = byRbHash.get(HashKey.wrap(parentHash));
+      if (ctx == null) {
+        return "parent-not-announcer";
+      }
+      long gap = slot - parentSlot;
+      long minCertificationGap = paramsAt(slot).minCertificationGap();
+      boolean w42Cert = w42CertRules();
+      if (!(w42Cert ? gap >= minCertificationGap : gap > minCertificationGap)) {
+        return (w42Cert ? "gap<" : "gap<=") + minCertificationGap;
+      }
+      if (w42Cert && slotToEpoch.applyAsLong(slot) != slotToEpoch.applyAsLong(parentSlot)) {
+        return "cross-epoch";
+      }
+      if (!closureHeld(ctx)) {
+        return "no-closure";
+      }
+      if (!ctx.certificateLikely(inForce.generation())) {
+        return "no-quorum";
+      }
+      if (!inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot))) {
+        return "committee-epoch";
+      }
+      return null;
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
+  }
+
+  /**
+   * The certified closure of {@code parentHash} decoded ahead of the slot, with what the decode
+   * depended on, so {@link #reserveCertifyingAnnouncement(long, byte[], PreparedClosure,
+   * java.util.function.Function, java.util.function.BooleanSupplier)} can reuse it when nothing
+   * moved. Holds no reservation.
+   */
+  public record PreparedClosure(
+      byte[] parentHash,
+      List<byte[]> heldBytes,
+      int major,
+      LeiosPrototype generation,
+      List<Mempool.Tx> decoded) {}
+
+  /** Decode the held closure of {@code parentHash} now; null when not held or not decodable. */
+  public PreparedClosure prepareCertifyingClosure(byte[] parentHash) {
+    RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
+    List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
+    if (closure == null) {
+      return null;
+    }
+    int major = mempool == null ? 0 : mempool.enactedProtocolMajor();
+    LeiosPrototype generation = LeiosPrototype.active();
+    List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
+    try {
+      for (byte[] entry : closure) {
+        decoded.add(closureEntryTx(entry, major, generation));
+      }
+    } catch (RuntimeException undecodable) {
+      return null; // the slot-time path decodes again and logs which entry failed
+    }
+    return new PreparedClosure(
+        parentHash.clone(), List.copyOf(closure), major, generation, List.copyOf(decoded));
+  }
+
+  /**
+   * Whether {@code prepared} decoded exactly {@code held} under {@code major} and {@code
+   * generation}: the same entries (by reference, else by content), in the same order.
+   */
+  public static boolean preparedMatches(
+      PreparedClosure prepared,
+      byte[] parentHash,
+      List<byte[]> held,
+      int major,
+      LeiosPrototype generation) {
+    if (prepared == null
+        || !java.util.Arrays.equals(prepared.parentHash(), parentHash)
+        || prepared.major() != major
+        || prepared.generation() != generation
+        || prepared.heldBytes().size() != held.size()) {
+      return false;
+    }
+    for (int i = 0; i < held.size(); i++) {
+      byte[] a = prepared.heldBytes().get(i);
+      byte[] b = held.get(i);
+      if (a != b && !java.util.Arrays.equals(a, b)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * As below, decoding the closure at the slot (no pre-built one).
+   *
+   * <p>{@code budgetCut}, read after {@code overflowOnto} ran, says whether the build gave its EB
+   * up because the certifying EB budget was spent (the summary line then says so).
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut) {
+    return reserveCertifyingAnnouncement(slot, parentHash, null, overflowOnto, budgetCut);
+  }
+
+  /**
+   * As above, reusing {@code prepared} (the certifying pre-build's decode, may be null) when it
+   * decoded exactly the closure held now; then {@code overflowOnto} receives {@code
+   * prepared.decoded()} itself, so the caller can recognise its pre-built share by identity.
+   * Otherwise the closure is decoded here, as without a pre-build. Either way the EB is reserved
+   * here, at the slot, under the notifier monitor: a pre-build never reserves.
+   */
+  public Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingAnnouncement(
+          long slot,
+          byte[] parentHash,
+          PreparedClosure prepared,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut) {
+    RbContext ctx = parentHash == null ? null : byRbHash.get(HashKey.wrap(parentHash));
+    List<byte[]> closure = ctx == null ? null : heldClosureBytes(ctx);
+    String parent = parentHash == null ? "-" : shortHex(parentHash);
+    if (closure == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🏅 certify+announce: slot=%d parent=%s: certified closure not held, no EB announced",
+              slot, parent));
+      return Optional.empty();
+    }
+    int major = mempool == null ? 0 : mempool.enactedProtocolMajor();
+    if (preparedMatches(prepared, parentHash, closure, major, LeiosPrototype.active())) {
+      return reserveCertifyingShare(
+          slot, parent, prepared.decoded(), overflowOnto, budgetCut, " (closure pre-decoded)");
+    }
+    List<Mempool.Tx> decoded = new ArrayList<>(closure.size());
+    for (int i = 0; i < closure.size(); i++) {
+      try {
+        decoded.add(closureEntryTx(closure.get(i), major, LeiosPrototype.active()));
+      } catch (RuntimeException undecodable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🏅 certify+announce: slot=%d parent=%s: closure entry %d/%d does not decode (%s),"
+                    + " no EB announced",
+                slot, parent, i, closure.size(), undecodable));
+        return Optional.empty();
+      }
+    }
+    return reserveCertifyingShare(slot, parent, decoded, overflowOnto, budgetCut, "");
+  }
+
+  private Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement>
+      reserveCertifyingShare(
+          long slot,
+          String parent,
+          List<Mempool.Tx> decoded,
+          java.util.function.Function<List<Mempool.Tx>, List<Mempool.Tx>> overflowOnto,
+          java.util.function.BooleanSupplier budgetCut,
+          String note) {
+    List<Mempool.Tx> overflow = overflowOnto.apply(decoded);
+    final boolean cut = budgetCut.getAsBoolean();
+    Optional<com.zw3rk.bean.consensus.ForgeLoop.LeiosAnnouncement> reserved =
+        reserveOverflowAnnouncement(slot, overflow, null);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🏅 certify+announce: slot=%d parent=%s closure=%d candidates=%s → %s%s",
+            slot,
+            parent,
+            decoded.size(),
+            cut ? "budget-cut" : Integer.toString(overflow.size()),
+            reserved.isPresent() ? "EB announced" : cut ? "no EB (budget cut)" : "no EB",
+            note));
+    return reserved;
+  }
+
+  /**
+   * One held closure entry as a {@link Mempool.Tx}, in the form the store holds it. From W42 an
+   * entry is the block-inclusion form {@code [body, witness_set, auxiliary_data/nil, is_valid]}
+   * ({@link com.zw3rk.bean.cbor.TxEnvelope#blockInclusionOf}: bean's own EBs, and the fetched
+   * closures peers serve), the shape {@link
+   * com.zw3rk.bean.ledger.dijkstra.DijkstraTx#decodeClosureEntry} reads for Gate B. Its parts
+   * are decoded as the 3-element Dijkstra standalone envelope, and its {@code is_valid} is kept: a
+   * {@code false} entry consumes its collateral only. A 3-element entry, and every entry below W42,
+   * is a mempool envelope and decodes as one.
+   */
+  static Mempool.Tx closureEntryTx(byte[] entry, int major, LeiosPrototype generation) {
+    if (!generation.atLeast(LeiosPrototype.W42)
+        || (entry.length > 0 && (entry[0] & 0xFF) == 0x83)) {
+      return Mempool.Tx.decode(entry, major);
+    }
+    com.zw3rk.bean.cbor.TxEnvelope.Parts parts =
+        com.zw3rk.bean.ledger.conway.ConwayBlockBody.openBlockTransaction(entry);
+    Mempool.Tx tx =
+        Mempool.Tx.decode(
+            com.zw3rk.bean.cbor.TxEnvelope.dijkstra(
+                parts.body(), parts.witnessSet(), parts.auxiliaryData()),
+            major);
+    if (parts.valid()) {
+      return tx;
+    }
+    return new Mempool.Tx(
+        tx.transaction(),
+        tx.witnessSet(),
+        tx.rawBody(),
+        tx.rawWitnessSet(),
+        tx.rawAuxiliaryData(),
+        tx.standalone(),
+        false,
+        tx.size(),
+        tx.withdrawalRule(),
+        tx.levels());
+  }
+
   /** Transactions currently held by live EB reservations (test and diagnostics). */
   int reservedTransactionCount() {
     return notifier.reservedTransactionCount();
@@ -3617,7 +4521,7 @@ public final class LeiosProducerService {
   }
 
   /** The EB-forge parameters in force at {@code slot}; both build paths read exactly these. */
-  private record EbParams(
+  record EbParams(
       long expirySlot,
       long sizeEbTx,
       WireGeneration generation,
@@ -3625,19 +4529,25 @@ public final class LeiosProducerService {
       long exMem,
       long exSteps) {}
 
-  private EbParams ebParamsAt(long slot) {
+  EbParams ebParamsAt(long slot) {
     // rc-2026w41: the reference list also stays within maxEndorserBlockReferencesSize (S_EB) in
     // force at the slot, clamped to the 600 kB wire ceiling (EbForge.forge). W36 reads no S_EB.
     // LEI30-1: the EB also stays within the maxEndorserBlockExecutionUnits (key 47) in force in
     // the slot's epoch (ungoverned: MAX_VALUE, no budget).
+    // w44 adaptive endorsements: every capacity component this EB is cut against, scaled by the
+    // controller's factor for this slot, read once per slot so the pre-build and the forge agree
+    // (exactly 1 unless the upstream controller applies; ForgeEbCapacityScale.factorAt).
+    // The reference-script cap is scaled where the body build reads it (ProducerWiring).
     LeiosParams inForce = paramsAt(slot);
+    double factor = com.zw3rk.bean.node.forge.ForgeEbCapacityScale.factorAt(slot);
     return new EbParams(
         inForce.reservationExpirySlot(slot),
-        inForce.sizeEbTx(),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, inForce.sizeEbTx()),
         forgeGeneration(),
-        inForce.sizeEb(),
-        ebExUnitsMemAt(slot),
-        ebExUnitsStepsAt(slot));
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaleReferencesParameter(
+            factor, inForce.sizeEb()),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, ebExUnitsMemAt(slot)),
+        com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scale(factor, ebExUnitsStepsAt(slot)));
   }
 
   /**
@@ -3841,6 +4751,54 @@ public final class LeiosProducerService {
           notifier.publish(slot, unpublished, marks);
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(announcedHash, slot);
+          com.zw3rk.bean.node.forge.ForgeEbSizeRange sizeRange =
+              com.zw3rk.bean.node.forge.ForgeEbSizeRange.shared();
+          com.zw3rk.bean.node.forge.ForgeEbComposition composition =
+              com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
+          if (sizeRange != null || composition != null) {
+            // What was really announced (after select/forge skips and the EB caps): the sweep's
+            // analysis joins the drawn limit to this, not to the pre-select sum.
+            String compositionText = "";
+            if (composition != null) {
+              var applied = composition.appliedAt(slot);
+              var policy = composition.policyAt(slot);
+              int announcedTxs = eb.referenceCount();
+              // The cap's bound, unless select/forge kept fewer than the cap let through.
+              String bound =
+                  applied == null
+                      ? "unknown"
+                      : (announcedTxs < applied.keptTxs()
+                          ? com.zw3rk.bean.node.forge.ForgeEbComposition.Bound.SELECT.label()
+                          : applied.bound().label());
+              compositionText =
+                  com.zw3rk.bean.node.forge.ForgeEbComposition.logFields(
+                      composition.targetAt(slot),
+                      composition.targetBytesAt(slot),
+                      policy == null ? "n/a" : policy.label(),
+                      announcedTxs,
+                      eb.totalTxBytes(),
+                      bound);
+            }
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "📏 eb-announced: slot=%d eb=%s drawnLimit=%d txs=%d closureBytes=%d"
+                        + " announcedSize=%d%s",
+                    slot,
+                    shortHex(announcedHash),
+                    // A joint point's byte target is that EB's drawn limit (no range is drawn).
+                    composition != null && composition.targetBytesAt(slot) > 0
+                        ? composition.targetBytesAt(slot)
+                        : sizeRange == null ? 0L : sizeRange.drawnAt(slot),
+                    eb.referenceCount(),
+                    eb.totalTxBytes(),
+                    announcedSize,
+                    compositionText));
+          }
+          LeiosEbAdaptiveTracker adaptive = ebAdaptive;
+          if (adaptive != null) {
+            adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes(), slot);
+          }
           marks.mark("ebBookkeeping");
           mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
         };
@@ -3900,7 +4858,20 @@ public final class LeiosProducerService {
    * is what makes the operator aware of it.
    */
   public Optional<byte[]> certifyFor(long slot, byte[] parentHash, long parentSlot) {
+    return certifyFor(slot, parentHash, parentSlot, null);
+  }
+
+  /**
+   * As {@link #certifyFor(long, byte[], long)}, for the forging pool {@code poolIdHex} (56 hex, or
+   * {@code null} when unknown). The pool matters only to the opt-in {@link LeiosCertEmbed} {@code
+   * full} mode: every gate below is unchanged, and the full-vote certificate is tried only when the
+   * proven path says {@code no-cert-ready} with the committee-epoch gate satisfied.
+   */
+  public Optional<byte[]> certifyFor(
+      long slot, byte[] parentHash, long parentSlot, String poolIdHex) {
     long gap = slot - parentSlot;
+    final boolean fullWanted = certEmbed.fullFor(poolIdHex);
+    RbContext.FullEmbedInput fullIn = null;
     // Checked directly, NOT through votingSuspendedReason: the committee-staleness cause of that
     // latch is deliberately scoped to casting (see the field's doc), and only the ledger-gap cause
     // reaches the τ weight this decision turns on. Computed BEFORE the lifecycle read lock: it is a
@@ -3993,6 +4964,12 @@ public final class LeiosProducerService {
         reason = "EMBED";
         result = cert;
       }
+      // Opt-in full-vote path: ONLY where the proven path declined for lack of a certificate and
+      // every other gate (announcer, closure, gap, same-epoch, committee epoch) passed. The
+      // snapshot is a copy under the context monitor and is generation-checked.
+      if (fullWanted && "no-cert-ready".equals(reason) && epochOk && ctx != null) {
+        fullIn = ctx.fullEmbedInput(generation);
+      }
     } finally {
       committeeLifecycle.readLock().unlock();
     }
@@ -4042,6 +5019,17 @@ public final class LeiosProducerService {
         // observation only
       }
     }
+    // Opt-in full-vote embed (default off): assemble + verify under a strict budget; on any doubt
+    // the decision stays a plain RB.
+    FullEmbedResult full = null;
+    final String proofReason = reason;
+    if (fullWanted && "no-cert-ready".equals(proofReason) && epochOk) {
+      full = embedFull(slot, poolIdHex, parentHash, parentSlot, fullIn);
+      if (full.cert().isPresent()) {
+        result = full.cert();
+        reason = "EMBED-FULL";
+      }
+    }
     // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining
     // (which of the four gates blocked, and the exact gap). The embed/skip counters ride the 🌿
     // status line. Certification is rare BY CONSTRUCTION (the parent must stay bean's un-extended
@@ -4054,6 +5042,19 @@ public final class LeiosProducerService {
       certifyDecisions.incrementAndGet();
       if (result.isPresent()) {
         certifyEmbeds.incrementAndGet();
+      }
+      LeiosCertEmbed embed = certEmbed;
+      if (result.isPresent()) {
+        if (full != null && full.cert().isPresent()) {
+          embed.countFull(full.verifyNanos());
+        } else {
+          embed.countProven();
+        }
+      } else {
+        embed.countPlain();
+        if (full != null && full.fallback() != null) {
+          embed.countFallback(full.fallback());
+        }
       }
     }
     if (result.isEmpty()) {
@@ -4084,6 +5085,161 @@ public final class LeiosProducerService {
             parentSlot,
             declineOpenEb(result.isPresent(), announcer, closure)));
     return result;
+  }
+
+  /**
+   * The outcome of one full-vote embed attempt.
+   *
+   * @param cert the verified full-vote certificate, or empty (a plain RB)
+   * @param fallback why it is empty; null when it is present
+   */
+  private record FullEmbedResult(
+      Optional<byte[]> cert, LeiosCertEmbed.Fallback fallback, long verifyNanos) {}
+
+  /**
+   * Assemble the full-vote certificate and judge it with the ledger-committee verifier, within
+   * {@link LeiosCertEmbed#budgetMs()}. The work runs on a helper thread the forge waits on, so a
+   * stuck pairing cannot hold the slot past the budget. Returns a certificate only when it was
+   * assembled, reached tau, and verified VALID in time; a full-INVALID certificate is never
+   * embedded (ERROR, counted).
+   */
+  private FullEmbedResult embedFull(
+      long slot,
+      String poolIdHex,
+      byte[] parentHash,
+      long parentSlot,
+      RbContext.FullEmbedInput in) {
+    final LeiosCertEmbed embed = certEmbed;
+    final String pool = poolIdHex == null ? "?" : shortHexString(poolIdHex);
+    final com.zw3rk.bean.node.forge.ForgePhaseTimers.Phases ph =
+        com.zw3rk.bean.node.forge.ForgePhaseTimers.start(
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.CERT_TAG,
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.CERT_FIELDS,
+            slot,
+            com.zw3rk.bean.node.forge.ForgePhaseTimers.enabled()
+                ? com.zw3rk.bean.node.forge.ForgePhaseTimers.asyncSink()
+                : null);
+    final long t0 = System.nanoTime();
+    LeiosCertEmbed.Fallback fb = null;
+    String detail = "";
+    Optional<byte[]> out = Optional.empty();
+    int bits = 0;
+    int size = 0;
+    try {
+      final com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier verifier = fullCertVerifier;
+      if (in == null || !in.snapshot().quorum() || in.snapshot().bits().isEmpty()) {
+        fb = LeiosCertEmbed.Fallback.BELOW_TAU;
+        detail = in == null ? "no-tally-for-generation" : "collected=" + in.snapshot().collected();
+      } else if (verifier == null) {
+        fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+      } else {
+        final LeiosVoteTally.FullSnapshot snap = in.snapshot();
+        bits = snap.bits().size();
+        size = snap.committeeSize();
+        java.util.concurrent.Future<Optional<byte[]>> job =
+            fullEmbedExecutor.submit(
+                () -> {
+                  Optional<com.zw3rk.bean.network.protocols.leios.LeiosCert> cert =
+                      LeiosVoteTally.assemble(snap);
+                  if (cert.isEmpty()) {
+                    return Optional.<byte[]>empty(); // votes cancelled to the identity
+                  }
+                  byte[] enc = cert.get().encode();
+                  return switch (verifier.verify(enc, parentHash, parentSlot)) {
+                    case VALID -> Optional.of(enc);
+                    case INVALID -> throw new FullInvalid();
+                    case UNVERIFIABLE -> throw new FullUnverifiable();
+                  };
+                });
+        try {
+          out = job.get(embed.budgetMs(), java.util.concurrent.TimeUnit.MILLISECONDS);
+          if (out.isEmpty()) {
+            fb = LeiosCertEmbed.Fallback.BELOW_TAU;
+            detail = "aggregate-identity";
+          }
+        } catch (java.util.concurrent.TimeoutException te) {
+          job.cancel(true);
+          fb = LeiosCertEmbed.Fallback.BUDGET;
+          detail = "over " + embed.budgetMs() + "ms";
+        } catch (java.util.concurrent.ExecutionException ee) {
+          if (ee.getCause() instanceof FullInvalid) {
+            fb = LeiosCertEmbed.Fallback.INVALID;
+            LOG.log(
+                System.Logger.Level.ERROR,
+                "🏅 cert-embed: slot="
+                    + slot
+                    + " pool="
+                    + pool
+                    + " the full-vote certificate over RB "
+                    + shortHex(parentHash)
+                    + " is INVALID against the ledger committee; NOT embedding");
+          } else if (ee.getCause() instanceof FullUnverifiable) {
+            fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+            detail = "no committee for the parent epoch";
+          } else {
+            fb = LeiosCertEmbed.Fallback.NO_VERIFIER;
+            detail = String.valueOf(ee.getCause());
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🏅 cert-embed: slot="
+                    + slot
+                    + " pool="
+                    + pool
+                    + " full-vote assemble/verify threw "
+                    + ee.getCause().getClass().getName()
+                    + ": "
+                    + ee.getCause().getMessage(),
+                ee.getCause());
+          }
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          job.cancel(true);
+          fb = LeiosCertEmbed.Fallback.BUDGET;
+          detail = "interrupted";
+        }
+      }
+    } finally {
+      if (ph != com.zw3rk.bean.node.forge.ForgePhaseTimers.NOOP) {
+        ph.mark("certFull");
+        ph.finish();
+      }
+    }
+    final long nanos = System.nanoTime() - t0;
+    embed.noteVerify(nanos);
+    final String head = "🏅 cert-embed: slot=" + slot + " pool=" + pool + " mode=full ";
+    if (out.isPresent() && fb == null) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "%ssource=full-vote bits=%d/%d signed-stake=%.1f%% verifyMs=%.2f",
+              head, bits, size, in.signedFraction() * 100.0, nanos / 1e6));
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "%sfallback=%s%s verifyMs=%.2f",
+              head,
+              fb == null ? "unknown" : fb.label(),
+              detail.isEmpty() ? "" : " (" + detail + ")",
+              nanos / 1e6));
+    }
+    return new FullEmbedResult(fb == null ? out : Optional.empty(), fb, nanos);
+  }
+
+  private static final class FullInvalid extends RuntimeException {
+    FullInvalid() {
+      super(null, null, false, false);
+    }
+  }
+
+  private static final class FullUnverifiable extends RuntimeException {
+    FullUnverifiable() {
+      super(null, null, false, false);
+    }
+  }
+
+  private static String shortHexString(String hex) {
+    return hex.length() > 8 ? hex.substring(0, 8) : hex;
   }
 
   /**
@@ -4120,10 +5276,19 @@ public final class LeiosProducerService {
 
   /** The certify source installed on each pool's forge loop, including the plain-RB veto. */
   public com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource certifySource() {
+    return certifySource(null);
+  }
+
+  /**
+   * As {@link #certifySource()}, bound to the forging pool {@code poolIdHex} so the opt-in full
+   * embed ({@link LeiosCertEmbed}) can be allowlisted per pool.
+   */
+  public com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource certifySource(
+      String poolIdHex) {
     return new com.zw3rk.bean.consensus.ForgeLoop.LeiosCertifySource() {
       @Override
       public Optional<byte[]> certFor(long slot, byte[] parentHash, long parentSlot) {
-        return certifyFor(slot, parentHash, parentSlot);
+        return certifyFor(slot, parentHash, parentSlot, poolIdHex);
       }
 
       @Override
@@ -4139,9 +5304,13 @@ public final class LeiosProducerService {
   }
 
   /**
-   * First non-null announcer ledger wins. Called only after the tip gate and the vote window have
-   * both passed, so the supplier's handle is this announcing RB. A snapshot failure must not
-   * suppress the vote.
+   * Pin the announcer ledger by the EXACT point (announce slot, announcing RB hash). The chain tip
+   * moves when the RB is stored, before the ledger folds it, so "the tip is the announcer" says
+   * nothing about the selected ledger handle: pinning that handle judged closures against the
+   * PARENT state and refused valid EBs that spend outputs the announcing RB (or, for a CertRB, the
+   * certified parent EB) created. When the exact state is not folded yet this returns without a
+   * handle: nothing is checked, nothing is cached, and the next pulse asks again while the vote
+   * window is open. First non-null handle wins. A failing supplier counts as not ready.
    */
   private void captureAnnouncerLedger(RbContext ctx) {
     if (ctx.voteLedger != null) {
@@ -4153,26 +5322,51 @@ public final class LeiosProducerService {
     }
     LedgerHandle captured;
     try {
-      captured = check.announcerLedger();
-    } catch (RuntimeException ignored) {
-      return;
+      captured = check.announcerLedgerAt(ctx.announceSlot, ctx.rbHash);
+    } catch (RuntimeException e) {
+      captured = null;
     }
+    long nowMillis = System.currentTimeMillis();
     if (captured == null) {
+      announcerNotReadyPulses.incrementAndGet();
+      synchronized (ctx) {
+        if (ctx.announcerWaitStartMillis == 0) {
+          ctx.announcerWaitStartMillis = nowMillis;
+          announcerNotReadyRbs.incrementAndGet();
+        }
+      }
       return;
     }
+    long waited = 0;
+    boolean waitedBefore = false;
+    boolean won = false;
     synchronized (ctx) {
       if (ctx.voteLedger == null) {
         ctx.voteLedger = captured;
+        won = true;
+        waitedBefore = ctx.announcerWaitStartMillis != 0;
+        waited = waitedBefore ? nowMillis - ctx.announcerWaitStartMillis : 0;
       }
+    }
+    if (won && waitedBefore) {
+      announcerReadyAfterWait.incrementAndGet();
+      announcerWaitMillisTotal.addAndGet(waited);
+      announcerWaitMillisMax.accumulateAndGet(waited, Math::max);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🗳 announcer state ready after wait: rb=%s announceSlot=%d waitMs=%d",
+              shortHex(ctx.rbHash), ctx.announceSlot, waited));
     }
   }
 
   /**
    * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
    * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
-   * {@code [announce+3, announce+7]} window, with the announced EB's closure held; at most once per
-   * (pool, RB). Each cast vote is offered to the local tally (counts toward quorum) and diffused
-   * over the demo wire.
+   * governed vote window ({@link #withinVoteWindow}: {@code [onset + 3·key40, onset + 3·key40 +
+   * key41]}, {@code [announce+3, announce+7]} in slots on the live parameters), with the announced
+   * EB's closure held; at most once per (pool, RB). Each cast vote is offered to the local tally
+   * (counts toward quorum) and diffused over the demo wire.
    */
   private void tryVoteRespin(long now) {
     closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
@@ -4192,11 +5386,10 @@ public final class LeiosProducerService {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
     LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
-    LeiosParams voteParams = paramsAt(ctx.announceSlot);
-    // Says once per epoch if the governed keys 40/41 imply another window than the fixed one.
-    voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), voteParams);
-    if (!voteParams.withinFixedVoteWindow(ctx.announceSlot, now)) {
-      return; // before the 3-slot wait, or past the +7 deadline (TooLate)
+    // Says once per epoch if the override pins another window than the governed one.
+    voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), governedVoteTiming(ctx));
+    if (!withinVoteWindow(ctx, now)) {
+      return; // before 3·key40, or past the key-41 deadline (TooLate: now > deadline)
     }
     captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
@@ -4206,6 +5399,8 @@ public final class LeiosProducerService {
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
     if (ctx.closureHeldMillis == 0) {
       ctx.closureHeldMillis = System.currentTimeMillis(); // P1: first moment the closure was held
+      // Backstop for a closure that arrived by a path no hook saw: it is acquired by now.
+      noteClosureAcquired(ctx.announceSlot, ctx.ebHash);
       List<byte[]> closure = heldClosureBytes(ctx);
       int txs = closure == null ? 0 : closure.size();
       long bytes = 0;
@@ -4218,6 +5413,17 @@ public final class LeiosProducerService {
           ctx.announceSeenMillis == 0 ? -1 : ctx.closureHeldMillis - ctx.announceSeenMillis,
           txs,
           bytes);
+      VotePathTimers seenTimers = votePathTimers;
+      if (seenTimers != null) {
+        seenTimers.closureSeen(
+            ctx.rbHash,
+            ctx.ebHash,
+            closure == null ? VotePathTimers.UNKNOWN_SIZE : txs, // evicted since the gate: unknown
+            closure == null ? VotePathTimers.UNKNOWN_SIZE : bytes,
+            ctx.announceSeenMillis,
+            windowOpenWall(ctx),
+            ctx.closureHeldMillis);
+      }
       LOG.log(
           System.Logger.Level.INFO,
           closureHeldRecord(
@@ -4233,6 +5439,13 @@ public final class LeiosProducerService {
     // this refuses must never be mislabelled no-local-seat by the sweep.
     LeiosVoteClosureCheck enforceCheck = voteClosureCheck;
     if (enforceCheck != null && enforceCheck.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+      if (ctx.voteLedger == null) {
+        // Fail closed and do not judge: without the exact announcer state any verdict would be
+        // against another state (the parent, or the moved live tip). Nothing is cached; the next
+        // pulse retries while the window is open, and the sweep classifies no-announcer-state if
+        // it closes first.
+        return;
+      }
       LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx);
       if (outcome == null) {
         return; // another thread's check is in flight — decide again next tick
@@ -4241,6 +5454,7 @@ public final class LeiosProducerService {
         // Fail closed: not casting is recoverable (another honest seat still votes), helping
         // certify an invalid EB is not.
         ctx.closureInvalidObserved = true;
+        votePathDeclined(ctx, "closure-invalid");
         return;
       }
       // A later re-check (a new protocol-major parity under W42) can be VALID. Leaving the flag
@@ -4250,14 +5464,14 @@ public final class LeiosProducerService {
       // clock now and re-judge the window before reserving. A vote reserved on the stale timestamp
       // could land past the deadline; the window is rechecked, the vote is not cast.
       long postCheckNow = voteClock != null ? voteClock.getAsLong() : lastVotePulseSlot.get();
-      if (postCheckNow >= 0
-          && !paramsAt(ctx.announceSlot).withinFixedVoteWindow(ctx.announceSlot, postCheckNow)) {
+      if (postCheckNow >= 0 && !withinVoteWindow(ctx, postCheckNow)) {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
                 "🗳 vote window elapsed during the closure check, not casting: rb=%s"
                     + " announceSlot=%d",
                 shortHex(ctx.rbHash), ctx.announceSlot));
+        votePathDeclined(ctx, "window-elapsed-during-check");
         return;
       }
     }
@@ -4304,6 +5518,8 @@ public final class LeiosProducerService {
     // — bounded by this bean's own pools, the bound this contract already claims — and hands back
     // the remainder, which is drained below, after the hold is released.
     List<DemoLeiosNotify.Vote> reserved = new ArrayList<>(localPoolIds.size());
+    final VotePathTimers pathTimers = votePathTimers;
+    final long[] signNanos = pathTimers == null ? null : new long[1]; // timers on only
     long reservedGeneration = -1L;
     LeiosRelayStore drainOwed = null;
     committeeLifecycle.readLock().lock();
@@ -4342,11 +5558,18 @@ public final class LeiosProducerService {
             ctx.reserveOwnIfFirst(
                 current,
                 poolHex,
-                () ->
-                    new DemoLeiosNotify.Vote(
-                        ctx.rbHash,
-                        voterId,
-                        BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash))));
+                () -> {
+                  long signStart = signNanos == null ? 0L : System.nanoTime();
+                  DemoLeiosNotify.Vote signed =
+                      new DemoLeiosNotify.Vote(
+                          ctx.rbHash,
+                          voterId,
+                          BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash)));
+                  if (signNanos != null) {
+                    signNanos[0] += System.nanoTime() - signStart;
+                  }
+                  return signed;
+                });
         if (outcome.cast() == null) {
           continue; // already cast under this generation
         }
@@ -4354,8 +5577,7 @@ public final class LeiosProducerService {
         long castMillis = System.currentTimeMillis();
         votesCast.incrementAndGet();
         if (reserved.isEmpty()) { // the first seat of this EB: one margin sample per voted EB
-          closureLatency.voteMargin(
-              paramsAt(ctx.announceSlot).fixedVoteDeadlineSlot(ctx.announceSlot) - now);
+          closureLatency.voteMargin(voteDeadlineSlot(ctx) - now);
         }
         ctx.votedLocally = true;
         // Vote-ledger: one cast event per (pool seat, RB) — the row's seats_signed counter.
@@ -4381,11 +5603,16 @@ public final class LeiosProducerService {
       if (reserved.isEmpty()) {
         return;
       }
+      if (pathTimers != null) {
+        pathTimers.signed(ctx.rbHash, signNanos[0]);
+      }
+      final long emitStartNanos = pathTimers == null ? 0L : System.nanoTime();
       LeiosRelayStore ds = this.demoStore;
       if (ds == null) {
         // No demo wire: nothing is published, so there is no publication sequence for the tally to
         // agree with. Apply here, still inside the hold that chose the seats.
         applyOwnVotes(ctx, reserved, reservedGeneration, () -> {});
+        votePathVoted(ctx, emitStartNanos);
         return;
       }
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
@@ -4408,6 +5635,7 @@ public final class LeiosProducerService {
           reserved, notifyObserver -> applyOwnVotes(ctx, reserved, generation, notifyObserver))) {
         drainOwed = ds; // we are the log's drainer; the rest of it is drained below, unlocked
       }
+      votePathVoted(ctx, emitStartNanos);
     } finally {
       committeeLifecycle.readLock().unlock();
       if (drainOwed != null) {
@@ -4551,10 +5779,16 @@ public final class LeiosProducerService {
         }
       }
       long startNanos = System.nanoTime();
+      final VotePathTimers pathTimers = votePathTimers;
+      VotePathTimers.TxSink txSink = null;
       List<byte[]> closure = heldClosureBytes(ctx);
       LeiosVoteClosureCheck.Outcome outcome;
       if (closure == null) {
         outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure not held at check time");
+      } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE) {
+        // Defensive: tryVoteRespin never gets here without a ledger. A null handle would fall
+        // through to the moved live tip, so refuse to judge, and do not cache or account.
+        return LeiosVoteClosureCheck.Outcome.unavailable("no-announcer-state");
       } else if (ctx.voteLedger == null && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR) {
         // No announcer snapshot: the EB was seen only after the tip moved. Do not call the
         // check. A null handle would fall through to liveBase, which is that moved tip, and
@@ -4563,12 +5797,24 @@ public final class LeiosProducerService {
             LeiosVoteClosureCheck.Outcome.unavailable("not judged: announcer ledger not captured");
       } else {
         try {
+          if (pathTimers != null) {
+            txSink = pathTimers.openTxSink(); // per-tx apply nanos, reduced once below
+          }
           outcome = check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
         } catch (RuntimeException e) {
           outcome = LeiosVoteClosureCheck.Outcome.unavailable("closure check threw: " + e);
+        } finally {
+          if (pathTimers != null) {
+            pathTimers.closeTxSink();
+          }
         }
       }
-      long micros = (System.nanoTime() - startNanos) / 1_000;
+      long elapsedNanos = System.nanoTime() - startNanos;
+      long micros = elapsedNanos / 1_000;
+      if (pathTimers != null && closure != null) {
+        pathTimers.validated(
+            ctx.rbHash, elapsedNanos, txSink, check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE);
+      }
       closureLatency.closureValidated(micros);
       voteChecksRun.incrementAndGet();
       voteCheckMicrosTotal.addAndGet(micros);
@@ -4686,8 +5932,20 @@ public final class LeiosProducerService {
     long run = voteChecksRun.get();
     double avgMs = run == 0 ? 0.0 : (voteCheckMicrosTotal.get() / 1_000.0) / run;
     return String.format(
-        " | vote-validate: mode=%s checked=%d invalid=%d unavailable=%d avg-ms=%.2f",
-        check.mode(), run, voteChecksInvalid.get(), voteChecksUnavailable.get(), avgMs);
+        " | vote-validate: mode=%s checked=%d invalid=%d unavailable=%d avg-ms=%.2f"
+            + " announcer-state: notReadyRbs=%d notReadyPulses=%d readyAfterWait=%d"
+            + " waitMsTotal=%d waitMsMax=%d neverReady=%d",
+        check.mode(),
+        run,
+        voteChecksInvalid.get(),
+        voteChecksUnavailable.get(),
+        avgMs,
+        announcerNotReadyRbs.get(),
+        announcerNotReadyPulses.get(),
+        announcerReadyAfterWait.get(),
+        announcerWaitMillisTotal.get(),
+        announcerWaitMillisMax.get(),
+        announcerNeverReady.get());
   }
 
   /**
