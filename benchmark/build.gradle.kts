@@ -108,3 +108,14 @@ tasks.register<JavaExec>("e70ValidationProfile") {
     project.findProperty("e55Samples")?.toString()?.let { args("--samples=$it") }
     project.findProperty("e55Java")?.toString()?.let { setExecutable(it) }
 }
+
+// A single verification fold can be run without collecting timing data.
+tasks.register<JavaExec>("e70ClosureProfile") {
+    group = "benchmark"
+    description = "Profile 50 valid transactions sharing the e70 reference outputs."
+    mainClass.set("com.zw3rk.bean.benchmark.E70ClosureProfile")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("e55VerifyOnly")) args("--verify-only")
+    project.findProperty("e55Java")?.toString()?.let { setExecutable(it) }
+}
