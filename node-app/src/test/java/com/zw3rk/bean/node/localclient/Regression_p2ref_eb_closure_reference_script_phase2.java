@@ -27,19 +27,25 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxAdmission;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
@@ -397,6 +403,56 @@ final class Regression_p2ref_eb_closure_reference_script_phase2 {
       LedgerHandle next = liveApplier().apply(LedgerHandle.base(store), entry);
       assertTrue(next.get(INPUT, 0).isEmpty());
       assertTrue(next.get(REFERENCE, 0).isPresent());
+    }
+  }
+
+  @Test
+  void mempoolRejectsUnresolvedRequiredScriptWithoutRedeemer() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.of(LeiosPrototype.W42));
+    try {
+      byte[] rawScript =
+          new CborWriter()
+              .writeArrayHeader(2)
+              .writeUInt(256)
+              .writeBytes(new byte[] {1})
+              .toByteArray();
+      byte[] output =
+          new CborWriter()
+              .writeMapHeader(3)
+              .writeUInt(0)
+              .writeBytes(address())
+              .writeUInt(1)
+              .writeUInt(10_000_000)
+              .writeUInt(3)
+              .writeTag(24)
+              .writeBytes(rawScript)
+              .toByteArray();
+      Map<Transaction.Input, UtxoEntry> base = new HashMap<>();
+      base.put(
+          new Transaction.Input(INPUT, 0),
+          ConwayTx.decodeTxOutEntry(DijkstraSubTxWire.txOut(address(), 2_000_000)));
+      base.put(
+          new Transaction.Input(COLLATERAL, 0),
+          ConwayTx.decodeTxOutEntry(DijkstraSubTxWire.txOut(address(), 5_000_000)));
+      base.put(new Transaction.Input(REFERENCE, 0), ConwayTx.decodeTxOutEntry(output));
+      byte[] body = guardedBody(SUCCEEDS, true);
+      byte[] ws = map(Map.of(0, vkeyWitnesses(Blake2b.hash256(body))));
+      byte[] entry = DijkstraSubTxWire.tx3(body, ws);
+      Mempool pool = new Mempool(new HashMap<>(base), pparams(), -1, 1_000_000);
+      pool.setDijkstraTip(() -> true);
+      pool.setTxAdmissionSeam(DijkstraTxAdmission.of(LeiosPrototype.W42));
+      pool.setFullValidation(new HashMap<>(base), pparams(), -1, SlotTime.of(0, 0));
+      pool.setPhase2Enforce(true);
+      long refusalsBefore = DijkstraTxAdmission.phase2RefusalCount();
+      Mempool.Result result = pool.admit(entry);
+      assertTrue(
+          result instanceof Mempool.Rejected,
+          "unresolved required script must be rejected: " + result);
+      assertTrue(DijkstraTxAdmission.phase2RefusalCount() > refusalsBefore);
+    } finally {
+      TxLevelProjection.resetForTesting();
     }
   }
 

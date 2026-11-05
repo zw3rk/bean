@@ -505,8 +505,11 @@ public final class DijkstraPhase2 {
   }
 
   /**
-   * As {@link #hasPlutus(DijkstraTx.DecodedTransaction, Map)}, sharing decoded witness sets through
-   * {@code cache} with the other passes over the same transaction.
+   * Returns true for a missing required script too: callers must not skip its refusal as an empty
+   * script set.
+   *
+   * <p>As {@link #hasPlutus(DijkstraTx.DecodedTransaction, Map)}, sharing decoded witness sets
+   * through {@code cache} with the other passes over the same transaction.
    */
   public static boolean hasPlutus(
       DijkstraTx.DecodedTransaction transaction,
@@ -533,7 +536,8 @@ public final class DijkstraPhase2 {
       return false;
     }
     Batch batch = Batch.of(transaction, topWitnesses, subs, subWitnesses, utxo, cache);
-    if (!batch.topUsed().isEmpty()) {
+    // Missing providers must be judged, not mistaken for a scriptless transaction.
+    if (!batch.missingScripts().isEmpty() || !batch.topUsed().isEmpty()) {
       return true;
     }
     for (SubLevel sub : batch.subs()) {

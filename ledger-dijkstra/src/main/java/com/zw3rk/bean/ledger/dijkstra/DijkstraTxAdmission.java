@@ -80,6 +80,13 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       DijkstraPhase2.WitnessCache witnessCache) {}
 
   private static final ThreadLocal<CachedDecode> CACHED_DECODE = new ThreadLocal<>();
+  private static final System.Logger LOG = System.getLogger(DijkstraTxAdmission.class.getName());
+  private static final java.util.concurrent.atomic.LongAdder PHASE2_REFUSALS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  public static long phase2RefusalCount() {
+    return PHASE2_REFUSALS.sum();
+  }
 
   private final LeiosPrototype fixed;
 
@@ -322,6 +329,11 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     if (r.valid()) {
       return Phase2Outcome.ok();
     }
+    PHASE2_REFUSALS.increment();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "mempool Dijkstra phase-2 refusal: "
+            + (r.collected() ? "script failed" : "script collection incomplete"));
     if (!r.collected()) {
       String details =
           r.collectErrors().stream()
