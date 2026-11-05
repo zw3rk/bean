@@ -262,7 +262,10 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
     Map<Transaction.Input, UtxoEntry> view = new HashMap<>();
     view.put(
         SUB_SCRIPT_INPUT,
-        new UtxoEntry(2_000_000L, Credential.scriptHash(VALIDATOR.scriptHash()), MultiAsset.EMPTY));
+        new UtxoEntry(
+            2_000_000L,
+            Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED))),
+            MultiAsset.EMPTY));
     view.put(
         TOP_KEY_INPUT,
         new UtxoEntry(
@@ -271,7 +274,8 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
             MultiAsset.EMPTY));
 
     // Build a W41 hierarchy whose sub-transaction spends SUB_SCRIPT_INPUT and top spends
-    // TOP_KEY_INPUT, followed in the same block by a Conway Plutus transaction attempting to spend
+    // TOP_KEY_INPUT. Both inputs are key-locked so the first hierarchy is independently valid;
+    // it is followed by a Conway Plutus transaction attempting to spend
     // SUB_SCRIPT_INPUT again.
     byte[] subBody =
         DijkstraSubTxWire.subTransactionBody(

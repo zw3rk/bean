@@ -151,6 +151,22 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
 
   // ---- phase 2 under rc-2026w41 ---------------------------------------------------------------
 
+  @Test
+  void missingHierarchyRolesAreReportedAsUnjudged() {
+    ConwayBlockBody body = block(List.of(hierarchy(FAILS, true, null)), List.of());
+    for (byte[] missing : List.of(REF_FAILS, INPUT_A, INPUT_C)) {
+      Map<Transaction.Input, UtxoEntry> view = seededView();
+      view.remove(new Transaction.Input(missing, 0));
+      BlockValidator validator = new BlockValidator(view, pparams(), -1, false);
+      validator.setLeiosPrototype(LeiosPrototype.W42);
+      validator.setEnactedProtocolMajor(() -> 12);
+      validator.setSlotTime(SlotTime.of(1_782_864_000_000L, 0));
+      List<String> outcomes = validator.phase2Divergences(body);
+      assertEquals(1, outcomes.size(), outcomes.toString());
+      assertTrue(outcomes.getFirst().contains("NOT JUDGED"), outcomes.toString());
+    }
+  }
+
   /** (−) A hierarchy whose top-level guard fails, carried as is_valid: flagged. */
   @Test
   void aHierarchyWhoseTopLevelGuardFailsIsFlagged() {
@@ -170,9 +186,11 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     validator.setPhase2Enforce(true);
     ConwayBlockBody body = block(List.of(hierarchy(FAILS, true, null)), List.of());
 
+    long before = BlockValidator.dijkstraPhase2RefusalCount();
     ValidationException refused =
         assertThrows(ValidationException.class, () -> validator.check(SLOT, body));
     assertTrue(refused.getMessage().contains("INVALID but is_valid=true"), refused.getMessage());
+    assertTrue(BlockValidator.dijkstraPhase2RefusalCount() > before);
   }
 
   /** (−) A single-level transaction with a guarding redeemer whose guard fails: flagged. */

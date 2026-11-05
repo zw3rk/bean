@@ -47,6 +47,7 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxInputPlan;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -114,6 +115,17 @@ public final class BlockValidator {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final System.Logger LOG = System.getLogger(BlockValidator.class.getName());
+  private static final java.util.concurrent.atomic.LongAdder DIJKSTRA_PHASE2_REFUSALS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  public static long dijkstraPhase2RefusalCount() {
+    return DIJKSTRA_PHASE2_REFUSALS.sum();
+  }
+
+  private static void recordDijkstraPhase2Refusal(String reason) {
+    DIJKSTRA_PHASE2_REFUSALS.increment();
+    LOG.log(System.Logger.Level.WARNING, "block Dijkstra phase-2 refusal: " + reason);
+  }
 
   private final Map<Transaction.Input, UtxoEntry> liveView;
 
@@ -3424,11 +3436,26 @@ public final class BlockValidator {
       }
       return;
     }
-    // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually fails —
-    // each branch below runs at most once, so this formats at most once per tx.
-    if (!blockExUnitsExceeded
-        && !exceedsMaxTxExUnits(rules.params(), decoded, generation)
-        && !hasMissingInput(decoded, working)) {
+    TxInputPlan.Resolved resolved;
+    try {
+      resolved =
+          new TxInputPlan(
+                  DijkstraLedgerValidator.conwayLevels(decoded),
+                  decoded.body().conway().collateral())
+              .resolve(input -> java.util.Optional.ofNullable(working.get(input)));
+    } catch (RuntimeException cannotResolve) {
+      out.add(
+          HEX.formatHex(bt.tx().txId())
+              + ": phase-2 NOT JUDGED: input roles could not be resolved");
+      return;
+    }
+    if (!resolved.missing().isEmpty()) {
+      out.add(HEX.formatHex(bt.tx().txId()) + ": phase-2 NOT JUDGED: input state is incomplete");
+      produceLevels(decoded, bt.valid(), working);
+      return;
+    }
+    // Each refusal formats the transaction id at most once.
+    if (!blockExUnitsExceeded && !exceedsMaxTxExUnits(rules.params(), decoded, generation)) {
       try {
         SlotTime effectiveSt = slotTime;
         if (slotTime != null && blockSlot != null && blockSlot.isPresent()) {
@@ -3443,8 +3470,10 @@ public final class BlockValidator {
           }
         }
         DijkstraPhase2.Result r =
-            DijkstraPhase2.evaluate(decoded, working, rules.params(), effectiveSt, rules.major());
+            DijkstraPhase2.evaluate(
+                decoded, resolved.scriptInputs(), rules.params(), effectiveSt, rules.major());
         if (!r.collected()) {
+          recordDijkstraPhase2Refusal("script collection incomplete");
           List<String> errors = new ArrayList<>();
           for (DijkstraPhase2.CollectError e : r.collectErrors()) {
             errors.add(
@@ -3466,6 +3495,7 @@ public final class BlockValidator {
                   + ") — "
                   + String.join("; ", errors));
         } else if (r.valid() != bt.valid()) {
+          recordDijkstraPhase2Refusal("declared validity mismatch");
           List<String> failed = new ArrayList<>();
           for (DijkstraPhase2.ScriptRun run : r.runs()) {
             if (!run.passed()) {
@@ -3699,21 +3729,6 @@ public final class BlockValidator {
     } catch (RuntimeException malformedWitnessSet) {
       return false;
     }
-  }
-
-  /**
-   * True when any top-level spending input of {@code decoded} is absent from {@code working}. In
-   * {@code Cardano.Ledger.Dijkstra.Rules.Utxo}, {@code validateBadInputsUTxO} is a Phase-1 rule
-   * that runs before {@code UTXOS} script collection.
-   */
-  private static boolean hasMissingInput(
-      DijkstraTx.DecodedTransaction decoded, Map<Transaction.Input, UtxoEntry> working) {
-    for (Transaction.Input in : decoded.body().conway().inputs()) {
-      if (!working.containsKey(in)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**
