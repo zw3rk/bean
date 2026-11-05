@@ -18,10 +18,13 @@ package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxAdmission;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
+import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
@@ -648,6 +651,27 @@ public final class MetricsServer implements AutoCloseable {
             + " -Dcardano.bean.leiosInvalidArm.blockEnforce is not true (W42-6 D2;"
             + " the follower's BlockValidator; cumulative)",
         leiosInvalidArm);
+    counter(
+        b,
+        "bean_phase2_eb_refusals_total",
+        "EB closure transactions refused by Dijkstra phase 2 (cumulative)",
+        LedgerHandleTxApplier.phase2RefusalCount());
+    counter(
+        b,
+        "bean_phase2_mempool_refusals_total",
+        "Mempool submissions refused by Dijkstra phase 2 (cumulative)",
+        DijkstraTxAdmission.phase2RefusalCount());
+    counter(
+        b,
+        "bean_phase2_block_conway_refusals_total",
+        "Blocks the follower refused for a Conway phase-2 line, including NOT JUDGED (cumulative)",
+        BlockValidator.conwayPhase2RefusalCount());
+    counter(
+        b,
+        "bean_phase2_block_dijkstra_refusals_total",
+        "Blocks the follower refused for a Dijkstra phase-2 line, including NOT JUDGED"
+            + " (cumulative)",
+        BlockValidator.dijkstraPhase2RefusalCount());
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     return b.toString();
   }

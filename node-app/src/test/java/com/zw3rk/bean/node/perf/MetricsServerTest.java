@@ -21,7 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxAdmission;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.node.BlockValidator;
+import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
@@ -62,6 +65,30 @@ final class MetricsServerTest {
         new Mempool.Tx(null, null, 40).size() + new Mempool.Tx(null, null, 60).size());
     assertEquals(0, MempoolGauges.of(null).txs());
     assertEquals(0, MempoolGauges.of(null).bytes());
+  }
+
+  @Test
+  void phase2RefusalCountersAreLiveMetrics() {
+    String text = MetricsServer.renderPrometheus(sample());
+    assertTrue(
+        text.contains(
+            "bean_phase2_eb_refusals_total " + LedgerHandleTxApplier.phase2RefusalCount()),
+        text);
+    assertTrue(
+        text.contains(
+            "bean_phase2_mempool_refusals_total " + DijkstraTxAdmission.phase2RefusalCount()),
+        text);
+    assertTrue(
+        text.contains(
+            "bean_phase2_block_conway_refusals_total " + BlockValidator.conwayPhase2RefusalCount()),
+        text);
+    assertTrue(
+        text.contains(
+            "bean_phase2_block_dijkstra_refusals_total "
+                + BlockValidator.dijkstraPhase2RefusalCount()),
+        text);
+    assertTrue(text.contains("# TYPE bean_phase2_eb_refusals_total counter"), text);
+    assertTrue(text.contains("# TYPE bean_phase2_mempool_refusals_total counter"), text);
   }
 
   @Test

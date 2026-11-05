@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.testkit.DijkstraSubTxWire;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -87,8 +88,13 @@ final class W42ClosurePhase2Test {
 
     long before = BlockValidator.conwayPhase2RefusalCount();
     validator.setPhase2Enforce(true);
+    // The branch gate evaluates the same block and must not count a follower refusal.
     validator.phase2Divergences(judgedFalse);
-    assertTrue(BlockValidator.conwayPhase2RefusalCount() > before);
+    assertEquals(before, BlockValidator.conwayPhase2RefusalCount());
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> validator.check(1, judgedFalse));
+    assertTrue(refused.getMessage().contains("is_valid=false"), refused.getMessage());
+    assertEquals(before + 1, BlockValidator.conwayPhase2RefusalCount());
     validator.setPhase2Enforce(false);
 
     validator.setLeiosPrototype(LeiosPrototype.NONE);
@@ -108,6 +114,35 @@ final class W42ClosurePhase2Test {
     List<String> outcomes = validator.phase2Divergences(body);
     assertEquals(1, outcomes.size(), outcomes.toString());
     assertTrue(outcomes.getFirst().contains("NOT JUDGED"), outcomes.toString());
+
+    long before = BlockValidator.conwayPhase2RefusalCount();
+    validator.setPhase2Enforce(true);
+    validator.phase2Divergences(body);
+    assertEquals(before, BlockValidator.conwayPhase2RefusalCount());
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> validator.check(1, body));
+    assertTrue(refused.getMessage().contains("NOT JUDGED"), refused.getMessage());
+    assertEquals(before + 1, BlockValidator.conwayPhase2RefusalCount());
+  }
+
+  /** Two refusing transactions are one refused block, so the counter moves once. */
+  @Test
+  void twoRefusingTransactionsCountAsOneBlock() {
+    byte[] falseTx = TxEnvelope.blockInclusion(BODY, WITS, null, false);
+    ConwayBlockBody body =
+        BranchClosures.judgedTransactions(List.of(falseTx, falseTx), LeiosPrototype.W42);
+    BlockValidator validator =
+        new BlockValidator(
+            new HashMap<>(Map.of(new Transaction.Input(INPUT, 0), UtxoEntry.ofCoin(1))),
+            new ProtocolParams(0, 0),
+            0);
+    validator.setLeiosPrototype(LeiosPrototype.W42);
+    validator.setPhase2Enforce(true);
+    List<String> lines = validator.phase2Divergences(body);
+    assertEquals(2, lines.size(), lines.toString());
+    long before = BlockValidator.conwayPhase2RefusalCount();
+    assertThrows(ValidationException.class, () -> validator.check(1, body));
+    assertEquals(before + 1, BlockValidator.conwayPhase2RefusalCount());
   }
 
   @Test

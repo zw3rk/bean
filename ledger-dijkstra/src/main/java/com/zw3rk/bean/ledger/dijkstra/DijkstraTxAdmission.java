@@ -81,8 +81,12 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
 
   private static final ThreadLocal<CachedDecode> CACHED_DECODE = new ThreadLocal<>();
   private static final System.Logger LOG = System.getLogger(DijkstraTxAdmission.class.getName());
+  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
   private static final java.util.concurrent.atomic.LongAdder PHASE2_REFUSALS =
       new java.util.concurrent.atomic.LongAdder();
+  /** Ordinal of each refusal, so the WARNING is the 1st, 2nd, 4th, 8th, ... */
+  private static final java.util.concurrent.atomic.AtomicLong PHASE2_REFUSAL_LOGS =
+      new java.util.concurrent.atomic.AtomicLong();
 
   public static long phase2RefusalCount() {
     return PHASE2_REFUSALS.sum();
@@ -330,10 +334,17 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       return Phase2Outcome.ok();
     }
     PHASE2_REFUSALS.increment();
-    LOG.log(
-        System.Logger.Level.WARNING,
-        "mempool Dijkstra phase-2 refusal: "
-            + (r.collected() ? "script failed" : "script collection incomplete"));
+    long logged = PHASE2_REFUSAL_LOGS.incrementAndGet();
+    if (Long.bitCount(logged) == 1) {
+      String txId =
+          tx.transaction() == null ? "unknown" : HEX.formatHex(tx.transaction().txId());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "mempool Dijkstra phase-2 refusal ({0} so far) tx {1}: {2}",
+          logged,
+          txId,
+          r.collected() ? "script failed" : "script collection incomplete");
+    }
     if (!r.collected()) {
       String details =
           r.collectErrors().stream()

@@ -130,21 +130,40 @@ public final class BlockValidator {
   }
 
   private void recordConwayPhase2Refusal(String reason) {
-    if (phase2Enforce) CONWAY_PHASE2_REFUSALS.increment();
     LOG.log(
         System.Logger.Level.WARNING,
         "block Conway phase-2 " + (phase2Enforce ? "refusal: " : "monitor divergence: ") + reason);
   }
 
   private void recordDijkstraPhase2Refusal(String reason) {
-    if (phase2Enforce) {
-      DIJKSTRA_PHASE2_REFUSALS.increment();
-    }
     LOG.log(
         System.Logger.Level.WARNING,
         "block Dijkstra phase-2 "
             + (phase2Enforce ? "refusal: " : "monitor divergence: ")
             + reason);
+  }
+
+  /**
+   * One increment per refused block, per arm that contributed a rejecting line. A block judged by
+   * the branch gate and again here counts only this refusal. NOT JUDGED lines reject under
+   * enforcement, so they count too. Several transactions on one arm still count once.
+   */
+  private void countPhase2BlockRefusal(ConwayBlockBody body, List<String> phase2) {
+    boolean conway = false;
+    boolean dijkstra = false;
+    for (String line : phase2) {
+      int colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      String id = line.substring(0, colon);
+      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (!HEX.formatHex(bt.tx().txId()).equals(id)) continue;
+        if (bt.decoded()) conway = true;
+        else dijkstra = true;
+        break;
+      }
+    }
+    if (conway) CONWAY_PHASE2_REFUSALS.increment();
+    if (dijkstra) DIJKSTRA_PHASE2_REFUSALS.increment();
   }
 
   private final Map<Transaction.Input, UtxoEntry> liveView;
@@ -3923,6 +3942,7 @@ public final class BlockValidator {
     // flag rejects the block (stop trusting the flag). Default-off (gated on HE-C5); the mempool
     // enforces phase-2 independently.
     if (phase2Enforce && !phase2.isEmpty()) {
+      countPhase2BlockRefusal(body, phase2);
       lastRejectionCause = PHASE2_CAUSE; // WS64 — read by the follow loop's catch
       throw new ValidationException(
           "[rejection] cause="
