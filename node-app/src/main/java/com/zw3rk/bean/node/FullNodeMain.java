@@ -544,6 +544,24 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
+    final NetworkTarget target = bootConfig.target();
+    // Install before StorageStage opens relay clients; close even if boot aborts.
+    try (com.zw3rk.bean.node.egress.EgressWiring egress =
+        com.zw3rk.bean.node.egress.EgressWiring.start(
+            com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
+            localRootSpecs(cfg),
+            java.util.List.of(target.host()),
+            egressUncharged(cfg.leiosWire()))) {
+      runWithEgress(bootConfig, hooks, egress);
+    }
+  }
+
+  private static void runWithEgress(
+      BootConfigStage.BootConfig bootConfig,
+      BootHooks hooks,
+      com.zw3rk.bean.node.egress.EgressWiring egress)
+      throws Exception {
+    final NodeConfig cfg = bootConfig.cfg();
     // LF1: the Dijkstra era runs only with --leios. Set before any header validator or forge loop
     // is built, so every ceiling they read is 11 without the flag and 12 with it (Era#forgeable).
     com.zw3rk.bean.network.protocols.era.Era.enableDijkstra(cfg.leios());
@@ -562,15 +580,7 @@ public final class FullNodeMain {
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
     final N2cCertRbStats n2cCertRbStats = N2cCertRbStats.exported();
-    // N2N egress (w44 scheduler parity): resolved, logged and installed before any N2N connection
-    // is built; every mux the node dials or accepts attaches to it, and it is uninstalled last.
-    try (com.zw3rk.bean.node.egress.EgressWiring egress =
-            com.zw3rk.bean.node.egress.EgressWiring.start(
-                com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
-                localRootSpecs(cfg),
-                java.util.List.of(target.host()),
-                egressUncharged(cfg.leiosWire()));
-        NodeToClientServer localClient =
+    try (NodeToClientServer localClient =
             new NodeToClientServer(
                 socket,
                 target.magic(),

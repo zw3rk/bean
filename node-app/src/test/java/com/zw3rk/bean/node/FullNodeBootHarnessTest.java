@@ -135,6 +135,47 @@ final class FullNodeBootHarnessTest {
   }
 
   @Test
+  void egressIsInstalledBeforeStorageAndClosedOnBootAbort(@TempDir Path dir) throws Exception {
+    String property = com.zw3rk.bean.node.egress.EgressSettings.BUDGET_PROPERTY;
+    String previous = System.getProperty(property);
+    System.setProperty(property, "10");
+    try {
+      String[] args = {
+        "--network", "leios",
+        "--db-dir", dir.toString(),
+        "--socket", dir.resolve("node.socket").toString(),
+        "--shelley-genesis", genesisFile(dir).toString(),
+        "--leios", "--leios-wire", "none"
+      };
+      BootHooks hooks =
+          new BootHooks() {
+            @Override
+            public void onWired(BootProbe probe) {
+              throw new AssertionError("must stop before storage");
+            }
+
+            @Override
+            public void onStage(String stage) {
+              if (stage.equals("storage")) {
+                assertNotNull(
+                    com.zw3rk.bean.node.egress.EgressWiring.installedFresh(),
+                    "relay clients started by storage must see the egress policy");
+                throw new StopBoot();
+              }
+            }
+          };
+      assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hooks));
+      assertNull(com.zw3rk.bean.node.egress.EgressWiring.installedFresh());
+    } finally {
+      if (previous == null) {
+        System.clearProperty(property);
+      } else {
+        System.setProperty(property, previous);
+      }
+    }
+  }
+
+  @Test
   void bootWiresTheNodeToTheFollowSeam(@TempDir Path dir) throws Exception {
     List<String> configuredPeers = List.of("127.0.0.1:3001");
     String[] args = {
