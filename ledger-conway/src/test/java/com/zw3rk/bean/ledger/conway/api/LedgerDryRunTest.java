@@ -66,8 +66,8 @@ final class LedgerDryRunTest {
    * A 29-byte Shelley enterprise (key) output address, testnet — the network nibble {@link
    * #scriptTxOut} uses. The default {@link #BOOTSTRAP_ADDRESS} is a Byron TxOut, and a Byron TxOut
    * in a transaction that runs a Plutus script fails the ScriptContext translation outright
-   * (ByronTxOutInContext), so the two script-mode tests build their output at this address
-   * instead. The created output's address is incidental to what they pin.
+   * (ByronTxOutInContext), so the two script-mode tests build their output at this address instead.
+   * The created output's address is incidental to what they pin.
    */
   private static final byte[] SHELLEY_OUTPUT_ADDRESS = filled(29, 0x60);
 
@@ -78,8 +78,7 @@ final class LedgerDryRunTest {
       OptionalLong invalidHereafter,
       List<LedgerDryRun.InputRef> collateral,
       List<LedgerDryRun.InputRef> references) {
-    return body(
-        spent, inputCoin, fee, invalidHereafter, collateral, references, BOOTSTRAP_ADDRESS);
+    return body(spent, inputCoin, fee, invalidHereafter, collateral, references, BOOTSTRAP_ADDRESS);
   }
 
   private static byte[] body(
@@ -193,8 +192,7 @@ final class LedgerDryRunTest {
   @Test
   void acceptsValidPhaseOneWithoutMutatingTheBase() {
     LedgerDryRun.InputRef spent = input(0x0A);
-    Map<LedgerDryRun.InputRef, byte[]> base =
-        new HashMap<>(Map.of(spent, txOut(1_000_000)));
+    Map<LedgerDryRun.InputRef, byte[]> base = new HashMap<>(Map.of(spent, txOut(1_000_000)));
     byte[] tx =
         standalone(
             body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of()), noWitnesses());
@@ -268,8 +266,7 @@ final class LedgerDryRunTest {
   @Test
   void rejectsNonConwayAndOverdeclaredStandaloneEnvelopesBeforeDecode() {
     LedgerDryRun.InputRef spent = input(0x45);
-    byte[] body =
-        body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of());
+    byte[] body = body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(), List.of());
     byte[] witnesses = noWitnesses();
     byte[] dijkstra =
         new CborWriter()
@@ -364,9 +361,7 @@ final class LedgerDryRunTest {
                 ref ->
                     ref.equals(spent)
                         ? Optional.of(scriptLocked)
-                        : ref.equals(collateral)
-                            ? Optional.of(txOut(5_000_000))
-                            : Optional.empty(),
+                        : ref.equals(collateral) ? Optional.of(txOut(5_000_000)) : Optional.empty(),
                 OptionalLong.empty(),
                 LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
 
@@ -403,13 +398,7 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef collateral = input(0x12);
     LedgerDryRun.InputRef reference = input(0x13);
     Map<LedgerDryRun.InputRef, byte[]> base =
-        Map.of(
-            spent,
-            txOut(1_000_000),
-            collateral,
-            txOut(500_000),
-            reference,
-            txOut(2_000_000));
+        Map.of(spent, txOut(1_000_000), collateral, txOut(500_000), reference, txOut(2_000_000));
     List<LedgerDryRun.InputRef> resolved = new ArrayList<>();
     byte[] tx =
         standalone(
@@ -430,6 +419,42 @@ final class LedgerDryRunTest {
 
     assertTrue(outcome.accepted());
     assertEquals(List.of(spent, collateral, reference), resolved);
+  }
+
+  @Test
+  void missingCollateralOrReferenceNeverProducesScriptValidationSuccess() {
+    LedgerDryRun.InputRef spent = input(0x11);
+    LedgerDryRun.InputRef collateral = input(0x12);
+    LedgerDryRun.InputRef reference = input(0x13);
+    Map<LedgerDryRun.InputRef, byte[]> base =
+        new HashMap<>(
+            Map.of(
+                spent, txOut(1_000_000), collateral, txOut(500_000), reference, txOut(2_000_000)));
+    byte[] tx =
+        standalone(
+            body(
+                spent, 1_000_000, 0, OptionalLong.empty(), List.of(collateral), List.of(reference)),
+            noWitnesses());
+    assertTrue(
+        LedgerDryRun.validate(
+                request(
+                    tx,
+                    ref -> Optional.ofNullable(base.get(ref)),
+                    OptionalLong.empty(),
+                    LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS))
+            .accepted());
+    for (LedgerDryRun.InputRef missing : List.of(collateral, reference)) {
+      Map<LedgerDryRun.InputRef, byte[]> incomplete = new HashMap<>(base);
+      incomplete.remove(missing);
+      LedgerDryRun.Outcome result =
+          LedgerDryRun.validate(
+              request(
+                  tx,
+                  ref -> Optional.ofNullable(incomplete.get(ref)),
+                  OptionalLong.empty(),
+                  LedgerDryRun.ValidationMode.PHASE_ONE_AND_SCRIPTS));
+      assertEquals(LedgerDryRun.Rejection.PHASE_ONE, result.rejection(), result.reason());
+    }
   }
 
   @Test
