@@ -40,6 +40,8 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -206,6 +208,38 @@ final class Regression_p2ref_eb_closure_reference_script_phase2 {
           ValidationException.class, () -> liveApplier().apply(LedgerHandle.base(store), entry));
     }
     assertTrue(LedgerHandleTxApplier.phase2RefusalCount() > before);
+  }
+
+  @Test
+  void ledgerBearingGateRefusesReferenceScriptMismatch(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] entry = signed(guardedBody(SUCCEEDS, true), null, false);
+    RewardAccountView accounts =
+        new RewardAccountView() {
+          public Accounts lookup(java.util.Collection<Credential> credentials) {
+            return new Accounts(new java.util.HashSet<>(credentials), Map.of(), 1L);
+          }
+
+          public long accountsVersion() {
+            return 1L;
+          }
+        };
+    try (LsmUtxoStore store = seededBase(dir, SUCCEEDS)) {
+      LedgerHandle base = LedgerHandle.base(store);
+      LeiosEbValidatingGate gate =
+          new LeiosEbValidatingGate(
+              () -> base,
+              LeiosEbValidatingGate.Mode.MONITOR,
+              Regression_p2ref_eb_closure_reference_script_phase2::pparams,
+              0,
+              accounts,
+              (credentials, pools) -> CertState.EMPTY,
+              () -> GovState.EMPTY);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          gate.validate(EB_SLOT, filled(32, 0xCD), java.util.List.of(entry)).decision());
+      assertTrue(base.get(COLLATERAL, 0).isPresent());
+    }
   }
 
   @Test
