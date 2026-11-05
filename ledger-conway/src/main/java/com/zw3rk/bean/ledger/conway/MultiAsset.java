@@ -40,7 +40,12 @@ public record MultiAsset(Map<AssetId, BigInteger> quantities) {
    * comparator, so the (unordered) copy's iteration order is irrelevant.
    */
   public MultiAsset {
-    quantities = Map.copyOf(quantities);
+    long started = ValidationCostProbe.startTimer();
+    try {
+      quantities = Map.copyOf(quantities);
+    } finally {
+      ValidationCostProbe.endTimer(ValidationCostProbe.Work.ASSET_COPY, started);
+    }
   }
 
   public static final MultiAsset EMPTY = new MultiAsset(Map.of());

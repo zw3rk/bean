@@ -59,6 +59,7 @@ public record AssetId(byte[] policyId, byte[] assetName) {
 
   @Override
   public boolean equals(Object o) {
+    ValidationCostProbe.count(ValidationCostProbe.Work.ASSET_EQUAL);
     return o instanceof AssetId a
         && Arrays.equals(a.policyId, policyId)
         && Arrays.equals(a.assetName, assetName);
@@ -66,6 +67,7 @@ public record AssetId(byte[] policyId, byte[] assetName) {
 
   @Override
   public int hashCode() {
+    ValidationCostProbe.count(ValidationCostProbe.Work.ASSET_HASH);
     return 31 * Arrays.hashCode(policyId) + Arrays.hashCode(assetName);
   }
 

@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxInputPlan;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationCostProbe;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraPhase2;
@@ -377,9 +378,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // admission: a bean-only verdict on a new rule must be COUNTED (MonitoredRule, count-first),
     // never decide whether the closure is applied.
     validator.setWellFormedCountOnly(true);
+    long phase1Started = ValidationCostProbe.startTimer();
     try {
       validator.validate(decoded, slot);
     } finally {
+      ValidationCostProbe.endTimer(ValidationCostProbe.Work.PHASE1, phase1Started);
       recordMonitored(validator);
     }
 
@@ -394,8 +397,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
       if (pparams == null && DijkstraPhase2.hasPlutus(decoded, resolved.scriptInputs())) {
         throw phase2Refusal("protocol parameters are unavailable");
       }
-      DijkstraPhase2.Result phase2 =
-          DijkstraPhase2.evaluate(decoded, resolved.scriptInputs(), pparams, slotTime, 12);
+      long phase2Started = ValidationCostProbe.startTimer();
+      DijkstraPhase2.Result phase2;
+      try {
+        phase2 = DijkstraPhase2.evaluate(decoded, resolved.scriptInputs(), pparams, slotTime, 12);
+      } finally {
+        ValidationCostProbe.endTimer(ValidationCostProbe.Work.PHASE2, phase2Started);
+      }
       if (!phase2.collected() || phase2.valid() != decoded.valid()) {
         throw phase2Refusal(phase2FailureDetail(phase2, decoded.valid()));
       }
@@ -438,7 +446,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // successor is computed into a local first and the fields are assigned only once nothing below
     // can throw, so a throw from state.apply or from either overlay fold leaves all three as they
     // were.
-    LedgerHandle next = state.apply(diff, slot);
+    long applyStarted = ValidationCostProbe.startTimer();
+    LedgerHandle next;
+    try {
+      next = state.apply(diff, slot);
+    } finally {
+      ValidationCostProbe.endTimer(ValidationCostProbe.Work.STATE_APPLY, applyStarted);
+    }
     CertState nextCertState = certState;
     GovState nextGovState = govState;
     // is_valid=false folds collateral only. Certificates, withdrawals and governance stay put,
@@ -479,7 +493,22 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     return input ->
         memo.computeIfAbsent(
             input,
-            key -> state.get(key.txIdReadOnly(), key.index()).map(ConwayTx::decodeTxOutEntry));
+            key -> {
+              long lookupStarted = ValidationCostProbe.startTimer();
+              java.util.Optional<byte[]> raw;
+              try {
+                raw = state.get(key.txIdReadOnly(), key.index());
+              } finally {
+                ValidationCostProbe.endTimer(ValidationCostProbe.Work.RAW_LOOKUP, lookupStarted);
+              }
+              if (raw.isEmpty()) return java.util.Optional.empty();
+              long decodeStarted = ValidationCostProbe.startTimer();
+              try {
+                return java.util.Optional.of(ConwayTx.decodeTxOutEntry(raw.orElseThrow()));
+              } finally {
+                ValidationCostProbe.endTimer(ValidationCostProbe.Work.OUTPUT_DECODE, decodeStarted);
+              }
+            });
   }
 
   private static ValidationException phase2Refusal(String detail) {
