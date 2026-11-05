@@ -546,11 +546,14 @@ public final class FullNodeMain {
     final NodeConfig cfg = bootConfig.cfg();
     final NetworkTarget target = bootConfig.target();
     // Install before StorageStage opens relay clients; close even if boot aborts.
+    // A peerless target has no host. List.of rejects null, and a null host is not an egress root.
+    java.util.List<String> targetHosts =
+        target.isPeerless() ? java.util.List.of() : java.util.List.of(target.host());
     try (com.zw3rk.bean.node.egress.EgressWiring egress =
         com.zw3rk.bean.node.egress.EgressWiring.start(
             com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
             localRootSpecs(cfg),
-            java.util.List.of(target.host()),
+            targetHosts,
             egressUncharged(cfg.leiosWire()))) {
       runWithEgress(bootConfig, hooks, egress);
     }
