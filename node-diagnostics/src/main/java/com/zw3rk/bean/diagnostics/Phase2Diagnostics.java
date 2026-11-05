@@ -37,6 +37,8 @@ import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.ScriptDataBuilderBridge;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxInputPlan;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.io.IOException;
@@ -657,6 +659,15 @@ public final class Phase2Diagnostics {
         .append(" redeemers=")
         .append(witnesses.redeemers().size())
         .append('\n');
+
+    TxInputPlan.Resolved resolved =
+        new TxInputPlan(
+                List.of(TxLevelProjection.TxLevel.of(tx)),
+                tx.collateral() == null ? Transaction.Collateral.NONE : tx.collateral())
+            .resolve(input -> java.util.Optional.ofNullable(utxo.get(input)));
+    if (!resolved.missing().isEmpty()) {
+      return report.append("SOAK VERDICT: NOT JUDGED — input state incomplete\n").toString();
+    }
 
     List<WitnessSet.Redeemer> redeemers = witnesses.redeemers();
     for (int i = 0; i < redeemers.size(); i++) {

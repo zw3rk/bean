@@ -142,6 +142,24 @@ final class Phase2DiagnosticsTest {
   }
 
   @Test
+  void incompleteInputStateIsReportedAsUnjudged() {
+    byte[] target = transaction(transactionBody(fill(32, 77)));
+    String report = Phase2Diagnostics.evaluateTransaction(target, List.of(), "preview", 0, 9);
+    assertTrue(report.contains("NOT JUDGED"), report);
+    assertFalse(report.contains("bean valid="), report);
+  }
+
+  @Test
+  void completeInputStateRetainsScriptlessMatch() {
+    byte[] producerBody = transactionBody(fill(32, 1));
+    byte[] targetBody = transactionBody(transactionId(producerBody));
+    String report =
+        Phase2Diagnostics.evaluateTransaction(
+            transaction(targetBody), List.of(transaction(producerBody)), "preview", 0, 9);
+    assertTrue(report.contains("MATCH"), report);
+  }
+
+  @Test
   void immutableRcaIsBoundedAndFailsClosedWhenTheTargetIsAbsent(@TempDir Path dir)
       throws Exception {
     var request =
