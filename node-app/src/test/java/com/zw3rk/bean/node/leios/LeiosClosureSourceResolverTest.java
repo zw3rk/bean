@@ -178,4 +178,35 @@ final class LeiosClosureSourceResolverTest {
             TARGET, List.of("leios-node.play.dev.cardano.org:3001"), null, true);
     assertEquals(List.of("leios-node.play.dev.cardano.org:3001:164"), hosts(s));
   }
+
+  @Test
+  @DisplayName("(+) peerless names no closure source — nothing to dial, never an NPE")
+  void peerlessResolvesToNoSources() {
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(NetworkTarget.peerless(42L), List.of(), null);
+    assertEquals(List.of(), hosts(s));
+    assertEquals(0, s.size());
+  }
+
+  @Test
+  @DisplayName("(+) peerless with peers keeps only the peers, at the target magic")
+  void peerlessKeepsOnlyPeerSources() {
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(
+            NetworkTarget.peerless(42L), List.of("relay-a.example:3001"), null);
+    assertEquals(List.of("relay-a.example:3001:42"), hosts(s));
+  }
+
+  @Test
+  @DisplayName("(+) peerless with targetLast promotes the first peer, no target appended")
+  void peerlessTargetLastPromotesFirstPeer() {
+    LeiosClosureSources s =
+        LeiosClosureSourceResolver.resolve(
+            NetworkTarget.peerless(42L),
+            List.of(),
+            "relay-a.example:3001,relay-b.example:3001",
+            true);
+    assertEquals(
+        List.of("relay-a.example:3001:42", "relay-b.example:3001:42"), hosts(s));
+  }
 }

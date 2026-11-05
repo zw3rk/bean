@@ -399,59 +399,76 @@ final class LeiosBootWiring {
       // LeiosNotify pipelining (default OFF = one outstanding request per peer, as before): the
       // depth every notify consumer below keeps outstanding, logged once; armed, a once-a-minute
       // per-link line reports outstanding requests, replies, votes and receive-loop busy share.
+      // This covers the offer-intake links as well as the standing fetch, so it stays outside the
+      // peerless guard.
       com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.logEffectiveDepthOnce();
       if (com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.configuredDepth()
           > 1) {
         com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyPipelineStats.shared()
             .startReporter(running::get);
       }
-      Thread.ofVirtual()
-          .name("leios-eb-fetch")
-          // WS78: node-wide: the follow reconnects on a RuntimeException; anything else halts
-          // (NodeFatal).
-          .uncaughtExceptionHandler(NodeFatal.HANDLER)
-          .start(
-              () ->
-                  com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
-                      target.host(),
-                      target.port(),
-                      target.magic(),
-                      // The standing notify link stays on --target; only the throwaway closure
-                      // ladder fans out — in-window rungs RACE every source at once, salvage
-                      // rungs rotate one per rung (see LeiosClosureSources).
-                      closureSources,
-                      demoLeiosStore,
-                      running::get,
-                      // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
-                      // (the ledger implements the puller's AcquisitionListener; NONE when off).
-                      voteLedger != null
-                          ? voteLedger
-                          : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
-                              .AcquisitionListener.NONE,
-                      // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
-                      // sweep reports into (above) — now the in-window ladder's dials are ALSO
-                      // forensic (source, outcome, elapsed) instead of only the backstop's.
-                      closureFetchJournal,
-                      closurePullerRef::set,
-                      // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
-                      // DISABLED) — byte-identical to the pre-offer-graph follow.
-                      new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                          .OfferGraph(offerBook, voteDedupGate, fetchLinks),
-                      wire,
-                      maxEbTxBytesAt));
-      LOG.log(
-          System.Logger.Level.INFO,
-          "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
-              + target.host()
-              + ":"
-              + target.port());
+      // Peerless (magic-only, no upstream): no standing connection — there is nothing to dial (a
+      // null host would NPE the dial, a loopback would self-dial). Our own forged EBs are still
+      // served inbound; only the fetch half is skipped.
+      if (!target.isPeerless()) {
+        Thread.ofVirtual()
+            .name("leios-eb-fetch")
+            // WS78: node-wide: the follow reconnects on a RuntimeException; anything else halts
+            // (NodeFatal).
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
+            .start(
+                () ->
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
+                        target.host(),
+                        target.port(),
+                        target.magic(),
+                        // The standing notify link stays on --target; only the throwaway closure
+                        // ladder fans out — in-window rungs RACE every source at once, salvage
+                        // rungs rotate one per rung (see LeiosClosureSources).
+                        closureSources,
+                        demoLeiosStore,
+                        running::get,
+                        // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
+                        // (the ledger implements the puller's AcquisitionListener; NONE when off).
+                        voteLedger != null
+                            ? voteLedger
+                            : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
+                                .AcquisitionListener.NONE,
+                        // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
+                        // sweep reports into (above) — now the in-window ladder's dials are ALSO
+                        // forensic (source, outcome, elapsed) instead of only the backstop's.
+                        closureFetchJournal,
+                        closurePullerRef::set,
+                        // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
+                        // DISABLED) — byte-identical to the pre-offer-graph follow.
+                        new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .OfferGraph(offerBook, voteDedupGate, fetchLinks),
+                        wire,
+                        maxEbTxBytesAt));
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
+                + target.host()
+                + ":"
+                + target.port());
+      } else {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 --leios-wire demo: peerless (magic "
+                + target.magic()
+                + ") — no standing EB-layer connection, serving our own EBs only");
+      }
       if (offerBook != null) {
         // IN-DEGREE > 1. The standing link already consumes --target's offers; every OTHER ring
         // peer gets a notify-only intake, so an EB held anywhere in the ring reaches the book
         // instead of being invisible until a blind rung happens to guess that peer.
+        // Peerless: no standing link (its host is null and would NPE the source) — every
+        // closure source below is then a ring peer, none skipped as already-subscribed.
         com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource standing =
-            new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
-                target.host(), target.port(), target.magic());
+            target.isPeerless()
+                ? null
+                : new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
+                    target.host(), target.port(), target.magic());
         int intakes = 0;
         for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source :
             closureSources.all()) {

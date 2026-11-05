@@ -159,6 +159,28 @@ public final class LeiosClosureSources {
     return of(primary, List.of());
   }
 
+  /**
+   * Every source in the order given, de-duplicated — the peerless form with no {@code --target}
+   * primary (possibly empty: a sole-producer devnet names no closure source and fetches none).
+   * Null entries are skipped, as in {@link #of(LeiosClosureSource, Collection)}.
+   *
+   * <p>An empty ring is valid and dials nothing: {@link #sweep}, {@link #rotatingDialer} and
+   * {@link #racingDialer} all report a miss ({@code false} / {@link
+   * ClosureFetchOutcome#FETCH_FAILED}) without calling the fetcher, instead of dividing by the
+   * ring size.
+   */
+  public static LeiosClosureSources of(Collection<LeiosClosureSource> sources) {
+    LinkedHashSet<LeiosClosureSource> ordered = new LinkedHashSet<>();
+    if (sources != null) {
+      for (LeiosClosureSource source : sources) {
+        if (source != null) {
+          ordered.add(source);
+        }
+      }
+    }
+    return new LeiosClosureSources(new ArrayList<>(ordered));
+  }
+
   /** The sources in dial order, primary first. */
   public List<LeiosClosureSource> all() {
     return sources;
@@ -282,6 +304,9 @@ public final class LeiosClosureSources {
 
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
+        if (sources.isEmpty()) {
+          return false; // peerless ring: nothing to dial, a miss (floorMod by zero would throw)
+        }
         LeiosClosureSource source = sources.get(Math.floorMod(attempt, sources.size()));
         return LeiosClosureSources.this.attempt(
             source, point, attempt, replyTimeoutNanos, fetcher, observer);
@@ -539,6 +564,9 @@ public final class LeiosClosureSources {
       LeiosOfferBook offerBook,
       boolean offerExclusive,
       boolean offerOnly) {
+    if (sources.isEmpty()) {
+      return false; // peerless ring: nothing to dial, a miss (claimWave divides by the size)
+    }
     List<Attempt> wave =
         claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive, offerOnly);
     if (wave.isEmpty()) {
@@ -637,6 +665,9 @@ public final class LeiosClosureSources {
       boolean offerExclusive,
       boolean offerOnly) {
     int n = sources.size();
+    if (n == 0) {
+      return List.of(); // peerless ring: no wave to claim; the caller reports the miss
+    }
     Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
     int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
     List<Attempt> wave = new ArrayList<>(width);

@@ -1,0 +1,808 @@
+#!/usr/bin/env bash
+#
+# Copyright 2026 zw3rk pte. ltd.
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Golden self-test for cardano-node.sh: exercises argv translation only
+# (BEAN_COMPAT_DRY_RUN=1), never launches a node. Exits 0 iff every case
+# passes, non-zero otherwise.
+#
+# Fixtures mirror the real cardano-node workbench node layout and invocation
+# (upstream sources cited; no workbench source exists in this repo):
+#   workbench node dir ($T/wb/node0, CWD at launch):
+#     config.json           genesis pointers are RELATIVE ("../genesis/...")
+#     topology.json         non-P2P {"Producers":[{"addr","port","valency"}]}
+#     topology-p2p.json     P2P {localRoots, publicRoots, bootstrapPeers}
+#     topology-mixed.json   Producers + P2P roots (with a dup) -> one merged CSV
+#     topology-bad-*.json   one malformed entry each (fail-closed, exit 2)
+#     db/                   --database-path is RELATIVE ("db")
+#     node.socket           --socket-path is RELATIVE ("node.socket")
+#   genesis ($T/wb/genesis/):
+#     genesis.shelley.json  carries networkMagic (the magic source)
+#     genesis.conway.json / genesis.alonzo.json / genesis.byron.json siblings
+#   pools ($T/wb/genesis/pools-keys/poolN/):
+#     kes.skey / vrf.skey / opcert.cert (create-testnet-data 1-indexed layout)
+#   invocation: NO --testnet-magic (real `cardano-node run` takes no magic
+#     flag; the command is `<exe> run --config ... --topology ...
+#     --database-path ... --port ... --socket-path ... [keys...] <extraArgs>
+#     <rtsArgs>`, with `+RTS ... -RTS` appended AFTER every flag). The
+#     wrapper reads the magic from the shelley genesis networkMagic instead,
+#     and ALWAYS emits --target (first peer, else peerless:<magic> — the same
+#     magic-only form bean-bwrap.sh emits unseeded, never a self-dial), so a
+#     bare devnet label never boots into NetworkTarget's unknown-network
+#     throw. Genesis pointers resolve relative to the CONFIG FILE dir, and
+#     +RTS spans are consumed + ignored with a warning (bean is JVM).
+#
+# Sources:
+#   https://raw.githubusercontent.com/IntersectMBO/cardano-node/master/nix/workbench/service/nodes.nix
+#     (ByronGenesisFile/ShelleyGenesisFile/AlonzoGenesisFile/ConwayGenesisFile/
+#      DijkstraGenesisFile always declared, relative "../genesis/..."; pool
+#      keys at ../genesis/pools-keys/poolN/{opcert.cert,kes.skey,vrf.skey};
+#      extraArgs ["+RTS" "-scardano-node.gcstats" "-RTS"]; databasePath "db",
+#      socketPath "node.socket"; no testnet-magic anywhere in the service)
+#   https://raw.githubusercontent.com/IntersectMBO/cardano-node/master/nix/nixos/cardano-node-service.nix
+#     (cmd assembly: run --config/--topology/--database-path/--port/
+#      --socket-path ++ consensusParams ++ extraArgs ++ rtsArgs, where rtsArgs
+#      defaults to +RTS -N2 -I0 -A16m -qg1 -qb1 --disable-delayed-os-memory-return
+#      -RTS; P2P topology {localRoots[{accessPoints[{address,port}],advertise,
+#      valency,trustable}], publicRoots[...], bootstrapPeers[{address,port}]})
+#
+# DOCUMENTED DEVIATION (minimal accepted subset — one gap remains, with a
+# dedicated reject case below):
+#   - ByronGenesisFile is "" in the positive fixtures. Real workbench ALWAYS
+#     names the existing ../genesis/genesis.byron.json; the wrapper takes it
+#     ONLY with an all-zero Test*HardForkAtEpoch schedule proving the chain
+#     born past Byron (case byron-vestigial-accepted), and cleanly rejects
+#     it otherwise (exit 2: case byron-genesis-real-shape).
+#
+# Usage: scripts/cardano-node-compat/selftest.sh
+set -euo pipefail
+
+WRAP="$(cd "$(dirname "$0")" && pwd)/cardano-node.sh"
+PASS=0; FAIL=0
+
+ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$1" "$2"; }
+
+# expect_argv <name> <expected> <wrapper-args...>: dry-run must print exactly
+# <expected> on stdout (after normalizing the fixture dir to @T), exit 0.
+# (The `|| rc=$?` keeps `set -e` from killing the suite on a wrapper
+# failure, so a regression reports FAIL instead of dying silent.)
+expect_argv() {
+  local name="$1" expected="$2"; shift 2
+  local out rc=0
+  out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" "$@" 2>"$T/stderr.log")" || rc=$?
+  out="${out//$T/@T}"
+  if (( rc != 0 )); then
+    bad "$name" "exit=$rc, stderr: $(cat "$T/stderr.log")"; return
+  fi
+  if [[ "$out" == "$expected" ]]; then ok "$name"; else
+    bad "$name" "got:      $out
+expected: $expected"
+  fi
+}
+
+# expect_reject <name> <want-stderr-fragment> <wrapper-args...>: must exit 2.
+expect_reject() {
+  local name="$1" want="$2"; shift 2
+  local err rc=0
+  err="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" "$@" 2>&1 >/dev/null)" || rc=$?
+  if (( rc == 2 )) && [[ "$err" == *"$want"* ]]; then ok "$name"; else
+    bad "$name" "exit=$rc, stderr: $err (want exit 2 containing: $want)"
+  fi
+}
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+# --- fixtures: workbench-mirror layout ($T/wb) ---
+# node0/ is the CWD-at-launch dir (config/topology/db/socket all relative,
+# as the workbench supervisor materializes per-node dirs and runs each node
+# from its own dir). genesis/ sits beside it ("../genesis/...").
+mkdir -p "$T/wb/genesis/pools-keys/pool1" "$T/wb/node0" "$T/sock"
+python3 - "$T" <<'EOF'
+import json
+t = __import__("sys").argv[1]
+# Shelley genesis carries networkMagic: the magic source (no --testnet-magic
+# is ever passed; content otherwise opaque to the wrapper: copied, never parsed).
+json.dump({"systemStart": "2026-01-01T00:00:00Z", "networkMagic": 42,
+           "slotLength": 1, "epochLength": 432000},
+          open(t + "/wb/genesis/genesis.shelley.json", "w"))
+json.dump({"govActionLifetime": 3}, open(t + "/wb/genesis/genesis.conway.json", "w"))
+json.dump({"heavyDelegation": {}}, open(t + "/wb/genesis/genesis.byron.json", "w"))
+json.dump({"lovelacePerUTxOWord": 4310}, open(t + "/wb/genesis/genesis.alonzo.json", "w"))
+# ByronGenesisFile is "" ONLY as the documented deviation (see header): the
+# real workbench always names the existing ../genesis/genesis.byron.json.
+json.dump({"ShelleyGenesisFile": "../genesis/genesis.shelley.json",
+           "ConwayGenesisFile": "../genesis/genesis.conway.json",
+           "ByronGenesisFile": "",
+           "AlonzoGenesisFile": "../genesis/genesis.alonzo.json"},
+          open(t + "/wb/node0/config.json", "w"))
+json.dump({"ShelleyGenesisFile": "../genesis/genesis.shelley.json",
+           "ConwayGenesisFile": "../genesis/genesis.conway.json",
+           "ByronGenesisFile": "../genesis/genesis.byron.json",
+           "AlonzoGenesisFile": "../genesis/genesis.alonzo.json"},
+          open(t + "/wb/node0/config-byron.json", "w"))
+# Fully-real workbench config: the byron file PLUS the all-zero
+# Test*HardForkAtEpoch schedule proving the chain born past Byron.
+wb = {"ShelleyGenesisFile": "../genesis/genesis.shelley.json",
+      "ConwayGenesisFile": "../genesis/genesis.conway.json",
+      "ByronGenesisFile": "../genesis/genesis.byron.json",
+      "AlonzoGenesisFile": "../genesis/genesis.alonzo.json",
+      "TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+      "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+      "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0}
+json.dump(wb, open(t + "/wb/node0/config-wb.json", "w"))
+json.dump({"Producers": [{"addr": "10.0.0.1", "port": 3001, "valency": 1},
+                         {"addr": "10.0.0.2", "port": 3002, "valency": 1}]},
+          open(t + "/wb/node0/topology.json", "w"))
+# P2P shape per the nixos service newTopology: localRoots (trustable, so the
+# node starts with empty bootstrapPeers handling), publicRoots, bootstrapPeers
+# [{address,port}] (may be an SRV name without port upstream; here host:port),
+# plus useLedgerAfterSlot.
+json.dump({"localRoots": [{"accessPoints": [{"address": "10.0.0.3", "port": 3003}],
+                           "advertise": False, "valency": 1, "trustable": True}],
+           "publicRoots": [{"accessPoints": [{"address": "10.0.0.4", "port": 3004}],
+                            "advertise": False}],
+           "bootstrapPeers": [{"address": "10.0.0.9", "port": 3009}],
+           "useLedgerAfterSlot": 100000},
+          open(t + "/wb/node0/topology-p2p.json", "w"))
+# Shared ONE-translator fixtures: mixed Producers + P2P (10.0.0.2:3002 is a
+# dup across shapes -> merged once), and one malformed entry each.
+json.dump({"Producers": [{"addr": "10.0.0.1", "port": 3001, "valency": 1},
+                         {"addr": "10.0.0.2", "port": 3002, "valency": 1}],
+           "localRoots": [{"accessPoints": [{"address": "10.0.0.2", "port": 3002},
+                                            {"address": "10.0.0.3", "port": 3003}],
+                           "advertise": False, "valency": 2}],
+           "publicRoots": [{"accessPoints": [{"address": "10.0.0.4", "port": 3004}],
+                            "advertise": False}]},
+          open(t + "/wb/node0/topology-mixed.json", "w"))
+json.dump({"Producers": [{"addr": "10.0.0.1", "valency": 1}]},
+          open(t + "/wb/node0/topology-bad-producer.json", "w"))
+json.dump({"localRoots": [{"accessPoints": [{"address": "10.0.0.7"}]}]},
+          open(t + "/wb/node0/topology-bad-p2p.json", "w"))
+env = {"type": "KesSigningKeyShelley", "description": "", "cborHex": "00"}
+json.dump([[dict(env, type="OperationalCert"),
+            dict(env, type="VrfSigningKey"),
+            dict(env, type="KesSigningKey")],
+           [dict(env, type="OperationalCert"),
+            dict(env, type="VrfSigningKey"),
+            dict(env, type="KesSigningKey")]], open(t + "/bulk.json", "w"))
+EOF
+echo KES >"$T/wb/genesis/pools-keys/pool1/kes.skey"
+echo VRF >"$T/wb/genesis/pools-keys/pool1/vrf.skey"
+echo OPCERT >"$T/wb/genesis/pools-keys/pool1/opcert.cert"
+
+NODE0="$T/wb/node0"
+cd "$NODE0"
+
+# 0. the magic source: shelley genesis networkMagic (no --testnet-magic passed anywhere below)
+if python3 -c "import json,sys; sys.exit(0 if json.load(open('$T/wb/genesis/genesis.shelley.json'))['networkMagic'] == 42 else 1)"; then
+  ok "genesis-networkMagic (magic lives in genesis, not argv)"
+else
+  bad "genesis-networkMagic (magic lives in genesis, not argv)" "networkMagic != 42"
+fi
+
+# 1. relay shape (peers, no pool keys, non-P2P topology): REFUSED. Bean cannot
+# follow as a pure relay on a snapshot-less net (per-peer validators need a
+# snapshot seed or the from-genesis producer seed), so the shim rejects the
+# keyless peered mapping up front instead of emitting an argv that fails
+# closed at boot. Workbench relays stay on cardano-node; every bean node is a
+# producer (see bulk-creds, producer-triple).
+expect_reject "relay-keyless-refused (pure relay needs cardano-node)" \
+  "cannot follow as a pure relay" \
+  --config config.json --database-path db --topology topology.json --port 3001 --socket-path node.socket
+# Refusal writes nothing: no db/bean, no staged files (role gate runs before
+# any filesystem write).
+if [[ -e db/bean ]]; then bad "relay-keyless-refused-writes-nothing" "db/bean exists after a refused mapping"; else ok "relay-keyless-refused-writes-nothing"; fi
+# Agent-socket-only peered mapping: generic refusal, and no "dropped pool
+# keys" wording (nothing was dropped — the agent socket is not staged).
+expect_reject "agent-only-keyless-refused (no dropped-keys wording)" \
+  "not a substitute for staged pool keys" \
+  --config config.json --database-path db --topology topology.json --port 3001 --socket-path node.socket \
+  --shelley-kes-agent-socket /tmp/ipc.sock
+if BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json --database-path db --topology topology.json --port 3001 --socket-path node.socket --shelley-kes-agent-socket /tmp/ipc.sock 2>"$T/agent-err.log" >/dev/null; then
+  bad "agent-only-no-dropped-wording" "expected exit 2"
+elif grep -q "drops pool keys\|dropped the given pool keys" "$T/agent-err.log"; then
+  bad "agent-only-no-dropped-wording" "false dropped-keys wording: $(cat "$T/agent-err.log")"
+else
+  ok "agent-only-no-dropped-wording"
+fi
+
+# 1b. the real-shape AlonzoGenesisFile is accepted with an ignored-warning.
+# Own keyed invocation (the relay case now rejects at argv assembly, after
+# config load — so the warning is printed first — and the keyed run proves it).
+alonzo_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1b "$WRAP" --config config-wb.json \
+  --database-path db --topology topology.json --port 3001 --socket-path node.socket \
+  --bulk-credentials-file "$T/bulk.json" 2>"$T/alonzo-err.log" >/dev/null || alonzo_rc=$?
+if (( alonzo_rc == 0 )) && grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
+  ok "alonzo-ignored-warning"
+else
+  bad "alonzo-ignored-warning" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+fi
+
+# 2. producer file triple (workbench ../genesis/pools-keys/poolN layout) -> --producer --pool-keys dir.
+# No --topology: peerless, so --target is the magic-only peerless:<magic> form (never a self-dial).
+expect_argv "producer-triple" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket db/bean/node.socket --target peerless:42 --producer --pool-keys db/bean/pool-keys/p0" \
+  --config config.json --database-path db --port 3001 \
+  --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey \
+  --shelley-vrf-key ../genesis/pools-keys/pool1/vrf.skey \
+  --shelley-operational-certificate ../genesis/pools-keys/pool1/opcert.cert
+
+# 3. P2P topology shape: accessPoints merge to --peers. bootstrapPeers
+# [{address,port}] are recorded but NOT merged (current translator reads
+# accessPoints only; whether bootstrap peers belong in --peers is a
+# translator decision, out of scope for this fixture suite).
+expect_reject "p2p-topology-keyless-refused (pure relay needs cardano-node)" \
+  "cannot follow as a pure relay" \
+  --config config.json --database-path db --topology topology-p2p.json --port 3001
+# P2P-only shape on a KEYED producer: bootstrapPeers stay UNMERGED (the
+# translator reads only accessPoints/localRoots) and the first accessPoint
+# becomes --target. This pins that refusal-era P2P handling is unchanged:
+# no bootstrapPeers in, none out.
+expect_argv "p2p-topology-keyed (bootstrapPeers NOT merged)" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket db/bean/node.socket --peers 10.0.0.3:3003\\,10.0.0.4:3004 --target 10.0.0.3:3003:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology-p2p.json --port 3001 \
+  --bulk-credentials-file "$T/bulk.json"
+if python3 -c "import json; assert json.load(open('topology-p2p.json'))['bootstrapPeers'] == [{'address': '10.0.0.9', 'port': 3009}]"; then
+  ok "p2p-bootstrapPeers-shape (fixture carries real bootstrapPeers)"
+else
+  bad "p2p-bootstrapPeers-shape (fixture carries real bootstrapPeers)" "topology-p2p.json lost its bootstrapPeers"
+fi
+
+# 4. bulk credentials -> two PoolKeys dirs (peerless too: no --topology, so peerless:<magic>)
+expect_argv "bulk-creds" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket db/bean/node.socket --target peerless:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --port 3001 --bulk-credentials-file "$T/bulk.json"
+if [[ -f "db/bean/pool-keys/p1/kes.skey" && -f "db/bean/pool-keys/p0/opcert.cert" ]]; then
+  ok "bulk-files-staged"
+else
+  bad "bulk-files-staged" "PoolKeys files missing under db/bean/pool-keys"
+fi
+
+# 5. run-from-other-directory: genesis pointers resolve relative to the
+# CONFIG FILE dir (not the CWD), so launching from anywhere stages the
+# config's own genesis. State still lands under the (CWD-relative)
+# --database-path.
+cd "$T"
+expect_argv "config-relative-genesis (run from other directory)" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis wb/node0/db/bean/shelley-genesis.json --db-dir wb/node0/db/bean --listen 3001 --socket wb/node0/node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys wb/node0/db/bean/pool-keys/p0\\,wb/node0/db/bean/pool-keys/p1" \
+  --config wb/node0/config.json --database-path wb/node0/db \
+  --topology wb/node0/topology.json --port 3001 --socket-path wb/node0/node.socket \
+  --bulk-credentials-file "$T/bulk.json"
+cd "$NODE0"
+
+# 6. NON-EMPTY ByronGenesisFile without a schedule proving it vestigial
+# (config names the existing ../genesis/genesis.byron.json, no
+# Test*HardForkAtEpoch keys) -> clean reject, exit 2.
+expect_reject "byron-genesis-real-shape" "bean has no Byron era" \
+  --config config-byron.json --database-path db --port 3001
+
+# 6b. Fully-real workbench config: the byron file PLUS the all-zero
+# Test*HardForkAtEpoch schedule (chain born past Byron) -> accepted with
+# a vestigial warning; same peered-producer shape as the other keyed goldens.
+expect_argv "byron-vestigial-accepted" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config-wb.json --database-path db --topology topology.json --port 3001 --socket-path node.socket \
+  --bulk-credentials-file "$T/bulk.json"
+if grep -q "born past Byron" "$T/stderr.log"; then
+  ok "byron-vestigial-warning"
+else
+  bad "byron-vestigial-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 6c. --testnet-magic must match the genesis networkMagic when both given.
+expect_reject "testnet-magic-conflict" "conflicts with shelley genesis networkMagic" \
+  --config config.json --database-path db --port 3001 --testnet-magic 43
+expect_argv "testnet-magic-match" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --testnet-magic 42 --bulk-credentials-file "$T/bulk.json"
+
+# 7. +RTS args (real workbench appends rtsArgs AFTER every flag; here the
+# defaults from cardano-node-service.nix) are consumed + IGNORED with a
+# warning (bean runs on the JVM: no GHC runtime) — same peered-producer argv
+# as the other keyed goldens.
+expect_argv "rts-args-ignored" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N2 -I0 -A16m -qg1 -qb1 --disable-delayed-os-memory-return -RTS
+if grep -qF "+RTS ... -RTS ignored" "$T/stderr.log"; then
+  ok "rts-ignored-warning"
+else
+  bad "rts-ignored-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 8-12. clean rejects (exit 2)
+expect_reject "unknown-flag" "unknown flag: --bogus-xyz" \
+  --config config.json --database-path db --bogus-xyz 1
+expect_reject "byron-key" "bean has no Byron era" \
+  --config config.json --database-path db --byron-signing-key ../genesis/pools-keys/pool1/kes.skey
+expect_reject "deprecated-signing-key" "bean has no Byron era" \
+  --config config.json --database-path db --signing-key ../genesis/pools-keys/pool1/kes.skey
+expect_reject "missing-config" "--config is required" --database-path db
+expect_reject "incomplete-triple" "producer triple incomplete" \
+  --config config.json --database-path db --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey
+
+# 13. deterministic --listen: same db path -> same port, in range, no --port
+a="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=aa "$WRAP" --config config.json --database-path db 2>/dev/null)" || true
+b="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=bb "$WRAP" --config config.json --database-path db 2>/dev/null)" || true
+pa="$(printf '%s' "$a" | grep -o -- '--listen [0-9]*' | cut -d' ' -f2 || true)"
+pb="$(printf '%s' "$b" | grep -o -- '--listen [0-9]*' | cut -d' ' -f2 || true)"
+if [[ -n "$pa" && "$pa" == "$pb" ]] && (( pa >= 30001 && pa <= 50000 )); then
+  ok "deterministic-listen ($pa)"
+else
+  bad "deterministic-listen" "run1=$pa run2=$pb (want equal, 30001..50000)"
+fi
+
+# 14. genesis siblings staged under FIXED names
+if cmp -s "$T/wb/genesis/genesis.shelley.json" "db/bean/shelley-genesis.json" \
+  && cmp -s "$T/wb/genesis/genesis.conway.json" "db/bean/conway-genesis.json"; then
+  ok "genesis-siblings"
+else
+  bad "genesis-siblings" "staged genesis files missing or mismatched"
+fi
+
+# 15. --non-producing-node drops producer keys
+out=""; BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json --database-path db --port 3001 \
+  --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey \
+  --shelley-vrf-key ../genesis/pools-keys/pool1/vrf.skey \
+  --shelley-operational-certificate ../genesis/pools-keys/pool1/opcert.cert \
+  --non-producing-node >"$T/np.out" 2>/dev/null || true
+out="$(cat "$T/np.out")"
+if [[ -n "$out" && "$out" != *"--producer"* ]]; then ok "non-producing-relay"; else bad "non-producing-relay" "$out"; fi
+
+# 15b. --non-producing-node with keys on a PEERED net: the keys are dropped by
+# the flag, so the mapping is keyless peered and refused with the specific
+# message (not the generic relay message).
+expect_reject "non-producing-peered-refused (keys dropped by flag)" \
+  "drops pool keys" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey \
+  --shelley-vrf-key ../genesis/pools-keys/pool1/vrf.skey \
+  --shelley-operational-certificate ../genesis/pools-keys/pool1/opcert.cert \
+  --non-producing-node
+
+# 16. era mismatch exits 2: a pre-Conway genesis (major 2 -> Shelley) is
+# refused, and a fork schedule with post-epoch-0 entries is refused even
+# when no Byron file is present (the boot models no hard-fork transitions).
+mkdir -p "$T/era/genesis"
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+g = json.load(open(t + "/wb/genesis/genesis.shelley.json"))
+g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 2, "minor": 0}
+json.dump(g, open(t + "/era/genesis/shelley-genesis.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json"},
+          open(t + "/era/config.json", "w"))
+g10 = json.load(open(t + "/wb/genesis/genesis.shelley.json"))
+g10.setdefault("protocolParams", {})["protocolVersion"] = {"major": 10, "minor": 0}
+import os
+os.makedirs(t + "/era10/genesis", exist_ok=True)
+json.dump(g10, open(t + "/era10/genesis/shelley-genesis.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json",
+           "TestShelleyHardForkAtEpoch": 5, "TestAllegraHardForkAtEpoch": 0,
+           "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+           "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0},
+          open(t + "/era10/config.json", "w"))
+EOF
+expect_reject "era-mismatch-shelley" "boots Conway/Dijkstra-born chains only" \
+  --config "$T/era/config.json" --database-path "$T/era/db" --port 3001
+expect_reject "fork-schedule-nonzero-no-byron" "born at epoch 0 only" \
+  --config "$T/era10/config.json" --database-path "$T/era10/db" --port 3001
+
+# 17. DijkstraGenesisFile is read from --config and staged under the bean
+# fixed name; a Dijkstra genesis passes --leios. A dangling pointer fails.
+mkdir -p "$T/dij/genesis"
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+g = json.load(open(t + "/wb/genesis/genesis.shelley.json"))
+g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 12, "minor": 0}
+json.dump(g, open(t + "/dij/genesis/shelley-genesis.json", "w"))
+# The dijkstra document lives OUTSIDE the shelley genesis dir on purpose: only
+# the --config DijkstraGenesisFile pointer finds it (no sibling fallback).
+json.dump({"dijkstra": True}, open(t + "/dij/dijkstra-d48912.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json",
+           "DijkstraGenesisFile": "dijkstra-d48912.json",
+           "TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+           "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+           "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0,
+           "TestDijkstraHardForkAtEpoch": 0},
+          open(t + "/dij/config.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json",
+           "DijkstraGenesisFile": "genesis/missing-dijkstra.json"},
+          open(t + "/dij/config-dangling.json", "w"))
+EOF
+dij_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/db" --port 3001 2>"$T/stderr.log")" || dij_rc=$?
+dij_rc="${dij_rc-0}"
+if (( dij_rc == 0 )) && [[ "$dij_out" == *"--leios"* ]] \
+  && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json"; then
+  ok "dijkstra-staged-fixed-name (+ --leios)"
+else
+  bad "dijkstra-staged-fixed-name (+ --leios)" "exit=$dij_rc out=$dij_out"
+fi
+expect_reject "dijkstra-dangling-pointer" "DijkstraGenesisFile not found" \
+  --config "$T/dij/config-dangling.json" --database-path "$T/dij/db2" --port 3001
+
+# 18. the run manifest is valid JSON and records BEAN_COMPAT_RUN_ID (env,
+# never heredoc interpolation).
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=manifest-probe "$WRAP" \
+  --config config.json --database-path "$T/manifest-db" --port 3001 \
+  >/dev/null 2>&1 || true
+if python3 - "$T/manifest-db/bean/manifest.json" <<'EOF'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m.get("runId") == "manifest-probe", m
+assert m.get("magic") == "42", m
+EOF
+then
+  ok "manifest-runId (env-passed, valid JSON)"
+else
+  bad "manifest-runId (env-passed, valid JSON)" "manifest missing or runId wrong"
+fi
+
+# 19. split-db refusal inspects the immutable path itself (not <path>/immutable).
+mkdir -p "$T/split/imm" "$T/split/vol" "$T/split2/imm" "$T/split2/vol"
+printf 'chunk' >"$T/split/imm/00000.chunk"
+expect_reject "split-db-immutable-inspected" "holds a cardano-node chain store" \
+  --config config.json --immutable-database-path "$T/split/imm" \
+  --volatile-database-path "$T/split/vol" --port 3001
+if BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json \
+  --immutable-database-path "$T/split2/imm" --volatile-database-path "$T/split2/vol" \
+  --port 3001 >"$T/split2.out" 2>"$T/stderr.log"; then
+  if grep -q "unified store rooted at the immutable path" "$T/stderr.log"; then
+    ok "split-db-fresh-accepted"
+  else
+    bad "split-db-fresh-accepted" "unified-store warning missing: $(cat "$T/stderr.log")"
+  fi
+else
+  bad "split-db-fresh-accepted" "fresh split paths refused"
+fi
+
+# 20-22. supervised-path lifecycle with the committed fake cardano-cli
+# fixture (live bean replaced by tiny fakes; tip poll 1 s).
+mkdir -p "$T/fakes"
+ln -sf "$(dirname "$WRAP")/fake-cardano-cli.sh" "$T/fakes/cardano-cli"
+# Fake beans sleep in the background and wait, so a trapped SIGTERM runs
+# promptly: with a foreground `sleep`, bash defers the trap until sleep
+# exits and the bean would outlive the wrapper (stray process, late marker).
+cat >"$T/fake-bean-fire.sh" <<'EOF'
+#!/usr/bin/env bash
+sleep 15 & SLEEP_PID=$!
+trap 'kill "$SLEEP_PID" 2>/dev/null; exit 143' TERM
+wait "$SLEEP_PID"
+exit 7
+EOF
+cat >"$T/fake-bean-term.sh" <<'EOF'
+#!/usr/bin/env bash
+sleep 15 & SLEEP_PID=$!
+trap 'touch "$MARKER"; kill "$SLEEP_PID" 2>/dev/null; exit 143' TERM
+wait "$SLEEP_PID"
+EOF
+cat >"$T/fake-bean-nap.sh" <<'EOF'
+#!/usr/bin/env bash
+sleep 4
+EOF
+chmod +x "$T/fake-bean-fire.sh" "$T/fake-bean-term.sh" "$T/fake-bean-nap.sh"
+
+# 20. the tip watcher firing the stop exits 0, not 143 (bean dies of SIGTERM).
+rc20=0
+FAKE_TIP_SLOT=100 BEAN_BIN="$T/fake-bean-fire.sh" PATH="$T/fakes:$PATH" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 \
+  "$WRAP" --config config.json --database-path "$T/watch-db" --port 3001 \
+  --shutdown-on-slot-synced 50 >"$T/watch.out" 2>"$T/watch.err" || rc20=$?
+if (( rc20 == 0 )); then ok "tip-watcher-exit-0"; else bad "tip-watcher-exit-0" "exit=$rc20 (want 0)"; fi
+
+# 21. an outer SIGTERM is forwarded to bean; the wrapper exits 143.
+export MARKER="$T/bean-got-term"
+rm -f "$MARKER"
+FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-term.sh" PATH="$T/fakes:$PATH" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" \
+  "$WRAP" --config config.json --database-path "$T/sig-db" --port 3001 \
+  --shutdown-on-block-synced 999999 >"$T/sig.out" 2>"$T/sig.err" &
+WPID=$!
+# Wait for the wrapper to reach launch (the manifest is written just before
+# bean starts), then give bean a moment to arm its SIGTERM trap — a fixed
+# sleep flakes under load.
+launched=0
+for _i in $(seq 1 150); do
+  if [[ -f "$T/sig-db/bean/manifest.json" ]]; then launched=1; break; fi
+  kill -0 "$WPID" 2>/dev/null || break
+  sleep 0.1
+done
+sleep 1
+if (( launched )) && kill -0 "$WPID" 2>/dev/null; then kill -TERM "$WPID" || true; fi
+if (( ! launched )); then bad "sigterm-forwarded" "wrapper never reached launch"; fi
+rc21=0; wait "$WPID" || rc21=$?
+kill -TERM "$WPID" 2>/dev/null || true
+if [[ -f "$MARKER" ]]; then ok "sigterm-forwarded"; else bad "sigterm-forwarded" "bean never saw SIGTERM"; fi
+if (( rc21 == 143 )); then ok "sigterm-wrapper-143"; else bad "sigterm-wrapper-143" "exit=$rc21 (want 143)"; fi
+unset MARKER
+
+# 21a. external TERM waits for a slow-shutting-down bean: the trapped wait(1)
+# used to return 143 at once, so the shim exited before bean finished (B1).
+# The shim must outlive bean (bean's stop marker exists by the time the shim
+# exits, after ~3 s) and still exit 143. Watcher-fired stops stay 0 (case 20
+# pins that side).
+cat >"$T/fake-bean-slow.sh" <<'EOF'
+#!/usr/bin/env bash
+trap 'sleep 3; kill "$SLEEP_PID" 2>/dev/null; touch "$DONE"; exit 143' TERM
+sleep 15 & SLEEP_PID=$!
+wait "$SLEEP_PID"
+EOF
+chmod +x "$T/fake-bean-slow.sh"
+export DONE="$T/bean-stopped"
+rm -f "$DONE"
+FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-slow.sh" PATH="$T/fakes:$PATH" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" \
+  "$WRAP" --config config.json --database-path "$T/slow-db" --port 3001 \
+  --shutdown-on-block-synced 999999 >"$T/slow.out" 2>"$T/slow.err" &
+SPID=$!
+launched=0
+for _i in $(seq 1 150); do
+  if [[ -f "$T/slow-db/bean/manifest.json" ]]; then launched=1; break; fi
+  kill -0 "$SPID" 2>/dev/null || break
+  sleep 0.1
+done
+sleep 1
+if (( launched )) && kill -0 "$SPID" 2>/dev/null; then kill -TERM "$SPID" || true; fi
+if (( ! launched )); then bad "slow-term-shim-outlives-bean" "wrapper never reached launch"; fi
+rc21b=0; START="$SECONDS"; wait "$SPID" || rc21b=$?
+ELAPSED=$((SECONDS - START))
+kill -TERM "$SPID" 2>/dev/null || true
+if [[ -f "$DONE" ]] && (( ELAPSED >= 2 )); then
+  ok "slow-term-shim-outlives-bean (bean stopped first, shim waited ${ELAPSED}s)"
+else
+  bad "slow-term-shim-outlives-bean" "shim exited rc=$rc21b before slow bean stopped (elapsed ${ELAPSED}s)"
+fi
+if (( rc21b == 143 )); then ok "slow-term-wrapper-143"; else bad "slow-term-wrapper-143" "exit=$rc21b (want 143)"; fi
+unset DONE
+
+# 21b. bean ignores SIGTERM: the trap records the TERM request, the bean keeps
+# sleeping past the grace period, and the shim escalates to SIGKILL. Wrapper
+# exits 137 (killed), not 143; the GOTTERM marker proves bean saw the TERM
+# and ignored it (nothing deadlocks a benchmark slot). The unreachable block
+# target keeps the wrapper supervised: without any --shutdown-* flag the
+# launch execs the bean directly and no shim exists to escalate.
+cat >"$T/fake-bean-deaf.sh" <<'EOF'
+#!/usr/bin/env bash
+# A trapped TERM interrupts wait(1) at once, so a bare `wait` would exit the
+# bean right away and the shim would never reach its KILL escalation. Re-wait
+# until the sleeper is gone: the bean genuinely keeps sleeping past the grace
+# period, which is the oracle this case pins.
+trap 'touch "$GOTTERM"' TERM
+sleep 30 & SLEEP_PID=$!
+while kill -0 "$SLEEP_PID" 2>/dev/null; do wait "$SLEEP_PID" || true; done
+EOF
+chmod +x "$T/fake-bean-deaf.sh"
+export GOTTERM="$T/bean-got-term"
+rm -f "$GOTTERM"
+FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-deaf.sh" PATH="$T/fakes:$PATH" \
+  BEAN_COMPAT_TERM_GRACE_SECONDS=4 BEAN_COMPAT_TIP_POLL_SECONDS=1 GOTTERM="$GOTTERM" \
+  "$WRAP" --config config.json --database-path "$T/deaf-db" --port 3001 \
+  --shutdown-on-block-synced 999999 >"$T/deaf.out" 2>"$T/deaf.err" &
+DSPID=$!
+dlaunched=0
+for _i in $(seq 1 150); do
+  if [[ -f "$T/deaf-db/bean/manifest.json" ]]; then dlaunched=1; break; fi
+  kill -0 "$DSPID" 2>/dev/null || break
+  sleep 0.1
+done
+# The manifest proves the wrapper reached launch, not that the bean armed its
+# TERM trap yet (same arming delay as case 21): without it a TERM in the gap
+# kills the un-trapped bean and the escalation path is never exercised.
+sleep 1
+if (( dlaunched )) && kill -0 "$DSPID" 2>/dev/null; then kill -TERM "$DSPID" || true; fi
+if (( ! dlaunched )); then bad "term-grace-kill-escalation" "wrapper never reached launch"; fi
+rc21c=0; START=$SECONDS; wait "$DSPID" || rc21c=$?
+DELAPSED=$((SECONDS - START))
+kill -TERM "$DSPID" 2>/dev/null || true
+if (( rc21c == 137 )) && [[ -f "$GOTTERM" ]] && (( DELAPSED >= 3 )) && (( DELAPSED < 30 )); then
+  ok "term-grace-kill-escalation (ignored TERM -> KILL, exit 137 in ${DELAPSED}s)"
+else
+  bad "term-grace-kill-escalation" "exit=$rc21c (want 137), gotterm=$([ -f "$GOTTERM" ] && echo yes || echo no), elapsed=${DELAPSED}s"
+fi
+unset GOTTERM
+
+# 22. consecutive tip failures warn (Dijkstra silent-fail hint), then the
+# wrapper still reports the bean's own exit.
+rc22=0
+FAKE_TIP_FAIL=1 BEAN_COMPAT_TIP_FAIL_WARN=2 BEAN_COMPAT_TIP_POLL_SECONDS=1 \
+  BEAN_BIN="$T/fake-bean-nap.sh" PATH="$T/fakes:$PATH" \
+  "$WRAP" --config config.json --database-path "$T/tipfail-db" --port 3001 \
+  --shutdown-on-slot-synced 50 >"$T/tipfail.out" 2>"$T/tipfail.err" || rc22=$?
+if (( rc22 == 0 )) && grep -q "times consecutively" "$T/tipfail.err" \
+  && grep -q "bean-wallet" "$T/tipfail.err"; then
+  ok "tip-fail-warning"
+else
+  bad "tip-fail-warning" "exit=$rc22 stderr: $(cat "$T/tipfail.err")"
+fi
+
+# 22b. --shutdown-ipc fires on fd EOF and the wrapper exits 0. A regular file
+# at EOF makes read(1) fail at once (no fifo self-deadlock: the watcher
+# subshell would inherit a fifo's write end and block forever), which
+# exercises the watcher-fire path and the watcher-fired-exit-0 mapping with
+# the fake bean dying of the watcher's SIGTERM.
+: >"$T/ipc-eof"
+exec {IPCF}<"$T/ipc-eof"
+FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-fire.sh" PATH="$T/fakes:$PATH" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 \
+  "$WRAP" --config config.json --database-path "$T/ipc-db" --port 3001 \
+  --shutdown-ipc "$IPCF" >"$T/ipc.out" 2>"$T/ipc.err" &
+IPCPID=$!
+launched=0
+for _i in $(seq 1 150); do
+  if [[ -f "$T/ipc-db/bean/manifest.json" ]]; then launched=1; break; fi
+  kill -0 "$IPCPID" 2>/dev/null || break
+  sleep 0.1
+done
+rc25=0; wait "$IPCPID" || rc25=$?
+# NB: plain `exec {IPCF}<&- 2>/dev/null` would permanently redirect THIS
+# shell's stderr to /dev/null (bare exec applies redirections persistently).
+# Subshell contains it.
+exec {IPCF}<&-
+if (( ! launched )); then bad "ipc-watcher-exit-0" "wrapper never reached launch"; fi
+if (( rc25 == 0 )); then ok "ipc-watcher-exit-0"; else bad "ipc-watcher-exit-0" "exit=$rc25 (want 0)"; fi
+
+# 23. resolve semantics (moved from wb-boot-contract-test.sh section F):
+# the shim ALWAYS emits --target with an EXPLICIT magic — host:port:magic
+# for seeded producer shapes, the peerless:<magic> form (w-peerless) with no
+# --peers — so no emitted argv boots into NetworkTarget.resolve's
+# unknown-network throw (resolve knows only preview/preprod/mainnet/leios;
+# a bare devnet label without targetSpec throws). Asserted across the keyed
+# producer and peerless shapes: every argv carries --target with the
+# genesis magic (42) somewhere in the target token. The keyless relay shape
+# is refused up front (pure relay needs cardano-node, test 1).
+for shape_args in \
+  "producer|--config config.json --database-path db --topology topology.json --port 3001 --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey --shelley-vrf-key ../genesis/pools-keys/pool1/vrf.skey --shelley-operational-certificate ../genesis/pools-keys/pool1/opcert.cert" \
+  "peerless|--config config.json --database-path db --port 3001"; do
+  shape="${shape_args%%|*}"; argv_args="${shape_args#*|}"
+  # shellcheck disable=SC2086
+  out=""; BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" $argv_args >"$T/resolve.out" 2>/dev/null || true
+  out="$(cat "$T/resolve.out")"
+  if [[ "$out" == *"--target "*":42"* ]]; then ok "resolve-semantics-$shape (--target with explicit magic 42)"; else bad "resolve-semantics-$shape (--target with explicit magic 42)" "$out"; fi
+done
+# The seeded keyed producer must emit the exact first-peer target.
+if BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json --database-path db --topology topology.json --port 3001 --shelley-kes-key ../genesis/pools-keys/pool1/kes.skey --shelley-vrf-key ../genesis/pools-keys/pool1/vrf.skey --shelley-operational-certificate ../genesis/pools-keys/pool1/opcert.cert >"$T/resolve-producer.out" 2>/dev/null; then
+  out="$(cat "$T/resolve-producer.out")"
+else
+  out="WRAPPER-FAILED"
+fi
+if [[ "$out" == *"--target 10.0.0.1:3001:42 "* || "$out" == *"--target 10.0.0.1:3001:42" ]]; then ok "resolve-semantics-producer-exact-target"; else bad "resolve-semantics-producer-exact-target" "$out"; fi
+expect_reject "resolve-semantics-relay-refused (keyless peered)" \
+  "cannot follow as a pure relay" \
+  --config config.json --database-path db --topology topology.json --port 3001 --socket-path node.socket
+
+# 24. ONE translator: always-P2P merge + fail-closed malformed policy, pinned
+# in BOTH entry points on the shared topology-mixed.json fixture. The
+# translator-owned fragments (--peers CSV, --target first:magic) must be
+# identical from both entry points; the surrounding argv differs by
+# construction (per-run staging roots live in different places).
+BWRAP="$(cd "$(dirname "$WRAP")" && pwd)/../bean-bwrap.sh"
+MIXED_PEERS="10.0.0.1:3001,10.0.0.2:3002,10.0.0.3:3003,10.0.0.4:3004"
+expect_argv "p2p-merge-mixed (keyed producer: merged peers + keys)" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket db/bean/node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002\\,10.0.0.3:3003\\,10.0.0.4:3004 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology-mixed.json --port 3001 \
+  --bulk-credentials-file "$T/bulk.json"
+expect_reject "malformed-producer" "lacks addr/port" \
+  --config config.json --database-path db --topology topology-bad-producer.json --port 3001
+expect_reject "malformed-p2p" "lacks address/port" \
+  --config config.json --database-path db --topology topology-bad-p2p.json --port 3001
+
+# bean-bwrap.sh on the same shared fixture (relay node dir: genesis but no
+# keys dir; the malformed cases override the topology so the node dir itself
+# stays untouched).
+NODEMIX="$T/wb/nodemix"
+mkdir -p "$NODEMIX/genesis"
+cp "$T/wb/genesis/genesis.shelley.json" "$NODEMIX/genesis/shelley-genesis.json"
+cp "$T/wb/genesis/genesis.conway.json" "$NODEMIX/genesis/conway-genesis.json"
+cp "$NODE0/topology-mixed.json" "$NODEMIX/topology.json"
+# Keyed producer dir for the cross-entry identity pins: the shim refuses
+# keyless peered mappings, so identity is pinned on translator-owned
+# fragments (--peers/--target) of the same keyed shape on both sides.
+NODEMIXK="$T/wb/nodemixk"
+mkdir -p "$NODEMIXK/genesis" "$NODEMIXK/keys/pool1"
+cp "$T/wb/genesis/genesis.shelley.json" "$NODEMIXK/genesis/shelley-genesis.json"
+cp "$T/wb/genesis/genesis.conway.json" "$NODEMIXK/genesis/conway-genesis.json"
+cp "$NODE0/topology-mixed.json" "$NODEMIXK/topology.json"
+cp "$T/wb/genesis/pools-keys/pool1/kes.skey" \
+  "$T/wb/genesis/pools-keys/pool1/vrf.skey" \
+  "$T/wb/genesis/pools-keys/pool1/opcert.cert" "$NODEMIXK/keys/pool1/"
+
+# bwrap_field <flag> <node-dir> [extra-bwrap-args...]: print the value word
+# following <flag> in the bwrap argv (empty when the flag is absent).
+bwrap_field() {
+  local flag="$1" dir="$2"; shift 2
+  "$BWRAP" --node-dir "$dir" --db-dir "$T/bwrap-db" --socket "$T/bwrap.socket" \
+    --network devnet --magic 42 --listen 3001 --metrics-port 3101 "$@" 2>/dev/null \
+    | awk -v f="$flag" '$0 == f {getline; print; exit}'
+}
+
+# expect_bwrap_reject <name> <want-stderr-fragment> <node-dir> [extra...]:
+# bwrap must exit 2 with the fragment on stderr.
+expect_bwrap_reject() {
+  local name="$1" want="$2" dir="$3"; shift 3
+  local err rc=0
+  err="$("$BWRAP" --node-dir "$dir" --db-dir "$T/bwrap-db" --socket "$T/bwrap.socket" \
+    --network devnet --magic 42 --listen 3001 --metrics-port 3101 "$@" 2>&1 >/dev/null)" || rc=$?
+  if (( rc == 2 )) && [[ "$err" == *"$want"* ]]; then ok "$name"; else
+    bad "$name" "exit=$rc, stderr: $err (want exit 2 containing: $want)"
+  fi
+}
+
+got_peers="$(bwrap_field --peers "$NODEMIX" --seed 10.0.0.1:3001)"
+if [[ "$got_peers" == "$MIXED_PEERS" ]]; then
+  ok "bwrap-p2p-merge"
+else
+  bad "bwrap-p2p-merge" "got:      $got_peers
+expected: $MIXED_PEERS"
+fi
+expect_bwrap_reject "bwrap-malformed-producer" "lacks addr/port" \
+  "$NODEMIX" --topology "$NODE0/topology-bad-producer.json"
+expect_bwrap_reject "bwrap-malformed-p2p" "lacks address/port" \
+  "$NODEMIX" --topology "$NODE0/topology-bad-p2p.json"
+
+# Identical translator-owned fragments from both entry points: the shim
+# --peers CSV (unescaped from the %q dry-run quoting) and --target must
+# equal the bwrap --peers / --target (--seed <first-host:port> names the
+# same upstream the shim derives from the first merged peer). Pinned on a
+# KEYED producer shape on both sides (NODEMIXK keys for bwrap, the bulk file
+# for the shim): the shim refuses keyless peered mappings, so identity can
+# only be pinned on bootable shapes.
+shim_argv="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json \
+  --database-path db --topology topology-mixed.json --port 3001 \
+  --bulk-credentials-file "$T/bulk.json" 2>/dev/null)"
+shim_peers="$(printf '%s' "$shim_argv" | sed -n 's/.*--peers \([^ ]*\).*/\1/p' | tr -d '\\')"
+shim_target="$(printf '%s' "$shim_argv" | sed -n 's/.*--target \([^ ]*\).*/\1/p')"
+bwrap_peers="$(bwrap_field --peers "$NODEMIXK" --seed 10.0.0.1:3001)"
+bwrap_target="$(bwrap_field --target "$NODEMIXK" --seed 10.0.0.1:3001)"
+if [[ -n "$shim_peers" && "$shim_peers" == "$bwrap_peers" ]]; then
+  ok "same-peers-both-entry-points ($shim_peers)"
+else
+  bad "same-peers-both-entry-points" "shim:  $shim_peers
+bwrap: $bwrap_peers"
+fi
+if [[ -n "$shim_target" && "$shim_target" == "$bwrap_target" ]]; then
+  ok "same-target-both-entry-points ($shim_target)"
+else
+  bad "same-target-both-entry-points" "shim:  $shim_target
+bwrap: $bwrap_target"
+fi
+
+# Peerless parity: unseeded, both entry points must emit the SAME magic-only
+# target form (w-peerless) — never a loopback self-dial. The bwrap side uses
+# a topology-less node dir: with topology.json present bwrap would emit
+# (keyless) peers, i.e. not a peerless shape at all.
+NODEMIXP="$T/wb/nodemixp"
+mkdir -p "$NODEMIXP/genesis"
+cp "$T/wb/genesis/genesis.shelley.json" "$NODEMIXP/genesis/shelley-genesis.json"
+cp "$T/wb/genesis/genesis.conway.json" "$NODEMIXP/genesis/conway-genesis.json"
+shim_peerless="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config config.json \
+  --database-path db --port 3001 2>/dev/null | sed -n 's/.*--target \([^ ]*\).*/\1/p')"
+bwrap_peerless="$(bwrap_field --target "$NODEMIXP")"
+if [[ "$shim_peerless" == "peerless:42" && "$bwrap_peerless" == "peerless:42" ]]; then
+  ok "same-peerless-target-both-entry-points (peerless:42)"
+else
+  bad "same-peerless-target-both-entry-points" "shim:  $shim_peerless
+bwrap: $bwrap_peerless (want peerless:42 from both)"
+fi
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

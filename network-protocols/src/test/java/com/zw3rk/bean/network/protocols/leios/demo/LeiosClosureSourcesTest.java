@@ -173,6 +173,39 @@ final class LeiosClosureSourcesTest {
     assertThrows(NullPointerException.class, () -> LeiosClosureSources.of(null, List.of(A)));
   }
 
+  @Test
+  @DisplayName("(+) peerless: an empty ring misses without dialling, never throwing")
+  void emptySourcesMissWithoutDialling() {
+    LeiosClosureSources sources = LeiosClosureSources.of(List.of());
+    assertEquals(0, sources.size());
+
+    // Sweep: no sources, no dials, a miss.
+    RecordingFetcher sweepFetcher = new RecordingFetcher(A);
+    assertFalse(sources.sweep(POINT, 1_000, sweepFetcher));
+    assertTrue(sweepFetcher.dialed.isEmpty(), "an empty ring must not dial");
+
+    // Rotating dialer: floorMod(attempt, 0) would throw — it must return false instead.
+    RecordingFetcher rotatingFetcher = new RecordingFetcher(A);
+    LeiosClosurePuller.Dialer rotating = sources.rotatingDialer(rotatingFetcher);
+    assertFalse(rotating.pull(POINT, 1_000));
+    assertFalse(rotating.pull(POINT, 1_000, 3));
+    assertTrue(rotatingFetcher.dialed.isEmpty(), "an empty ring must not dial");
+
+    // Racing dialer: claiming a wave over zero sources would throw — false instead.
+    AtomicInteger races = new AtomicInteger();
+    LeiosClosurePuller.Dialer racing =
+        sources.racingDialer(
+            (source, point, timeout, connection) -> {
+              races.incrementAndGet();
+              return ClosureFetchOutcome.FETCH_FAILED;
+            },
+            LeiosClosureSources.AttemptObserver.NONE,
+            4);
+    assertFalse(racing.pull(POINT, 1_000));
+    assertFalse(racing.pull(POINT, 1_000, 2));
+    assertEquals(0, races.get(), "an empty ring must not dial");
+  }
+
   // ---------------------------------------------------------------------------------------------
   // 2026-08-30 self-diagnosing fetch: the outcome sweep reports WHO was dialled and HOW it went
   // ---------------------------------------------------------------------------------------------

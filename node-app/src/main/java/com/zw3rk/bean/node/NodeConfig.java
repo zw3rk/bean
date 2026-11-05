@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -483,6 +485,8 @@ public record NodeConfig(
     // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
     // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
+    // --target peerless:<magic> (e.g. peerless:42) names no upstream: the node boots with that
+    // magic and never dials — the peerless workbench node0 shape (no self-dial).
     String targetSpec = null;
     // --admission-mode strict|lenient: how the mempool disposes of an invalid tx. STRICT (default)
     // drops it; LENIENT surfaces it (incl. malformed/invalid) to a passive observer instead of
@@ -818,8 +822,12 @@ public record NodeConfig(
       leiosWire = leios ? LeiosWire.CIP : LeiosWire.NONE;
     }
     if (leios) {
+      // Peerless --leios on a custom label resolves the gate magic from the genesis, mirroring
+      // BootConfigStage (a --target peerless:<magic> spec takes the fromSpec path instead).
       NetworkTarget leiosTarget =
-          targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+          targetSpec != null
+              ? NetworkTarget.fromSpec(targetSpec)
+              : resolveLeiosGateTarget(network, shelleyGenesis);
       refuseLeiosOnPublicNetwork(
           leiosTarget.magic(), isEnvTrue(System.getenv(ALLOW_PUBLIC_NETWORK_LEIOS_ENV)));
     }
@@ -883,6 +891,28 @@ public record NodeConfig(
         leiosMinOfferLead,
         nodeConfigFile,
         txSubmissionLogic);
+  }
+
+  /**
+   * Resolve the --leios gate target: the named network's relay, or — for a custom label — a
+   * magic-only peerless target whose magic is read from the shelley genesis beside the boot. An
+   * unreadable genesis (or none) rethrows the unknown-network refusal; the real genesis error
+   * surfaces later in {@code BootConfigStage}.
+   */
+  private static NetworkTarget resolveLeiosGateTarget(String network, Path shelleyGenesisFile) {
+    try {
+      return NetworkTarget.resolve(network);
+    } catch (IllegalArgumentException unknown) {
+      if (shelleyGenesisFile != null) {
+        try {
+          long magic = ShelleyGenesis.parse(Files.readString(shelleyGenesisFile)).networkMagic();
+          return NetworkTarget.peerless(magic);
+        } catch (Exception unreadable) {
+          // Fall through to the unknown-network refusal below.
+        }
+      }
+      throw unknown;
+    }
   }
 
   /** Whether an env-var value is set to a truthy token (1 / true / yes, case-insensitive). */

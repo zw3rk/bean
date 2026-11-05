@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.SealPolicy;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -267,6 +268,74 @@ final class ChainDbChainReaderTest {
       assertTrue(
           reader.findIntersect(List.of(Point.at(9999, hash(12)))).isEmpty(),
           "a known hash with the wrong slot is not an intersection");
+    }
+  }
+
+  /**
+   * F-intersect liveness hole 2 (+): a from-genesis boot with NOTHING stored yet must still
+   * intersect at an offered origin — on a genesis-rooted network the origin is an ancestor of
+   * every chain. Only the explicitly genesisRooted reader answers.
+   */
+  @Test
+  void emptyGenesisRootedStoreOffersOrigin(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      ChainDbChainReader reader = new ChainDbChainReader(db, false, null, true);
+      Optional<Point> r = reader.findIntersect(List.of(Point.ORIGIN));
+      assertTrue(
+          r.isPresent(), "an empty genesis-rooted store honestly intersects at the origin");
+      assertTrue(r.get().isOrigin());
+      // The flag never invents an intersection: an unoffered origin is still refused.
+      assertTrue(
+          reader.findIntersect(List.of(Point.at(100, hash(0)))).isEmpty(),
+          "an unoffered origin is still refused");
+    }
+  }
+
+  /**
+   * F-intersect liveness hole 2 (−): an empty store that may be snapshot-rooted keeps refusing —
+   * the default (and an explicit {@code false}) stays ADR-0020-strict.
+   */
+  @Test
+  void emptySnapshotRootedStoreStillRefusesOrigin(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      assertTrue(
+          new ChainDbChainReader(db).findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          "an empty snapshot-rooted store must still report IntersectNotFound");
+      assertTrue(
+          new ChainDbChainReader(db, false, null, false)
+                  .findIntersect(List.of(Point.ORIGIN))
+                  .isEmpty(),
+          "explicit genesisRooted=false refuses too");
+    }
+  }
+
+  /**
+   * F-intersect liveness hole 2 (−): the flag rescues ONLY the empty store. A store whose genesis
+   * prefix was front-pruned (history retention) still refuses, even to a genesisRooted reader.
+   */
+  @Test
+  void prunedStoreStillRefusesOriginEvenWhenGenesisRooted(@TempDir Path dir) {
+    // One segment per 10-slot chunk, so pruneBelow can drop the genesis chunk alone.
+    ImmutableDb immutable =
+        new ImmutableDb(dir.resolve("immutable"), new SealPolicy(Long.MAX_VALUE, 10, 0));
+    try (ChainDb db = new ChainDb(immutable, 1)) {
+      for (int i = 0; i < 3; i++) {
+        db.addBlock(block(i)); // slots 0/100/200, rooted at block 0
+      }
+      db.awaitSettled();
+      assertTrue(db.holdsGenesis(), "precondition: the intact store holds genesis");
+      db.pruneBelow(100); // drop the genesis chunk; the first retained block is block 1
+      assertFalse(db.holdsGenesis(), "the pruned store must not hold genesis");
+      assertTrue(db.size() > 0, "the pruned store is non-empty");
+      assertEquals(100L, db.firstSlot().orElseThrow(), "only the genesis chunk was pruned");
+      assertTrue(
+          new ChainDbChainReader(db, false, null, true)
+                  .findIntersect(List.of(Point.ORIGIN))
+                  .isEmpty(),
+          "a pruned store must still refuse the origin even when genesisRooted");
+      assertTrue(
+          new ChainDbChainReader(db).findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          "and the default reader refuses too (unchanged)");
     }
   }
 }

@@ -40,6 +40,7 @@ import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -54,6 +55,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * FullNodeMain}'s name so the log lines are unchanged.
  */
 final class FollowStage {
+
+  // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
   private FollowStage() {}
 
@@ -197,6 +201,19 @@ final class FollowStage {
                   chainDb,
                   basePoint != null ? basePoint : GENESIS_POINT)
               : null;
+      // A keyless relay on a snapshot-less net arrives with a null ledger seed (LedgerStage only
+      // armed the from-genesis nonce engine for producers) and followMultiPeer refused it below.
+      // The engine's inputs are genesis-only — η₀ from the shelley-genesis bytes plus the genesis
+      // epoch schedule/k/f, no keys or pools — so a relay builds the identical seed and its
+      // validators accept exactly the chain a producer forges on.
+      final FromGenesisEpochNonce followGenesisSeed =
+          followGenesisSeed(
+              fromGenesisEpochNonce,
+              snapshotStateBytes,
+              shelleyGenesis,
+              bootConfig.shelleyGenesisFile(),
+              chainDb,
+              !peers.isEmpty());
       followMultiPeer(
           peers,
           target,
@@ -245,9 +262,10 @@ final class FollowStage {
                   : java.util.Set.of(),
               ledgerStateTracker == null ? null : ledgerStateTracker::relaysOf),
           // From-genesis multi-peer seed: on a snapshot-less net (magic-164/leios) the per-peer
-          // validators seed from the producer's own #119 nonce fold + #117 live distribution.
-          // Non-null only when producing from genesis; on the snapshot path both are ignored.
-          fromGenesisEpochNonce,
+          // validators seed from the #119 nonce fold + #117 live distribution — the ledger's own
+          // on the producer path, or the keyless-relay seed resolved above (the identical
+          // genesis-derived engine). On the snapshot path both are ignored.
+          followGenesisSeed,
           shelleyGenesis,
           praos, // K-FPARAM / C-KESGEN: the per-peer validators' f, window and KES bounds
           // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
@@ -276,6 +294,24 @@ final class FollowStage {
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());
+      }
+    } else if (target.isPeerless()) {
+      // Peerless (magic-only, no upstream): no dial. The retired fallback targeted the local
+      // listen endpoint and self-dialled; here nothing is dialled at all. The node keeps serving
+      // its local chain (and forging when producing); park the main thread until shutdown.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🫘 peerless: no upstream for magic "
+              + target.magic()
+              + " on "
+              + network
+              + " — serving the local chain, dialling nothing");
+      try {
+        while (running.get()) {
+          Thread.sleep(1_000);
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
       }
     } else {
       // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
@@ -350,6 +386,33 @@ final class FollowStage {
               .withForensicsRef(localServices.forensicsRef())
               .build());
     }
+  }
+
+  /**
+   * The from-genesis nonce seed the multi-peer follow validates with. The producer path passes
+   * through unchanged (the ledger built the engine); a keyless {@code --peers} node on a
+   * snapshot-less net — null ledger seed, genesis loaded — builds the same engine through {@link
+   * BootServices#buildFromGenesisEpochNonce}, whose inputs are genesis-only (η₀ from the
+   * shelley-genesis bytes, the genesis epoch schedule/k/f; no keys or pools), so the relay's
+   * validators accept exactly the chain a producer forges on. Null everywhere else, so the
+   * snapshot, single-peer/peerless and seedless shapes are untouched (the seedless one still
+   * refuses inside {@code followMultiPeer}).
+   */
+  static FromGenesisEpochNonce followGenesisSeed(
+      FromGenesisEpochNonce ledgerSeed,
+      byte[] snapshotStateBytes,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      Path shelleyGenesisFile,
+      ChainDb chainDb,
+      boolean hasPeers)
+      throws IOException {
+    if (ledgerSeed != null) {
+      return ledgerSeed;
+    }
+    // The builder's first gate is named producerMode (LedgerStage only armed it for producers);
+    // here it arms the identical genesis-derived seed for any peered snapshot-less genesis boot.
+    return BootServices.buildFromGenesisEpochNonce(
+        hasPeers, snapshotStateBytes, shelleyGenesis, shelleyGenesisFile, chainDb);
   }
 
   /**

@@ -186,6 +186,7 @@ final class FinishStage {
             ledgerStateTracker,
             snapshotUtxo,
             peers,
+            target,
             producerMode,
             blockValidator,
             headerMonitor,

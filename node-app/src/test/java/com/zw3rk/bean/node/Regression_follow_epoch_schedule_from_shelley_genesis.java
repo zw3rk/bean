@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -74,11 +76,17 @@ final class Regression_follow_epoch_schedule_from_shelley_genesis {
 
   /** A magic-164-shaped shelley-genesis carrying the given {@code epochLength}. */
   private static Optional<ShelleyGenesis> genesisWithEpochLength(long epochLength) {
+    return genesisWithMagicAndEpochLength(164L, "Testnet", epochLength);
+  }
+
+  /** The same shape with an explicit magic, for the public-magic refusal cases below. */
+  private static Optional<ShelleyGenesis> genesisWithMagicAndEpochLength(
+      long magic, String networkName, long epochLength) {
     Ratio zero = new Ratio(BigInteger.ZERO, BigInteger.ONE);
     return Optional.of(
         new ShelleyGenesis(
-            164L,
-            "Testnet",
+            magic,
+            networkName,
             epochLength,
             1L,
             0.05,
@@ -193,6 +201,39 @@ final class Regression_follow_epoch_schedule_from_shelley_genesis {
   }
 
   /**
+   * A custom (workbench) label with a loaded genesis and no snapshot seed must not crash: there
+   * is no named anchor to contradict the genesis, so the schedule derives from it. The live
+   * failure was {@code IllegalArgumentException("unknown network: devnet")} killing a seeded
+   * follower at startup (exit 70) — the schedule the peerless boot already used.
+   */
+  @Test
+  void anUnrecognisedLabelWithALoadedGenesisDerivesFromTheGenesis() {
+    EpochSchedule schedule =
+        FullNodeMain.followEpochSchedule(
+            false, genesisWithEpochLength(RESPUN_EPOCH_LENGTH), "devnet");
+
+    assertEquals(
+        EpochSchedule.fromGenesis(RESPUN_EPOCH_LENGTH),
+        schedule,
+        "a devnet follower with a loaded genesis follows the genesis schedule, not the table");
+    assertEquals(
+        1L,
+        schedule.epochOf(FIRST_SLOT_OF_EPOCH_1),
+        "…so its epoch-1 boundary matches any producer on the same genesis");
+  }
+
+  /**
+   * …but without a loaded genesis the unknown label still fails closed: nothing to derive from.
+   */
+  @Test
+  void anUnrecognisedLabelWithoutAGenesisStillRefuses() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> FullNodeMain.followEpochSchedule(false, Optional.empty(), "devnet"),
+        "no genesis to derive from ⇒ the unknown label still refuses");
+  }
+
+  /**
    * The guard is an AND, not an OR: a from-genesis seed with no loaded genesis has nothing to
    * derive from, so it must fall back to the table rather than dereference an empty Optional.
    */
@@ -207,5 +248,62 @@ final class Regression_follow_epoch_schedule_from_shelley_genesis {
         EpochSchedule.forNetwork("preview"),
         FullNodeMain.followEpochSchedule(false, Optional.empty(), "preview"),
         "neither seed nor genesis ⇒ the unchanged per-magic schedule");
+  }
+
+  /**
+   * A mistyped public label ("mainet") with the real mainnet genesis must refuse fail-closed
+   * instead of deriving a schedule with no Byron prefix: an unknown label on a public magic is a
+   * typo, never a workbench devnet (those use non-public magics). Both the from-genesis seed and
+   * the unnamed-label fallback refuse — the live symptom went through the seed branch.
+   */
+  @Test
+  void aTypoLabelOnAPublicMagicRefusesInsteadOfDeriving() {
+    Optional<ShelleyGenesis> mainnetGenesis =
+        genesisWithMagicAndEpochLength(764824073L, "Mainnet", 432_000L);
+    for (boolean seed : new boolean[] {false, true}) {
+      IllegalArgumentException thrown =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> FullNodeMain.followEpochSchedule(seed, mainnetGenesis, "mainet"),
+              "unknown label + public magic ⇒ refuse, never fromGenesis (seed=" + seed + ")");
+      assertTrue(
+          thrown.getMessage().contains("mainet"),
+          "the refusal must name the offending label, got: " + thrown.getMessage());
+    }
+  }
+
+  /**
+   * A snapshot boot must refuse too: {@code bootEpochSchedule} takes the genesis clock for an
+   * unknown label without consulting the schedule seam, so the typo would otherwise reach the
+   * snapshot overlay on a Byron-prefix-less schedule.
+   */
+  @Test
+  void aSnapshotBootOnATypoLabelAndPublicMagicRefuses() {
+    Optional<ShelleyGenesis> mainnetGenesis =
+        genesisWithMagicAndEpochLength(764824073L, "Mainnet", 432_000L);
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> FullNodeMain.bootEpochSchedule(true, mainnetGenesis, "mainet"),
+            "snapshot + unknown label + public magic ⇒ refuse before the overlay");
+    assertTrue(
+        thrown.getMessage().contains("mainet"),
+        "the refusal must name the offending label, got: " + thrown.getMessage());
+  }
+
+  /**
+   * Control: a custom label on a non-public magic still derives from the genesis on both paths —
+   * the refusal above fires only on the typo-shaped combination.
+   */
+  @Test
+  void aCustomLabelOnANonPublicMagicStillDerives() {
+    Optional<ShelleyGenesis> devnetGenesis =
+        genesisWithMagicAndEpochLength(42L, "Testnet", RESPUN_EPOCH_LENGTH);
+    for (boolean seed : new boolean[] {false, true}) {
+      assertEquals(
+          EpochSchedule.fromGenesis(RESPUN_EPOCH_LENGTH),
+          FullNodeMain.followEpochSchedule(seed, devnetGenesis, "devnet"),
+          "devnet + magic 42 ⇒ the genesis schedule on either path (seed=" + seed + ")");
+    }
   }
 }

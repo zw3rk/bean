@@ -507,8 +507,9 @@ final class MultiPeerFollowBoot {
   /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
-   * its own {@link PeerHeaderValidator} seeded from the snapshot. Requires a snapshot (the
-   * validators need its nonce/pool/opcert seed). Off the default path — gated on the fork-choice
+   * its own {@link PeerHeaderValidator} seeded from the snapshot — or, on a snapshot-less net,
+   * from the genesis-derived nonce fold (producer or keyless relay). Requires one of the two seeds.
+   * Off the default path — gated on the fork-choice
    * soak (F3). Stage 1: every peer connection now also diffuses (serves our chain + push/pull the
    * shared mempool over the same mux via {@code N2nDuplex}).
    */
@@ -561,10 +562,11 @@ final class MultiPeerFollowBoot {
       // E53: our own relays' peer addresses, never evidence that the network holds our blocks.
       java.util.function.Supplier<java.util.Set<String>> ownRelays,
       // From-genesis multi-peer seed (magic-164/leios): there is NO Mithril snapshot to load the
-      // per-peer validators from, so on a snapshot-less net the seed comes from the producer's own
-      // trusted from-genesis nonce fold (#119) + live pool distribution (#117 CertState) instead —
-      // the SAME state the producer forges over, so the validators accept exactly the chain it
-      // builds on. Non-null only on the snapshot-less producer path; null on the snapshot path.
+      // per-peer validators from, so on a snapshot-less net the seed comes from the trusted
+      // from-genesis nonce fold (#119) + live pool distribution (#117 CertState) instead — the SAME
+      // state the producer forges over, so the validators accept exactly the chain it builds on.
+      // Non-null on any snapshot-less peered boot (FollowStage builds the identical genesis-derived
+      // engine for a keyless relay too); null on the snapshot path.
       FromGenesisEpochNonce fromGenesisSeed,
       Optional<ShelleyGenesis> shelleyGenesis,
       // K-FPARAM / C-KESGEN: the node's one set of Praos constants (the forge's too).
@@ -606,7 +608,8 @@ final class MultiPeerFollowBoot {
       LongFunction<LeiosParams> leiosParamsForEpoch) {
     requireLeiosScheduleWhenW41HeadersAreJudged(leiosParamsForEpoch);
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
-    // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
+    // (magic-164/leios), from the from-genesis nonce fold + live distribution (built by the ledger
+    // for a producer, by FollowStage for a keyless relay — the identical genesis-derived engine).
     final PraosNonces seedNonces;
     final long seedEpoch;
     final Map<String, Long> seedOcert;
@@ -730,8 +733,8 @@ final class MultiPeerFollowBoot {
     } else {
       throw new IllegalStateException(
           "--peers requires either --snapshot (the per-peer header validators are seeded from the"
-              + " snapshot) or the from-genesis producer seed (--producer on a snapshot-less net"
-              + " with --shelley-genesis)");
+              + " snapshot) or the from-genesis seed (a snapshot-less net with --shelley-genesis,"
+              + " producer or keyless relay)");
     }
     // Close the GetCBOR(DebugChainDepState) exposure gap: nonceCheckpointer's folder already holds
     // the real per-issuer op-cert counters for bean's settled chain (seeded from the snapshot's own

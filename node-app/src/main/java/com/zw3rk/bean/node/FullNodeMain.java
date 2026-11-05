@@ -575,6 +575,16 @@ public final class FullNodeMain {
     final DiffusionTracker diffusion = bootStorage.diffusion();
     final Mempool mempool = bootStorage.mempool();
     final ChainDbChainReader reader = bootStorage.reader();
+    // N2N-only reader for the unauthenticated RelayServer below: on a
+    // snapshot-less, unpruned (genesis-rooted) boot it answers ORIGIN for an
+    // empty store, so a fresh peer can intersect at genesis and follow from
+    // block 0. N2C keeps the shared strict reader (ADR-0020), and so does any
+    // snapshot-based or pruned boot.
+    final ChainDbChainReader n2nReader =
+        bootStorage.snapshotStateBytes() == null && cfg.historyRetention() == null
+            ? new ChainDbChainReader(
+                bootStorage.chainDb(), false, bootStorage.announceBuffer(), true)
+            : reader;
     hooks.onStage("local-services");
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
@@ -603,7 +613,7 @@ public final class FullNodeMain {
                 ? new RelayServer(
                     listenPort,
                     target.magic(),
-                    reader,
+                    n2nReader,
                     mempool != null ? new MempoolTxConsumer(mempool) : null,
                     (base, peer) ->
                         new ConsumerTrackingChainReader(
@@ -1243,15 +1253,29 @@ public final class FullNodeMain {
    * follow/forge skew {@code 8a19231de} removed. Refusing the boot keeps the two in agreement and
    * turns an unelectable node into a startup error. An <b>unrecognised</b> network name is
    * unaffected: it has no named anchor to contradict the genesis, and this seam must not introduce
-   * a new crash for it.
+   * a new crash for it — unless the genesis magic is public (see {@link
+   * #refuseUnknownLabelOnPublicMagic}), which marks the label a mistyped public network name.
    */
   static EpochSchedule followEpochSchedule(
       boolean fromGenesisSeedPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
-    if (!(fromGenesisSeedPresent && shelleyGenesis.isPresent())) {
-      return EpochSchedule.forNetwork(network);
+    if (fromGenesisSeedPresent && shelleyGenesis.isPresent()) {
+      requireNoByronPrefixForFromGenesis(network);
+      refuseUnknownLabelOnPublicMagic(network, shelleyGenesis.get());
+      return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
     }
-    requireNoByronPrefixForFromGenesis(network);
-    return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
+    if (shelleyGenesis.isPresent()) {
+      try {
+        return EpochSchedule.forNetwork(network);
+      } catch (IllegalArgumentException unnamedNetwork) {
+        // Custom (workbench) label with a loaded genesis and no named anchor to contradict it:
+        // derive the schedule from the genesis, same as the from-genesis branch above. Named
+        // networks keep the per-magic table. (No Byron-prefix guard is needed here: an
+        // unrecognised label has no named anchor, so there is nothing to contradict.)
+        refuseUnknownLabelOnPublicMagic(network, shelleyGenesis.get());
+        return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
+      }
+    }
+    return EpochSchedule.forNetwork(network);
   }
 
   /**
@@ -1281,6 +1305,10 @@ public final class FullNodeMain {
   static EpochSchedule bootEpochSchedule(
       boolean snapshotPresent, Optional<ShelleyGenesis> shelleyGenesis, String network) {
     if (snapshotPresent && shelleyGenesis.isPresent() && genesisClockOverridesNamedTable(network)) {
+      // The genesis clock path skips the schedule seam below, so the typo-label guard must run
+      // here too: otherwise a snapshot boot on a mistyped public label reaches the overlay on a
+      // Byron-prefix-less schedule before any seam refusal can fire.
+      refuseUnknownLabelOnPublicMagic(network, shelleyGenesis.get());
       return EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength());
     }
     return followEpochSchedule(
@@ -1316,6 +1344,30 @@ public final class FullNodeMain {
         slotMs,
         null,
         eraParamsFromGenesis(genesis));
+  }
+
+  /**
+   * Refuse to derive a schedule for an unrecognised label paired with a public Cardano magic —
+   * that combination is a mistyped public network name (e.g. {@code mainet} with the mainnet
+   * genesis), never a workbench devnet (those use non-public magics). Deriving a Byron-prefix-less
+   * schedule for it would silently boot the wrong posture instead of refusing fail-closed. Known
+   * labels and non-public magics pass through untouched.
+   */
+  static void refuseUnknownLabelOnPublicMagic(String network, ShelleyGenesis genesis) {
+    if (isUnknownNetwork(network) && NetworkTarget.isPublicCardanoMagic(genesis.networkMagic())) {
+      throw new IllegalArgumentException(
+          NetworkTarget.unknownLabelOnPublicMagicMessage(network, genesis.networkMagic()));
+    }
+  }
+
+  /** Whether {@code network} names no schedule in the per-magic table. */
+  private static boolean isUnknownNetwork(String network) {
+    try {
+      EpochSchedule.forNetwork(network);
+      return false;
+    } catch (IllegalArgumentException unknownLabel) {
+      return true;
+    }
   }
 
   /**
@@ -1494,7 +1546,10 @@ public final class FullNodeMain {
    *
    * <ul>
    *   <li><b>Empty chain</b> ({@code chainTip == null}) → {@link Mempool#ORIGIN}, but only when
-   *       every <em>present</em> derived component is also empty. Derived state that has folded
+   *       every <em>present</em> derived component is also empty. A component sitting at {@link
+   *       #GENESIS_POINT} counts as empty: on a snapshot-less boot the live UTxO LSM reports its
+   *       construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
+   *       that folded anything has advanced past that base. Derived state that has folded
    *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
    *       rather than {@code null} because the gate reads {@code null} as "unknown" and would keep
    *       a genesis producer gated forever.
@@ -1516,8 +1571,9 @@ public final class FullNodeMain {
       boolean utxoPresent,
       com.zw3rk.bean.ledger.conway.LedgerPoint utxoPoint) {
     if (chainTip == null) {
-      boolean trackerEmpty = !trackerPresent || trackerPoint == null;
-      boolean utxoEmpty = !utxoPresent || utxoPoint == null;
+      boolean trackerEmpty =
+          !trackerPresent || trackerPoint == null || GENESIS_POINT.equals(trackerPoint);
+      boolean utxoEmpty = !utxoPresent || utxoPoint == null || GENESIS_POINT.equals(utxoPoint);
       return trackerEmpty && utxoEmpty ? Mempool.ORIGIN : null;
     }
     boolean trackerAgrees = !trackerPresent || chainTip.equals(trackerPoint);

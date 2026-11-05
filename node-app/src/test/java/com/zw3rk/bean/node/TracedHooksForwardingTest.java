@@ -35,7 +35,7 @@ final class TracedHooksForwardingTest {
 
   private static BootProbe nullSeamProbe() {
     return new BootProbe(
-        null, null, null, null, List.of(), false, null, null, null);
+        null, null, null, null, List.of(), NetworkTarget.peerless(42L), false, null, null, null);
   }
 
   private static void assumeTraceGateOff() {

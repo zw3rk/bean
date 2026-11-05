@@ -90,8 +90,15 @@ public final class LeiosClosureSourceResolver {
         addIfParsed(extras, spec, target.magic());
       }
     }
+    // Peerless (magic-only, no upstream): no target source — the host is null and would NPE the
+    // record. The ladder then holds only the configured peers / property peers (possibly none: a
+    // sole-producer devnet forges its own EBs and fetches none; the sweep over no sources is a
+    // legitimate miss, surfaced by the sources-size log line below). A record equals(null) is
+    // false, so the targetLast comparisons below stay safe with a null targetSource.
     LeiosClosureSource targetSource =
-        new LeiosClosureSource(target.host(), target.port(), target.magic());
+        target.isPeerless()
+            ? null
+            : new LeiosClosureSource(target.host(), target.port(), target.magic());
     LeiosClosureSources sources = null;
     if (targetLast) {
       // Promote the first source that is NOT the target. It is not enough to promote extras[0]:
@@ -115,13 +122,18 @@ public final class LeiosClosureSourceResolver {
             rest.add(extra);
           }
         }
-        rest.add(targetSource);
+        if (targetSource != null) {
+          rest.add(targetSource);
+        }
         sources = LeiosClosureSources.of(promoted, rest);
       }
       // else: every source IS the target — keep it primary rather than leaving the ladder empty.
     }
     if (sources == null) {
-      sources = LeiosClosureSources.of(targetSource, extras);
+      sources =
+          targetSource == null
+              ? LeiosClosureSources.of(extras)
+              : LeiosClosureSources.of(targetSource, extras);
     }
     if (sources.size() == 1) {
       LOG.log(

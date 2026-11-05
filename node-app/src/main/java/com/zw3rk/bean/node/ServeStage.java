@@ -310,14 +310,19 @@ final class ServeStage {
                           chainDb::close));
                 },
                 "node-shutdown"));
+    // Peerless (magic-only, no upstream): no host:port to name — log the magic instead of a
+    // null:-1 dial endpoint.
+    String upstream =
+        target.isPeerless()
+            ? "peerless (magic " + target.magic() + ")"
+            : target.host() + ":" + target.port();
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🫘 cardano-bean full node: following %s (%s:%d)%s, diffusing the mempool over N2N, "
+            "🫘 cardano-bean full node: following %s (%s)%s, diffusing the mempool over N2N, "
                 + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here",
             network,
-            target.host(),
-            target.port(),
+            upstream,
             snapshotPoint != null
                 ? " from snapshot slot " + snapshotPoint.slotNo()
                 : " from genesis",

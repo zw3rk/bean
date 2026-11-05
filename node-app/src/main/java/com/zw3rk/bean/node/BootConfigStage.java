@@ -196,6 +196,13 @@ final class BootConfigStage {
         shelleyGenesisJson == null
             ? Optional.empty()
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
+    // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
+    // a mistyped public network name, and later seams (target resolution, schedule derivation,
+    // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
+    // right after the genesis loads, before target resolution and storage — covers explicit
+    // --target, seed, snapshot and peerless boots in one place; the seam calls stay as defence
+    // in depth.
+    shelleyGenesis.ifPresent(genesis -> FullNodeMain.refuseUnknownLabelOnPublicMagic(network, genesis));
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
     // 24 top-level keys is W42, and any other count is refused.
@@ -363,16 +370,42 @@ final class BootConfigStage {
     String targetSpec = cfg.targetSpec();
     AdmissionMode admissionMode = cfg.admissionMode();
 
+    // Peerless boot: a custom --network label (a devnet workbench label) with no --target resolves
+    // to a magic-only target whose magic is the shelley genesis networkMagic — no upstream to dial
+    // (FollowStage parks instead of self-dialling). Named networks resolve to their relay exactly as
+    // before; an unknown label with no genesis to take the magic from still refuses fail-closed.
     NetworkTarget target =
-        targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+        targetSpec != null
+            ? NetworkTarget.fromSpec(targetSpec)
+            : NetworkTarget.resolveOrPeerless(
+                network,
+                shelleyGenesis
+                    .map(g -> java.util.OptionalLong.of(g.networkMagic()))
+                    .orElse(java.util.OptionalLong.empty()));
+    if (targetSpec == null && target.isPeerless() && peers.isEmpty()) {
+      // No --target and no --peers on a custom (workbench) label: the boot fell back to a
+      // magic-only target whose magic is the shelley genesis networkMagic — no upstream to dial
+      // (FollowStage parks instead of self-dialling). WARN, not INFO: an unseeded boot that
+      // dials nothing and only serves locally would otherwise look like a stall. With --peers
+      // present the multi-peer path dials them, so no warning fires there.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🫘 peerless fallback: network label '"
+              + network
+              + "' is not a named network and no --target was given, so this node dials nothing"
+              + " (magic "
+              + target.magic()
+              + " from the shelley genesis) — serving the local chain only");
+    }
     // w44 (rc-2026w44 publishes TxSubmissionLogicV2): which tx-submission inbound logic every
     // responder runs, from the network's node config (read once above), overridable by
     // --txsub-logic / -Dcardano.bean.txsub.logic; upstream's default V1 when the key is absent.
     // Installed before any responder starts; the boot line names the version and its source. The configured roots — --peers, --target, and the --relay
-    // backhaul links to our own relays — are V2's local roots (fast tier).
+    // backhaul links to our own relays — are V2's local roots (fast tier). A peerless target has
+    // no host, so it is not a root.
     java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
     txSubmissionRoots.addAll(cfg.relays());
-    if (targetSpec != null) {
+    if (targetSpec != null && !target.isPeerless()) {
       txSubmissionRoots.add(target.host() + ":" + target.port());
     }
     com.zw3rk.bean.node.relay.TxSubmissionLogicSelection.install(

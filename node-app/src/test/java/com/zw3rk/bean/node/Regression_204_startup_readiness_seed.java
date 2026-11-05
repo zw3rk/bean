@@ -126,6 +126,39 @@ final class Regression_204_startup_readiness_seed {
   }
 
   @Test
+  @DisplayName("(+) an empty chain with components still at the genesis base arms at ORIGIN")
+  void emptyChainWithComponentsAtGenesisBaseArmsAtOrigin() {
+    // A snapshot-less boot: the live UTxO LSM reports its construction base (slot 0, zero hash)
+    // having folded nothing. Fresh instances, not the GENESIS_POINT constant — LedgerPoint
+    // equality is value-based, and production reports its own instance.
+    LedgerPoint genesisBase = new LedgerPoint(0, new byte[32]);
+    assertEquals(
+        Mempool.ORIGIN, FullNodeMain.startupReadinessSeed(null, true, null, true, genesisBase));
+    assertEquals(
+        Mempool.ORIGIN,
+        FullNodeMain.startupReadinessSeed(null, true, genesisBase, true, genesisBase));
+    assertEquals(
+        Mempool.ORIGIN,
+        FullNodeMain.startupReadinessSeed(null, true, genesisBase, false, null),
+        "a tracker still at its construction base is empty, even with no UTxO wired");
+  }
+
+  @Test
+  @DisplayName("(−) an empty chain with a component past the genesis base stays gated")
+  void emptyChainWithComponentPastGenesisBaseFailsClosed() {
+    // A resumed overlay that folded anything has advanced past the base — slot 0 with a real
+    // block hash is a real block, not the construction base.
+    LedgerPoint slotZeroRealBlock = new LedgerPoint(0, filled(32, 0xAA));
+    assertNull(
+        FullNodeMain.startupReadinessSeed(null, true, null, true, slotZeroRealBlock),
+        "slot alone is not the genesis base: the hash must be zero too");
+    assertNull(
+        FullNodeMain.startupReadinessSeed(null, true, BEHIND, true, new LedgerPoint(0, new byte[32])),
+        "a tracker that folded a block the chain store does not have disagrees, even with"
+            + " the UTxO still at its base");
+  }
+
+  @Test
   @DisplayName("ORIGIN is a distinguished sentinel the gate accepts as forgeable")
   void originIsRepresentableAndForgeable() {
     assertTrue(

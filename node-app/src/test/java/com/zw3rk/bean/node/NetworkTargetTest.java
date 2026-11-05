@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -55,5 +56,73 @@ final class NetworkTargetTest {
     assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("127.0.0.1:3001"));
     assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("host:abc:42"));
     assertThrows(IllegalArgumentException.class, () -> NetworkTarget.resolve("devnet"));
+  }
+
+  @Test
+  void peerlessCarriesMagicWithNoUpstream() {
+    NetworkTarget t = NetworkTarget.peerless(42L);
+    assertEquals(42L, t.magic());
+    assertEquals(true, t.isPeerless());
+  }
+
+  @Test
+  void peerlessSpecFormParses() {
+    NetworkTarget t = NetworkTarget.fromSpec("peerless:42");
+    assertEquals(42L, t.magic());
+    assertEquals(true, t.isPeerless());
+  }
+
+  @Test
+  void namedAndHostTargetsAreNotPeerless() {
+    assertEquals(false, NetworkTarget.resolve("mainnet").isPeerless());
+    assertEquals(false, NetworkTarget.resolve("leios").isPeerless());
+    assertEquals(false, NetworkTarget.fromSpec("127.0.0.1:3001:42").isPeerless());
+  }
+
+  @Test
+  void malformedPeerlessSpecsAreRejected() {
+    assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("peerless:"));
+    assertThrows(IllegalArgumentException.class, () -> NetworkTarget.fromSpec("peerless:abc"));
+  }
+
+  @Test
+  void resolveOrPeerlessFallsBackToGenesisMagicForCustomLabels() {
+    NetworkTarget t =
+        NetworkTarget.resolveOrPeerless("devnet", java.util.OptionalLong.of(42L));
+    assertEquals(42L, t.magic());
+    assertEquals(true, t.isPeerless());
+  }
+
+  @Test
+  void resolveOrPeerlessKeepsNamedNetworksByteIdentical() {
+    // A named network resolves to its relay even when a genesis magic is supplied: the fallback
+    // never overrides resolve().
+    NetworkTarget t =
+        NetworkTarget.resolveOrPeerless("mainnet", java.util.OptionalLong.of(42L));
+    assertEquals(764824073L, t.magic());
+    assertEquals(false, t.isPeerless());
+    assertEquals("backbone.cardano.iog.io", t.host());
+  }
+
+  @Test
+  void resolveOrPeerlessRefusesUnknownLabelWithoutGenesisMagic() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> NetworkTarget.resolveOrPeerless("devnet", java.util.OptionalLong.empty()));
+  }
+
+  @Test
+  void resolveOrPeerlessRefusesTypoLabelOnAPublicMagic() {
+    // A mistyped public label ("mainet") with the real mainnet genesis must refuse
+    // fail-closed instead of silently booting a peerless node on a public magic.
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                NetworkTarget.resolveOrPeerless(
+                    "mainet", java.util.OptionalLong.of(764824073L)));
+    assertTrue(
+        thrown.getMessage().contains("mainet"),
+        "the refusal must name the offending label, got: " + thrown.getMessage());
   }
 }

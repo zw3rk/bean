@@ -367,7 +367,7 @@ final class LocliTxInboundTraceTest {
     Mempool mempool = full(a);
     Mempool.Tx t = held(id(10), a, 100);
     assertTrue(mempool.add(t));
-    BootProbe probe = new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+    BootProbe probe = new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     assertNull(LocliTraceHookup.maybeInstall(probe, "off"));
     assertNull(LocliTraceHookup.maybeInstall(probe, null));
 
@@ -494,7 +494,7 @@ final class LocliTxInboundTraceTest {
   }
 
   private static BootProbe probeOf(Mempool mempool) {
-    return new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+    return new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
   }
 
   private static String hex(byte[] id) {

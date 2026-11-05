@@ -50,6 +50,18 @@ public final class ChainDbChainReader implements ChainReader {
   private final boolean relayBackfill;
 
   /**
+   * When {@code true}, this reader serves a from-genesis boot: an EMPTY store answers an offered
+   * {@link Point#ORIGIN} with itself, because on a genesis-rooted network the origin is an ancestor
+   * of every chain — there is no snapshot base or pruned prefix that could make it a lie. {@code
+   * false} (the default) keeps the strict behaviour for every current call site: an empty store
+   * that may be snapshot-rooted or front-pruned refuses the origin, exactly like a non-empty one.
+   * Set {@code true} ONLY on the unauthenticated N2N server reader at a from-genesis boot (the
+   * boot mode is known where the RelayServer is wired, from the snapshot vs genesis boot); the
+   * N2C, authenticated relay-follow and relayBackfill readers stay {@code false}.
+   */
+  private final boolean genesisRooted;
+
+  /**
    * #169 (Lat-1): the optional opportunistic-announce fast path. When present, {@link #nextHeader},
    * {@link #awaitNextHeader} and {@link #block} consult it FIRST (a lock-free volatile read), so a
    * peer parked at our tip is served a freshly forged header/body without the ChainDB append's
@@ -79,9 +91,26 @@ public final class ChainDbChainReader implements ChainReader {
    */
   public ChainDbChainReader(
       ChainDb chainDb, boolean relayBackfill, PendingHeaderBuffer announceBuffer) {
+    this(chainDb, relayBackfill, announceBuffer, false);
+  }
+
+  /**
+   * Full constructor.
+   *
+   * @param genesisRooted {@code true} only for the reader served over the unauthenticated N2N
+   *     server on a from-genesis boot (so an empty store honestly intersects at the origin); every
+   *     other reader — N2C, authenticated relay-follow, relayBackfill — passes {@code false} (see
+   *     {@link #genesisRooted}).
+   */
+  public ChainDbChainReader(
+      ChainDb chainDb,
+      boolean relayBackfill,
+      PendingHeaderBuffer announceBuffer,
+      boolean genesisRooted) {
     this.chainDb = chainDb;
     this.relayBackfill = relayBackfill;
     this.announceBuffer = Optional.ofNullable(announceBuffer);
+    this.genesisRooted = genesisRooted;
   }
 
   private static Point pointOf(StoredHeader header) {
@@ -123,6 +152,17 @@ public final class ChainDbChainReader implements ChainReader {
     // The origin is a valid intersection if we still hold the chain from block 0 — then it is a
     // genuine genesis successor.
     if (chainDb.holdsGenesis()) {
+      return Optional.of(Point.ORIGIN);
+    }
+    // Liveness hole 2 (f-intersect): on an EMPTY store holdsGenesis() is false (there is no block
+    // 0 yet) — yet for a genesis-rooted store (from-genesis boot, no snapshot base, no pruning)
+    // the origin is still the honest answer: it is an ancestor of every chain on that network, so
+    // there is no unlinkable snapshot base that could make it a lie. This fires ONLY when the
+    // reader is explicitly marked genesisRooted (the unauthenticated N2N server reader at a
+    // from-genesis boot) AND the store is empty: an empty snapshot-rooted or front-pruned store
+    // keeps refusing (genesisRooted is false there), and a non-empty store — pruned or not —
+    // never reaches this branch with a different answer than before.
+    if (genesisRooted && chainDb.size() == 0) {
       return Optional.of(Point.ORIGIN);
     }
     // Otherwise this is a snapshot-bootstrapped or front-pruned (ADR-0020) store that starts above

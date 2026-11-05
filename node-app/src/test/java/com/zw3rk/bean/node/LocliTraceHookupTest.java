@@ -129,7 +129,7 @@ final class LocliTraceHookupTest {
   void maybeInstallWithExplicitObserverPreservesIt(@TempDir Path dir) throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     BootProbe probe =
-        new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+        new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     List<TxObserver.Observation> previouslyInstalled = new ArrayList<>();
 
     Path trace = dir.resolve("node.jsonl");
@@ -172,7 +172,7 @@ final class LocliTraceHookupTest {
         () -> "BEAN_LOCLI_TRACE is set (" + env + "); the gated-off case is not observable here");
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     BootProbe probe =
-        new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+        new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     assertNull(
         FullNodeMain.maybeInstallLocliTrace(probe),
         "the production install is a no-op when the env gate is off");
@@ -185,7 +185,7 @@ final class LocliTraceHookupTest {
   void maybeInstallIsOffByDefaultAndWritesFileWhenEnabled(@TempDir Path dir) throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     BootProbe probe =
-        new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+        new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
 
     assertNull(
         LocliTraceHookup.maybeInstall(probe, "off"), "unset-equivalent spec installs nothing");
@@ -213,7 +213,7 @@ final class LocliTraceHookupTest {
   void aLiveEmitterMakesASecondInstallANoOp(@TempDir Path dir) throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     BootProbe probe =
-        new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+        new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     Path trace = dir.resolve("node.jsonl");
     Path second = dir.resolve("second.jsonl");
     LocliTraceHookup.clearInstalledForTests();
@@ -274,7 +274,7 @@ final class LocliTraceHookupTest {
   void installedEmitterReceivesSeamLinesAndCloseUnpublishes(@TempDir Path dir) throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     BootProbe probe =
-        new BootProbe(null, mempool, null, null, List.of(), false, null, null, null);
+        new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     Path trace = dir.resolve("node.jsonl");
     LocliTraceHookup.clearInstalledForTests();
     try (var install = LocliTraceHookup.maybeInstall(probe, trace.toString())) {

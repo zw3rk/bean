@@ -35,6 +35,9 @@ import java.util.List;
  * @param ledgerStateTracker the live ledger-state tracker
  * @param snapshotUtxo the live UTxO overlay; {@code null} on a pure relay (no UTxO service)
  * @param peers the resolved initial follow set
+ * @param target the resolved network target — {@link NetworkTarget#isPeerless peerless} with the
+ *     genesis magic on a custom label with no {@code --target} (sole-producer devnet: nothing to
+ *     follow, nothing to dial)
  * @param producerMode whether this boot forges (--producer)
  * @param blockValidator the phase-1/phase-2 block validator; {@code null} on the from-genesis path
  *     (the validators block is guarded by {@code snapshotStateBytes != null})
@@ -59,6 +62,7 @@ public record BootProbe(
     LedgerStateTracker ledgerStateTracker,
     LiveUtxo snapshotUtxo,
     List<String> peers,
+    NetworkTarget target,
     boolean producerMode,
     BlockValidator blockValidator,
     HeaderMonitor headerMonitor,
@@ -66,7 +70,37 @@ public record BootProbe(
     RatifyMonitor fromGenesisRatifyMonitor,
     FromGenesisParamFollower paramFollower) {
 
-  /** Without the from-genesis governance pair (both {@code null}). */
+  /**
+   * Without the from-genesis governance pair (both {@code null}). {@code target} may be null when
+   * the caller has no resolved network target.
+   */
+  public BootProbe(
+      ChainDb chainDb,
+      Mempool mempool,
+      LedgerStateTracker ledgerStateTracker,
+      LiveUtxo snapshotUtxo,
+      List<String> peers,
+      NetworkTarget target,
+      boolean producerMode,
+      BlockValidator blockValidator,
+      HeaderMonitor headerMonitor,
+      SnapshotUtxoStores.Stores stores) {
+    this(
+        chainDb,
+        mempool,
+        ledgerStateTracker,
+        snapshotUtxo,
+        peers,
+        target,
+        producerMode,
+        blockValidator,
+        headerMonitor,
+        stores,
+        null,
+        null);
+  }
+
+  /** As above, with no resolved network target. */
   public BootProbe(
       ChainDb chainDb,
       Mempool mempool,
@@ -83,11 +117,10 @@ public record BootProbe(
         ledgerStateTracker,
         snapshotUtxo,
         peers,
+        null,
         producerMode,
         blockValidator,
         headerMonitor,
-        stores,
-        null,
-        null);
+        stores);
   }
 }

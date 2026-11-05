@@ -43,6 +43,41 @@ public record NetworkTarget(String host, int port, long magic) {
     return magic == 2L || magic == 1L || magic == 764824073L;
   }
 
+  /**
+   * The shared fail-closed refusal for an unrecognised label paired with a public Cardano magic —
+   * one builder so the boot's several refusal sites cannot drift apart. Custom labels require a
+   * non-public genesis magic; an unknown label on a public magic is a mistyped public network
+   * name, never a workbench devnet.
+   */
+  public static String unknownLabelOnPublicMagicMessage(String network, long genesisMagic) {
+    return "refusing to boot: network label '"
+        + network
+        + "' is not a named network but the genesis magic "
+        + genesisMagic
+        + " is a public Cardano magic (did you misspell a public network name?)."
+        + " Custom labels require a non-public genesis magic.";
+  }
+
+  /**
+   * Whether this target names no upstream to dial: a magic-only peerless target carries the
+   * network magic (for the handshake, the ledger and the forge) but no sync source, so the follow
+   * must not open any outbound connection to it — in particular never a self-dial of the local
+   * listen endpoint. Only {@link #peerless} and the {@code peerless:<magic>} spec form set this.
+   */
+  public boolean isPeerless() {
+    return host == null;
+  }
+
+  /**
+   * A magic-only peerless target: the network magic with no upstream host. The host is null (the
+   * multi-peer follow already null-guards {@code target.host()} when deriving trust anchors) and
+   * the port is -1; only {@link #magic} is meaningful. Dial paths must check {@link #isPeerless}
+   * first and skip the dial.
+   */
+  public static NetworkTarget peerless(long magic) {
+    return new NetworkTarget(null, -1, magic);
+  }
+
   /** Resolve a named network to its default relay. */
   public static NetworkTarget resolve(String network) {
     return switch (network) {
@@ -62,8 +97,20 @@ public record NetworkTarget(String host, int port, long magic) {
    * one of the named networks (e.g. {@code 127.0.0.1:3001:42} for the Conway devnet, used by the
    * multi-node perf-cluster harness). Magic must be given explicitly, since it is not implied by an
    * arbitrary host.
+   *
+   * <p>A {@code peerless:<magic>} spec (e.g. {@code peerless:42}) resolves to a {@link #peerless
+   * magic-only target} with no upstream to dial — the peerless workbench node0 shape. The {@code
+   * host:port:magic} form below is unchanged.
    */
   public static NetworkTarget fromSpec(String spec) {
+    if (spec.regionMatches(true, 0, "peerless:", 0, "peerless:".length())) {
+      try {
+        return peerless(Long.parseLong(spec.substring("peerless:".length())));
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException(
+            "expected peerless:<magic> with numeric magic: " + spec);
+      }
+    }
     String[] parts = spec.split(":");
     if (parts.length != 3) {
       throw new IllegalArgumentException("expected host:port:magic, got: " + spec);
@@ -73,6 +120,32 @@ public record NetworkTarget(String host, int port, long magic) {
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException(
           "expected host:port:magic with numeric port+magic: " + spec);
+    }
+  }
+
+  /**
+   * Resolve a named network, or — for a custom label no named network covers (a {@code devnet}
+   * workbench label) — a {@link #peerless magic-only target} whose magic is the supplied genesis
+   * magic. {@link #resolve} itself is unchanged (it still throws {@code unknown network} for the
+   * custom label); this is the boot's fallback so a peerless node boots with the genesis magic
+   * instead of throwing. An empty genesis magic rethrows the unknown-network refusal fail-closed,
+   * and so does a public Cardano magic: an unknown label on a public magic is a mistyped public
+   * network name (e.g. {@code mainet}), never a workbench devnet, so falling back to peerless
+   * would silently boot the wrong posture instead of refusing.
+   */
+  public static NetworkTarget resolveOrPeerless(
+      String network, java.util.OptionalLong genesisMagic) {
+    try {
+      return resolve(network);
+    } catch (IllegalArgumentException unknown) {
+      if (genesisMagic.isPresent() && !isPublicCardanoMagic(genesisMagic.getAsLong())) {
+        return peerless(genesisMagic.getAsLong());
+      }
+      if (genesisMagic.isPresent()) {
+        throw new IllegalArgumentException(
+            unknownLabelOnPublicMagicMessage(network, genesisMagic.getAsLong()));
+      }
+      throw unknown;
     }
   }
 }
