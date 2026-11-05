@@ -328,6 +328,79 @@ final class Regression_p2ref_eb_closure_reference_script_phase2 {
   }
 
   @Test
+  void unreadableStoredReferenceScriptCannotBecomeEmptySuccess(@TempDir Path dir) throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] rawScript =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(256)
+            .writeBytes(new byte[] {1})
+            .toByteArray();
+    byte[] output =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(address())
+            .writeUInt(1)
+            .writeUInt(10_000_000)
+            .writeUInt(3)
+            .writeTag(24)
+            .writeBytes(rawScript)
+            .toByteArray();
+    byte[] entry = signed(guardedBody(SUCCEEDS, true), null, true);
+    try (LsmUtxoStore store = seededBase(dir, null)) {
+      store.put(REFERENCE, 0, output, 6);
+      LedgerHandle base = LedgerHandle.base(store);
+      assertThrows(ValidationException.class, () -> liveApplier().apply(base, entry));
+      assertTrue(base.get(INPUT, 0).isPresent());
+    }
+  }
+
+  @Test
+  void unreadableUnneededReferenceDoesNotInvalidateScriptlessTransaction(@TempDir Path dir)
+      throws Exception {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    byte[] rawScript =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(256)
+            .writeBytes(new byte[] {1})
+            .toByteArray();
+    byte[] output =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(address())
+            .writeUInt(1)
+            .writeUInt(10_000_000)
+            .writeUInt(3)
+            .writeTag(24)
+            .writeBytes(rawScript)
+            .toByteArray();
+    Map<Integer, byte[]> fields = new HashMap<>();
+    fields.put(0, inputSet(INPUT));
+    fields.put(1, outputs());
+    fields.put(2, encoded(w -> w.writeUInt(200_000)));
+    fields.put(18, inputSet(REFERENCE));
+    byte[] body = map(fields);
+    byte[] witnesses = map(Map.of(0, vkeyWitnesses(Blake2b.hash256(body))));
+    byte[] entry =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(body)
+            .writeEncoded(witnesses)
+            .writeNull()
+            .writeBool(true)
+            .toByteArray();
+    try (LsmUtxoStore store = seededBase(dir, null)) {
+      store.put(REFERENCE, 0, output, 6);
+      LedgerHandle next = liveApplier().apply(LedgerHandle.base(store), entry);
+      assertTrue(next.get(INPUT, 0).isEmpty());
+      assertTrue(next.get(REFERENCE, 0).isPresent());
+    }
+  }
+
+  @Test
   void missingReferenceInputIsRefused(@TempDir Path dir) throws Exception {
     LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] entry = signed(guardedBody(SUCCEEDS, true), null, true);

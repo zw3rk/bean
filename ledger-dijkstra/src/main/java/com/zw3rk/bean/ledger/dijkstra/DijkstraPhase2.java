@@ -144,8 +144,10 @@ public final class DijkstraPhase2 {
 
   // ---- results --------------------------------------------------------------------------------
 
-  /** Why a script used could not be collected: upstream's {@code CollectError} constructors. */
+  /** Why collection could not establish a script verdict, including a missing provider. */
   public enum CollectFailure {
+    /** A required script has no usable witness or reference provider. */
+    MISSING_SCRIPT,
     /** {@code NoRedeemer}: the script's purpose has no redeemer. */
     NO_REDEEMER,
     /** {@code NoCostModel}: the protocol parameters deploy no cost model for its language. */
@@ -607,6 +609,7 @@ public final class DijkstraPhase2 {
           errors,
           collected);
     }
+    errors.addAll(batch.missingScripts());
     if (!errors.isEmpty()) {
       return new Result(errors, List.of());
     }
@@ -844,7 +847,11 @@ public final class DijkstraPhase2 {
   private record SubLevel(SubTransaction sub, Witnesses witnesses, List<Used> used) {}
 
   /** The top level and the sub-transactions as one batch, scripts resolved once. */
-  private record Batch(Witnesses topWitnesses, List<Used> topUsed, List<SubLevel> subs) {
+  private record Batch(
+      Witnesses topWitnesses,
+      List<Used> topUsed,
+      List<SubLevel> subs,
+      List<CollectError> missingScripts) {
 
     static Batch of(
         DijkstraTx.DecodedTransaction transaction, Map<Transaction.Input, UtxoEntry> utxo) {
@@ -905,13 +912,74 @@ public final class DijkstraPhase2 {
       for (int i = 0; i < subs.size(); i++) {
         addProvided(provided, subs.get(i).body().conway(), subWitnesses.get(i), utxo);
       }
+      Set<ByteBuffer> available = new HashSet<>(provided.keySet());
+      addNativeProviders(available, top.conway(), topWitnesses, utxo);
+      for (int i = 0; i < subs.size(); i++) {
+        addNativeProviders(available, subs.get(i).body().conway(), subWitnesses.get(i), utxo);
+      }
+      List<CollectError> missing = new ArrayList<>();
+      addMissingScripts(missing, top, utxo, available, cache);
+      for (SubTransaction sub : subs) {
+        addMissingScripts(missing, sub.body(), utxo, available, cache);
+      }
       List<SubLevel> subLevels = new ArrayList<>(subs.size());
       for (int i = 0; i < subs.size(); i++) {
         subLevels.add(
             new SubLevel(
                 subs.get(i), subWitnesses.get(i), used(subs.get(i).body(), utxo, provided, cache)));
       }
-      return new Batch(topWitnesses, used(top, utxo, provided, cache), subLevels);
+      return new Batch(
+          topWitnesses, used(top, utxo, provided, cache), subLevels, List.copyOf(missing));
+    }
+  }
+
+  private static void addNativeProviders(
+      Set<ByteBuffer> provided,
+      Transaction level,
+      Witnesses witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    for (WitnessSet.NativeScriptWitness witness : witnesses.typed().nativeScripts()) {
+      if (witness.script() != null) provided.add(ByteBuffer.wrap(witness.scriptHash()));
+    }
+    for (Transaction.Input input : level.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null
+          && entry.referenceNativeScript() != null
+          && entry.referenceNativeScript().script() != null) {
+        provided.add(ByteBuffer.wrap(entry.referenceNativeScript().scriptHash()));
+      }
+    }
+  }
+
+  private static void addMissingScripts(
+      List<CollectError> missing,
+      DijkstraTransaction body,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      Set<ByteBuffer> provided,
+      WitnessCache cache) {
+    for (ScriptPurposePlan.ScriptNeed need : ScriptPurposePlan.scriptsNeeded(body.conway(), utxo)) {
+      if (!provided.contains(ByteBuffer.wrap(need.hash()))) {
+        missing.add(
+            new CollectError(
+                CollectFailure.MISSING_SCRIPT,
+                need.tag(),
+                need.index(),
+                OptionalInt.empty(),
+                "required script has no usable provider"));
+      }
+    }
+    List<Credential> guards = cache.guards(body).map(DijkstraGuards::credentials).orElse(List.of());
+    for (int i = 0; i < guards.size(); i++) {
+      Credential guard = guards.get(i);
+      if (guard.isScript() && !provided.contains(ByteBuffer.wrap(guard.hash()))) {
+        missing.add(
+            new CollectError(
+                CollectFailure.MISSING_SCRIPT,
+                WitnessSet.Redeemer.Tag.GUARD,
+                i,
+                OptionalInt.empty(),
+                "required script has no usable provider"));
+      }
     }
   }
 
