@@ -122,9 +122,15 @@ public final class BlockValidator {
     return DIJKSTRA_PHASE2_REFUSALS.sum();
   }
 
-  private static void recordDijkstraPhase2Refusal(String reason) {
-    DIJKSTRA_PHASE2_REFUSALS.increment();
-    LOG.log(System.Logger.Level.WARNING, "block Dijkstra phase-2 refusal: " + reason);
+  private void recordDijkstraPhase2Refusal(String reason) {
+    if (phase2Enforce) {
+      DIJKSTRA_PHASE2_REFUSALS.increment();
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "block Dijkstra phase-2 "
+            + (phase2Enforce ? "refusal: " : "monitor divergence: ")
+            + reason);
   }
 
   private final Map<Transaction.Input, UtxoEntry> liveView;
