@@ -947,10 +947,16 @@ public final class DijkstraPhase2 {
     }
     for (Transaction.Input input : level.readInputs()) {
       UtxoEntry entry = utxo.get(input);
-      if (entry != null
-          && entry.referenceNativeScript() != null
+      if (entry == null) continue;
+      if (entry.referenceNativeScript() != null
           && entry.referenceNativeScript().script() != null) {
         provided.add(ByteBuffer.wrap(entry.referenceNativeScript().scriptHash()));
+      } else if (entry.referenceScript() == null && entry.referenceScriptHash() != null) {
+        // A stored Dijkstra guard (native tag 6) keeps its hash and has no tree. Phase 1
+        // counts referenceScriptHash(); phase 2 must too, or the spend is MISSING_SCRIPT.
+        // A Plutus reference script is not a native provider. Script bytes with no hash
+        // stay unreadable and are not counted.
+        provided.add(ByteBuffer.wrap(entry.referenceScriptHash()));
       }
     }
   }
