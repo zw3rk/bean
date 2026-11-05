@@ -146,6 +146,9 @@ public final class GenesisReplayMain {
     String digestsUrl = null;
     String cdnTemplate = null;
     String aggregator = null;
+    // Unjudged outcomes are reported beside dangerous and fail the run only above this max.
+    // The default never fails a run on unjudged alone.
+    long unjudgedMax = Long.MAX_VALUE;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
@@ -180,6 +183,7 @@ public final class GenesisReplayMain {
         case "--digests-url" -> digestsUrl = args[++i];
         case "--cdn-template" -> cdnTemplate = args[++i];
         case "--aggregator" -> aggregator = args[++i];
+        case "--unjudged-max" -> unjudgedMax = Long.parseLong(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -596,7 +600,10 @@ public final class GenesisReplayMain {
         replay.danglingInputs(), replay.witnessViolations(), replay.conservationViolations());
     // ADR-0027 Incr 1: the phase-2 summary. A DANGEROUS divergence (bean VALID, chain rejected)
     // fails the run — it violates the enforce-safety property the from-genesis soak gates.
+    // Unjudged outcomes are a separate count. They fail the run only when they exceed
+    // --unjudged-max (default: no limit).
     long dangerous = 0;
+    long unjudged = 0;
     if (phase2Soak != null) {
       // Drain the worker pool (no-op when sequential) so every submitted phase-2 task has completed
       // BEFORE the summary reads the counters.
@@ -604,16 +611,35 @@ public final class GenesisReplayMain {
       phase2Soak.printSummary();
       phase2Soak.printScriptIntegritySummary();
       dangerous = phase2Soak.dangerous() + phase2Soak.scriptIntegrityMismatches();
+      unjudged = phase2Soak.unjudged();
+      System.out.printf(
+          "[genesis-replay] phase2 gate: dangerous=%d unjudged=%d unjudged-max=%d%n",
+          dangerous,
+          unjudged,
+          unjudgedMax);
     }
-    if (violations != 0 || dangerous != 0) {
+    if (runFailed(violations, dangerous, unjudged, unjudgedMax)) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "[genesis-replay] FAILED — chain did not validate from genesis");
+          "[genesis-replay] FAILED — violations={0} dangerous={1} unjudged={2} (max {3})",
+          violations,
+          dangerous,
+          unjudged,
+          unjudgedMax);
       System.exit(1);
     }
     LOG.log(
         System.Logger.Level.INFO,
         "[genesis-replay] OK — validated from genesis with no violations");
+  }
+
+  /**
+   * Whether the from-genesis run fails. A replay violation and a dangerous phase-2 divergence each
+   * fail on their own. Unjudged outcomes fail only when they exceed {@code unjudgedMax}; they are
+   * not added into {@code dangerous}.
+   */
+  static boolean runFailed(long violations, long dangerous, long unjudged, long unjudgedMax) {
+    return violations != 0 || dangerous != 0 || unjudged > unjudgedMax;
   }
 
   /**
