@@ -15,6 +15,7 @@ dependencies {
     implementation(project(":network-mux")) // Mux, StreamBearer, MiniProtocolId (WS85 loopback relay)
     implementation(project(":consensus")) // BlockPacker, BlockForge
     implementation(project(":ledger-conway")) // ConwayBlockBody, Mempool
+    implementation(project(":ledger-dijkstra")) // e70 transaction decoding
     implementation(project(":storage")) // ChainDb, ImmutableDb
     implementation(project(":crypto")) // Ed25519, Blake2b
     implementation(project(":cbor")) // CborWriter
@@ -94,4 +95,16 @@ tasks.register<JavaExec>("leiosClosurePrefetchProfile") {
     if (project.hasProperty("leiosPrefetchArgs")) {
         args((project.property("leiosPrefetchArgs") as String).split(" "))
     }
+}
+
+tasks.register<JavaExec>("e70ValidationProfile") {
+    group = "benchmark"
+    description = "Profile a fully evaluated e70 reference-script transaction."
+    mainClass.set("com.zw3rk.bean.benchmark.E70ValidationProfile")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    project.findProperty("e55Fixture")?.toString()?.let { args("--fixture=$it") }
+    project.findProperty("e55Warmup")?.toString()?.let { args("--warmup=$it") }
+    project.findProperty("e55Samples")?.toString()?.let { args("--samples=$it") }
+    project.findProperty("e55Java")?.toString()?.let { setExecutable(it) }
 }
