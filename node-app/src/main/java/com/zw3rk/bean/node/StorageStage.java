@@ -278,6 +278,12 @@ final class StorageStage {
     // byte-for-byte unchanged (no responder registered) until both this AND the property are set.
     final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // Emitter, mempool observers, and N2N listeners before these clients dial. Each one admits
+    // txs through MempoolTxConsumer as soon as the link is up, and can announce or send a block.
+    // A later onWired install no-ops while this emitter is live.
+    FullNodeMain.maybeInstallLocliTrace(mempool);
+    FullNodeMain.locliInstallAttemptedBeforeServers = true;
+    LocliN2nTrace.install();
     RelayClientWiring.startRelayClients(
         cfg,
         target,

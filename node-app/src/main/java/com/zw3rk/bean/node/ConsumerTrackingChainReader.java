@@ -80,7 +80,16 @@ public final class ConsumerTrackingChainReader implements ChainReader {
 
   @Override
   public void onServedForward(Point point) {
-    delegate.onServedForward(point);
+    onServedForward(point, false);
+  }
+
+  /**
+   * Forwards the blocking flag, then records the announce. Calling the delegate's one-arg form
+   * would drop the flag before {@code LoggingChainReader} can tell a parked serve from catch-up.
+   */
+  @Override
+  public void onServedForward(Point point, boolean blockingRead) {
+    delegate.onServedForward(point, blockingRead);
     consumers.markAnnounced(peer, point.slotNo());
   }
 

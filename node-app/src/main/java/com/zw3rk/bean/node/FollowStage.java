@@ -272,6 +272,7 @@ final class FollowStage {
       // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
       com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunSinglePeer();
       WireGeneration demoWire = wireOf(LeiosPrototype.active());
+      LocliBlockFetchTrace.installFromBoot(target.magic(), shelleyGenesis);
       NodeFollower.follow(
           FollowParams.builder(
                   target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)

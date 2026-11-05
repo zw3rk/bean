@@ -225,11 +225,12 @@ class ArchitectureTest {
 
   /**
    * DEF-6a/#125 invariant: no unbudgeted network read may run inside {@code selectionMonitor}.
-   * Every {@code .fetchRange(} in MultiPeerFollower must be either the PeerSession adapter's
-   * delegation (not under the monitor) or inside a {@code budgetedSessionFetch(...)} argument
-   * lambda — a new bare fetch under the monitor reintroduces the #125 wedge class (a hung peer
-   * holding the monitor freezes the adopted tip → forge-on-fork orphans). If this fails: route
-   * the new fetch through budgetedSessionFetch and update the expected count.
+   * Every {@code .fetchRange(} and {@code .fetchRangeDetailed(} in MultiPeerFollower must be either
+   * the PeerSession adapter's delegation (not under the monitor) or inside a {@code
+   * budgetedSessionFetch(...)} argument lambda — a new bare fetch under the monitor reintroduces
+   * the #125 wedge class (a hung peer holding the monitor freezes the adopted tip → forge-on-fork
+   * orphans). If this fails: route the new fetch through budgetedSessionFetch and update the
+   * expected count.
    */
   @Test
   void everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation() {
@@ -245,11 +246,15 @@ class ArchitectureTest {
     int total = 0;
     int justified = 0;
     for (int i = 0; i < lines.size(); i++) {
-      if (!lines.get(i).contains(".fetchRange(")) {
+      String line = lines.get(i);
+      // `.fetchRange(` does not match `.fetchRangeDetailed(`: the next character differs.
+      boolean fetch = line.contains(".fetchRange(") || line.contains(".fetchRangeDetailed(");
+      if (!fetch) {
         continue;
       }
       total++;
-      if (lines.get(i).contains("return blockFetch.fetchRange(")) {
+      if (line.contains("return blockFetch.fetchRange(")
+          || line.contains("return blockFetch.fetchRangeDetailed(")) {
         justified++; // the PeerSession adapter delegation — not under selectionMonitor
         continue;
       }
@@ -260,7 +265,8 @@ class ArchitectureTest {
         }
       }
     }
-    assertEquals(2, total, "a new .fetchRange( appeared in MultiPeerFollower — see the DEF-6a note");
+    assertEquals(
+        3, total, "a new fetchRange appeared in MultiPeerFollower — see the DEF-6a note");
     assertEquals(total, justified, "every fetchRange must be the adapter delegation or budgeted");
   }
 

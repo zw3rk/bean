@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -55,9 +56,25 @@ public final class BlockFetchClient {
    */
   public static final long DEFAULT_MESSAGE_TIMEOUT_NANOS = 60_000_000_000L;
 
+  /**
+   * Hears one wire range. {@link #requested} is one call per {@code MsgRequestRange}, not per
+   * block. {@link #rejected} is {@code MsgNoBlocks} only. Batch start and batch done are not
+   * BlockProp phases and are not reported. The client does not emit a fetch completion.
+   */
+  public interface FetchObserver {
+    FetchObserver NOOP = new FetchObserver() {};
+
+    /** Immediately after the range request is handed to the mux. */
+    default void requested(Point from, Point to) {}
+
+    /** The server answered {@code MsgNoBlocks}. */
+    default void rejected() {}
+  }
+
   private final MuxChannel channel;
   private final long messageTimeoutNanos;
   private final FetchInflightBudget budget;
+  private volatile FetchObserver observer = FetchObserver.NOOP;
 
   public BlockFetchClient(MuxChannel channel) {
     this(channel, DEFAULT_MESSAGE_TIMEOUT_NANOS);
@@ -80,16 +97,17 @@ public final class BlockFetchClient {
     this.budget = budget;
   }
 
+  /** Replace the range observer. {@code null} restores {@link FetchObserver#NOOP}. */
+  public void setFetchObserver(FetchObserver observer) {
+    this.observer = observer == null ? FetchObserver.NOOP : observer;
+  }
+
   /**
    * Fetch the inclusive range {@code [from, to]}, returning each block's raw (era-tagged) bytes in
    * order. Empty if the server reports no blocks.
    */
   public List<byte[]> fetchRange(Point from, Point to) {
-    channel.send(BlockFetch.requestRange(from, to));
-    return collectBatch(
-        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos),
-        maxBlocksFor(from, to),
-        budget);
+    return bytesOnly(fetchRangeDetailed(from, to));
   }
 
   /**
@@ -100,9 +118,42 @@ public final class BlockFetchClient {
    * shares its successor's slot, so a Byron range has more blocks than slots).
    */
   public List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
+    return bytesOnly(fetchRangeDetailed(from, to, maxBlocks));
+  }
+
+  /**
+   * As {@link #fetchRange(Point, Point)}, keeping each block's arrival instant. The instant is
+   * taken when {@code collectBatch} accepts the {@code MsgBlock}, before any completion trace.
+   */
+  public List<FetchedBlock> fetchRangeDetailed(Point from, Point to) {
+    return fetchRangeDetailed(from, to, maxBlocksFor(from, to));
+  }
+
+  /** As {@link #fetchRange(Point, Point, long)}, keeping each block's arrival instant. */
+  public List<FetchedBlock> fetchRangeDetailed(Point from, Point to, long maxBlocks) {
+    // One MsgRequestRange for the whole fragment. requested fires once, immediately after that
+    // send, not once per block.
     channel.send(BlockFetch.requestRange(from, to));
-    return collectBatch(
-        () -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocks, budget);
+    FetchObserver current = observer;
+    current.requested(from, to);
+    CollectedBatch batch =
+        collectDetailed(
+            () -> channel.receive(BlockFetch::decode, messageTimeoutNanos), maxBlocks, budget);
+    if (batch.noBlocks()) {
+      current.rejected();
+    }
+    return batch.blocks();
+  }
+
+  private static List<byte[]> bytesOnly(List<FetchedBlock> blocks) {
+    if (blocks.isEmpty()) {
+      return List.of();
+    }
+    List<byte[]> bytes = new ArrayList<>(blocks.size());
+    for (FetchedBlock block : blocks) {
+      bytes.add(block.bytes());
+    }
+    return bytes;
   }
 
   /**
@@ -124,7 +175,7 @@ public final class BlockFetchClient {
    * the block/byte-count bound need not be wired to a budget they are not exercising.
    */
   static List<byte[]> collectBatch(Supplier<BlockFetchMessage> source, long maxBlocks) {
-    return collectBatch(source, maxBlocks, FetchInflightBudget.GLOBAL);
+    return bytesOnly(collectDetailed(source, maxBlocks, FetchInflightBudget.GLOBAL).blocks());
   }
 
   /**
@@ -134,14 +185,24 @@ public final class BlockFetchClient {
    */
   static List<byte[]> collectBatch(
       Supplier<BlockFetchMessage> source, long maxBlocks, FetchInflightBudget budget) {
+    return bytesOnly(collectDetailed(source, maxBlocks, budget).blocks());
+  }
+
+  /**
+   * As {@link #collectBatch(Supplier, long, FetchInflightBudget)}, keeping the accept instant of
+   * each {@code MsgBlock} and whether the server said {@code MsgNoBlocks}. An empty batch that
+   * still opened with {@code StartBatch} is not a rejection.
+   */
+  static CollectedBatch collectDetailed(
+      Supplier<BlockFetchMessage> source, long maxBlocks, FetchInflightBudget budget) {
     BlockFetchMessage first = source.get();
     if (first instanceof BlockFetchMessage.NoBlocks) {
-      return List.of();
+      return new CollectedBatch(List.of(), true);
     }
     if (!(first instanceof BlockFetchMessage.StartBatch)) {
       throw new ProtocolException("expected StartBatch or NoBlocks, got " + first);
     }
-    List<byte[]> blocks = new ArrayList<>();
+    List<FetchedBlock> blocks = new ArrayList<>();
     long bytes = 0;
     long reserved = 0;
     try {
@@ -166,10 +227,13 @@ public final class BlockFetchClient {
                   "block-fetch batches exceed the global in-flight byte budget across peers");
             }
             reserved += len;
-            blocks.add(block.raw());
+            // Accept site: the MsgBlock has passed the count, byte, and in-flight checks and is
+            // now part of the batch. This instant is the arrival the caller later puts on a
+            // completion; this client does not emit one.
+            blocks.add(new FetchedBlock(block.raw(), Instant.now()));
           }
           case BlockFetchMessage.BatchDone done -> {
-            return blocks;
+            return new CollectedBatch(blocks, false);
           }
           default -> throw new ProtocolException("unexpected message within batch: " + message);
         }
@@ -181,4 +245,7 @@ public final class BlockFetchClient {
       budget.release(reserved);
     }
   }
+
+  /** A collected batch. {@code noBlocks} is set only for {@code MsgNoBlocks}. */
+  record CollectedBatch(List<FetchedBlock> blocks, boolean noBlocks) {}
 }

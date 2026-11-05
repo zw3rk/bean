@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlock;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
@@ -52,6 +53,7 @@ import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -134,8 +136,33 @@ public final class MultiPeerFollower {
 
   /** One peer's ChainSync + BlockFetch, abstracted from the mux for testability. */
   public interface PeerSession extends N2nFollowSession {
-    // No combined/default operations here: inherit N2nFollowSession's mandatory split send/receive
-    // contract and its agency-safe synchronous convenience method unchanged.
+    /**
+     * Arm the locli fetch translator for the next {@link #fetchRangeDetailed}. A scripted session
+     * leaves this as a no-op, so an unarmed fetch emits no request line.
+     */
+    default void armLocliFetch(
+        List<BlockHeader> headers, boolean headAlreadyStored, String connectionId) {}
+
+    /** Drop the arm after the detailed fetch returns. */
+    default void disarmLocliFetch() {}
+
+    /**
+     * Bodies plus each block's arrival instant. The default wraps {@link #fetchRange} and stamps
+     * {@link Instant#now()} so a scripted peer still adopts. Production overrides this and calls
+     * {@link BlockFetchClient#fetchRangeDetailed}.
+     */
+    default List<FetchedBlock> fetchRangeDetailed(Point from, Point to) {
+      List<byte[]> bodies = fetchRange(from, to);
+      if (bodies == null) {
+        return null;
+      }
+      Instant arrived = Instant.now();
+      List<FetchedBlock> out = new ArrayList<>(bodies.size());
+      for (byte[] body : bodies) {
+        out.add(new FetchedBlock(body, arrived));
+      }
+      return out;
+    }
   }
 
   /** Opens a {@link PeerSession} to a peer address (host:port). */
@@ -284,6 +311,9 @@ public final class MultiPeerFollower {
               shedding);
       ChainSyncClient chainSync = conn.chainSync();
       BlockFetchClient blockFetch = conn.blockFetch();
+      LocliBlockFetchTrace.noteNetwork(networkMagic);
+      LocliBlockFetchTrace.Observer fetchTrace = new LocliBlockFetchTrace.Observer();
+      blockFetch.setFetchObserver(fetchTrace);
       return new PeerSession() {
         @Override
         public ChainSyncMessage findIntersect(List<Point> points) {
@@ -303,6 +333,22 @@ public final class MultiPeerFollower {
         @Override
         public List<byte[]> fetchRange(Point from, Point to) {
           return blockFetch.fetchRange(from, to);
+        }
+
+        @Override
+        public void armLocliFetch(
+            List<BlockHeader> headers, boolean headAlreadyStored, String connectionId) {
+          fetchTrace.arm(headers, headAlreadyStored, connectionId);
+        }
+
+        @Override
+        public void disarmLocliFetch() {
+          fetchTrace.disarm();
+        }
+
+        @Override
+        public List<FetchedBlock> fetchRangeDetailed(Point from, Point to) {
+          return blockFetch.fetchRangeDetailed(from, to);
         }
 
         @Override
@@ -4436,6 +4482,16 @@ public final class MultiPeerFollower {
         // peers; a chronically-slow-but-on-chain peer accrues a positive EWMA the coarse health
         // gates never catch.
         tipDelivery.record(peer, header.blockNo(), System.currentTimeMillis());
+        // Locli trace seam (follower): one line per accepted header; dropped when the trace is
+        // off. The peer map carries the remote endpoint as known at this seam (no local side).
+        // Supplier form so the hex/map work runs only when installed, inside the guard.
+        com.zw3rk.bean.node.LocliTraceHookup.emit(
+            () ->
+                com.zw3rk.bean.observability.trace.TraceEvents.downloadedHeader(
+                    java.util.Map.of("connectionId", peer),
+                    header.slot(),
+                    com.zw3rk.bean.node.LocliTraceHookup.hex(header.headerHash()),
+                    header.blockNo()));
         // The header is validated and on this peer's fragment, but its BODY is not fetched until
         // the buffered run flushes — so an EB announcement registered here beats block-apply by
         // the whole batch. hasLeiosHeaderExtension() is a two-array-header re-read, so a non-Leios
@@ -4783,8 +4839,14 @@ public final class MultiPeerFollower {
                 snapHeaders,
                 () -> stillPreferredAtCommit(peer, candidateTip));
         ChainSelection.Outcome outcome = report.outcome();
+        // The shallow report stays in `report` (rollback depth and the detector's header list).
+        // A trusted deep switch replaces only the report whose committed tip is traced.
+        ChainDbReorgExecutor.ExecReport traced = report;
         boolean trustedSeedReanchorHeld = false;
         if (report.rejected() != null) {
+          // A rejection that kept a prefix never reaches the SWITCHED call below. Trace that
+          // prefix here. A deep rejection is traced inside reAnchorToTrustedPeer, from its report.
+          traceCommitted(report);
           onBranchBlockRejected(peer, session, report.rejected());
           // A forward extension keeps the valid blocks before the rejected one: compare the
           // remaining candidates with the tip as it is now.
@@ -4810,8 +4872,12 @@ public final class MultiPeerFollower {
                   String.format("[multipeer] peer %s BANNED — fork deeper than k", peer));
             }
             case REANCHOR -> {
-              outcome =
+              ReanchorResult deep =
                   reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
+              outcome = deep.outcome();
+              if (outcome == ChainSelection.Outcome.SWITCHED && deep.report() != null) {
+                traced = deep.report();
+              }
               // A HELD re-anchor (the ancestor settled off the store) must end the tick — see the
               // fall-through guard below.
               trustedSeedReanchorHeld = outcome != ChainSelection.Outcome.SWITCHED;
@@ -4891,6 +4957,7 @@ public final class MultiPeerFollower {
         // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
         // over the same fork point.
         rollbackAdoptedHeaderFormat(report.rollbackDepth());
+        traceCommitted(traced);
         observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
         // store + A1 sink already switched via the coordinator above, and the eager live-view swap
@@ -5043,6 +5110,7 @@ public final class MultiPeerFollower {
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
     if (report.rejected() != null) {
+      traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
     }
     if (report.outcome() != ChainSelection.Outcome.SWITCHED) {
@@ -5059,6 +5127,7 @@ public final class MultiPeerFollower {
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
+    traceCommitted(report);
     observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
     long adoptedRun = adopted;
     chainDb
@@ -5166,10 +5235,13 @@ public final class MultiPeerFollower {
    * multi-point re-intersect (#67) re-anchor the fragment shallower over the following ticks.
    * Called under {@code selectionMonitor}.
    *
-   * @return {@link ChainSelection.Outcome#SWITCHED} if the re-anchor adopted the trusted chain,
-   *     else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held, never banned)
+   * @return {@link ChainSelection.Outcome#SWITCHED} and the deep report if the re-anchor adopted
+   *     the trusted chain, else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held, never
+   *     banned). The deep report is kept either way: a rejection's retained prefix is traced here,
+   *     and a switch's committed tip is traced by the caller from this report, not from the shallow
+   *     one it still holds. A backoff returns no report.
    */
-  private ChainSelection.Outcome reAnchorToTrustedPeer(
+  private ReanchorResult reAnchorToTrustedPeer(
       String peer,
       CandidateFragment fragment,
       PeerSession session,
@@ -5179,7 +5251,7 @@ public final class MultiPeerFollower {
     if (last != null && now - last < RE_ANCHOR_BACKOFF_MILLIS) {
       // Backing off: a very recent re-anchor attempt did not stick. Do NOT re-run the deep reorg
       // this tick (the seed stays followed + unbanned; the fragment re-anchors on reconnect).
-      return ChainSelection.Outcome.REJECTED_TOO_DEEP;
+      return new ReanchorResult(ChainSelection.Outcome.REJECTED_TOO_DEEP, null);
     }
     lastReanchorAttemptMillis.put(peer, now);
     long ourBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
@@ -5220,8 +5292,10 @@ public final class MultiPeerFollower {
     ChainDbReorgExecutor.ExecReport report =
         deepExecutor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
     if (report.rejected() != null) {
+      traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
-      return ChainSelection.Outcome.REJECTED_TOO_DEEP; // held: nothing adopted, never banned
+      return new ReanchorResult(
+          ChainSelection.Outcome.REJECTED_TOO_DEEP, report); // held: never banned
     }
     ChainSelection.Outcome outcome = report.outcome();
     if (outcome == ChainSelection.Outcome.SWITCHED) {
@@ -5271,8 +5345,12 @@ public final class MultiPeerFollower {
       // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans.
       outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
     }
-    return outcome;
+    return new ReanchorResult(outcome, report);
   }
+
+  /** The deep re-anchor's outcome plus the report the caller must not discard. */
+  private record ReanchorResult(
+      ChainSelection.Outcome outcome, ChainDbReorgExecutor.ExecReport report) {}
 
   /**
    * The first of {@code headers} this node refused at adoption less than {@link
@@ -5453,6 +5531,29 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * One locli line for the tip {@code report} left appended. Nothing when the attempt appended
+   * nothing (already on chain, restored our chain, or the rejected block was first). A forward
+   * extension displaces nothing and is {@code AddedToCurrentChain}. A commit that displaced our
+   * blocks is {@code SwitchedToAFork}, even when the pre-fetch {@code rollbackDepth} was 0. One
+   * store switch is one event, for {@code report.committed()} only.
+   */
+  static void traceCommitted(ChainDbReorgExecutor.ExecReport report) {
+    if (report == null
+        || report.appended() == ChainDbReorgExecutor.Appended.NOTHING
+        || report.committed() == null) {
+      return;
+    }
+    LocliTraceHookup.emit(
+        () -> {
+          BlockHeader tip = report.committed();
+          String newtip = LocliTraceHookup.hex(tip.headerHash()) + "@" + tip.slot();
+          return report.displacedChain()
+              ? com.zw3rk.bean.observability.trace.TraceEvents.switchedToAFork(newtip)
+              : com.zw3rk.bean.observability.trace.TraceEvents.addedToCurrentChain(newtip);
+        });
+  }
+
+  /**
    * The part of {@code branch} the executor actually committed: a byte- or count-capped catch-up
    * adopts only a leading chunk of the new suffix, so the canonical tip is the chunk's last header,
    * not the fragment's. {@code suffixBlocks} is the branch length past the common ancestor and
@@ -5609,18 +5710,42 @@ public final class MultiPeerFollower {
       // mux
       // timeout (which froze the adopted tip → forge-on-fork orphans + deep reorgs). On budget
       // expiry the read is abandoned to its own vthread and we fall through to CANNOT_FETCH below.
+      // BlockProp.hs: a request or a completion for a forged hash replaces the forger record.
+      boolean[] alreadyStored = new boolean[headers.size()];
+      for (int i = 0; i < headers.size(); i++) {
+        byte[] hash = headers.get(i).headerHash();
+        alreadyStored[i] = chainDb.get(hash).isPresent() || LocliForgedHashes.contains(hash);
+      }
+      String remote = peerLabelOf(session);
+      session.armLocliFetch(headers, alreadyStored[headers.size() - 1], remote);
       Optional<CheckedFetch> fetched =
           budgetedSessionFetch(
               session,
               token,
               () -> {
-                SyncTimers.Span fetchSpan = syncTimers.start();
-                List<byte[]> bodies =
-                    session.fetchRange(
-                        Point.at(first.slot(), first.headerHash()),
-                        Point.at(last.slot(), last.headerHash()));
-                syncTimers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, fetchSpan, headers.size());
-                return checkOnFetchTask(session, headers, bodies);
+                try {
+                  SyncTimers.Span fetchSpan = syncTimers.start();
+                  List<FetchedBlock> detailed =
+                      session.fetchRangeDetailed(
+                          Point.at(first.slot(), first.headerHash()),
+                          Point.at(last.slot(), last.headerHash()));
+                  syncTimers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, fetchSpan, headers.size());
+                  List<byte[]> bodies = null;
+                  Instant[] arrived = null;
+                  if (detailed != null) {
+                    bodies = new ArrayList<>(detailed.size());
+                    arrived = new Instant[detailed.size()];
+                    for (int i = 0; i < detailed.size(); i++) {
+                      FetchedBlock block = detailed.get(i);
+                      bodies.add(block.bytes());
+                      arrived[i] = block.arrivedAt();
+                    }
+                  }
+                  return checkOnFetchTask(
+                      session, headers, bodies, arrived, alreadyStored, remote);
+                } finally {
+                  session.disarmLocliFetch();
+                }
               });
       if (fetched.isEmpty()) {
         // #184b: no bodies at all in the budget window — a TIMEOUT/abandoned or a null fetch. This
@@ -5728,9 +5853,28 @@ public final class MultiPeerFollower {
    *
    * @param bodies what {@link PeerSession#fetchRange} returned ({@code null} ⇒ a failed fetch)
    *     <p>Package-visible so a regression test drives the fetch-task check (CON12-2).
+   *     <p>The overload that takes arrival instants emits one {@code CompletedBlockFetch} per body
+   *     that passes. This form passes null arrivals and emits nothing, so existing callers stay
+   *     silent.
    */
   Optional<CheckedFetch> checkOnFetchTask(
       PeerSession session, List<BlockHeader> headers, List<byte[]> bodies) {
+    return checkOnFetchTask(session, headers, bodies, null, null, null);
+  }
+
+  /**
+   * As {@link #checkOnFetchTask(PeerSession, List, List)}, and one completion per passing body when
+   * {@code arrived} is non-null, emitted before the next index. A null {@code arrived} emits
+   * nothing. A null body list and a short body list return before the loop and emit nothing. On
+   * {@link CheckedFetch.Rejected}, earlier indexes have already emitted; the failed index does not.
+   */
+  Optional<CheckedFetch> checkOnFetchTask(
+      PeerSession session,
+      List<BlockHeader> headers,
+      List<byte[]> bodies,
+      Instant[] arrived,
+      boolean[] alreadyStored,
+      String remote) {
     if (bodies == null) {
       return Optional.empty();
     }
@@ -5752,6 +5896,11 @@ public final class MultiPeerFollower {
                 blockBodySizeJudge,
                 StrictWireValidation.enforcementConfigured()));
         timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
+        // Locli keeps the first completion's envelope time. Emit before the next index.
+        if (arrived != null) {
+          LocliBlockFetchTrace.completed(
+              h, arrived[i], remote, alreadyStored != null && alreadyStored[i]);
+        }
       } catch (Throwable failed) {
         PeerThreadFailures.connectionFailed(
             FETCHED_BODY_CHECK_ROLE, peerLabelOf(session), failed, session);

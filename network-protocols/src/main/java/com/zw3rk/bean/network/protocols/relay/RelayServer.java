@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.Responders;
 import com.zw3rk.bean.network.protocols.Suppressing;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchSendObservers;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
@@ -1639,7 +1640,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                           liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
                           peerReader,
                           peer,
-                          vlog)
+                          vlog,
+                          BlockFetchSendObservers.forPeer(peer))
                       ::run);
           // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
           Thread keepAlive =

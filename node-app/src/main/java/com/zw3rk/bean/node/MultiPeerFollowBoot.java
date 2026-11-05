@@ -831,6 +831,7 @@ final class MultiPeerFollowBoot {
     // Long.MIN_VALUE ⇒ the escape never arms). The rollout mode comes from
     // -Dcardano.bean.follow.staleForkReanchor (default OFF), staged monitor→enforce like the
     // forge-side ahead-fork veto.
+    LocliBlockFetchTrace.installFromBoot(target.magic(), shelleyGenesis);
     java.util.function.LongSupplier followWallClockSlot =
         networkSystemStart(target.magic(), shelleyGenesis)
             .map(

@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchSendObservers;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
@@ -288,7 +289,11 @@ public final class N2nResponders {
         .start(collapsingOnExit(mux, chainSync::run));
     BlockFetchServer blockFetch =
         new BlockFetchServer(
-            mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader, peer, violations);
+            mux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+            reader,
+            peer,
+            violations,
+            BlockFetchSendObservers.forPeer(peer));
     Thread.ofVirtual()
         .name("serve-blockfetch")
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("blockfetch-server", mux))

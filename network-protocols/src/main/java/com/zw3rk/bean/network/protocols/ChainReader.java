@@ -138,8 +138,23 @@ public interface ChainReader {
    * MsgRollForward} — never by BlockFetch's internal cursor walk — so it is an unambiguous announce
    * for both the tip-follow and the catch-up serve paths. The default is a no-op; a
    * diffusion-observing decorator overrides it to time forge→announce.
+   *
+   * <p>The responder calls {@link #onServedForward(Point, boolean)}. This one-arg form stays so an
+   * existing override still sees the point; it does not carry the blocking flag.
    */
   default void onServedForward(Point point) {}
+
+  /**
+   * As {@link #onServedForward(Point)}, with {@code blockingRead} true only when the header was
+   * taken from {@link #awaitNextHeader} after {@code AwaitReply}. An immediate {@code nextHeader}
+   * passes false. The default forwards to the one-arg method so an existing override still sees
+   * the point. A wrapper that serves another reader must override this form and pass the flag
+   * inward: forwarding only the point drops a parked serve into {@code blockingRead: false}, and
+   * locli then ignores the announce. {@code MsgRollBackward} does not call this.
+   */
+  default void onServedForward(Point point, boolean blockingRead) {
+    onServedForward(point);
+  }
 
   /**
    * Notification that the peer sent a ChainSync {@code RequestNext} — its <em>poll cadence</em>.

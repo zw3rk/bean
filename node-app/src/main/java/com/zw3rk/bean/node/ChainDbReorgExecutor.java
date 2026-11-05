@@ -264,10 +264,42 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   private final DeepReanchorGuard deepReanchorGuard;
 
   /**
+   * What this attempt left appended on the chain. {@link #NOTHING} covers a refusal, an
+   * already-on-chain no-op, a restore that put our own chain back, and a rejection of the first
+   * branch block. {@link #TIP} is the chunk tip after one successful store switch. {@link #PREFIX}
+   * is the last branch block that stayed appended after {@link #restoreDisplaced}.
+   */
+  public enum Appended {
+    NOTHING,
+    TIP,
+    PREFIX
+  }
+
+  /** What {@link #restoreDisplaced} did with the blocks the switch had displaced. */
+  enum DisplacedRestore {
+    /** Nothing was displaced (a forward extension). The candidate prefix stays. */
+    NONE,
+    /** Our own chain was put back above the ancestor. The candidate prefix does not stay. */
+    RESTORED,
+    /** The restore guard aborted. The candidate prefix stays only when it is still the tip. */
+    ABORTED
+  }
+
+  /**
    * #184b (LF-4): the classification of the common ancestor relative to our tip — enough for the
    * follow to log <em>exactly</em> where a stuck adopt dies (a forward catch-up whose chunk fetch
    * times out vs a genuine deep fork whose deep rollback the coordinator refuses) instead of the
    * old misleading blanket message. A pure value carried out of {@link #executeReport}.
+   *
+   * <p>{@code appended} and {@code committed} are the tip this attempt left on the chain.
+   * {@code committed} is null when {@code appended} is {@link Appended#NOTHING}. Early returns that
+   * did not switch leave both at nothing. Callers must not read the committed tip out of {@code
+   * chunkBlocks}.
+   *
+   * <p>{@code displacedChain} is true only when the guarded commit's displaced list was non-empty.
+   * A forward extension displaces nothing. Early returns use the short constructors and are false.
+   * {@code rollbackDepth} is measured before the body fetch, so a block that lands during the fetch
+   * can be displaced while that depth is still 0.
    */
   public record ExecReport(
       ChainSelection.Outcome outcome,
@@ -279,9 +311,43 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       int chunkBlocks,
       long chunkBytes,
       boolean bodiesFetched,
-      ReorgCoordinator.RejectedBlock rejected) {
+      ReorgCoordinator.RejectedBlock rejected,
+      Appended appended,
+      BlockHeader committed,
+      boolean displacedChain) {
 
-    /** A report with no rejected block (every outcome but an adopt-time rejection). */
+    /**
+     * A report that appended nothing. Kept so existing callers that only know the outcome keep
+     * compiling; a real switch or a retained prefix uses the canonical constructor.
+     */
+    public ExecReport(
+        ChainSelection.Outcome outcome,
+        long tipBlockNo,
+        long ancestorBlockNo,
+        boolean ancestorStored,
+        long rollbackDepth,
+        int suffixBlocks,
+        int chunkBlocks,
+        long chunkBytes,
+        boolean bodiesFetched,
+        ReorgCoordinator.RejectedBlock rejected) {
+      this(
+          outcome,
+          tipBlockNo,
+          ancestorBlockNo,
+          ancestorStored,
+          rollbackDepth,
+          suffixBlocks,
+          chunkBlocks,
+          chunkBytes,
+          bodiesFetched,
+          rejected,
+          Appended.NOTHING,
+          null,
+          false);
+    }
+
+    /** A report with no rejected block and nothing appended. */
     public ExecReport(
         ChainSelection.Outcome outcome,
         long tipBlockNo,
@@ -302,7 +368,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBlocks,
           chunkBytes,
           bodiesFetched,
-          null);
+          null,
+          Appended.NOTHING,
+          null,
+          false);
     }
   }
 
@@ -811,15 +880,34 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           true);
     }
     List<StoredBlock> displaced = guarded.displaced();
+    boolean displacedChain = displaced != null && !displaced.isEmpty();
     ReorgCoordinator.SwitchResult result = guarded.result();
     if (result.rejected() != null) {
-      restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
+      DisplacedRestore restore =
+          restoreDisplaced(ancestorHash, ancestorPoint, displaced, result.rejected());
       if (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {
         // The switch DID happen before the block was rejected, so a deep rollback below the settled
         // overlay frontier has occurred and our own blocks were re-applied on top of it: run the
         // same self-heal as after a successful deep switch (idempotent; a no-op at or above the
         // frontier).
         deepReanchorGuard.rederiveIfBelowFrontier(ancestorPoint, frontierBefore);
+      }
+      Appended appended = Appended.NOTHING;
+      BlockHeader committedHeader = null;
+      int failedAt = result.rejected().index();
+      if (failedAt > 0 && failedAt <= suffix.size()) {
+        BlockHeader prefix = suffix.get(failedAt - 1);
+        boolean kept =
+            restore == DisplacedRestore.NONE
+                || (restore == DisplacedRestore.ABORTED
+                    && chainDb
+                        .tip()
+                        .filter(t -> Arrays.equals(t.hash(), prefix.headerHash()))
+                        .isPresent());
+        if (kept) {
+          appended = Appended.PREFIX;
+          committedHeader = prefix;
+        }
       }
       return new ExecReport(
           ChainSelection.Outcome.REJECTED_INVALID,
@@ -831,7 +919,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBlocks,
           chunkBytes,
           true,
-          result.rejected());
+          result.rejected(),
+          appended,
+          committedHeader,
+          displacedChain);
     }
     boolean switched = result.switched();
     if (switched && allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null) {
@@ -848,6 +939,12 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     if (switched && ledgerGate != null && monitorHandoff != null) {
       ledgerGate.enqueueMonitor(monitorHandoff);
     }
+    Appended appended = Appended.NOTHING;
+    BlockHeader committedHeader = null;
+    if (switched && !suffix.isEmpty()) {
+      appended = Appended.TIP;
+      committedHeader = suffix.get(suffix.size() - 1);
+    }
     return new ExecReport(
         switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP,
         tipBlockNo,
@@ -857,7 +954,11 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         suffixBlocks,
         chunkBlocks,
         chunkBytes,
-        true);
+        true,
+        null,
+        appended,
+        committedHeader,
+        displacedChain);
   }
 
   /**
@@ -902,13 +1003,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    *
    * <p>Package-visible for deterministic unit tests of the restore guard.
    */
-  void restoreDisplaced(
+  DisplacedRestore restoreDisplaced(
       byte[] ancestorHash,
       LedgerPoint ancestorPoint,
       List<StoredBlock> displaced,
       ReorgCoordinator.RejectedBlock rejected) {
     if (displaced.isEmpty()) {
-      return;
+      return DisplacedRestore.NONE;
     }
     List<ReorgCoordinator.ForkBlock> ours = new java.util.ArrayList<>(displaced.size());
     byte[] prev = ancestorHash;
@@ -936,7 +1037,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
                 : () -> true,
             () -> displacedAbove(ancestorHash, ancestorBlockNo(ancestorHash), false));
     if (guarded.guardAborted()) {
-      return;
+      return DisplacedRestore.ABORTED;
     }
     if (!guarded.result().switched()) {
       throw new ReorgCoordinator.ChainRollbackRefusedException(
@@ -946,6 +1047,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
               + rejected.point().slot(),
           rejected.cause());
     }
+    return DisplacedRestore.RESTORED;
   }
 
   /**

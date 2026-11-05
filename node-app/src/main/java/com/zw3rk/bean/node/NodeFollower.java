@@ -37,6 +37,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlock;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
@@ -60,6 +61,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.bench.StageTimer;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.node.leios.LeiosFollow;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
@@ -75,6 +77,7 @@ import com.zw3rk.bean.storage.VolatileDb;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -607,6 +610,10 @@ public final class NodeFollower {
           ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
           BlockFetchClient blockFetch =
               new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+          LocliBlockFetchTrace.noteNetwork(networkMagic);
+          LocliBlockFetchTrace.Observer fetchTrace = new LocliBlockFetchTrace.Observer();
+          blockFetch.setFetchObserver(fetchTrace);
+          String remote = host + ":" + port;
 
           // Resume so the follow NEVER starts ahead of the UTxO overlay (the ledger sink): the
           // earlier (by slot) of the chain store's tip and the overlay's resume point. The overlay
@@ -774,6 +781,8 @@ public final class NodeFollower {
                               networkMagic,
                               chainDb,
                               blockFetch,
+                              fetchTrace,
+                              remote,
                               batch,
                               ledger,
                               mempool,
@@ -815,6 +824,8 @@ public final class NodeFollower {
                                 networkMagic,
                                 chainDb,
                                 blockFetch,
+                                fetchTrace,
+                                remote,
                                 batch,
                                 ledger,
                                 mempool,
@@ -835,6 +846,13 @@ public final class NodeFollower {
                   networkMagic,
                   header,
                   rollForward.header().length); // bean.block.Noticed (live timeline)
+              LocliTraceHookup.emit(
+                  () ->
+                      TraceEvents.downloadedHeader(
+                          TraceEvents.peer(remote),
+                          header.slot(),
+                          LocliTraceHookup.hex(header.headerHash()),
+                          header.blockNo()));
               com.zw3rk.bean.node.leios.LeiosIngestProbe.noticed(header); // off by default
               // WS97: the earliest safe point to start a closure prefetch — this header is
               // validated+extended but its BODY is not fetched until the buffered run flushes
@@ -878,6 +896,8 @@ public final class NodeFollower {
                                 networkMagic,
                                 chainDb,
                                 blockFetch,
+                                fetchTrace,
+                                remote,
                                 batch,
                                 ledger,
                                 mempool,
@@ -954,6 +974,8 @@ public final class NodeFollower {
                               networkMagic,
                               chainDb,
                               blockFetch,
+                              fetchTrace,
+                              remote,
                               batch,
                               ledger,
                               mempool,
@@ -1159,6 +1181,8 @@ public final class NodeFollower {
       long networkMagic,
       ChainDb chainDb,
       BlockFetchClient blockFetch,
+      LocliBlockFetchTrace.Observer fetchTrace,
+      String remote,
       List<BufferedHeader> batch,
       BlockSink ledger,
       Mempool mempool,
@@ -1188,21 +1212,49 @@ public final class NodeFollower {
       emitRequested(
           networkMagic, bh.header()); // bean.block.Requested (one per block in the fetched run)
     }
+    // Snapshot storage before the attempt loop. A retry must not treat a hash this loop has not
+    // yet adopted as already stored, and the head check suppresses only the request line.
+    // BlockProp.hs: a request or a completion for a forged hash replaces the forger record, so a
+    // hash this process forged counts as stored even after it leaves the volatile chain.
+    boolean[] alreadyStored = new boolean[batch.size()];
+    List<BlockHeader> headers = new ArrayList<>(batch.size());
+    for (int i = 0; i < batch.size(); i++) {
+      BufferedHeader bh = batch.get(i);
+      headers.add(bh.header());
+      byte[] hash = bh.point().hash();
+      alreadyStored[i] = chainDb.get(hash).isPresent() || LocliForgedHashes.contains(hash);
+    }
+    boolean headAlreadyStored = alreadyStored[alreadyStored.length - 1];
     List<DecodedBlock> decoded = null;
     RuntimeException lastError = null;
     Point badPoint = null;
     byte[] badRaw = null;
+    try {
+    // Outside the attempt loop: a later retry must not complete an index that already emitted.
+    boolean[] emitted = new boolean[batch.size()];
     for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && decoded == null; attempt++) {
-      List<byte[]> blocks = blockFetch.fetchRange(from, to);
-      if (blocks.size() != batch.size()) {
+      fetchTrace.arm(headers, headAlreadyStored, remote);
+      List<FetchedBlock> detailed = blockFetch.fetchRangeDetailed(from, to);
+      if (detailed == null) {
+        lastError = new ProtocolException("block-fetch returned no batch");
+        continue;
+      }
+      if (detailed.size() != batch.size()) {
         lastError =
             new ProtocolException(
                 "block-fetch returned "
-                    + blocks.size()
+                    + detailed.size()
                     + " block(s) for a range of "
                     + batch.size()
                     + " header(s)");
         continue; // short/empty reply — re-fetch the range
+      }
+      List<byte[]> blocks = new ArrayList<>(detailed.size());
+      Instant[] arrived = new Instant[detailed.size()];
+      for (int i = 0; i < detailed.size(); i++) {
+        FetchedBlock fetched = detailed.get(i);
+        blocks.add(fetched.bytes());
+        arrived[i] = fetched.arrivedAt();
       }
       List<DecodedBlock> out = new ArrayList<>(batch.size());
       boolean clean = true;
@@ -1216,6 +1268,12 @@ public final class NodeFollower {
           // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
           PendingParentOffers.offerFetched(chainDb, bh.header(), checkedBlock.view());
           out.add(checkedBlock);
+          if (!emitted[i]) {
+            // Locli keeps the first completion's envelope time. Emit this passing body now.
+            LocliBlockFetchTrace.completed(
+                bh.header(), arrived[i], remote, alreadyStored[i]);
+            emitted[i] = true;
+          }
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();
@@ -1232,6 +1290,9 @@ public final class NodeFollower {
       if (clean) {
         decoded = out; // every block decoded + matched its header hash (CONS-3)
       }
+    }
+    } finally {
+      fetchTrace.disarm();
     }
     if (decoded == null) {
       if (badRaw != null) { // a decode gap (not a transient short reply) — dump it for diagnosis
@@ -1332,6 +1393,7 @@ public final class NodeFollower {
             mempool.revalidate();
           }
           emitAdopted(networkMagic, hdr);
+          traceSinglePeerReorg(r, hdr);
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
@@ -1577,8 +1639,12 @@ public final class NodeFollower {
     ChainDb.Block block =
         new ChainDb.Block(
             header.blockNo(), slot, headerHash, header.prevHash(), storedHeaderBytes, bareBlock);
-    persistFollowedBlock(
-        chainDb, ledger, new LedgerPoint(slot, headerHash), block, bareBlock, timer);
+    boolean newlyLinked =
+        persistFollowedBlock(
+            chainDb, ledger, new LedgerPoint(slot, headerHash), block, bareBlock, timer);
+    if (newlyLinked) {
+      traceForwardAdopt(header);
+    }
     if (mempool != null) {
       timer.time(
           StageTimer.Stage.MEMPOOL,
@@ -2032,9 +2098,9 @@ public final class NodeFollower {
    *
    * <p>Visible for testing the consistency invariant.
    */
-  static void persistFollowedBlock(
+  static boolean persistFollowedBlock(
       ChainDb chainDb, BlockSink ledger, LedgerPoint point, ChainDb.Block block, byte[] raw) {
-    persistFollowedBlock(chainDb, ledger, point, block, raw, StageTimer.NOOP);
+    return persistFollowedBlock(chainDb, ledger, point, block, raw, StageTimer.NOOP);
   }
 
   /**
@@ -2042,8 +2108,12 @@ public final class NodeFollower {
    * attributing the chain-store add to {@link StageTimer.Stage#PERSIST} and the ledger apply to
    * {@link StageTimer.Stage#APPLY} (the replay benchmark passes a recorder; production passes
    * {@link StageTimer#NOOP}).
+   *
+   * @return true only when {@code addBlock} newly linked this block onto our chain. An already-held
+   *     block is still applied and returns false. A block that is not on our chain returns false
+   *     without applying.
    */
-  static void persistFollowedBlock(
+  static boolean persistFollowedBlock(
       ChainDb chainDb,
       BlockSink ledger,
       LedgerPoint point,
@@ -2070,7 +2140,7 @@ public final class NodeFollower {
     // Distinguish the two false cases by whether the block is in our chain.
     boolean inOurChain = linked || chainDb.get(block.hash()).isPresent();
     if (!inOurChain) {
-      return; // does not extend our chain — do not touch the ledger
+      return false; // does not extend our chain — do not touch the ledger
     }
     if (ledger != null) {
       try {
@@ -2097,6 +2167,29 @@ public final class NodeFollower {
         throw applyFailed;
       }
     }
+    return linked;
+  }
+
+  /** One {@code AddedToCurrentChain} after a forward block was newly linked. */
+  static void traceForwardAdopt(BlockHeader header) {
+    LocliTraceHookup.emit(
+        () ->
+            TraceEvents.addedToCurrentChain(
+                LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
+  }
+
+  /**
+   * {@code SwitchedToAFork} after a single-peer reorg switched. Any other result, including a
+   * refused adopt, emits nothing for that tip.
+   */
+  static void traceSinglePeerReorg(SinglePeerForkReorg.Result result, BlockHeader header) {
+    if (result != SinglePeerForkReorg.Result.SWITCHED || header == null) {
+      return;
+    }
+    LocliTraceHookup.emit(
+        () ->
+            TraceEvents.switchedToAFork(
+                LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
   }
 
   /**

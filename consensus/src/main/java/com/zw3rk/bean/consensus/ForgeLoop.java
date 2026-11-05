@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
+import com.zw3rk.bean.network.protocols.chainsync.BlockSizeEstimate;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -384,6 +385,12 @@ public final class ForgeLoop {
   // wired. A plain functional type so consensus takes no upward dependency on the node's relay push
   // feed. See lode/plan/relay-swarm-bidirectional-rework.md §3.3.
   private volatile BlockPushSink blockPushSink = BlockPushSink.NONE;
+
+  /**
+   * Locli forge clock. Default {@link ForgeTrace#NONE}. The node installs one listener; a
+   * trace-off installer does not build a payload. Never a correctness input to the forged bytes.
+   */
+  private volatile ForgeTrace forgeTrace = ForgeTrace.NONE;
 
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> — in
@@ -838,6 +845,14 @@ public final class ForgeLoop {
   }
 
   /**
+   * Install the forge-clock listener. {@code null} restores {@link ForgeTrace#NONE}. Set once at
+   * wiring. The {@code TIP_MOVED} retry inside {@link #forgeSlotFor} does not start a second check.
+   */
+  public void setForgeTrace(ForgeTrace trace) {
+    this.forgeTrace = trace == null ? ForgeTrace.NONE : trace;
+  }
+
+  /**
    * #164: enable/disable the per-slot 🎲 forge-decision log for THIS loop (default: the {@code
    * -Dbean.forge.log.decisions} system property). Diagnostic only — never a correctness input; the
    * emit is routed through the {@link ForgeTelemetrySink} off the forge critical path and is
@@ -1056,6 +1071,9 @@ public final class ForgeLoop {
       Ratio activeSlotCoeff,
       ParentBody bodyTxsSupplier) {
     long t0 = System.nanoTime(); // forge-stage telemetry: split slot→bytes into vrf/kes/enc/append
+    // One check per entry. The TIP_MOVED loop below re-enters evolveBuildSignAppend only, so it
+    // does not emit another StartLeadershipCheck (that would overwrite locli's mvStarted).
+    forgeTrace.leadershipCheckStarted(slot);
     // Phase A (synchronized): leadership + the KES-window check. Empty ⇒ the slot is already
     // decided (NOT_LED / KES_EXPIRED), with lastDecision and the logs emitted exactly as before
     // the 2026-08-24 split.
@@ -1085,11 +1103,12 @@ public final class ForgeLoop {
     Optional<StoredBlock> tip = chainDb.tip();
     Verdict verdict = forgeableGate.decide(slot, tip);
     if (!verdict.forge()) {
-      LOG.log(
-          System.Logger.Level.INFO,
+      String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but skipped: forgeable gate (stale tip / veto)",
-              poolLabel, slot));
+              poolLabel, slot);
+      LOG.log(System.Logger.Level.INFO, reason);
+      forgeTrace.cannotForge(slot, reason);
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
       return Optional.empty();
     }
@@ -1160,6 +1179,8 @@ public final class ForgeLoop {
       long r0 = System.nanoTime();
       Verdict v = forgeableGate.decide(slot, newTip);
       if (!v.forge()) {
+        // Not the early forgeable-gate veto: the lottery already ran, and this attempt built
+        // nothing, so there is no second leadership line and no NodeCannotForge.
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -1273,6 +1294,8 @@ public final class ForgeLoop {
     // inflating preprod/preview vrf_ms to ~0.4–2.7 ms — an observer effect, not a cache miss
     // (#164).
     long tVrf = System.nanoTime();
+    // After both arms, including a cache hit that never called isLeader, and before the KES window.
+    forgeTrace.leadershipDecided(slot, led);
     if (logDecisions) {
       // Verbose, every slot (gated): the live σ + VRF draw + verdict. σ=0 ⇒ never leads (preprod
       // no-forge suspect); a led=false at a scheduled leader slot ⇒ live σ/η disagrees with the
@@ -1303,11 +1326,12 @@ public final class ForgeLoop {
     long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
     long keyPeriod = blockKesPeriod - opcert.kesPeriod();
     if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
-      LOG.log(
-          System.Logger.Level.INFO,
+      String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)",
-              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions));
+              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions);
+      LOG.log(System.Logger.Level.INFO, reason);
+      forgeTrace.cannotForge(slot, reason);
       lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
@@ -1352,8 +1376,7 @@ public final class ForgeLoop {
     int protocolMajor = protocolMajorForForge.getAsInt();
     Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor).filter(Era::forgeable);
     if (forgeEra.isEmpty()) {
-      LOG.log(
-          System.Logger.Level.WARNING,
+      String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d is not a forgeable"
                   + " era (%s) — refusing rather than forging a block of the wrong era",
@@ -1366,7 +1389,9 @@ public final class ForgeLoop {
                           e.forgeImplemented()
                               ? e.displayName() + ", which needs --leios"
                               : e.displayName())
-                  .orElse("no known era")));
+                  .orElse("no known era"));
+      LOG.log(System.Logger.Level.WARNING, reason);
+      forgeTrace.cannotForge(slot, reason);
       lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
       return Optional.empty();
     }
@@ -1376,11 +1401,12 @@ public final class ForgeLoop {
     //     moved (monotonically forward), so a failure here is precisely "the key evolved past this
     //     slot's period during the gate wait".
     if (keyPeriod < kesKeyPeriod || keyPeriod >= maxKesEvolutions) {
-      LOG.log(
-          System.Logger.Level.INFO,
+      String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but skipped: KES keyPeriod=%d outside [%d,%d)",
-              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions));
+              poolLabel, slot, keyPeriod, kesKeyPeriod, maxKesEvolutions);
+      LOG.log(System.Logger.Level.INFO, reason);
+      forgeTrace.cannotForge(slot, reason);
       lastDecision = new ForgeDecision(slot, OutcomeReason.KES_EXPIRED);
       return Optional.empty();
     }
@@ -1439,6 +1465,8 @@ public final class ForgeLoop {
                   + " (parent announced, closure held, no certificate)",
               poolLabel, slot));
       lastDecision = new ForgeDecision(slot, OutcomeReason.FORGE_VETO);
+      // Plain-RB decline is also FORGE_VETO, but it is not the forgeable gate: no NodeCannotForge,
+      // and no block was built so there is no DidntAdoptBlock.
       return Optional.empty();
     }
     // An empty body is forced when the gate said so: the chain is settled but the mempool cannot
@@ -1550,11 +1578,12 @@ public final class ForgeLoop {
       }
       long maxBodySize = maxBlockBodySize.getAsLong();
       if (maxBodySize > 0 && bodySize > maxBodySize) {
-        LOG.log(
-            System.Logger.Level.WARNING,
+        String reason =
             String.format(
                 "⚒️  not forging slot %d: packed body is %d bytes but maxBlockBodySize is %d",
-                slot, bodySize, maxBodySize));
+                slot, bodySize, maxBodySize);
+        LOG.log(System.Logger.Level.WARNING, reason);
+        forgeTrace.cannotForge(slot, reason);
         lastDecision = new ForgeDecision(slot, OutcomeReason.BLOCK_TOO_LARGE);
         return Optional.empty();
       }
@@ -1675,6 +1704,9 @@ public final class ForgeLoop {
       byte[] chainDbPrev = parentHash != null ? parentHash : new byte[32];
       long[] appendSplit = new long[ChainDb.TIMED_LEN];
       long gc0 = gcCollectionNanos();
+      // The block object exists. Locli's forger record is this line, including when the append
+      // below refuses it. Before the I2 latch return and before addBlockTimed.
+      forgeTrace.blockForged(slot, hash, blockNo, parentHash);
       // I2: at most one block per (pool, slot). This loop is one pool's, so the latch is the slot.
       if (appendedSlot == slot) {
         LOG.log(
@@ -1684,12 +1716,14 @@ public final class ForgeLoop {
                     + " (I2 latch)",
                 poolLabel, slot));
         lastDecision = new ForgeDecision(slot, OutcomeReason.ALREADY_APPENDED);
+        forgeTrace.didntAdopt(slot, hash);
         return Optional.empty();
       }
       if (!chainDb.addBlockTimed(
           new ChainDb.Block(blockNo, slot, hash, chainDbPrev, ns8Header, cardanoBlock),
           appendSplit)) {
         lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        forgeTrace.didntAdopt(slot, hash);
         return Optional.empty(); // the tip moved under us (forgeSlot logs it once per slot)
       }
       // I2: latched at once, before any callback below can throw. It survives a rollback of this
@@ -1723,6 +1757,11 @@ public final class ForgeLoop {
       // ChainDB-served header/body (same bytes). Publish AFTER the append (variant a) so nothing is
       // ever announced for a block we abandoned — there is no tip-moved retract. A few microseconds
       // off the forge thread; measured OUTSIDE the append stage so append_ms keeps its meaning.
+      // AdoptedBlock carries the header estimate and is emitted before announce and push, so a
+      // parked peer served from the buffer still sees the forge line first. This host does not
+      // also emit AddedToCurrentChain for the hash.
+      forgeTrace.blockAdopted(
+          slot, hash, BlockSizeEstimate.conwayOrDijkstra(header.length, bodySize));
       PendingHeaderBuffer buf = announceBuffer;
       if (buf != null) {
         buf.publish(parentHash, slot, hash, ns8Header, cardanoBlock);

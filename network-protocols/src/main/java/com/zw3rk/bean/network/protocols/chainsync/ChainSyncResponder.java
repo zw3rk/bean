@@ -271,6 +271,9 @@ public final class ChainSyncResponder {
       channel.send(ChainSync.rollBackward(cursor, owner(reader::tip)));
       return true;
     }
+    // blockingRead is true only for a header taken from awaitNextHeader after AwaitReply.
+    // An immediate nextHeader is catch-up and stays false; locli drops blockingRead: false.
+    boolean blockingRead = false;
     ChainReader.ServedHeader header = owner(() -> reader.nextHeader(cursor)).orElse(null);
     if (header == null) {
       // DIFF-1: an empty nextHeader is either AT OUR TIP (serveable — park) or UN-SERVEABLE (the
@@ -317,15 +320,18 @@ public final class ChainSyncResponder {
         }
         return false;
       }
+      blockingRead = true;
     }
     ChainReader.ServedHeader servedHeader = header;
     cursor = servedHeader.point();
+    // Send-started announce, immediately before channel.send of the roll-forward. diffusion's
+    // onAnnounce moves with this callback (it lives in the reader's onServedForward). Upstream's
+    // rising edge is before encode; the remaining skew is the encode inside send plus the time
+    // from this callback until the bytes leave. RollBackward paths above do not call this.
+    boolean blocking = blockingRead;
+    owner(() -> reader.onServedForward(servedHeader.point(), blocking));
     channel.send(
         ChainSync.rollForward(owner(() -> payload.encode(servedHeader)), owner(reader::tip)));
-    // Announce (#59): we just rolled this header forward to the peer — a diffusion-observing reader
-    // times forge→announce here. Unambiguous (only ChainSync sends RollForward) and covers both the
-    // catch-up (nextHeader) and tip-follow (awaitNextHeader) paths, which both reach this send.
-    owner(() -> reader.onServedForward(servedHeader.point()));
     return true;
   }
 

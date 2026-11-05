@@ -127,6 +127,16 @@ public final class MempoolTxConsumer implements TxConsumer {
 
   @Override
   public void receive(byte[] tx) {
+    // Locli trace seam (tx inbound): Collected at entry (count 1, empty peer — the N2N layer
+    // hands this consumer bare bytes, so there is no peer id to report), then exactly one
+    // Processed on this same thread after the admit verdict or the cap decision, with
+    // accepted+rejected = 1. A throw before a verdict emits no Processed. Supplier form so the
+    // empty map allocates only when the trace is installed. No executor hop: consecutive calls
+    // on one thread cannot nest, and two threads do not share a pair.
+    com.zw3rk.bean.node.LocliTraceHookup.emit(
+        () ->
+            com.zw3rk.bean.observability.trace.TraceEvents.txInboundCollected(
+                java.util.Map.of(), 1));
     // #23 ingest cap: shed a relayed tx before any decode/validate work once the mempool is already
     // at the cap, so a flood cannot grow the mempool (and thus the diffusion load) without bound.
     // A dropped forward is at worst a re-submit (bean is not the authority for a relayed tx).
@@ -156,6 +166,9 @@ public final class MempoolTxConsumer implements TxConsumer {
         // showed no relayed inserts and nothing said why. Logged on the first drop and then once
         // per power of two, so a sustained shed is visible without becoming the flood itself.
         long n = droppedAtCap.incrementAndGet();
+        // Cap shed is a decision on this thread: rejected 1. Emit before the log so a log
+        // failure cannot skip the line.
+        emitProcessed(0, 1);
         if ((n & (n - 1)) == 0) {
           LOG.log(
               System.Logger.Level.WARNING,
@@ -177,8 +190,10 @@ public final class MempoolTxConsumer implements TxConsumer {
     // nothing on a reject and this consumer used to discard the result, so a node refusing
     // hundreds of relayed txs/s (at-cap count rejects, inputs already spent on-chain) was
     // indistinguishable in the log from a node whose peers offered nothing.
+    // A throw here is not a verdict: do not emit Processed and do not invent a rejection.
     if (admitNodeWide(mempool, tx, false) instanceof Mempool.Rejected rejected) {
       long n = rejectedByMempool.incrementAndGet();
+      emitProcessed(0, 1);
       if ((n & (n - 1)) == 0) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -187,7 +202,20 @@ public final class MempoolTxConsumer implements TxConsumer {
                 + " relayed tx(s); latest: "
                 + rejected.reason());
       }
+    } else {
+      emitProcessed(1, 0);
     }
+  }
+
+  /**
+   * One {@code TxSubmission.TxInbound.Processed} on the calling thread. Empty peer, matching
+   * {@code txInboundCollected}. The supplier runs only when the trace is installed.
+   */
+  private static void emitProcessed(long accepted, long rejected) {
+    com.zw3rk.bean.node.LocliTraceHookup.emit(
+        () ->
+            com.zw3rk.bean.observability.trace.TraceEvents.txInboundProcessed(
+                java.util.Map.of(), accepted, rejected));
   }
 
   /**

@@ -1829,6 +1829,12 @@ public final class Mempool {
   private AdmissionMode admissionMode = AdmissionMode.STRICT;
   private TxObserver observer = TxObserver.NONE;
 
+  /**
+   * Count changes the admit observer does not publish. {@link MempoolCountTrace#NOOP} until
+   * installed, so a trace-off mempool allocates no id list on remove or re-admit.
+   */
+  private MempoolCountTrace countTrace = MempoolCountTrace.NOOP;
+
   // H-06 owner-gated strict-wire posture. The live gate is deliberately default-off; the setter
   // is the explicit construction/test seam used before any future owner-authorised flip.
   private volatile boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
@@ -2104,10 +2110,15 @@ public final class Mempool {
     // accepted — and a survivor that drops contributes none, which cascades onto anything that
     // depended on its drain or registration.
     beginAccountsPass(List.of(), previous);
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     try {
       for (Tx tx : previous) {
-        if (readd(tx, priorLocal.contains(HEX.formatHex(tx.transaction().txId())))) {
+        String idHex = HEX.formatHex(tx.transaction().txId());
+        if (readd(tx, priorLocal.contains(idHex))) {
           kept++;
+        } else if (traceCounts && !accepted.containsKey(idHex)) {
+          traced = noteCount(traced, tx);
         }
       }
     } finally {
@@ -2127,6 +2138,9 @@ public final class Mempool {
               + " size→"
               + accepted.size());
     }
+    // Net drops only. Survivors were cleared and stored again; store does not admit-observe, and
+    // a zero intermediate would publish the wrong count.
+    fireRemoved(traced);
   }
 
   /**
@@ -3414,6 +3428,68 @@ public final class Mempool {
    */
   public synchronized void observe(TxObserver observer) {
     this.observer = observer == null ? TxObserver.NONE : observer;
+  }
+
+  /**
+   * Register the listener notified after a held-set count change that the admit observer does not
+   * already publish. Pass {@code null} to clear (back to {@link MempoolCountTrace#NOOP}). While
+   * the listener is {@link MempoolCountTrace#NOOP}, removal and re-admit allocate no id list.
+   *
+   * <p>Not used for a capacity eviction that ends in {@link #observed} with {@link
+   * TxObserver.Verdict#ACCEPTED}: that observation is the post-admit size. A rejection is not a
+   * removal. Re-admits are {@link MempoolCountTrace#readmitted}, not removals. The listener runs
+   * on the caller's thread, under the monitor the mutation already holds; this method adds no
+   * lock.
+   */
+  public synchronized void setCountTrace(MempoolCountTrace trace) {
+    this.countTrace = trace == null ? MempoolCountTrace.NOOP : trace;
+  }
+
+  private boolean countTraceLive() {
+    return countTrace != MempoolCountTrace.NOOP;
+  }
+
+  /** Caller has checked {@link #countTraceLive()}. */
+  private static ArrayList<byte[]> noteCount(ArrayList<byte[]> traced, Tx tx) {
+    if (traced == null) {
+      traced = new ArrayList<>();
+    }
+    traced.add(tx.transaction().txId().clone());
+    return traced;
+  }
+
+  /**
+   * Post-change size. No-op when {@code traced} is null or empty, or the listener is {@link
+   * MempoolCountTrace#NOOP}. A listener failure is swallowed so it cannot break the mempool.
+   */
+  private void fireCount(ArrayList<byte[]> traced, boolean removed) {
+    if (traced == null || traced.isEmpty()) {
+      return;
+    }
+    MempoolCountTrace listener = countTrace;
+    if (listener == MempoolCountTrace.NOOP) {
+      return;
+    }
+    try {
+      List<byte[]> ids = List.copyOf(traced);
+      long numTxs = accepted.size();
+      long nbytes = bytes;
+      if (removed) {
+        listener.removed(ids, numTxs, nbytes);
+      } else {
+        listener.readmitted(ids, numTxs, nbytes);
+      }
+    } catch (RuntimeException ignored) {
+      // A count listener must not break removal or re-admit.
+    }
+  }
+
+  private void fireRemoved(ArrayList<byte[]> traced) {
+    fireCount(traced, true);
+  }
+
+  private void fireReadmitted(ArrayList<byte[]> traced) {
+    fireCount(traced, false);
   }
 
   /**
@@ -5101,11 +5177,16 @@ public final class Mempool {
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the rebuild
     List<Tx> previous = new ArrayList<>(accepted.size());
     int aged = 0;
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     for (Tx tx : accepted.values()) {
       if (!isStale(tx, priorSlots, now)) {
         previous.add(tx);
       } else {
         aged++;
+        if (traceCounts) {
+          traced = noteCount(traced, tx);
+        }
         if (TRACE) {
           // Nested so the hex-format stays inside the trace guard, as it was.
           String agedId = HEX.formatHex(tx.transaction().txId());
@@ -5139,8 +5220,11 @@ public final class Mempool {
     int kept = 0;
     try {
       for (Tx tx : previous) {
-        if (readd(tx, priorLocal.contains(HEX.formatHex(tx.transaction().txId())))) {
+        String idHex = HEX.formatHex(tx.transaction().txId());
+        if (readd(tx, priorLocal.contains(idHex))) {
           kept++;
+        } else if (traceCounts && !accepted.containsKey(idHex)) {
+          traced = noteCount(traced, tx);
         }
       }
     } finally {
@@ -5170,6 +5254,9 @@ public final class Mempool {
               + ") size→"
               + accepted.size());
     }
+    // One line for the net drop. The clear inside setTip is not a published count: survivors are
+    // stored again before this returns, and store does not admit-observe.
+    fireRemoved(traced);
   }
 
   /**
@@ -5442,6 +5529,8 @@ public final class Mempool {
     } finally {
       endAccountsPass();
     }
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     for (String idHex : toDrop) {
       Tx removed = removeAccepted(idHex);
       if (removed != null) {
@@ -5449,6 +5538,9 @@ public final class Mempool {
         diffusedIds.remove(idHex);
         unstampAdmitted(idHex);
         bytes -= removed.size();
+        if (traceCounts) {
+          traced = noteCount(traced, removed);
+        }
       }
     }
     // I1: sweep any diffusion mark whose tx is no longer held (a lock-free markDiffused can race a
@@ -5483,6 +5575,7 @@ public final class Mempool {
               + " r1Decline="
               + r1DeclineSummary());
     }
+    fireRemoved(traced);
   }
 
   /**
@@ -5970,6 +6063,8 @@ public final class Mempool {
   public synchronized void remove(Collection<byte[]> ids, long confirmingSlot) {
     HexFormat hex = HEX;
     int removed = 0;
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     for (byte[] id : ids) {
       String idHex = hex.formatHex(id);
       boolean local = localOriginIds.contains(idHex);
@@ -5980,6 +6075,9 @@ public final class Mempool {
         unstampAdmitted(idHex);
         bytes -= tx.size();
         removed++;
+        if (traceCounts) {
+          traced = noteCount(traced, tx);
+        }
         // Buffer the drained tx so a rollback of its confirming block can bring it back. Re-insert
         // to keep it in most-recently-drained order (LinkedHashMap eviction is oldest-first).
         drainedAtTip.remove(idHex);
@@ -5999,6 +6097,7 @@ public final class Mempool {
       }
     }
     refreshForgeSnapshot(); // T22: publish the shrunk held set to the lock-free forge reader
+    fireRemoved(traced);
   }
 
   /**
@@ -6049,6 +6148,8 @@ public final class Mempool {
     // confirmedHeld=0 says ids INTERSECT held was empty, which refutes "every block confirms held
     // transactions"; a large value confirms it. One number, one settled argument.
     int held = 0;
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     if (!ids.isEmpty()) {
       HexFormat hex = HEX;
       for (byte[] id : ids) {
@@ -6061,6 +6162,9 @@ public final class Mempool {
           diffusedIds.remove(idHex);
           unstampAdmitted(idHex);
           bytes -= tx.size();
+          if (traceCounts) {
+            traced = noteCount(traced, tx);
+          }
           // Buffer the drained tx so a rollback of its confirming block can bring it back; keep
           // most-recently-drained order (LinkedHashMap eviction is oldest-first). Mirrors remove().
           drainedAtTip.remove(idHex);
@@ -6070,6 +6174,7 @@ public final class Mempool {
       evictSettledDrained();
     }
     lastConfirmedHeld = held;
+    fireRemoved(traced);
   }
 
   /**
@@ -6335,6 +6440,8 @@ public final class Mempool {
       restoreOverlay(overlay, journal);
       return false; // nothing mutated — the full pass runs
     }
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     for (String idHex : removal) {
       boolean local = localOriginIds.contains(idHex);
       Tx removed = removeAccepted(idHex);
@@ -6343,6 +6450,9 @@ public final class Mempool {
         diffusedIds.remove(idHex);
         unstampAdmitted(idHex);
         bytes -= removed.size();
+        if (traceCounts) {
+          traced = noteCount(traced, removed);
+        }
         // Same rollback bookkeeping the full pass does: a reorg of the confirming block re-admits.
         drainedAtTip.remove(idHex);
         drainedAtTip.put(idHex, new Drained(removed, confirmingSlot, local));
@@ -6351,6 +6461,7 @@ public final class Mempool {
     evictSettledDrained();
     this.currentSlot = confirmingSlot;
     refreshForgeSnapshot(); // T22: the full pass publishes through revalidate(); this path must too
+    fireRemoved(traced);
     return true;
   }
 
@@ -6632,6 +6743,8 @@ public final class Mempool {
       applyDelta(held);
     }
     int readmitted = 0;
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> traced = null;
     // #204: re-admission validates a whole batch, so it is a pass — every candidate is judged
     // against one reward-account instant taken AFTER the rollback restored the balances, plus the
     // account effects of the transactions still held. The held set is replayed (not re-validated),
@@ -6676,6 +6789,9 @@ public final class Mempool {
         store(tx, tx.transaction().txId(), d.localOrigin());
         drainedAtTip.remove(idHex);
         readmitted++;
+        if (traceCounts) {
+          traced = noteCount(traced, tx);
+        }
       }
     } finally {
       endAccountsPass();
@@ -6690,6 +6806,8 @@ public final class Mempool {
               + accepted.size());
     }
     refreshForgeSnapshot(); // T22: publish any re-admitted txs to the lock-free forge reader
+    // store does not admit-observe, so this is the AddedTx for the txs actually stored.
+    fireReadmitted(traced);
     return readmitted;
   }
 
@@ -8383,7 +8501,12 @@ public final class Mempool {
     publishBuf[pendingLen++] = tx;
   }
 
-  /** Remove the tx with this id; bump the version when one was present. Returns the removed Tx. */
+  /**
+   * Remove the tx with this id; bump the version when one was present. Returns the removed Tx.
+   * Does not notify {@link MempoolCountTrace}: a capacity eviction is followed by an admit
+   * observation that already publishes the post-admit size, and a rebuild reports the net drop
+   * after survivors are stored again.
+   */
   private Tx removeAccepted(String idHex) {
     heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
@@ -8395,7 +8518,11 @@ public final class Mempool {
     return removed;
   }
 
-  /** Clear the whole store; bump the version when it held anything. */
+  /**
+   * Clear the whole store; bump the version when it held anything. Does not notify {@link
+   * MempoolCountTrace}. A rebuild reports the net drop after survivors are restored; a capacity
+   * commit is followed by the admit observer.
+   */
   private void clearAccepted() {
     if (!accepted.isEmpty()) {
       heldIds.clear(); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
@@ -8512,5 +8639,22 @@ public final class Mempool {
     if (TRACE && before > 0) {
       trace("setTip: cleared " + before + " tx(s) for re-validation against the new tip UTxO");
     }
+  }
+
+  /**
+   * Held-set count changes the admit {@link TxObserver} does not already publish. {@link #NOOP}
+   * does nothing. {@code numTxs} and {@code bytes} are the totals after the batch.
+   *
+   * <p>{@link #removed} is one batch of txs that left the held set and are not followed by an
+   * admit observation in the same call. {@link #readmitted} is the txs a rollback re-admit
+   * actually stored — an addition, not a removal. A rejection is not a removal. Capacity eviction
+   * is not reported here.
+   */
+  public interface MempoolCountTrace {
+    MempoolCountTrace NOOP = new MempoolCountTrace() {};
+
+    default void removed(List<byte[]> txIds, long numTxs, long bytes) {}
+
+    default void readmitted(List<byte[]> txIds, long numTxs, long bytes) {}
   }
 }

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
@@ -76,6 +77,11 @@ final class BootStageOrderBootHarnessTest {
           @Override
           public void onStage(String stage) {
             stages.add(stage);
+            if (stage.equals("serve")) {
+              assertTrue(
+                  FullNodeMain.locliInstallAttemptedBeforeServers,
+                  "the locli install is attempted before the servers start");
+            }
             if (stage.equals("ledger-state")) {
               atLedgerStage[0] = TxLevelProjection.active();
             }

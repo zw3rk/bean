@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.consensus.ForgeTrace;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
@@ -42,6 +43,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -496,6 +498,72 @@ final class ProducerWiring {
       return a.isEmpty() && b.isEmpty();
     }
     return java.util.Arrays.equals(a.get().hash(), b.get().hash());
+  }
+
+  /**
+   * One forge clock for every pool. The payload is built inside {@link LocliTraceHookup#emit}, so
+   * a trace-off process pays a volatile read and does not allocate the event. Slot-only leadership
+   * check: the utxo/density overload would overwrite MachPerf.
+   */
+  private static final ForgeTrace LOCLI_FORGE_TRACE =
+      new ForgeTrace() {
+        @Override
+        public void leadershipCheckStarted(long slot) {
+          LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+        }
+
+        @Override
+        public void leadershipDecided(long slot, boolean led) {
+          LocliTraceHookup.emit(
+              () ->
+                  led
+                      ? TraceEvents.forgeNodeIsLeader(slot)
+                      : TraceEvents.forgeNodeNotLeader(slot));
+        }
+
+        @Override
+        public void cannotForge(long slot, String reason) {
+          LocliTraceHookup.emit(() -> TraceEvents.nodeCannotForge(slot, reason));
+        }
+
+        @Override
+        public void blockForged(long slot, byte[] hash, long blockNo, byte[] prevHashOrNull) {
+          // Before the supplier: emit does not run it when the trace is off, and a later fetch of
+          // this hash must still be suppressed after the block leaves the chain (BlockProp.hs).
+          LocliForgedHashes.note(hash);
+          LocliTraceHookup.emit(
+              () ->
+                  TraceEvents.forgedBlock(
+                      slot, LocliTraceHookup.hex(hash), blockNo, prevHashHex(prevHashOrNull)));
+        }
+
+        @Override
+        public void blockAdopted(long slot, byte[] hash, long blockSize) {
+          LocliTraceHookup.emit(
+              () -> TraceEvents.adoptedBlock(slot, LocliTraceHookup.hex(hash), blockSize));
+        }
+
+        @Override
+        public void didntAdopt(long slot, byte[] hash) {
+          LocliTraceHookup.emit(() -> TraceEvents.didntAdoptBlock(slot));
+        }
+      };
+
+  /** The listener installed on every pool loop. */
+  static ForgeTrace locliForgeTrace() {
+    return LOCLI_FORGE_TRACE;
+  }
+
+  /**
+   * The trace form of a forged block's parent hash. Null on a genesis child (ForgeLoop passes
+   * {@code null} when there is no parent tip) becomes the locli {@code "GenesisHash"} sentinel —
+   * and crucially never throws: this runs inside the forge's bookkeeping pass, where a throw
+   * aborts the remaining adoption work and wedges the chain (live: virgin-chain deadlock).
+   */
+  static String prevHashHex(byte[] prevHash) {
+    return prevHash == null
+        ? "GenesisHash"
+        : com.zw3rk.bean.node.LocliTraceHookup.hex(prevHash);
   }
 
   /**
@@ -3828,6 +3896,8 @@ final class ProducerWiring {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so
               // the serve paths can attribute announce/pull deltas against its forge instant.
               diffusion.register(forged.hash(), forged.slot(), forged.blockNo());
+              // ForgedBlock is emitted inside ForgeLoop, before announce publish. A second line
+              // here would be BPEDuplicateForge, and it would be after the buffer publish.
               // #114: register this forge for a network adoption verdict — it resolves ADOPTED once
               // we follow it back from the upstream, or ORPHANED once the network outruns its slot.
               if (forgeAdoption != null) {
@@ -4091,7 +4161,9 @@ final class ProducerWiring {
           pp.loop().setRetryRecheck(mayForge);
         }
       }
+      ForgeTrace forgeTrace = locliForgeTrace();
       for (ProducerService.PoolProducer pp : poolProducers) {
+        pp.loop().setForgeTrace(forgeTrace);
         pp.loop().setBuildNanosSink(lastBuildNanos::set);
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the

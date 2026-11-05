@@ -537,6 +537,52 @@ final class InboundN2nListenerTest {
     assertEquals(0, listener.snapshot().activeConnections());
   }
 
+  @Test
+  void twoArgServedForwardKeepsTheBlockingFlag() {
+    N2nResponderSession.Point next = point(11, 4);
+    List<String> hooks = new ArrayList<>();
+    List<N2nResponderSession.Event> events = new ArrayList<>();
+    InboundN2nListener.ChainView view =
+        new InboundN2nListener.ChainView() {
+          @Override
+          public N2nResponderSession.Tip tip() {
+            return new N2nResponderSession.Tip(next, 1);
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Point> findIntersect(
+              List<N2nResponderSession.Point> points) {
+            return Optional.of(N2nResponderSession.Point.origin());
+          }
+
+          @Override
+          public Optional<N2nResponderSession.Header> nextHeader(
+              N2nResponderSession.Point cursor) {
+            return Optional.empty();
+          }
+
+          @Override
+          public Optional<byte[]> block(N2nResponderSession.Point point) {
+            return Optional.empty();
+          }
+
+          @Override
+          public void onServedForward(N2nResponderSession.Point point, boolean blockingRead) {
+            hooks.add("served:" + point.slot() + ":" + blockingRead);
+          }
+        };
+
+    ChainReader reader = InboundN2nListener.adapt(view, "peer-a", events::add);
+    reader.onServedForward(toInternal(next), true);
+
+    assertEquals(List.of("served:11:true"), hooks);
+    assertEquals(1, events.size(), "one HeaderServed, not a second from the one-arg hook");
+    N2nResponderSession.Event.HeaderServed served =
+        assertInstanceOf(N2nResponderSession.Event.HeaderServed.class, events.getFirst());
+    assertEquals("peer-a", served.peer());
+    assertEquals(next, served.point());
+  }
+
   private static int negotiatedPeerSharing(InboundN2nListener.Settings settings) throws Exception {
     try (N2nResponderSession listener = InboundN2nListener.open(settings, emptyChain())) {
       listener.start();

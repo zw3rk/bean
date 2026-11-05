@@ -89,6 +89,26 @@ public final class BlockFetchServer {
   private final ByteRateLimiter rateLimiter;
 
   /**
+   * Hears one block immediately before it is handed to the mux. {@code MsgNoBlocks}, a cap refusal,
+   * {@code StartBatch}, and {@code BatchDone} are not block sends and do not call this.
+   */
+  public interface SendObserver {
+    SendObserver NOOP = new SendObserver() {};
+
+    /**
+     * Immediately before {@code channel.send} of one block. A null hash means genesis and is
+     * rendered later as {@code GenesisHash}. Do not mutate {@code blockHash}.
+     */
+    default void sendingBlock(byte[] blockHash) {}
+  }
+
+  /**
+   * Send-started listener for this connection. Default {@link SendObserver#NOOP}. Not consulted
+   * from {@link BlockFetchSendObservers}; only the two production N2N constructors pass that in.
+   */
+  private volatile SendObserver sendObserver = SendObserver.NOOP;
+
+  /**
    * NET5-4: minimum gap between repeated CapExceeded INFO logs from this responder instance. A peer
    * flooding over-cap ranges must not fill the logs at one INFO per ~70-byte request.
    */
@@ -109,6 +129,38 @@ public final class BlockFetchServer {
   public BlockFetchServer(
       MuxChannel channel, ChainReader reader, String peer, ProtocolViolationLog violations) {
     this(channel, reader, peer, violations, DEFAULT_MAX_RANGE_BLOCKS);
+  }
+
+  /**
+   * As the peer-attributed constructor, with a send-started observer. Existing constructors pass
+   * {@link SendObserver#NOOP}. The callback runs immediately before {@code channel.send} of each
+   * block: upstream traces before {@code SendMsgBlock} returns, and the remaining skew is the
+   * encode inside {@code send} plus the time from the callback until the bytes leave the bearer.
+   */
+  public BlockFetchServer(
+      MuxChannel channel,
+      ChainReader reader,
+      String peer,
+      ProtocolViolationLog violations,
+      SendObserver sendObserver) {
+    this(channel, reader, peer, violations);
+    this.sendObserver = sendObserver == null ? SendObserver.NOOP : sendObserver;
+  }
+
+  /** Replace the send observer. {@code null} restores {@link SendObserver#NOOP}. */
+  public void setSendObserver(SendObserver sendObserver) {
+    this.sendObserver = sendObserver == null ? SendObserver.NOOP : sendObserver;
+  }
+
+  /**
+   * The hash passed to {@link SendObserver#sendingBlock}. Null means genesis (origin, or an empty
+   * hash), which the trace renders as {@code GenesisHash}.
+   */
+  static byte[] traceHash(Point point) {
+    if (point == null || point.isOrigin() || point.hash().length == 0) {
+      return null;
+    }
+    return point.hash();
   }
 
   public BlockFetchServer(
@@ -305,7 +357,13 @@ public final class BlockFetchServer {
           // header's committed hash) downstream. A no-op for Conway / segregated /
           // already-canonical
           // blocks (bean's own forges). See DijkstraNonSegregatedBody.
-          channel.send(BlockFetch.block(BlockView.canonicalBareBlock(block)));
+          // Send-started: the callback is before channel.send, matching upstream's trace before
+          // SendMsgBlock returns. The remaining skew is the encode inside send plus the time from
+          // this call until the bytes leave. NoBlocks, a cap refusal, StartBatch, and BatchDone
+          // are not block sends.
+          byte[] canonical = BlockView.canonicalBareBlock(block);
+          sendObserver.sendingBlock(traceHash(point));
+          channel.send(BlockFetch.block(canonical));
         }
         channel.send(BlockFetch.batchDone());
       }

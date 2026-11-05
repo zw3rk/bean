@@ -487,6 +487,15 @@ public final class InboundN2nListener {
 
     default void onServedForward(N2nResponderSession.Point point) {}
 
+    /**
+     * As {@link #onServedForward(N2nResponderSession.Point)}, with the ChainSync blocking flag.
+     * The default forwards to the one-arg method so an existing view still sees the point. A
+     * wrapper must override this form; calling only the one-arg method drops the flag.
+     */
+    default void onServedForward(N2nResponderSession.Point point, boolean blockingRead) {
+      onServedForward(point);
+    }
+
     default void onRequestNext() {}
 
     default void onAwaitTip() {}
@@ -1051,10 +1060,15 @@ public final class InboundN2nListener {
 
       @Override
       public void onServedForward(com.zw3rk.bean.network.protocols.Point point) {
-        chain.onServedForward(ApiPoints.fromInternal(point));
-        events.accept(
-            new N2nResponderSession.Event.HeaderServed(
-                peer, ApiPoints.fromInternal(point), Instant.now()));
+        onServedForward(point, false);
+      }
+
+      @Override
+      public void onServedForward(
+          com.zw3rk.bean.network.protocols.Point point, boolean blockingRead) {
+        N2nResponderSession.Point external = ApiPoints.fromInternal(point);
+        chain.onServedForward(external, blockingRead);
+        events.accept(new N2nResponderSession.Event.HeaderServed(peer, external, Instant.now()));
       }
 
       @Override

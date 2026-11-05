@@ -807,4 +807,13 @@ final class ProducerWiringTest {
         ProducerWiring.bodyFormatForForge(10),
         "a Conway major stays segwit even when W42 is armed");
   }
+
+  @Test
+  void prevHashHexNeverThrowsAndMarksGenesisChildren() {
+    // A genesis child carries a null parent hash (ForgeLoop has no parent tip); the forge seam
+    // must emit the locli GenesisHash sentinel, never throw — a throw inside the bookkeeping
+    // pass aborts the remaining adoption work and wedges a virgin chain (live incident).
+    assertEquals("GenesisHash", ProducerWiring.prevHashHex(null));
+    assertEquals("00ff", ProducerWiring.prevHashHex(new byte[] {0x00, (byte) 0xff}));
+  }
 }

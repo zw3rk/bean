@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,8 +27,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
+import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -40,7 +43,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.lang.reflect.Field;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -48,6 +55,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -88,6 +96,10 @@ final class MultiPeerFollowerTest {
   }
 
   private static byte[] bare(long blockNo, long slot, byte[] prevHash, int vrf) {
+    return bare(blockNo, slot, prevHash, vrf, 1L);
+  }
+
+  private static byte[] bare(long blockNo, long slot, byte[] prevHash, int vrf, long bodySize) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeArrayHeader(10)
@@ -99,7 +111,7 @@ final class MultiPeerFollowerTest {
         .writeArrayHeader(2)
         .writeBytes(filled(64, vrf))
         .writeBytes(filled(80, 0x44))
-        .writeUInt(1)
+        .writeUInt(bodySize)
         .writeBytes(bodyHashOf(EMPTY_BODY_SEGMENTS))
         .writeArrayHeader(4)
         .writeBytes(filled(32, 0x55))
@@ -114,10 +126,14 @@ final class MultiPeerFollowerTest {
   }
 
   private static byte[] hdr(long blockNo, long slot, byte[] prevHash, int vrf) {
+    return hdr(blockNo, slot, prevHash, vrf, 1L);
+  }
+
+  private static byte[] hdr(long blockNo, long slot, byte[] prevHash, int vrf, long bodySize) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeUInt(BlockHeader.CONWAY_ERA)
-        .writeEncoded(bare(blockNo, slot, prevHash, vrf))
+        .writeEncoded(bare(blockNo, slot, prevHash, vrf, bodySize))
         .toByteArray();
   }
 
@@ -270,9 +286,18 @@ final class MultiPeerFollowerTest {
       boolean cryptoAccept,
       MultiPeerFollower.PeerSession peer,
       MultiPeerConfig config) {
+    return follower(db, cryptoAccept, peer, config, new NoopSink());
+  }
+
+  private static MultiPeerFollower follower(
+      ChainDb db,
+      boolean cryptoAccept,
+      MultiPeerFollower.PeerSession peer,
+      MultiPeerConfig config,
+      BlockSink sink) {
     return new MultiPeerFollower(
         db,
-        new ReorgCoordinator(db, new NoopSink()),
+        new ReorgCoordinator(db, sink),
         new MultiPeerSelection(ChainOrder.conway()),
         validatorFactory(cryptoAccept),
         8,
@@ -1041,5 +1066,529 @@ final class MultiPeerFollowerTest {
         5,
         db.tip().orElseThrow().blockNo(),
         "the settled chain is still untouched at the ChainSync gate — no destructive truncation");
+  }
+
+  /**
+   * Captures locli lines for one test. The slot clock stays clear so a scripted body fetch, which
+   * has no real arrival instant, does not emit {@code CompletedBlockFetch}.
+   */
+  private static final class TraceCapture implements AutoCloseable {
+    final StringBuilder out = new StringBuilder();
+    private final LocliTraceEmitter previous;
+
+    TraceCapture() {
+      previous = LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      LocliBlockFetchTrace.clearSlotClockForTests();
+    }
+
+    List<String> adoption() {
+      return out.toString().lines().filter(line -> line.contains("AddBlockEvent")).toList();
+    }
+
+    List<String> kind(String kind) {
+      String needle = "\"kind\":\"" + kind + "\"";
+      return out.toString().lines().filter(line -> line.contains(needle)).toList();
+    }
+
+    @Override
+    public void close() {
+      if (previous == null) {
+        LocliTraceHookup.clearInstalledForTests();
+      } else {
+        LocliTraceHookup.setInstalledForTests(previous);
+      }
+      LocliBlockFetchTrace.clearSlotClockForTests();
+    }
+  }
+
+  private static String newtip(byte[] ns8) {
+    BlockHeader header = BlockHeader.decode(ns8);
+    return LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot();
+  }
+
+  /** A tip slot past every header in these tests, so a run buffers until {@code AwaitReply}. */
+  private static final Tip AHEAD = new Tip(Point.at(50_000, filled(32, 0)), 100);
+
+  private static void setReanchorPauses(ChainDb db, int pauses) {
+    try {
+      Field field = ChainDb.class.getDeclaredField("reanchorPauses");
+      field.setAccessible(true);
+      synchronized (db) {
+        field.setInt(db, pauses);
+      }
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError("reanchorPauses", e);
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void oneBlockForwardExtensionEmitsAddedToCurrentChainOnly(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db = ourChain(dir);
+      byte[] tip = db.tip().orElseThrow().hash();
+      byte[] h4 = hdr(4, 400, tip, 0x40);
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.at(300, tip),
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(300, tip), ANY_TIP),
+                  new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                  new ChainSyncMessage.AwaitReply()));
+
+      follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
+
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.AddedToCurrentChain\""));
+      assertTrue(lines.get(0).contains("\"kind\":\"AddedToCurrentChain\""));
+      assertTrue(lines.get(0).contains("\"newtip\":\"" + newtip(h4) + "\""));
+      assertFalse(lines.get(0).contains("SwitchedToAFork"));
+      assertFalse(lines.get(0).contains("chainLengthDelta"));
+      assertFalse(lines.get(0).contains("newSuffixSelectView"));
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void alreadyOnChainSwitchEmitsNothing(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db = ourChain(dir);
+      byte[] prev = new byte[0];
+      List<BlockHeader> branch = new ArrayList<>();
+      for (int n = 0; n <= 3; n++) {
+        byte[] ns8 = hdr(n, 100L * n, prev, 0x40);
+        branch.add(BlockHeader.decode(ns8));
+        prev = hashOf(ns8);
+      }
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, new NoopSink()),
+              headers -> Optional.of(List.of()));
+      ChainDbReorgExecutor.ExecReport report =
+          executor.executeReport(branch.get(0).headerHash(), branch);
+
+      assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome());
+      assertEquals(ChainDbReorgExecutor.Appended.NOTHING, report.appended());
+      assertNull(report.committed());
+      MultiPeerFollower.traceCommitted(report);
+
+      assertEquals("", trace.out.toString());
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void rejectedForwardExtensionEmitsTheKeptPrefixOnly(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db = ourChain(dir);
+      byte[] tip = db.tip().orElseThrow().hash();
+      byte[] h4 = hdr(4, 400, tip, 0x40);
+      byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+      byte[] rejected = hashOf(h5);
+      BlockSink sink =
+          new BlockSink() {
+            @Override
+            public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+              if (Arrays.equals(point.hash(), rejected)) {
+                throw new IllegalStateException("reject the second block");
+              }
+            }
+
+            @Override
+            public void rollbackTo(LedgerPoint point) {}
+          };
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.at(300, tip),
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(300, tip), AHEAD),
+                  new ChainSyncMessage.RollForward(h4, AHEAD),
+                  new ChainSyncMessage.RollForward(h5, AHEAD),
+                  new ChainSyncMessage.AwaitReply()));
+
+      follower(db, true, peer, MultiPeerConfig.defaults(), sink)
+          .runPeer("peerA", () -> !peer.exhausted());
+
+      assertEquals(4, db.tip().orElseThrow().blockNo(), "the valid prefix stayed appended");
+      assertArrayEquals(hashOf(h4), db.tip().orElseThrow().hash());
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(lines.get(0).contains("\"kind\":\"AddedToCurrentChain\""));
+      assertTrue(lines.get(0).contains("\"newtip\":\"" + newtip(h4) + "\""));
+      // The rejected header was queued, so its DownloadedHeader line is in the file. The adoption
+      // line is the kept prefix only.
+      assertFalse(lines.get(0).contains(LocliTraceHookup.hex(rejected)));
+      assertFalse(lines.get(0).contains("SwitchedToAFork"));
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void forkSwitchEmitsSwitchedToAForkNotAddedToCurrentChain(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db = ourChain(dir);
+      byte[] h3 = db.tip().orElseThrow().hash();
+      db.addBlock(toBlock(hdr(4, 401, h3, 0x4F)));
+      byte[] h4 = hdr(4, 400, h3, 0x40);
+      byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.at(300, h3),
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(300, h3), AHEAD),
+                  new ChainSyncMessage.RollForward(h4, AHEAD),
+                  new ChainSyncMessage.RollForward(h5, AHEAD),
+                  new ChainSyncMessage.AwaitReply()));
+
+      follower(db, true, peer).runPeer("peerA", () -> !peer.exhausted());
+
+      assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.SwitchedToAFork\""));
+      assertTrue(lines.get(0).contains("\"kind\":\"TraceAddBlockEvent.SwitchedToAFork\""));
+      assertTrue(lines.get(0).contains("\"newtip\":\"" + newtip(h5) + "\""));
+      assertFalse(lines.get(0).contains("AddedToCurrentChain"));
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+    }
+  }
+
+  /**
+   * ChainDb {@code k} is 2 and the settler is paused, so block 1 stays in the volatile fragment and
+   * a fork from it is deeper than {@code k}. The trusted seed's deep report chunks on the declared
+   * body size, so the committed tip is the first fork header, not the fragment tip.
+   */
+  @Test
+  @Timeout(20)
+  void trustedDeepSwitchEmitsTheDeepChunksTip(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+    setReanchorPauses(db, 1);
+    try (TraceCapture trace = new TraceCapture()) {
+      byte[] prev = new byte[0];
+      for (int n = 0; n <= 5; n++) {
+        byte[] ns8 = hdr(n, 100L * n, prev, 0x40);
+        db.addBlock(toBlock(ns8));
+        prev = hashOf(ns8);
+      }
+      ChainExtension.Parent anchor =
+          db.recentCheckpointParents(16).stream()
+              .filter(parent -> parent.blockNo() == 1)
+              .findFirst()
+              .orElseThrow();
+      assertEquals(2, db.maxRollbackDepth());
+      assertTrue(db.get(anchor.hash()).isPresent(), "the deep ancestor is still stored");
+      long bodySize = 9_000_000L;
+      byte[] forkPrev = anchor.hash();
+      List<byte[]> fork = new ArrayList<>();
+      List<ChainSyncMessage> script = new ArrayList<>();
+      script.add(new ChainSyncMessage.RollBackward(Point.at(anchor.slotNo(), anchor.hash()), AHEAD));
+      for (int n = 2; n <= 6; n++) {
+        byte[] ns8 = hdr(n, 100L * n + 1, forkPrev, 0x41, bodySize);
+        assertEquals(bodySize, BlockHeader.decode(ns8).bodySize());
+        fork.add(ns8);
+        forkPrev = hashOf(ns8);
+        script.add(new ChainSyncMessage.RollForward(ns8, AHEAD));
+      }
+      script.add(new ChainSyncMessage.AwaitReply());
+      ScriptedPeer peer =
+          new ScriptedPeer(Point.at(anchor.slotNo(), anchor.hash()), script);
+
+      follower(
+              db,
+              true,
+              peer,
+              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build())
+          .runPeer("peerA", () -> !peer.exhausted());
+
+      assertEquals(2, db.tip().orElseThrow().blockNo(), "the deep chunk is the first fork block");
+      assertArrayEquals(hashOf(fork.get(0)), db.tip().orElseThrow().hash());
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(lines.get(0).contains("\"kind\":\"TraceAddBlockEvent.SwitchedToAFork\""));
+      assertTrue(lines.get(0).contains("\"newtip\":\"" + newtip(fork.get(0)) + "\""));
+      assertFalse(lines.get(0).contains(LocliTraceHookup.hex(hashOf(fork.get(fork.size() - 1)))));
+      assertFalse(lines.get(0).contains("AddedToCurrentChain"));
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+    } finally {
+      setReanchorPauses(db, 0);
+      db.close();
+    }
+  }
+
+  /**
+   * The sink rejects the fork block at block number 5. The store switch has already applied the
+   * longer fork, so {@code maxTipBlockNo} is 6, and the failure rollback (not deep-capable) only
+   * reaches a target within {@code k} of that mark. Block 4 is inside that window, the displaced
+   * chain is strictly longer, and the restore puts our tip back. An earlier rejection target is
+   * refused and leaves the switched fork in place.
+   */
+  @Test
+  @Timeout(20)
+  void trustedDeepRejectionThatRestoresOurChainEmitsNothing(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+    setReanchorPauses(db, 1);
+    try (TraceCapture trace = new TraceCapture()) {
+      byte[] prev = new byte[0];
+      byte[] ourTip = null;
+      for (int n = 0; n <= 5; n++) {
+        byte[] ns8 = hdr(n, 100L * n, prev, 0x40);
+        db.addBlock(toBlock(ns8));
+        prev = hashOf(ns8);
+        ourTip = prev;
+      }
+      ChainExtension.Parent anchor =
+          db.recentCheckpointParents(16).stream()
+              .filter(parent -> parent.blockNo() == 1)
+              .findFirst()
+              .orElseThrow();
+      byte[] forkPrev = anchor.hash();
+      byte[] rejected = null;
+      List<ChainSyncMessage> script = new ArrayList<>();
+      script.add(new ChainSyncMessage.RollBackward(Point.at(anchor.slotNo(), anchor.hash()), AHEAD));
+      for (int n = 2; n <= 6; n++) {
+        byte[] ns8 = hdr(n, 100L * n + 1, forkPrev, 0x41);
+        if (n == 5) {
+          rejected = hashOf(ns8);
+        }
+        forkPrev = hashOf(ns8);
+        script.add(new ChainSyncMessage.RollForward(ns8, AHEAD));
+      }
+      script.add(new ChainSyncMessage.AwaitReply());
+      byte[] rejectHash = rejected;
+      BlockSink sink =
+          new BlockSink() {
+            @Override
+            public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+              if (Arrays.equals(point.hash(), rejectHash)) {
+                throw new IllegalStateException("reject the deep block at block number 5");
+              }
+            }
+
+            @Override
+            public void rollbackTo(LedgerPoint point) {}
+          };
+      ScriptedPeer peer = new ScriptedPeer(Point.at(anchor.slotNo(), anchor.hash()), script);
+
+      follower(
+              db,
+              true,
+              peer,
+              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build(),
+              sink)
+          .runPeer("peerA", () -> !peer.exhausted());
+
+      assertEquals(5, db.tip().orElseThrow().blockNo(), "our chain was put back");
+      assertArrayEquals(ourTip, db.tip().orElseThrow().hash(), "our chain was put back");
+      assertEquals(List.of(), trace.adoption(), trace.out.toString());
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+      assertFalse(trace.out.toString().contains("SwitchedToAFork"));
+      assertFalse(trace.out.toString().contains("AddedToCurrentChain"));
+    } finally {
+      setReanchorPauses(db, 0);
+      db.close();
+    }
+  }
+
+  /**
+   * The branch extends the tip, so the depth taken before the body fetch is 0. During that fetch a
+   * block lands on the tip. The candidate is strictly longer, the default commit guard still
+   * switches, and the landed block is displaced. Locli must count that as a fork.
+   */
+  @Test
+  @Timeout(20)
+  void preFetchRollbackDepthZeroDisplacesABlockLandedDuringFetchAndEmitsSwitchedToAFork(
+      @TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db = ourChain(dir);
+      byte[] tip = db.tip().orElseThrow().hash();
+      byte[] h4 = hdr(4, 400, tip, 0x40);
+      byte[] h5 = hdr(5, 500, hashOf(h4), 0x40);
+      byte[] local = hdr(4, 401, tip, 0x4F);
+      List<BlockHeader> branch = List.of(BlockHeader.decode(h4), BlockHeader.decode(h5));
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(
+              db,
+              new ReorgCoordinator(db, new NoopSink()),
+              headers -> {
+                assertTrue(
+                    db.addBlock(toBlock(local)),
+                    "a local block lands on the tip during the body fetch");
+                List<ReorgCoordinator.ForkBlock> out = new ArrayList<>();
+                for (BlockHeader h : headers) {
+                  byte[] hashBytes = h.headerHash();
+                  out.add(
+                      new ReorgCoordinator.ForkBlock(
+                          new ChainDb.Block(
+                              h.blockNo(),
+                              h.slot(),
+                              hashBytes,
+                              h.prevHash(),
+                              h.rawHeader(),
+                              new byte[] {0x01}),
+                          new LedgerPoint(h.slot(), hashBytes),
+                          new byte[] {0x02}));
+                }
+                return Optional.of(out);
+              });
+
+      ChainDbReorgExecutor.ExecReport report = executor.executeReport(tip, branch);
+
+      assertEquals(0L, report.rollbackDepth(), "depth is taken before the fetch");
+      assertTrue(report.displacedChain(), "the block that landed during the fetch was displaced");
+      assertTrue(
+          report.appended() != ChainDbReorgExecutor.Appended.NOTHING,
+          "the guarded commit still switched");
+      assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome());
+      assertEquals(5L, db.tip().orElseThrow().blockNo());
+      assertArrayEquals(hashOf(h5), db.tip().orElseThrow().hash());
+      assertTrue(db.get(hashOf(local)).isEmpty(), "the mid-fetch block is no longer on chain");
+      MultiPeerFollower.traceCommitted(report);
+
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.SwitchedToAFork\""));
+      assertTrue(lines.get(0).contains("\"kind\":\"TraceAddBlockEvent.SwitchedToAFork\""));
+      assertTrue(lines.get(0).contains("\"newtip\":\"" + newtip(h5) + "\""));
+      assertFalse(lines.get(0).contains("AddedToCurrentChain"));
+    }
+  }
+
+  private static final Instant LOCLI_CLOCK_START = Instant.parse("2022-06-20T00:00:00Z");
+
+  /** TraceCapture clears the slot clock; completions need one or they are omitted. */
+  private static void installLocliClock() {
+    LocliBlockFetchTrace.setSlotClockForTests(
+        new SlotClock(LOCLI_CLOCK_START, Duration.ofSeconds(1)));
+  }
+
+  @Test
+  @Timeout(20)
+  void passingBodyEmitsCompletedBlockFetchBeforeALaterRejection(@TempDir java.nio.file.Path dir) {
+    byte[] ns0 = hdr(4, 400, filled(32, 0x11), 0x40);
+    byte[] ns1 = hdr(5, 500, hashOf(ns0), 0x41);
+    BlockHeader h0 = BlockHeader.decode(ns0);
+    BlockHeader h1 = BlockHeader.decode(ns1);
+    byte[] body0 = conwayBlock(h0.rawHeader());
+    byte[] body1 = new byte[] {0x00};
+    ScriptedPeer session = new ScriptedPeer(Point.ORIGIN, List.of());
+    MultiPeerFollower follower =
+        follower(ourChain(dir), true, new ScriptedPeer(Point.ORIGIN, List.of()));
+    Instant[] arrived = {LOCLI_CLOCK_START.plusSeconds(400), LOCLI_CLOCK_START.plusSeconds(500)};
+    boolean[] stored = {false, false};
+    try (TraceCapture trace = new TraceCapture()) {
+      installLocliClock();
+      Optional<MultiPeerFollower.CheckedFetch> silent =
+          follower.checkOnFetchTask(session, List.of(h0), List.of(body0));
+      assertTrue(silent.orElseThrow() instanceof MultiPeerFollower.CheckedFetch.Verified);
+      assertEquals(List.of(), trace.kind("CompletedBlockFetch"), "the 3-arg check emits nothing");
+
+      Optional<MultiPeerFollower.CheckedFetch> checked =
+          follower.checkOnFetchTask(
+              session, List.of(h0, h1), List.of(body0, body1), arrived, stored, "peerA");
+      MultiPeerFollower.CheckedFetch.Rejected rejected =
+          assertInstanceOf(
+              MultiPeerFollower.CheckedFetch.Rejected.class, checked.orElseThrow());
+      assertArrayEquals(h1.headerHash(), rejected.at().headerHash());
+      List<String> done = trace.kind("CompletedBlockFetch");
+      assertEquals(1, done.size(), trace.out.toString());
+      assertTrue(done.get(0).contains(LocliTraceHookup.hex(h0.headerHash())));
+      assertFalse(done.get(0).contains(LocliTraceHookup.hex(h1.headerHash())));
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void shortBodyListEmitsNoCompletedBlockFetch(@TempDir java.nio.file.Path dir) {
+    byte[] ns0 = hdr(4, 400, filled(32, 0x11), 0x40);
+    byte[] ns1 = hdr(5, 500, hashOf(ns0), 0x41);
+    BlockHeader h0 = BlockHeader.decode(ns0);
+    BlockHeader h1 = BlockHeader.decode(ns1);
+    ScriptedPeer session = new ScriptedPeer(Point.ORIGIN, List.of());
+    MultiPeerFollower follower =
+        follower(ourChain(dir), true, new ScriptedPeer(Point.ORIGIN, List.of()));
+    Instant[] arrived = {LOCLI_CLOCK_START.plusSeconds(400), LOCLI_CLOCK_START.plusSeconds(500)};
+    boolean[] stored = {false, false};
+    try (TraceCapture trace = new TraceCapture()) {
+      installLocliClock();
+      Optional<MultiPeerFollower.CheckedFetch> emptyBodies =
+          follower.checkOnFetchTask(session, List.of(h0, h1), List.of(), arrived, stored, "peerA");
+      assertTrue(emptyBodies.orElseThrow() instanceof MultiPeerFollower.CheckedFetch.Short);
+      Optional<MultiPeerFollower.CheckedFetch> oneBody =
+          follower.checkOnFetchTask(
+              session,
+              List.of(h0, h1),
+              List.of(conwayBlock(h0.rawHeader())),
+              arrived,
+              stored,
+              "peerA");
+      assertTrue(oneBody.orElseThrow() instanceof MultiPeerFollower.CheckedFetch.Short);
+      assertTrue(
+          follower
+              .checkOnFetchTask(session, List.of(h0, h1), null, arrived, stored, "peerA")
+              .isEmpty());
+      assertEquals(List.of(), trace.kind("CompletedBlockFetch"), trace.out.toString());
+    }
+  }
+
+  /**
+   * The flag both fetch sites compute: {@code chainDb.get(hash).isPresent() ||
+   * LocliForgedHashes.contains(hash)} ({@code NodeFollower.flushBatch} and {@code
+   * MultiPeerFollower.branchBuilderFor}). A forged hash absent from the chain still suppresses the
+   * request and the completion. A hash that is neither forged nor stored still requests.
+   */
+  @Test
+  @Timeout(20)
+  void forgedHashSuppressesRequestAndCompletionEvenWhenAbsentFromTheChain(
+      @TempDir java.nio.file.Path dir) {
+    ChainDb db = ourChain(dir);
+    byte[] forgedNs8 = hdr(9, 900, filled(32, 0x31), 0x19);
+    byte[] otherNs8 = hdr(10, 1000, filled(32, 0x32), 0x1A);
+    BlockHeader forged = BlockHeader.decode(forgedNs8);
+    BlockHeader other = BlockHeader.decode(otherNs8);
+    LocliForgedHashes.clearForTests();
+    try (TraceCapture trace = new TraceCapture()) {
+      installLocliClock();
+      assertFalse(db.get(forged.headerHash()).isPresent());
+      assertFalse(db.get(other.headerHash()).isPresent());
+      LocliForgedHashes.note(forged.headerHash());
+      boolean forgedStored =
+          db.get(forged.headerHash()).isPresent()
+              || LocliForgedHashes.contains(forged.headerHash());
+      boolean otherStored =
+          db.get(other.headerHash()).isPresent() || LocliForgedHashes.contains(other.headerHash());
+      assertTrue(forgedStored);
+      assertFalse(otherStored);
+
+      LocliBlockFetchTrace.Observer observer = new LocliBlockFetchTrace.Observer();
+      observer.arm(List.of(forged), forgedStored, "peerA");
+      observer.requested(
+          Point.at(forged.slot(), forged.headerHash()),
+          Point.at(forged.slot(), forged.headerHash()));
+      LocliBlockFetchTrace.completed(
+          forged, LOCLI_CLOCK_START.plusSeconds(900), "peerA", forgedStored);
+      assertEquals(List.of(), trace.kind("SendFetchRequest"), trace.out.toString());
+      assertEquals(List.of(), trace.kind("CompletedBlockFetch"), trace.out.toString());
+
+      observer.arm(List.of(other), otherStored, "peerA");
+      observer.requested(
+          Point.at(other.slot(), other.headerHash()),
+          Point.at(other.slot(), other.headerHash()));
+      LocliBlockFetchTrace.completed(
+          other, LOCLI_CLOCK_START.plusSeconds(1000), "peerA", otherStored);
+      List<String> requests = trace.kind("SendFetchRequest");
+      assertEquals(1, requests.size(), trace.out.toString());
+      assertTrue(requests.get(0).contains(LocliTraceHookup.hex(other.headerHash())));
+      assertFalse(requests.get(0).contains(LocliTraceHookup.hex(forged.headerHash())));
+      List<String> done = trace.kind("CompletedBlockFetch");
+      assertEquals(1, done.size(), trace.out.toString());
+      assertTrue(done.get(0).contains(LocliTraceHookup.hex(other.headerHash())));
+      assertFalse(done.get(0).contains(LocliTraceHookup.hex(forged.headerHash())));
+    } finally {
+      LocliForgedHashes.clearForTests();
+    }
   }
 }

@@ -25,7 +25,9 @@ import com.zw3rk.bean.node.DiffusionPath;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * A {@link ChainReader} decorator that makes <b>block diffusion observable</b>: it logs when a peer
@@ -45,6 +47,34 @@ import java.util.function.Consumer;
  * store scan); only the observation is added.
  */
 public final class LoggingChainReader implements ChainReader {
+
+  /**
+   * N2N header announce. node-app installs the locli payload; this module does not depend on the
+   * observability API. {@link #NOOP} until then, so {@code tip()} is not read.
+   */
+  public interface HeaderAnnounce {
+    HeaderAnnounce NOOP =
+        new HeaderAnnounce() {
+          @Override
+          public void announced(Point header, boolean blockingRead, Supplier<Tip> tip) {}
+        };
+
+    /**
+     * One served header, immediately before the roll-forward bytes are handed to the mux.
+     * {@code blockingRead} is true only for a header taken from {@code awaitNextHeader} after
+     * {@code AwaitReply}. {@code tip} is the chain tip at announce time; call it inside the trace
+     * supplier so a disabled trace does not read it.
+     */
+    void announced(Point header, boolean blockingRead, Supplier<Tip> tip);
+  }
+
+  private static final AtomicReference<HeaderAnnounce> HEADER_ANNOUNCE =
+      new AtomicReference<>(HeaderAnnounce.NOOP);
+
+  /** Replace the announce listener. {@code null} restores {@link HeaderAnnounce#NOOP}. */
+  public static void setHeaderAnnounce(HeaderAnnounce listener) {
+    HEADER_ANNOUNCE.set(listener == null ? HeaderAnnounce.NOOP : listener);
+  }
 
   /** Minimum spacing between progress lines for one peer (the first fetch always logs). */
   private static final long LOG_INTERVAL_MS = 15_000;
@@ -150,12 +180,24 @@ public final class LoggingChainReader implements ChainReader {
 
   @Override
   public void onServedForward(Point point) {
-    // Diffusion announce (#59): the ChainSync server calls this for every RollForward — tip-follow
-    // AND catch-up — and never BlockFetch's cursor walk, so it captures the forge→announce for any
-    // peer we serve the header to, not only a tip-waiting one (the prior awaitNextHeader-only
-    // hook).
+    onServedForward(point, false);
+  }
+
+  /**
+   * Diffusion announce (#59) plus the N2N locli header. The ChainSync server calls this for every
+   * RollForward — tip-follow and catch-up — immediately before the roll-forward send, and never
+   * for a RollBackward. This decorator does not forward to the delegate: the delegate is the chain,
+   * and the wrappers outside this one already saw the point. Calling the one-arg form here would
+   * drop {@code blockingRead}.
+   */
+  @Override
+  public void onServedForward(Point point, boolean blockingRead) {
     diffusion.onAnnounce(
         point.hash(), point.slotNo(), peer, path); // A1: tagged with the serve path
+    HeaderAnnounce listener = HEADER_ANNOUNCE.get();
+    if (listener != HeaderAnnounce.NOOP) {
+      listener.announced(point, blockingRead, delegate::tip);
+    }
   }
 
   @Override

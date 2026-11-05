@@ -42,13 +42,13 @@ import java.util.OptionalLong;
  * {@code onUnserveableCursor}), and swallowing any of them would silently blind the observer the
  * next decorator in the chain serves.
  */
-final class ParkedAtTipReader implements ChainReader {
+public final class ParkedAtTipReader implements ChainReader {
 
   private final ChainReader delegate;
   private final Runnable markParked;
   private final Runnable markUnparked;
 
-  ParkedAtTipReader(ChainReader delegate, Runnable markParked, Runnable markUnparked) {
+  public ParkedAtTipReader(ChainReader delegate, Runnable markParked, Runnable markUnparked) {
     this.delegate = delegate;
     this.markParked = markParked;
     this.markUnparked = markUnparked;
@@ -116,7 +116,16 @@ final class ParkedAtTipReader implements ChainReader {
 
   @Override
   public void onServedForward(Point point) {
-    delegate.onServedForward(point);
+    onServedForward(point, false);
+  }
+
+  /**
+   * Forwards the blocking flag. The one-arg override alone would call this reader's two-arg form
+   * with false and drop a parked serve.
+   */
+  @Override
+  public void onServedForward(Point point, boolean blockingRead) {
+    delegate.onServedForward(point, blockingRead);
   }
 
   @Override

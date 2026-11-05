@@ -431,6 +431,61 @@ public final class FullNodeMain {
     };
   }
 
+  /**
+   * True after {@link StorageStage} has attempted the locli install, before
+   * {@code RelayClientWiring.startRelayClients}. Reset at the start of {@code run}. Stays true
+   * when {@code BEAN_LOCLI_TRACE} is unset: that install no-ops, but the call has happened. A
+   * boot test reads this at {@code onStage("serve")}, which is after that call.
+   */
+  static volatile boolean locliInstallAttemptedBeforeServers;
+
+  /**
+   * Forwards boot hooks. Production installs the locli emitter in {@link StorageStage}, before
+   * authenticated relay clients dial; {@code onWired} calls {@link #maybeInstallLocliTrace} only
+   * for a harness that never entered {@code run}, and that call no-ops while an emitter is live.
+   * The harness hook runs first. When {@code BEAN_LOCLI_TRACE} is unset/blank/{@code off} the
+   * install is a no-op returning {@code null}, so a default boot is behaviour-identical to the
+   * former direct {@code hooks} pass-through. A harness hook that throws to unwind (the usual
+   * shape) unwinds before the install, so throwing harnesses never install even with the env set.
+   */
+  static BootHooks tracedHooks(BootHooks hooks) {
+    return new BootHooks() {
+      @Override
+      public void onWired(BootProbe probe) {
+        hooks.onWired(probe);
+        maybeInstallLocliTrace(probe);
+      }
+
+      @Override
+      public void onStage(String stage) {
+        hooks.onStage(stage);
+      }
+    };
+  }
+
+  /**
+   * Env-gated locli trace install. Production calls {@link #maybeInstallLocliTrace(Mempool)} from
+   * {@link StorageStage} before relay clients dial; {@code onWired} calls this overload only when
+   * that has not already happened. The sink is {@code BEAN_LOCLI_TRACE}; the result is
+   * {@code null} when the gate is off or an emitter is already live. Never throws: a bad sink logs
+   * a warning and the boot continues without the trace, so enabling the trace can never fail
+   * startup. Package-visible so the gated-off default is pinned by test.
+   */
+  static LocliTraceHookup.Installation maybeInstallLocliTrace(BootProbe probe) {
+    return maybeInstallLocliTrace(probe == null ? null : probe.mempool());
+  }
+
+  /** As {@link #maybeInstallLocliTrace(BootProbe)} for the mempool already in hand. */
+  static LocliTraceHookup.Installation maybeInstallLocliTrace(Mempool mempool) {
+    try {
+      return LocliTraceHookup.maybeInstall(mempool);
+    } catch (java.io.IOException | RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING, "locli trace install failed, continuing without it: " + e);
+      return null;
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     // Timestamp every line FIRST, before anything can print (see StdioTimestamps: node.log had
     // none, so it could not be correlated with the relays' fly logs).
@@ -484,6 +539,7 @@ public final class FullNodeMain {
    * main()}.
    */
   static void run(String[] args, BootHooks hooks) throws Exception {
+    locliInstallAttemptedBeforeServers = false;
     installBootGuards();
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
@@ -505,6 +561,8 @@ public final class FullNodeMain {
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
+    // The locli emitter and the N2N listeners were installed in StorageStage, before relay
+    // clients dial. onWired installs only when that left no live emitter.
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -572,7 +630,7 @@ public final class FullNodeMain {
           foldSinks,
           followSinks,
           production,
-          hooks);
+          tracedHooks(hooks));
       hooks.onStage("follow");
       followOnMain(
           () ->
