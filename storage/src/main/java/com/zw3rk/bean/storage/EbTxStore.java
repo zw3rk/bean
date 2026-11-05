@@ -183,6 +183,13 @@ public final class EbTxStore implements AutoCloseable {
   /** The staging name a {@link #pruneBelow} rewrite publishes from (never a live read target). */
   static final String COMPACTING_FILE = DATA_FILE + ".compacting";
 
+  /**
+   * The second live file of a drain ({@link #compact}): appends and drained survivors land here
+   * while the data file is consumed from its end. Unlike {@link #COMPACTING_FILE} it holds records
+   * that exist nowhere else, so an open that finds it reads it, never deletes it.
+   */
+  static final String DRAIN_FILE = DATA_FILE + ".drain";
+
   private static final int MAGIC_V1 = 0x45425458; // "EBTX" — legacy, slot-keyed (read-only)
   private static final int MAGIC = 0x45425432; // "EBT2" — (slot, ebHash)-keyed
   private static final int V1_HEADER_LEN = 4 + 8 + 4; // MAGIC + slot + txCount
@@ -250,6 +257,24 @@ public final class EbTxStore implements AutoCloseable {
    */
   static final long DEFAULT_COMPACT_BYTES_PER_SECOND = 128L << 20;
 
+  /**
+   * Bytes a drain moves per locked step ({@link #compact}); writers wait at most one step. A system
+   * property, like the others.
+   */
+  static final String DRAIN_CHUNK_PROPERTY = "cardano.bean.ebTxs.drainChunkBytes";
+
+  /** Default for {@link #DRAIN_CHUNK_PROPERTY}: 32 MiB, well under a second per step. */
+  static final long DEFAULT_DRAIN_CHUNK_BYTES = 32L << 20;
+
+  /**
+   * A collection rewrites the store only once the records it would drop are at least this fraction
+   * of the file, so a 5-minute tick does not rewrite tens of GB to drop a few records.
+   */
+  static final String COMPACT_GARBAGE_RATIO_PROPERTY = "cardano.bean.ebTxs.compactGarbageRatio";
+
+  /** Default for {@link #COMPACT_GARBAGE_RATIO_PROPERTY}: 10 %. */
+  static final double DEFAULT_COMPACT_GARBAGE_RATIO = 0.10;
+
   /** A rewrite that moved at least this many bytes logs its size and timings. */
   static final long LOG_COMPACTION_ABOVE_BYTES = 64L << 20;
 
@@ -298,8 +323,23 @@ public final class EbTxStore implements AutoCloseable {
    * the lock-free {@link #get}, and replaced wholesale by {@link #pruneBelow}'s rewrite, so a
    * reader can never combine a rewritten file with stale offsets. The index maps {@code (slot,
    * ebHash) → {offset, byteLen}} of the latest complete record — never the tx bytes themselves.
+   *
+   * <p>While a drain runs ({@link #compact}), {@code drain} is the open {@link #DRAIN_FILE}: every
+   * append lands there, and an index entry {@code {offset, byteLen, 1}} (three elements) locates a
+   * record in it rather than in {@code channel}. {@code null} otherwise.
    */
-  private record Snapshot(FileChannel channel, ConcurrentHashMap<EbKey, long[]> index) {}
+  private record Snapshot(
+      FileChannel channel, ConcurrentHashMap<EbKey, long[]> index, FileChannel drain) {
+
+    Snapshot(FileChannel channel, ConcurrentHashMap<EbKey, long[]> index) {
+      this(channel, index, null);
+    }
+
+    /** The file {@code loc} points into. */
+    FileChannel channelOf(long[] loc) {
+      return loc.length > 2 ? drain : channel;
+    }
+  }
 
   private final Path dir;
   private final Path dataFile;
@@ -347,6 +387,9 @@ public final class EbTxStore implements AutoCloseable {
    */
   private long writeOffset;
 
+  /** The append cursor of the {@link #DRAIN_FILE} while a drain runs (guarded by {@code this}). */
+  private long drainWriteOffset;
+
   /** Open (creating if absent) the store rooted at {@code dir}, scanning any existing records. */
   public EbTxStore(Path dir) {
     this.dir = dir;
@@ -378,10 +421,35 @@ public final class EbTxStore implements AutoCloseable {
             StandardOpenOption.READ,
             StandardOpenOption.WRITE,
             LinkOption.NOFOLLOW_LINKS);
-    Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>());
-    this.writeOffset = scan(opening);
-    this.snapshot = opening;
+    this.snapshot = scanOpened(opened);
     return null;
+  }
+
+  /**
+   * Index {@code opened} (the data file) and, when a drain was running, the {@link #DRAIN_FILE}
+   * after it: the drain file is newer, so its records win. Sets both append cursors. On the I/O
+   * thread, or under the monitor on a reader thread (see {@link #reopenAfterClose}).
+   */
+  private Snapshot scanOpened(FileChannel opened) throws IOException {
+    Path drainFile = dir.resolve(DRAIN_FILE);
+    FileChannel drain = null;
+    if (Files.exists(drainFile, LinkOption.NOFOLLOW_LINKS)) {
+      try {
+        drain =
+            FileChannel.open(
+                drainFile,
+                StandardOpenOption.READ,
+                StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS);
+      } catch (IOException | RuntimeException e) {
+        closeQuietly(opened);
+        throw e;
+      }
+    }
+    Snapshot opening = new Snapshot(opened, new ConcurrentHashMap<>(), drain);
+    this.writeOffset = scan(opened, opening.index(), false);
+    this.drainWriteOffset = drain == null ? 0 : scan(drain, opening.index(), true);
+    return opening;
   }
 
   /**
@@ -575,13 +643,15 @@ public final class EbTxStore implements AutoCloseable {
    */
   private void append(byte[] record, long slot, byte[] hash) throws IOException {
     Snapshot current = snapshot;
-    long startOffset = writeOffset;
+    boolean draining = current.drain() != null;
+    FileChannel target = draining ? current.drain() : current.channel();
+    long startOffset = draining ? drainWriteOffset : writeOffset;
     long offset = startOffset;
     ByteBuffer buf = ByteBuffer.wrap(record);
     int zeroProgress = 0;
     try {
       while (buf.hasRemaining()) {
-        int n = current.channel().write(buf, offset);
+        int n = target.write(buf, offset);
         if (n < 0) {
           throw new IOException("unexpected end of file at " + offset);
         }
@@ -595,25 +665,28 @@ public final class EbTxStore implements AutoCloseable {
         }
         offset += n;
       }
-      current.channel().force(true); // durability is the point — the record must survive a crash
+      target.force(true); // durability is the point — the record must survive a crash
     } catch (ClosedChannelException closedChannel) {
       throw closedChannel;
     } catch (IOException | RuntimeException writeOrForceFailed) {
-      if (offset > startOffset && current.channel().isOpen()) {
+      if (offset > startOffset && target.isOpen()) {
         try {
-          current.channel().truncate(startOffset);
-          current.channel().force(true);
+          target.truncate(startOffset);
+          target.force(true);
         } catch (IOException | RuntimeException healFailed) {
           writeOrForceFailed.addSuppressed(healFailed);
         }
       }
       throw writeOrForceFailed;
     }
-    writeOffset = offset;
     // put() already cloned hash, so reference it directly instead of cloning it a second time.
-    current
-        .index()
-        .put(new EbKey(slot, hash), new long[] {writeOffset - record.length, record.length});
+    if (draining) {
+      drainWriteOffset = offset;
+      current.index().put(new EbKey(slot, hash), new long[] {startOffset, record.length, 1});
+    } else {
+      writeOffset = offset;
+      current.index().put(new EbKey(slot, hash), new long[] {startOffset, record.length});
+    }
   }
 
   /**
@@ -648,9 +721,15 @@ public final class EbTxStore implements AutoCloseable {
               StandardOpenOption.READ,
               StandardOpenOption.WRITE,
               LinkOption.NOFOLLOW_LINKS);
-      Snapshot fresh = new Snapshot(reopened, new ConcurrentHashMap<>());
-      this.writeOffset = scan(fresh);
+      // Both files of a running drain: the dead channel may be either, and the drain file's
+      // records exist nowhere else. The surviving channel of the old pair is closed so it leaks
+      // nothing; a reader still on it retries on the fresh snapshot.
+      Snapshot fresh = scanOpened(reopened);
       this.snapshot = fresh;
+      closeQuietly(observed.channel());
+      if (observed.drain() != null) {
+        closeQuietly(observed.drain());
+      }
     } catch (IOException reopenFailed) {
       reopenFailed.addSuppressed(cause);
       throw new StorageException(
@@ -704,9 +783,13 @@ public final class EbTxStore implements AutoCloseable {
         ByteBuffer buf = ByteBuffer.allocate((int) loc[1]);
         long pos = loc[0];
         int zeroProgress = 0;
+        FileChannel source = current.channelOf(loc);
         while (buf.hasRemaining()) {
-          int n = current.channel().read(buf, pos);
+          int n = source.read(buf, pos);
           if (n < 0) {
+            if (moved(current, key, loc) && attempt < 16) {
+              break; // a drain moved it, then truncated its old place: read it where it is now
+            }
             return Optional.empty(); // truncated under us — treat as absent
           }
           if (n == 0) {
@@ -719,6 +802,9 @@ public final class EbTxStore implements AutoCloseable {
           }
           pos += n;
         }
+        if (buf.hasRemaining()) {
+          continue; // moved (see above): retry on the current index entry
+        }
         buf.flip();
         // A6: verify the record CRC on every fresh read. scan() checks it at open and
         // pruneBelow() checks it when copying survivors, but neither covers corruption that
@@ -730,6 +816,9 @@ public final class EbTxStore implements AutoCloseable {
         // as "not held", which makes the fold re-acquire authenticated bytes from the network.
         // That is the recovery this caller wants; a throw would take the node down instead.
         if (!crcMatches(buf)) {
+          if (moved(current, key, loc) && attempt < 16) {
+            continue; // a drain moved it while this read ran
+          }
           return Optional.empty();
         }
         return Optional.of(decode(buf, key.ebHash(), slot));
@@ -763,6 +852,11 @@ public final class EbTxStore implements AutoCloseable {
     }
   }
 
+  /** Whether the record {@code loc} a read used has since been moved or republished. */
+  private boolean moved(Snapshot seen, EbKey key, long[] loc) {
+    return snapshot != seen || seen.index().get(key) != loc;
+  }
+
   /**
    * Whether a record has been persisted for the EB {@code ebHash} announced at {@code slot} (a
    * lock-free index check, no disk read).
@@ -792,7 +886,7 @@ public final class EbTxStore implements AutoCloseable {
 
   /** The current durable length of the data file (a test seam for the torn-tail path). */
   public synchronized long dataFileLength() {
-    return writeOffset;
+    return writeOffset + drainWriteOffset;
   }
 
   /**
@@ -888,9 +982,19 @@ public final class EbTxStore implements AutoCloseable {
    * bulk copy's channel closed under it, the staging file is dropped and the rewrite is retried on
    * the next tick.
    *
-   * <p><b>Disk guard.</b> The rewrite needs the survivors' bytes of extra space until the rename
-   * frees the old file. It is deferred, with a warning, unless the volume keeps at least {@link
-   * #COMPACT_MIN_FREE_PROPERTY} free after writing them. A rewrite never fills the disk.
+   * <p><b>When.</b> Only once the records to drop are at least {@link
+   * #COMPACT_GARBAGE_RATIO_PROPERTY} of the file: each rewrite moves every survivor, so ticking it
+   * for a handful of records would rewrite the whole file every few minutes.
+   *
+   * <p><b>Disk guard, and the drain.</b> The rewrite needs the survivors' bytes of extra space
+   * until the rename frees the old file. When the volume would keep less than {@link
+   * #COMPACT_MIN_FREE_PROPERTY} free after writing them (darwin-2's first collection: ~54 GB file,
+   * survivors far larger than the ~14 GB free), the store <b>drains</b> instead: appends switch to
+   * a second file ({@link #DRAIN_FILE}), and chunk by chunk ({@link #DRAIN_CHUNK_PROPERTY}, under
+   * the monitor) the data file's last records are moved there or dropped, fsynced, and the data
+   * file truncated below them. Extra space is one chunk; the drain pauses when even that would
+   * break the headroom, and a restart resumes it (an open reads both files). When the data file is
+   * empty the drain file is renamed over it. Neither path ever fills the disk.
    */
   private long compact(Predicate<EbKey> drop, String what) {
     synchronized (compactionLock) {
@@ -901,9 +1005,14 @@ public final class EbTxStore implements AutoCloseable {
         base = snapshot;
         cut = writeOffset;
       }
+      long minFree = longProperty(COMPACT_MIN_FREE_PROPERTY, DEFAULT_COMPACT_MIN_FREE_BYTES);
+      if (base.drain() != null) {
+        return drain(drop, what, minFree); // a drain is running (or survived a restart): resume it
+      }
       // Weakly consistent while put() appends; anything at or past the cut waits for phase 2.
       List<Map.Entry<EbKey, long[]>> bulk = new ArrayList<>();
       long dropping = 0;
+      long droppingBytes = 0;
       long bulkBytes = 0;
       for (Map.Entry<EbKey, long[]> entry : base.index().entrySet()) {
         long[] loc = entry.getValue();
@@ -912,6 +1021,7 @@ public final class EbTxStore implements AutoCloseable {
         }
         if (drop.test(entry.getKey())) {
           dropping++;
+          droppingBytes += loc[1];
         } else {
           bulk.add(Map.entry(entry.getKey(), loc));
           bulkBytes += loc[1];
@@ -920,17 +1030,39 @@ public final class EbTxStore implements AutoCloseable {
       if (dropping == 0) {
         return 0;
       }
+      double ratio = doubleProperty(COMPACT_GARBAGE_RATIO_PROPERTY, DEFAULT_COMPACT_GARBAGE_RATIO);
+      if (droppingBytes < ratio * cut) {
+        return 0; // not worth rewriting the file yet; a later tick drops these with more
+      }
       long usable = usableSpace();
-      long minFree = longProperty(COMPACT_MIN_FREE_PROPERTY, DEFAULT_COMPACT_MIN_FREE_BYTES);
       if (usable - bulkBytes < minFree) {
+        long chunkBytes = drainChunkBytes();
+        if (usable - Math.min(chunkBytes, bulkBytes) < minFree) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚠️ eb-txs: deferring the collection of %d record(s) %s: %d byte(s) free, %d"
+                      + " must stay free (%s), and even one %d-byte drain chunk would break that."
+                      + " Nothing is dropped; free disk space to let it run.",
+                  dropping, what, usable, minFree, COMPACT_MIN_FREE_PROPERTY, chunkBytes));
+          return 0;
+        }
+        // The survivors do not fit beside the file. Drain it instead: consume it from its end
+        // into a second file, one bounded chunk at a time, so the extra space is one chunk.
         LOG.log(
-            System.Logger.Level.WARNING,
+            System.Logger.Level.INFO,
             String.format(
-                "⚠️ eb-txs: deferring the rewrite that drops %d record(s) %s: it must write %d"
-                    + " survivor byte(s) of %d first, but only %d byte(s) are free and %d must"
-                    + " stay free (%s). Nothing is dropped; free disk space to let it run.",
-                dropping, what, bulkBytes, cut, usable, minFree, COMPACT_MIN_FREE_PROPERTY));
-        return 0;
+                "🧹 eb-txs: draining %d byte(s) in place to drop %d record(s) %s: the %d survivor"
+                    + " byte(s) do not fit in the %d free byte(s) with %d to spare",
+                cut, dropping, what, bulkBytes, usable, minFree));
+        synchronized (this) {
+          try {
+            onStoreThread(ioThread, this::enterDrain);
+          } catch (IOException e) {
+            throw new StorageException("starting to drain " + dataFile, e);
+          }
+        }
+        return drain(drop, what, minFree);
       }
       Path staging = dir.resolve(COMPACTING_FILE);
       boolean published = false;
@@ -978,6 +1110,191 @@ public final class EbTxStore implements AutoCloseable {
         }
       }
     }
+  }
+
+  /** Switch appends to a fresh {@link #DRAIN_FILE}. On the I/O thread under the monitor. */
+  private Void enterDrain() throws IOException {
+    requireOpen("prune");
+    Snapshot current = snapshot;
+    FileChannel drain =
+        FileChannel.open(
+            dir.resolve(DRAIN_FILE),
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS);
+    forceDirectory(dir); // the drain file must be found by a reopen once it holds a record
+    drainWriteOffset = 0;
+    snapshot = new Snapshot(current.channel(), current.index(), drain);
+    return null;
+  }
+
+  /** What one {@link #drainChunk} did. */
+  private record DrainStep(long removed, long copied, boolean finished) {}
+
+  /**
+   * Drain the data file into the {@link #DRAIN_FILE} (see {@link #compact}): repeatedly, under the
+   * monitor, move the records of the file's last chunk that {@code drop} keeps, fsync them, then
+   * truncate the data file below them. When the data file is empty the drain file is renamed over
+   * it. Pauses — staying in drain mode, which a restart resumes — when a chunk would leave less
+   * than {@code minFree} free (an APFS clone of the old file keeps its blocks allocated, so a
+   * truncate need not free anything). Returns the records removed by this call.
+   */
+  private long drain(Predicate<EbKey> drop, String what, long minFree) {
+    long chunkBytes = drainChunkBytes();
+    long bytesPerSecond = longProperty(COMPACT_RATE_PROPERTY, DEFAULT_COMPACT_BYTES_PER_SECOND);
+    long started = System.nanoTime();
+    long removed = 0;
+    long copied = 0;
+    while (true) {
+      if (closed || Thread.currentThread().isInterrupted()) {
+        return removed;
+      }
+      long usable = usableSpace();
+      long left;
+      synchronized (this) {
+        left = writeOffset; // what the data file still holds: no chunk copies more than that
+      }
+      if (usable - Math.min(chunkBytes, left) < minFree) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠️ eb-txs: drain paused %s: %d byte(s) free, %d must stay free (%s); it resumes"
+                    + " on a later tick. Nothing is lost: every record is in one of the two"
+                    + " files.",
+                what, usable, minFree, COMPACT_MIN_FREE_PROPERTY));
+        return removed;
+      }
+      DrainStep step;
+      synchronized (this) {
+        try {
+          step = onStoreThread(ioThread, () -> drainChunk(drop, chunkBytes, what));
+        } catch (IOException e) {
+          throw new StorageException("draining EB tx bodies " + what + " in " + dir, e);
+        }
+      }
+      removed += step.removed();
+      copied += step.copied();
+      if (step.finished()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🧹 eb-txs: drain finished %s: dropped %d record(s), moved %d byte(s) in %.1f s",
+                what, removed, copied, (System.nanoTime() - started) / 1e9));
+        return removed;
+      }
+      pace(started, copied, bytesPerSecond); // unlocked: writers run between chunks
+      try {
+        Thread.sleep(1); // and let a waiting writer take the monitor even when nothing was copied
+      } catch (InterruptedException stop) {
+        Thread.currentThread().interrupt();
+        return removed; // the node is stopping; the drain resumes on the next start
+      }
+    }
+  }
+
+  /**
+   * One drain step, on the I/O thread under the monitor. Moves the surviving records of the data
+   * file's last {@code chunkBytes} (at least one record) to the drain file, fsyncs them, publishes
+   * their new index entries, drops the rest from the index, and only then truncates the data file
+   * below them — so a crash at any point leaves every kept record in one of the two files (a
+   * duplicate in both resolves to the drain copy, which a reopen scans last). Finishes the drain
+   * when the data file holds nothing.
+   */
+  private DrainStep drainChunk(Predicate<EbKey> drop, long chunkBytes, String what)
+      throws IOException {
+    requireOpen("prune");
+    Snapshot current = snapshot;
+    FileChannel drain = current.drain();
+    ConcurrentHashMap<EbKey, long[]> index = current.index();
+    List<Map.Entry<EbKey, long[]>> inData = new ArrayList<>();
+    for (Map.Entry<EbKey, long[]> entry : index.entrySet()) {
+      if (entry.getValue().length == 2) {
+        inData.add(entry);
+      }
+    }
+    if (inData.isEmpty()) {
+      finishDrain(current);
+      return new DrainStep(0, 0, true);
+    }
+    inData.sort(Comparator.comparingLong(e -> e.getValue()[0]));
+    int first = inData.size() - 1;
+    long chunkFloor = writeOffset - chunkBytes;
+    while (first > 0 && inData.get(first - 1).getValue()[0] >= chunkFloor) {
+      first--;
+    }
+    List<Map.Entry<EbKey, long[]>> chunk = inData.subList(first, inData.size());
+    long chunkStart = chunk.get(0).getValue()[0];
+    long at = drainWriteOffset;
+    List<Map.Entry<EbKey, long[]>> movedTo = new ArrayList<>();
+    List<Map.Entry<EbKey, long[]>> dropped = new ArrayList<>();
+    try {
+      for (Map.Entry<EbKey, long[]> entry : chunk) {
+        long[] loc = entry.getValue();
+        if (drop.test(entry.getKey())) {
+          dropped.add(entry);
+          continue;
+        }
+        long end = copyRecord(current.channel(), loc[0], (int) loc[1], drain, at, what);
+        movedTo.add(Map.entry(entry.getKey(), new long[] {at, loc[1], 1}));
+        at = end;
+      }
+      drain.force(true); // the moved records must be durable before their old place goes
+    } catch (IOException | RuntimeException copyFailed) {
+      if (at > drainWriteOffset && drain.isOpen()) {
+        try {
+          drain.truncate(drainWriteOffset);
+          drain.force(true);
+        } catch (IOException | RuntimeException healFailed) {
+          copyFailed.addSuppressed(healFailed);
+        }
+      }
+      throw copyFailed;
+    }
+    long copied = at - drainWriteOffset;
+    drainWriteOffset = at;
+    // Publish each moved record's new place only if its entry is still the one copied (a put
+    // during this step cannot happen — it waits for the monitor — but stay exact).
+    int m = 0;
+    for (Map.Entry<EbKey, long[]> entry : chunk) {
+      if (m < movedTo.size() && movedTo.get(m).getKey().equals(entry.getKey())) {
+        index.replace(entry.getKey(), entry.getValue(), movedTo.get(m).getValue());
+        m++;
+      }
+    }
+    for (Map.Entry<EbKey, long[]> entry : dropped) {
+      index.remove(entry.getKey(), entry.getValue());
+    }
+    current.channel().truncate(chunkStart);
+    current.channel().force(true);
+    writeOffset = chunkStart;
+    return new DrainStep(dropped.size(), copied, false);
+  }
+
+  /**
+   * The data file is empty: rename the drain file over it and publish it as the only file. Its
+   * channel stays open (same inode), so readers of drain entries are undisturbed.
+   */
+  private void finishDrain(Snapshot current) throws IOException {
+    current.channel().truncate(0);
+    current.channel().force(true);
+    Files.move(
+        dir.resolve(DRAIN_FILE),
+        dataFile,
+        StandardCopyOption.ATOMIC_MOVE,
+        StandardCopyOption.REPLACE_EXISTING);
+    ConcurrentHashMap<EbKey, long[]> index = new ConcurrentHashMap<>();
+    for (Map.Entry<EbKey, long[]> entry : current.index().entrySet()) {
+      long[] loc = entry.getValue();
+      index.put(entry.getKey(), new long[] {loc[0], loc[1]});
+    }
+    writeOffset = drainWriteOffset;
+    drainWriteOffset = 0;
+    snapshot = new Snapshot(current.drain(), index);
+    closeQuietly(current.channel());
+    // A crash before this force lands may leave the old name pair on disk: an empty data file and
+    // the drain file, which a reopen resumes as a drain and finishes again.
+    forceDirectory(dir);
   }
 
   /**
@@ -1168,6 +1485,22 @@ public final class EbTxStore implements AutoCloseable {
     }
   }
 
+  private static long drainChunkBytes() {
+    return Math.max(1, longProperty(DRAIN_CHUNK_PROPERTY, DEFAULT_DRAIN_CHUNK_BYTES));
+  }
+
+  private static double doubleProperty(String name, double fallback) {
+    String value = System.getProperty(name);
+    if (value == null || value.isBlank()) {
+      return fallback;
+    }
+    try {
+      return Double.parseDouble(value.trim());
+    } catch (NumberFormatException e) {
+      return fallback;
+    }
+  }
+
   private static long longProperty(String name, long fallback) {
     String value = System.getProperty(name);
     if (value == null || value.isBlank()) {
@@ -1216,6 +1549,10 @@ public final class EbTxStore implements AutoCloseable {
           () -> {
             current.channel().force(true);
             current.channel().close();
+            if (current.drain() != null) {
+              current.drain().force(true);
+              current.drain().close();
+            }
             return null;
           });
     } catch (IOException e) {
@@ -1367,9 +1704,9 @@ public final class EbTxStore implements AutoCloseable {
    * crash tail) and truncates the file to that offset, so the store's on-disk state and its index
    * always agree and the next append lands cleanly.
    */
-  private static long scan(Snapshot target) throws IOException {
-    FileChannel channel = target.channel();
-    ConcurrentHashMap<EbKey, long[]> index = target.index();
+  private static long scan(
+      FileChannel channel, ConcurrentHashMap<EbKey, long[]> index, boolean drainFile)
+      throws IOException {
     long fileSize = channel.size();
     long offset = 0;
     ByteBuffer window = ByteBuffer.allocate(0);
@@ -1475,7 +1812,9 @@ public final class EbTxStore implements AutoCloseable {
       long recordLen = pos + CRC_LEN - offset;
       // last-write-wins per (slot, ebHash): a later duplicate overwrites. A legacy v1 record lands
       // under the hash-unknown key, reachable only through getLegacyBySlot.
-      index.put(key(slot, ebHash), new long[] {offset, recordLen});
+      index.put(
+          key(slot, ebHash),
+          drainFile ? new long[] {offset, recordLen, 1} : new long[] {offset, recordLen});
       offset += recordLen;
     }
     if (offset < fileSize) {

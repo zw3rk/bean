@@ -54,6 +54,8 @@ final class Regression_e34_ebtx_collection_is_bounded_and_unlocked {
     EbTxStore.usableSpaceForTest = null;
     System.clearProperty(EbTxStore.COMPACT_RATE_PROPERTY);
     System.clearProperty(EbTxStore.COMPACT_MIN_FREE_PROPERTY);
+    System.clearProperty(EbTxStore.DRAIN_CHUNK_PROPERTY);
+    System.clearProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY);
   }
 
   private static byte[] eb(int n) {
@@ -103,6 +105,7 @@ final class Regression_e34_ebtx_collection_is_bounded_and_unlocked {
     assertEquals(20, store.size(), "nothing is dropped from the index");
     assertEquals(before, store.dataFileLength(), "nor from disk");
     assertFalse(Files.exists(dir.resolve(EbTxStore.COMPACTING_FILE)), "no staging file left");
+    assertFalse(Files.exists(dir.resolve(EbTxStore.DRAIN_FILE)), "no drain started either");
 
     EbTxStore.usableSpaceForTest = () -> 10_000_000L; // the operator freed space
     assertEquals(10, store.pruneUncertifiedBelow(20), "the next tick runs it");
@@ -192,5 +195,129 @@ final class Regression_e34_ebtx_collection_is_bounded_and_unlocked {
     assertEquals(20, reopened.size());
     assertHeld(reopened, 2);
     reopened.close();
+  }
+
+  private static long filesBytes(Path dir) throws java.io.IOException {
+    long total = Files.size(dir.resolve(EbTxStore.DATA_FILE));
+    Path drain = dir.resolve(EbTxStore.DRAIN_FILE);
+    return Files.exists(drain) ? total + Files.size(drain) : total;
+  }
+
+  /**
+   * (+) darwin-2's first collection: the survivors do not fit beside the file, so it drains in
+   * place. Never more than one chunk of extra disk, no staging copy, the file shrinks, and every
+   * survivor reads back — also after a reopen.
+   */
+  @Test
+  void survivorsThatDoNotFitAreDrainedInPlace(@TempDir Path dir) throws Exception {
+    EbTxStore store = populated(dir, 60);
+    long before = filesBytes(dir);
+    long chunk = 3 * RECORD_BYTES;
+    System.setProperty(EbTxStore.COMPACT_MIN_FREE_PROPERTY, "1000000");
+    System.setProperty(EbTxStore.DRAIN_CHUNK_PROPERTY, Long.toString(chunk));
+    System.setProperty(EbTxStore.COMPACT_RATE_PROPERTY, "0");
+    // 30 survivors ≈ 1.2 MB; 1.5 MB free leaves 0.3 MB < 1 MB headroom, but a chunk fits.
+    long[] peak = {0};
+    EbTxStore.usableSpaceForTest =
+        () -> {
+          try {
+            peak[0] = Math.max(peak[0], filesBytes(dir));
+          } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+          }
+          return 1_500_000L;
+        };
+
+    assertEquals(25, store.pruneUncertifiedBelow(50), "odd slots below 50");
+
+    assertFalse(Files.exists(dir.resolve(EbTxStore.COMPACTING_FILE)), "no full staging copy");
+    assertFalse(Files.exists(dir.resolve(EbTxStore.DRAIN_FILE)), "the drain finished");
+    assertTrue(peak[0] <= before + chunk + RECORD_BYTES, "extra disk bounded by one chunk");
+    assertTrue(filesBytes(dir) < before * 2 / 3, "the file shrinks");
+    for (int s = 0; s < 60; s += 2) {
+      assertHeld(store, s);
+    }
+    for (int s = 51; s < 60; s += 2) {
+      assertHeld(store, s);
+    }
+    assertFalse(store.contains(49, eb(49)));
+    store.put(70, eb(70), txs(70));
+    store.close();
+
+    EbTxStore reopened = new EbTxStore(dir);
+    assertEquals(30 + 5 + 1, reopened.size());
+    assertHeld(reopened, 70);
+    assertHeld(reopened, 0);
+    assertHeld(reopened, 59);
+    reopened.close();
+  }
+
+  /**
+   * (-) A drain that runs out of headroom pauses with both files live; puts keep landing, nothing
+   * is lost across a crash, and the restarted (re-armed) store finishes the drain.
+   */
+  @Test
+  void aPausedDrainSurvivesACrashAndFinishesAfterTheRestart(@TempDir Path dir) throws Exception {
+    EbTxStore store = populated(dir, 60);
+    System.setProperty(EbTxStore.COMPACT_MIN_FREE_PROPERTY, "1000000");
+    // Four whole records per chunk (each record carries ~50 bytes of framing beyond its body).
+    System.setProperty(EbTxStore.DRAIN_CHUNK_PROPERTY, Long.toString(4 * RECORD_BYTES + 1000));
+    System.setProperty(EbTxStore.COMPACT_RATE_PROPERTY, "0");
+    int[] calls = {0};
+    // One check to start the drain, then five chunks (slots 40..59), then the headroom is gone.
+    EbTxStore.usableSpaceForTest = () -> ++calls[0] <= 6 ? 1_500_000L : 1_000_000L;
+
+    assertEquals(5, store.pruneUncertifiedBelow(50), "41..49 odd, then paused");
+    assertTrue(Files.exists(dir.resolve(EbTxStore.DRAIN_FILE)), "both files live");
+    store.put(70, eb(70), txs(70)); // lands in the drain file
+    for (int s = 0; s < 60; s += 2) {
+      assertHeld(store, s);
+    }
+    assertHeld(store, 70);
+    assertHeld(store, 1); // not reached yet: still held
+    // No close: the process dies here.
+
+    EbTxStore reopened = new EbTxStore(dir);
+    for (int s = 0; s < 60; s += 2) {
+      assertHeld(reopened, s);
+    }
+    assertHeld(reopened, 70);
+    assertHeld(reopened, 59);
+    assertEquals(0, reopened.pruneUncertifiedBelow(50), "unarmed after the restart: no drain");
+    EbTxStore.usableSpaceForTest = () -> 1_500_000L;
+    for (int s = 0; s < 60; s += 2) {
+      reopened.markCertified(s, eb(s));
+    }
+    reopened.markCertified(70, eb(70));
+    reopened.markCertifiedSetComplete();
+    reopened.pruneUncertifiedBelow(50);
+    assertFalse(Files.exists(dir.resolve(EbTxStore.DRAIN_FILE)), "the resumed drain finished");
+    assertEquals(30 + 5 + 1, reopened.size(), "evens, odd 51..59, 70");
+    reopened.close();
+    EbTxStore again = new EbTxStore(dir);
+    assertEquals(30 + 5 + 1, again.size());
+    assertHeld(again, 70);
+    assertFalse(again.contains(1, eb(1)));
+    again.close();
+  }
+
+  /** (-) Below the garbage ratio a tick rewrites nothing; past it, it collects. */
+  @Test
+  void aTickBelowTheGarbageRatioRewritesNothing(@TempDir Path dir) {
+    EbTxStore store = new EbTxStore(dir);
+    for (int s = 0; s < 40; s++) {
+      store.put(s, eb(s), txs(s));
+      if (s != 3) {
+        store.markCertified(s, eb(s));
+      }
+    }
+    store.markCertifiedSetComplete();
+    System.setProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY, "0.10");
+    long before = store.dataFileLength();
+    assertEquals(0, store.pruneUncertifiedBelow(40), "1 of 40 records is 2.5 %: wait");
+    assertEquals(before, store.dataFileLength());
+    System.setProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY, "0.02");
+    assertEquals(1, store.pruneUncertifiedBelow(40), "past the ratio: collected");
+    store.close();
   }
 }
