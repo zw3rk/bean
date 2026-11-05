@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxInputPlan;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -355,6 +356,7 @@ public final class Phase2GenesisSoak {
   private final LongAdder phase2ScriptTxs = new LongAdder();
   private final LongAdder redeemersEvaluated = new LongAdder();
   private final LongAdder matched = new LongAdder();
+  private final LongAdder unjudged = new LongAdder();
   private final LongAdder dangerous =
       new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
   private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
@@ -1144,10 +1146,21 @@ public final class Phase2GenesisSoak {
       boolean chainValid,
       Map<Transaction.Input, UtxoEntry> utxoView) {
     String id = HEX.formatHex(tx.txId());
+    TxInputPlan.Resolved resolved =
+        new TxInputPlan(
+                List.of(TxLevelProjection.TxLevel.of(tx)),
+                tx.collateral() == null ? Transaction.Collateral.NONE : tx.collateral())
+            .resolve(input -> java.util.Optional.ofNullable(utxoView.get(input)));
+    if (!resolved.missing().isEmpty()) {
+      unjudged.increment();
+      LOG.log(
+          System.Logger.Level.WARNING, "[phase2] NOT JUDGED " + id + ": input state incomplete");
+      return;
+    }
     try {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
-              tx, witnessSet, epochParams, utxoView, slotTime, protocolMajor);
+              tx, witnessSet, epochParams, resolved.scriptInputs(), slotTime, protocolMajor);
       if (r.textMeasureDisagreements() > 0) {
         (chainValid ? textHarmful : textRepaired).increment();
         LOG.log(
@@ -1313,7 +1326,7 @@ public final class Phase2GenesisSoak {
   public void printTally() {
     System.out.printf(
         "    [phase2] blocks=%d (alonzo=%d babbage=%d conway=%d) scriptTxs=%d redeemers=%d match=%d"
-            + " dangerous=%d safeDir=%d threw=%d carriedUtxo=%d%n",
+            + " dangerous=%d safeDir=%d threw=%d unjudged=%d carriedUtxo=%d%n",
         phase2Blocks,
         alonzoBlocks,
         babbageBlocks,
@@ -1324,6 +1337,7 @@ public final class Phase2GenesisSoak {
         dangerous.sum(),
         safeDirection.sum(),
         threw.sum(),
+        unjudged.sum(),
         utxo.size());
   }
 
@@ -1334,7 +1348,7 @@ public final class Phase2GenesisSoak {
     // (ndc1-costing-history-gates.sh greps them), and the call-site count stays at the base's.
     System.out.printf(
         "[phase2] summary: phase2Blocks=%d (alonzo=%d babbage=%d conway=%d) phase2ScriptTxs=%d"
-            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d%n"
+            + " redeemersEvaluated=%d match=%d dangerous=%d safeDirection=%d threw=%d unjudged=%d%n"
             + "[phase2] text-measure (NDC-1, count mode): harmful=%d repaired=%d%n"
             + "[phase2] header-vs-enacted protocol major: %d of %d block(s) had a header major !="
             + " the enacted major they were costed under (enacted-PV source %s)%n",
@@ -1348,6 +1362,7 @@ public final class Phase2GenesisSoak {
         dangerousN,
         safeDirection.sum(),
         threw.sum(),
+        unjudged.sum(),
         textHarmful.sum(),
         textRepaired.sum(),
         headerDiffersFromEnacted.sum(),
@@ -1363,6 +1378,10 @@ public final class Phase2GenesisSoak {
       System.out.printf(
           "[phase2] OK (safety) — 0 dangerous; %d non-dangerous divergence(s) to investigate%n",
           divergences);
+    } else if (unjudged.sum() != 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[phase2] INCOMPLETE — " + unjudged.sum() + " transaction(s) not judged");
     } else {
       LOG.log(
           System.Logger.Level.INFO,
@@ -1430,6 +1449,10 @@ public final class Phase2GenesisSoak {
 
   public long matched() {
     return matched.sum();
+  }
+
+  public long unjudged() {
+    return unjudged.sum();
   }
 
   /** Bean VALID but chain {@code is_valid=false} — the safety violation; MUST be 0. */

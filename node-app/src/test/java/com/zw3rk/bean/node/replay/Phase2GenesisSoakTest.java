@@ -20,8 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -166,6 +168,40 @@ final class Phase2GenesisSoakTest {
     assertEquals(0, soak.dangerous(), "no dangerous divergence");
     assertEquals(0, soak.safeDirection(), "no safe-direction divergence");
     assertEquals(0, soak.threw(), "no evaluation threw");
+  }
+
+  @Test
+  void missingReferenceIsNotClassifiedAsAScriptVerdict() {
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    WitnessSet.PlutusScript validator = trivialV3Validator();
+    Transaction.Input spend = new Transaction.Input(Blake2b.hash256(new byte[] {61}), 0);
+    Transaction.Input missing = new Transaction.Input(Blake2b.hash256(new byte[] {62}), 0);
+    seedScriptLockedInput(soak, spend, validator);
+    Transaction tx =
+        new Transaction(
+            Blake2b.hash256(new byte[] {63}),
+            List.of(spend),
+            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            Transaction.Collateral.NONE,
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(missing),
+            -1,
+            -1,
+            List.of(),
+            List.of());
+    soak.checkConwayBlock(
+        new ConwayBlockBody(List.of(blockTx(tx, plutusWitnessSet(validator), true))));
+    assertEquals(1, soak.unjudged());
+    assertEquals(0, soak.matched());
+    assertEquals(0, soak.dangerous());
+    assertEquals(0, soak.safeDirection());
+    assertEquals(0, soak.threw());
   }
 
   @Test
