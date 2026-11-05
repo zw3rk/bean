@@ -235,8 +235,16 @@ final class LocalServicesStage {
     // CertRB certified — upstream's volatile LeiosDb partition. Certified closures stay, like
     // upstream's immutable partition and like the settled blocks that reference them. Inert off a
     // Leios net, and until the boot re-fold has rebuilt the certified set.
+    //
+    // E34: the collector's frontier is the overlay's REAL fold point, never foldFrontierSlot. That
+    // supplier is the chain pruner's checkpoint floor, which a from-genesis node pins at 0 so the
+    // replay keeps the genesis prefix; fed to the collector it made the frontier
+    // min(settled, 0) = 0, so the from-genesis Leios producer collected nothing and eb-txs grew
+    // without bound (54 GB on darwin-2). The collector keeps certified closures itself, so the
+    // genesis-prefix floor has no business here.
     if (ebTxStore != null) {
-      HistoryRetention.startEbTxCollector(ebTxStore, chainDb, foldFrontierSlot, running::get);
+      HistoryRetention.startEbTxCollector(
+          ebTxStore, chainDb, ebCollectorFoldFrontier(overlayForPrune), running::get);
     }
     // The shared ConsumerRegistry + DiffusionTracker are constructed EARLIER (before
     // startRelayClients, A2) so the relay-egress serve path is instrumented too — the serve paths
@@ -271,5 +279,24 @@ final class LocalServicesStage {
         snapshotQueryState,
         new java.util.concurrent.atomic.AtomicReference<>(),
         new CertRbFoldProgress());
+  }
+
+  /**
+   * The uncertified-EB collector's fold frontier (E34): the slot the live UTxO overlay has folded
+   * through. Below it, every CertRB on our chain has been through the live fold (or the boot
+   * re-fold), so every certified closure is already marked. {@code 0} — collect nothing — while the
+   * overlay has folded nothing yet; {@link Long#MAX_VALUE} when there is no overlay, so the settled
+   * tip alone bounds the collection (unchanged). Unlike the chain pruner's floor this is never
+   * pinned at 0 for a from-genesis node: that pin is what kept the collector inert on darwin-2.
+   * Package-visible for tests.
+   */
+  static java.util.function.LongSupplier ebCollectorFoldFrontier(LiveUtxo overlay) {
+    if (overlay == null) {
+      return () -> Long.MAX_VALUE;
+    }
+    return () -> {
+      com.zw3rk.bean.ledger.conway.LedgerPoint point = overlay.currentPoint();
+      return point == null ? 0L : point.slot();
+    };
   }
 }
