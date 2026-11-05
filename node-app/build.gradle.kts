@@ -115,6 +115,8 @@ tasks.named("processResources") { dependsOn(generateBuildInfo) }
 tasks.test {
     // node-app unit tests that exercise FFM (libsodium, blst) need native access.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // EbTxStore keeps 10 GiB free by default; tests must not depend on the host's free disk.
+    systemProperty("cardano.bean.ebTxs.compactMinFreeBytes", "0")
     // #77 follow-path fail-open toggles: a `-D` on the gradle CLI sets the property on the daemon,
     // not this forked test JVM — forward the kill-switch + quorum override so a test/soak can pin the
     // old ban-all behaviour or a custom quorum explicitly.

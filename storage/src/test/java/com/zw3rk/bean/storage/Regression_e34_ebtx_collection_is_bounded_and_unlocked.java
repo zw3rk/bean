@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -49,13 +50,33 @@ final class Regression_e34_ebtx_collection_is_bounded_and_unlocked {
 
   private static final int RECORD_BYTES = 40_000;
 
+  private static final String[] PROPERTIES = {
+    EbTxStore.COMPACT_RATE_PROPERTY,
+    EbTxStore.COMPACT_MIN_FREE_PROPERTY,
+    EbTxStore.DRAIN_CHUNK_PROPERTY,
+    EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY
+  };
+
+  private final String[] saved = new String[PROPERTIES.length];
+
+  @BeforeEach
+  void saveProperties() {
+    for (int i = 0; i < PROPERTIES.length; i++) {
+      saved[i] = System.getProperty(PROPERTIES[i]);
+    }
+  }
+
+  /** Restore, not clear: the build sets the free-space floor to 0 for every other test. */
   @AfterEach
-  void clearOverrides() {
+  void restoreProperties() {
     EbTxStore.usableSpaceForTest = null;
-    System.clearProperty(EbTxStore.COMPACT_RATE_PROPERTY);
-    System.clearProperty(EbTxStore.COMPACT_MIN_FREE_PROPERTY);
-    System.clearProperty(EbTxStore.DRAIN_CHUNK_PROPERTY);
-    System.clearProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY);
+    for (int i = 0; i < PROPERTIES.length; i++) {
+      if (saved[i] == null) {
+        System.clearProperty(PROPERTIES[i]);
+      } else {
+        System.setProperty(PROPERTIES[i], saved[i]);
+      }
+    }
   }
 
   private static byte[] eb(int n) {

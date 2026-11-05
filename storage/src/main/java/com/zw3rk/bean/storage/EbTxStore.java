@@ -244,8 +244,12 @@ public final class EbTxStore implements AutoCloseable {
    */
   static final String COMPACT_MIN_FREE_PROPERTY = "cardano.bean.ebTxs.compactMinFreeBytes";
 
-  /** Default for {@link #COMPACT_MIN_FREE_PROPERTY}: 4 GiB, so the host keeps headroom. */
-  static final long DEFAULT_COMPACT_MIN_FREE_BYTES = 4L << 30;
+  /**
+   * Default for {@link #COMPACT_MIN_FREE_PROPERTY}: 10 GiB. darwin-2's supervisor refuses to launch
+   * a node below 8 GB free, and a full volume locks out ssh, so a rewrite must never be what takes
+   * the host under that line.
+   */
+  static final long DEFAULT_COMPACT_MIN_FREE_BYTES = 10L << 30;
 
   /** Pace of a rewrite's unlocked bulk copy, in bytes per second; {@code 0} or less is unpaced. */
   static final String COMPACT_RATE_PROPERTY = "cardano.bean.ebTxs.compactBytesPerSecond";

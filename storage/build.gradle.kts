@@ -15,4 +15,7 @@ dependencies {
 // (ADR-0010 anticipated this — storage is the second native-access module after crypto-ffi-sodium).
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // EbTxStore keeps 10 GiB free by default (a producer's launch guard is 8 GB); tests must not
+    // depend on the build host's free disk. The guard's own tests set it explicitly.
+    systemProperty("cardano.bean.ebTxs.compactMinFreeBytes", "0")
 }
