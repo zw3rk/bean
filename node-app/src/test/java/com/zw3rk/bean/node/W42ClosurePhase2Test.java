@@ -68,7 +68,9 @@ final class W42ClosurePhase2Test {
 
     BlockValidator validator =
         new BlockValidator(
-            new HashMap<Transaction.Input, UtxoEntry>(), new ProtocolParams(0, 0), 0);
+            new HashMap<>(Map.of(new Transaction.Input(INPUT, 0), UtxoEntry.ofCoin(1))),
+            new ProtocolParams(0, 0),
+            0);
     validator.setLeiosPrototype(LeiosPrototype.W42);
     String id = HexFormat.of().formatHex(judgedFalse.transactions().get(0).tx().txId());
     List<String> reported = validator.phase2Divergences(judgedFalse);
@@ -83,10 +85,29 @@ final class W42ClosurePhase2Test {
         validator.phase2Divergences(judgedTrue).stream()
             .noneMatch(line -> line.contains("is_valid=false")));
 
+    long before = BlockValidator.conwayPhase2RefusalCount();
+    validator.setPhase2Enforce(true);
+    validator.phase2Divergences(judgedFalse);
+    assertTrue(BlockValidator.conwayPhase2RefusalCount() > before);
+    validator.setPhase2Enforce(false);
+
     validator.setLeiosPrototype(LeiosPrototype.NONE);
     assertTrue(
         validator.phase2Divergences(judgedFalse).stream()
             .noneMatch(line -> line.contains("is_valid=false")));
+  }
+
+  @Test
+  void scriptlessFalseFlagWithMissingInputIsUnjudged() {
+    byte[] entry = TxEnvelope.blockInclusion(BODY, WITS, null, false);
+    ConwayBlockBody body = BranchClosures.judgedTransactions(List.of(entry), LeiosPrototype.W42);
+    BlockValidator validator =
+        new BlockValidator(
+            new HashMap<Transaction.Input, UtxoEntry>(), new ProtocolParams(0, 0), 0);
+    validator.setLeiosPrototype(LeiosPrototype.W42);
+    List<String> outcomes = validator.phase2Divergences(body);
+    assertEquals(1, outcomes.size(), outcomes.toString());
+    assertTrue(outcomes.getFirst().contains("NOT JUDGED"), outcomes.toString());
   }
 
   @Test

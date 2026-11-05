@@ -121,7 +121,8 @@ final class Regression_n30_phase2_view_holds_collateral_return {
     List<String> divergences = monitor().phase2Divergences(body);
 
     assertEquals(1, divergences.size(), divergences.toString());
-    assertTrue(divergences.get(0).contains("no Plutus script found"), divergences.get(0));
+    assertTrue(divergences.get(0).contains("NOT JUDGED"), divergences.get(0));
+    assertTrue(divergences.get(0).contains("resolved=false"), divergences.get(0));
   }
 
   @Test
@@ -133,7 +134,8 @@ final class Regression_n30_phase2_view_holds_collateral_return {
     List<String> divergences = monitor().phase2Divergences(body);
 
     assertEquals(1, divergences.size(), divergences.toString());
-    assertTrue(divergences.get(0).contains("no Plutus script found"), divergences.get(0));
+    assertTrue(divergences.get(0).contains("NOT JUDGED"), divergences.get(0));
+    assertTrue(divergences.get(0).contains("resolved=false"), divergences.get(0));
   }
 
   @Test

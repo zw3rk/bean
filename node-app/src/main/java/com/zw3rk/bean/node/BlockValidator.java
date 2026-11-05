@@ -122,6 +122,20 @@ public final class BlockValidator {
     return DIJKSTRA_PHASE2_REFUSALS.sum();
   }
 
+  private static final java.util.concurrent.atomic.LongAdder CONWAY_PHASE2_REFUSALS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  public static long conwayPhase2RefusalCount() {
+    return CONWAY_PHASE2_REFUSALS.sum();
+  }
+
+  private void recordConwayPhase2Refusal(String reason) {
+    if (phase2Enforce) CONWAY_PHASE2_REFUSALS.increment();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "block Conway phase-2 " + (phase2Enforce ? "refusal: " : "monitor divergence: ") + reason);
+  }
+
   private void recordDijkstraPhase2Refusal(String reason) {
     if (phase2Enforce) {
       DIJKSTRA_PHASE2_REFUSALS.increment();
@@ -3300,33 +3314,57 @@ public final class BlockValidator {
       // W42-3: a scriptless is_valid=false disagrees with evaluation (every script passed). The
       // Plutus arm below covers a transaction that has scripts. Below W42 this stays unreported,
       // as the ranking-block monitor already left it.
-      if (generation.atLeast(LeiosPrototype.W42) && !bt.valid() && !bt.witnessSet().hasPlutus()) {
+      boolean phase2Relevant =
+          bt.witnessSet().hasPlutus() || (generation.atLeast(LeiosPrototype.W42) && !bt.valid());
+      TxInputPlan.Resolved resolved =
+          phase2Relevant
+              ? new TxInputPlan(
+                      List.of(TxLevelProjection.TxLevel.of(bt.tx())),
+                      bt.tx().collateral() == null
+                          ? Transaction.Collateral.NONE
+                          : bt.tx().collateral())
+                  .resolve(input -> Optional.ofNullable(working.get(input)))
+              : null;
+      boolean missingInputs = resolved != null && !resolved.missing().isEmpty();
+      if (missingInputs) {
+        out.add(
+            HEX.formatHex(bt.tx().txId())
+                + ": phase-2 NOT JUDGED: input state is incomplete (resolved=false)");
+      } else if (generation.atLeast(LeiosPrototype.W42)
+          && !bt.valid()
+          && !bt.witnessSet().hasPlutus()) {
+        recordConwayPhase2Refusal("declared validity mismatch");
         out.add(HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
       }
       boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
-      if (bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
+      if (!missingInputs && bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
         // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
         // fails — each branch below runs at most once, so this formats at most once per tx.
         try {
           ScriptPurposePlan.Plan plan =
-              hasMissingInput(bt.tx(), working)
-                  ? null
-                  : ScriptPurposePlan.enforce(
-                      bt.tx(),
-                      bt.witnessSet(),
-                      working,
-                      this.enforce && this.scriptPlanEnforce,
-                      rules.major(),
-                      Set.of(),
-                      guardsRead(bt));
+              ScriptPurposePlan.enforce(
+                  bt.tx(),
+                  bt.witnessSet(),
+                  resolved.scriptInputs(),
+                  this.enforce && this.scriptPlanEnforce,
+                  rules.major(),
+                  Set.of(),
+                  guardsRead(bt));
           // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
           // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
           // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
           // cost-model variant and reported divergences bean's own follow path would not produce.
           Phase2Validator.Result r =
               Phase2Validator.evaluateScripts(
-                  bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major(), plan);
+                  bt.tx(),
+                  bt.witnessSet(),
+                  rules.params(),
+                  resolved.scriptInputs(),
+                  slotTime,
+                  rules.major(),
+                  plan);
           if (!r.planValid()) {
+            recordConwayPhase2Refusal("script collection incomplete");
             out.add(
                 HEX.formatHex(bt.tx().txId())
                     + ": bean CollectErrors (phase 1, whatever is_valid="
@@ -3334,6 +3372,7 @@ public final class BlockValidator {
                     + ") — "
                     + String.join("; ", r.errors()));
           } else if (r.valid() != bt.valid()) {
+            recordConwayPhase2Refusal("declared validity mismatch");
             out.add(
                 HEX.formatHex(bt.tx().txId())
                     + ": bean phase-2 "
@@ -3657,16 +3696,6 @@ public final class BlockValidator {
     }
     return ConwayTx.decodeWitnessSet(
         rawWitnessSet, TxEnvelope.DIJKSTRA_DECODER_VERSION, generation);
-  }
-
-  private static boolean hasMissingInput(
-      Transaction tx, Map<Transaction.Input, UtxoEntry> working) {
-    for (Transaction.Input in : tx.inputs()) {
-      if (!working.containsKey(in)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**
