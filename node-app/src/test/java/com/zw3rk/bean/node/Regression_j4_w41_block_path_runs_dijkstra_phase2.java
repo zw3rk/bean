@@ -126,6 +126,9 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
   /** The top level's collateral. */
   private static final byte[] INPUT_C = DijkstraSubTxWire.filled(32, 0xC8);
 
+  /** Spent by the second transaction of a two-spend block, so it does not spend {@link #INPUT_B}. */
+  private static final byte[] INPUT_D = DijkstraSubTxWire.filled(32, 0xD8);
+
   /** Carries the guard script as a reference script, one per guard script. */
   private static final byte[] REF_WELLFORMED = DijkstraSubTxWire.filled(32, 0xE1);
 
@@ -224,7 +227,11 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     assertTrue(divergences.get(0).contains("VALID but is_valid=false"), divergences.get(0));
   }
 
-  /** (+) The valid neighbours: the passing guard, top level and single level, is no divergence. */
+  /**
+   * (+) The valid neighbours: the passing guard, top level and single level, is no divergence. The
+   * single level spends {@link #INPUT_D}; both transactions spending {@link #INPUT_B} is a double
+   * spend, which phase 2 reports as an incomplete input rather than a passing guard.
+   */
   @Test
   void aPassingGuardIsNoDivergence() {
     assertEquals(
@@ -232,7 +239,8 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
         phase2(
             LeiosPrototype.W42,
             block(
-                List.of(hierarchy(WELLFORMED, true, null), singleLevel(WELLFORMED, true)),
+                List.of(
+                    hierarchy(WELLFORMED, true, null), singleLevel(WELLFORMED, true, INPUT_D)),
                 List.of())));
   }
 
@@ -331,16 +339,27 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     return DijkstraSubTxWire.body(fields);
   }
 
-  /** The same top level, with no sub-transaction. */
+  /** The same top level, with no sub-transaction, spending {@link #INPUT_B}. */
   private static byte[] singleLevel(WitnessSet.PlutusScript guard, boolean withRedeemer) {
-    byte[] body = DijkstraSubTxWire.body(guardedFields(guard, null));
+    return singleLevel(guard, withRedeemer, INPUT_B);
+  }
+
+  /** As {@link #singleLevel(WitnessSet.PlutusScript, boolean)}, spending {@code spend}. */
+  private static byte[] singleLevel(
+      WitnessSet.PlutusScript guard, boolean withRedeemer, byte[] spend) {
+    byte[] body = DijkstraSubTxWire.body(guardedFields(guard, null, spend));
     return DijkstraSubTxWire.tx3(body, witnesses(Blake2b.hash256(body), withRedeemer));
   }
 
   private static Map<Integer, byte[]> guardedFields(
       WitnessSet.PlutusScript guard, byte[] outputScript) {
+    return guardedFields(guard, outputScript, INPUT_B);
+  }
+
+  private static Map<Integer, byte[]> guardedFields(
+      WitnessSet.PlutusScript guard, byte[] outputScript, byte[] spend) {
     Map<Integer, byte[]> fields = new TreeMap<>();
-    fields.put(0, DijkstraSubTxWire.inputSet(INPUT_B, 0));
+    fields.put(0, DijkstraSubTxWire.inputSet(spend, 0));
     fields.put(
         1,
         DijkstraSubTxWire.outputs(
@@ -469,6 +488,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     view.put(new Transaction.Input(INPUT_A, 0), twoAda);
     view.put(new Transaction.Input(INPUT_B, 0), twoAda);
     view.put(new Transaction.Input(INPUT_C, 0), twoAda);
+    view.put(new Transaction.Input(INPUT_D, 0), twoAda);
     Credential key = Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED)));
     view.put(
         new Transaction.Input(REF_WELLFORMED, 0),

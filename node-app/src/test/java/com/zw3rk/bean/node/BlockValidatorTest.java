@@ -748,8 +748,14 @@ final class BlockValidatorTest {
             tx, filled(10, 0), plutusWs, filled(10, 0), null, /* is_valid */ true);
     ConwayBlockBody body = new ConwayBlockBody(List.of(plutusTx));
 
+    // The spend must resolve. An empty view is NOT JUDGED before either ex-units rule runs, so it
+    // cannot tell a governed zero cap from a defaulted one.
+    Map<Transaction.Input, UtxoEntry> view = new HashMap<>();
+    view.put(a, UtxoEntry.ofCoin(1_000));
+
     // (+) defaulted (presence-unset) zero caps: the CEK runs, the script is unfindable.
-    BlockValidator defaulted = new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+    BlockValidator defaulted =
+        new BlockValidator(new HashMap<>(view), new ProtocolParams(0, 0), 0);
     assertEquals(
         1,
         defaulted.phase2Divergences(body).size(),
@@ -758,7 +764,7 @@ final class BlockValidatorTest {
     // (-) governed zero caps: declared (1000, 1000) exceeds (0, 0) → rejected pre-CEK.
     ProtocolParams governedZero =
         new ProtocolParams(0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0).withMaxTxExUnitsPresent();
-    BlockValidator governed = new BlockValidator(new HashMap<>(), governedZero, 0);
+    BlockValidator governed = new BlockValidator(new HashMap<>(view), governedZero, 0);
     assertEquals(
         0,
         governed.phase2Divergences(body).size(),
