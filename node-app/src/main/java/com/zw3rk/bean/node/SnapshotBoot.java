@@ -554,12 +554,24 @@ final class SnapshotBoot {
     } else {
       FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
     }
-    if (ebTxStore != null) {
-      // S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each
-      // CertRB certifies, so the in-memory certified set is now complete for the chain on disk.
-      // Only now may the sidecar collect uncertified EBs; the live fold marks the rest.
-      ebTxStore.markCertifiedSetComplete();
+    markCertifiedSetAfterReplay(chainDb, ebTxStore);
+  }
+
+  /**
+   * S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each CertRB
+   * certifies, so the in-memory certified set is now complete for the chain on disk. Only now may
+   * the sidecar collect uncertified EBs; the live fold marks the rest.
+   *
+   * <p>E34-F3: a front-pruned store makes the replay refuse (STO25-1) and mark nothing, so the set
+   * stays incomplete and collection stays off rather than dropping certified closures. Returns
+   * whether the set was marked complete.
+   */
+  static boolean markCertifiedSetAfterReplay(ChainDb chainDb, EbTxStore ebTxStore) {
+    if (ebTxStore == null || !FromGenesisCertStateReplay.holdsFromGenesis(chainDb)) {
+      return false;
     }
+    ebTxStore.markCertifiedSetComplete();
+    return true;
   }
 
   /**
