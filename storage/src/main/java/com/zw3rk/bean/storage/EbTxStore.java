@@ -788,6 +788,16 @@ public final class EbTxStore implements AutoCloseable {
         long pos = loc[0];
         int zeroProgress = 0;
         FileChannel source = current.channelOf(loc);
+        if (source == null) {
+          // E34-F4: enterDrain shares the index with the snapshot it replaces, so a reader that
+          // loaded the pre-drain snapshot can see an entry already moved into the drain file.
+          // Re-read the published snapshot, which carries the drain channel.
+          if (attempt < 16) {
+            Thread.onSpinWait();
+            continue;
+          }
+          return Optional.empty();
+        }
         while (buf.hasRemaining()) {
           int n = source.read(buf, pos);
           if (n < 0) {
