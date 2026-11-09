@@ -400,33 +400,34 @@ final class BootServices {
       // find an empty ref, skip the stop, and close the stores under a live signer.
       LateBoundStop lateStop = new LateBoundStop();
       mithrilSignerStop.set(lateStop.stop());
-      Optional<MithrilSignerLoop> mithrilSigner =
-          MithrilSignerService.startIfEnabled(
-              cfg.mithrilSign(),
-              cfg.mithrilAggregator(),
-              cfg.mithrilPartyId(),
-              ledgerStateTracker,
-              chainDb.immutable(),
-              target.magic(),
-              poolKeysDirs,
-              mithrilCurrentSlot,
-              dbDir,
-              // S2b: the volatile tip and the live ledger, read-only, for the opt-in entities.
-              new MithrilSignerService.EntityInputs(
-                  chainDb,
-                  ledgerStateTracker == null
-                      ? null
-                      : LedgerReadGate.over(ledgerStateTracker, ledgerStateTracker::ledgerState)),
-              com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties());
-      // A-MED-22 (related Low): hand the signer's stop to the ORDERED node-shutdown hook instead
-      // of registering a second hook. Independent hooks run concurrently, so a
-      // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
-      // node-shutdown closes it; sequenced here, the signer stops before any store is touched.
-      // stopAndJoin, not a bare interrupt: an interrupt only ASKS the loop to stop, so an
-      // in-flight tick would keep reading the ImmutableDb while the later steps checkpoint and
-      // close it. Bounded (SHUTDOWN_JOIN_TIMEOUT) so a wedged tick cannot hold up the rest.
-      mithrilSigner.ifPresent(
-          loop -> lateStop.bind(() -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
+      // Start AND bind under LateBoundStop's monitor: a stop requested before this skips the
+      // start, one requested during it waits and then stops the new loop (ZD164).
+      // A-MED-22: the signer's stop runs from the ORDERED node-shutdown hook (not a second
+      // hook), so it stops before any store is touched. stopAndJoin, not a bare interrupt, so an
+      // in-flight tick cannot keep reading the ImmutableDb; bounded by SHUTDOWN_JOIN_TIMEOUT.
+      lateStop.startAndBind(
+          () ->
+              MithrilSignerService.startIfEnabled(
+                  cfg.mithrilSign(),
+                  cfg.mithrilAggregator(),
+                  cfg.mithrilPartyId(),
+                  ledgerStateTracker,
+                  chainDb.immutable(),
+                  target.magic(),
+                  poolKeysDirs,
+                  mithrilCurrentSlot,
+                  dbDir,
+                  // S2b: the volatile tip and the live ledger, read-only, for the opt-in entities.
+                  new MithrilSignerService.EntityInputs(
+                      chainDb,
+                      ledgerStateTracker == null
+                          ? null
+                          : LedgerReadGate.over(
+                              ledgerStateTracker, ledgerStateTracker::ledgerState)),
+                  com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties())
+                  .map(
+                      loop ->
+                          () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
     }
   }
 

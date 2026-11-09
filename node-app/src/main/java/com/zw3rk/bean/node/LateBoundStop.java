@@ -16,15 +16,26 @@
  */
 package com.zw3rk.bean.node;
 
+import java.util.Optional;
+import java.util.function.Supplier;
+
 /**
  * A stop action that can be requested before the thing it stops exists (ZD164).
  *
  * <p>The node-shutdown hook is registered in the serve stage but the Mithril signer loop is
- * created two stages later. A stop handle published only after the loop starts leaves a window
- * where a shutdown finds nothing to stop and goes on to close the stores under a live loop. Publish
- * {@link #stop()} first; {@link #bind} the real stopper once the loop exists. Whichever of the two
- * happens second performs the stop, exactly once, so no ordering of shutdown and start can leave
- * the loop running.
+ * created two stages later. Publish {@link #stop()} first, then create the loop with {@link
+ * #startAndBind}. Start-and-bind runs under this object's monitor, and so does the stop request:
+ *
+ * <ul>
+ *   <li>a stop requested BEFORE the start makes {@code startAndBind} skip the start, so nothing is
+ *       left running for the shutdown to miss;
+ *   <li>a stop requested DURING the start waits for the start and the bind to finish, then stops
+ *       the new loop;
+ *   <li>a stop requested after the bind stops it, exactly once.
+ * </ul>
+ *
+ * <p>A stop that stops a loop does so while holding the monitor, so the stopper must be bounded
+ * (the signer's is: {@code stopAndJoin} with a timeout).
  */
 final class LateBoundStop {
 
@@ -40,6 +51,20 @@ final class LateBoundStop {
   private synchronized void requestStop() {
     stopRequested = true;
     runIfReady();
+  }
+
+  /**
+   * Run {@code starter} unless a stop was already requested, and bind the stopper it returns, all
+   * under the monitor. A stop requested meanwhile waits for this to finish, then runs.
+   *
+   * @return whether the starter ran
+   */
+  synchronized boolean startAndBind(Supplier<Optional<Runnable>> starter) {
+    if (stopRequested) {
+      return false;
+    }
+    starter.get().ifPresent(this::bind);
+    return true;
   }
 
   /** Attach the real stopper; if a stop was already requested it runs now. */
