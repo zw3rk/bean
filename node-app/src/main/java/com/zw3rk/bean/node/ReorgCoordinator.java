@@ -545,10 +545,7 @@ public final class ReorgCoordinator {
           // ZD163: a throw from a finally replaces the in-flight exception, discarding the
           // BranchBlockRejected result (and its classification) the caller acts on. Keep the
           // primary failure and attach the close failure to it.
-          (inFlight instanceof BranchBlockRejected rejected
-                  ? rejected.block.cause()
-                  : inFlight)
-              .addSuppressed(closeFailed);
+          inFlight.addSuppressed(closeFailed);
           LOG.log(
               System.Logger.Level.WARNING,
               "[reorg] endReorgBatch ALSO FAILED while another failure was in flight: "
