@@ -81,7 +81,21 @@ final class RejectedBlockForensics {
    * header hash, never reset (the whole point is to stop a permanent wedge from spamming the log on
    * every reconnect, for as long as the follower keeps retrying the same point).
    */
-  private final java.util.Map<String, Long> rejectionCountByBlock = new ConcurrentHashMap<>();
+  private final java.util.Map<String, Long> rejectionCountByBlock =
+      java.util.Collections.synchronizedMap(
+          new java.util.LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> eldest) {
+              return size() > MAX_TRACKED_BLOCK_HASHES;
+            }
+          });
+
+  /**
+   * ZD162: the per-hash counter is keyed on remote-supplied hashes, so it is an LRU bounded at this
+   * many entries. Evicting a hash only means a much later re-sighting logs its full line (and
+   * saves) once more; the per-cause totals are unaffected.
+   */
+  static final int MAX_TRACKED_BLOCK_HASHES = 4_096;
 
   /**
    * WS64 item 4: total rejections per cause this process — every sighting counts (first AND
