@@ -1233,7 +1233,12 @@ public final class ForgeLoop {
         break;
       }
       builtOn = v.tip();
-      forged = evolveBuildSignAppend(slot, bodyTxsSupplier, plan, v, r0, System.nanoTime());
+      // Phase A's samples belong to the FIRST attempt: rebase them to r0 so the re-forge's stage
+      // timing starts at r0 (vrf 0 - the cert is reused - and a gate bucket of just this decide),
+      // instead of a negative vrf bucket (tVrf - r0, ZD112) and an inflated gate bucket.
+      LeaderPlan replan =
+          new LeaderPlan(plan.cert(), plan.vrfCacheStatus(), plan.keyPeriod(), r0, r0);
+      forged = evolveBuildSignAppend(slot, bodyTxsSupplier, replan, v, r0, System.nanoTime());
       buildNanos = System.nanoTime() - r0;
       buildNanosSink.accept(buildNanos);
       if (forged.isEmpty() && lastDecision.reason() != OutcomeReason.TIP_MOVED) {
