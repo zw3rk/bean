@@ -131,7 +131,6 @@ final class LeiosAdaptiveEndorsementsDriverTest {
     chain.add(2, 110);
     LeiosAdaptiveEndorsements.Sample s = d.poll().orElseThrow();
     assertEquals(0.8, s.participation(), 1e-12, "bean's tally ∪ the certificate's signers");
-    assertEquals(0.8, s.alive(), 1e-12);
     assertEquals(1.0, d.appliedScale(), 0.0);
   }
 
@@ -223,7 +222,7 @@ final class LeiosAdaptiveEndorsementsDriverTest {
   }
 
   @Test
-  void eachSampleBreaksParticipationDownAndEstimatesTheNetworksView() {
+  void eachSampleBreaksParticipationDown() {
     FakeChain chain = new FakeChain();
     FakeProducer producer = new FakeProducer();
     LeiosAdaptiveEndorsementsDriver d =
@@ -241,14 +240,10 @@ final class LeiosAdaptiveEndorsementsDriverTest {
     assertEquals(0.7, x.cert(), 1e-12);
     assertEquals(0.95, x.union(), 1e-12);
     assertEquals(s.participation(), x.union(), 0.0);
-    assertEquals(0.25 / 0.7, x.coverage(), 1e-12);
-    // own / coverage = 1.4, capped at alive (0.95)
-    assertEquals(0.95, x.estParticipation(), 1e-12);
-    assertEquals(0.0, x.estMargin(), 1e-12);
-    assertEquals(1.0, x.estScale(), 0.0);
+    assertTrue(x.certified());
+    assertTrue(s.reached());
     String line = d.sampleLine(s, x);
-    for (String field :
-        new String[] {"own=0.5000", "cert=0.7000", "participation=0.9500", "alive=0.9500"}) {
+    for (String field : new String[] {"own=0.5000", "cert=0.7000", "participation=0.9500"}) {
       assertTrue(line.contains(field), line);
     }
     String prom = d.prometheus();
@@ -257,30 +252,13 @@ final class LeiosAdaptiveEndorsementsDriverTest {
           "bean_forge_eb_upstream_participation_own 0.500000",
           "bean_forge_eb_upstream_participation_cert 0.700000",
           "bean_forge_eb_upstream_participation_union 0.950000",
-          "bean_forge_eb_upstream_alive 0.950000",
-          "bean_forge_eb_upstream_est_participation 0.950000",
+          "bean_forge_eb_upstream_reached_total 1",
+          "bean_forge_eb_upstream_missed_total 0",
           "bean_forge_eb_upstream_cert_waits_total 0",
           "bean_forge_eb_upstream_cert_wait_timeouts_total 0"
         }) {
       assertTrue(prom.contains(metric), metric + " in\n" + prom);
     }
-  }
-
-  @Test
-  void withoutACertificateTheEstimateIsTheUnion() {
-    FakeChain chain = new FakeChain();
-    FakeProducer producer = new FakeProducer();
-    LeiosAdaptiveEndorsementsDriver d =
-        driver(ForgeEbSizing.Upstream.SHADOW, chain, producer, new long[] {500});
-    producer.announcing.add(k(1));
-    producer.tally.put(k(1), Map.of("a", 0.4));
-    chain.add(1, 100);
-    d.poll();
-    chain.add(2, 110);
-    d.poll().orElseThrow();
-    assertTrue(Double.isNaN(d.lastDetail().coverage()));
-    assertEquals(0.4, d.lastDetail().estParticipation(), 1e-12);
-    assertTrue(d.prometheus().contains("bean_forge_eb_upstream_coverage NaN"), d.prometheus());
   }
 
   @Test

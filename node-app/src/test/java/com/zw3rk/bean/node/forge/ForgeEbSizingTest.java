@@ -86,10 +86,10 @@ final class ForgeEbSizingTest {
   void enabledDefaultsToTrueAndFieldsOverrideTheDefaults() {
     NetworkConfig n =
         net(
-            "{\"LeiosAdaptiveEndorsements\": {\"GainP\": 3, \"Release\": 0.05, \"AliveWindow\":"
-                + " 8}}");
+            "{\"LeiosAdaptiveEndorsements\": {\"Decrease\": 0.5, \"Increase\": 0.05,"
+                + " \"MinScale\": 0.2}}");
     assertTrue(n.enabled());
-    assertEquals(new LeiosAdaptiveEndorsements.Config(3, 0.1, 0.05, 0.1, 8), n.config());
+    assertEquals(new LeiosAdaptiveEndorsements.Config(0.5, 0.05, 0.2), n.config());
   }
 
   @Test
@@ -99,11 +99,9 @@ final class ForgeEbSizingTest {
           "true",
           "{\"Enabled\": \"yes\"}",
           "{\"Enabled\": 1}",
-          "{\"GainP\": \"2\"}",
-          "{\"MinScale\": true}",
-          "{\"AliveWindow\": 2.5}",
-          "{\"AliveWindow\": \"20\"}",
-          "{\"AliveWindow\": 3000000000}"
+          "{\"Decrease\": \"0.8\"}",
+          "{\"Increase\": \"0.02\"}",
+          "{\"MinScale\": true}"
         }) {
       IllegalArgumentException e =
           assertThrows(
@@ -115,18 +113,13 @@ final class ForgeEbSizingTest {
   }
 
   @Test
-  void nullFieldsTakeTheDefaultsAndAnIntegralAliveWindowIsAccepted() {
+  void nullFieldsTakeTheDefaultsAndTheW44FieldsAreIgnored() {
     NetworkConfig n =
         net(
-            "{\"LeiosAdaptiveEndorsements\": {\"Enabled\": null, \"GainP\": null,"
-                + " \"AliveWindow\": 20.0}}");
+            "{\"LeiosAdaptiveEndorsements\": {\"Enabled\": null, \"Decrease\": null,"
+                + " \"GainP\": \"x\", \"AliveWindow\": 2.5}}");
     assertTrue(n.enabled());
     assertEquals(LeiosAdaptiveEndorsements.Config.DEFAULT, n.config());
-    // Haskell accepts any Int: at or below 0 the window stays empty (alive 0, error -1).
-    assertEquals(
-        0, net("{\"LeiosAdaptiveEndorsements\": {\"AliveWindow\": 0}}").config().aliveWindow());
-    assertEquals(
-        -3, net("{\"LeiosAdaptiveEndorsements\": {\"AliveWindow\": -3}}").config().aliveWindow());
   }
 
   @Test
@@ -262,7 +255,7 @@ final class ForgeEbSizingTest {
     Map<String, String> p = new HashMap<>();
     p.put(LeiosAdaptiveEndorsements.Config.OVERRIDE_PREFIX + "minScale", "0.3");
     Resolution r =
-        resolve(null, "{\"LeiosAdaptiveEndorsements\": {\"GainP\": 3, \"MinScale\": 0.2}}", p);
-    assertEquals(new LeiosAdaptiveEndorsements.Config(3, 0.1, 0.03, 0.3, 20), r.config());
+        resolve(null, "{\"LeiosAdaptiveEndorsements\": {\"Decrease\": 0.5, \"MinScale\": 0.2}}", p);
+    assertEquals(new LeiosAdaptiveEndorsements.Config(0.5, 0.02, 0.3), r.config());
   }
 }
