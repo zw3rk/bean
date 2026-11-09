@@ -1068,7 +1068,12 @@ public final class ConwayTx {
           }
           // kind == 1: script-authorized, contributes no vkey witness. Deliberately dropped.
         });
-    if (!preConway && verdict && seen.isEmpty()) {
+    // Conway's field is `fieldGuarded (emptyFailure "Required Signer Hashes" "non-empty") null`
+    // (Conway/TxBody.hs:230-235, cardano-ledger 9df9f98c). Dijkstra's guards are an OSet read by
+    // `decodeGuards` -> `decodeOSet` with no emptiness check (Dijkstra/TxBody.hs:1662-1678, :401),
+    // so an empty set is valid there; `credentials` is true exactly for the verdict reader at
+    // decoder version 12 (ZD1).
+    if (!preConway && verdict && !credentials && seen.isEmpty()) {
       throw new IllegalStateException("required_signers cannot be empty in Conway");
     }
     return hashes;
@@ -1275,6 +1280,13 @@ public final class ConwayTx {
           // narrowing (C-CRIT-01); CborException is the reject the decode paths already propagate.
           int tag = new StrictCborReader(r).readSmallTag(MAX_CERTIFICATE_TAG);
           long rest = fields - 1;
+          // ZD32: tags 7-18 are Conway's. Below it the certificate is `ShelleyTxCert`, whose
+          // decoder reads tags 0-6 and fails on any other (`x -> invalidKey x`, cardano-ledger
+          // 9df9f98c, Shelley/TxCert.hs:524-536); tags 5 and 6 and tag 19 are gated in their arms.
+          if (preConway && tag >= 7 && tag <= 18) {
+            throw new IllegalStateException(
+                "certificate tag " + tag + " is not valid before Conway");
+          }
           if (exactSize && certificateSize(tag) >= 0) {
             requireCertificateSize(tag, fields, certificateSize(tag));
           }
