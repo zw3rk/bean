@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.n2n;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
+import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter;
@@ -26,10 +27,12 @@ import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -175,6 +178,11 @@ public final class PeerDiscovery {
     return List.copyOf(pool);
   }
 
+  /** Nanoseconds left until {@code deadlineNanos}, at least 1 (0 would mean "wait forever"). */
+  private static long remainingNanos(long deadlineNanos) {
+    return Math.max(1L, deadlineNanos - System.nanoTime());
+  }
+
   /** Discover from one endpoint with the standard 15-second connect timeout. */
   public static List<PeerEndpoint> discoverFrom(PeerEndpoint seed, long networkMagic, int amount) {
     return discoverFrom(seed, networkMagic, amount, SEED_TIMEOUT_MILLIS);
@@ -193,14 +201,27 @@ public final class PeerDiscovery {
             timeoutMillis,
             Mux.DEFAULT_READ_TIMEOUT_MILLIS,
             ALLOWED_PROTOCOLS)) {
+      // ZD223: the caller's timeout bounds the whole exchange, not just the TCP connect — a peer
+      // that accepts and then stays silent must not cost the 60 s handshake / peer-sharing
+      // defaults. Each reply waits only for what is left of one timeout budget.
+      long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
       HandshakeResult handshake =
-          HandshakeClient.negotiateWithPeerSharing(
-              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+          HandshakeClient.negotiate(
+              mux.channel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              Handshake.MIN_VERSION,
+              HandshakeClient.MAX_VERSION,
+              true,
+              1,
+              remainingNanos(deadlineNanos));
       if (!(handshake instanceof HandshakeResult.Accepted accepted)
           || accepted.data().peerSharing() == 0) {
         return List.of();
       }
-      PeerSharingClient client = new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING));
+      PeerSharingClient client =
+          new PeerSharingClient(
+              mux.channel(MiniProtocolId.PEER_SHARING),
+              Duration.ofNanos(remainingNanos(deadlineNanos)));
       List<PeerAddress> addresses = client.requestPeers(clampAmount(amount));
       client.done();
       List<PeerEndpoint> endpoints = new ArrayList<>(addresses.size());
