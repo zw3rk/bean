@@ -395,6 +395,11 @@ final class BootServices {
       } else {
         mithrilCurrentSlot = () -> chainDb.immutable().tipSlot().orElse(-1L);
       }
+      // ZD164: publish a stop that works BEFORE the loop exists. The shutdown hook was registered
+      // stages ago; a shutdown landing between the loop's start and the publication below used to
+      // find an empty ref, skip the stop, and close the stores under a live signer.
+      LateBoundStop lateStop = new LateBoundStop();
+      mithrilSignerStop.set(lateStop.stop());
       Optional<MithrilSignerLoop> mithrilSigner =
           MithrilSignerService.startIfEnabled(
               cfg.mithrilSign(),
@@ -421,9 +426,7 @@ final class BootServices {
       // in-flight tick would keep reading the ImmutableDb while the later steps checkpoint and
       // close it. Bounded (SHUTDOWN_JOIN_TIMEOUT) so a wedged tick cannot hold up the rest.
       mithrilSigner.ifPresent(
-          loop ->
-              mithrilSignerStop.set(
-                  () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
+          loop -> lateStop.bind(() -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
     }
   }
 
