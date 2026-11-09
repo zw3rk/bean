@@ -101,4 +101,23 @@ final class Regression_zd99_zd100_terminal_errors_fail_the_run {
     assertNull(failure.get());
     assertFalse(stop.get());
   }
+
+  /** The thread the fetch stage really starts must route an Error into the run's failure. */
+  @Test
+  void aStartedWorkerThreadThatDiesOfAnErrorFailsTheRunAndStopsIt() throws Exception {
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    AtomicBoolean stop = new AtomicBoolean();
+    OutOfMemoryError oom = new OutOfMemoryError("heap");
+    Thread t =
+        FromGenesisSync.startWorker(
+            "test-worker",
+            () -> {
+              throw oom;
+            },
+            failure,
+            stop);
+    t.join(5_000);
+    assertSame(oom, failure.get());
+    assertTrue(stop.get());
+  }
 }

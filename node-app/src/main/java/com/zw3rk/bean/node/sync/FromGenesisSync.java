@@ -524,27 +524,24 @@ public final class FromGenesisSync {
       ConcurrentHashMap<Peer, AtomicInteger> conns = new ConcurrentHashMap<>();
       for (int slot = 0; slot < fetchConnections; slot++) {
         threads.add(
-            Thread.ofVirtual()
-                .name("sync-fetch-" + slot)
-                .start(
-                    () ->
-                        failOnThrowable(
-                            () ->
-                                fetchWorker(
-                                    scoreboard,
-                                    selector,
-                                    conns,
-                                    unitQueue,
-                                    ready,
-                                    assigned,
-                                    storedSeq,
-                                    lock,
-                                    totalUnits,
-                                    stop,
-                                    muxes,
-                                    deadlinePool),
-                            failure,
-                            stop)));
+            startWorker(
+                "sync-fetch-" + slot,
+                () ->
+                    fetchWorker(
+                        scoreboard,
+                        selector,
+                        conns,
+                        unitQueue,
+                        ready,
+                        assigned,
+                        storedSeq,
+                        lock,
+                        totalUnits,
+                        stop,
+                        muxes,
+                        deadlinePool),
+                failure,
+                stop));
       }
       LOG.log(
           System.Logger.Level.INFO,
@@ -1468,6 +1465,12 @@ public final class FromGenesisSync {
     } catch (Throwable t) {
       fail(failure, stop, t);
     }
+  }
+
+  /** ZD100: start a virtual-thread stage whose Throwable (Error included) fails the run. */
+  static Thread startWorker(
+      String name, Runnable body, AtomicReference<Throwable> failure, AtomicBoolean stop) {
+    return Thread.ofVirtual().name(name).start(() -> failOnThrowable(body, failure, stop));
   }
 
   private static void join(Thread t) {
