@@ -228,6 +228,7 @@ public final class DijkstraLedgerValidator {
    * this class (the Leios sub-transaction path, W42) is a different meaning of "block path".
    */
   private boolean wellFormedCountOnly;
+  private boolean wellFormedAlwaysCounted;
 
   /**
    * NDC-2: the Conway delegates of a block-path judge, kept so the evidence they count ({@link
@@ -433,6 +434,20 @@ public final class DijkstraLedgerValidator {
    */
   public void setWellFormedCountOnly(boolean wellFormedCountOnly) {
     this.wellFormedCountOnly = wellFormedCountOnly;
+  }
+
+  /**
+   * Leios Gate B (a certified, followed EB closure): count {@code MonitoredRule.SCRIPT_WELL_FORMED}
+   * and never enforce it, whatever {@code -Dcardano.bean.scriptWellFormed.blockEnforce} says.
+   * OWNER DECISION 2026-11-09. Upstream folds a certified closure with {@code ruleApplyTxValidation
+   * @"LEDGER" ValidateNone} (Shelley/Ledger/Leios.hs {@code applyLeiosClosure}), so a bean-only
+   * verdict must never decide whether a certified closure applies. Each Conway delegate built
+   * afterwards gets {@code setBlockEnforce(SCRIPT_WELL_FORMED, false)}; the count-only route is
+   * kept (it is what {@link #setWellFormedCountOnly} selects). The followed-block path and the
+   * hierarchy judge do not set this and keep the rule's configured posture.
+   */
+  public void setWellFormedAlwaysCounted(boolean wellFormedAlwaysCounted) {
+    this.wellFormedAlwaysCounted = wellFormedAlwaysCounted;
   }
 
   /** Times {@code rule} compared a value, summed over the delegates of this block-path judge. */
@@ -702,6 +717,10 @@ public final class DijkstraLedgerValidator {
     validator.setWellFormedGeneration(prototype); // NDC-A12: DijkstraPhase2 evaluates with it
     // NDC-2: count-first on a followed block
     validator.setScriptWellFormedMonitored(wellFormedCountOnly);
+    if (wellFormedAlwaysCounted) {
+      // Gate B: counted, never enforced (owner decision 2026-11-09; upstream ValidateNone).
+      validator.setBlockEnforce(MonitoredRule.SCRIPT_WELL_FORMED, false);
+    }
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
