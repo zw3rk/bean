@@ -1681,20 +1681,20 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireLevelStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
-      // WS47 / W42-7-R1: re-check VRF uniqueness. Incremental mempool revalidation and the
-      // forge-subset re-check reach this through requireParentStateRules, and
-      // DijkstraLedgerValidator's per-level path calls it directly (its levels' certificates never
-      // reach applyTransaction). Under W42 the check is the occurrence count.
-      requirePoolVrfKey(tx);
+      // POOL Sum 4, 5, 3, 6 in upstream order (Shelley/Rules/Pool.hs:220-260 at 9df9f98c: network,
+      // metadata hash, minimum cost, VRF uniqueness), so the reported failure matches. Shared by
+      // Dijkstra's poolTransition (Dijkstra/Rules/Pool.hs), and a Dijkstra hierarchy level reaches
+      // only this method (its certificates never reach applyTransaction; ZD2).
+      requirePoolRewardAccountNetwork(tx);
+      requirePoolMetadataHash(tx);
       // NDC-4: the minimum cost is a pure function of the parameters, but they move at an epoch
       // boundary, so a held registration is re-checked here like the VRF key.
       requirePoolMinCostArmed(tx);
-      // ZD2: POOL Sum 4 and Sum 5 are rules of the same POOL transition (Shelley/Rules/Pool.hs:
-      // 229-250, shared by Dijkstra's poolTransition, Dijkstra/Rules/Pool.hs at 9df9f98c), and
-      // applyTransaction and the block path judge both. A Dijkstra hierarchy level reaches only
-      // this method, so without them a level's pool registration skipped both at every level.
-      requirePoolRewardAccountNetwork(tx);
-      requirePoolMetadataHash(tx);
+      // WS47 / W42-7-R1: re-check VRF uniqueness. Incremental mempool revalidation and the
+      // forge-subset re-check reach this through requireParentStateRules, and
+      // DijkstraLedgerValidator's per-level path calls it directly. Under W42 the check is the
+      // occurrence count.
+      requirePoolVrfKey(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
