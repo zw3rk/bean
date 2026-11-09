@@ -109,6 +109,18 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
     maybeVerify();
   }
 
+  /**
+   * Forward the certified authority to the delegate (ZD217): the {@link BlockSink} default would
+   * route a certified closure through {@link #applyBlock(LedgerPoint, byte[], java.util.List)} and
+   * silently downgrade it to a local-authority apply at this wrapper.
+   */
+  @Override
+  public void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> certifiedClosure) {
+    delegate.applyCertifiedBlock(point, rawBlock, certifiedClosure);
+    maybeVerify();
+  }
+
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
     delegate.applyDecoded(pre);
