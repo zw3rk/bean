@@ -94,6 +94,11 @@ final class Regression_zd75_consolidated_loop_does_not_repeat_a_slot {
   }
 
   private static LeadershipScheduleProvider provider() {
+    return provider(e -> {});
+  }
+
+  /** {@code onEta} runs on every eta lookup (i.e. every leadersAt call) and may throw. */
+  private static LeadershipScheduleProvider provider(java.util.function.LongConsumer onEta) {
     Map<Long, byte[]> eta = new HashMap<>();
     eta.put(3L, seedBytes(7, 32));
     Map<Long, Ratio> sigma = new HashMap<>();
@@ -105,7 +110,16 @@ final class Regression_zd75_consolidated_loop_does_not_repeat_a_slot {
       sigmas.add(sigma::get);
     }
     LeadershipScheduleProvider p =
-        new LeadershipScheduleProvider(EPOCHS, Ratio.of(1, 2), 10, eta::get, keys, sigmas);
+        new LeadershipScheduleProvider(
+            EPOCHS,
+            Ratio.of(1, 2),
+            10,
+            e -> {
+              onEta.accept(e);
+              return eta.get(e);
+            },
+            keys,
+            sigmas);
     p.install(3, p.buildFor(3, 155).orElseThrow());
     return p;
   }
@@ -193,6 +207,70 @@ final class Regression_zd75_consolidated_loop_does_not_repeat_a_slot {
       ledSlots += elected > 0 ? 1 : 0;
     }
     assertTrue(ledSlots > 0, "the fixture schedule elects someone in the window");
+  }
+
+  /** A transient failure BEFORE the produce pass (leadersAt) must still let the slot be retried. */
+  @Test
+  void aPreProduceFailureIsRetriedInTheSameSlot() throws Exception {
+    java.util.concurrent.atomic.AtomicBoolean armed = new java.util.concurrent.atomic.AtomicBoolean();
+    java.util.concurrent.atomic.AtomicReference<java.util.function.BooleanSupplier> throwNow =
+        new java.util.concurrent.atomic.AtomicReference<>(() -> false);
+    LeadershipScheduleProvider schedule =
+        provider(
+            e -> {
+              if (armed.get() && throwNow.get().getAsBoolean()) {
+                armed.set(false);
+                throw new IllegalStateException("probe: one transient pre-produce failure");
+              }
+            });
+    long first = 160;
+    long until = 176;
+    long leader = -1;
+    for (long s = first + 1; s < until - 1; s++) {
+      if (schedule.leadersAt(s).orElseThrow().length > 0) { leader = s; break; }
+    }
+    assertTrue(leader > 0, "fixture has a leader slot");
+    final long L = leader;
+    Instant start = SLOT_CLOCK.startOf(first).plusMillis(3);
+    Instant end = SLOT_CLOCK.startOf(until);
+    SimulatedLoopClock sim = new SimulatedLoopClock(start, (at, ms) -> 0L);
+    throwNow.set(() -> SLOT_CLOCK.currentSlot(java.time.Clock.fixed(sim.now(), java.time.ZoneOffset.UTC)) == L);
+    armed.set(true);
+    Map<Long, AtomicInteger> produceCalls = new ConcurrentHashMap<>();
+    List<PoolProducer> pools = new ArrayList<>();
+    for (int i = 0; i < POOLS; i++) {
+      BlockProducer.ForgeFn fn =
+          (wallClock, nonce, sigma, f) -> {
+            produceCalls
+                .computeIfAbsent(SLOT_CLOCK.currentSlot(wallClock), s -> new AtomicInteger())
+                .incrementAndGet();
+            sim.advance(2);
+            return Optional.empty();
+          };
+      BlockProducer producer =
+          new BlockProducer(
+              fn,
+              wallClock -> SLOT_CLOCK.currentSlot(wallClock),
+              EPOCHS,
+              0L,
+              Ratio.of(1, 2),
+              null,
+              0L,
+              epoch -> Ratio.of(1, 2),
+              epoch -> new byte[] {9});
+      pools.add(new PoolProducer(producer, realLoop(i), "0" + i, new AtomicLong(), null, null));
+    }
+    Thread loop =
+        ProducerService.runConsolidated(
+            pools, "simnet", SLOT_CLOCK, () -> true, schedule, false, 25L, new LatencyStats(),
+            dir.resolve("forge-metrics.csv"), 10, ConwayProtocolParams.MAX_BLOCK_BODY_SIZE, null,
+            () -> sim.now().isBefore(end), null, sim);
+    loop.join(60_000);
+    if (loop.isAlive()) { loop.interrupt(); }
+    assertFalse(armed.get(), "the probe failure fired");
+    int elected = schedule.leadersAt(L).orElseThrow().length;
+    assertEquals(elected, produceCalls.getOrDefault(L, new AtomicInteger()).get(),
+        "leader slot " + L + " was retried after a pre-produce failure");
   }
 
   /** (+/-) the guard itself: a slot at or before the last handled one is already produced. */
