@@ -24,7 +24,9 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A Shelley-based block split into its header + segregated-witness body segments — for the
@@ -47,6 +49,13 @@ import java.util.Optional;
  * #segments()} are internal references the caller must treat as read-only.
  */
 public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
+
+  private static final System.Logger LOG = System.getLogger(SegwitBlock.class.getName());
+
+  /** System property: enforce the grammar segment count for indefinite arm 2-7 blocks (ZD115). */
+  public static final String GRAMMAR_COUNT_PROPERTY = "cardano.bean.segwit.indefinite.grammar";
+
+  private static final AtomicLong GRAMMAR_DISAGREEMENTS = new AtomicLong();
 
   public SegwitBlock {
     header = header.clone();
@@ -183,14 +192,30 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
     if (blockArm < 2 || blockArm > 8) {
       throw new IllegalArgumentException("no block record arity for block arm " + blockArm);
     }
-    CborReader probe = new CborReader(MemorySegment.ofArray(block), start, block.length);
-    int count = 0;
-    while (!probe.tryReadBreak()) {
-      probe.skipValue();
-      count++;
-      if (count > 6) {
-        throw new IllegalArgumentException("excess terms in indefinite-length era block");
+    // ZD115: arms 2-7 decode below version 12, where a transaction part may hold a header-first
+    // record whose fields sit outside its array frame; only the grammar walk (the one the real
+    // read below uses) counts those segments as the node's decoder does. From version 12 (arm 8)
+    // the records are self-framed and the structural count is exact. Count-first: the grammar
+    // count is enforced only behind the switch; otherwise a structural/grammar disagreement is
+    // counted and logged and the structural verdict stands.
+    int count;
+    if (blockArm <= 7 && Boolean.getBoolean(GRAMMAR_COUNT_PROPERTY)) {
+      count = probeCount(block, blockArm, start, true);
+    } else {
+      Integer structural = null;
+      IllegalArgumentException structuralFailure = null;
+      try {
+        structural = probeCount(block, blockArm, start, false);
+      } catch (IllegalArgumentException e) {
+        structuralFailure = e;
       }
+      if (blockArm <= 7) {
+        observeDisagreement(block, blockArm, start, structural);
+      }
+      if (structuralFailure != null) {
+        throw structuralFailure;
+      }
+      count = structural;
     }
     boolean valid =
         switch (blockArm) {
@@ -204,5 +229,55 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
           "era block arm " + blockArm + " with " + count + " segments has no record arity");
     }
     return count;
+  }
+
+  /** Count items to the break on a throwaway probe: by grammar segment, or structurally. */
+  private static int probeCount(byte[] block, int blockArm, long start, boolean grammar) {
+    CborReader probe = new CborReader(MemorySegment.ofArray(block), start, block.length);
+    int version = TxPartGrammar.decoderVersionOfBlockArm(blockArm);
+    int count = 0;
+    while (!probe.tryReadBreak()) {
+      if (grammar) {
+        TxPartGrammar.skipBodySegment(probe, Math.min(count, 3), version);
+      } else {
+        probe.skipValue();
+      }
+      count++;
+      if (count > 6) {
+        throw new IllegalArgumentException("excess terms in indefinite-length era block");
+      }
+    }
+    return count;
+  }
+
+  private static void observeDisagreement(
+      byte[] block, int blockArm, long start, Integer structural) {
+    Integer grammar;
+    try {
+      grammar = probeCount(block, blockArm, start, true);
+    } catch (RuntimeException e) {
+      grammar = null;
+    }
+    if (!Objects.equals(grammar, structural)) {
+      long n = GRAMMAR_DISAGREEMENTS.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "segwit-block: indefinite segment count differs (structural="
+              + structural
+              + ", grammar="
+              + grammar
+              + ", arm="
+              + blockArm
+              + ", total="
+              + n
+              + "); -D"
+              + GRAMMAR_COUNT_PROPERTY
+              + "=true enforces the grammar count");
+    }
+  }
+
+  /** Count of indefinite era blocks whose structural and grammar segment counts disagreed. */
+  public static long grammarDisagreementCount() {
+    return GRAMMAR_DISAGREEMENTS.get();
   }
 }
