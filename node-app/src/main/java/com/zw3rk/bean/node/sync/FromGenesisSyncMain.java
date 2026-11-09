@@ -193,7 +193,6 @@ public final class FromGenesisSyncMain {
 
   private static final long MAINNET_MAGIC = 764824073L;
 
-  /** The default fold checkpoint of a store: the file {@code <db>.fold} beside it. */
   /**
    * ZD213: parse the comma-separated {@code --peers} list with the codebase's own {@code
    * host:port} parser (bracketed IPv6 literals included). Blank entries (a trailing comma) are
@@ -219,6 +218,7 @@ public final class FromGenesisSyncMain {
     return peers;
   }
 
+  /** The default fold checkpoint of a store: the file {@code <db>.fold} beside it. */
   static Path foldCheckpointBeside(Path db) {
     return db.resolveSibling(db.getFileName() + ".fold");
   }

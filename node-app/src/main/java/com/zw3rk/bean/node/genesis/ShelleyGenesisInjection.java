@@ -207,8 +207,9 @@ public record ShelleyGenesisInjection(
     } else {
       return Optional.empty();
     }
-    // ZD79: upstream refuses the genesis for these (Coin is a Natural, margin a UnitInterval);
-    // seeding them would put an impossible pool into the from-genesis reward state.
+    // ZD79: a negative pledge or cost is refused on purpose. Upstream Coin is an Integer
+    // (Coin.hs:93-101), so bean is stricter than upstream here; the margin is a UnitInterval
+    // upstream. Seeding either would put an impossible pool into the from-genesis reward state.
     if (pledge < 0 || cost < 0) {
       throw new IllegalArgumentException(
           "shelley-genesis pool has a negative pledge or cost: pledge=" + pledge + " cost=" + cost);
