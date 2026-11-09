@@ -631,6 +631,17 @@ public final class Addresses {
     return new Credential(isScript, hash);
   }
 
+  /**
+   * The network id packed in a MemPack {@code Addr28Extra}: bit 1 of {@code w3}, set for Mainnet
+   * (id 1) and clear for Testnet (id 0). cardano-ledger {@code 9df9f98c}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:132} {@code decodeAddress28} ({@code
+   * network = if d `testBit` 1 then Mainnet else Testnet}) and {@code :265-268} {@code
+   * encodeAddress28}.
+   */
+  public static int networkIdOfAddr28Extra(MemorySegment seg, long offset) {
+    return (int) ((seg.get(LONG_NATIVE, offset + 24) >>> 1) & 1L);
+  }
+
   /** Test-friendly overload over a heap byte[32]. */
   public static Credential fromAddr28Extra(byte[] addr28) {
     if (addr28.length != 32) {

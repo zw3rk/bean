@@ -619,9 +619,12 @@ final class LedgerSnapshotCodec {
 
     boolean stakeScript = stakeTag == 0;
     boolean paymentScript = (w3 & 1L) == 0;
+    // ZD140: bit 1 of the last word is the network (Mainnet set), cardano-ledger 9df9f98c
+    // Alonzo/TxOut.hs:132 decodeAddress28; the caller's networkId is not stamped over it.
+    int packedNetwork = (int) ((w3 >>> 1) & 1L);
     byte[] address = new byte[57];
     address[0] =
-        (byte) ((stakeScript ? 0x20 : 0) | (paymentScript ? 0x10 : 0) | (networkId & 0x0F));
+        (byte) ((stakeScript ? 0x20 : 0) | (paymentScript ? 0x10 : 0) | packedNetwork);
     System.arraycopy(paymentHash, 0, address, 1, paymentHash.length);
     System.arraycopy(stakeHash, 0, address, 29, stakeHash.length);
     return address;
@@ -1354,21 +1357,26 @@ final class LedgerSnapshotCodec {
       return value;
     }
 
+    /** RFC 8259 {@code DIGIT} is ASCII 0-9; {@code Character.isDigit} also admits Unicode Nd. */
+    private static boolean isAsciiDigit(char value) {
+      return value >= '0' && value <= '9';
+    }
+
     private BigInteger number() {
       int start = position;
       if (take('-')) {
         // handled by BigInteger below
       }
-      if (position >= source.length() || !Character.isDigit(source.charAt(position))) {
+      if (position >= source.length() || !isAsciiDigit(source.charAt(position))) {
         fail("invalid JSON number");
       }
       if (source.charAt(position) == '0') {
         position++;
-        if (position < source.length() && Character.isDigit(source.charAt(position))) {
+        if (position < source.length() && isAsciiDigit(source.charAt(position))) {
           fail("JSON number has a leading zero");
         }
       } else {
-        while (position < source.length() && Character.isDigit(source.charAt(position))) {
+        while (position < source.length() && isAsciiDigit(source.charAt(position))) {
           position++;
         }
       }
