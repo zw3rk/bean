@@ -121,7 +121,8 @@ public final class TxSubmission2Server {
      * never consulted and <em>all three</em> deadlines are disabled at once. An operator setting
      * {@code -Dcardano.bean.txsub2.ingest.poll.seconds=0} to reduce wakeups would reproduce the
      * 2026-08-05 wedge exactly. There is no valid policy with a non-positive slice, so the record
-     * refuses to hold one.
+     * refuses to hold one. {@link #responseNanos} is bounded by the same argument, so it is not
+     * switchable either: a non-positive value is read through {@link #effectiveResponseNanos()}.
      */
     public IdlePolicy {
       if (pollNanos <= 0) {
@@ -133,6 +134,17 @@ public final class TxSubmission2Server {
                 + " producer's mempool blank for 50.5 h. Set"
                 + " -Dcardano.bean.txsub2.ingest.poll.seconds to a positive number of seconds.");
       }
+    }
+
+    /**
+     * The bound the owed-reply waits actually use (ZD52). {@code MuxChannel.receive(decoder, t)}
+     * treats {@code t <= 0} as "no deadline", so passing a non-positive {@link #responseNanos} on
+     * would turn the bounded MsgReplyTxs wait into the unbounded park behind the 50.5 h ingest
+     * wedge. A non-positive configured value therefore means "use the default", never "disabled";
+     * upstream bounds this state too ({@code shortWait}).
+     */
+    public long effectiveResponseNanos() {
+      return responseNanos > 0 ? responseNanos : DEFAULT_RESPONSE_NANOS;
     }
 
     /** A peer that advertised txids must deliver the bodies within this long. */
@@ -158,8 +170,9 @@ public final class TxSubmission2Server {
     /**
      * The production policy, each value overridable with a {@code
      * -Dcardano.bean.txsub2.ingest.<name>.seconds} system property so a live producer can retune
-     * without a rebuild. A non-positive value disables that bound — for the three deadlines only;
-     * {@code poll} is not a bound and is rejected outright (see the compact constructor).
+     * without a rebuild. A non-positive value disables that bound — for the two idle deadlines only;
+     * {@code response} falls back to its default and {@code poll} is rejected outright (see the
+     * compact constructor).
      */
     public static IdlePolicy defaults() {
       return new IdlePolicy(
@@ -776,7 +789,7 @@ public final class TxSubmission2Server {
   TxSubmission2Message.ReplyTxs awaitBodies(int requested) {
     TxSubmission2Message txsReply;
     try {
-      txsReply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+      txsReply = channel.receive(TxSubmission2::decode, policy.effectiveResponseNanos());
     } catch (MuxException noBodies) {
       if (!channel.isOpen()) {
         throw noBodies;
@@ -785,7 +798,7 @@ public final class TxSubmission2Server {
           "peer advertised "
               + requested
               + " txid(s) then sent no MsgReplyTxs within "
-              + policy.responseNanos() / 1_000_000_000L
+              + policy.effectiveResponseNanos() / 1_000_000_000L
               + "s");
     }
     if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
@@ -804,14 +817,14 @@ public final class TxSubmission2Server {
   TxSubmission2Message.ReplyTxIds awaitOwedOffer(TxIngestActivity.Session session, int requested) {
     TxSubmission2Message reply;
     try {
-      reply = channel.receive(TxSubmission2::decode, policy.responseNanos());
+      reply = channel.receive(TxSubmission2::decode, policy.effectiveResponseNanos());
     } catch (MuxException none) {
       if (!channel.isOpen()) {
         throw none;
       }
       throw new IngestWedged(
           "no MsgReplyTxIds to a non-blocking request within "
-              + policy.responseNanos() / 1_000_000_000L
+              + policy.effectiveResponseNanos() / 1_000_000_000L
               + "s");
     }
     if (!(reply instanceof TxSubmission2Message.ReplyTxIds ids)) {
@@ -858,7 +871,7 @@ public final class TxSubmission2Server {
 
   /** The bound on a reply the peer already owes. */
   long responseNanos() {
-    return policy.responseNanos();
+    return policy.effectiveResponseNanos();
   }
 
   /**
