@@ -524,6 +524,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   private final long closureWaitMillis;
   // Stall-before-concede (2026-08-26). Default 0 = the historical behaviour; the live folds set it.
   private volatile long closureStallMillis;
+
+  /** The live stall held back until the boot replay ends ({@link #deferClosureStallUntilLive}). */
+  private volatile long deferredClosureStallMillis;
+
   private volatile StallTimer stallTimer = StallTimer.SYSTEM;
   private volatile ClosureRepairQueue repairQueue = ClosureRepairQueue.NONE;
   private volatile ClosureAttemptSummary closureAttemptSummary = ClosureAttemptSummary.NONE;
@@ -851,6 +855,20 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public void setClosureStallMillis(long millis) {
     this.closureStallMillis = Math.max(0L, millis);
+  }
+
+  /**
+   * Record the live stall without arming it. The boot replay drives this same sink before the
+   * follow starts, and it must never pause on a historical CertRB whose closure is unobtainable
+   * (ZD54); {@link #armDeferredClosureStall} switches the stall on once the replay has finished.
+   */
+  public void deferClosureStallUntilLive(long millis) {
+    this.deferredClosureStallMillis = Math.max(0L, millis);
+  }
+
+  /** Arm the stall recorded by {@link #deferClosureStallUntilLive} (idempotent; 0 if none). */
+  public void armDeferredClosureStall() {
+    this.closureStallMillis = deferredClosureStallMillis;
   }
 
   /**

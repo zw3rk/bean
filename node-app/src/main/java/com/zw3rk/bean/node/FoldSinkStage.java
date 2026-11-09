@@ -466,7 +466,9 @@ final class FoldSinkStage {
       utxoFoldSink.setCertVerifier(liveCertVerifier);
       utxoFoldSink.setCertObservation(certObservation);
       utxoFoldSink.setClosureDivergence(closureDivergence);
-      utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
+      // Armed by FinishStage once the boot replays are done: the replay drives this very sink and
+      // must never stall on a historical CertRB (ZD54).
+      utxoFoldSink.deferClosureStallUntilLive(liveClosureStallMillis);
       utxoFoldSink.setClosureRepairQueue(closureRepair);
       utxoFoldSink.setClosurePrefetcher(closurePrefetchPool);
       // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
