@@ -255,6 +255,42 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * As {@link #decodeRatifyState}, for the snapshot seed (ZD38): {@code null} only when the
+   * snapshot states, in so many words, that it carries no RatifyState, i.e. a hand-built test
+   * snapshot whose {@code ConwayGovState[6]} is CBOR null, or whose {@code DRComplete} holds CBOR
+   * null (or an empty array) in the RatifyState position. Any other shape, a truncated array, a
+   * wrong field type or a short roots list included, throws. Seeding without the verdict makes the
+   * first post-snapshot boundary re-tally against live inputs and diverge from the chain (LED12-1),
+   * so a malformed RatifyState must fail the seed rather than fall back to that silently.
+   *
+   * @throws RuntimeException when the RatifyState is present and not decodable
+   */
+  public static DecodedRatifyState decodeRatifyStateIfPresent(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // proposals .. futurePParams
+    }
+    if (r.peekMajorType() == 7) {
+      r.readNull(); // throws unless it is CBOR null
+      return null;
+    }
+    r.readArrayHeader(); // DRComplete = [PulsingSnapshot, RatifyState]
+    r.skipValue(); // PulsingSnapshot
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    if (r.peekMajorType() == 4) {
+      MemorySegment all = MemorySegment.ofArray(rawConwayGovState);
+      if (new CborReader(all, r.position(), all.byteSize()).readArrayHeader() == 0) {
+        return null;
+      }
+    }
+    return decodeRatifyState(rawConwayGovState);
+  }
+
+  /**
    * @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState
    */
   public static DecodedRatifyState decodeRatifyState(byte[] rawConwayGovState) {

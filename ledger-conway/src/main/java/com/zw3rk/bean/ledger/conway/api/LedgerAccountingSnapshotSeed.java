@@ -128,15 +128,11 @@ final class LedgerAccountingSnapshotSeed {
     byte[] rawConwayGov = SnapshotLoader.rawConwayGovState(state);
     var gov = SnapshotGovStateLoader.decode(rawConwayGov);
     // LED12-1: adopt the snapshot's completed RatifyState (DRComplete) at the first boundary.
-    // Synthetic hand-built test snapshots may write a null/empty RatifyState; fall back to
-    // pulser tallying then.
-    SnapshotGovStateLoader.DecodedRatifyState snapshotRatify = null;
-    try {
-      snapshotRatify = SnapshotGovStateLoader.decodeRatifyState(rawConwayGov);
-    } catch (RuntimeException ignored) {
-      // Synthetic hand-built test snapshots may write null/empty RatifyState; fall back to
-      // pulser tallying.
-    }
+    // Synthetic hand-built test snapshots may write a CBOR null/empty RatifyState; only that falls
+    // back to pulser tallying. A RatifyState that is present and does not decode fails the seed
+    // (ZD38): the fallback re-tallies the first boundary against live inputs and diverges.
+    SnapshotGovStateLoader.DecodedRatifyState snapshotRatify =
+        SnapshotGovStateLoader.decodeRatifyStateIfPresent(rawConwayGov);
     ledger.seedProposalDeposits(gov.govState().tabledProposals(), gov.expiresAfter());
     ledger.seedGovActionLifetime(SnapshotLoader.loadGovActionLifetime(rawProtocol));
 

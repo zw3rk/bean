@@ -99,6 +99,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
             "Byron address root must be 28 bytes, got " + root.length);
       }
       byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      requireAttributesShape(attributes);
       int addrType = Math.toIntExact(p.readUInt());
       if (p.hasRemaining()) {
         // Same reason inside the tag-24 payload: junk after `[root, attributes, addrType]` would be
@@ -149,7 +150,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
         throw new IllegalArgumentException(
             "Byron address root must be 28 bytes, got " + root.byteSize());
       }
-      p.readRawItem();
+      requireAttributesShape(p.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       Math.toIntExact(p.readUInt());
       if (p.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after a Byron address payload");
@@ -159,6 +160,28 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       throw e;
     } catch (RuntimeException e) {
       throw new IllegalArgumentException("malformed Byron address CBOR", e);
+    }
+  }
+
+  /**
+   * ZD120: the attributes of an address are a map from a one-byte key to a byte string, {@code
+   * Map Word8 ByteString}, read whole and with nothing after it (cardano-ledger {@code 9df9f98c},
+   * {@code Byron/Chain/Common/Attributes.hs:213-222} {@code decCBORAttributes}). Any other item is
+   * refused, a CRC that covers it notwithstanding: the CRC is the forger's to compute.
+   */
+  private static void requireAttributesShape(byte[] attributes) {
+    CborReader a = new CborReader(MemorySegment.ofArray(attributes));
+    long pairs = a.readMapHeader();
+    for (long i = 0; pairs < 0 ? !a.tryReadBreak() : i < pairs; i++) {
+      long key = a.readUInt();
+      if (key < 0 || key > 255) {
+        throw new IllegalArgumentException(
+            "Byron address attribute key must be a Word8, was " + Long.toUnsignedString(key));
+      }
+      a.readByteString();
+    }
+    if (a.hasRemaining()) {
+      throw new IllegalArgumentException("trailing bytes after the Byron address attributes");
     }
   }
 

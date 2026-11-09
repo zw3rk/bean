@@ -940,7 +940,7 @@ public final class UpdateProposals {
    * before Alonzo) is still classified here. {@link #requireParameterOfEra} refuses such a key
    * first when the era is known.
    *
-   * <p>Five of the unsigned integers have the bound of their Haskell type. {@code maxBBSize} (2)
+   * <p>Eight of the unsigned integers have the bound of their Haskell type. {@code maxBBSize} (2)
    * and {@code maxTxSize} (3) are a {@code Word32}, {@code maxBHSize} (4) and {@code nOpt} (8) a
    * {@code Word16}, and {@code eMax} (7) an {@code EpochInterval}, a newtype of {@code Word32}, in
    * every era that has an update ({@code
@@ -958,19 +958,21 @@ public final class UpdateProposals {
    * Shelley/PParams.hs:102-114}, {@code Alonzo/PParams.hs:233-246}, {@code
    * Babbage/PParams.hs:94-107}, {@code Core/PParams.hs:245-264}, {@code DecCBOR.hs:151-157, :571}).
    *
-   * <p>The other unsigned integers are read as before, in the whole of {@code Word64}. That is the
-   * type of the coins (keys 0, 1, 5, 6, 15, 16 and 17). It is not the type of {@code maxValSize}
-   * (22), a {@code Word32}, or of {@code collateralPercentage} (23) and {@code maxCollateralInputs}
-   * (24), each a {@code Word16} ({@code Alonzo/PParams.hs:276-281}, {@code
-   * Babbage/PParams.hs:130-135} at {@code a8202cd7f3}): their bound is not applied here.
+   * <p>So are {@code maxValSize} (22), a {@code Word32}, and {@code collateralPercentage} (23) and
+   * {@code maxCollateralInputs} (24), each a {@code Word16} ({@code Alonzo/PParams.hs:276-281},
+   * {@code Babbage/PParams.hs:130-135} at {@code a8202cd7f3}; ZD4). The remaining unsigned integers
+   * are read in the whole of {@code Word64}, the type of the coins (keys 0, 1, 5, 6, 15, 16 and
+   * 17).
    */
   private static Kind classify(int key) {
     return switch (key) {
       // 0 minFeeA, 1 minFeeB, 5 keyDeposit, 6 poolDeposit, 15 minUTxOValue, 16 minPoolCost,
-      // 17 coinsPerUTxO(Word|Byte), 22 maxValueSize, 23 collateralPct, 24 maxCollateralInputs.
-      case 0, 1, 5, 6, 15, 16, 17, 22, 23, 24 -> Kind.UINT;
-      case 2, 3, 7 -> Kind.WORD32; // maxBlockBody, maxTx, eMax
-      case 4, 8 -> Kind.WORD16; // maxBlockHdr, nOpt
+      // 17 coinsPerUTxO(Word|Byte): Word64 coins.
+      case 0, 1, 5, 6, 15, 16, 17 -> Kind.UINT;
+      // ZD4: 22 maxValueSize is a Word32, 23 collateralPercentage and 24 maxCollateralInputs a
+      // Word16 (Alonzo/PParams.hs:276-281 at 9df9f98c; the Babbage update reuses them).
+      case 2, 3, 7, 22 -> Kind.WORD32; // maxBlockBody, maxTx, eMax, maxValueSize
+      case 4, 8, 23, 24 -> Kind.WORD16; // maxBlockHdr, nOpt, collateralPct, maxCollateralInputs
       case 9 -> Kind.NONNEGATIVE_INTERVAL; // a0
       case 10, 11, 12 -> Kind.UNIT_INTERVAL; // rho, tau, d
       case 13 -> Kind.NONCE; // extra_entropy

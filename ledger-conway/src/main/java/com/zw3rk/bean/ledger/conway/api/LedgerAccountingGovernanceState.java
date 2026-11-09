@@ -145,9 +145,10 @@ final class LedgerAccountingGovernanceState {
    * LED8-1: hot-key authorizations ({@code Optional.of(hot)}) and cold-key resignations ({@code
    * Optional.empty()}) for cold credentials that are NOT currently seated in {@link
    * #committeeMembers} — authorized or resigned ahead of the {@code UpdateCommittee} that seats
-   * them. Upstream keeps such authorizations in the VState across the boundary that does not seat
-   * them (cardano-ledger {@code Epoch.hs:423-427} intersects them back in at the next enactment);
-   * dropping them lost the member's later votes. Empty in every pre-existing state.
+   * them. Upstream keeps such an authorization in the VState only until the next boundary, which
+   * intersects the VState with the members of the committee as it then stands (cardano-ledger
+   * {@code Epoch.hs:341-348, :423-427}): one the boundary seats lives on in the member, any other
+   * is dropped (ZD37). Empty in every pre-existing state.
    */
   private final Map<Credential, Optional<Credential>> pendingAuthorizations;
 
@@ -705,6 +706,9 @@ final class LedgerAccountingGovernanceState {
         nextGov,
         nextDelegation,
         relation,
+        // ZD5 / LED12-1: the one-shot snapshot verdict is consumed by the first boundary, not by a
+        // transaction folded before it; dropping it here re-tallied that boundary with live inputs.
+        snapshotRatify,
         true,
         committeePresent,
         committeeThreshold,
@@ -833,11 +837,15 @@ final class LedgerAccountingGovernanceState {
     }
 
     CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
-    // LED8-1: after the seating boundary, a pending authorization survives only while it can
-    // still be seated: dropped once its cold is seated, and dropped when no remaining tabled
-    // UpdateCommittee proposes it (Epoch.hs:423-427).
-    Map<Credential, Optional<Credential>> nextPending =
-        prunePendingAuthorizations(pendingAuthorizations, committee.members(), nextGov);
+    // LED8-1 / ZD37: no pending authorization outlives a boundary. One whose cold this boundary
+    // seated is consumed (its hot key, or resignation, now lives in the member); one whose cold it
+    // did not seat is dropped, even if an UpdateCommittee proposing it is still tabled. Upstream
+    // intersects the VState committee state with the members of the committee as enacted, at every
+    // boundary: `vsCommitteeStateL %~ updateCommitteeState (govState1 ^. cgsCommitteeL)` with
+    // `updateCommitteeState c (CommitteeState creds) = CommitteeState $ Map.intersection creds
+    // members` (Conway/Rules/Epoch.hs:341-348, :423-427 at 9df9f98c). A postponed UpdateCommittee
+    // therefore seats its member with no hot key, and the member authorizes again.
+    Map<Credential, Optional<Credential>> nextPending = Map.of();
     LedgerAccountingGovernanceState next =
         new LedgerAccountingGovernanceState(
             nextGov,
@@ -1743,33 +1751,6 @@ final class LedgerAccountingGovernanceState {
       }
     }
     return false;
-  }
-
-  /**
-   * LED8-1: keep the pending authorizations that can still be seated: of a cold proposed by a
-   * still-tabled {@code UpdateCommittee} (cardano-ledger {@code Epoch.hs:423-427}). A pending cold
-   * the boundary just seated is consumed — its hot key (or resignation) now lives in the member —
-   * and a pending cold that is neither seated nor proposed anymore is dropped with it.
-   *
-   * <p>The pending map only ever holds colds outside the committee (both {@link #fromSnapshot} and
-   * {@link #apply} record one only for a non-member), so a pending cold found in {@code members} is
-   * exactly one this boundary seated.
-   */
-  private static Map<Credential, Optional<Credential>> prunePendingAuthorizations(
-      Map<Credential, Optional<Credential>> pending,
-      Map<Credential, Member> members,
-      GovState gov) {
-    if (pending.isEmpty()) {
-      return Map.of();
-    }
-    Map<Credential, Optional<Credential>> kept = new LinkedHashMap<>();
-    pending.forEach(
-        (cold, hot) -> {
-          if (!members.containsKey(cold) && isProposedInUpdateCommittee(gov, cold)) {
-            kept.put(cold, hot);
-          }
-        });
-    return kept;
   }
 
   /** LED8-1: pending authorizations in credential order: {@code [[cold, [hot?]]*]}. */

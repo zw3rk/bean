@@ -5726,29 +5726,9 @@ public final class Mempool {
       }
       return false;
     }
-    // R5-S1-008: the field, not the defensive clone — decode only reads it.
-    byte[] raw = tx.standalone;
-    if (raw != null) {
-      try {
-        Tx redecoded = Tx.decode(raw, effectiveProtocolMajor(), activeTxAdmissionSeam());
-        tx =
-            redecoded
-                .withDerivedValidity(tx.valid()) // the DERIVED verdict, never peer-controlled
-                .withWithdrawalRule(tx.withdrawalRule());
-      } catch (RuntimeException refused) {
-        if (TRACE && (localOrigin || relayedDropTraces.due())) {
-          trace(
-              "DROP-ON-REVALIDATE txid="
-                  + shortId(idHex)
-                  + " origin="
-                  + (localOrigin ? "local" : "relayed")
-                  + " reason=no longer decodes at protocol major "
-                  + effectiveProtocolMajor()
-                  + ": "
-                  + refused.getMessage());
-        }
-        return false;
-      }
+    tx = redecodeAtCurrentMajor(tx, idHex, localOrigin);
+    if (tx == null) {
+      return false;
     }
     Optional<Reject> reject = validate(tx);
     if (reject.isPresent()) {
@@ -5765,6 +5745,40 @@ public final class Mempool {
     }
     store(tx, txId, localOrigin);
     return true;
+  }
+
+  /**
+   * WS54/M1 (ZD3): re-decode a held transaction's raw bytes at the CURRENT {@link
+   * #effectiveProtocolMajor()}, keeping its derived validity and withdrawal rule; the form {@link
+   * #readd} and {@link #reAdmitDrainedAboveLocked} both re-store. A transaction without raw bytes
+   * (validation-only) is returned unchanged. Null, after a trace line, when the bytes no longer
+   * decode at this major, so the caller drops it.
+   */
+  private Tx redecodeAtCurrentMajor(Tx tx, String idHex, boolean localOrigin) {
+    // R5-S1-008: the field, not the defensive clone — decode only reads it.
+    byte[] raw = tx.standalone;
+    if (raw == null) {
+      return tx;
+    }
+    try {
+      Tx redecoded = Tx.decode(raw, effectiveProtocolMajor(), activeTxAdmissionSeam());
+      return redecoded
+          .withDerivedValidity(tx.valid()) // the DERIVED verdict, never peer-controlled
+          .withWithdrawalRule(tx.withdrawalRule());
+    } catch (RuntimeException refused) {
+      if (TRACE && (localOrigin || relayedDropTraces.due())) {
+        trace(
+            "DROP-ON-REVALIDATE txid="
+                + shortId(idHex)
+                + " origin="
+                + (localOrigin ? "local" : "relayed")
+                + " reason=no longer decodes at protocol major "
+                + effectiveProtocolMajor()
+                + ": "
+                + refused.getMessage());
+      }
+      return null;
+    }
   }
 
   /**
@@ -7242,11 +7256,17 @@ public final class Mempool {
     // still-held
     // txs, so a re-admitted (possibly chained) tx validates against the restored UTxO plus held
     // ancestors — the same overlay setup revalidateIncremental performs.
-    this.working =
-        new OverlayUtxoMap(fullValidation && validationBase != null ? validationBase : Map.of());
-    this.validator = newValidator(working, pparams);
-    for (Tx held : accepted.values()) {
-      applyDelta(held);
+    //
+    // ZD35: only in full-validation mode. A relaxed (witness-only) mempool owns neither a working
+    // overlay nor a validator (the relaxed constructor leaves both null), and installing them here
+    // over an empty base permanently upgraded its admission posture: validate() starts judging
+    // validity interval, script well-formedness and ex-units once a validator exists.
+    if (fullValidation) {
+      this.working = new OverlayUtxoMap(validationBase != null ? validationBase : Map.of());
+      this.validator = newValidator(working, pparams);
+      for (Tx held : accepted.values()) {
+        applyDelta(held);
+      }
     }
     int readmitted = 0;
     boolean traceCounts = countTraceLive();
@@ -7279,10 +7299,20 @@ public final class Mempool {
           drainedAtTip.remove(idHex); // already back (e.g. re-submitted) — clear the buffer entry
           continue;
         }
-        Tx tx = d.tx();
+        // ZD3: a drained transaction may predate a hard fork that happened while it sat in the
+        // buffer, so it takes the same two steps the rebuild path (readd) gives a survivor: the
+        // canonical envelope of the CURRENT tip's era, then a re-decode at the current major. The
+        // redeemer-container rule is decode-time only (validate reads the decoded model), so
+        // without this a pre-fork Conway transaction re-entered a Dijkstra mempool and was forged.
+        Tx tx = d.tx().asCanonicalShape(dijkstraTip.getAsBoolean());
         if (bytes + tx.size() > maxBytes || (maxTxCount > 0 && accepted.size() >= maxTxCount)) {
           continue; // no room right now (or the tx-count cap is reached); leave buffered for a
           // later attempt
+        }
+        tx = redecodeAtCurrentMajor(tx, idHex, d.localOrigin());
+        if (tx == null) {
+          drainedAtTip.remove(idHex); // no longer decodes at this major — it will not return
+          continue;
         }
         if (validate(tx).isPresent()) {
           // Its input was spent by the winning fork (it really landed) or it is otherwise no longer

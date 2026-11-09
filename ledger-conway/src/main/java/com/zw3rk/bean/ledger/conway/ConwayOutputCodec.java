@@ -134,7 +134,7 @@ final class ConwayOutputCodec {
    * [1, data]} where {@code data = #6.24(bytes .cbor plutus_data)} = an inline datum (unwrapped to
    * the inner plutus_data CBOR).
    */
-  private static Transaction.Output.OutputDatum decodeDatumOption(CborReader r) {
+  private static Transaction.Output.OutputDatum decodeDatumOption(CborReader r, boolean atRest) {
     // BEAN-AR-20260818-11: this is a CLOSED two-arm union, not "0 means hash, anything else means
     // inline". Upstream at bean's pinned cardano-ledger rev 9edd1c66
     // (eras/conway/impl/cddl/data/conway.cddl:204, identical in babbage.cddl:159 and dijkstra):
@@ -167,6 +167,15 @@ final class ConwayOutputCodec {
       return new Transaction.Output.OutputDatum(datumHash, null);
     }
     // tag 1: inline datum, wrapped #6.24(bytes .cbor plutus_data); unwrap to the inner plutus_data.
+    // ZD124: the wrapper is mandatory. `data = #6.24(bytes .cbor plutus_data)` is read by
+    // `decodeNestedCborBytes`, which fails on any item that is not tag 24 (cardano-ledger 9df9f98c,
+    // Plutus/Data.hs:303-319); the transaction-part walk refuses a bare datum too
+    // (TxPartGrammar), and this typed reader must not be the laxer of the two.
+    // A stored output was accepted earlier, by this or another reader, so the at-rest read keeps
+    // taking what it finds, as it does for a script_ref it cannot read.
+    if (r.peekMajorType() != 6 && !atRest) {
+      throw new TxFieldRefused("inline datum is not #6.24(bytes): a tag 24 is required");
+    }
     byte[] inline = r.peekMajorType() == 6 ? bytes(r.readCborInCbor()) : bytes(r.readRawItem());
     RecordFraming.end(r, arity, 2);
     return new Transaction.Output.OutputDatum(null, inline);
@@ -396,7 +405,7 @@ final class ConwayOutputCodec {
                 state.value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
                 state.valueSize = Math.toIntExact(r.position() - valStart);
               }
-              case 2 -> state.datum = decodeDatumOption(r); // datum hash or inline datum
+              case 2 -> state.datum = decodeDatumOption(r, atRest); // datum hash or inline datum
               case 3 -> {
                 // Peel tag 24 + the byte string once: the inner payload feeds both the script
                 // decode and the originalBytes size measure, so no second parse ever runs.

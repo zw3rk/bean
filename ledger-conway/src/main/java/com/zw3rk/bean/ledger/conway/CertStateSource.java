@@ -60,6 +60,9 @@ public interface CertStateSource {
           case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
           case Cert.RegDRep registration -> credentials.add(registration.drep());
           case Cert.UnRegDRep deregistration -> credentials.add(deregistration.drep());
+          // ZD123: an update_drep is judged against its DRep's registration
+          // (LedgerValidator.requireDRepRegistrations), so the projection must answer for it.
+          case Cert.UpdateDRep update -> credentials.add(update.drep());
           default -> {
             // Other certificate kinds do not change stake-account registration membership.
           }
@@ -105,6 +108,11 @@ public interface CertStateSource {
           case Cert.PoolRetire retirement -> poolIds.add(hex.formatHex(retirement.poolId()));
           case Cert.DelegStaking delegation -> addDelegateePool(poolIds, delegation.delegatee());
           case Cert.RegDeleg registration -> addDelegateePool(poolIds, registration.delegatee());
+          // ZD122: a bls_key_registration_cert (tag 19) is judged against its pool's registration
+          // (LeiosKeyRegistrationRule, StakePoolNotRegistered), so the projection must answer for
+          // the pool it names.
+          case Cert.LeiosKeyRegister keyRegistration ->
+              poolIds.add(hex.formatHex(keyRegistration.poolId()));
           default -> {
             // No other certificate names a pool whose membership is judged.
           }

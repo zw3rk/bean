@@ -86,6 +86,10 @@ final class FoldWitnessRule {
     Set<ByteBuffer> provided = null; // built on the first key that is needed
     for (int at = 0; at < consumedCredentials.length; at += CoinUtxoMap.CREDENTIAL_BYTES) {
       byte kind = consumedCredentials[at];
+      if (kind == OutputCredential.UNSPENDABLE) {
+        // No witness can unlock an output whose address does not decode (ZD120).
+        return "unspendable output: its Byron address does not decode";
+      }
       if (kind == OutputCredential.KEY || kind == OutputCredential.BOOTSTRAP) {
         provided = provided != null ? provided : provided(tx, witnessSet);
         if (!provided.contains(ByteBuffer.wrap(consumedCredentials, at + 1, 28).slice())) {
